@@ -140,6 +140,7 @@ pub(crate) struct GpuScene {
     last_synced_revision: u64,
     last_synced_assets: usize,
     world_admitted: bool,
+    admitted_world_link: Option<Link<World>>,
     failed_world: bool,
     last_world_stats: Option<WorldUploadStats>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
@@ -660,6 +661,22 @@ impl Presenter {
         self.client.reset_network(at);
     }
 
+    pub fn launch_demo(
+        &mut self,
+        at: Instant,
+        hero: dotaoss_proto::HeroId,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.launch_demo(at, hero)?)
+    }
+
+    pub fn launch_practice(
+        &mut self,
+        at: Instant,
+        hero: dotaoss_proto::HeroId,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.launch_practice(at, hero)?)
+    }
+
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
         self.client.on_transport_closed(reason);
     }
@@ -1088,11 +1105,25 @@ impl Presenter {
                 (scene.pack_graph, current_pack_graph),
                 (Some(prev), Some(curr)) if prev != curr
             );
+            let desired_world_link = self
+                .client
+                .session()
+                .app()
+                .descriptor()
+                .and_then(|d| {
+                    gemdota2_client::hydrate::active_map_assets(
+                        Some(d),
+                        self.client.active_map_id(),
+                    )
+                })
+                .map(|m| m.world);
+            let map_world_changed =
+                scene.world_admitted && scene.admitted_world_link != desired_world_link;
             let entering_match_with_menu_worlds =
                 matches!(current_phase, Phase::Starting | Phase::Playing)
                     && !scene.world_admitted
                     && !scene.scene_worlds.is_empty();
-            if pack_changed || entering_match_with_menu_worlds {
+            if pack_changed || map_world_changed || entering_match_with_menu_worlds {
                 self.scene = None;
             }
         }
@@ -1706,6 +1737,7 @@ impl GpuScene {
             last_synced_revision: u64::MAX,
             last_synced_assets: usize::MAX,
             world_admitted: false,
+            admitted_world_link: None,
             failed_world: false,
             last_world_stats: None,
             actor_models: BTreeMap::new(),
@@ -1919,14 +1951,17 @@ impl GpuScene {
         // 4. Admit the main map world once its dependency closure + water flow are resolved,
         //    directly into `<= 64 MiB` compact `Static`/`Terrain` arenas and static GPU slots.
         if !self.world_admitted && !self.failed_world {
-            let desc_world = desc.and_then(|d| d.map_world);
-            let world_key = if let Some(d) = desc {
-                d.map_world.and_then(|link| pack.key(link))
+            let active_map = client.active_map_id();
+            let map_assets = gemdota2_client::hydrate::active_map_assets(desc, active_map);
+            let desc_world = map_assets.as_ref().map(|m| m.world);
+            let world_key = if desc.is_some() {
+                desc_world.and_then(|link| pack.key(link))
             } else {
                 pack.keys::<World>().next()
             };
-            let flow_resolved = desc
-                .and_then(|d| d.water_flow)
+            let flow_resolved = map_assets
+                .as_ref()
+                .and_then(|m| m.water_flow)
                 .and_then(|link| pack.key(link))
                 .is_none_or(|key| !matches!(assets.get(key), AssetState::Pending));
             if let Some(wkey) = world_key
@@ -1948,13 +1983,13 @@ impl GpuScene {
                 } else {
                     let mut upload = Upload::new(pack, assets, staging_bytes);
                     if let Some(flow) =
-                        gemdota2_client::hydrate::ready_water_flow(pack, assets, desc)
+                        gemdota2_client::hydrate::ready_water_flow(pack, assets, desc, active_map)
                     {
                         upload = upload.with_water_flow(flow);
                     }
                     let sim_offset_q16 = world
                         .map_frame
-                        .or_else(|| desc.and_then(|d| d.map_frame))
+                        .or_else(|| map_assets.as_ref().and_then(|m| m.map_frame))
                         .map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
                     match upload.admit_world(
                         &mut self.renderer,
@@ -1967,6 +2002,7 @@ impl GpuScene {
                         Ok(handle) => {
                             self.last_world_stats = Some(handle.stats);
                             self.world_admitted = true;
+                            self.admitted_world_link = desc_world;
                             outcome.mutated_3d = true;
                         }
                         Err(err) if is_recoverable_residency_error(&err) => {

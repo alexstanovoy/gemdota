@@ -18,3 +18,4 @@ dotaoss_client.workspace = true
 dotaoss_core.workspace = true
 dotaoss_proto.workspace = true
 dotaoss_replay = { workspace = true, features = ["reader"] }
+dotaoss_world.workspace = true

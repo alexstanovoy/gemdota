@@ -16,7 +16,7 @@ pub struct Install {
     index: Vpk,
     overlays: Vec<(Option<DirSource>, Vpk)>,
     loose_dirs: Vec<PathBuf>,
-    fallbacks: Vec<Vpk>,
+    fallbacks: Vec<(Option<DirSource>, Vpk)>,
     shared: Option<(DirSource, Vpk)>,
 }
 
@@ -31,11 +31,31 @@ impl Source for MountSource<'_> {
                 return Ok(len);
             }
         }
+        if let Ok(len) = self.0.source.size(path) {
+            return Ok(len);
+        }
+        for (src, _) in &self.0.fallbacks {
+            if let Some(dir) = src
+                && let Ok(len) = dir.size(path)
+            {
+                return Ok(len);
+            }
+        }
         self.0.source.size(path)
     }
 
     fn read_at(&self, path: &str, offset: u64, len: usize) -> heatel::Result<Vec<u8>> {
         for (src, _) in self.0.overlays.iter().rev() {
+            if let Some(dir) = src
+                && dir.size(path).is_ok()
+            {
+                return dir.read_at(path, offset, len);
+            }
+        }
+        if self.0.source.size(path).is_ok() {
+            return self.0.source.read_at(path, offset, len);
+        }
+        for (src, _) in &self.0.fallbacks {
             if let Some(dir) = src
                 && dir.size(path).is_ok()
             {
@@ -95,7 +115,25 @@ impl Install {
         }
         let package = Vpk::open(&self.source, archive)?;
         package.verify_directory_md5()?;
-        self.fallbacks.push(package);
+        self.fallbacks.push((None, package));
+        Ok(())
+    }
+
+    /// Mount a low-priority fallback VPK from a sibling game directory (e.g. an addon map VPK
+    /// embedded alongside a primary map so it never shadows primary map/base assets).
+    pub fn push_fallback_overlay_at(
+        &mut self,
+        root: impl AsRef<Path>,
+        archive: &str,
+    ) -> Result<()> {
+        validate_path(archive)?;
+        if self.overlays.len() + self.fallbacks.len() >= 64 {
+            return Err(Error::Limit("VPK mounts"));
+        }
+        let dir = DirSource::new(root.as_ref());
+        let package = Vpk::open(&dir, archive)?;
+        package.verify_directory_md5()?;
+        self.fallbacks.push((Some(dir), package));
         Ok(())
     }
 
@@ -142,7 +180,7 @@ impl Install {
             .rev()
             .map(|(_, vpk)| vpk)
             .chain(std::iter::once(&self.index))
-            .chain(self.fallbacks.iter())
+            .chain(self.fallbacks.iter().map(|(_, vpk)| vpk))
     }
 
     pub fn world(&self, path: &str) -> Result<heatel::world::WorldDescriptors> {
@@ -256,7 +294,7 @@ impl Install {
         if let Some(entry) = self.index.get(path) {
             return Some(entry.size());
         }
-        for vpk in &self.fallbacks {
+        for (_, vpk) in &self.fallbacks {
             if let Some(entry) = vpk.get(path) {
                 return Some(entry.size());
             }
@@ -283,9 +321,10 @@ impl Install {
         if let Some(entry) = self.index.get(path) {
             return Ok(self.index.read(&self.source, entry)?);
         }
-        for vpk in &self.fallbacks {
+        for (src, vpk) in &self.fallbacks {
             if let Some(entry) = vpk.get(path) {
-                return Ok(vpk.read(&self.source, entry)?);
+                let dir = src.as_ref().unwrap_or(&self.source);
+                return Ok(vpk.read(dir, entry)?);
             }
         }
         if let Some((source, vpk)) = &self.shared {

@@ -103,6 +103,7 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
     let desc = Descriptor {
         identity: id,
         graph: pack.graph(),
+        map_id: 0,
         map_world: None,
         water_flow: None,
         map_frame: Some(MapFrame {
@@ -111,6 +112,7 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
             fog_bounds: [-256, -256, 18944, 18944],
             minimap_bounds: [-256, -256, 18944, 18944],
         }),
+        extra_maps: Vec::new(),
         hud_layouts: vec!["panorama/layout/hud/dota_hud_main.vxml_c".into()],
         hud_layout_manifest: vec![gemdota2_assets::NamedPath {
             name: "DOTAHud".into(),

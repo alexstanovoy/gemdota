@@ -157,11 +157,36 @@ pub struct PortraitAnim {
     pub wearables: Vec<(u32, Vec<Option<u16>>)>,
 }
 
+/// Resolve a hero key, short slug, or numeric ID against `dotaoss_core::HEROES`
+/// with zero per-hero hardcoding.
+#[must_use]
+pub fn resolve_hero_name(input: &str) -> Option<dotaoss_proto::HeroId> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(raw) = trimmed.parse::<u16>() {
+        return dotaoss_core::hero_def(dotaoss_proto::HeroId(raw)).map(|d| d.id);
+    }
+    let norm = trimmed.to_ascii_lowercase().replace([' ', '-'], "_");
+    dotaoss_core::HEROES
+        .iter()
+        .find(|def| {
+            def.key.eq_ignore_ascii_case(&norm)
+                || def
+                    .key
+                    .rsplit_once("_hero_")
+                    .is_some_and(|(_, slug)| slug.eq_ignore_ascii_case(&norm))
+        })
+        .map(|def| def.id)
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ShardRequestCacheKey {
     pack_graph: [u8; 32],
     residency_version: u64,
     phase: Phase,
+    active_map_id: Option<dotaoss_proto::MapId>,
     requested_templates_rev: u64,
     lobby_heroes_digest: [u8; 32],
     hud_links_rev: u64,
@@ -202,6 +227,7 @@ pub struct Client {
     pan_keys: [bool; 4],
     ally_click: AllyClick,
     last_epoch: Option<u64>,
+    active_map_id: Option<dotaoss_proto::MapId>,
     initial_camera_framed: bool,
     scene_revision: u64,
     last_digest: Option<FrameDigest>,
@@ -247,6 +273,7 @@ impl Client {
             pan_keys: [false; 4],
             ally_click: AllyClick::Follow,
             last_epoch: None,
+            active_map_id: None,
             initial_camera_framed: false,
             scene_revision: 1,
             last_digest: None,
@@ -406,6 +433,7 @@ impl Client {
             pack_graph: pack.graph(),
             residency_version: app.residency_version(),
             phase,
+            active_map_id: self.active_map_id,
             requested_templates_rev: self.requested_templates_rev,
             lobby_heroes_digest: *lobby_hash.finalize().as_bytes(),
             hud_links_rev: self.hydrated.hud_links_rev,
@@ -447,7 +475,12 @@ impl Client {
             if let Some(bank) = desc.sound_bank {
                 push_link_closure(pack, assets, epoch, bank, &mut out);
             }
-            if let Some(minimap) = desc.hud_art.minimap {
+            let active_assets = hydrate::active_map_assets(Some(desc), self.active_map_id);
+            if let Some(minimap) = active_assets
+                .as_ref()
+                .and_then(|m| m.minimap)
+                .or(desc.hud_art.minimap)
+            {
                 push_link_closure(pack, assets, epoch, minimap, &mut out);
             }
             for tex in [
@@ -495,10 +528,14 @@ impl Client {
                 push_link_closure(pack, assets, epoch, p.set, &mut out);
             }
             if in_match {
-                if let Some(world) = desc.map_world {
+                if let Some(world) = active_assets.as_ref().map(|m| m.world).or(desc.map_world) {
                     push_link_closure(pack, assets, epoch, world, &mut out);
                 }
-                if let Some(flow) = desc.water_flow {
+                if let Some(flow) = active_assets
+                    .as_ref()
+                    .and_then(|m| m.water_flow)
+                    .or(desc.water_flow)
+                {
                     push_link_closure(pack, assets, epoch, flow, &mut out);
                 }
                 for ab in &desc.ability_particles {
@@ -564,7 +601,8 @@ impl Client {
             has_pack: true,
             census: assets.census(),
             has_keys: self.custom_keys || self.hydrated.keys_hydrated,
-            has_world: hydrate::ready_world(pack, assets, app.descriptor()).is_some(),
+            has_world: hydrate::ready_world(pack, assets, app.descriptor(), self.active_map_id)
+                .is_some(),
             has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
             actor_count: self.cast.rig_count(),
             has_hud: self.hud.is_mounted(),
@@ -672,10 +710,10 @@ impl Client {
         // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
         if !self.hydrated.terrain_hydrated && !self.hydrated.terrain_failed && !self.custom_terrain
         {
-            if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc) {
+            if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc, self.active_map_id) {
                 self.camera.set_map_frame(frame);
             }
-            if let Some(hf) = hydrate::ready_heightfield(pack, assets, desc) {
+            if let Some(hf) = hydrate::ready_heightfield(pack, assets, desc, self.active_map_id) {
                 match TerrainGrid::from_heightfield(hf) {
                     Ok(grid) => {
                         self.terrain = grid;
@@ -688,7 +726,7 @@ impl Client {
                         self.hydrated.terrain_failed = true;
                     }
                 }
-            } else if hydrate::ready_world(pack, assets, desc).is_some() {
+            } else if hydrate::ready_world(pack, assets, desc, self.active_map_id).is_some() {
                 self.hydrated.terrain_hydrated = true;
             }
         }
@@ -738,8 +776,11 @@ impl Client {
                 assets,
                 desc,
                 shared,
-                self.viewport,
-                at,
+                hydrate::HudBuildContext {
+                    active_map: self.active_map_id,
+                    viewport: self.viewport,
+                    at,
+                },
                 &mut self.hydrated.errors,
             ) {
                 self.hydrated.hud_image_links.extend(built.image_links);
@@ -1259,6 +1300,101 @@ impl Client {
         self.menu.report_connection_error(reason);
     }
 
+    #[must_use]
+    pub fn active_map_id(&self) -> Option<dotaoss_proto::MapId> {
+        self.active_map_id
+    }
+
+    #[must_use]
+    fn pack_supports_map(&self, map: dotaoss_proto::MapId) -> bool {
+        self.session
+            .app()
+            .descriptor()
+            .is_none_or(|d| d.has_map(map.0))
+    }
+
+    /// Launch an embedded in-process Hero Demo match for `hero` feeding the exact same
+    /// `ServerMsg -> Session -> ClientApp` pipeline (native + browser `wasm32`, zero external server).
+    pub fn launch_demo(
+        &mut self,
+        at: Instant,
+        hero: dotaoss_proto::HeroId,
+    ) -> Result<(), ClientError> {
+        let map = if self.pack_supports_map(dotaoss_core::DEMO_ID) {
+            dotaoss_core::DEMO_ID
+        } else {
+            dotaoss_core::DOTA_ID
+        };
+        let cfg = gemdota2_feed::LocalConfig::hero_demo(map, hero, self.menu.player_name());
+        self.launch_local(at, cfg)
+    }
+
+    /// Launch an embedded in-process solo local practice match on `dota`.
+    pub fn launch_practice(
+        &mut self,
+        at: Instant,
+        hero: dotaoss_proto::HeroId,
+    ) -> Result<(), ClientError> {
+        let cfg = gemdota2_feed::LocalConfig::practice(hero, self.menu.player_name());
+        self.launch_local(at, cfg)
+    }
+
+    fn launch_local(
+        &mut self,
+        at: Instant,
+        cfg: gemdota2_feed::LocalConfig,
+    ) -> Result<(), ClientError> {
+        let map = cfg.map;
+        let hero = cfg.hero;
+        self.router.cancel();
+        self.menu.clear_searching();
+        self.modal_surface = None;
+        self.last_active_surface = ActiveSurface::None;
+        self.settings_requested = false;
+        self.last_epoch = None;
+        self.initial_camera_framed = false;
+        self.last_at = at;
+        self.audio.clear();
+        self.cast.reset();
+        self.fog.invalidate();
+        self.set_active_map(Some(map));
+        if let Some(def) = dotaoss_core::hero_def(hero)
+            && self.requested_templates.insert(def.key.to_owned())
+        {
+            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+        }
+        {
+            let audio = &mut self.audio;
+            let effects = &mut self.effects;
+            let terrain = &self.terrain;
+            self.session.start_local(cfg, at, |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })?;
+        }
+        self.hydrate_pack(at);
+        self.update_audio_listener(at);
+        self.bump_scene_revision();
+        Ok(())
+    }
+
+    fn set_active_map(&mut self, map: Option<dotaoss_proto::MapId>) {
+        if self.active_map_id == map {
+            return;
+        }
+        self.active_map_id = map;
+        if !self.custom_terrain {
+            self.terrain = TerrainGrid::default();
+            self.camera.reset_height();
+            self.hydrated.terrain_hydrated = false;
+            self.hydrated.terrain_failed = false;
+        }
+        self.hud.clear();
+        self.hydrated.hud_hydrated = false;
+        self.hydrated.hud_failed = false;
+        self.fog.invalidate();
+        self.bump_scene_revision();
+    }
+
     /// Reset the active network session back to a fresh `Phase::Offline` state while
     /// preserving mounted pack assets and hydrated menu UI.
     pub fn reset_network(&mut self, at: Instant) {
@@ -1268,6 +1404,7 @@ impl Client {
         self.modal_surface = None;
         self.last_active_surface = ActiveSurface::None;
         self.last_epoch = None;
+        self.active_map_id = None;
         self.initial_camera_framed = false;
         self.last_at = at;
         self.audio.clear();
@@ -2272,6 +2409,12 @@ impl Client {
                     }
                     self.input(at, Input::Connect { name, role })?;
                 }
+                menu::DashboardOutcome::LaunchDemo { hero } => {
+                    self.launch_demo(at, hero)?;
+                }
+                menu::DashboardOutcome::LaunchPractice { hero } => {
+                    self.launch_practice(at, hero)?;
+                }
                 menu::DashboardOutcome::LeaveAndDisconnect => {
                     self.input(at, Input::Leave)?;
                 }
@@ -2485,6 +2628,10 @@ impl Client {
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         self.flush_pending_scrub_seek(at)?;
+        let observed_map = self.session.snapshot(at).frame.as_ref().map(|f| f.map_id());
+        if observed_map.is_some() && observed_map != self.active_map_id {
+            self.set_active_map(observed_map);
+        }
         self.hydrate_pack(at);
         self.update_audio_listener(at);
         if self.audio.soundtrack.is_some() && self.audio.world_epoch.is_none() {
@@ -2764,9 +2911,9 @@ impl Client {
 
         let map_frame = {
             let app = self.session.app();
-            app.pack()
-                .zip(app.assets())
-                .and_then(|(pack, assets)| hydrate::ready_map_frame(pack, assets, app.descriptor()))
+            app.pack().zip(app.assets()).and_then(|(pack, assets)| {
+                hydrate::ready_map_frame(pack, assets, app.descriptor(), self.active_map_id)
+            })
         };
         let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
         let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
@@ -3149,7 +3296,9 @@ impl Client {
         let world_key = app
             .pack()
             .zip(app.assets())
-            .and_then(|(pack, assets)| hydrate::ready_world_link(pack, assets, app.descriptor()))
+            .and_then(|(pack, assets)| {
+                hydrate::ready_world_link(pack, assets, app.descriptor(), self.active_map_id)
+            })
             .map(ResidencyKey::from_link);
 
         let actors = match &snap.frame {
@@ -3170,10 +3319,9 @@ impl Client {
 
         self.camera.update_height(at, &self.terrain, hero_pos);
         let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
-        let lighting = app
-            .pack()
-            .zip(app.assets())
-            .and_then(|(pack, assets)| hydrate::ready_lighting(pack, assets, app.descriptor()));
+        let lighting = app.pack().zip(app.assets()).and_then(|(pack, assets)| {
+            hydrate::ready_lighting(pack, assets, app.descriptor(), self.active_map_id)
+        });
         let camera = self
             .camera
             .camera(at, self.viewport, &self.terrain, hero_pos)
@@ -3189,10 +3337,9 @@ impl Client {
             sample,
             fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         );
-        let ready_world = app
-            .pack()
-            .zip(app.assets())
-            .and_then(|(pack, assets)| hydrate::ready_world(pack, assets, app.descriptor()));
+        let ready_world = app.pack().zip(app.assets()).and_then(|(pack, assets)| {
+            hydrate::ready_world(pack, assets, app.descriptor(), self.active_map_id)
+        });
         if let (Some(env), Some(world)) = (render_view.environment.as_mut(), ready_world) {
             env.water_z = world.water_z.unwrap_or(0.0);
             env.sky_yaw_rad = world.sky_yaw_deg.to_radians();
@@ -3261,7 +3408,9 @@ impl Client {
         let [min_x, min_y, span_x, span_y] = app
             .pack()
             .zip(app.assets())
-            .and_then(|(pack, assets)| hydrate::ready_map_frame(pack, assets, app.descriptor()))
+            .and_then(|(pack, assets)| {
+                hydrate::ready_map_frame(pack, assets, app.descriptor(), self.active_map_id)
+            })
             .map(|f| f.minimap_bounds)?;
         if span_x <= 0 || span_y <= 0 || self.viewport[0] < 2 || self.viewport[1] < 2 {
             return None;

@@ -15,7 +15,7 @@ pub use crate::capture::{
     self, CaptureSession, CaptureSpec, FrameCapture, execute_capture, execute_capture_cached,
 };
 
-pub use dotaoss_proto::{Role, SlotId, Team};
+pub use dotaoss_proto::{HeroId, Role, SlotId, Team};
 
 pub use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Phase, Speed,
@@ -25,7 +25,10 @@ pub use gemdota2_engine::api::{
 #[cfg(feature = "snapshot")]
 pub use gemdota2_engine::api::Manual;
 
-pub use gemdota2_feed::{Match, MatchError, RecordingCompatibility, inspect_recording_preamble};
+pub use gemdota2_client::resolve_hero_name;
+pub use gemdota2_feed::{
+    LocalConfig, Match, MatchError, RecordingCompatibility, inspect_recording_preamble,
+};
 pub use gemdota2_render::Batching;
 pub use gemdota2_ui::{
     Pointer,

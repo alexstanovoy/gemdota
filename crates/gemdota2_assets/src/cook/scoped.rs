@@ -68,6 +68,7 @@ pub struct CookOptions {
     pub extra_items: BTreeSet<String>,
     pub include_all_units: bool,
     pub include_world: bool,
+    pub include_demo_map: bool,
     pub include_hud: bool,
     pub include_particles: bool,
     pub include_audio: bool,
@@ -86,6 +87,7 @@ impl CookOptions {
             extra_items: BTreeSet::new(),
             include_all_units: true,
             include_world: true,
+            include_demo_map: matches!(map, MapChoice::Dota),
             include_hud: true,
             include_particles: true,
             include_audio: true,
@@ -227,6 +229,7 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
         extra_items: summary.items.clone(),
         include_all_units: false,
         include_world: true,
+        include_demo_map: false,
         include_hud: true,
         include_particles: true,
         include_audio: true,
@@ -285,10 +288,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     digest_files.extend(loose_digest_files);
 
     // 1. Map / World + water flow map + cooked MapFrame & overview metadata.
+    let map_id = match options.map {
+        MapChoice::Dota => dotaoss_core::DOTA_ID.0,
+        MapChoice::Demo => dotaoss_core::DEMO_ID.0,
+    };
     let mut map_world = None;
     let mut water_flow = None;
     let mut map_frame = None;
     let mut map_overview = None;
+    let mut extra_maps: Vec<crate::MapAssets> = Vec::new();
     if options.include_world {
         let world_path = options.map.world_path();
         if install.contains(world_path) {
@@ -317,6 +325,69 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 let world_desc = install.world(world_path).ok();
                 map_frame = resolve_map_frame(&env, world_desc.as_ref(), map_overview.as_ref())
                     .map(|(frame, _)| frame);
+            }
+        }
+        // Embed secondary Hero Demo map assets inside `dota` packs so Main Menu -> Demo Hero
+        // switches cleanly to authentic `hero_demo_main` terrain, HeightField, and minimap.
+        if options.map == MapChoice::Dota && options.include_demo_map {
+            let demo_root = game_root.join("dota_addons/hero_demo");
+            let demo_vpk = demo_root.join("maps/hero_demo_main.vpk");
+            if demo_vpk.is_file() {
+                install.push_fallback_overlay_at(&demo_root, "maps/hero_demo_main.vpk")?;
+                install = install.overlay_dir(&demo_root)?;
+                digest_files.push(("hero_demo/maps/hero_demo_main.vpk".into(), demo_vpk));
+                for rel in [
+                    "resource/overviews/hero_demo_main.txt",
+                    "materials/overviews/hero_demo_main.vmat_c",
+                ] {
+                    let candidate = demo_root.join(rel);
+                    if candidate.is_file() {
+                        digest_files.push((format!("hero_demo/{rel}"), candidate));
+                    }
+                }
+                let demo_world_path = MapChoice::Demo.world_path();
+                if install.contains(demo_world_path) {
+                    let demo_overview_bytes =
+                        fs::read(demo_root.join("resource/overviews/hero_demo_main.txt")).ok();
+                    if let Some(bytes) = demo_overview_bytes.clone() {
+                        plan.set_overview(demo_world_path, bytes);
+                    }
+                    let demo_overview = read_map_overview(
+                        &install,
+                        demo_world_path,
+                        demo_overview_bytes.as_deref(),
+                    );
+                    let demo_world = plan.world(demo_world_path)?;
+                    let mut demo_water = None;
+                    let mut demo_frame = None;
+                    if let Ok(env) = install.world_environment(demo_world_path) {
+                        if let Some(flow) = env
+                            .zones
+                            .iter()
+                            .find_map(|zone| zone.water_flow_map.as_deref())
+                            && install.contains_resource(flow)
+                        {
+                            demo_water = Some(plan.texture(flow, Class::World, Role::Data)?);
+                        }
+                        let world_desc = install.world(demo_world_path).ok();
+                        demo_frame =
+                            resolve_map_frame(&env, world_desc.as_ref(), demo_overview.as_ref())
+                                .map(|(frame, _)| frame);
+                    }
+                    let demo_minimap = schedule_minimap(
+                        &install,
+                        demo_overview.as_ref(),
+                        &mut plan,
+                        &mut digest_files,
+                    )?;
+                    extra_maps.push(crate::MapAssets {
+                        map_id: dotaoss_core::DEMO_ID.0,
+                        world: demo_world,
+                        water_flow: demo_water,
+                        map_frame: demo_frame,
+                        minimap: demo_minimap,
+                    });
+                }
             }
         }
     }
@@ -878,9 +949,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let descriptor = Descriptor {
         identity: cooked.identity,
         graph: pack_graph,
+        map_id,
         map_world,
         water_flow,
         map_frame,
+        extra_maps,
         hud_layouts,
         hud_layout_manifest,
         fonts,

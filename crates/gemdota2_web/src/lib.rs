@@ -7,8 +7,9 @@ use gemdota2_assets::{
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, Gesture, HostCommand, HostEvent, HostTime, Input, Instant, Match,
+    AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
     MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
+    resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -81,6 +82,52 @@ impl WebClient {
             #[cfg(target_arch = "wasm32")]
             surface: None,
         })
+    }
+
+    /// Open an offline menu client ready for Main Menu, Hero Demo, local practice, or Direct Join.
+    pub fn open_menu(micros: u64) -> Result<WebClient, String> {
+        #[cfg(target_arch = "wasm32")]
+        log::init();
+        let host = HostTime::measured(Duration::from_micros(micros));
+        let mut clock = Clock::new(host);
+        let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
+        let mut presenter = Presenter::new(Match::network(), at, DEFAULT_SIZE);
+        presenter.set_menu_capabilities(MenuCapabilities::web());
+        Ok(WebClient {
+            clock,
+            last_micros: micros,
+            presenter,
+            pack: None,
+            #[cfg(target_arch = "wasm32")]
+            surface: None,
+        })
+    }
+
+    /// Launch an embedded in-browser Hero Demo match for `hero` (key, short slug, numeric ID,
+    /// or empty string for the default hero).
+    pub fn launch_demo(&mut self, hero: &str, micros: u64) -> Result<(), String> {
+        let hero_id = if hero.trim().is_empty() {
+            HeroId(0)
+        } else {
+            resolve_hero_name(hero).ok_or_else(|| format!("unknown hero: {hero}"))?
+        };
+        let at = self.stamp(micros)?;
+        self.presenter
+            .launch_demo(at, hero_id)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Launch an embedded in-browser solo local practice match for `hero`.
+    pub fn launch_practice(&mut self, hero: &str, micros: u64) -> Result<(), String> {
+        let hero_id = if hero.trim().is_empty() {
+            HeroId(0)
+        } else {
+            resolve_hero_name(hero).ok_or_else(|| format!("unknown hero: {hero}"))?
+        };
+        let at = self.stamp(micros)?;
+        self.presenter
+            .launch_practice(at, hero_id)
+            .map_err(|e| e.to_string())
     }
 
     /// Open an in-memory `.drp` recording in `"radiant"`, `"dire"`, or `"spectator"` perspective.
@@ -156,6 +203,7 @@ impl WebClient {
                     out.push("disconnect".to_owned());
                 }
                 HostCommand::SetPresentMode(_)
+                | HostCommand::SetFullscreen(_)
                 | HostCommand::Quit
                 | HostCommand::RefreshRecordings
                 | HostCommand::LaunchPractice

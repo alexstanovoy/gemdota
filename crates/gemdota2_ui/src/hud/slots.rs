@@ -252,7 +252,7 @@ impl Slots {
                 ui.set_visible(cell.host, n < abilities.len())?;
             }
             ui.toggle(self.bar, "FiveAbilities", abilities.len() == 5)?;
-            ui.toggle(self.bar, "SixAbilities", abilities.len() == 6)?;
+            ui.toggle(self.bar, "SixAbilities", abilities.len() >= 6)?;
             self.count = Some(abilities.len());
         }
         for (cell, fact) in self.abilities.iter_mut().zip(abilities) {

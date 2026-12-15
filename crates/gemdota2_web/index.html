@@ -6,36 +6,36 @@
 <title>DotaOSS</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; background: #0e1116; color: #e6edf3; font: 13px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; }
-  button, input[type="text"] { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; padding: 4px 8px; font: inherit; }
-  button:hover { background: #30363d; cursor: pointer; }
-  #stage { flex: 1; position: relative; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; }
-  canvas { width: 100%; height: 100%; display: block; }
-  #status { margin-left: auto; color: #8b949e; font-variant-numeric: tabular-nums; }
+  html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; background: #000; }
+  #canvas { width: 100vw; height: 100vh; display: block; outline: none; touch-action: none; }
+  #notice {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(10, 12, 16, 0.88);
+    color: #e6edf3;
+    font: 14px/1.5 system-ui, sans-serif;
+    text-align: center;
+  }
+  #notice.visible { display: flex; }
   #pump { position: fixed; width: 1px; height: 1px; pointer-events: none; animation: frame-pump 16ms linear infinite; }
   @keyframes frame-pump { from { opacity: 0.99; } to { opacity: 1; } }
 </style>
 </head>
 <body>
-<header>
-  <strong>DotaOSS</strong>
-  <label>File <input id="recordingFile" type="file" accept=".drp"></label>
-  <label>Pack URL <input id="packUrl" type="text" size="24" placeholder="/pack"></label>
-  <button id="loadBtn">Load</button>
-  <span id="status">Idle — choose a .drp file or pass ?replay=...&amp;pack=...</span>
-</header>
-<div id="stage">
-  <canvas id="canvas" width="1280" height="720"></canvas>
-  <div id="pump" aria-hidden="true"></div>
-</div>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<div id="notice" role="alert"></div>
+<div id="pump" aria-hidden="true"></div>
 <script type="module">
 import init, { WebClient } from "./pkg/gemdota2_web.js";
 import { bindWebClient, loadWebPack, toMicros } from "./client.js";
 
-const $ = id => document.getElementById(id);
-const canvas = $("canvas");
-const statusEl = $("status");
+const canvas = document.getElementById("canvas");
+const notice = document.getElementById("notice");
+const pump = document.getElementById("pump");
 
 let client = null;
 let host = null;
@@ -46,6 +46,16 @@ const stamp = ms => {
     if (ms > lastMs) lastMs = ms;
     return toMicros(lastMs);
 };
+
+function showNotice(text) {
+    notice.textContent = text;
+    notice.classList.add("visible");
+}
+
+function hideNotice() {
+    notice.classList.remove("visible");
+    notice.textContent = "";
+}
 
 function syncCanvasSize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -58,85 +68,84 @@ function syncCanvasSize() {
     }
 }
 
-async function openRecordingBytes(bytes, packBase, perspective, eventMs) {
-    if (host) {
-        host.close();
-        host = null;
+async function mountPack(packUrl, explicit) {
+    if (!packUrl) return null;
+    try {
+        const loader = await loadWebPack(client, packUrl);
+        host.setPackLoader(loader);
+        client.hydrate_pack(host.stamp(lastMs));
+        return loader;
+    } catch (err) {
+        if (explicit) throw err;
+        console.warn("Default pack unavailable:", err);
+        return null;
     }
-    if (client) {
-        client.free();
-        client = null;
-    }
+}
+
+async function boot(eventMs) {
+    const params = new URLSearchParams(window.location.search);
+    const replayUrl = params.get("replay");
+    const mode = (params.get("mode") ?? "").toLowerCase();
+    const hero = params.get("hero") ?? "";
+    const explicitPack = params.has("pack");
+    const packUrl = explicitPack ? (params.get("pack") ?? "") : "/pack";
+    const perspective = params.get("perspective") ?? "spectator";
+
     syncCanvasSize();
-    statusEl.textContent = "Opening recording...";
-    client = WebClient.open_recording(bytes, stamp(eventMs), perspective);
+    if (replayUrl) {
+        const resp = await fetch(replayUrl, { cache: "no-store" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${replayUrl}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        client = WebClient.open_recording(bytes, stamp(eventMs), perspective);
+    } else {
+        client = WebClient.open_menu(stamp(eventMs));
+    }
+
     await client.attach_canvas(canvas);
+    syncCanvasSize();
     client.resize(canvas.width, canvas.height);
     host = bindWebClient({ client, canvas });
-    if (packBase) {
-        statusEl.textContent = `Loading pack from ${packBase}...`;
-        const summary = await loadWebPack(client, packBase, p => {
-            statusEl.textContent = `Streaming pack shards ${p.loaded}/${p.total} (${p.failed} failed)...`;
-        });
-        host.setPackLoader(summary);
-        client.hydrate_pack(host.stamp(lastMs));
-        statusEl.textContent = `Pack ready: ${summary.loaded}/${summary.shards} shards`;
-    } else {
-        statusEl.textContent = client.phase();
-    }
-}
 
-async function loadFromParams(eventMs) {
-    const params = new URLSearchParams(window.location.search);
-    const url = params.get("replay");
-    const packUrl = params.get("pack") ?? "";
-    const side = params.get("perspective") ?? "spectator";
-    if (packUrl) $("packUrl").value = packUrl;
-    if (!url) return;
-    statusEl.textContent = `Fetching ${url}...`;
-    const resp = await fetch(url, { cache: "no-store" });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    await openRecordingBytes(bytes, packUrl, side, eventMs);
-}
-
-$("loadBtn").addEventListener("click", async event => {
-    try {
-        const file = $("recordingFile").files?.[0];
-        const packUrl = $("packUrl").value.trim();
-        if (file) {
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            await openRecordingBytes(bytes, packUrl, "spectator", event.timeStamp);
+    const loader = await mountPack(packUrl, explicitPack);
+    if (!replayUrl && (mode === "demo" || mode === "practice")) {
+        if (mode === "demo") {
+            client.launch_demo(hero, host.stamp(lastMs));
         } else {
-            await loadFromParams(event.timeStamp);
+            client.launch_practice(hero, host.stamp(lastMs));
         }
-    } catch (err) {
-        statusEl.textContent = `Error: ${err}`;
+        if (loader) {
+            const pending = loader.pumpNeeded();
+            if (pending) await pending;
+            client.hydrate_pack(host.stamp(lastMs));
+        }
     }
-});
+    hideNotice();
+}
 
+const resizeObserver = new ResizeObserver(() => syncCanvasSize());
+resizeObserver.observe(canvas);
 window.addEventListener("resize", syncCanvasSize);
 
-$("pump").addEventListener("animationiteration", event => {
+pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
         host.present(event.timeStamp);
     } catch (err) {
-        statusEl.textContent = `Render error: ${err}`;
+        console.error("Render error:", err);
     }
 });
 
 window.addEventListener("load", async event => {
     try {
         if (!navigator.gpu) {
-            statusEl.textContent = "WebGPU unavailable in this browser";
+            showNotice("WebGPU is unavailable in this browser.");
             return;
         }
         await init();
         ready = true;
-        await loadFromParams(event.timeStamp);
+        await boot(event.timeStamp);
     } catch (err) {
-        statusEl.textContent = `Init error: ${err}`;
+        showNotice(`Failed to initialize: ${err}`);
     }
 });
 </script>

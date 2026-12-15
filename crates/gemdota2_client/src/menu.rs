@@ -5,7 +5,7 @@ use crate::{
     audio::AudioStage,
     hud::{DetectedOffscreen, OffscreenAvailability, UiSurface},
 };
-use dotaoss_proto::{Fixed, Role};
+use dotaoss_proto::{Fixed, HeroId, Role};
 use gemdota2_assets::{Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
@@ -139,6 +139,7 @@ pub enum HostCommand {
         perspective: Perspective,
     },
     SetPresentMode(PresentModeSetting),
+    SetFullscreen(bool),
     Quit,
 }
 
@@ -148,6 +149,8 @@ pub enum DashboardOutcome {
     None,
     ResetOffline,
     ResetAndConnect { name: String, role: Role },
+    LaunchDemo { hero: HeroId },
+    LaunchPractice { hero: HeroId },
     LeaveAndDisconnect,
 }
 
@@ -780,6 +783,20 @@ impl MenuStage {
             .map_err(|e| ClientError::Ui(format!("settings scroll: {e:?}")))?;
         settings.ui.flush();
         Ok(true)
+    }
+
+    #[must_use]
+    pub fn player_name(&self) -> &str {
+        &self.player_name
+    }
+
+    #[must_use]
+    pub fn selected_hero_id(&self) -> Option<HeroId> {
+        let idx = self.selected_hero?;
+        let (dash, _) = self.dashboard.as_ref()?;
+        let ui_id = dash.hero_id(idx)?;
+        let raw = u16::try_from(ui_id.get().checked_sub(1)?).ok()?;
+        Some(HeroId(raw))
     }
 
     pub fn drain_commands(&mut self) -> Vec<HostCommand> {
@@ -1668,6 +1685,9 @@ impl MenuStage {
                                     .or(opt_panel.name.as_deref())
                                     .map(str::to_owned)
                             {
+                                if entry.name == "DisplayModeDropDown" {
+                                    self.push_command(HostCommand::SetFullscreen(val != "window"));
+                                }
                                 self.settings_store.dropdowns.insert(entry.name, val);
                             }
                             self.sync_settings_values(camera, audio, keys)?;
@@ -1945,7 +1965,15 @@ impl MenuStage {
                     self.bump_dashboard_revision();
                 }
             }
-            MenuAction::DemoHero | MenuAction::LaunchLocal => {
+            MenuAction::DemoHero => {
+                let hero = self
+                    .selected_hero_id()
+                    .unwrap_or(dotaoss_core::HEROES[0].id);
+                self.status_message = None;
+                self.status_is_error = false;
+                return Ok(DashboardOutcome::LaunchDemo { hero });
+            }
+            MenuAction::LaunchLocal => {
                 if let Some(addr) = self.capabilities.local_server_address.clone() {
                     self.status_message = None;
                     self.status_is_error = false;
@@ -1958,12 +1986,13 @@ impl MenuStage {
                         name: self.player_name.clone(),
                         role: Role::Player,
                     });
-                } else {
-                    self.set_notice(
-                        "Local server unavailable: start dotaoss_server and pass --local-server ADDR",
-                        true,
-                    );
                 }
+                let hero = self
+                    .selected_hero_id()
+                    .unwrap_or(dotaoss_core::HEROES[0].id);
+                self.status_message = None;
+                self.status_is_error = false;
+                return Ok(DashboardOutcome::LaunchPractice { hero });
             }
             MenuAction::LobbiesTab(tab) => {
                 self.set_dashboard_view(DashboardView::Lobbies(tab));
@@ -1992,10 +2021,12 @@ impl MenuStage {
                 } else if self.capabilities.local_server_address.is_some() {
                     self.push_command(HostCommand::LaunchPractice);
                 } else {
-                    self.set_notice(
-                        "Local server unavailable: start dotaoss_server and pass --local-server ADDR",
-                        true,
-                    );
+                    let hero = self
+                        .selected_hero_id()
+                        .unwrap_or(dotaoss_core::HEROES[0].id);
+                    self.status_message = None;
+                    self.status_is_error = false;
+                    return Ok(DashboardOutcome::LaunchPractice { hero });
                 }
             }
             MenuAction::RefreshLobbies => {

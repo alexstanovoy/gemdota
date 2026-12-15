@@ -322,12 +322,21 @@ pub fn sprite_renderer_info(
 }
 
 #[must_use]
+pub fn active_map_assets(
+    descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
+) -> Option<gemdota2_assets::MapAssets> {
+    descriptor?.map_assets(active_map.map(|m| m.0))
+}
+
+#[must_use]
 pub fn ready_world_link(
     pack: &Pack,
     assets: &Assets,
     descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<Link<World>> {
-    if let Some(link) = descriptor.and_then(|d| d.map_world)
+    if let Some(link) = active_map_assets(descriptor, active_map).map(|m| m.world)
         && let Some(key) = pack.key(link)
         && matches!(assets.get(key), AssetState::Ready(_))
     {
@@ -341,10 +350,10 @@ pub fn ready_world<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
     descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a World> {
-    let key = descriptor
-        .and_then(|d| d.map_world)
-        .and_then(|link| pack.key(link))
+    let key = active_map_assets(descriptor, active_map)
+        .and_then(|m| pack.key(m.world))
         .or_else(|| pack.keys::<World>().next())?;
     match assets.get(key) {
         AssetState::Ready(world) => Some(world),
@@ -357,8 +366,9 @@ pub fn ready_water_flow(
     pack: &Pack,
     assets: &Assets,
     descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<Link<Texture>> {
-    let link = descriptor?.water_flow?;
+    let link = active_map_assets(descriptor, active_map)?.water_flow?;
     let key = pack.key(link)?;
     matches!(assets.get(key), AssetState::Ready(_)).then_some(link)
 }
@@ -368,8 +378,11 @@ pub fn ready_lighting<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
     descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a WorldLighting> {
-    ready_world(pack, assets, descriptor)?.lighting.as_ref()
+    ready_world(pack, assets, descriptor, active_map)?
+        .lighting
+        .as_ref()
 }
 
 #[must_use]
@@ -377,10 +390,11 @@ pub fn ready_map_frame(
     pack: &Pack,
     assets: &Assets,
     descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<MapFrame> {
-    descriptor
-        .and_then(|d| d.map_frame)
-        .or_else(|| ready_world(pack, assets, descriptor)?.map_frame)
+    active_map_assets(descriptor, active_map)
+        .and_then(|m| m.map_frame)
+        .or_else(|| ready_world(pack, assets, descriptor, active_map)?.map_frame)
 }
 
 #[must_use]
@@ -388,8 +402,11 @@ pub fn ready_heightfield<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
     descriptor: Option<&Descriptor>,
+    active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a HeightField> {
-    ready_world(pack, assets, descriptor)?.heightfield.as_ref()
+    ready_world(pack, assets, descriptor, active_map)?
+        .heightfield
+        .as_ref()
 }
 
 /// Normalize a Panorama image URI (`s2r://`, `file://`, `{images}/...png`) to its cooked `.vtex_c` path.
@@ -631,7 +648,26 @@ pub fn build_hud_from_pack(
             return None;
         }
     };
-    build_hud_with_shared(pack, assets, desc, &shared, viewport, at, errors)
+    build_hud_with_shared(
+        pack,
+        assets,
+        desc,
+        &shared,
+        HudBuildContext {
+            active_map: None,
+            viewport,
+            at,
+        },
+        errors,
+    )
+}
+
+/// Parameters controlling stock Panorama HUD mounting for an active map and viewport.
+#[derive(Clone, Copy, Debug)]
+pub struct HudBuildContext {
+    pub active_map: Option<dotaoss_proto::MapId>,
+    pub viewport: [u32; 2],
+    pub at: Instant,
 }
 
 /// Mount the stock Panorama HUD reusing pre-parsed `PanoramaShared` metadata.
@@ -640,18 +676,23 @@ pub fn build_hud_with_shared(
     assets: &Assets,
     desc: &Descriptor,
     shared: &PanoramaShared,
-    viewport: [u32; 2],
-    at: Instant,
+    ctx: HudBuildContext,
     errors: &mut HydrationErrors,
 ) -> Option<BuiltHud> {
+    let HudBuildContext {
+        active_map,
+        viewport,
+        at,
+    } = ctx;
     let mut local_errors = shared.errors;
     let saw_pending = Cell::new(false);
+    let map_assets = active_map_assets(Some(desc), active_map);
 
-    // If the descriptor omits map_frame, wait for the World shard before capturing minimap_bounds.
-    if desc.map_frame.is_none()
-        && let Some(world_key) = desc
-            .map_world
-            .and_then(|link| pack.key(link))
+    // If the active map omits map_frame, wait for the World shard before capturing minimap_bounds.
+    if map_assets.as_ref().and_then(|m| m.map_frame).is_none()
+        && let Some(world_key) = map_assets
+            .as_ref()
+            .and_then(|m| pack.key(m.world))
             .or_else(|| pack.keys::<World>().next())
         && matches!(assets.get(world_key), AssetState::Pending)
     {
@@ -719,7 +760,11 @@ pub fn build_hud_with_shared(
         }
     }
 
-    let minimap = match desc.hud_art.minimap {
+    let minimap_link = map_assets
+        .as_ref()
+        .and_then(|m| m.minimap)
+        .or(desc.hud_art.minimap);
+    let minimap = match minimap_link {
         Some(link) => register_texture(link).ok()?,
         None => None,
     };
@@ -756,7 +801,7 @@ pub fn build_hud_with_shared(
         )
     };
     let mut match_hud = if !desc.shop_catalog.categories.is_empty() {
-        match MatchHud::with_shop(make_stock(), 6, 8, &desc.shop_catalog, |id| {
+        match MatchHud::with_shop(make_stock(), 8, 8, &desc.shop_catalog, |id| {
             item_icons.get(&id).cloned()
         }) {
             Ok(hud) => hud,
@@ -770,7 +815,7 @@ pub fn build_hud_with_shared(
             }
         }
     } else {
-        match Hud::with_history(make_stock(), 6, &[], 8) {
+        match Hud::with_history(make_stock(), 8, &[], 8) {
             Ok(hud) => MatchHud::new(hud),
             Err(_) => {
                 if saw_pending.get() {
@@ -786,7 +831,8 @@ pub fn build_hud_with_shared(
         return None;
     }
 
-    let map_bounds = ready_map_frame(pack, assets, Some(desc)).map(|f| f.minimap_bounds);
+    let map_bounds =
+        ready_map_frame(pack, assets, Some(desc), active_map).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
     match_hud.set_minimap_sprites(minimap_sprites);

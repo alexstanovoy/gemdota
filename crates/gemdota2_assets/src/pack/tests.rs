@@ -152,7 +152,7 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         );
     }
 
-    for old_ver in 1_u16..=7_u16 {
+    for old_ver in 1_u16..=8_u16 {
         let mut desc_old = b"GD2DESC\0".to_vec();
         old_ver.write(&mut desc_old);
         desc_old.extend(blake3::hash(&desc_old).as_bytes());
@@ -160,7 +160,7 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
         assert_eq!(
             desc_err.to_string(),
-            format!("descriptor schema {old_ver}, expected 8")
+            format!("descriptor schema {old_ver}, expected 9")
         );
     }
 }
@@ -371,9 +371,11 @@ fn pack_v8_wire_schema_roundtrip() {
     let desc = Descriptor {
         identity: identity(),
         graph: pack.graph(),
+        map_id: 0,
         map_world: Some(world_link),
         water_flow: None,
         map_frame: Some(map_frame),
+        extra_maps: Vec::new(),
         hud_layouts: Vec::new(),
         hud_layout_manifest: Vec::new(),
         fonts: Vec::new(),

@@ -302,6 +302,12 @@ impl World {
         }
     }
 
+    pub(crate) fn hero_entity(&self, seat: SlotId) -> Option<EntityId> {
+        let view = &self.records.back()?.view;
+        let id = view.player(seat)?.unit?;
+        view.units.iter().any(|u| u.id == id).then_some(id)
+    }
+
     pub(crate) fn slot_for_team(&self, team: Team, preferred: Option<SlotId>) -> Option<SlotId> {
         let latest = &self.records.back()?.view;
         if let Some(slot) = preferred

@@ -199,6 +199,9 @@ def thin_hosts(name, path, text):
 
 ALLOWED_WEB_EXPORTS = {
     "new",
+    "open_menu",
+    "launch_demo",
+    "launch_practice",
     "open_recording",
     "incoming",
     "outgoing",

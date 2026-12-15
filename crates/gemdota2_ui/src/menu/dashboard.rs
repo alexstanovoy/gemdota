@@ -262,6 +262,7 @@ pub enum MenuAction {
 }
 
 struct MountedHero {
+    id: crate::hud::HeroId,
     attribute: Attribute,
     name: LocKey,
     display_lower: String,
@@ -804,6 +805,11 @@ impl Dashboard {
         Self::mount_with_heroes(stock, browser_capacity, &[])
     }
 
+    #[must_use]
+    pub fn hero_id(&self, index: usize) -> Option<crate::hud::HeroId> {
+        self.heroes.get(index).map(|h| h.id)
+    }
+
     pub fn mount_with_heroes(
         mut stock: Stock<'_>,
         browser_capacity: u16,
@@ -914,6 +920,7 @@ impl Dashboard {
             let display_lower = ui.locale.get(&hero.name).unwrap_or_default().to_lowercase();
             controls.bind(&mut ui, panel, MenuAction::SelectHero(idx as u16), 0)?;
             heroes.push(MountedHero {
+                id: hero.id,
                 attribute: hero.attribute,
                 name: hero.name.clone(),
                 display_lower,

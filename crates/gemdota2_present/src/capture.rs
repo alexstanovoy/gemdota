@@ -850,12 +850,13 @@ impl SceneSignature {
         let (pack_graph, pack_ready_count, has_world, desc_world, water_flow) =
             if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
                 let desc = app.descriptor();
+                let active_map = client.active_map_id();
                 (
                     Some(pack.graph()),
                     assets.census().ready,
-                    gemdota2_client::hydrate::ready_world(pack, assets, desc).is_some(),
-                    desc.and_then(|d| d.map_world),
-                    gemdota2_client::hydrate::ready_water_flow(pack, assets, desc),
+                    gemdota2_client::hydrate::ready_world(pack, assets, desc, active_map).is_some(),
+                    gemdota2_client::hydrate::active_map_assets(desc, active_map).map(|m| m.world),
+                    gemdota2_client::hydrate::ready_water_flow(pack, assets, desc, active_map),
                 )
             } else {
                 (None, 0, false, None, None)

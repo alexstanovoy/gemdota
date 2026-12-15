@@ -813,6 +813,11 @@ impl<S: SessionPort> ClientApp<S> {
                 } else {
                     self.selected = self.selected.filter(|id| world.still_visible(*id));
                 }
+                if self.selected.is_none()
+                    && let Some(seat) = self.session.authority().seat
+                {
+                    self.selected = world.hero_entity(seat);
+                }
                 for record in new_kills {
                     if self.kills.len() == KILL_FEED_HISTORY {
                         self.kills.pop_front();

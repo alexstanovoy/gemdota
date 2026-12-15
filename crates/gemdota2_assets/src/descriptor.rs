@@ -10,7 +10,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 8;
+pub const DESCRIPTOR_VERSION: u16 = 9;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -318,6 +318,23 @@ pub struct NamedParticle {
 }
 wire!(NamedParticle { path, set });
 
+/// Cooked per-map world, water flow, spatial bounds, and minimap assets keyed by `MapId::0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapAssets {
+    pub map_id: u16,
+    pub world: Link<World>,
+    pub water_flow: Option<Link<Texture>>,
+    pub map_frame: Option<MapFrame>,
+    pub minimap: Option<Link<Texture>>,
+}
+wire!(MapAssets {
+    map_id,
+    world,
+    water_flow,
+    map_frame,
+    minimap
+});
+
 /// Verified pack entrypoint metadata binding a cooked `Pack` index graph and
 /// its root world, map spatial frame, HUD, shop, keymap, specials, fonts,
 /// locales, audio, appearances, portrait defaults, scene worlds, and particle resources.
@@ -325,9 +342,13 @@ wire!(NamedParticle { path, set });
 pub struct Descriptor {
     pub identity: Identity,
     pub graph: [u8; 32],
+    pub map_id: u16,
     pub map_world: Option<Link<World>>,
     pub water_flow: Option<Link<Texture>>,
     pub map_frame: Option<MapFrame>,
+    /// Additional playable maps cooked alongside the primary map (e.g. `MapId::Demo`
+    /// embedded inside a `dota` pack for seamless Main Menu -> Demo Hero launching).
+    pub extra_maps: Vec<MapAssets>,
     pub hud_layouts: Vec<String>,
     /// Resolved `tag -> layout_path` manifest cooked from the full Panorama closure
     /// (including aliases where tag name differs from layout root element name).
@@ -357,9 +378,11 @@ pub struct Descriptor {
 wire!(Descriptor {
     identity,
     graph,
+    map_id,
     map_world,
     water_flow,
     map_frame,
+    extra_maps,
     hud_layouts,
     hud_layout_manifest,
     fonts,
@@ -379,6 +402,31 @@ wire!(Descriptor {
 });
 
 impl Descriptor {
+    /// Resolve cooked world/water/frame/minimap assets for `map_id`, checking `extra_maps`
+    /// first and falling back to the primary map entry.
+    #[must_use]
+    pub fn map_assets(&self, map_id: Option<u16>) -> Option<MapAssets> {
+        if let Some(target) = map_id
+            && let Some(entry) = self.extra_maps.iter().find(|m| m.map_id == target)
+        {
+            return Some(entry.clone());
+        }
+        Some(MapAssets {
+            map_id: self.map_id,
+            world: self.map_world?,
+            water_flow: self.water_flow,
+            map_frame: self.map_frame,
+            minimap: self.hud_art.minimap,
+        })
+    }
+
+    /// Whether this pack explicitly contains cooked world assets for `map_id`.
+    #[must_use]
+    pub fn has_map(&self, map_id: u16) -> bool {
+        (self.map_world.is_some() && self.map_id == map_id)
+            || self.extra_maps.iter().any(|m| m.map_id == map_id)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = MAGIC.to_vec();
         DESCRIPTOR_VERSION.write(&mut bytes);
@@ -430,6 +478,14 @@ impl Descriptor {
         }
         if let Some(frame) = &self.map_frame {
             frame.validate()?;
+        }
+        if self.extra_maps.len() > 16 {
+            return Err(Error::Limit("extra maps"));
+        }
+        for entry in &self.extra_maps {
+            if let Some(frame) = &entry.map_frame {
+                frame.validate()?;
+            }
         }
         if let Some(portrait) = &self.default_portrait {
             let _ = portrait.validate()?;

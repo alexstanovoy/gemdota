@@ -51,6 +51,7 @@ pub fn cook_cache_key_with(
         extra_items,
         include_all_units,
         include_world,
+        include_demo_map,
         include_hud,
         include_particles,
         include_audio,
@@ -90,6 +91,7 @@ pub fn cook_cache_key_with(
     hasher.update(&[
         u8::from(*include_all_units),
         u8::from(*include_world),
+        u8::from(*include_demo_map),
         u8::from(*include_hud),
         u8::from(*include_particles),
         u8::from(*include_audio),

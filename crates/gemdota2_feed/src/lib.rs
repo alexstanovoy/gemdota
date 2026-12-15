@@ -1,9 +1,12 @@
 #![deny(clippy::float_arithmetic)]
 //! Adapter for dotaoss's session and replay APIs. Socket and replay code in that
 //! dependency must stay out of the engine's feature graph.
+mod local;
 mod replay;
 #[cfg(feature = "snapshot")]
 pub mod synthetic;
+
+pub use local::LocalConfig;
 
 use dotaoss_client::{
     Ingested, IssueError, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, SubmitError,
@@ -81,6 +84,7 @@ pub enum MatchError {
     App(AppError<Fault>),
     World(WorldError),
     Io(String),
+    Local(String),
     NoMatchStart,
     NoOpeningSnapshot,
     WrongLink,
@@ -101,6 +105,7 @@ impl std::fmt::Display for MatchError {
             Self::App(err) => write!(f, "app: {err:?}"),
             Self::World(err) => write!(f, "world: {err:?}"),
             Self::Io(msg) => write!(f, "replay I/O: {msg}"),
+            Self::Local(msg) => write!(f, "local match: {msg}"),
             Self::NoMatchStart => f.write_str("replay missing MatchStart record"),
             Self::NoOpeningSnapshot => f.write_str("replay missing opening snapshot"),
             Self::WrongLink => f.write_str("network frame delivered to non-network match"),
@@ -589,6 +594,7 @@ enum Link {
         preamble_verified: bool,
     },
     Recording(Box<replay::Recording>),
+    Local(Box<local::LocalSession>),
 }
 
 /// Non-generic unified live & recorded match transport feeding one `ClientApp<Session>`.
@@ -638,6 +644,30 @@ impl Match {
         })
     }
 
+    /// Start a standalone embedded in-process match (`Hero Demo` or solo practice)
+    /// feeding the exact same `ServerMsg -> Session -> ClientApp` pipeline.
+    pub fn local(cfg: LocalConfig, at: Instant) -> Result<Self, MatchError> {
+        let mut app = ClientApp::new(Session::network());
+        let session = local::LocalSession::open(&mut app, cfg, at, &mut |_| {})?;
+        Ok(Self {
+            app,
+            link: Link::Local(Box::new(session)),
+        })
+    }
+
+    /// Replace the active session with an embedded local match while preserving any
+    /// mounted `Pack` and decoded shards inside `ClientApp`.
+    pub fn start_local(
+        &mut self,
+        cfg: LocalConfig,
+        at: Instant,
+        mut on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), MatchError> {
+        let session = local::LocalSession::open(&mut self.app, cfg, at, &mut on_tick)?;
+        self.link = Link::Local(Box::new(session));
+        Ok(())
+    }
+
     pub fn input(&mut self, at: Instant, input: Input) -> Result<(), MatchError> {
         self.input_with(at, input, |_| {})
     }
@@ -656,8 +686,15 @@ impl Match {
         {
             self.advance(at, &mut on_tick)?;
         }
+        if matches!(self.link, Link::Local(_)) && matches!(input, Input::Leave) {
+            self.reset_network();
+            return Ok(());
+        }
         self.app.push_input(at, input)?;
         self.app.advance_to(at, &mut on_tick)?;
+        if let Link::Local(local) = &mut self.link {
+            local.drain_outgoing(&mut self.app);
+        }
         self.service_reposition(at, &mut on_tick)
     }
 
@@ -729,15 +766,24 @@ impl Match {
     ) -> Result<(), MatchError> {
         self.app.advance_to(at, &mut on_tick)?;
         self.service_reposition(at, &mut on_tick)?;
-        if let Link::Recording(recording) = &mut self.link
-            && let Some(horizon) = self.app.horizon(at)?
-        {
-            recording.advance_to(&mut self.app, at, horizon.index(), &mut on_tick)?;
+        match &mut self.link {
+            Link::Recording(recording) => {
+                if let Some(horizon) = self.app.horizon(at)? {
+                    recording.advance_to(&mut self.app, at, horizon.index(), &mut on_tick)?;
+                }
+            }
+            Link::Local(local) => {
+                local.advance(&mut self.app, at, &mut on_tick)?;
+            }
+            Link::Network { .. } => {}
         }
         Ok(())
     }
 
     pub fn next_outgoing_frame(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
+        if matches!(self.link, Link::Local(_)) {
+            return Ok(None);
+        }
         if let Link::Network { preamble_sent, .. } = &mut self.link
             && !*preamble_sent
         {

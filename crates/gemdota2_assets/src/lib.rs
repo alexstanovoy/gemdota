@@ -30,7 +30,7 @@ pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, Missin
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
 pub use descriptor::{
-    AbilityFxParams, AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, HeroScriptMeta,
+    AbilityFxParams, AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, HeroScriptMeta, MapAssets,
     NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
 };
 pub use hud::{
