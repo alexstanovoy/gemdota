@@ -39,7 +39,7 @@ thiserror = { workspace = true, features = ["std"] }
 png = { workspace = true, optional = true }
 texture2ddecoder = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, features = ["std"], optional = true }
-heatel = { workspace = true, optional = true }
+heatel = { workspace = true, optional = true, features = ["world", "panorama", "particle", "talker", "physics", "shader", "locate"] }
 heatel_dota = { workspace = true, optional = true }
 ruzstd = { workspace = true, features = ["std"], optional = true }
 ctt-astcenc = { workspace = true, optional = true }

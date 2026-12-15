@@ -14,10 +14,11 @@ deterministic-render = []
 
 [dependencies]
 glam = { workspace = true, features = ["std"] }
-heatel.workspace = true
+heatel = { workspace = true, features = ["anim", "face", "kv", "sound"] }
 libm.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 bytemuck.workspace = true
+heatel = { workspace = true, features = ["model", "texture", "vpk", "locate"] }
 pollster.workspace = true
 wgpu = { workspace = true, features = ["std", "wgsl", "vulkan"] }

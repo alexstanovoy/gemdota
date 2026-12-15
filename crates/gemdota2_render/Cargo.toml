@@ -68,7 +68,7 @@ crate-type = ["cdylib"]
 required-features = ["fixture"]
 
 [dev-dependencies]
-heatel.workspace = true
+heatel = { workspace = true, features = ["world", "panorama", "particle", "locate"] }
 postcard = { workspace = true, features = ["alloc"] }
 serde_bytes = { workspace = true, features = ["std"] }
 

@@ -13,5 +13,8 @@ deterministic-render = []
 
 [dependencies]
 libm.workspace = true
-heatel.workspace = true
+heatel = { workspace = true, features = ["anim", "face", "kv", "panorama", "sound", "talker"] }
 nanomp3 = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+heatel = { workspace = true, features = ["vpk", "locate"] }

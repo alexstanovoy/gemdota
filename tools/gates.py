@@ -34,6 +34,10 @@ PRODUCT_DENY = {
     "heatel_dota",
     "gemdota2_testkit",
     "gemdota2_e2e",
+    "png",
+    "texture2ddecoder",
+    "meshoptimizer-rs",
+    "serde_json",
 }
 PORTABLE_MATH_METHODS = (
     "powf",

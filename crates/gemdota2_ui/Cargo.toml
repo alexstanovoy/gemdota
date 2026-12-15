@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 gemdota2_gpu_types.workspace = true
-heatel.workspace = true
+heatel = { workspace = true, features = ["kv", "panorama"] }
 harfrust = { workspace = true, features = ["std"] }
 read-fonts = { workspace = true, features = ["std"] }
 skrifa = { workspace = true, features = ["std"] }
@@ -22,4 +22,5 @@ unicode-segmentation.workspace = true
 unicode-script.workspace = true
 
 [dev-dependencies]
+heatel = { workspace = true, features = ["vpk", "texture", "locate"] }
 heatel_dota.workspace = true

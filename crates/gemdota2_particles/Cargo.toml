@@ -15,7 +15,7 @@ deterministic-render = ["compute"]
 
 [dependencies]
 gemdota2_gpu_types.workspace = true
-heatel = { workspace = true, features = ["serde"] }
+heatel = { workspace = true, features = ["particle", "serde"] }
 glam = { workspace = true, features = ["std", "serde"] }
 libm.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
@@ -26,6 +26,7 @@ wgpu = { workspace = true, features = ["std", "wgsl"], optional = true }
 wgpu = { workspace = true, features = ["vulkan", "metal", "dx12"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+heatel = { workspace = true, features = ["anim", "texture", "vpk", "locate"] }
 pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
