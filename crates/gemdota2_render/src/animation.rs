@@ -1,9 +1,9 @@
 //! The animation lane owns the clip words, program and math. Its compute
 //! destination is the very buffer read by the shadow and surface vertices.
 use crate::{
-    Delta, Epoch, Error, GameMicros, InstanceId, Renderer, device::RenderDevice, gpu::GpuBone,
+    Delta, Epoch, Error, GameTime, InstanceId, Renderer, device::RenderDevice, gpu::GpuBone,
 };
-use gemdota2_anim::{Animator, GameTime, gpu};
+use gemdota2_anim::{Animator, gpu};
 use wgpu::{BufferUsages as U, util::DeviceExt};
 
 const _: () = assert!(size_of::<gpu::Bone>() == size_of::<GpuBone>());
@@ -24,8 +24,8 @@ pub(crate) struct Animation {
     state: wgpu::Buffer,
     wearable: Option<WearablePass>,
     template: [u32; 4],
-    window: std::ops::RangeInclusive<GameMicros>,
-    previous: Option<GameMicros>,
+    window: std::ops::RangeInclusive<GameTime>,
+    previous: Option<GameTime>,
     owners: Vec<InstanceId>,
     pub bytes: u64,
 }
@@ -46,7 +46,7 @@ impl Renderer {
 
     /// Whether the currently installed GPU animation program accepts `time`.
     #[must_use]
-    pub fn animation_accepts(&self, time: GameMicros) -> bool {
+    pub fn animation_accepts(&self, time: GameTime) -> bool {
         self.animation
             .as_ref()
             .is_some_and(|a| a.window.contains(&time))
@@ -58,7 +58,7 @@ impl Renderer {
     pub fn set_animation(
         &mut self,
         epoch: Epoch,
-        first: GameMicros,
+        first: GameTime,
         actors: &[(InstanceId, &Animator<'_>)],
     ) -> Result<(), Error> {
         self.set_animation_with_wearables(epoch, first, actors, &[])
@@ -69,7 +69,7 @@ impl Renderer {
     pub fn set_animation_with_wearables(
         &mut self,
         epoch: Epoch,
-        first: GameMicros,
+        first: GameTime,
         actors: &[(InstanceId, &Animator<'_>)],
         wearables: &[WearableMerge<'_>],
     ) -> Result<(), Error> {
@@ -88,7 +88,7 @@ impl Renderer {
         for &(id, animator) in actors {
             let (base, count) = self.state.palette_range(id)?;
             if animator
-                .state(GameTime(first.get()))
+                .state(first)
                 .ok_or(Error::Time)?
                 .graph()
                 .bind_pose()
@@ -138,13 +138,10 @@ impl Renderer {
 
         let mut batch = gpu::Batch::default();
         batch.update(&inputs).map_err(Error::Animation)?;
-        let template = batch
-            .sample(GameTime(first.get()))
-            .map_err(Error::Animation)?;
+        let template = batch.sample(first).map_err(Error::Animation)?;
         // The batch borrows the animators, whereas the GPU program outlives
         // them. Retain its validated time range directly from `Batch::window()`.
         let (_, last) = batch.window().ok_or(Error::Animation(gpu::Error::Empty))?;
-        let last = last.0;
         let data_bytes = bytemuck::cast_slice(batch.assets());
         let state_bytes = bytemuck::cast_slice(batch.instances());
         let links_bytes: &[u8] = bytemuck::cast_slice(&merge_links);
@@ -207,7 +204,7 @@ impl Renderer {
             state,
             wearable,
             template,
-            window: first..=GameMicros::new(last),
+            window: first..=last,
             previous: None,
             bytes,
             owners,
@@ -255,7 +252,7 @@ impl Animation {
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        time: GameMicros,
+        time: GameTime,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<bool, Error> {
         if !self.window.contains(&time) {
@@ -265,8 +262,9 @@ impl Animation {
             return Ok(false);
         }
         let mut stamp = self.template;
-        stamp[0] = time.get() as u32;
-        stamp[1] = (time.get() >> 32) as u32;
+        let micros = time.micros();
+        stamp[0] = micros as u32;
+        stamp[1] = (micros >> 32) as u32;
         queue.write_buffer(&self.sample, 0, bytemuck::bytes_of(&stamp));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

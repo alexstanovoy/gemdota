@@ -152,7 +152,7 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         );
     }
 
-    for old_ver in 1_u16..=9_u16 {
+    for old_ver in 1_u16..crate::DESCRIPTOR_VERSION {
         let mut desc_old = b"GD2DESC\0".to_vec();
         old_ver.write(&mut desc_old);
         desc_old.extend(blake3::hash(&desc_old).as_bytes());
@@ -160,7 +160,10 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
         assert_eq!(
             desc_err.to_string(),
-            format!("descriptor schema {old_ver}, expected 10")
+            format!(
+                "descriptor schema {old_ver}, expected {}",
+                crate::DESCRIPTOR_VERSION
+            )
         );
     }
 }
@@ -371,11 +374,14 @@ fn pack_v8_wire_schema_roundtrip() {
     let desc = Descriptor {
         identity: identity(),
         graph: pack.graph(),
-        map_id: 0,
-        map_world: Some(world_link),
-        water_flow: None,
-        map_frame: Some(map_frame),
-        extra_maps: Vec::new(),
+        primary_map_id: 0,
+        maps: vec![crate::MapAssets {
+            map_id: 0,
+            world: world_link,
+            water_flow: None,
+            map_frame: Some(map_frame),
+            minimap: Some(tex_link),
+        }],
         hud_layouts: Vec::new(),
         hud_layout_manifest: Vec::new(),
         fonts: Vec::new(),
@@ -445,6 +451,13 @@ fn pack_v8_wire_schema_roundtrip() {
     };
     let decoded_desc = Descriptor::decode(&desc.encode()).unwrap();
     assert_eq!(decoded_desc, desc);
+    assert!(decoded_desc.map_assets(Some(999)).is_none());
+    let mut dup_desc = desc.clone();
+    dup_desc.maps.push(dup_desc.maps[0].clone());
+    assert!(matches!(
+        Descriptor::decode(&dup_desc.encode()),
+        Err(crate::Error::Invalid("duplicate map id"))
+    ));
     assert_eq!(
         decoded_desc
             .ability_specials

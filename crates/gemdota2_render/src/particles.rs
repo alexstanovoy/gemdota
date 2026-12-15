@@ -1,7 +1,7 @@
 //! GPU rendering of birth-ordered particle-lane records. The caller owns
 //! emission, authored forces and CP history. Only approved rows reach the GPU.
 use crate::{
-    Blend, Epoch, Error, GameMicros, PageId, ParticleRow, Renderer,
+    Blend, Epoch, Error, GameTime, PageId, ParticleRow, Renderer,
     device::{Limits, RenderDevice},
     gpu::*,
     pipeline, texture,
@@ -122,7 +122,7 @@ impl LiveParticleEngine {
     pub fn dispatch(
         &mut self,
         rd: &RenderDevice,
-        time: GameMicros,
+        time: GameTime,
         effects: &[LiveEffectInput<'_>],
         actions: &[(ParticleEffectId, ParticleAction)],
         max_bytes: u64,
@@ -138,7 +138,7 @@ impl LiveParticleEngine {
             self.last_time = None;
             return Ok(outcome);
         }
-        let now = time.get();
+        let now = time.micros();
         if self.last_time.is_some_and(|prev| now < prev)
             && let Some(eval) = &mut self.evaluator
         {

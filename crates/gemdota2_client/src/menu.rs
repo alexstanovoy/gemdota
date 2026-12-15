@@ -132,7 +132,6 @@ pub enum HostCommand {
         role: Role,
     },
     Disconnect,
-    LaunchPractice,
     RefreshRecordings,
     OpenRecording {
         path: String,
@@ -702,11 +701,19 @@ impl MenuStage {
     pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
         self.popup_blur = blurred;
         if let Some((dash, _)) = &mut self.dashboard {
-            dash.set_popup_blur(self.popup_blur || self.settings_open)
-                .map_err(|e| ClientError::Ui(format!("dashboard blur: {e:?}")))?;
+            dash.set_popup_blur(self.popup_blur || self.settings_open)?;
             dash.ui.flush();
         }
         Ok(())
+    }
+
+    /// Keep the Video `DisplayModeDropDown` synchronized with host fullscreen/windowed state
+    /// (`--windowed`, `F11`, or OS display mode changes).
+    pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
+        self.settings_store.set_dropdown(
+            "DisplayModeDropDown",
+            if fullscreen { "no_border" } else { "windowed" },
+        );
     }
 
     pub fn open_settings(&mut self, open: bool) {
@@ -736,9 +743,7 @@ impl MenuStage {
         let Some(panel) = settings.section_by_name(section_id) else {
             return Ok(false);
         };
-        settings
-            .select(panel)
-            .map_err(|e| ClientError::Ui(format!("settings section: {e:?}")))?;
+        settings.select(panel)?;
         settings.ui.flush();
         Ok(true)
     }
@@ -753,9 +758,7 @@ impl MenuStage {
         let Some((section, target, _)) = settings.subsection_by_attr(subsection_attr) else {
             return Ok(false);
         };
-        settings
-            .select_subsection(section, target)
-            .map_err(|e| ClientError::Ui(format!("settings subsection: {e:?}")))?;
+        settings.select_subsection(section, target)?;
         settings.ui.flush();
         Ok(true)
     }
@@ -764,9 +767,7 @@ impl MenuStage {
         let Some((settings, _)) = &mut self.settings else {
             return Ok(());
         };
-        settings
-            .set_search(query)
-            .map_err(|e| ClientError::Ui(format!("settings search: {e:?}")))?;
+        settings.set_search(query)?;
         settings.ui.flush();
         Ok(())
     }
@@ -778,9 +779,7 @@ impl MenuStage {
         let Some((settings, _)) = &mut self.settings else {
             return Ok(false);
         };
-        settings
-            .scroll_by(-steps.saturating_mul(72))
-            .map_err(|e| ClientError::Ui(format!("settings scroll: {e:?}")))?;
+        settings.scroll_by(-steps.saturating_mul(72))?;
         settings.ui.flush();
         Ok(true)
     }
@@ -788,6 +787,12 @@ impl MenuStage {
     #[must_use]
     pub fn player_name(&self) -> &str {
         &self.player_name
+    }
+
+    #[must_use]
+    pub fn preferred_hero_id(&self) -> HeroId {
+        self.selected_hero_id()
+            .unwrap_or(dotaoss_core::HEROES[0].id)
     }
 
     #[must_use]
@@ -839,10 +844,8 @@ impl MenuStage {
         texture_regions: Vec<Option<PaintRegion>>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
-        dash.set_can_quit(self.capabilities.can_quit)
-            .map_err(|e| ClientError::Ui(format!("dashboard quit cap: {e:?}")))?;
-        dash.set_popup_blur(self.popup_blur || self.settings_open)
-            .map_err(|e| ClientError::Ui(format!("dashboard blur: {e:?}")))?;
+        dash.set_can_quit(self.capabilities.can_quit)?;
+        dash.set_popup_blur(self.popup_blur || self.settings_open)?;
         dash.ui.flush();
         let hero_count = dash
             .ui
@@ -951,10 +954,7 @@ impl MenuStage {
                         })
                     })
                 {
-                    settings
-                        .ui
-                        .set_dropdown_selected(field.panel, opt_id)
-                        .map_err(|e| ClientError::Ui(format!("settings dropdown: {e:?}")))?;
+                    settings.ui.set_dropdown_selected(field.panel, opt_id)?;
                 }
                 continue;
             }
@@ -1071,16 +1071,14 @@ impl MenuStage {
             .choices
             .get("dota_minimap_secondary_option")
             .map_or("3", String::as_str);
-        settings
-            .sync_dependent_states(
-                use_custom_res,
-                use_advanced_video,
-                direct_cast,
-                bg,
-                primary,
-                secondary,
-            )
-            .map_err(|e| ClientError::Ui(format!("settings dependent state: {e:?}")))?;
+        settings.sync_dependent_states(
+            use_custom_res,
+            use_advanced_video,
+            direct_cast,
+            bg,
+            primary,
+            secondary,
+        )?;
         settings.ui.flush();
         Ok(())
     }
@@ -1240,8 +1238,7 @@ impl MenuStage {
         };
         settings
             .ui
-            .present(UiTime::from_micros(at.nanos() / 1000))
-            .map_err(|e| ClientError::Ui(format!("settings present: {e:?}")))?;
+            .present(UiTime::from_micros(at.nanos() / 1000))?;
         Ok(Some(&settings.ui))
     }
 
@@ -1249,9 +1246,8 @@ impl MenuStage {
         let Some((screen, _)) = &mut self.selection else {
             return Ok(());
         };
-        screen
-            .bind_chat(chat)
-            .map_err(|e| ClientError::Ui(format!("selection chat bind: {e:?}")))
+        screen.bind_chat(chat)?;
+        Ok(())
     }
 
     pub fn bind_selection_for_frame(
@@ -1262,9 +1258,7 @@ impl MenuStage {
         let Some((screen, surface)) = &mut self.selection else {
             return Ok(None);
         };
-        screen
-            .bind(at, lobby)
-            .map_err(|e| ClientError::Ui(format!("selection bind: {e:?}")))?;
+        screen.bind(at, lobby)?;
         Ok(Some((screen.ui(), surface)))
     }
 
@@ -1312,21 +1306,13 @@ impl MenuStage {
                 .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid lobby title"));
             let host = PlayerText::new(&self.player_name)
                 .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host name"));
-            Some(
-                lobby
-                    .local_room(title, host)
-                    .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?,
-            )
+            Some(lobby.local_room(title, host)?)
         } else if self.view == DashboardView::Room {
             let title = PlayerText::new(&self.connect_address)
                 .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid title"));
             let host = PlayerText::new(&self.player_name)
                 .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host"));
-            Some(
-                lobby
-                    .local_room(title, host)
-                    .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?,
-            )
+            Some(lobby.local_room(title, host)?)
         } else {
             None
         };
@@ -1397,8 +1383,7 @@ impl MenuStage {
         };
         let effective_revision =
             dashboard_effective_revision(self.dashboard_revision, phase, searching, lobby);
-        dash.bind(ui_time, &state, effective_revision)
-            .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+        dash.bind(ui_time, &state, effective_revision)?;
         Ok(Some((&dash.ui, surface)))
     }
 
@@ -1487,21 +1472,14 @@ impl MenuStage {
         if code == "Escape" {
             if self.listening_key.take().is_some() {
                 if let Some((settings, _)) = &mut self.settings {
-                    settings
-                        .set_listening(None)
-                        .map_err(|e| ClientError::Ui(format!("settings unlisten: {e:?}")))?;
+                    settings.set_listening(None)?;
                     settings.ui.flush();
                 }
             } else if let Some((settings, _)) = &mut self.settings
                 && !settings.search_query().is_empty()
             {
-                settings
-                    .set_search("")
-                    .map_err(|e| ClientError::Ui(format!("settings search clear: {e:?}")))?;
-                settings
-                    .ui
-                    .set_focus(None)
-                    .map_err(|e| ClientError::Ui(format!("settings focus: {e:?}")))?;
+                settings.set_search("")?;
+                settings.ui.set_focus(None)?;
                 settings.ui.flush();
             } else {
                 self.open_settings(false);
@@ -1524,9 +1502,7 @@ impl MenuStage {
                 }
             }
             if let Some((settings, _)) = &mut self.settings {
-                settings
-                    .set_listening(None)
-                    .map_err(|e| ClientError::Ui(format!("settings unlisten: {e:?}")))?;
+                settings.set_listening(None)?;
             }
             self.sync_settings_values(camera, audio, keys)?;
             return Ok(true);
@@ -1536,18 +1512,13 @@ impl MenuStage {
         {
             match code {
                 "Enter" | "NumpadEnter" => {
-                    settings
-                        .ui
-                        .set_focus(None)
-                        .map_err(|e| ClientError::Ui(format!("settings focus: {e:?}")))?;
+                    settings.ui.set_focus(None)?;
                     settings.ui.flush();
                 }
                 "Backspace" => {
                     let mut next = settings.search_query().to_owned();
                     next.pop();
-                    settings
-                        .set_search(&next)
-                        .map_err(|e| ClientError::Ui(format!("settings search: {e:?}")))?;
+                    settings.set_search(&next)?;
                     settings.ui.flush();
                 }
                 _ => {
@@ -1555,9 +1526,7 @@ impl MenuStage {
                         let mut next = settings.search_query().to_owned();
                         if next.chars().count() < 64 {
                             next.push(ch);
-                            settings
-                                .set_search(&next)
-                                .map_err(|e| ClientError::Ui(format!("settings search: {e:?}")))?;
+                            settings.set_search(&next)?;
                             settings.ui.flush();
                         }
                     }
@@ -1589,14 +1558,11 @@ impl MenuStage {
             Gesture::Up => PointerEvent::Up(pt),
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
         };
-        let result = settings
-            .ui
-            .pointer(
-                UiTime::from_micros(at.nanos() / 1000),
-                pointer.source,
-                event,
-            )
-            .map_err(|e| ClientError::Ui(format!("settings pointer: {e:?}")))?;
+        let result = settings.ui.pointer(
+            UiTime::from_micros(at.nanos() / 1000),
+            pointer.source,
+            event,
+        )?;
         let Some(action) = result.activate.and_then(|t| settings.action(t)) else {
             return Ok(());
         };
@@ -1605,23 +1571,17 @@ impl MenuStage {
                 self.open_settings(false);
             }
             SettingAction::Section(section) => {
-                settings
-                    .select(section)
-                    .map_err(|e| ClientError::Ui(format!("settings select: {e:?}")))?;
+                settings.select(section)?;
                 settings.ui.flush();
             }
             SettingAction::SubSection {
                 section, target, ..
             } => {
-                settings
-                    .select_subsection(section, target)
-                    .map_err(|e| ClientError::Ui(format!("settings subsection: {e:?}")))?;
+                settings.select_subsection(section, target)?;
                 settings.ui.flush();
             }
             SettingAction::ClearSearch => {
-                settings
-                    .set_search("")
-                    .map_err(|e| ClientError::Ui(format!("settings clear search: {e:?}")))?;
+                settings.set_search("")?;
                 settings.ui.flush();
             }
             SettingAction::ApplyResolution => {
@@ -1704,9 +1664,7 @@ impl MenuStage {
                 match field.kind {
                     FieldKind::Key => {
                         self.listening_key = Some((panel, field.name.clone()));
-                        settings
-                            .set_listening(Some(panel))
-                            .map_err(|e| ClientError::Ui(format!("settings listen: {e:?}")))?;
+                        settings.set_listening(Some(panel))?;
                         settings.ui.flush();
                     }
                     FieldKind::Check => match field.name.as_str() {
@@ -1870,8 +1828,7 @@ impl MenuStage {
         };
         let result = dash
             .ui
-            .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)
-            .map_err(|e| ClientError::Ui(format!("dashboard pointer: {e:?}")))?;
+            .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)?;
         let Some(action) = result.activate.and_then(|t| dash.action(t)) else {
             return Ok(DashboardOutcome::None);
         };
@@ -1966,9 +1923,7 @@ impl MenuStage {
                 }
             }
             MenuAction::DemoHero => {
-                let hero = self
-                    .selected_hero_id()
-                    .unwrap_or(dotaoss_core::HEROES[0].id);
+                let hero = self.preferred_hero_id();
                 self.status_message = None;
                 self.status_is_error = false;
                 return Ok(DashboardOutcome::LaunchDemo { hero });
@@ -1987,9 +1942,7 @@ impl MenuStage {
                         role: Role::Player,
                     });
                 }
-                let hero = self
-                    .selected_hero_id()
-                    .unwrap_or(dotaoss_core::HEROES[0].id);
+                let hero = self.preferred_hero_id();
                 self.status_message = None;
                 self.status_is_error = false;
                 return Ok(DashboardOutcome::LaunchPractice { hero });
@@ -2018,12 +1971,14 @@ impl MenuStage {
             MenuAction::CreateLobby => {
                 if phase == Phase::Lobby {
                     self.set_dashboard_view(DashboardView::Room);
-                } else if self.capabilities.local_server_address.is_some() {
-                    self.push_command(HostCommand::LaunchPractice);
+                } else if let Some(addr) = self.capabilities.local_server_address.clone() {
+                    self.push_command(HostCommand::Connect {
+                        address: addr,
+                        name: self.player_name.clone(),
+                        role: Role::Player,
+                    });
                 } else {
-                    let hero = self
-                        .selected_hero_id()
-                        .unwrap_or(dotaoss_core::HEROES[0].id);
+                    let hero = self.preferred_hero_id();
                     self.status_message = None;
                     self.status_is_error = false;
                     return Ok(DashboardOutcome::LaunchPractice { hero });
@@ -2133,10 +2088,7 @@ impl MenuStage {
             Gesture::Up => PointerEvent::Up(pt),
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
         };
-        match screen
-            .pointer(at, lobby, source, event)
-            .map_err(|e| ClientError::Ui(format!("selection pointer: {e:?}")))?
-        {
+        match screen.pointer(at, lobby, source, event)? {
             Some(SelectionAction::Submit(input)) => Ok(Some(input)),
             Some(SelectionAction::Settings) => {
                 self.open_settings(true);
@@ -2165,8 +2117,7 @@ impl MenuStage {
             };
             settings
                 .ui
-                .present(UiTime::from_micros(at.nanos() / 1000))
-                .map_err(|e| ClientError::Ui(format!("settings present: {e:?}")))?;
+                .present(UiTime::from_micros(at.nanos() / 1000))?;
             let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
             return Ok(Some((surface.overlay_frame(page_keys), detected)));
         }

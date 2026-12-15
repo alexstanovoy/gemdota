@@ -10,6 +10,7 @@ mod cache;
 pub mod cook;
 pub mod deform;
 pub mod descriptor;
+pub mod dota_7029_constants;
 pub mod hud;
 pub mod material;
 pub mod model;

@@ -1267,7 +1267,7 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
     let refresh_frame = |c: &mut PresentationClient, clk: &mut Clock<Manual>| {
         clk.port_mut().nanos += 16_000_000;
         let _ = c
-            .build_draw_frame(clk.now().unwrap(), false)
+            .build_draw_frame(clk.now().unwrap())
             .expect("build draw frame");
     };
     let drain_hellos = |c: &mut PresentationClient| -> Vec<String> {

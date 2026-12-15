@@ -691,7 +691,7 @@ impl Match {
         self.app.push_input(at, input)?;
         self.app.advance_to(at, &mut on_tick)?;
         if let Link::Local(local) = &mut self.link {
-            local.drain_outgoing(&mut self.app);
+            local.drain_outgoing(&mut self.app, at, &mut on_tick)?;
         }
         self.service_reposition(at, &mut on_tick)
     }

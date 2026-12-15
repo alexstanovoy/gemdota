@@ -583,7 +583,12 @@ fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
     )
     .unwrap();
     let mut view = camera();
-    view.sample = Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap();
+    view.sample = Sample::at(
+        GameTime::from_micros(0),
+        GameTime::from_micros(-1),
+        GameTime::from_micros(1),
+    )
+    .unwrap();
     view.light_projection[3][0] = -8.;
     renderer.draw(view, &target).unwrap();
     let data = pollster::block_on(renderer.snapshot(&output)).unwrap();
@@ -1149,7 +1154,7 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
     .unwrap();
     let mut capture = |time| {
         renderer
-            .draw_at(camera(), GameMicros::new(time), &target)
+            .draw_at(camera(), GameTime::from_micros(time), &target)
             .unwrap();
         pollster::block_on(renderer.snapshot(&output)).unwrap()
     };
@@ -3298,7 +3303,7 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
     .unwrap();
     // 1. At t = 0: left half (A=0) fades to 0; right half (u=0.75, A=64/255) renders soft blue.
     renderer
-        .draw_at(camera(), GameMicros::new(0), &target)
+        .draw_at(camera(), GameTime::from_micros(0), &target)
         .unwrap();
     let add_t0 = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
@@ -3317,7 +3322,7 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
 
     // 2. At t = 1.0s with scroll_uv.x = 0.5 and G = 1.0: sample_uv shifts by +0.5 -> right half samples red!
     renderer
-        .draw_at(camera(), GameMicros::new(1_000_000), &target)
+        .draw_at(camera(), GameTime::from_micros(1_000_000), &target)
         .unwrap();
     let add_t1 = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
@@ -3345,7 +3350,7 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
     )
     .unwrap();
     renderer
-        .draw_at(camera(), GameMicros::new(0), &target)
+        .draw_at(camera(), GameTime::from_micros(0), &target)
         .unwrap();
     let grazing_px = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
@@ -3368,7 +3373,7 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
     )
     .unwrap();
     renderer
-        .draw_at(camera(), GameMicros::new(0), &target)
+        .draw_at(camera(), GameTime::from_micros(0), &target)
         .unwrap();
     let op_px = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
@@ -3786,7 +3791,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     // Two distinct LiveParticleEngines sharing one RenderDevice compile evaluate.wgsl ONCE.
     let mut engine_a = LiveParticleEngine::default();
     engine_a
-        .dispatch(&rd, GameMicros::new(100_000), &[input], &[], u64::MAX)
+        .dispatch(&rd, GameTime::from_micros(100_000), &[input], &[], u64::MAX)
         .unwrap();
     assert_eq!(rd.particle_eval_pipeline_compiles(), 1);
     assert!(engine_a.storage_bytes() > 0);
@@ -3804,7 +3809,13 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     };
     let mut engine_b = LiveParticleEngine::default();
     engine_b
-        .dispatch(&rd, GameMicros::new(100_000), &[input_b], &[], u64::MAX)
+        .dispatch(
+            &rd,
+            GameTime::from_micros(100_000),
+            &[input_b],
+            &[],
+            u64::MAX,
+        )
         .unwrap();
     assert_eq!(
         rd.particle_eval_pipeline_compiles(),
@@ -3827,7 +3838,13 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     };
     assert_eq!(
         tight_engine
-            .dispatch(&rd, GameMicros::new(100_000), &[input_tight], &[], 1024)
+            .dispatch(
+                &rd,
+                GameTime::from_micros(100_000),
+                &[input_tight],
+                &[],
+                1024
+            )
             .err(),
         Some(Error::Limit("GPU particle storage"))
     );
@@ -5908,17 +5925,21 @@ fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministicall
     });
 
     // Cloud shadow at t=0 vs t=1.0s (half period = 200u shift on 400u scale): dark/bright halves swap!
-    renderer.draw_at(view, GameMicros::new(0), &target).unwrap();
+    renderer
+        .draw_at(view, GameTime::from_micros(0), &target)
+        .unwrap();
     let t0 = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
         .color;
     renderer
-        .draw_at(view, GameMicros::new(1_000_000), &target)
+        .draw_at(view, GameTime::from_micros(1_000_000), &target)
         .unwrap();
     let t1 = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
         .color;
-    renderer.draw_at(view, GameMicros::new(0), &target).unwrap();
+    renderer
+        .draw_at(view, GameTime::from_micros(0), &target)
+        .unwrap();
     let t0_repeat = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
         .color;
@@ -5935,7 +5956,7 @@ fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministicall
     );
     assert!(
         px(&t1, 24) > px(&t1, 8) + 60,
-        "advancing GameMicros must scroll cloud shadow across world: left={} right={}",
+        "advancing GameTime must scroll cloud shadow across world: left={} right={}",
         px(&t1, 8),
         px(&t1, 24)
     );

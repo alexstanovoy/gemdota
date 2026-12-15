@@ -9,7 +9,7 @@ mod gpu;
 pub mod stock;
 
 #[cfg(not(target_arch = "wasm32"))]
-use gemdota2_render::{Batching, GameMicros, Renderer, Sample, Timing};
+use gemdota2_render::{Batching, GameTime, Renderer, Sample, Timing};
 
 #[cfg(target_arch = "wasm32")]
 fn main() {}
@@ -80,7 +80,7 @@ fn measure(
         if i.is_multiple_of(STEP) {
             stock::publish(&mut renderer, (i / STEP) as u64, &keys[i / STEP]);
         }
-        let micros = |n: usize| GameMicros::new((n * 1_000_000 / 240) as i64);
+        let micros = |n: usize| GameTime::from_micros((n * 1_000_000 / 240) as i64);
         let sample = Sample::at(micros(i), micros(0), micros(WARM + FRAMES)).unwrap();
         let stats = renderer.draw(stock::view(copies, sample), &target).unwrap();
         let submitted = start.elapsed();

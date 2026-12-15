@@ -42,15 +42,15 @@ use gemdota2_audio::{
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_draw::Bone;
 use gemdota2_draw::{
-    ActorDraw, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, GameMicros, Instance,
-    OverlayFrame, OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground,
-    ResidencyKey, Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
+    ActorDraw, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, Instance, OverlayFrame,
+    OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground, ResidencyKey,
+    Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
-    Hover, Input, InputRouter, Instant, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
-    PanoramaError, Phase, PointerInput, SceneReader, SelectionScreen, Soundtrack, TerrainGrid,
-    Tick, TickContext, WorldError, WorldFrame,
+    Hover, Input, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot,
+    PaintRegion, PanoramaError, Phase, PickError, PointerError, PointerInput, SelectionScreen,
+    Soundtrack, TerrainGrid, Tick, TickContext, WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -67,7 +67,6 @@ use std::{
 
 pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_draw::PRODUCT_SAFE;
 
-const EDGE_PAN_MARGIN_PX: u32 = 24;
 /// Stock `#PopupManager` translucent dark backdrop scrim composited between the blurred
 /// base surface (`Dashboard`/`Selection`/`Hud`) and an open modal such as Settings.
 const MODAL_SCRIM_RGBA: [u8; 4] = [6, 6, 6, 168];
@@ -101,12 +100,54 @@ pub enum ClientError {
     Draw(#[from] DrawError),
     #[error("assets: {0}")]
     Assets(#[from] gemdota2_assets::Error),
-    #[error("audio: {0}")]
-    Audio(String),
+    #[error("audio: {0:?}")]
+    Audio(gemdota2_audio::Error),
+    #[error("audio mix: {0:?}")]
+    AudioMix(gemdota2_audio::PullError),
     #[error("panorama: {0:?}")]
     Panorama(#[from] PanoramaError),
-    #[error("ui: {0}")]
-    Ui(String),
+    #[error("ui: {0:?}")]
+    Ui(#[from] gemdota2_ui::Error),
+    #[error("keys: {0:?}")]
+    Keys(KeyError),
+    #[error("pick: {0:?}")]
+    Pick(PickError),
+    #[error("pointer: {0:?}")]
+    Pointer(PointerError),
+    #[error("pack mount did not activate residency")]
+    PackResidencyInactive,
+    #[error("mounted pack does not include map {0:?}")]
+    MissingMap(dotaoss_proto::MapId),
+}
+
+impl From<gemdota2_audio::Error> for ClientError {
+    fn from(e: gemdota2_audio::Error) -> Self {
+        Self::Audio(e)
+    }
+}
+
+impl From<gemdota2_audio::PullError> for ClientError {
+    fn from(e: gemdota2_audio::PullError) -> Self {
+        Self::AudioMix(e)
+    }
+}
+
+impl From<KeyError> for ClientError {
+    fn from(e: KeyError) -> Self {
+        Self::Keys(e)
+    }
+}
+
+impl From<PickError> for ClientError {
+    fn from(e: PickError) -> Self {
+        Self::Pick(e)
+    }
+}
+
+impl From<PointerError> for ClientError {
+    fn from(e: PointerError) -> Self {
+        Self::Pointer(e)
+    }
 }
 
 /// Complete output of one pure-CPU client presentation frame:
@@ -216,7 +257,6 @@ pub struct Client {
     cast: cast::Cast,
     effects: effects::EffectStage,
     fog: fog::FogGrid,
-    scene_reader: SceneReader,
     audio: audio::AudioStage,
     hydration_cache: Option<Arc<hydrate::HydrationCache>>,
     hydrated: hydrate::Hydrated,
@@ -266,7 +306,6 @@ impl Client {
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
-            scene_reader: SceneReader::default(),
             audio: audio::AudioStage::silent(at),
             hydration_cache: None,
             hydrated: hydrate::Hydrated::default(),
@@ -340,41 +379,51 @@ impl Client {
             },
         )?;
         self.health_bar_offsets = health_bar_offsets;
-        self.hovered_unit = None;
-        self.marquee = None;
-        self.last_select_key_tap = None;
-        self.hydrated = hydrate::Hydrated {
-            shared_cache: self.hydration_cache.clone(),
-            ..hydrate::Hydrated::default()
-        };
-        self.overlay_pages.reset();
-        self.clear_requested_templates();
-        self.portrait_graphs.clear();
-        self.portrait_animators.clear();
-        self.ui_particle_defs.clear();
-        self.ui_particle_sims.clear();
-        self.cast.reset();
-        self.effects.reset_compiled();
-        self.hud.clear();
-        self.menu.clear();
-        self.modal_surface = None;
-        self.last_active_surface = ActiveSurface::None;
-        self.settings_requested = false;
-        self.last_at = at;
-        self.audio.clear();
-        if !self.custom_terrain {
-            self.terrain = TerrainGrid::default();
-            self.camera.reset_height();
-        }
-        self.fog.invalidate();
-        self.bump_scene_revision();
+        self.reset_session_state(at, true);
         let epoch = self
             .session
             .app()
             .assets()
-            .ok_or_else(|| ClientError::Ui("pack mount did not activate residency".into()))?
+            .ok_or(ClientError::PackResidencyInactive)?
             .epoch();
         Ok(epoch)
+    }
+
+    /// Unified per-match / per-pack reset helper shared across `mount_pack`, `launch_local`,
+    /// `reset_network`, and `open_recording`.
+    fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
+        self.router.cancel();
+        self.menu.clear_searching();
+        self.modal_surface = None;
+        self.last_active_surface = ActiveSurface::None;
+        self.settings_requested = false;
+        self.hovered_unit = None;
+        self.marquee = None;
+        self.last_select_key_tap = None;
+        self.last_at = at;
+        self.audio.clear();
+        self.fog.invalidate();
+        if reset_hydrated {
+            self.hydrated = hydrate::Hydrated {
+                shared_cache: self.hydration_cache.clone(),
+                ..hydrate::Hydrated::default()
+            };
+            self.overlay_pages.reset();
+            self.clear_requested_templates();
+            self.portrait_graphs.clear();
+            self.portrait_animators.clear();
+            self.ui_particle_defs.clear();
+            self.ui_particle_sims.clear();
+            self.cast.reset();
+            self.effects.reset_compiled();
+            self.hud.clear();
+            self.menu.clear();
+            if !self.custom_terrain {
+                self.terrain = TerrainGrid::default();
+                self.camera.reset_height();
+            }
+            self.bump_scene_revision();
+        }
     }
 
     /// Publish one verified decoded shard completion into `ClientApp`'s causally ordered queue.
@@ -555,14 +604,10 @@ impl Client {
                 push_link_closure(pack, assets, epoch, p.set, &mut out);
             }
             if in_match {
-                if let Some(world) = active_assets.as_ref().map(|m| m.world).or(desc.map_world) {
+                if let Some(world) = active_assets.as_ref().map(|m| m.world) {
                     push_link_closure(pack, assets, epoch, world, &mut out);
                 }
-                if let Some(flow) = active_assets
-                    .as_ref()
-                    .and_then(|m| m.water_flow)
-                    .or(desc.water_flow)
-                {
+                if let Some(flow) = active_assets.as_ref().and_then(|m| m.water_flow) {
                     push_link_closure(pack, assets, epoch, flow, &mut out);
                 }
                 for ab in &desc.ability_particles {
@@ -1342,7 +1387,7 @@ impl Client {
         self.session
             .app()
             .descriptor()
-            .is_none_or(|d| d.has_map(map.0))
+            .is_none_or(|d| d.maps.is_empty() || d.has_map(map.0))
     }
 
     /// Launch an embedded in-process Hero Demo match for `hero` feeding the exact same
@@ -1367,6 +1412,9 @@ impl Client {
         at: Instant,
         hero: dotaoss_proto::HeroId,
     ) -> Result<(), ClientError> {
+        if !self.pack_supports_map(dotaoss_core::DOTA_ID) {
+            return Err(ClientError::MissingMap(dotaoss_core::DOTA_ID));
+        }
         let cfg = gemdota2_feed::LocalConfig::practice(hero, self.menu.player_name());
         self.launch_local(at, cfg)
     }
@@ -1378,25 +1426,8 @@ impl Client {
     ) -> Result<(), ClientError> {
         let map = cfg.map;
         let hero = cfg.hero;
-        self.router.cancel();
-        self.menu.clear_searching();
-        self.modal_surface = None;
-        self.last_active_surface = ActiveSurface::None;
-        self.settings_requested = false;
-        self.last_epoch = None;
-        self.initial_camera_framed = false;
-        self.last_at = at;
-        self.audio.clear();
-        self.cast.reset();
-        self.fog.invalidate();
-        self.hovered_unit = None;
-        self.marquee = None;
-        self.last_select_key_tap = None;
-        self.set_active_map(Some(map));
-        if let Some(def) = dotaoss_core::hero_def(hero)
-            && self.requested_templates.insert(def.key.to_owned())
-        {
-            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+        if !self.pack_supports_map(map) {
+            return Err(ClientError::MissingMap(map));
         }
         {
             let audio = &mut self.audio;
@@ -1405,6 +1436,16 @@ impl Client {
             self.session.start_local(cfg, at, |ctx| {
                 observe_tick(audio, effects, terrain, &ctx);
             })?;
+        }
+        self.reset_session_state(at, false);
+        self.last_epoch = None;
+        self.initial_camera_framed = false;
+        self.cast.reset();
+        self.set_active_map(Some(map));
+        if let Some(def) = dotaoss_core::hero_def(hero)
+            && self.requested_templates.insert(def.key.to_owned())
+        {
+            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
         }
         self.hydrate_pack(at);
         self.update_audio_listener(at);
@@ -1420,22 +1461,22 @@ impl Client {
             .session
             .app()
             .descriptor()
-            .map(|d| dotaoss_proto::MapId(d.map_id));
+            .map(|d| dotaoss_proto::MapId(d.primary_map_id));
         let prev_effective = self.active_map_id.or(default_map);
         let next_effective = map.or(default_map);
         self.active_map_id = map;
         let map_assets_changed = prev_effective.is_some() && next_effective != prev_effective;
         if map_assets_changed {
+            self.hydrated.terrain_failed = false;
+            self.hydrated.hud_failed = false;
             if !self.custom_terrain && self.hydrated.terrain_hydrated {
                 self.terrain = TerrainGrid::default();
                 self.camera.reset_height();
                 self.hydrated.terrain_hydrated = false;
-                self.hydrated.terrain_failed = false;
             }
             if self.hydrated.hud_hydrated {
                 self.hud.clear();
                 self.hydrated.hud_hydrated = false;
-                self.hydrated.hud_failed = false;
             }
             self.fog.invalidate();
             self.bump_scene_revision();
@@ -1446,19 +1487,10 @@ impl Client {
     /// preserving mounted pack assets and hydrated menu UI.
     pub fn reset_network(&mut self, at: Instant) {
         self.session.reset_network();
-        self.router.cancel();
-        self.menu.clear_searching();
-        self.modal_surface = None;
-        self.last_active_surface = ActiveSurface::None;
+        self.reset_session_state(at, false);
         self.last_epoch = None;
-        self.active_map_id = None;
         self.initial_camera_framed = false;
-        self.last_at = at;
-        self.audio.clear();
-        self.fog.invalidate();
-        self.hovered_unit = None;
-        self.marquee = None;
-        self.last_select_key_tap = None;
+        self.set_active_map(None);
     }
 
     /// Record an unexpected host transport close (EOF/drop) so the UI enters `Phase::Disconnected`
@@ -1495,35 +1527,20 @@ impl Client {
             }
         };
         self.session = session;
-        self.router.cancel();
-        self.hydrated = hydrate::Hydrated {
-            shared_cache: self.hydration_cache.clone(),
-            ..hydrate::Hydrated::default()
-        };
-        self.overlay_pages.reset();
-        self.clear_requested_templates();
-        self.portrait_graphs.clear();
-        self.portrait_animators.clear();
-        self.ui_particle_defs.clear();
-        self.ui_particle_sims.clear();
-        self.cast.reset();
-        self.effects.reset_compiled();
-        self.hud.clear();
-        self.menu.clear();
-        self.modal_surface = None;
-        self.last_active_surface = ActiveSurface::None;
-        self.settings_requested = false;
         self.last_epoch = None;
         self.initial_camera_framed = false;
-        self.last_at = at;
-        self.audio.clear();
-        if !self.custom_terrain {
-            self.terrain = TerrainGrid::default();
-            self.camera.reset_height();
-        }
-        self.fog.invalidate();
-        self.bump_scene_revision();
+        self.active_map_id = None;
+        self.reset_session_state(at, true);
         Ok(())
+    }
+
+    pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
+        self.menu.set_display_fullscreen(fullscreen);
+        if self.menu.settings_open() {
+            let _ = self
+                .menu
+                .sync_settings_values(&self.camera, &self.audio, self.router.keys());
+        }
     }
 
     pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
@@ -1802,8 +1819,7 @@ impl Client {
         if let Some(desc) = self.session.app().descriptor()
             && !desc.default_keymap.templates.is_empty()
         {
-            let keys = Keys::from_keymap(&desc.default_keymap, Some(template))
-                .map_err(|e| ClientError::Ui(format!("keymap {template}: {e:?}")))?;
+            let keys = Keys::from_keymap(&desc.default_keymap, Some(template))?;
             self.router = InputRouter::new(keys.with_playback_defaults());
             self.hydrated.keys_hydrated = true;
         }
@@ -1925,7 +1941,6 @@ impl Client {
         if let Some((epoch, game_tick)) = frame_info {
             if self.last_epoch.is_some_and(|prev| prev != epoch) {
                 self.effects.clear_active();
-                self.scene_reader.invalidate();
                 self.fog.invalidate();
             }
             self.last_epoch = Some(epoch);
@@ -1935,9 +1950,7 @@ impl Client {
         if let (Some(pb), Some(track)) = (playback, &mut self.audio.soundtrack) {
             let speed = (!pb.paused).then_some(pb.speed);
             if self.audio.last_speed != Some(speed) {
-                track
-                    .speed(speed)
-                    .map_err(|e| ClientError::Audio(format!("speed: {e:?}")))?;
+                track.speed(speed)?;
                 self.audio.last_speed = Some(speed);
             }
         }
@@ -2051,9 +2064,7 @@ impl Client {
         self.hovered_unit = None;
         self.marquee = None;
         if let Some((hud, _)) = &mut self.hud.hud {
-            self.router
-                .pointer_lost(hud, at, source)
-                .map_err(|e| ClientError::Ui(format!("pointer lost: {e:?}")))?;
+            self.router.pointer_lost(hud, at, source)?;
         }
         Ok(())
     }
@@ -2095,13 +2106,15 @@ impl Client {
     }
 
     /// Route a physical W3C `KeyboardEvent.code` edge through ONE unified `Keys` / `InputRouter` path.
+    /// Returns `true` when the key was consumed by the client (allowing browser hosts to call
+    /// `event.preventDefault()` on bound keys like `Tab`, `F1`, and `F2`).
     pub fn on_key(
         &mut self,
         at: Instant,
         code: &str,
         modifiers: Modifiers,
         down: bool,
-    ) -> Result<(), ClientError> {
+    ) -> Result<bool, ClientError> {
         if down {
             self.flush_pending_scrub_seek(at)?;
         }
@@ -2114,19 +2127,19 @@ impl Client {
             &self.audio,
         )? {
             self.settings_requested = self.menu.settings_open();
-            return Ok(());
+            return Ok(true);
         }
         if self
             .menu
             .on_dashboard_key(self.phase(), code, modifiers, down)
         {
-            return Ok(());
+            return Ok(true);
         }
         if self.phase() == Phase::Selecting
             && let Some(sel) = self.menu.selection_mut()
         {
             if !down {
-                return Ok(());
+                return Ok(true);
             }
             if sel.chat_focused() {
                 let submitted = match code {
@@ -2162,7 +2175,7 @@ impl Client {
                     }
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         let alt_now = if matches!(code, "AltLeft" | "AltRight") {
             down
@@ -2176,7 +2189,7 @@ impl Client {
         if let Some(hud) = self.hud.match_hud_mut() {
             if hud.chat_active() {
                 if !down {
-                    return Ok(());
+                    return Ok(true);
                 }
                 let submitted = match code {
                     "Escape" => {
@@ -2200,11 +2213,11 @@ impl Client {
                 }
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
-                return Ok(());
+                return Ok(true);
             }
             if hud.shop_search_focused() {
                 if !down {
-                    return Ok(());
+                    return Ok(true);
                 }
                 match code {
                     "Escape" => {
@@ -2215,19 +2228,17 @@ impl Client {
                         hud.set_shop_search_focused(false);
                     }
                     "Backspace" => {
-                        hud.shop_search_backspace()
-                            .map_err(|e| ClientError::Ui(format!("shop search: {e:?}")))?;
+                        hud.shop_search_backspace()?;
                     }
                     _ => {
                         if let Some(ch) = w3c_printable_char(code, modifiers) {
-                            hud.shop_search_push_char(ch)
-                                .map_err(|e| ClientError::Ui(format!("shop search: {e:?}")))?;
+                            hud.shop_search_push_char(ch)?;
                         }
                     }
                 }
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
-                return Ok(());
+                return Ok(true);
             }
         }
 
@@ -2240,15 +2251,17 @@ impl Client {
                 let dx = i8::from(self.pan_keys[1]) - i8::from(self.pan_keys[0]);
                 let dy = i8::from(self.pan_keys[2]) - i8::from(self.pan_keys[3]);
                 self.camera.set_key_pan(at, [dx, dy]);
-                return Ok(());
+                return Ok(true);
             }
 
             let Some(chord) =
                 Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
             else {
-                return Ok(());
+                return Ok(false);
             };
             if !down {
+                let bound = self.router.keys().lookup(chord).is_some()
+                    || self.router.keys().lookup_playback(chord).is_some();
                 if let KeyRoute::Scoreboard(show) = self.router.key_up(chord) {
                     self.hud.show_scores(show);
                 }
@@ -2262,7 +2275,7 @@ impl Client {
                         .map(|h| h.observation().pos);
                     self.camera.set_follow(at, false, hero_pos);
                 }
-                return Ok(());
+                return Ok(bound);
             }
             let hero_pos = auth
                 .seat
@@ -2278,12 +2291,12 @@ impl Client {
             (auth, hero_pos, route)
         };
 
+        let consumed = !matches!(route, KeyRoute::Ignored);
         match route {
             KeyRoute::Scoreboard(show) => self.hud.show_scores(show),
             KeyRoute::ShopToggle => {
                 if let Some(hud) = self.hud.match_hud_mut() {
-                    hud.toggle_shop()
-                        .map_err(|e| ClientError::Ui(format!("shop toggle: {e:?}")))?;
+                    hud.toggle_shop()?;
                 }
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
@@ -2378,7 +2391,7 @@ impl Client {
             | KeyRoute::MinimapPing(_)
             | KeyRoute::HudStateChanged => {}
         }
-        Ok(())
+        Ok(consumed)
     }
 
     fn resolve_quick_cast(&mut self, at: Instant) -> Option<Input> {
@@ -2660,10 +2673,7 @@ impl Client {
                                 if shift {
                                     for &prev in snap.selected_units {
                                         if frame.unit(prev).is_some_and(|u| {
-                                            gemdota2_engine::api::unit_controllable_by(
-                                                u.observation(),
-                                                seat,
-                                            )
+                                            frame.unit_controllable_by(u.observation(), seat)
                                         }) {
                                             ids.push(prev);
                                         }
@@ -2696,8 +2706,12 @@ impl Client {
             if over_hud {
                 self.camera.clear_edge_pan(at);
             } else {
-                self.camera
-                    .set_edge_pan(at, self.cursor, self.viewport, EDGE_PAN_MARGIN_PX);
+                self.camera.set_edge_pan(
+                    at,
+                    self.cursor,
+                    self.viewport,
+                    gemdota2_assets::dota_7029_constants::edge_pan_margin_px(self.viewport),
+                );
             }
         }
         if let Some((hover, route)) = outcome {
@@ -2947,11 +2961,7 @@ impl Client {
 
     /// Evaluate all CPU presentation stages for `at`, returning canonical `DrawFrame`,
     /// deterministic `FrameDigest`, and incremental FoW/UI deltas.
-    pub fn build_draw_frame(
-        &mut self,
-        at: Instant,
-        _bind_hud: bool,
-    ) -> Result<Option<PreparedFrame>, ClientError> {
+    pub fn build_draw_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
         let snap = self.session.snapshot(at);
         let phase = snap.phase;
         if snap.frame.is_none() && snap.authority.seek.is_some() {
@@ -2984,8 +2994,7 @@ impl Client {
         let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
         let camera = self
             .camera
-            .camera(at, self.viewport, &self.terrain, hero_pos)
-            .map_err(|e| ClientError::Ui(format!("camera: {e:?}")))?;
+            .camera(at, self.viewport, &self.terrain, hero_pos)?;
         let viewer_team = match snap.viewpoint.perspective {
             gemdota2_engine::api::Perspective::Team(t) => Some(t),
             gemdota2_engine::api::Perspective::Spectator => snap.frame.as_ref().and_then(|frame| {
@@ -3206,31 +3215,24 @@ impl Client {
                         &modal_list,
                         Some(MODAL_SCRIM_RGBA),
                     );
-                    let surface = match &mut self.modal_surface {
+                    let (surface, detected) = match &mut self.modal_surface {
                         Some(s) => {
                             s.paths = paths;
                             s.texture_links = tex_links;
                             s.texture_regions = tex_regions;
                             s.regions = regions;
-                            s
+                            let detected =
+                                s.refresh_draw_list_with_offscreen(composed, offscreen_avail)?;
+                            (s, detected)
                         }
                         slot @ None => {
-                            let mut s = hud::UiSurface::from_draw_list(
-                                gemdota2_ui::draw::DrawList::composite_over(
-                                    &base_list,
-                                    &modal_list,
-                                    Some(MODAL_SCRIM_RGBA),
-                                ),
-                                paths,
-                                regions,
-                            )?;
+                            let mut s = hud::UiSurface::from_draw_list(composed, paths, regions)?;
                             s.texture_links = tex_links;
                             s.texture_regions = tex_regions;
-                            slot.insert(s)
+                            let detected = s.refresh_current_with_offscreen(offscreen_avail)?;
+                            (slot.insert(s), detected)
                         }
                     };
-                    let detected =
-                        surface.refresh_draw_list_with_offscreen(composed, offscreen_avail)?;
                     (true, surface.overlay_frame(page_keys), detected)
                 } else {
                     (
@@ -3566,7 +3568,7 @@ impl Client {
 
         let draw = DrawFrame {
             viewport: self.viewport,
-            game_micros: GameMicros::new(game_micros),
+            game_time: GameTime::from_micros(game_micros),
             view: render_view,
             world_key,
             sim_offset_q16,
@@ -3599,7 +3601,7 @@ impl Client {
         if self.sync_scene_state(at)?.is_none() {
             return Ok(None);
         }
-        self.build_draw_frame(at, false)
+        self.build_draw_frame(at)
     }
 
     /// Advance match state, retire expired effects, project audio emitters, and pump audio blocks

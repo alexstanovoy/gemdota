@@ -1,0 +1,108 @@
+//! Canonical binary-verified Dota 2 `7.42a` (`build 7029`) ConVar and shader constants.
+//!
+//! Every constant in this module is traced to a specific ConVar, symbol, or compiled shader
+//! inside the installed Dota 2 `7029` client (`libclient.so` / `pak01_dir.vpk`).
+//! Product crates import these constants rather than defining ad-hoc numbers locally.
+
+/// Fixed-point Q16.16 scale (`1 << 16`).
+pub const Q16: i64 = 1 << 16;
+
+// --- Camera ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
+
+/// `dota_camera_speed = 3000.0` (`libclient.so`).
+pub const CAMERA_SPEED_Q16: i64 = 3000 * Q16;
+
+/// `dota_camera_distance = 1200.0` (`libclient.so`).
+pub const CAMERA_DISTANCE_Q16: i64 = 1200 * Q16;
+
+/// `dota_camera_distance_min = 1134.0` (`libclient.so`).
+pub const CAMERA_DISTANCE_MIN_Q16: i64 = 1134 * Q16;
+
+/// `dota_camera_distance_teamspec = 2600.0` (`libclient.so`).
+pub const CAMERA_DISTANCE_TEAMSPEC_Q16: i64 = 2600 * Q16;
+
+/// `dota_camera_yaw = 90.0` deg (+Y north = `16384` brads, `libclient.so`).
+pub const CAMERA_YAW_BRADS: u16 = 16384;
+
+/// `dota_camera_pitch_max = 60.0` deg (-60 deg downward = `54613` brads, `libclient.so`).
+pub const CAMERA_PITCH_MAX_BRADS: u16 = 54613;
+
+/// `dota_camera_pitch_min = 38.0` deg (-38 deg downward = `58618` brads, `libclient.so`).
+pub const CAMERA_PITCH_MIN_BRADS: u16 = 58618;
+
+/// Denominator for Hor+ focal-length-to-viewport-height ratios below.
+pub const CAMERA_FOCAL_SCALE: u64 = 1_000_000;
+
+/// `dota_camera_fov_max = 70.0` deg (`libclient.so`): `1 / (2 * 0.75 * tan(35 deg)) * 1e6`.
+pub const CAMERA_FOCAL_RATIO_DEFAULT: i64 = 952_099;
+
+/// `dota_camera_fov_min = 45.0` deg (`libclient.so`): `1 / (2 * 0.75 * tan(22.5 deg)) * 1e6`.
+pub const CAMERA_FOCAL_RATIO_ZOOM_IN: i64 = 1_609_476;
+
+/// `dota_camera_fov_min_teamspec = 55.0` deg (`libclient.so`): `1 / (2 * 0.75 * tan(27.5 deg)) * 1e6`.
+pub const CAMERA_FOCAL_RATIO_TEAMSPEC: i64 = 1_280_673;
+
+/// `dota_camera_smooth_count = 8` (`libclient.so`, 17x17 sample offsets `-8..=+8`).
+pub const CAMERA_SMOOTH_HALF_EXTENT: i32 = 8;
+
+/// `dota_camera_smooth_distance = 96.0` (`libclient.so`, sample step `1.5 * 96 = 144` world units).
+pub const CAMERA_SMOOTH_STEP_Q16: i32 = 144 << 16;
+
+/// Valid ground height threshold in `CDOTA_Camera` ground smoothing (`z > -1000.0`, `libclient.so`).
+pub const CAMERA_VALID_GROUND_MIN_Q16: i32 = -1000 << 16;
+
+/// `dota_camera_terrain_sample_timer_duration = 0.1` s (`libclient.so`).
+pub const CAMERA_TERRAIN_SAMPLE_PERIOD_NS: u64 = 100_000_000;
+
+/// `dota_camera_z_interp_speed = 10.0` s^-1 (`libclient.so`).
+pub const CAMERA_Z_INTERP_SPEED_PER_SEC: u64 = 10;
+
+/// `dota_camera_edgemove_tolerance = 0.008` (`libclient.so`, fraction of viewport extent).
+pub const CAMERA_EDGEMOVE_TOLERANCE_NUM: u32 = 8;
+pub const CAMERA_EDGEMOVE_TOLERANCE_DEN: u32 = 1000;
+
+/// Compute the integer pixel edge-pan border width from `dota_camera_edgemove_tolerance = 0.008`
+/// (`libclient.so`) for `viewport`.
+#[must_use]
+pub const fn edge_pan_margin_px(viewport: [u32; 2]) -> u32 {
+    let min_dim = if viewport[0] < viewport[1] {
+        viewport[0]
+    } else {
+        viewport[1]
+    };
+    let px = (min_dim.saturating_mul(CAMERA_EDGEMOVE_TOLERANCE_NUM)
+        + CAMERA_EDGEMOVE_TOLERANCE_DEN / 2)
+        / CAMERA_EDGEMOVE_TOLERANCE_DEN;
+    if px == 0 { 1 } else { px }
+}
+
+// --- Overhead Healthbar & Selection ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
+
+/// `dota_health_per_vertical_marker = 250.0` (`libclient.so`).
+pub const HEALTH_PER_VERTICAL_MARKER: i32 = 250;
+
+/// `dota_hud_new_healthbar_local` default RGB `(64, 128, 64)` (`libclient.so`).
+pub const HEALTHBAR_LOCAL_RGB: [u8; 3] = [64, 128, 64];
+
+/// `dota_hud_new_healthbar_ally` default RGB `(48, 80, 48)` (`libclient.so`).
+pub const HEALTHBAR_ALLY_RGB: [u8; 3] = [48, 80, 48];
+
+/// `dota_hud_new_healthbar_enemy` default RGB `(96, 48, 48)` (`libclient.so`).
+pub const HEALTHBAR_ENEMY_RGB: [u8; 3] = [96, 48, 48];
+
+/// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so`) CP1 RGB (0..255 scale) for friendly/selected ring.
+pub const SELECTION_RING_FRIENDLY_CP1: [f32; 3] = [0.0, 255.0, 0.0];
+
+/// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so`) CP1 RGB (0..255 scale) for enemy ring.
+pub const SELECTION_RING_ENEMY_CP1: [f32; 3] = [255.0, 0.0, 0.0];
+
+/// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so`) CP1 RGB (0..255 scale) for neutral/unseated ring.
+pub const SELECTION_RING_NEUTRAL_CP1: [f32; 3] = [255.0, 255.0, 0.0];
+
+// --- Rendering & Shader Constants (`libclient.so` & `multiblend_vulkan_50_vs.vcs`, build 7029) ---
+
+/// `r_dota_shadow_ambient_light = 1.5` (`libclient.so @ 0x42e6044`).
+pub const SHADOW_AMBIENT_LIGHT_SCALE: f32 = 1.5;
+
+/// `multiblend_vulkan_50_vs.vcs` (`S_WORLDSPACE_UVS=1`, `f19#10`): world-to-UV divisor `1.0 / 128.0`.
+pub const TERRAIN_WORLDSPACE_UV_SCALE: f32 = 0.0078125;

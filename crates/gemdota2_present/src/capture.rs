@@ -348,7 +348,7 @@ impl LastPresent {
         let camera = &prepared.camera;
         let render_view = prepared.draw.view;
         let cut = prepared.cut;
-        let game_micros = prepared.draw.game_micros.get();
+        let game_micros = prepared.draw.game_time.micros();
         let digest = prepared.digest;
         let eye_raw = camera.eye().raw();
         let eye_q16 = [

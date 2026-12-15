@@ -72,7 +72,12 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<Probe, J
         environment: None,
         view_projection: IDENTITY,
         light_projection: IDENTITY,
-        sample: Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap(),
+        sample: Sample::at(
+            GameTime::from_micros(0),
+            GameTime::from_micros(-1),
+            GameTime::from_micros(1),
+        )
+        .unwrap(),
         eye: [0, 0, UNIT],
         light_direction: [0., 0., 1.],
         sun: [1.; 3],

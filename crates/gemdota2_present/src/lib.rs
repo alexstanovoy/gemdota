@@ -168,6 +168,13 @@ pub(crate) struct GpuScene {
     initial_particle_failures: u64,
 }
 
+struct PreparedRender {
+    prepared: gemdota2_client::PreparedFrame,
+    dispatch_outcome: LiveDispatchOutcome,
+    #[cfg(feature = "snapshot")]
+    offscreen_flags: (bool, bool),
+}
+
 /// Thin GPU presenter wrapping pure-CPU `gemdota2_client::Client` and driving `Renderer`.
 pub struct Presenter {
     client: Client,
@@ -484,7 +491,7 @@ impl Presenter {
         code: &str,
         modifiers: Modifiers,
         down: bool,
-    ) -> Result<(), PresentError> {
+    ) -> Result<bool, PresentError> {
         Ok(self.client.on_key(at, code, modifiers, down)?)
     }
 
@@ -860,6 +867,10 @@ impl Presenter {
         Ok(())
     }
 
+    pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
+        self.client.set_display_fullscreen(fullscreen);
+    }
+
     /// Route one platform-neutral host event, intercepting `Resize` for in-place GPU target resize.
     pub fn on_event(
         &mut self,
@@ -1002,7 +1013,7 @@ impl Presenter {
         self.client.advance_frame(at)?;
         if self.gpu.is_none() {
             if self.client.sync_scene_state(at)?.is_some() {
-                let _ = self.client.build_draw_frame(at, false)?;
+                let _ = self.client.build_draw_frame(at)?;
             }
             return Ok(None);
         }
@@ -1011,6 +1022,38 @@ impl Presenter {
             return Ok(None);
         };
         self.present_with_cut(at, cut, output)
+    }
+
+    /// Advance and prepare the entire frame BEFORE acquiring a swapchain texture from `surface`,
+    /// so empty, idle, or errored frames never acquire or present a swapchain image on Vulkan or WebGPU.
+    pub fn present_to_surface(
+        &mut self,
+        at: Instant,
+        surface: &gpu::SurfaceState<'_>,
+    ) -> Result<bool, PresentError> {
+        self.client.advance_frame(at)?;
+        if self.gpu.is_none() {
+            if self.client.sync_scene_state(at)?.is_some() {
+                let _ = self.client.build_draw_frame(at)?;
+            }
+            return Ok(false);
+        }
+        let Some(cut) = self.client.sync_scene_state(at)? else {
+            return Ok(false);
+        };
+        let Some(ready) = self.prepare_cut_for_render(at, cut)? else {
+            return Ok(false);
+        };
+        let mut rendered_stats = None;
+        let presented = surface.present_with(|view| {
+            let stats = self.finish_prepared_render(&ready, view)?;
+            rendered_stats = Some(stats);
+            Ok::<bool, PresentError>(true)
+        })?;
+        if let Some(stats) = rendered_stats {
+            self.finalize_after_render(ready, stats);
+        }
+        Ok(presented)
     }
 
     fn build_initial_scene(&mut self, cut: FrameHeader) -> Result<GpuScene, PresentError> {
@@ -1089,6 +1132,19 @@ impl Presenter {
         cut: FrameHeader,
         output: &wgpu::TextureView,
     ) -> Result<Option<FrameStats>, PresentError> {
+        let Some(ready) = self.prepare_cut_for_render(at, cut)? else {
+            return Ok(None);
+        };
+        let stats = self.finish_prepared_render(&ready, output)?;
+        self.finalize_after_render(ready, stats);
+        Ok(Some(stats))
+    }
+
+    fn prepare_cut_for_render(
+        &mut self,
+        at: Instant,
+        cut: FrameHeader,
+    ) -> Result<Option<PreparedRender>, PresentError> {
         let (gpu_size, render_device) = {
             let gpu = self
                 .gpu
@@ -1168,7 +1224,7 @@ impl Presenter {
             self.client.reset_incremental_gpu_state()?;
         }
 
-        let Some(prepared) = self.client.build_draw_frame(at, false)? else {
+        let Some(prepared) = self.client.build_draw_frame(at)? else {
             return Ok(None);
         };
         let scene = self.scene.as_mut().expect("scene rebuilt above");
@@ -1291,13 +1347,13 @@ impl Presenter {
 
         // Synchronize GPU animation + wearable bone-merge compute program across all
         // live world actors and isolated offscreen portrait actors.
-        let anim_time = prepared.draw.game_micros;
+        let anim_time = prepared.draw.game_time;
         let mut animated_actors: Vec<(InstanceId, &Animator<'static>)> = Vec::new();
         let mut actor_revisions: Vec<u64> = Vec::new();
         let mut wearable_merges: Vec<WearableMerge<'_>> = Vec::new();
         for live in self.client.live_animated_actors() {
             let bones = live.animator.graph().bind_pose().len();
-            if bones == 0 || live.animator.latest_time().0 > anim_time.get() {
+            if bones == 0 || live.animator.latest_time() > anim_time {
                 continue;
             }
             let Some(base_id) = scene
@@ -1325,7 +1381,7 @@ impl Presenter {
         }
         for portrait in self.client.portrait_animators() {
             let bones = portrait.animator.graph().bind_pose().len();
-            if bones == 0 || portrait.animator.latest_time().0 > anim_time.get() {
+            if bones == 0 || portrait.animator.latest_time() > anim_time {
                 continue;
             }
             let Some(base_id) =
@@ -1477,7 +1533,7 @@ impl Presenter {
 
         // Dispatch live GPU particle Evaluator and render through `Renderer::draw_evaluated`
         // ONLY for effects whose start timestamp has been reached (`start.at <= now`).
-        let now_micros = prepared.draw.game_micros.get();
+        let now_micros = prepared.draw.game_time.micros();
         let actions = self.client.take_effect_actions_at(now_micros);
         let started_effects: Vec<_> = self
             .client
@@ -1537,7 +1593,7 @@ impl Presenter {
         let eval_headroom = free_for_live.saturating_sub(copy_reserve);
         let dispatch_outcome = match scene.live_particles.dispatch(
             &render_device,
-            prepared.draw.game_micros,
+            prepared.draw.game_time,
             &live_inputs,
             &actions,
             eval_headroom,
@@ -1568,21 +1624,35 @@ impl Presenter {
         self.live_particle_global_wipes = self
             .live_particle_global_wipes
             .saturating_add(dispatch_outcome.global_wipes);
-        let epoch = Epoch::new(prepared.cut.epoch);
         scene
             .renderer
             .set_point_lights(&prepared.draw.point_lights)?;
         scene
             .renderer
             .set_ground_rings(&prepared.draw.ground_rings)?;
+        Ok(Some(PreparedRender {
+            prepared,
+            dispatch_outcome,
+            #[cfg(feature = "snapshot")]
+            offscreen_flags,
+        }))
+    }
+
+    fn finish_prepared_render(
+        &mut self,
+        ready: &PreparedRender,
+        output: &wgpu::TextureView,
+    ) -> Result<FrameStats, PresentError> {
+        let scene = self.scene.as_mut().expect("scene prepared above");
+        let epoch = Epoch::new(ready.prepared.cut.epoch);
         let drops_before = scene.renderer.particle_budget_drops();
-        let stats = if dispatch_outcome.has_drawable
+        let stats = if ready.dispatch_outcome.has_drawable
             && let Some(live_frame) = scene.live_particles.live_frame(epoch)
         {
             scene.had_live_particles = true;
             scene.renderer.draw_evaluated(
-                prepared.draw.view,
-                prepared.draw.game_micros,
+                ready.prepared.draw.view,
+                ready.prepared.draw.game_time,
                 output,
                 live_frame,
             )?
@@ -1591,9 +1661,11 @@ impl Presenter {
                 scene.renderer.clear_particles(epoch)?;
                 scene.had_live_particles = false;
             }
-            scene
-                .renderer
-                .draw_at(prepared.draw.view, prepared.draw.game_micros, output)?
+            scene.renderer.draw_at(
+                ready.prepared.draw.view,
+                ready.prepared.draw.game_time,
+                output,
+            )?
         };
         let new_drops = scene
             .renderer
@@ -1602,20 +1674,25 @@ impl Presenter {
         if new_drops > 0 {
             self.particle_upload_failures = self.particle_upload_failures.saturating_add(new_drops);
         }
-        if !dispatch_outcome.finished.is_empty() {
+        Ok(stats)
+    }
+
+    fn finalize_after_render(&mut self, ready: PreparedRender, stats: FrameStats) {
+        if !ready.dispatch_outcome.finished.is_empty() {
             self.client
-                .retire_finished_effects(&dispatch_outcome.finished);
+                .retire_finished_effects(&ready.dispatch_outcome.finished);
         }
         #[cfg(feature = "snapshot")]
         {
             self.last_capture = Some(capture::LastPresent::from_present(
-                &prepared,
+                &ready.prepared,
                 self.client.camera(),
                 stats,
-                offscreen_flags,
+                ready.offscreen_flags,
             ));
         }
-        Ok(Some(stats))
+        #[cfg(not(feature = "snapshot"))]
+        let _ = stats;
     }
 }
 

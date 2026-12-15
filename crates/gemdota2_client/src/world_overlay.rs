@@ -5,7 +5,7 @@ use dotaoss_proto::{
     BarrierKind, EntityId, Fixed, SlotId, StatusFlags, Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_draw::{GroundRingVertex, MAX_GROUND_RING_VERTICES};
-use gemdota2_engine::api::{Camera, TerrainGrid, WorldFrame, unit_controllable_by};
+use gemdota2_engine::api::{Camera, TerrainGrid, WorldFrame};
 use gemdota2_ui::{
     DocumentId, Ui,
     draw::{DrawList, OverlayBuilder},
@@ -18,13 +18,14 @@ const WORLD_OVERLAY_DOC_ID: u32 = 9001;
 
 /// World-space selection/hover ring colors in linear HDR RGB + alpha.
 fn ring_color(
+    frame: &WorldFrame<'_>,
     unit: &UnitView,
     seat: Option<SlotId>,
     viewer_team: Option<Team>,
     active: bool,
     hover_only: bool,
 ) -> [f32; 4] {
-    let controllable = seat.is_some_and(|s| unit_controllable_by(unit, s));
+    let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
     let alpha = if hover_only {
         0.52
     } else if active {
@@ -129,7 +130,7 @@ pub fn build_ground_rings(
         let outer_r = base_r + if active { 22.0 } else { 18.0 };
         let thickness = if active { 9.5 } else { 6.5 };
         let inner_r = (outer_r - thickness).max(8.0);
-        let color = ring_color(obs, seat, viewer_team, active, false);
+        let color = ring_color(frame, obs, seat, viewer_team, active, false);
         push_ground_ring(&mut out, terrain, obs.pos, inner_r, outer_r, color);
         if active {
             // Subtle inner accent ring to emphasize the active sub-selected unit in a group.
@@ -155,7 +156,7 @@ pub fn build_ground_rings(
             let base_r = (obs.bound.raw.max(obs.collision.raw) as f32 / 65536.0).max(28.0);
             let outer_r = base_r + 24.0;
             let inner_r = (outer_r - 5.5).max(8.0);
-            let color = ring_color(obs, seat, viewer_team, false, true);
+            let color = ring_color(frame, obs, seat, viewer_team, false, true);
             push_ground_ring(&mut out, terrain, obs.pos, inner_r, outer_r, color);
         }
     }
@@ -179,7 +180,7 @@ pub fn collect_marquee_units(
     let mut selected = Vec::new();
     for unit in frame.units() {
         let obs = unit.observation();
-        if !unit_controllable_by(obs, seat) {
+        if !frame.unit_controllable_by(obs, seat) {
             continue;
         }
         let z = terrain.height_at(obs.pos);
@@ -229,14 +230,19 @@ pub fn health_bar_z_offset(unit: &UnitView, health_bar_offsets: &BTreeMap<String
     }
 }
 
-fn bar_hp_color(unit: &UnitView, seat: Option<SlotId>, viewer_team: Option<Team>) -> [u8; 4] {
+fn bar_hp_color(
+    frame: &WorldFrame<'_>,
+    unit: &UnitView,
+    seat: Option<SlotId>,
+    viewer_team: Option<Team>,
+) -> [u8; 4] {
     if unit.kind == UnitKind::Roshan {
         return [222, 104, 42, 255];
     }
     if unit.team == Team::Neutral {
         return [216, 168, 56, 255];
     }
-    let controllable = seat.is_some_and(|s| unit_controllable_by(unit, s));
+    let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
     if controllable && unit.kind == UnitKind::Hero {
         return [98, 214, 54, 255];
     }
@@ -374,7 +380,7 @@ pub fn build_world_overlay(ctx: &WorldOverlayContext<'_>) -> Option<DrawList> {
         builder.push_rect([x0, y0, x1, y0 + hp_h], [22, 26, 32, 235], 0, [0; 4]);
         let hp_w = ((i64::from(w) * i64::from(obs.hp.clamp(0, obs.max_hp)))
             / i64::from(obs.max_hp.max(1))) as i32;
-        let hp_color = bar_hp_color(obs, seat, viewer_team);
+        let hp_color = bar_hp_color(frame, obs, seat, viewer_team);
         if hp_w > 0 {
             builder.push_rect([x0, y0, x0 + hp_w, y0 + hp_h], hp_color, 0, [0; 4]);
             // Subtle top highlight stripe for crisp Dota 7029 bevel legibility.

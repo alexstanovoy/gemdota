@@ -2,7 +2,7 @@
 //! (`blake3` over canonical little-endian serialization, rejecting NaN and
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
-    Blend, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
+    Blend, ClipRegion, DrawError, Environment, GameTime, Gradient, Instance, OverlayPageId,
     ParticleRow, PointLightDraw, Quad, SpriteOrientation, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture, World};
@@ -227,7 +227,7 @@ pub struct GroundRingVertex {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawFrame {
     pub viewport: [u32; 2],
-    pub game_micros: GameMicros,
+    pub game_time: GameTime,
     pub view: View,
     pub world_key: Option<ResidencyKey>,
     pub sim_offset_q16: [i32; 2],
@@ -637,7 +637,7 @@ impl CanonicalHasher {
     fn view_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
         self.u32(frame.viewport[0]);
         self.u32(frame.viewport[1]);
-        self.i64(frame.game_micros.get());
+        self.i64(frame.game_time.micros());
         self.view(&frame.view)
     }
 
@@ -918,7 +918,7 @@ mod tests {
     fn sample_frame() -> DrawFrame {
         DrawFrame {
             viewport: [1280, 720],
-            game_micros: GameMicros::new(36_000_000),
+            game_time: GameTime::from_micros(36_000_000),
             view: View {
                 environment: Some(Environment {
                     sky_tint: [1.0, 1.0, 1.0],

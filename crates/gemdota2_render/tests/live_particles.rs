@@ -174,7 +174,7 @@ fn evaluated_spell_spans_survive_both_buffer_swaps_and_match_all_cpu_words() {
             sprites: &sprites,
         };
         renderer
-            .draw_evaluated(view, GameMicros::new(micros), &target, live)
+            .draw_evaluated(view, GameTime::from_micros(micros), &target, live)
             .unwrap();
         let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
         assert!(

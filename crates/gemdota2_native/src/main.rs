@@ -524,19 +524,6 @@ impl WindowHost {
                 } => self.connect_to_server(&address, name, role),
                 HostCommand::Disconnect => self.disconnect_from_server(),
                 HostCommand::RefreshRecordings => self.refresh_recordings(),
-                HostCommand::LaunchPractice => {
-                    if let Some(addr) = self.local_server.clone() {
-                        self.connect_to_server(&addr, "Player".to_owned(), Role::Player);
-                    } else {
-                        self.net = None;
-                        let at = self.now();
-                        if let Err(err) = self.presenter.launch_practice(at, HeroId(0)) {
-                            tracing::error!(error = %err, "embedded practice launch failed");
-                            self.presenter
-                                .report_connection_error(format!("launch practice failed: {err}"));
-                        }
-                    }
-                }
                 HostCommand::OpenRecording { path, perspective } => {
                     self.open_recording_file(&path, perspective);
                 }
@@ -605,6 +592,7 @@ impl ApplicationHandler for WindowHost {
             }
             Err(err) => tracing::warn!(error = %err, "audio unavailable"),
         }
+        self.presenter.set_display_fullscreen(self.fullscreen);
         self.window = Some(window.clone());
         self.surface = Some(state);
         self.flush_net();
@@ -709,6 +697,10 @@ impl ApplicationHandler for WindowHost {
                                 self.fullscreen.then_some(Fullscreen::Borderless(None)),
                             );
                         }
+                        self.presenter.set_display_fullscreen(self.fullscreen);
+                        return;
+                    }
+                    if event.repeat && matches!(w3c_code.as_str(), "Tab" | "F1" | "F2" | "Escape") {
                         return;
                     }
                     let at = self.now();
@@ -734,15 +726,11 @@ impl ApplicationHandler for WindowHost {
                 self.sync_net();
                 self.process_host_commands(event_loop);
                 self.pump_needed_shards();
-                if let Some(surface) = &self.surface
-                    && let Err(err) = surface.present_with(|view| {
-                        let at = engine_now(self.origin, &mut self.clock);
-                        self.presenter
-                            .present(at, view)
-                            .map(|stats| stats.is_some())
-                    })
-                {
-                    tracing::warn!(error = %err, "present error");
+                if let Some(surface) = &self.surface {
+                    let at = engine_now(self.origin, &mut self.clock);
+                    if let Err(err) = self.presenter.present_to_surface(at, surface) {
+                        tracing::warn!(error = %err, "present error");
+                    }
                 }
                 if let Some(audio) = &mut self.audio
                     && let Err(err) = audio.recover(self.presenter.supervisor_mut())

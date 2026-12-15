@@ -1582,14 +1582,14 @@ impl Renderer {
 
     /// Encode all passes and submit once. Skip this call entirely while idle.
     pub fn draw(&mut self, view: View, output: &TextureView) -> Result<FrameStats, Error> {
-        self.draw_at(view, crate::GameMicros::new(0), output)
+        self.draw_at(view, crate::GameTime::from_micros(0), output)
     }
 
     /// Use the game stamp from the same cut as the view. No frame delta.
     pub fn draw_at(
         &mut self,
         view: View,
-        time: crate::GameMicros,
+        time: crate::GameTime,
         output: &TextureView,
     ) -> Result<FrameStats, Error> {
         self.render(view, time, output, None)
@@ -1600,7 +1600,7 @@ impl Renderer {
     pub fn draw_evaluated(
         &mut self,
         view: View,
-        time: crate::GameMicros,
+        time: crate::GameTime,
         output: &TextureView,
         live: crate::particles::LiveParticles<'_>,
     ) -> Result<FrameStats, Error> {
@@ -1610,7 +1610,7 @@ impl Renderer {
     fn render(
         &mut self,
         view: View,
-        time: crate::GameMicros,
+        time: crate::GameTime,
         output: &TextureView,
         live: Option<crate::particles::LiveParticles<'_>>,
     ) -> Result<FrameStats, Error> {
@@ -2266,9 +2266,9 @@ enum GeometryPass {
     Transparent,
 }
 
-fn wrapped_time_secs(time: crate::GameMicros) -> f32 {
+fn wrapped_time_secs(time: crate::GameTime) -> f32 {
     const PERIOD_MICROS: i64 = 4 * 3_600_000_000;
-    (time.get() % PERIOD_MICROS) as f32 / 1_000_000.0
+    (time.micros() % PERIOD_MICROS) as f32 / 1_000_000.0
 }
 
 fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
@@ -2340,23 +2340,23 @@ fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::wrapped_time_secs;
-    use crate::GameMicros;
+    use crate::GameTime;
 
     #[test]
     fn wrapped_time_secs_preserves_short_times_and_wraps_long_uptimes() {
-        assert_eq!(wrapped_time_secs(GameMicros::new(0)), 0.0);
-        assert_eq!(wrapped_time_secs(GameMicros::new(12_500_000)), 12.5);
+        assert_eq!(wrapped_time_secs(GameTime::from_micros(0)), 0.0);
+        assert_eq!(wrapped_time_secs(GameTime::from_micros(12_500_000)), 12.5);
         // 100 hours + 42.125 seconds wraps cleanly modulo 4 hours without f32 mantissa degradation.
         let long_us = 100 * 3_600_000_000 + 42_125_000;
-        let wrapped = wrapped_time_secs(GameMicros::new(long_us));
+        let wrapped = wrapped_time_secs(GameTime::from_micros(long_us));
         assert!((-14_400.0..14_400.0).contains(&wrapped));
         assert!((wrapped - 42.125).abs() < 1e-4, "got {wrapped}");
         // Negative pre-horn timestamps preserve sign and stay continuous across 0:00.
-        assert_eq!(wrapped_time_secs(GameMicros::new(-500_000)), -0.5);
-        let pre_horn = wrapped_time_secs(GameMicros::new(-29_033_333));
+        assert_eq!(wrapped_time_secs(GameTime::from_micros(-500_000)), -0.5);
+        let pre_horn = wrapped_time_secs(GameTime::from_micros(-29_033_333));
         assert!((pre_horn - (-29.033_333)).abs() < 1e-4, "got {pre_horn}");
-        let just_before = wrapped_time_secs(GameMicros::new(-1_000));
-        let just_after = wrapped_time_secs(GameMicros::new(1_000));
+        let just_before = wrapped_time_secs(GameTime::from_micros(-1_000));
+        let just_after = wrapped_time_secs(GameTime::from_micros(1_000));
         assert!(just_before < 0.0 && just_after > 0.0);
         assert!((just_after - just_before - 0.002).abs() < 1e-6);
     }

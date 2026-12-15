@@ -17,7 +17,13 @@ pub struct Install {
     overlays: Vec<(Option<DirSource>, Vpk)>,
     loose_dirs: Vec<PathBuf>,
     fallbacks: Vec<(Option<DirSource>, Vpk)>,
+    fallback_dirs: Vec<PathBuf>,
     shared: Option<(DirSource, Vpk)>,
+}
+
+enum Resolved<'a> {
+    Vpk(&'a DirSource, &'a Vpk, Entry<'a>),
+    Loose(PathBuf),
 }
 
 struct MountSource<'a>(&'a Install);
@@ -83,6 +89,7 @@ impl Install {
             overlays: Vec::new(),
             loose_dirs: Vec::new(),
             fallbacks: Vec::new(),
+            fallback_dirs: Vec::new(),
             shared: None,
         })
     }
@@ -153,11 +160,21 @@ impl Install {
     /// Mount a loose asset directory (e.g. an addon root like `dota_addons/hero_demo`)
     /// searched after VPK overlays and before the base `pak01_dir.vpk` archive.
     pub fn overlay_dir(mut self, root: impl AsRef<Path>) -> Result<Self> {
-        if self.loose_dirs.len() >= 16 {
+        if self.loose_dirs.len() + self.fallback_dirs.len() >= 16 {
             return Err(Error::Limit("loose directory mounts"));
         }
         self.loose_dirs.push(root.as_ref().to_path_buf());
         Ok(self)
+    }
+
+    /// Mount a low-priority loose asset directory searched AFTER the base `pak01_dir.vpk`
+    /// archive so embedded addon loose files never shadow base game textures.
+    pub fn push_fallback_dir(&mut self, root: impl AsRef<Path>) -> Result<()> {
+        if self.loose_dirs.len() + self.fallback_dirs.len() >= 16 {
+            return Err(Error::Limit("loose directory mounts"));
+        }
+        self.fallback_dirs.push(root.as_ref().to_path_buf());
+        Ok(())
     }
 
     /// All lookups prefer the game archive over shared engine assets. Include
@@ -258,79 +275,72 @@ impl Install {
         self.byte_len(path).is_some()
     }
 
-    /// Return the on-disk path if `path` resolves from a mounted loose directory overlay.
-    pub fn loose_file(&self, path: &str) -> Option<PathBuf> {
+    fn resolve(&self, path: &str) -> Option<Resolved<'_>> {
         validate_path(path).ok()?;
-        for (_, vpk) in self.overlays.iter().rev() {
-            if vpk.get(path).is_some() {
-                return None;
+        for (src, vpk) in self.overlays.iter().rev() {
+            if let Some(entry) = vpk.get(path) {
+                return Some(Resolved::Vpk(
+                    src.as_ref().unwrap_or(&self.source),
+                    vpk,
+                    entry,
+                ));
             }
         }
         for dir in self.loose_dirs.iter().rev() {
             let candidate = dir.join(path);
             if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        None
-    }
-
-    /// Exact size of the original entry, including its preload bytes.
-    pub fn byte_len(&self, path: &str) -> Option<u64> {
-        validate_path(path).ok()?;
-        for (_, vpk) in self.overlays.iter().rev() {
-            if let Some(entry) = vpk.get(path) {
-                return Some(entry.size());
-            }
-        }
-        for dir in self.loose_dirs.iter().rev() {
-            let candidate = dir.join(path);
-            if let Ok(meta) = fs::metadata(&candidate)
-                && meta.is_file()
-            {
-                return Some(meta.len());
+                return Some(Resolved::Loose(candidate));
             }
         }
         if let Some(entry) = self.index.get(path) {
-            return Some(entry.size());
+            return Some(Resolved::Vpk(&self.source, &self.index, entry));
         }
-        for (_, vpk) in &self.fallbacks {
+        for (src, vpk) in &self.fallbacks {
             if let Some(entry) = vpk.get(path) {
-                return Some(entry.size());
+                return Some(Resolved::Vpk(
+                    src.as_ref().unwrap_or(&self.source),
+                    vpk,
+                    entry,
+                ));
+            }
+        }
+        for dir in &self.fallback_dirs {
+            let candidate = dir.join(path);
+            if candidate.is_file() {
+                return Some(Resolved::Loose(candidate));
             }
         }
         self.shared
             .as_ref()
-            .and_then(|(_, vpk)| vpk.get(path).map(|e| e.size()))
+            .and_then(|(src, vpk)| vpk.get(path).map(|entry| Resolved::Vpk(src, vpk, entry)))
+    }
+
+    /// Return the on-disk path if `path` resolves from a mounted loose directory.
+    pub fn loose_file(&self, path: &str) -> Option<PathBuf> {
+        match self.resolve(path)? {
+            Resolved::Loose(file) => Some(file),
+            Resolved::Vpk(..) => None,
+        }
+    }
+
+    /// Exact size of the original entry, including its preload bytes.
+    pub fn byte_len(&self, path: &str) -> Option<u64> {
+        match self.resolve(path)? {
+            Resolved::Vpk(_, _, entry) => Some(entry.size()),
+            Resolved::Loose(file) => fs::metadata(file)
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| m.len()),
+        }
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         validate_path(path)?;
-        for (src, vpk) in self.overlays.iter().rev() {
-            if let Some(entry) = vpk.get(path) {
-                let dir = src.as_ref().unwrap_or(&self.source);
-                return Ok(vpk.read(dir, entry)?);
-            }
+        match self.resolve(path) {
+            Some(Resolved::Vpk(src, vpk, entry)) => Ok(vpk.read(src, entry)?),
+            Some(Resolved::Loose(file)) => Ok(fs::read(file)?),
+            None => Err(heatel::Error::NotFound(path.to_owned()).into()),
         }
-        for dir in self.loose_dirs.iter().rev() {
-            let candidate = dir.join(path);
-            if candidate.is_file() {
-                return Ok(fs::read(candidate)?);
-            }
-        }
-        if let Some(entry) = self.index.get(path) {
-            return Ok(self.index.read(&self.source, entry)?);
-        }
-        for (src, vpk) in &self.fallbacks {
-            if let Some(entry) = vpk.get(path) {
-                let dir = src.as_ref().unwrap_or(&self.source);
-                return Ok(vpk.read(dir, entry)?);
-            }
-        }
-        if let Some((source, vpk)) = &self.shared {
-            return Ok(vpk.read_file(source, path)?);
-        }
-        Err(heatel::Error::NotFound(path.to_owned()).into())
     }
 
     /// Borrows the original block table and payload only for the duration of the import.

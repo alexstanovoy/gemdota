@@ -73,12 +73,12 @@ fn main() {
         ),
         #[cfg(feature = "snapshot")]
         "capture" => {
-            use gemdota2_render::GameMicros;
+            use gemdota2_render::GameTime;
             let directory = std::path::Path::new(path).parent().unwrap();
             let check = |renderer: &mut gemdota2_render::Renderer, view, stamp, name: &str| {
                 let render = |r: &mut gemdota2_render::Renderer| {
                     let stats = r
-                        .draw_at(view, GameMicros::new(stamp), &attachment)
+                        .draw_at(view, GameTime::from_micros(stamp), &attachment)
                         .unwrap();
                     println!(
                         "{name} calls={} uploads={} dispatches={}",

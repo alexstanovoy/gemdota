@@ -129,6 +129,13 @@ impl UiSurface {
         self.finish_refresh_offscreen(available, false)
     }
 
+    pub fn refresh_current_with_offscreen(
+        &mut self,
+        available: OffscreenAvailability,
+    ) -> Result<DetectedOffscreen, PanoramaError> {
+        self.finish_refresh_offscreen(available, true)
+    }
+
     pub fn refresh_draw_list_with_offscreen(
         &mut self,
         list: DrawList,
@@ -429,13 +436,9 @@ impl HudStage {
         let detected = match underlay {
             Some(base) => {
                 let composed = DrawList::composite_over(&base, &hud.ui().draw_list(), None);
-                surface
-                    .refresh_draw_list_with_offscreen(composed, available)
-                    .map_err(|e| ClientError::Ui(format!("hud draw list: {e:?}")))?
+                surface.refresh_draw_list_with_offscreen(composed, available)?
             }
-            None => surface
-                .refresh_with_offscreen(hud.ui(), available)
-                .map_err(|e| ClientError::Ui(format!("hud draw list: {e:?}")))?,
+            None => surface.refresh_with_offscreen(hud.ui(), available)?,
         };
         Ok(Some((surface.overlay_frame(page_keys), detected)))
     }
@@ -763,9 +766,8 @@ pub fn bind_hud_snapshot(
     snap: &MatchSnapshot<'_>,
 ) -> Result<(), ClientError> {
     let quotes = app.quotes_for(snap);
-    hud.bind(snap, quotes)
-        .map(|_| ())
-        .map_err(|e| ClientError::Ui(format!("hud bind: {e:?}")))
+    hud.bind(snap, quotes)?;
+    Ok(())
 }
 
 fn hash_scene_panel_attrs(h: &mut blake3::Hasher, attrs: &ScenePanelAttrs) {

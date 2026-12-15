@@ -542,9 +542,10 @@ impl MatchHud {
             .or_else(|| selected_obs.is_none().then_some(player).flatten());
         let inspected_seat = unit_player.map(|p| p.slot).or(local_seat);
         let unit_can_command = snap.phase == Phase::Playing
-            && snap.authority.seat.is_some_and(|seat| {
-                unit.is_some_and(|u| crate::world::unit_controllable_by(u, seat))
-            });
+            && snap
+                .authority
+                .seat
+                .is_some_and(|seat| unit.is_some_and(|u| frame.unit_controllable_by(u, seat)));
         if let Some(seat) = inspected_seat {
             let dead_kit = unit
                 .is_none()

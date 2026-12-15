@@ -100,7 +100,7 @@ pub fn run(out: &Path) {
             .unwrap();
         for shot in group {
             let capture = |r: &mut Renderer| {
-                r.draw_at(shot.view, GameMicros::new(0), &attachment)
+                r.draw_at(shot.view, GameTime::from_micros(0), &attachment)
                     .unwrap();
                 pollster::block_on(r.snapshot(&output)).unwrap()
             };

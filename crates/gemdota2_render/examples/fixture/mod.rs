@@ -294,7 +294,7 @@ impl Fixture {
         }
         let owners: Vec<_> = animators.iter().map(|(id, a)| (*id, a)).collect();
         renderer
-            .set_animation(EPOCH, GameMicros::new(0), &owners)
+            .set_animation(EPOCH, GameTime::from_micros(0), &owners)
             .map_err(|e| e.to_string())?;
         let rows: Vec<Particle> = self
             .rows
@@ -325,7 +325,7 @@ pub fn sample(
     view.sample = Sample::from_q16((position * 65536 / 240) as u16);
     renderer.draw_at(
         view,
-        GameMicros::new(i64::from(position) * 1_000_000 / 240),
+        GameTime::from_micros(i64::from(position) * 1_000_000 / 240),
         target,
     )
 }

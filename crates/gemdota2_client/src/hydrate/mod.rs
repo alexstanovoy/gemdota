@@ -352,13 +352,43 @@ pub fn ready_world<'a>(
     descriptor: Option<&Descriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a World> {
-    let key = active_map_assets(descriptor, active_map)
-        .and_then(|m| pack.key(m.world))
-        .or_else(|| pack.keys::<World>().next())?;
+    let key = match descriptor {
+        Some(desc) => pack.key(desc.map_assets(active_map.map(|m| m.0))?.world)?,
+        None => pack.keys::<World>().next()?,
+    };
     match assets.get(key) {
         AssetState::Ready(world) => Some(world),
         _ => None,
     }
+}
+
+fn register_ui_texture(
+    pack: &Pack,
+    assets: &Assets,
+    texture_links: &mut Vec<Link<Texture>>,
+    seen_links: &mut BTreeMap<Link<Texture>, (TextureId, [u16; 2])>,
+    link: Link<Texture>,
+) -> Result<Option<UiImage>, ()> {
+    if let Some(&(id, display)) = seen_links.get(&link) {
+        return Ok(UiImage::loaded(id, display));
+    }
+    let Some(key) = pack.key(link) else {
+        return Ok(None);
+    };
+    let tex = match assets.get(key) {
+        AssetState::Ready(tex) => tex,
+        AssetState::Pending => return Err(()),
+        AssetState::Missing(_) => return Ok(None),
+    };
+    let display = tex
+        .display()
+        .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+    texture_links.push(link);
+    let Some(id) = TextureId::new(texture_links.len() as u32) else {
+        return Ok(None);
+    };
+    seen_links.insert(link, (id, display));
+    Ok(UiImage::loaded(id, display))
 }
 
 #[must_use]
@@ -701,27 +731,8 @@ pub fn build_hud_with_shared(
 
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
-    let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
-        if let Some(&(id, display)) = seen_links.get(&link) {
-            return Ok(UiImage::loaded(id, display));
-        }
-        let Some(key) = pack.key(link) else {
-            return Ok(None);
-        };
-        let tex = match assets.get(key) {
-            AssetState::Ready(tex) => tex,
-            AssetState::Pending => return Err(()),
-            AssetState::Missing(_) => return Ok(None),
-        };
-        let display = tex
-            .display()
-            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-        texture_links.push(link);
-        let Some(id) = TextureId::new(texture_links.len() as u32) else {
-            return Ok(None);
-        };
-        seen_links.insert(link, (id, display));
-        Ok(UiImage::loaded(id, display))
+    let mut register_texture = |link: Link<Texture>| {
+        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
     };
 
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
@@ -935,27 +946,8 @@ pub fn build_dashboard_with_shared(
     }
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
-    let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
-        if let Some(&(id, display)) = seen_links.get(&link) {
-            return Ok(UiImage::loaded(id, display));
-        }
-        let Some(key) = pack.key(link) else {
-            return Ok(None);
-        };
-        let tex = match assets.get(key) {
-            AssetState::Ready(tex) => tex,
-            AssetState::Pending => return Err(()),
-            AssetState::Missing(_) => return Ok(None),
-        };
-        let display = tex
-            .display()
-            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-        texture_links.push(link);
-        let Some(id) = TextureId::new(texture_links.len() as u32) else {
-            return Ok(None);
-        };
-        seen_links.insert(link, (id, display));
-        Ok(UiImage::loaded(id, display))
+    let mut register_texture = |link: Link<Texture>| {
+        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
     };
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     for entry in &desc.hud_art.heroes {
@@ -1134,27 +1126,8 @@ pub fn build_selection_with_shared(
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
-    let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
-        if let Some(&(id, display)) = seen_links.get(&link) {
-            return Ok(UiImage::loaded(id, display));
-        }
-        let Some(key) = pack.key(link) else {
-            return Ok(None);
-        };
-        let tex = match assets.get(key) {
-            AssetState::Ready(tex) => tex,
-            AssetState::Pending => return Err(()),
-            AssetState::Missing(_) => return Ok(None),
-        };
-        let display = tex
-            .display()
-            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-        texture_links.push(link);
-        let Some(id) = TextureId::new(texture_links.len() as u32) else {
-            return Ok(None);
-        };
-        seen_links.insert(link, (id, display));
-        Ok(UiImage::loaded(id, display))
+    let mut register_texture = |link: Link<Texture>| {
+        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
     };
 
     let mut selection_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();

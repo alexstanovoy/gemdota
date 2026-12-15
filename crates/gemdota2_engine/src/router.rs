@@ -101,10 +101,15 @@ impl InputRouter {
                 }
                 return Ok(KeyRoute::Scoreboard(true));
             }
-            Hotkey::CycleSelected => {
+            Hotkey::CycleSelected | Hotkey::CycleSelectedPrev => {
                 if snap.authority.seat.is_some() {
                     return if snap.selected_units.len() > 1 {
-                        Ok(KeyRoute::Issue(Input::CycleSelected))
+                        let input = if key == Hotkey::CycleSelectedPrev {
+                            Input::CycleSelectedPrev
+                        } else {
+                            Input::CycleSelected
+                        };
+                        Ok(KeyRoute::Issue(input))
                     } else {
                         Ok(KeyRoute::Ignored)
                     };
@@ -156,8 +161,14 @@ impl InputRouter {
                     KeyRoute::Ignored
                 }
             }
-            PlaybackKey::TogglePause if auth.pause == PauseRight::Local => {
-                let paused = snap.playback.is_some_and(|p| p.paused);
+            PlaybackKey::TogglePause
+                if matches!(auth.pause, PauseRight::Local | PauseRight::Request) =>
+            {
+                let paused = match auth.pause {
+                    PauseRight::Local => snap.playback.is_some_and(|p| p.paused),
+                    PauseRight::Request => snap.pause.is_some(),
+                    PauseRight::Denied => false,
+                };
                 let ctl = if paused {
                     Control::Resume
                 } else {
@@ -263,6 +274,10 @@ impl InputRouter {
                 self.cancel();
                 return Ok(KeyRoute::Issue(Input::CycleSelected));
             }
+            Hotkey::CycleSelectedPrev => {
+                self.cancel();
+                return Ok(KeyRoute::Issue(Input::CycleSelectedPrev));
+            }
             Hotkey::Learn => {
                 self.cancel();
                 self.learn = true;
@@ -273,7 +288,7 @@ impl InputRouter {
         self.pending = None;
         let actor_sample = selected_unit
             .and_then(|id| frame.unit(id))
-            .filter(|u| crate::world::unit_controllable_by(u.observation(), seat))
+            .filter(|u| frame.unit_controllable_by(u.observation(), seat))
             .or_else(|| frame.hero(seat))
             .ok_or(InputError::NoHero)?;
         let actor = actor_sample.observation();
@@ -329,7 +344,7 @@ impl InputRouter {
     pub fn key_up(&self, chord: Chord) -> KeyRoute {
         if matches!(
             self.keys.lookup(chord),
-            Some(Hotkey::Scoreboard | Hotkey::CycleSelected)
+            Some(Hotkey::Scoreboard | Hotkey::CycleSelected | Hotkey::CycleSelectedPrev)
         ) {
             KeyRoute::Scoreboard(false)
         } else {
@@ -401,7 +416,7 @@ impl InputRouter {
         let actor = pending
             .actor
             .and_then(|id| frame.unit(id))
-            .filter(|u| crate::world::unit_controllable_by(u.observation(), pending.seat))
+            .filter(|u| frame.unit_controllable_by(u.observation(), pending.seat))
             .or_else(|| frame.hero(pending.seat))
             .ok_or(InputError::NoHero)?
             .observation();

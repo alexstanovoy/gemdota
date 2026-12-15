@@ -3,44 +3,29 @@
 use crate::api::{Camera, Duration, Instant, PickError, WorldPoint};
 use alloc::vec::Vec;
 use dotaoss_proto::{Angle, Fixed, Vec2};
+use gemdota2_assets::dota_7029_constants::{
+    CAMERA_DISTANCE_MIN_Q16 as MIN_DISTANCE_Q16, CAMERA_DISTANCE_Q16 as DEFAULT_DISTANCE_Q16,
+    CAMERA_DISTANCE_TEAMSPEC_Q16 as MAX_DISTANCE_Q16,
+    CAMERA_FOCAL_RATIO_DEFAULT as FOCAL_RATIO_DEFAULT,
+    CAMERA_FOCAL_RATIO_TEAMSPEC as FOCAL_RATIO_TEAMSPEC,
+    CAMERA_FOCAL_RATIO_ZOOM_IN as FOCAL_RATIO_ZOOM_IN, CAMERA_FOCAL_SCALE as FOCAL_SCALE,
+    CAMERA_PITCH_MAX_BRADS, CAMERA_PITCH_MIN_BRADS, CAMERA_SMOOTH_HALF_EXTENT,
+    CAMERA_SMOOTH_STEP_Q16, CAMERA_SPEED_Q16 as DEFAULT_PAN_SPEED_Q16,
+    CAMERA_TERRAIN_SAMPLE_PERIOD_NS, CAMERA_VALID_GROUND_MIN_Q16, CAMERA_YAW_BRADS, Q16,
+};
 
-const Q16: i64 = 1 << 16;
 const NS_PER_SEC: i128 = 1_000_000_000;
-// Binary client camera ConVar defaults verified against Dota 2 7.42a (build 7029):
-//   dota_camera_speed = 3000.0
-//   dota_camera_distance = 1200.0
-//   dota_camera_distance_min = 1134.0
-//   dota_camera_distance_teamspec = 2600.0
-//   dota_camera_yaw = 90.0 deg (+Y north = 16384 brads)
-//   dota_camera_pitch_max = 60.0 deg (-60 deg downward = 54613 brads)
-//   dota_camera_pitch_min = 38.0 deg (-38 deg downward = 58618 brads)
-//   dota_camera_fov_max = 70.0 deg (4:3 Hor+ -> vFOV = 2*atan(0.75*tan(35 deg)) = 55.414 deg)
-//   dota_camera_fov_min = 45.0 deg (4:3 Hor+ -> vFOV = 2*atan(0.75*tan(22.5 deg)) = 34.497 deg)
-//   dota_camera_fov_min_teamspec = 55.0 deg (4:3 Hor+ -> vFOV = 2*atan(0.75*tan(27.5 deg)) = 44.844 deg)
-const DEFAULT_PAN_SPEED_Q16: i64 = 3000 * Q16;
-const DEFAULT_DISTANCE_Q16: i64 = 1200 * Q16;
-const MIN_DISTANCE_Q16: i64 = 1134 * Q16;
-const MAX_DISTANCE_Q16: i64 = 2600 * Q16;
 const DEFAULT_ZOOM_Q16: i64 = Q16 / 2;
 const ZOOM_STEP_Q16: i64 = Q16 / 16;
-const DEFAULT_YAW: Angle = Angle { brads: 16384 };
-const DEFAULT_PITCH: Angle = Angle { brads: 54613 };
-const MIN_PITCH: Angle = Angle { brads: 58618 };
-// Focal-length-to-viewport-height ratios: 1 / (2 * 0.75 * tan(fov_4_3 / 2)), scaled by 1_000_000.
-const FOCAL_SCALE: u64 = 1_000_000;
-const FOCAL_RATIO_DEFAULT: i64 = 952_099;
-const FOCAL_RATIO_ZOOM_IN: i64 = 1_609_476;
-const FOCAL_RATIO_TEAMSPEC: i64 = 1_280_673;
-// Binary client camera height-smoothing ConVars verified against Dota 2 7.42a (build 7029):
-//   dota_camera_smooth_count = 8 (17x17 grid, offsets -8..=+8)
-//   dota_camera_smooth_distance = 96.0 (sample step = 1.5 * 96 = 144 world units -> 2304x2304 footprint)
-//   dota_camera_terrain_sample_timer_duration = 0.1 s
-//   dota_camera_z_interp_speed = 10.0 s^-1
-//   valid ground height threshold: z > -1000.0
-const CAMERA_SMOOTH_HALF_EXTENT: i32 = 8;
-const CAMERA_SMOOTH_STEP_Q16: i32 = 144 << 16;
-const CAMERA_VALID_GROUND_MIN_Q16: i32 = -1000 << 16;
-const CAMERA_TERRAIN_SAMPLE_PERIOD_NS: u64 = 100_000_000;
+const DEFAULT_YAW: Angle = Angle {
+    brads: CAMERA_YAW_BRADS,
+};
+const DEFAULT_PITCH: Angle = Angle {
+    brads: CAMERA_PITCH_MAX_BRADS,
+};
+const MIN_PITCH: Angle = Angle {
+    brads: CAMERA_PITCH_MIN_BRADS,
+};
 const CAMERA_Z_DECAY_SATURATE_NS: u64 = 2_500_000_000;
 const Q30: u64 = 1 << 30;
 
@@ -133,8 +118,14 @@ impl TerrainGrid {
     /// Query terrain height (Q16.16 Z) at world XY via exact integer bilinear interpolation.
     #[must_use]
     pub fn height_at(&self, pos: Vec2) -> Fixed {
+        self.sample_height(pos, false).unwrap_or(Fixed::ZERO)
+    }
+
+    /// Sample height, optionally rejecting cells where any bilinear corner is a map hole
+    /// (`<= CAMERA_VALID_GROUND_MIN_Q16`) so chasm values never bleed into valid neighbors.
+    fn sample_height(&self, pos: Vec2, reject_holes: bool) -> Option<Fixed> {
         match self {
-            Self::Flat(z) => *z,
+            Self::Flat(z) => (!reject_holes || z.raw > CAMERA_VALID_GROUND_MIN_Q16).then_some(*z),
             Self::Grid {
                 min_xy,
                 cell_q16,
@@ -162,14 +153,24 @@ impl TerrainGrid {
                 let (x0, x1, fx) = coord(pos.x.raw, min_xy[0], max_x);
                 let (y0, y1, fy) = coord(pos.y.raw, min_xy[1], max_y);
                 let stride = w as usize;
-                let sample = |x: usize, y: usize| i64::from(heights[y * stride + x]);
+                let c00 = i64::from(heights[y0 * stride + x0]);
+                let c10 = i64::from(heights[y0 * stride + x1]);
+                let c01 = i64::from(heights[y1 * stride + x0]);
+                let c11 = i64::from(heights[y1 * stride + x1]);
+                if reject_holes {
+                    let min_valid = i64::from(CAMERA_VALID_GROUND_MIN_Q16);
+                    if c00 <= min_valid || c10 <= min_valid || c01 <= min_valid || c11 <= min_valid
+                    {
+                        return None;
+                    }
+                }
                 let lerp = |a: i64, b: i64, f: i64| a + (((b - a) * f) >> 16);
-                let bottom = lerp(sample(x0, y0), sample(x1, y0), fx);
-                let top = lerp(sample(x0, y1), sample(x1, y1), fx);
-                Fixed {
+                let bottom = lerp(c00, c10, fx);
+                let top = lerp(c01, c11, fx);
+                Some(Fixed {
                     raw: lerp(bottom, top, fy).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
                         as i32,
-                }
+                })
             }
         }
     }
@@ -193,11 +194,13 @@ impl TerrainGrid {
                             .x
                             .raw
                             .saturating_add(ix.saturating_mul(CAMERA_SMOOTH_STEP_Q16));
-                        let z = self.height_at(Vec2 {
-                            x: Fixed { raw: x },
-                            y: Fixed { raw: y },
-                        });
-                        if z.raw > CAMERA_VALID_GROUND_MIN_Q16 {
+                        if let Some(z) = self.sample_height(
+                            Vec2 {
+                                x: Fixed { raw: x },
+                                y: Fixed { raw: y },
+                            },
+                            true,
+                        ) {
                             sum += i128::from(z.raw);
                             count += 1;
                         }
@@ -248,22 +251,18 @@ impl TerrainGrid {
                     Ok(pt[2] - i64::from(ground.raw))
                 };
                 let mut prev_d = min_d;
-                let mut prev_h = diff(prev_d)?;
-                if prev_h <= 0 {
+                if diff(prev_d)? <= 0 {
                     return Ok(Fixed { raw: prev_d as i32 });
                 }
                 let mut bracket = None;
                 for step in 1..=64_i64 {
                     let cur_d = min_d + (span * step) / 64;
-                    let cur_h = diff(cur_d)?;
-                    if cur_h <= 0 {
+                    if diff(cur_d)? <= 0 {
                         bracket = Some((prev_d, cur_d));
                         break;
                     }
                     prev_d = cur_d;
-                    prev_h = cur_h;
                 }
-                let _ = prev_h;
                 let Some((mut lo, mut hi)) = bracket else {
                     return Err(PickError::Range);
                 };

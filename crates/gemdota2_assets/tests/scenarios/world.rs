@@ -281,7 +281,11 @@ fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
         .hud_art
         .minimap
         .expect("demo pack must cook authentic hero_demo_main minimap overview");
-    let frame = report.descriptor.map_frame.expect("demo map frame");
+    let frame = report
+        .descriptor
+        .map_assets(None)
+        .and_then(|m| m.map_frame)
+        .expect("demo map frame");
     // hero_demo_main.txt: pos_x=-5312, pos_y=4448, scale=8.688 -> source width/height ~8896
     // shifted by SIM_ORIGIN_SHIFT (+9216, +9216).
     assert_eq!(frame.minimap_bounds[0], -5312 + frame.sim_offset[0]);
@@ -374,8 +378,9 @@ fn pack_v8_cooked_fields_roundtrip() {
         fog_bounds: [-256, -256, 18944, 18944],
         minimap_bounds: [-256, -256, 18944, 18944],
     };
-    assert_eq!(desc.map_frame, Some(expected_frame));
-    let world_link = desc.map_world.expect("cooked map_world link");
+    let primary_map = desc.map_assets(None).expect("primary map assets");
+    assert_eq!(primary_map.map_frame, Some(expected_frame));
+    let world_link = primary_map.world;
     let AssetState::Ready(world) = assets.get(pack.key(world_link).expect("world key")) else {
         panic!("world not resident");
     };

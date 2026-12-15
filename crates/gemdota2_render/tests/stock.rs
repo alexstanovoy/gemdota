@@ -5,7 +5,7 @@ mod gpu;
 #[path = "support/stock.rs"]
 pub mod stock;
 
-use gemdota2_render::{Batching, GameMicros, Renderer, Sample, snapshot::Snapshot};
+use gemdota2_render::{Batching, GameTime, Renderer, Sample, snapshot::Snapshot};
 use stock::{Stock, publish, view};
 
 fn capture(
@@ -33,7 +33,12 @@ fn capture(
         renderer.draw(view(1, Sample::END), &target).unwrap();
     }
     publish(&mut renderer, 1, &stock.changes(1, 1));
-    let sample = Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap();
+    let sample = Sample::at(
+        GameTime::from_micros(0),
+        GameTime::from_micros(-1),
+        GameTime::from_micros(1),
+    )
+    .unwrap();
     let frame = view(1, sample);
     let stats = renderer.draw(frame, &target).unwrap();
     assert_eq!(stats.draws, 12);
@@ -142,7 +147,12 @@ fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
     publish(&mut renderer, 0, &stock.changes(1, 0));
     publish(&mut renderer, 1, &stock.changes(1, 1));
     let output = gpu::output(&device, config);
-    let t = Sample::at(GameMicros::new(-1), GameMicros::new(-2), GameMicros::new(1)).unwrap();
+    let t = Sample::at(
+        GameTime::from_micros(-1),
+        GameTime::from_micros(-2),
+        GameTime::from_micros(1),
+    )
+    .unwrap();
     renderer
         .draw(view(1, t), &output.create_view(&Default::default()))
         .unwrap();
@@ -212,7 +222,7 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
     };
     publish(&mut renderer, 0, &stock.changes(1, 0));
     renderer
-        .set_animation(Epoch::new(1), GameMicros::new(0), &[(actor, &player)])
+        .set_animation(Epoch::new(1), GameTime::from_micros(0), &[(actor, &player)])
         .unwrap();
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -225,7 +235,7 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
             .unwrap();
         let palette = cpu.solve(sampler.local()).unwrap();
         renderer
-            .draw_at(view(1, Sample::START), GameMicros::new(t), &target)
+            .draw_at(view(1, Sample::START), GameTime::from_micros(t), &target)
             .unwrap();
         let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
         for (joint, matrix) in palette.iter().enumerate() {

@@ -186,6 +186,7 @@ pub enum Input {
     ToggleSelect(Presented, EntityId),
     SelectGroup(Presented, Vec<EntityId>),
     CycleSelected,
+    CycleSelectedPrev,
     Play(Presented, Action),
     QueueOrder(Presented, Action),
     Courier(Presented, crate::api::CourierCommand),
@@ -285,6 +286,7 @@ pub struct MatchSnapshot<'a> {
     pub chat: &'a VecDeque<ChatLine>,
     pub kills: &'a VecDeque<KillRecord>,
     pub playback: Option<PlaybackStatus>,
+    pub pause: Option<dotaoss_proto::PauseView>,
 }
 
 pub enum Update {
@@ -430,8 +432,7 @@ impl<S: SessionPort> ClientApp<S> {
         self.multikills.clear();
         self.reposition_target = None;
         self.world = None;
-        self.selected_group.clear();
-        self.selected_active = 0;
+        self.clear_selection();
         self.rejection = None;
         self.receipt = None;
         self.last_consumed_raw = None;
@@ -446,8 +447,7 @@ impl<S: SessionPort> ClientApp<S> {
         }
         self.phase = Phase::Disconnected;
         self.world = None;
-        self.selected_group.clear();
-        self.selected_active = 0;
+        self.clear_selection();
         self.outbox.clear();
         self.reposition = None;
     }
@@ -661,6 +661,18 @@ impl<S: SessionPort> ClientApp<S> {
         self.selected_active = 0;
     }
 
+    fn reanchor_active_unit(&mut self, prev_active: Option<EntityId>) {
+        if self.selected_group.is_empty() {
+            self.selected_active = 0;
+        } else if let Some(prev) = prev_active
+            && let Some(pos) = self.selected_group.iter().position(|&id| id == prev)
+        {
+            self.selected_active = pos;
+        } else {
+            self.selected_active = 0;
+        }
+    }
+
     pub fn pause(&self) -> Option<dotaoss_proto::PauseView> {
         self.session.pause()
     }
@@ -727,6 +739,7 @@ impl<S: SessionPort> ClientApp<S> {
             chat: &self.chat,
             kills: &self.kills,
             playback,
+            pause: self.session.pause(),
         }
     }
 
@@ -828,29 +841,26 @@ impl<S: SessionPort> ClientApp<S> {
                         on_tick(ctx);
                     })
                     .map_err(AppError::World)?;
+                let new_epoch = world.epoch();
+                let own_hero = self
+                    .session
+                    .authority()
+                    .seat
+                    .and_then(|seat| world.hero_entity(seat));
                 self.viewpoint.perspective = world.perspective();
-                if world.epoch() != prev_epoch {
-                    self.selected_group.clear();
-                    self.selected_active = 0;
+                if new_epoch != prev_epoch {
+                    self.clear_selection();
                     self.kills.clear();
                     self.multikills.clear();
                     self.known_heroes.clear();
                 } else {
                     let prev_active = self.selected_group.get(self.selected_active).copied();
+                    let world = self.world.as_ref().expect("world checked above");
                     self.selected_group.retain(|id| world.still_visible(*id));
-                    if self.selected_group.is_empty() {
-                        self.selected_active = 0;
-                    } else if let Some(prev) = prev_active
-                        && let Some(pos) = self.selected_group.iter().position(|&id| id == prev)
-                    {
-                        self.selected_active = pos;
-                    } else {
-                        self.selected_active = 0;
-                    }
+                    self.reanchor_active_unit(prev_active);
                 }
                 if self.selected_group.is_empty()
-                    && let Some(seat) = self.session.authority().seat
-                    && let Some(hero) = world.hero_entity(seat)
+                    && let Some(hero) = own_hero
                 {
                     self.selected_group.push(hero);
                     self.selected_active = 0;
@@ -986,24 +996,27 @@ impl<S: SessionPort> ClientApp<S> {
                     return Ok(());
                 };
                 if !world.is_unit_controllable(id, seat) {
-                    self.set_single_selection(id);
+                    if !self
+                        .selected_group
+                        .iter()
+                        .any(|&u| world.is_unit_controllable(u, seat))
+                    {
+                        self.set_single_selection(id);
+                    }
                     return Ok(());
                 }
+                let prev_active = self.selected_group.get(self.selected_active).copied();
                 self.selected_group
                     .retain(|&u| world.is_unit_controllable(u, seat));
                 if let Some(pos) = self.selected_group.iter().position(|&u| u == id) {
                     if self.selected_group.len() > 1 {
                         self.selected_group.remove(pos);
-                        if self.selected_active >= self.selected_group.len() {
-                            self.selected_active = 0;
-                        }
+                        self.reanchor_active_unit(prev_active);
                     }
                 } else if self.selected_group.len() < 64 {
                     self.selected_group.push(id);
                     world.sort_selection_group(&mut self.selected_group, seat);
-                    if self.selected_active >= self.selected_group.len() {
-                        self.selected_active = 0;
-                    }
+                    self.reanchor_active_unit(prev_active);
                 }
                 return Ok(());
             }
@@ -1036,6 +1049,16 @@ impl<S: SessionPort> ClientApp<S> {
                 }
                 return Ok(());
             }
+            Input::CycleSelectedPrev if playing => {
+                if self.selected_group.len() > 1 {
+                    self.selected_active = if self.selected_active == 0 {
+                        self.selected_group.len() - 1
+                    } else {
+                        self.selected_active - 1
+                    };
+                }
+                return Ok(());
+            }
             Input::Play(stamp, action) | Input::QueueOrder(stamp, action) if playing => {
                 let slot = auth.seat.ok_or(InputError::Unauthorized)?;
                 let queued = matches!(input, Input::QueueOrder(..));
@@ -1052,33 +1075,47 @@ impl<S: SessionPort> ClientApp<S> {
                 let targets: Vec<Option<EntityId>> = if is_global {
                     alloc::vec![None]
                 } else if is_group_order {
-                    if self.selected_group.is_empty() {
+                    let owned: Vec<Option<EntityId>> = self
+                        .selected_group
+                        .iter()
+                        .copied()
+                        .filter(|&id| world.is_unit_controllable(id, slot))
+                        .map(Some)
+                        .collect();
+                    if owned.is_empty() {
                         alloc::vec![None]
                     } else {
-                        let owned: Vec<Option<EntityId>> = self
-                            .selected_group
-                            .iter()
-                            .copied()
-                            .filter(|&id| world.is_unit_controllable(id, slot))
-                            .map(Some)
-                            .collect();
-                        if owned.is_empty() {
-                            return Ok(());
-                        }
                         owned
                     }
                 } else {
                     match self.selected() {
                         Some(id) if world.is_unit_controllable(id, slot) => alloc::vec![Some(id)],
-                        Some(_) => return Ok(()),
-                        None => alloc::vec![None],
+                        _ => alloc::vec![None],
                     }
                 };
                 let mut routed_orders = Vec::with_capacity(targets.len());
+                let mut first_err: Option<InputError> = None;
                 for unit in targets {
-                    let mut routed = world.route_for(stamp, slot, unit, action)?;
-                    routed.queued = queued && dotaoss_core::order_queues(routed.order());
-                    routed_orders.push(routed);
+                    match world.route_for(stamp, slot, unit, action) {
+                        Ok(mut routed) => {
+                            routed.queued = queued && dotaoss_core::order_queues(routed.order());
+                            routed_orders.push(routed);
+                        }
+                        Err(err) => {
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                        }
+                    }
+                }
+                if routed_orders.is_empty() {
+                    if let Some(err) = first_err {
+                        return Err(err.into());
+                    }
+                    return Ok(());
+                }
+                if self.outbox.len() + routed_orders.len() > OUTBOX {
+                    return Err(AppError::Backpressure);
                 }
                 let outbox = &mut self.outbox;
                 for routed in routed_orders {

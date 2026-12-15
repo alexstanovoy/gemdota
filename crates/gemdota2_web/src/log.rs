@@ -20,6 +20,18 @@ impl FieldFormatter {
         }
     }
 
+    fn push(&mut self, field: &Field, value: fmt::Arguments<'_>) {
+        use fmt::Write as _;
+        if field.name() == "message" {
+            let _ = self.message.write_fmt(value);
+        } else {
+            if !self.fields.is_empty() {
+                self.fields.push_str(", ");
+            }
+            let _ = write!(self.fields, "{}={value}", field.name());
+        }
+    }
+
     fn finish(self, target: &str) -> String {
         match (self.message.is_empty(), self.fields.is_empty()) {
             (false, true) => format!("[{target}] {}", self.message),
@@ -32,25 +44,11 @@ impl FieldFormatter {
 
 impl Visit for FieldFormatter {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if field.name() == "message" {
-            self.message.push_str(&format!("{value:?}"));
-        } else {
-            if !self.fields.is_empty() {
-                self.fields.push_str(", ");
-            }
-            self.fields.push_str(&format!("{}={value:?}", field.name()));
-        }
+        self.push(field, format_args!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
-            self.message.push_str(value);
-        } else {
-            if !self.fields.is_empty() {
-                self.fields.push_str(", ");
-            }
-            self.fields.push_str(&format!("{}={value}", field.name()));
-        }
+        self.push(field, format_args!("{value}"));
     }
 }
 
@@ -69,9 +67,6 @@ impl Subscriber for WebConsoleSubscriber {
 
     fn event(&self, event: &Event<'_>) {
         let meta = event.metadata();
-        if !self.enabled(meta) {
-            return;
-        }
         let mut fmt = FieldFormatter::new();
         event.record(&mut fmt);
         let line = wasm_bindgen::JsValue::from_str(&fmt.finish(meta.target()));

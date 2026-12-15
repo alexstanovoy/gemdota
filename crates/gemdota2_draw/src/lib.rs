@@ -34,6 +34,7 @@ pub const MAX_OVERLAY_DRAWS: usize = 1024;
 /// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
 pub const MAX_PARTICLE_DRAWS: usize = 256;
 
+pub use gemdota2_gpu_types::GameTime;
 pub use gemdota2_gpu_types::overlay::{
     BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
     MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_COMPLEX_CLIPS, MAX_PARTICLE_SCENES, MAX_SCENE_PANELS,

@@ -124,7 +124,6 @@ async function boot(eventMs) {
 
 const resizeObserver = new ResizeObserver(() => syncCanvasSize());
 resizeObserver.observe(canvas);
-window.addEventListener("resize", syncCanvasSize);
 
 pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;

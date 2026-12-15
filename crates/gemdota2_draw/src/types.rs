@@ -28,7 +28,6 @@ id!(CubePageId, u32);
 id!(OverlayPageId, u32);
 id!(Epoch, u64);
 id!(QuadIndex, u32);
-id!(GameMicros, i64);
 
 impl OverlayPageId {
     /// Pinned mutable glyph/mask atlas slot in the isolated overlay page table.
@@ -62,12 +61,19 @@ impl Sample {
         self.0
     }
 
-    pub fn at(time: GameMicros, from: GameMicros, to: GameMicros) -> Result<Self, DrawError> {
+    pub fn at(
+        time: crate::GameTime,
+        from: crate::GameTime,
+        to: crate::GameTime,
+    ) -> Result<Self, DrawError> {
         if from >= to {
             return Err(DrawError::Time);
         }
-        let elapsed = time.get().clamp(from.get(), to.get()).abs_diff(from.get());
-        let duration = to.get().abs_diff(from.get());
+        let elapsed = time
+            .micros()
+            .clamp(from.micros(), to.micros())
+            .abs_diff(from.micros());
+        let duration = to.micros().abs_diff(from.micros());
         let fraction = match elapsed.checked_mul(65536) {
             Some(n) => (n / duration) as u32,
             None => ((u128::from(elapsed) << 16) / u128::from(duration)) as u32,

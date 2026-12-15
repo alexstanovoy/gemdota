@@ -178,8 +178,8 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         let assets = app.assets().expect("mounted assets");
         let desc = app.descriptor().expect("mounted descriptor");
         let world_key = desc
-            .map_world
-            .and_then(|l| pack.key(l))
+            .map_assets(None)
+            .and_then(|m| pack.key(m.world))
             .expect("cooked world key");
         let AssetState::Ready(world) = assets.get(world_key) else {
             panic!("cooked world must be ready");

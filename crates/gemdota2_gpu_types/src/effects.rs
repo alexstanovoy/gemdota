@@ -1,13 +1,16 @@
 use core::num::NonZeroU64;
 
 /// Signed presented game microseconds (zero at horn). Paused ticks must pass an unchanged instant.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GameTime(pub i64);
 
 impl GameTime {
+    #[must_use]
     pub const fn from_micros(value: i64) -> Self {
         Self(value)
     }
+    #[must_use]
     pub const fn micros(self) -> i64 {
         self.0
     }

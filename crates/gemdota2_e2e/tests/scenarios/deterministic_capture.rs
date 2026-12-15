@@ -1209,7 +1209,7 @@ fn hud_tooltips_have_zero_unexpanded_percent_tokens() {
 fn panorama_motion_colors_shadows_keyframes() {
     use gemdota2_client::hud::{OffscreenAvailability, UiSurface};
     use gemdota2_draw::{
-        DrawFrame, GameMicros, OverlayShadow, ParticleFrame, ResidencyKey, Sample, View,
+        DrawFrame, GameTime, OverlayShadow, ParticleFrame, ResidencyKey, Sample, View,
     };
     use gemdota2_ui::{DocumentId, Pointer, PointerEvent, Ui, UiTime, Viewport};
     use heatel::panorama::{Layout, Panel, StyleInclude};
@@ -1321,7 +1321,7 @@ fn panorama_motion_colors_shadows_keyframes() {
         overlay.offscreen.blur = detected.blur;
         let frame = DrawFrame {
             viewport: [1280, 720],
-            game_micros: GameMicros::new(micros),
+            game_time: GameTime::from_micros(micros),
             view: View {
                 environment: None,
                 sample: Sample::START,
@@ -1539,7 +1539,7 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
 #[test]
 fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
     use gemdota2_client::hud::{OffscreenAvailability, UiSurface};
-    use gemdota2_draw::{GameMicros, OwnedPage, PageFormat, Sample};
+    use gemdota2_draw::{GameTime, OwnedPage, PageFormat, Sample};
     use gemdota2_engine::api::FrameHeader;
     use gemdota2_render::{
         Batching, Config, Epoch, OffscreenPlan, OffscreenScenePanel, Overlay, Page, Projection,
@@ -1735,7 +1735,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
         renderer.set_offscreen(plan);
         renderer
-            .draw_at(view, GameMicros::new(0), &target_view)
+            .draw_at(view, GameTime::from_micros(0), &target_view)
             .expect("render");
         let rgba = pollster::block_on(renderer.snapshot(&target))
             .expect("snapshot")

@@ -44,6 +44,34 @@ pub struct WebClient {
 }
 
 impl WebClient {
+    fn from_session(
+        micros: u64,
+        make: impl FnOnce(Instant) -> Result<Match, String>,
+    ) -> Result<Self, String> {
+        #[cfg(target_arch = "wasm32")]
+        log::init();
+        let mut clock = Clock::new(HostTime::measured(Duration::from_micros(micros)));
+        let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
+        let mut presenter = Presenter::new(make(at)?, at, DEFAULT_SIZE);
+        presenter.set_menu_capabilities(MenuCapabilities::web());
+        Ok(WebClient {
+            clock,
+            last_micros: micros,
+            presenter,
+            pack: None,
+            #[cfg(target_arch = "wasm32")]
+            surface: None,
+        })
+    }
+
+    fn parse_hero(hero: &str) -> Result<HeroId, String> {
+        if hero.trim().is_empty() {
+            Ok(HeroId(0))
+        } else {
+            resolve_hero_name(hero).ok_or_else(|| format!("unknown hero: {hero}"))
+        }
+    }
+
     fn stamp(&mut self, micros: u64) -> Result<Instant, String> {
         let clamped = micros.max(self.last_micros);
         self.last_micros = clamped;
@@ -55,62 +83,15 @@ impl WebClient {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WebClient {
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
-    pub fn new(name: String, micros: u64) -> Result<WebClient, String> {
-        #[cfg(target_arch = "wasm32")]
-        log::init();
-        let elapsed = Duration::from_micros(micros);
-        let mut clock = Clock::new(HostTime::measured(elapsed));
-        let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let mut session = Match::network();
-        session
-            .input(
-                at,
-                Input::Connect {
-                    name,
-                    role: Role::Player,
-                },
-            )
-            .map_err(|e| format!("opening: {e:?}"))?;
-        let mut presenter = Presenter::new(session, at, DEFAULT_SIZE);
-        presenter.set_menu_capabilities(MenuCapabilities::web());
-        Ok(WebClient {
-            clock,
-            last_micros: micros,
-            presenter,
-            pack: None,
-            #[cfg(target_arch = "wasm32")]
-            surface: None,
-        })
-    }
-
     /// Open an offline menu client ready for Main Menu, Hero Demo, local practice, or Direct Join.
     pub fn open_menu(micros: u64) -> Result<WebClient, String> {
-        #[cfg(target_arch = "wasm32")]
-        log::init();
-        let host = HostTime::measured(Duration::from_micros(micros));
-        let mut clock = Clock::new(host);
-        let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let mut presenter = Presenter::new(Match::network(), at, DEFAULT_SIZE);
-        presenter.set_menu_capabilities(MenuCapabilities::web());
-        Ok(WebClient {
-            clock,
-            last_micros: micros,
-            presenter,
-            pack: None,
-            #[cfg(target_arch = "wasm32")]
-            surface: None,
-        })
+        Self::from_session(micros, |_| Ok(Match::network()))
     }
 
     /// Launch an embedded in-browser Hero Demo match for `hero` (key, short slug, numeric ID,
     /// or empty string for the default hero).
     pub fn launch_demo(&mut self, hero: &str, micros: u64) -> Result<(), String> {
-        let hero_id = if hero.trim().is_empty() {
-            HeroId(0)
-        } else {
-            resolve_hero_name(hero).ok_or_else(|| format!("unknown hero: {hero}"))?
-        };
+        let hero_id = Self::parse_hero(hero)?;
         let at = self.stamp(micros)?;
         self.presenter
             .launch_demo(at, hero_id)
@@ -119,11 +100,7 @@ impl WebClient {
 
     /// Launch an embedded in-browser solo local practice match for `hero`.
     pub fn launch_practice(&mut self, hero: &str, micros: u64) -> Result<(), String> {
-        let hero_id = if hero.trim().is_empty() {
-            HeroId(0)
-        } else {
-            resolve_hero_name(hero).ok_or_else(|| format!("unknown hero: {hero}"))?
-        };
+        let hero_id = Self::parse_hero(hero)?;
         let at = self.stamp(micros)?;
         self.presenter
             .launch_practice(at, hero_id)
@@ -136,22 +113,9 @@ impl WebClient {
         micros: u64,
         perspective: &str,
     ) -> Result<WebClient, String> {
-        #[cfg(target_arch = "wasm32")]
-        log::init();
-        let host = HostTime::measured(Duration::from_micros(micros));
-        let mut clock = Clock::new(host);
-        let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let view: Perspective = perspective.parse().map_err(str::to_owned)?;
-        let session = Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())?;
-        let mut presenter = Presenter::new(session, at, DEFAULT_SIZE);
-        presenter.set_menu_capabilities(MenuCapabilities::web());
-        Ok(WebClient {
-            clock,
-            last_micros: micros,
-            presenter,
-            pack: None,
-            #[cfg(target_arch = "wasm32")]
-            surface: None,
+        Self::from_session(micros, |at| {
+            Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())
         })
     }
 
@@ -206,7 +170,6 @@ impl WebClient {
                 | HostCommand::SetFullscreen(_)
                 | HostCommand::Quit
                 | HostCommand::RefreshRecordings
-                | HostCommand::LaunchPractice
                 | HostCommand::OpenRecording { .. } => {}
             }
         }
@@ -271,6 +234,7 @@ impl WebClient {
     }
 
     /// Pass physical W3C `KeyboardEvent.code` directly through the unified key router.
+    /// Returns `true` when the key was consumed so JS calls `event.preventDefault()`.
     pub fn key_event(
         &mut self,
         micros: u64,
@@ -279,18 +243,10 @@ impl WebClient {
         ctrl: bool,
         shift: bool,
         down: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .on_event(
-                at,
-                HostEvent::Key {
-                    code,
-                    modifiers: Modifiers { alt, ctrl, shift },
-                    down,
-                },
-            )
-            .map(|_| ())
+            .on_key(at, code, Modifiers { alt, ctrl, shift }, down)
             .map_err(|e| e.to_string())
     }
 
@@ -515,12 +471,9 @@ impl WebClient {
         let Some(surface) = &self.surface else {
             return Ok(false);
         };
-        surface.present_with(|target| {
-            self.presenter
-                .present(at, target)
-                .map(|stats| stats.is_some())
-                .map_err(|e| e.to_string())
-        })
+        self.presenter
+            .present_to_surface(at, surface)
+            .map_err(|e| e.to_string())
     }
 
     pub fn attach_audio(&mut self, rate: u32) -> Result<BrowserDevice, String> {

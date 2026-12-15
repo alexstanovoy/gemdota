@@ -310,7 +310,7 @@ fn smooth_camera_height_matches_dota_7029_grid_smoothing_and_rate_independence()
         for x in 0..side {
             let world_x = (x as i32) * 128;
             heights[y * side + x] = if world_x < 512 {
-                -4000 << 16
+                -2048 << 16
             } else if world_x >= 4096 {
                 384 << 16
             } else {

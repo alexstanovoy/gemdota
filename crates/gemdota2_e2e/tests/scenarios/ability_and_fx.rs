@@ -16,7 +16,7 @@ use gemdota2_particles::{
     gpu::compute::{Evaluator, Launch},
 };
 use gemdota2_render::{
-    self as gpu, Batch, Batching, Config, Delta, Epoch, GameMicros, Instance, InstanceId, ModelId,
+    self as gpu, Batch, Batching, Config, Delta, Epoch, GameTime, Instance, InstanceId, ModelId,
     Overlay, Page, PageId, Projection, Renderer, Sample, Scene, View,
     panorama::Publication,
     particles::{LiveParticles, LiveSprite, SpriteDraw},
@@ -341,7 +341,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
             renderer
                 .draw_evaluated(
                     view,
-                    GameMicros::new(t.micros()),
+                    GameTime::from_micros(t.micros()),
                     &target,
                     LiveParticles {
                         epoch,

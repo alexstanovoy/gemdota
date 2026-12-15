@@ -175,16 +175,14 @@ impl AudioStage {
                 .soundtrack
                 .as_mut()
                 .expect("checked soundtrack present");
-            track
-                .reset(
-                    next_epoch,
-                    audio_perspective,
-                    seed,
-                    at,
-                    game_tick,
-                    AudioEnd::Reset,
-                )
-                .map_err(|e| ClientError::Audio(format!("reset: {e:?}")))?;
+            track.reset(
+                next_epoch,
+                audio_perspective,
+                seed,
+                at,
+                game_tick,
+                AudioEnd::Reset,
+            )?;
             track.routing().clone()
         };
         let mut mixer = Mixer::new(routing, next_epoch, at);
@@ -221,9 +219,8 @@ impl AudioStage {
                 },
             );
         }
-        track
-            .project(grant)
-            .map_err(|e| ClientError::Audio(format!("project: {e:?}")))
+        track.project(grant)?;
+        Ok(())
     }
 
     pub(crate) fn observe_tick(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {
@@ -301,9 +298,7 @@ impl AudioStage {
                     .soundtrack
                     .as_mut()
                     .expect("checked soundtrack present");
-                track
-                    .commit_until(target, &self.media)
-                    .map_err(|e| ClientError::Audio(format!("commit: {e:?}")))?;
+                track.commit_until(target, &self.media)?;
                 track.drain_waiting_clips()
             };
             self.committed = target;
@@ -320,8 +315,7 @@ impl AudioStage {
         for _ in 0..MAX_AUDIO_BLOCKS_PER_FRAME {
             let produced = self
                 .supervisor
-                .produce(&self.media, track.commands(), target)
-                .map_err(|e| ClientError::Audio(format!("produce: {e:?}")))?;
+                .produce(&self.media, track.commands(), target)?;
             if produced.consumed > 0 {
                 track.drain_consumed(produced.consumed);
                 self.commands_drained = self

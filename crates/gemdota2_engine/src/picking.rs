@@ -464,7 +464,7 @@ impl Picker<'_, '_> {
         let actor = active_unit
             .and_then(|id| self.frame.unit(id))
             .map(|u| u.observation())
-            .filter(|u| crate::world::unit_controllable_by(u, seat))
+            .filter(|u| self.frame.unit_controllable_by(u, seat))
             .or_else(|| self.frame.hero(seat).map(|h| h.observation()));
         if let Some(actor) = actor
             && let Some(hit) = self.hit()

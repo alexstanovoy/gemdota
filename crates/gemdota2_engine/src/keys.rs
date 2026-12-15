@@ -186,6 +186,7 @@ pub enum Hotkey {
     SelectCourier,
     SelectHero,
     CycleSelected,
+    CycleSelectedPrev,
     Courier(crate::api::CourierCommand),
     TeamChat,
     AllChat,
@@ -204,7 +205,8 @@ fn action(name: &str) -> Option<Hotkey> {
     match name {
         "HeroSelect" => Some(SelectHero),
         "CourierSelect" => Some(SelectCourier),
-        "ControlGroupCycle" | "ControlGroupCyclePrev" => Some(CycleSelected),
+        "ControlGroupCycle" => Some(CycleSelected),
+        "ControlGroupCyclePrev" => Some(CycleSelectedPrev),
         "CourierDeliver" => Some(Courier(crate::api::CourierCommand::Deliver)),
         "CourierBurst" | "CourierHaste" => Some(Courier(crate::api::CourierCommand::SpeedBurst)),
         "CourierShield" => Some(Courier(crate::api::CourierCommand::Shield)),

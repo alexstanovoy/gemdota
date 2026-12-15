@@ -7,12 +7,36 @@ use dotaoss_proto::{
     ServerMsg, SlotId, Team, TickMode, TickRate,
 };
 use dotaoss_world::{
-    MatchConfig,
+    MatchAction, MatchCommand, MatchConfig,
     local::{LocalError, LocalMatch, MAX_LINES_PER_TICK},
 };
 use gemdota2_engine::api::{ClientApp, Duration, Input, Instant, TickContext};
 
 const MAX_STEPS_PER_ADVANCE: usize = 4;
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn derive_local_seed(cfg: &LocalConfig, at: Instant) -> (u64, [u8; 32], u64) {
+    let tag = (u64::from(cfg.map.0) << 48)
+        | (u64::from(cfg.hero.0) << 32)
+        | (u64::from(matches!(cfg.preset, RulePreset::HeroDemo)) << 24);
+    let base = splitmix64(at.nanos() ^ tag ^ 0x444F_5441_4F53_5331);
+    let match_id = base.max(1);
+    let stream = splitmix64(base ^ 0xA5A5_5A5A_F0F0_0F0F).max(1);
+    let mut master_key = [0u8; 32];
+    for (i, chunk) in master_key.chunks_exact_mut(8).enumerate() {
+        let word =
+            splitmix64(base.wrapping_add((i as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95)));
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    (match_id, master_key, stream)
+}
 
 /// Configuration for an embedded in-process match (`Hero Demo` or solo local practice).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +45,6 @@ pub struct LocalConfig {
     pub preset: RulePreset,
     pub hero: HeroId,
     pub player_name: String,
-    pub enemy_hero: Option<HeroId>,
 }
 
 impl LocalConfig {
@@ -32,7 +55,6 @@ impl LocalConfig {
             preset: RulePreset::HeroDemo,
             hero,
             player_name: player_name.into(),
-            enemy_hero: None,
         }
     }
 
@@ -43,14 +65,12 @@ impl LocalConfig {
             preset: RulePreset::Default,
             hero,
             player_name: player_name.into(),
-            enemy_hero: None,
         }
     }
 }
 
 pub(crate) struct LocalSession {
     local: LocalMatch,
-    seat_count: usize,
     step_period_ns: u64,
     next_step_at: Instant,
     pending_orders: Vec<OutgoingOrder>,
@@ -67,28 +87,21 @@ impl LocalSession {
     ) -> Result<Self, MatchError> {
         let tick_rate = TickRate::DOTA;
         let step_period_ns = 1_000_000_000_u64 / u64::from(tick_rate.per_second());
-        let mut picks = vec![Pick {
+        let (match_id, master_key, stream) = derive_local_seed(&cfg, at);
+        let picks = vec![Pick {
             slot: SlotId(0),
             team: Team::Radiant,
             hero: cfg.hero,
         }];
-        if let Some(enemy) = cfg.enemy_hero {
-            picks.push(Pick {
-                slot: SlotId(5),
-                team: Team::Dire,
-                hero: enemy,
-            });
-        }
-        let seat_count = picks.len();
         let match_cfg = MatchConfig {
-            match_id: 1,
-            master_key: [0x5A; 32],
-            stream: 1,
+            match_id,
+            master_key,
+            stream,
             picks,
             map: cfg.map,
             mode: TickMode::Realtime,
             ack_timeout_ticks: 0,
-            cheats: true,
+            cheats: cfg.preset == RulePreset::HeroDemo,
             spawn_modifiers: Vec::new(),
             immortal_structures: false,
             immortal_heroes: false,
@@ -139,7 +152,6 @@ impl LocalSession {
         let next_step_at = at.after(Duration::from_nanos(step_period_ns)).unwrap_or(at);
         Ok(Self {
             local,
-            seat_count,
             step_period_ns,
             next_step_at,
             pending_orders: Vec::new(),
@@ -148,7 +160,13 @@ impl LocalSession {
         })
     }
 
-    pub(crate) fn drain_outgoing(&mut self, app: &mut ClientApp<Session>) {
+    pub(crate) fn drain_outgoing(
+        &mut self,
+        app: &mut ClientApp<Session>,
+        at: Instant,
+        on_tick: &mut impl FnMut(TickContext<'_>),
+    ) -> Result<(), MatchError> {
+        let mut pause_req: Option<bool> = None;
         loop {
             let drained = app.send_next(|out| {
                 match out.message() {
@@ -170,6 +188,8 @@ impl LocalSession {
                     ClientMsg::Say(line) if self.pending_lines.len() < MAX_LINES_PER_TICK => {
                         self.pending_lines.push(line.clone());
                     }
+                    ClientMsg::Pause => pause_req = Some(true),
+                    ClientMsg::Unpause => pause_req = Some(false),
                     _ => {}
                 }
                 Ok::<(), ()>(())
@@ -179,6 +199,36 @@ impl LocalSession {
                 Ok(None) | Err(()) => break,
             }
         }
+        if let Some(want_pause) = pause_req {
+            if want_pause {
+                if self.local.machine().pause().is_none()
+                    && self
+                        .local
+                        .machine_mut()
+                        .submit(
+                            SlotId(0),
+                            0,
+                            None,
+                            MatchCommand::Match(MatchAction::DebugPause),
+                        )
+                        .is_ok()
+                    && let Some(pause) = self.local.machine().pause()
+                {
+                    app.push_server(
+                        at,
+                        ServerMsg::PauseChanged {
+                            tick: self.local.tick(),
+                            pause,
+                        },
+                    )?;
+                    app.advance_to(at, &mut *on_tick)?;
+                }
+            } else if self.local.machine().pause().is_some() {
+                self.local.resume_debug_pause();
+                self.next_step_at = at;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn advance(
@@ -187,23 +237,14 @@ impl LocalSession {
         at: Instant,
         on_tick: &mut impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        self.drain_outgoing(app);
+        self.drain_outgoing(app, at, on_tick)?;
         if self.ended {
             return Ok(());
         }
         let mut stepped = 0usize;
         while !self.ended && at >= self.next_step_at && stepped < MAX_STEPS_PER_ADVANCE {
-            let mut order_slices: Vec<&[OutgoingOrder]> = Vec::with_capacity(self.seat_count);
-            let mut line_slices: Vec<&[Line]> = Vec::with_capacity(self.seat_count);
-            for seat_idx in 0..self.seat_count {
-                if seat_idx == 0 {
-                    order_slices.push(&self.pending_orders);
-                    line_slices.push(&self.pending_lines);
-                } else {
-                    order_slices.push(&[]);
-                    line_slices.push(&[]);
-                }
-            }
+            let order_slices: [&[OutgoingOrder]; 1] = [&self.pending_orders];
+            let line_slices: [&[Line]; 1] = [&self.pending_lines];
             let lines_arg: &[&[Line]] = if self.pending_lines.is_empty() {
                 &[]
             } else {
@@ -220,7 +261,7 @@ impl LocalSession {
                         }
                     }
                     app.advance_to(at, &mut *on_tick)?;
-                    self.drain_outgoing(app);
+                    self.drain_outgoing(app, at, on_tick)?;
                 }
                 Err(LocalError::MatchOver) => {
                     self.ended = true;

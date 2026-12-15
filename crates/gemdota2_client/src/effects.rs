@@ -2,9 +2,7 @@
 //! Pure CPU: zero `wgpu`, zero direct `heatel` (drives real `dotaoss` spell, buff, and
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
 use crate::hydrate;
-use dotaoss_proto::{
-    AbilityId, Angle, EntityId, Inflictor, ProjectileModel, ProjectileView, UnitTemplateId, Vec2,
-};
+use dotaoss_proto::{AbilityId, Angle, EntityId, Inflictor, ProjectileModel, ProjectileView, Vec2};
 use gemdota2_assets::{
     AbilityFxParams, AssetState, Assets, Descriptor, Link, Pack, Texture,
     texture::{Class, Role},
@@ -62,7 +60,7 @@ enum EffectBinding {
 /// One active GPU-evaluated spell/projectile effect managed by `EffectStage`.
 pub struct LiveEffect {
     pub ability: Option<AbilityId>,
-    pub template_hash: u64,
+    pub template: Option<&'static str>,
     pub start: FxStart,
     pub definition: Arc<SystemDefinition>,
     pub points: ControlPoints,
@@ -81,7 +79,6 @@ pub struct EffectStage {
     sprite_templates: BTreeMap<AbilityId, Vec<Option<SystemSpriteSpec>>>,
     unit_projectiles: BTreeMap<String, Arc<SystemDefinition>>,
     unit_projectile_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
-    entity_templates: BTreeMap<EntityId, UnitTemplateId>,
     active: VecDeque<LiveEffect>,
     next_projectile_id: u64,
     draws_dropped: u64,
@@ -96,7 +93,6 @@ impl EffectStage {
         self.sprite_templates.clear();
         self.unit_projectiles.clear();
         self.unit_projectile_sprites.clear();
-        self.entity_templates.clear();
         self.active.clear();
         self.draws_dropped = 0;
         self.evicted_effects = 0;
@@ -305,7 +301,7 @@ impl EffectStage {
                 .unwrap_or_default();
             self.push_live_effect(LiveEffect {
                 ability: Some(cast.ability()),
-                template_hash: 0,
+                template: None,
                 start,
                 definition,
                 points,
@@ -341,53 +337,8 @@ impl EffectStage {
         //    (both ability projectiles and `inflictor == None` auto-attack projectiles).
         let mut live_projectile_ids = BTreeSet::new();
         if let Some(frame) = frame {
-            if self.entity_templates.len() > 4096 {
-                self.entity_templates.clear();
-            }
-            for unit in frame.units() {
-                let obs = unit.observation();
-                if let Some(tpl) = obs.template {
-                    self.entity_templates.insert(obs.id, tpl);
-                }
-            }
             for proj in frame.projectiles() {
                 live_projectile_ids.insert(proj.id);
-                let resolved = match proj.inflictor {
-                    Some(Inflictor::Ability(ab)) => self.compiled.get(&ab).map(|def| {
-                        (
-                            Some(ab),
-                            0_u64,
-                            Arc::clone(def),
-                            self.sprite_templates.get(&ab).cloned().unwrap_or_default(),
-                        )
-                    }),
-                    None => {
-                        let key = projectile_template_key(proj, frame, &self.entity_templates);
-                        key.and_then(|k| {
-                            self.unit_projectiles.get(k).map(|def| {
-                                let hash = u64::from_le_bytes(
-                                    *blake3::hash(k.as_bytes())
-                                        .as_bytes()
-                                        .first_chunk::<8>()
-                                        .expect("8 bytes"),
-                                );
-                                (
-                                    None,
-                                    hash,
-                                    Arc::clone(def),
-                                    self.unit_projectile_sprites
-                                        .get(k)
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                )
-                            })
-                        })
-                    }
-                    _ => None,
-                };
-                let Some((ability_opt, template_hash, definition, sprites)) = resolved else {
-                    continue;
-                };
                 let z_lift = match proj.model {
                     Some(ProjectileModel::Tower | ProjectileModel::Fountain) => 180.0,
                     _ => 84.0,
@@ -446,34 +397,60 @@ impl EffectStage {
                     )
                 }) {
                     apply_proj_cps(&mut existing.points);
-                } else {
-                    self.next_projectile_id = self.next_projectile_id.saturating_add(1);
-                    let raw_id = (1_u64 << 62) | self.next_projectile_id;
-                    if let Some(id) = FxEffectId::new(raw_id) {
-                        let start = FxStart {
-                            at: GameTime::from_micros(game_micros),
-                            id,
-                            variation: (u64::from(proj.id.generation) << 32)
-                                | u64::from(proj.id.idx),
-                            held: true,
-                        };
-                        let mut points = ControlPoints::default();
-                        apply_proj_cps(&mut points);
-                        self.push_live_effect(LiveEffect {
-                            ability: ability_opt,
-                            template_hash,
-                            start,
-                            definition,
-                            points,
-                            sprites,
-                            binding: EffectBinding::Projectile {
-                                projectile_id: proj.id,
-                                ending_sent: false,
-                            },
-                            last_sync_micros: Some(game_micros),
-                            pending_actions: Vec::new(),
-                        });
-                    }
+                    continue;
+                }
+                let resolved = match proj.inflictor {
+                    Some(Inflictor::Ability(ab)) => self.compiled.get(&ab).map(|def| {
+                        (
+                            Some(ab),
+                            None,
+                            Arc::clone(def),
+                            self.sprite_templates.get(&ab).cloned().unwrap_or_default(),
+                        )
+                    }),
+                    None => projectile_template_key(proj, frame).and_then(|k| {
+                        self.unit_projectiles.get(k).map(|def| {
+                            (
+                                None,
+                                Some(k),
+                                Arc::clone(def),
+                                self.unit_projectile_sprites
+                                    .get(k)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            )
+                        })
+                    }),
+                    _ => None,
+                };
+                let Some((ability_opt, template, definition, sprites)) = resolved else {
+                    continue;
+                };
+                self.next_projectile_id = self.next_projectile_id.saturating_add(1);
+                let raw_id = (1_u64 << 62) | self.next_projectile_id;
+                if let Some(id) = FxEffectId::new(raw_id) {
+                    let start = FxStart {
+                        at: GameTime::from_micros(game_micros),
+                        id,
+                        variation: (u64::from(proj.id.generation) << 32) | u64::from(proj.id.idx),
+                        held: true,
+                    };
+                    let mut points = ControlPoints::default();
+                    apply_proj_cps(&mut points);
+                    self.push_live_effect(LiveEffect {
+                        ability: ability_opt,
+                        template,
+                        start,
+                        definition,
+                        points,
+                        sprites,
+                        binding: EffectBinding::Projectile {
+                            projectile_id: proj.id,
+                            ending_sent: false,
+                        },
+                        last_sync_micros: Some(game_micros),
+                        pending_actions: Vec::new(),
+                    });
                 }
             }
         }
@@ -601,16 +578,11 @@ impl EffectStage {
     }
 }
 
-fn projectile_template_key(
-    proj: &ProjectileView,
-    frame: &WorldFrame<'_>,
-    entity_templates: &BTreeMap<EntityId, UnitTemplateId>,
-) -> Option<&'static str> {
+fn projectile_template_key(proj: &ProjectileView, frame: &WorldFrame<'_>) -> Option<&'static str> {
     if let Some(sid) = proj.source
         && let Some(key) = frame
             .unit(sid)
             .and_then(|u| u.observation().template)
-            .or_else(|| entity_templates.get(&sid).copied())
             .and_then(|t| t.key())
     {
         return Some(key);
@@ -881,7 +853,7 @@ fn hash_live_effects(active: &VecDeque<LiveEffect>, game_micros: i64) -> Residen
         (
             item.start.at.micros(),
             item.ability.map_or(u16::MAX, |a| a.0),
-            item.template_hash,
+            item.template.unwrap_or(""),
             item.start.variation,
         )
     });
@@ -893,7 +865,9 @@ fn hash_live_effects(active: &VecDeque<LiveEffect>, game_micros: i64) -> Residen
         h.update(&item.start.variation.to_le_bytes());
         h.update(&[u8::from(item.start.held)]);
         h.update(&item.ability.map_or(u16::MAX, |a| a.0).to_le_bytes());
-        h.update(&item.template_hash.to_le_bytes());
+        let tpl = item.template.unwrap_or("");
+        h.update(&(tpl.len() as u32).to_le_bytes());
+        h.update(tpl.as_bytes());
         for cp_raw in 0..4usize {
             if let Some(cp) = CpIndex::new(cp_raw) {
                 let point = &item.points[cp];

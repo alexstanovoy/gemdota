@@ -11,9 +11,7 @@ use gemdota2_client::{
     Client, HostEvent, Modifiers,
     world_overlay::{WorldOverlayContext, build_ground_rings, build_world_overlay},
 };
-use gemdota2_engine::api::{
-    Action, AllyClick, Clock, Gesture, Hover, Input, MatchHud, unit_controllable_by,
-};
+use gemdota2_engine::api::{Action, AllyClick, Clock, Control, Gesture, Hover, Input, MatchHud};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Expected, Manual, expect, panorama};
 use gemdota2_ui::{DocumentId, Pointer, UiTime, Viewport, hud::Hud};
@@ -459,12 +457,11 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
     );
 
     // 5. Left-drag marquee box selects controllable units and excludes enemy hero!
-    let (sf_cur, ally_cur, enemy_cur) = {
+    let (sf_cur, enemy_cur) = {
         let snap = client.session().snapshot(t_moved);
         let f = snap.frame.as_ref().expect("frame");
         (
             f.unit(sf_id).expect("sf").observation().pos,
-            f.unit(ally_id).expect("ally").observation().pos,
             f.unit(enemy_id).expect("enemy").observation().pos,
         )
     };
@@ -496,21 +493,8 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
         )
         .expect("enemy up");
     let enemy_selected = client.session().snapshot(t_drag).selected_unit;
-    // Right-click while ONLY enemy is selected must NOT move the enemy (or crash).
-    let enemy_controllable = {
-        let snap = client.session().snapshot(t_drag);
-        let e_obs = snap
-            .frame
-            .as_ref()
-            .unwrap()
-            .unit(enemy_id)
-            .unwrap()
-            .observation();
-        unit_controllable_by(e_obs, SlotId(0))
-    };
-    let enemy_pos_before_order = enemy_cur;
-    // Note: in HeroDemo cheat mode, Cheat::CreateHero enemy may have controllable_by bitmask set
-    // (per dotaoss HeroDemo cheat rules!). Verify on a genuinely non-controllable unit (Dire tower).
+    // Select a genuinely non-controllable Dire tower, then verify right-click still routes
+    // to the player's own hero (Opus P1-2) without losing control or moving the tower.
     let dire_tower = {
         let snap = client.session().snapshot(t_drag);
         let f = snap.frame.as_ref().unwrap();
@@ -518,13 +502,14 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
             .units()
             .find(|u| {
                 u.observation().kind == UnitKind::Tower
-                    && !unit_controllable_by(u.observation(), SlotId(0))
+                    && !f.unit_controllable_by(u.observation(), SlotId(0))
             })
             .expect("uncontrollable tower");
-        (dt.observation().id, f.presented())
+        (dt.observation().id, dt.observation().pos, f.presented())
     };
+    let sf_before_inspect_order = sf_cur;
     client
-        .input(t_drag, Input::Select(dire_tower.1, dire_tower.0))
+        .input(t_drag, Input::Select(dire_tower.2, dire_tower.0))
         .expect("select uncontrollable tower");
     clock.port_mut().nanos += 16_000_000;
     let t_no_ord = clock.now().expect("t_no_ord");
@@ -538,10 +523,38 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 shift: false,
             },
         )
-        .expect("right-click while inspecting non-controllable tower does not error");
+        .expect("right-click while inspecting non-controllable tower falls back to own hero");
+    for _ in 0..12 {
+        clock.port_mut().nanos += 34_000_000;
+        let t = clock.now().expect("step after inspect order");
+        client.step_headless(t).expect("step");
+    }
+    let t_after_inspect = clock.now().expect("t_after_inspect");
+    let (sf_moved_while_inspecting_tower, tower_stationary) = {
+        let snap = client.session().snapshot(t_after_inspect);
+        let f = snap.frame.as_ref().unwrap();
+        let sf_now = f.unit(sf_id).unwrap().observation().pos;
+        let tower_now = f.unit(dire_tower.0).unwrap().observation().pos;
+        (sf_now != sf_before_inspect_order, tower_now == dire_tower.1)
+    };
+    expect(
+        (sf_moved_while_inspecting_tower, tower_stationary),
+        Expected::contract(
+            "right-click while inspecting non-controllable tower orders own hero and never moves tower",
+            (true, true),
+        ),
+    );
+    let (sf_cur, ally_cur) = {
+        let snap = client.session().snapshot(t_after_inspect);
+        let f = snap.frame.as_ref().unwrap();
+        (
+            f.unit(sf_id).unwrap().observation().pos,
+            f.unit(ally_id).unwrap().observation().pos,
+        )
+    };
     // Now drag marquee box across the full center screen to grab controllable units!
-    let p_sf = project_unit_px(&client, t_no_ord, sf_cur, 40);
-    let p_ally = project_unit_px(&client, t_no_ord, ally_cur, 40);
+    let p_sf = project_unit_px(&client, t_after_inspect, sf_cur, 40);
+    let p_ally = project_unit_px(&client, t_after_inspect, ally_cur, 40);
     let box_min = [
         p_sf[0].min(p_ally[0]).saturating_sub(40),
         p_sf[1].min(p_ally[1]).saturating_sub(40),
@@ -586,7 +599,6 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
         )
         .expect("box up");
     let box_units = client.session().snapshot(t_box).selected_units.to_vec();
-    let _ = (enemy_controllable, enemy_pos_before_order, enemy_pos);
     expect(
         (
             enemy_selected,
@@ -599,6 +611,96 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
             (Some(enemy_id), true, true, true),
         ),
     );
+    // Opus P1-5: Shift+click uncontrollable tower preserves controllable group;
+    // Shift+click re-anchors active unit by identity; CycleSelectedPrev cycles backward.
+    let pres_box = client
+        .session()
+        .snapshot(t_box)
+        .frame
+        .as_ref()
+        .unwrap()
+        .presented();
+    client
+        .input(t_box, Input::ToggleSelect(pres_box, dire_tower.0))
+        .expect("shift-click uncontrollable tower keeps group");
+    expect(
+        client.session().snapshot(t_box).selected_units.to_vec(),
+        Expected::contract(
+            "Shift+click on uncontrollable unit preserves controllable group",
+            box_units.clone(),
+        ),
+    );
+    client
+        .input(t_box, Input::CycleSelected)
+        .expect("cycle forward to ally");
+    let active_after_fwd = client.session().snapshot(t_box).selected_unit;
+    expect(
+        active_after_fwd,
+        Expected::contract("CycleSelected advances active unit to ally", Some(ally_id)),
+    );
+    client
+        .input(t_box, Input::ToggleSelect(pres_box, sf_id))
+        .expect("remove sf while ally is active");
+    expect(
+        client.session().snapshot(t_box).selected_unit,
+        Expected::contract(
+            "removing non-active hero preserves active unit identity",
+            Some(ally_id),
+        ),
+    );
+    client
+        .input(t_box, Input::ToggleSelect(pres_box, sf_id))
+        .expect("re-add sf while ally stays active");
+    expect(
+        client.session().snapshot(t_box).selected_unit,
+        Expected::contract(
+            "re-adding hero into sorted group preserves active unit identity",
+            Some(ally_id),
+        ),
+    );
+    client
+        .input(t_box, Input::CycleSelectedPrev)
+        .expect("cycle backward to sf");
+    expect(
+        client.session().snapshot(t_box).selected_unit,
+        Expected::contract("CycleSelectedPrev cycles backward to sf", Some(sf_id)),
+    );
+    // Opus P1-3: Pause & Resume in embedded LocalMatch via DebugPause + resume_debug_pause.
+    let tick_before_pause = client.session().app().latest_tick().unwrap().index();
+    client
+        .input(t_box, Input::Transport(Control::Pause))
+        .expect("pause embedded demo");
+    let paused_view = client.session().app().pause();
+    for _ in 0..5 {
+        clock.port_mut().nanos += 34_000_000;
+        let t = clock.now().unwrap();
+        client.step_headless(t).expect("step while paused");
+    }
+    let tick_while_paused = client.session().app().latest_tick().unwrap().index();
+    let t_resume = clock.now().unwrap();
+    client
+        .input(t_resume, Input::Transport(Control::Resume))
+        .expect("resume embedded demo");
+    for _ in 0..5 {
+        clock.port_mut().nanos += 34_000_000;
+        let t = clock.now().unwrap();
+        client.step_headless(t).expect("step after resume");
+    }
+    let tick_after_resume = client.session().app().latest_tick().unwrap().index();
+    let resumed_pause = client.session().app().pause();
+    expect(
+        (
+            paused_view.is_some(),
+            tick_while_paused == tick_before_pause,
+            tick_after_resume > tick_while_paused,
+            resumed_pause.is_none(),
+        ),
+        Expected::contract(
+            "embedded local match pauses cleanly (DebugPause) and resumes advancing ticks",
+            (true, true, true, true),
+        ),
+    );
+    let _ = enemy_pos;
 
     // 6. Verify ground-conforming selection rings and world-space overhead HP/MP bar DrawList.
     let stock = panorama::install().mount(

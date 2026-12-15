@@ -706,6 +706,12 @@ impl<'a> WorldFrame<'a> {
         self.earlier
     }
 
+    /// Whether `seat` is authorized to control `unit` on this frame under `dotaoss_core::admission`.
+    #[must_use]
+    pub fn unit_controllable_by(&self, unit: &dotaoss_proto::UnitView, seat: SlotId) -> bool {
+        unit_controllable_by(self.earlier, self.map_id(), unit, seat)
+    }
+
     pub fn header(&self) -> FrameHeader {
         self.header
     }
@@ -835,10 +841,13 @@ impl World {
     }
 
     pub fn is_unit_controllable(&self, id: EntityId, seat: SlotId) -> bool {
-        self.records
-            .back()
-            .and_then(|r| r.view.unit(id))
-            .is_some_and(|u| unit_controllable_by(u, seat))
+        let Some(latest) = self.records.back() else {
+            return false;
+        };
+        latest
+            .view
+            .unit(id)
+            .is_some_and(|u| unit_controllable_by(&latest.view, self.map, u, seat))
     }
 
     pub fn sort_selection_group(&self, ids: &mut alloc::vec::Vec<EntityId>, seat: SlotId) {
@@ -951,7 +960,9 @@ impl World {
                 self.confirm_target(stamp, id)?;
                 let obs_unit = observed.unit(id).ok_or(InputError::ChangedBinding)?;
                 let lat_unit = latest.unit(id).ok_or(InputError::ChangedBinding)?;
-                if !unit_controllable_by(obs_unit, slot) || !unit_controllable_by(lat_unit, slot) {
+                if !unit_controllable_by(observed, self.map, obs_unit, slot)
+                    || !unit_controllable_by(latest, self.map, lat_unit, slot)
+                {
                     return Err(InputError::ChangedBinding);
                 }
                 let wire = if Some(id) == own_hero && Some(id) == latest_hero {
@@ -995,16 +1006,34 @@ impl World {
     }
 }
 
-/// Whether `seat` is authorized to issue gameplay orders to `unit` under `dotaoss` control rules.
+/// Whether `seat` is authorized to issue gameplay orders to `unit` under `dotaoss_core::admission`
+/// control rules (delegating directly to `Facts::controls`, including team and cheats checks).
 #[must_use]
-pub fn unit_controllable_by(unit: &dotaoss_proto::UnitView, seat: SlotId) -> bool {
+pub fn unit_controllable_by(
+    view: &WorldView,
+    map_id: dotaoss_proto::MapId,
+    unit: &dotaoss_proto::UnitView,
+    seat: SlotId,
+) -> bool {
     if unit.hp <= 0 {
         return false;
     }
-    match unit.controllable_by {
-        Some(mask) => (mask & (1_u16 << seat.0)) != 0,
-        None => unit.owner == Some(seat),
-    }
+    let Some(player) = view.player(seat) else {
+        return false;
+    };
+    let facts = dotaoss_core::admission::Facts::new(
+        view,
+        player,
+        dotaoss_core::map_of(map_id),
+        dotaoss_core::rules_for_rate(
+            map_id,
+            dotaoss_proto::RulePreset::Default,
+            dotaoss_proto::TickRate::DOTA,
+        ),
+        dotaoss_core::Catalogue::FULL,
+        view.cheats.is_some(),
+    );
+    facts.controls(unit)
 }
 
 /// One authorized circular vision source in fixed-point world coordinates.

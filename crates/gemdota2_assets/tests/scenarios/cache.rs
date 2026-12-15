@@ -82,9 +82,7 @@ fn cache_cannot_publish_partial_or_mixed_data_and_repairs_a_corrupt_shard() {
 
 #[test]
 fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
-    use gemdota2_assets::{
-        AbilitySpecials, DefaultKeymap, Descriptor, HudArt, MapFrame, ShopCatalog,
-    };
+    use gemdota2_assets::{AbilitySpecials, DefaultKeymap, Descriptor, HudArt, ShopCatalog};
     let root = Scratch::new("descriptor");
     let cache = Cache::new(&root.0);
     let id = Identity::new([5; 32], [6; 32], Tier::Bc);
@@ -103,16 +101,8 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
     let desc = Descriptor {
         identity: id,
         graph: pack.graph(),
-        map_id: 0,
-        map_world: None,
-        water_flow: None,
-        map_frame: Some(MapFrame {
-            sim_offset: [9216, 9216],
-            world_bounds: [-256, -256, 18944, 18944],
-            fog_bounds: [-256, -256, 18944, 18944],
-            minimap_bounds: [-256, -256, 18944, 18944],
-        }),
-        extra_maps: Vec::new(),
+        primary_map_id: 0,
+        maps: Vec::new(),
         hud_layouts: vec!["panorama/layout/hud/dota_hud_main.vxml_c".into()],
         hud_layout_manifest: vec![gemdota2_assets::NamedPath {
             name: "DOTAHud".into(),

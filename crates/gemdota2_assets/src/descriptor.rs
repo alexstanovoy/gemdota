@@ -10,7 +10,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 10;
+pub const DESCRIPTOR_VERSION: u16 = 11;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -361,13 +361,11 @@ wire!(MapAssets {
 pub struct Descriptor {
     pub identity: Identity,
     pub graph: [u8; 32],
-    pub map_id: u16,
-    pub map_world: Option<Link<World>>,
-    pub water_flow: Option<Link<Texture>>,
-    pub map_frame: Option<MapFrame>,
-    /// Additional playable maps cooked alongside the primary map (e.g. `MapId::Demo`
-    /// embedded inside a `dota` pack for seamless Main Menu -> Demo Hero launching).
-    pub extra_maps: Vec<MapAssets>,
+    /// Primary map ID (`MapId::0`) cooked into this pack.
+    pub primary_map_id: u16,
+    /// Playable maps cooked into this pack (primary map first, followed by any embedded
+    /// secondary maps such as `MapId::Demo` inside a `dota` pack).
+    pub maps: Vec<MapAssets>,
     pub hud_layouts: Vec<String>,
     /// Resolved `tag -> layout_path` manifest cooked from the full Panorama closure
     /// (including aliases where tag name differs from layout root element name).
@@ -399,11 +397,8 @@ pub struct Descriptor {
 wire!(Descriptor {
     identity,
     graph,
-    map_id,
-    map_world,
-    water_flow,
-    map_frame,
-    extra_maps,
+    primary_map_id,
+    maps,
     hud_layouts,
     hud_layout_manifest,
     fonts,
@@ -424,29 +419,30 @@ wire!(Descriptor {
 });
 
 impl Descriptor {
-    /// Resolve cooked world/water/frame/minimap assets for `map_id`, checking `extra_maps`
-    /// first and falling back to the primary map entry.
+    /// Resolve cooked world/water/frame/minimap assets for `map_id`.
+    /// When `Some(target)` is given, matches `target` strictly (`None` if absent);
+    /// when `None`, resolves `primary_map_id` (falling back to the first map entry).
     #[must_use]
     pub fn map_assets(&self, map_id: Option<u16>) -> Option<MapAssets> {
-        if let Some(target) = map_id
-            && let Some(entry) = self.extra_maps.iter().find(|m| m.map_id == target)
-        {
-            return Some(entry.clone());
+        let entry = match map_id {
+            Some(target) => self.maps.iter().find(|m| m.map_id == target)?,
+            None => self
+                .maps
+                .iter()
+                .find(|m| m.map_id == self.primary_map_id)
+                .or_else(|| self.maps.first())?,
+        };
+        let mut out = entry.clone();
+        if out.minimap.is_none() && out.map_id == self.primary_map_id {
+            out.minimap = self.hud_art.minimap;
         }
-        Some(MapAssets {
-            map_id: self.map_id,
-            world: self.map_world?,
-            water_flow: self.water_flow,
-            map_frame: self.map_frame,
-            minimap: self.hud_art.minimap,
-        })
+        Some(out)
     }
 
     /// Whether this pack explicitly contains cooked world assets for `map_id`.
     #[must_use]
     pub fn has_map(&self, map_id: u16) -> bool {
-        (self.map_world.is_some() && self.map_id == map_id)
-            || self.extra_maps.iter().any(|m| m.map_id == map_id)
+        self.maps.iter().any(|m| m.map_id == map_id)
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -499,13 +495,13 @@ impl Descriptor {
         if counts.into_iter().any(|n| n > MAX_TABLE) {
             return Err(Error::Limit("descriptor table"));
         }
-        if let Some(frame) = &self.map_frame {
-            frame.validate()?;
+        if self.maps.len() > 16 {
+            return Err(Error::Limit("maps"));
         }
-        if self.extra_maps.len() > 16 {
-            return Err(Error::Limit("extra maps"));
-        }
-        for entry in &self.extra_maps {
+        for (idx, entry) in self.maps.iter().enumerate() {
+            if self.maps[..idx].iter().any(|m| m.map_id == entry.map_id) {
+                return Err(Error::Invalid("duplicate map id"));
+            }
             if let Some(frame) = &entry.map_frame {
                 frame.validate()?;
             }

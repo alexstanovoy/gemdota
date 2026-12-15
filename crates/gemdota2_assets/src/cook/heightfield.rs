@@ -119,12 +119,14 @@ pub(super) fn cook_heightfield(
         return None;
     }
 
-    const MIN_VALID_GROUND_Q16: i32 = -1000 << 16;
+    let min_valid_ground_q16 = crate::dota_7029_constants::CAMERA_VALID_GROUND_MIN_Q16;
     let mut sum = 0_i128;
     let mut count = 0_i128;
-    for &z in &grid {
-        if z != UNVISITED && z > MIN_VALID_GROUND_Q16 {
-            sum += i128::from(z);
+    for z in &mut grid {
+        if *z != UNVISITED && *z <= min_valid_ground_q16 {
+            *z = UNVISITED;
+        } else if *z != UNVISITED {
+            sum += i128::from(*z);
             count += 1;
         }
     }
