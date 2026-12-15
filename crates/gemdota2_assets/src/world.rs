@@ -1,12 +1,313 @@
 //! Author order and placement-specific draw selection survive batching.
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
-    Error, Link, Material, Model, ParticleSet, Result, SourceMap, Tier, schema::Id, wire::wire,
+    Error, Link, Material, Model, ParticleSet, Result, SourceMap, Tier,
+    schema::Id,
+    wire::{Reader, Wire, wire},
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
+/// Maximum raw geometry payload per cooked `WorldChunk` (16 MiB), well below
+/// the 64 MiB shard and GPU chunk ceilings.
+pub const MAX_WORLD_CHUNK_BYTES: usize = 16 << 20;
 const MAX_HEIGHTFIELD_SIDE: u32 = 1025;
 const MAX_SIM_OFFSET: i32 = 32_767;
+const INV_2_4: f64 = 0.416_666_666_666_666_7;
+
+/// Compact 32-byte static world / prop vertex.
+/// Positions are stored relative to the chunk `origin_q16` (or local model space
+/// for instanced `StaticPropGroup` parts).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StaticVertex {
+    pub position: [f32; 3],
+    /// Octahedral 16-bit normal (`[-32767, 32767]`, `Snorm16x2`).
+    pub normal_oct: [i16; 2],
+    /// Octahedral 16-bit tangent (`Sint16x2`): `[0] = (qx << 1) | sign_bit`, `[1] = qy`.
+    pub tangent_oct: [i16; 2],
+    pub uv: [f32; 2],
+    /// sRGB-encoded RGB + linear alpha (`Unorm8x4`).
+    pub color: [u8; 4],
+}
+const _: () = {
+    assert!(size_of::<StaticVertex>() == 32);
+};
+wire!(StaticVertex {
+    position,
+    normal_oct,
+    tangent_oct,
+    uv,
+    color
+});
+
+/// Compact 40-byte terrain vertex (`StaticVertex` + multiblend weights & softness).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TerrainVertex {
+    pub base: StaticVertex,
+    /// Multiblend layer weights (`TEXCOORD_1`, `Unorm8x4`).
+    pub blend: [u8; 4],
+    /// Multiblend transition softness (`TEXCOORD_2`, `Unorm8x4`).
+    pub softness: [u8; 4],
+}
+const _: () = {
+    assert!(size_of::<TerrainVertex>() == 40);
+};
+wire!(TerrainVertex {
+    base,
+    blend,
+    softness
+});
+
+/// Vertex payload family carried by a cooked `WorldChunk`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorldChunkVertices {
+    Static(Vec<StaticVertex>),
+    Terrain(Vec<TerrainVertex>),
+}
+
+impl WorldChunkVertices {
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Static(v) => v.len(),
+            Self::Terrain(v) => v.len(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Static(v) => v.len().saturating_mul(size_of::<StaticVertex>()),
+            Self::Terrain(v) => v.len().saturating_mul(size_of::<TerrainVertex>()),
+        }
+    }
+}
+
+impl Wire for WorldChunkVertices {
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Static(v) => {
+                0_u8.write(out);
+                v.write(out);
+            }
+            Self::Terrain(v) => {
+                1_u8.write(out);
+                v.write(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
+        match u8::read(input)? {
+            0 => Ok(Self::Static(Wire::read(input)?)),
+            1 => Ok(Self::Terrain(Wire::read(input)?)),
+            _ => Err(crate::wire::WireError::Invalid("world chunk vertex family")),
+        }
+    }
+}
+
+/// First-class cooked world geometry chunk (compact 32 B static or 40 B terrain vertices)
+/// sized strictly below `MAX_WORLD_CHUNK_BYTES` (16 MiB).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldChunk {
+    /// Draw priority (`0` = terrain, `1` = water, `2` = static prop/overlay).
+    pub priority: u8,
+    pub material: Link<Material>,
+    /// Linear primitive tint multiplier (`[1.0; 4]` for world-baked chunks).
+    pub tint: [f32; 4],
+    /// Source-space Q16.16 chunk origin (`[0, 0, 0]` for instanced local-space prop chunks).
+    pub origin_q16: [i32; 3],
+    /// Tight bounding sphere radius in world units (`1..=32767`).
+    pub radius: u16,
+    pub vertices: WorldChunkVertices,
+    pub indices: Vec<u32>,
+}
+wire!(WorldChunk {
+    priority,
+    material,
+    tint,
+    origin_q16,
+    radius,
+    vertices,
+    indices
+});
+
+impl WorldChunk {
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.vertices
+            .byte_len()
+            .saturating_add(self.indices.len().saturating_mul(size_of::<u32>()))
+    }
+
+    pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
+        if self.radius == 0
+            || self.radius > 32767
+            || !finite(&self.tint)
+            || self.vertices.is_empty()
+            || self.indices.is_empty()
+            || !self.indices.len().is_multiple_of(3)
+        {
+            return Err(Error::Invalid("world chunk header or indices"));
+        }
+        if self.byte_len() > MAX_WORLD_CHUNK_BYTES {
+            return Err(Error::Limit("world chunk bytes"));
+        }
+        let n = self.vertices.len();
+        if self.indices.iter().any(|&i| i as usize >= n) {
+            return Err(Error::Invalid("world chunk index out of range"));
+        }
+        match &self.vertices {
+            WorldChunkVertices::Static(verts) => {
+                if verts.iter().any(|v| !finite(&v.position) || !finite(&v.uv)) {
+                    return Err(Error::Invalid("world chunk static vertex"));
+                }
+            }
+            WorldChunkVertices::Terrain(verts) => {
+                if verts
+                    .iter()
+                    .any(|v| !finite(&v.base.position) || !finite(&v.base.uv))
+                {
+                    return Err(Error::Invalid("world chunk terrain vertex"));
+                }
+            }
+        }
+        Ok(vec![self.material.id()])
+    }
+}
+
+/// One rigid hardware-instanced static prop placement in Source space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StaticPropInstance {
+    pub origin_q16: [i32; 3],
+    pub rotation: [f32; 4],
+    pub scale: f32,
+    pub radius: u16,
+    pub tint: [f32; 4],
+}
+wire!(StaticPropInstance {
+    origin_q16,
+    rotation,
+    scale,
+    radius,
+    tint
+});
+
+/// Repeated rigid static prop cooked into compact 32 B local-space `WorldChunk` parts
+/// plus hardware-instanced transforms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticPropGroup {
+    pub parts: Vec<Link<WorldChunk>>,
+    pub instances: Vec<StaticPropInstance>,
+}
+wire!(StaticPropGroup { parts, instances });
+
+/// Cook-time accounting for static world chunking and instancing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldCookStats {
+    pub total_placements: u32,
+    pub resolved_placements: u32,
+    pub body_selected_placements: u32,
+    pub overlay_placements: u32,
+    pub instanced_groups: u32,
+    pub instanced_placements: u32,
+    pub terrain_chunks: u32,
+    pub water_chunks: u32,
+    pub prop_chunks: u32,
+    pub dropped_unsupported_shader: u32,
+}
+wire!(WorldCookStats {
+    total_placements,
+    resolved_placements,
+    body_selected_placements,
+    overlay_placements,
+    instanced_groups,
+    instanced_placements,
+    terrain_chunks,
+    water_chunks,
+    prop_chunks,
+    dropped_unsupported_shader
+});
+
+fn encode_oct_unit(n: [f32; 3], fallback: [f64; 3]) -> [f64; 2] {
+    let x = f64::from(n[0]);
+    let y = f64::from(n[1]);
+    let z = f64::from(n[2]);
+    let l1 = libm::fma(
+        1.0,
+        libm::fma(1.0, libm::fabs(x), libm::fabs(y)),
+        libm::fabs(z),
+    );
+    let (ux, uy, uz) = if l1.is_finite() && l1 > 1e-12 {
+        let inv = libm::pow(l1, -1.0);
+        (libm::fma(x, inv, 0.0), libm::fma(y, inv, 0.0), z)
+    } else {
+        (fallback[0], fallback[1], fallback[2])
+    };
+    if uz < 0.0 {
+        let sx = if ux >= 0.0 { 1.0 } else { -1.0 };
+        let sy = if uy >= 0.0 { 1.0 } else { -1.0 };
+        [
+            libm::fma(libm::fma(-1.0, libm::fabs(uy), 1.0), sx, 0.0),
+            libm::fma(libm::fma(-1.0, libm::fabs(ux), 1.0), sy, 0.0),
+        ]
+    } else {
+        [ux, uy]
+    }
+}
+
+/// Deterministic octahedral 16-bit normal encoder (`Snorm16x2` range `[-32767, 32767]`).
+#[must_use]
+pub fn encode_oct16(normal: [f32; 3]) -> [i16; 2] {
+    let [ox, oy] = encode_oct_unit(normal, [0.0, 0.0, 1.0]);
+    [
+        libm::round(libm::fma(ox.clamp(-1.0, 1.0), 32767.0, 0.0)) as i16,
+        libm::round(libm::fma(oy.clamp(-1.0, 1.0), 32767.0, 0.0)) as i16,
+    ]
+}
+
+/// Deterministic octahedral 16-bit tangent encoder with handedness bit in LSB of `[0]`.
+#[must_use]
+pub fn encode_tangent_oct16(tangent: [f32; 4]) -> [i16; 2] {
+    let [ox, oy] = encode_oct_unit([tangent[0], tangent[1], tangent[2]], [1.0, 0.0, 0.0]);
+    let qx = libm::round(libm::fma(ox.clamp(-1.0, 1.0), 16383.0, 0.0)) as i16;
+    let qy = libm::round(libm::fma(oy.clamp(-1.0, 1.0), 32767.0, 0.0)) as i16;
+    let sign_bit = i16::from(tangent[3] < 0.0);
+    [(qx << 1) | sign_bit, qy]
+}
+
+/// Encode a linear `[0, 1]` channel to sRGB `u8` (`Unorm8x4`) using `libm` only.
+#[must_use]
+pub fn linear_to_srgb_u8(linear: f64) -> u8 {
+    let c = if linear.is_finite() {
+        linear.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let srgb = if c <= 0.003_130_8 {
+        libm::fma(c, 12.92, 0.0)
+    } else {
+        libm::fma(1.055, libm::pow(c, INV_2_4), -0.055)
+    };
+    libm::round(libm::fma(srgb.clamp(0.0, 1.0), 255.0, 0.0)) as u8
+}
+
+/// Encode a linear `[0, 1]` scalar to `u8` (`Unorm8`) using `libm` only.
+#[must_use]
+pub fn unorm_u8(value: f64) -> u8 {
+    let c = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    libm::round(libm::fma(c, 255.0, 0.0)) as u8
+}
 
 /// Pre-cooked fixed-point terrain elevation grid in simulation coordinates (`dotaoss` frame).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +405,10 @@ impl MapFrame {
 #[derive(Debug)]
 pub struct World {
     pub placements: Vec<Placement>,
+    pub chunks: Vec<Link<WorldChunk>>,
+    pub prop_groups: Vec<StaticPropGroup>,
+    pub cook_stats: WorldCookStats,
+    pub water_z: Option<f32>,
     pub grass: Vec<Grass>,
     pub particles: Vec<Emitter>,
     pub sky: Option<Link<Material>>,
@@ -113,6 +418,10 @@ pub struct World {
 }
 wire!(World {
     placements,
+    chunks,
+    prop_groups,
+    cook_stats,
+    water_z,
     grass,
     particles,
     sky,
@@ -278,12 +587,22 @@ pub struct Point {
 wire!(Point { index, value });
 
 impl World {
+    /// Single canonical placement traversal for cook and audit consumers.
+    pub fn iter_placements(&self) -> impl Iterator<Item = &Placement> {
+        self.placements.iter()
+    }
+
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         if self.placements.len() > 1 << 20
+            || self.chunks.len() > 65536
+            || self.prop_groups.len() > 16384
             || self.particles.len() > 1 << 16
             || self.grass.len() > 4096
         {
             return Err(Error::Limit("world records"));
+        }
+        if self.water_z.is_some_and(|z| !z.is_finite()) {
+            return Err(Error::Invalid("world water_z"));
         }
         if let Some(lighting) = &self.lighting {
             lighting.validate()?;
@@ -296,6 +615,28 @@ impl World {
         }
         let mut refs = Vec::new();
         refs.extend(self.sky.map(Link::id));
+        refs.extend(self.chunks.iter().map(|c| c.id()));
+        for group in &self.prop_groups {
+            if group.parts.is_empty()
+                || group.parts.len() > 256
+                || group.instances.is_empty()
+                || group.instances.len() > 1 << 18
+            {
+                return Err(Error::Invalid("world prop group"));
+            }
+            for inst in &group.instances {
+                if !finite(&inst.rotation)
+                    || !finite(&inst.tint)
+                    || !inst.scale.is_finite()
+                    || inst.scale <= 0.0
+                    || inst.radius == 0
+                    || inst.radius > 32767
+                {
+                    return Err(Error::Invalid("world prop instance"));
+                }
+            }
+            refs.extend(group.parts.iter().map(|p| p.id()));
+        }
         for p in &self.placements {
             if p.transform
                 .iter()
@@ -306,12 +647,10 @@ impl World {
             {
                 return Err(Error::Invalid("world transform, tint or overrides"));
             }
-            refs.push(p.model.id());
             for value in &p.overrides {
                 if value.tint.is_some_and(|v| v.iter().any(|x| !x.is_finite())) {
                     return Err(Error::Invalid("world material tint"));
                 }
-                refs.push(value.material.id());
             }
         }
         for layer in &self.grass {

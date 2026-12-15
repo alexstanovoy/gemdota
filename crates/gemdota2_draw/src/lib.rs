@@ -10,6 +10,10 @@ pub const PRODUCT_SAFE: bool = !cfg!(any(
     feature = "deterministic-render"
 ));
 
+/// Hard per-chunk GPU geometry buffer ceiling (64 MiB): strictly below both
+/// WebGPU core `maxStorageBufferBindingSize` (128 MiB) and `maxBufferSize` (256 MiB).
+pub const MAX_GEOMETRY_CHUNK_BYTES: u64 = 64 << 20;
+
 /// Portable WebGPU core buffer-size ceiling (256 MiB) used for device-independent
 /// scene staging so Native and Web admit identical world content.
 pub const PORTABLE_MAX_BUFFER_BYTES: u64 = 256 << 20;
@@ -21,11 +25,17 @@ pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 4;
 /// First static (pack/owned) overlay page ID (`0` = glyph atlas, `1..5` = dynamic slots).
 pub const OVERLAY_STATIC_PAGE_BASE: u32 = 1 + OVERLAY_DYNAMIC_SLOT_COUNT;
 
+/// Dedicated 3D surface draw-bucket ceiling (shadow + opaque + water + transparent).
+pub const MAX_SURFACE_BUCKETS: usize = 4096;
+
 /// Dedicated Panorama overlay draw-run budget, independent of 3D world and particle draws.
 pub const MAX_OVERLAY_DRAWS: usize = 1024;
 
+/// Alias for the dedicated Panorama overlay run budget.
+pub const MAX_OVERLAY_RUNS: usize = MAX_OVERLAY_DRAWS;
+
 /// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
-pub const MAX_PARTICLE_DRAWS: usize = 128;
+pub const MAX_PARTICLE_DRAWS: usize = 256;
 
 pub use gemdota2_gpu_types::overlay::{
     BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
@@ -52,4 +62,6 @@ pub enum DrawError {
     NaN(&'static str),
     #[error("non-finite float in draw frame field: {0}")]
     NonFinite(&'static str),
+    #[error("draw budget exceeded: {0}")]
+    DrawBudget(&'static str),
 }

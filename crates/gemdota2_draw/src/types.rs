@@ -114,6 +114,18 @@ pub struct Instance {
     pub tint: [f32; 4],
 }
 
+/// Vertex buffer packing family for 3D geometry chunks.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum VertexFamily {
+    /// 144 B skinned actor / wearable vertex.
+    Skinned = 0,
+    /// 32 B compact static world / prop / water vertex.
+    Static = 1,
+    /// 40 B compact terrain multiblend vertex.
+    Terrain = 2,
+}
+
 /// Three rows of an affine model-space skin matrix, including inverse bind, Q16.16.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bone(pub [[i32; 4]; 3]);

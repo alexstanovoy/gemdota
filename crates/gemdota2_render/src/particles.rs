@@ -708,7 +708,7 @@ fn validate_sprite_groups(
     row_len: Option<usize>,
 ) -> Result<u32, Error> {
     if groups.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
-        return Err(Error::Limit("sprite draws"));
+        return Err(Error::DrawBudget("particle draws"));
     }
     let count = groups.iter().try_fold(0_u32, |count, g| {
         if g.count == 0
@@ -903,7 +903,7 @@ impl Renderer {
     ) -> Result<(), Error> {
         self.state.check_epoch(frame.epoch)?;
         if frame.sprites.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
-            return Err(Error::Limit("sprite draws"));
+            return Err(Error::DrawBudget("particle draws"));
         }
         let mut offsets = [0u32; gemdota2_draw::MAX_PARTICLE_DRAWS];
         for (dst, sprite) in offsets.iter_mut().zip(frame.sprites) {

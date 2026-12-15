@@ -6,7 +6,7 @@ use super::{
     hud::{MapOverview, parse_overview},
 };
 use crate::{
-    Error, Result,
+    Error, Link, Material, Model, Result,
     texture::Class,
     world::{
         Emitter, Grass, LightZone, MapFrame, Override, Placement, Point, World, WorldLighting,
@@ -71,14 +71,14 @@ impl Plan {
                     Ok(Override {
                         mesh: index(slot.mesh)?,
                         draw: slot.draw_call.map(index).transpose()?,
-                        material: self.material(&slot.material, Class::World)?,
+                        material: Link::<Material>::material(&slot.material, Class::World)?,
                         tint: slot.linear_tint,
                     })
                 })
                 .collect::<Result<_>>()?;
             let body = entity_body(lumps, prop.source);
             placements.push(Placement {
-                model: self.static_model(&prop.model, Class::World)?,
+                model: Link::<Model>::model(&prop.model, Class::World)?,
                 transform: prop.transform,
                 tint: prop.tint,
                 skin: prop.skin.clone(),
@@ -93,6 +93,8 @@ impl Plan {
                 ),
             });
         }
+        let cooked_chunks =
+            super::chunks::cook_world_chunks(install, self, data, lumps, &placements)?;
         let mut grass = Vec::new();
         for path in data
             .geometry
@@ -148,6 +150,10 @@ impl Plan {
             .transpose()?;
         Ok(World {
             placements,
+            chunks: cooked_chunks.chunks,
+            prop_groups: cooked_chunks.prop_groups,
+            cook_stats: cooked_chunks.stats,
+            water_z: cooked_chunks.water_z,
             grass,
             particles,
             sky,

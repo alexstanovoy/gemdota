@@ -133,8 +133,8 @@ fn a_foreign_graph_cannot_address_an_equal_slot_in_another_pack() {
 }
 
 #[test]
-fn pack_v7_rejected_with_specific_error() {
-    for old_pack_ver in [7_u16, 8_u16, 9_u16] {
+fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
+    for old_pack_ver in [7_u16, 8_u16, 9_u16, 10_u16] {
         let mut pack_old = MAGIC.to_vec();
         old_pack_ver.write(&mut pack_old);
         identity().write(&mut pack_old);
@@ -148,11 +148,11 @@ fn pack_v7_rejected_with_specific_error() {
         assert!(matches!(pack_err, Error::Version(v) if v == old_pack_ver));
         assert_eq!(
             pack_err.to_string(),
-            format!("pack schema {old_pack_ver}, expected 10")
+            format!("pack schema {old_pack_ver}, expected 11")
         );
     }
 
-    for old_ver in 1_u16..=6_u16 {
+    for old_ver in 1_u16..=7_u16 {
         let mut desc_old = b"GD2DESC\0".to_vec();
         old_ver.write(&mut desc_old);
         desc_old.extend(blake3::hash(&desc_old).as_bytes());
@@ -160,7 +160,7 @@ fn pack_v7_rejected_with_specific_error() {
         assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
         assert_eq!(
             desc_err.to_string(),
-            format!("descriptor schema {old_ver}, expected 7")
+            format!("descriptor schema {old_ver}, expected 8")
         );
     }
 }
@@ -241,8 +241,63 @@ fn pack_v8_wire_schema_roundtrip() {
         meshes: Vec::new(),
         cloth: None,
     };
+    let mat_link = Link::<crate::Material>::from_digest([15; 16]);
+    let static_chunk_link = Link::<crate::WorldChunk>::from_digest([16; 16]);
+    let terrain_chunk_link = Link::<crate::WorldChunk>::from_digest([17; 16]);
+    let material = crate::Material {
+        shader: "global_lit_simple.vfx".into(),
+        parameters: Vec::new(),
+        attributes: Vec::new(),
+        render_attributes: Vec::new(),
+    };
+    let static_chunk = crate::WorldChunk {
+        priority: 2,
+        material: mat_link,
+        tint: [1.0; 4],
+        origin_q16: [0, 0, 0],
+        radius: 64,
+        vertices: crate::WorldChunkVertices::Static(vec![
+            crate::StaticVertex {
+                position: [0.0, 0.0, 0.0],
+                normal_oct: crate::world::encode_oct16([0.0, 0.0, 1.0]),
+                tangent_oct: crate::world::encode_tangent_oct16([1.0, 0.0, 0.0, -1.0]),
+                uv: [0.0, 0.0],
+                color: [255; 4],
+            };
+            3
+        ]),
+        indices: vec![0, 1, 2],
+    };
+    let terrain_chunk = crate::WorldChunk {
+        priority: 0,
+        material: mat_link,
+        tint: [1.0; 4],
+        origin_q16: [0, 0, 0],
+        radius: 64,
+        vertices: crate::WorldChunkVertices::Terrain(vec![
+            crate::TerrainVertex {
+                base: crate::StaticVertex {
+                    position: [0.0, 0.0, 0.0],
+                    normal_oct: [0, 0],
+                    tangent_oct: [0, 0],
+                    uv: [0.0, 0.0],
+                    color: [255; 4],
+                },
+                blend: [255, 0, 0, 0],
+                softness: [128; 4],
+            };
+            3
+        ]),
+        indices: vec![0, 1, 2],
+    };
+    assert_eq!(size_of::<crate::StaticVertex>(), 32);
+    assert_eq!(size_of::<crate::TerrainVertex>(), 40);
     let world = World {
         placements: Vec::new(),
+        chunks: vec![static_chunk_link, terrain_chunk_link],
+        prop_groups: Vec::new(),
+        cook_stats: crate::WorldCookStats::default(),
+        water_z: Some(16.0),
         grass: Vec::new(),
         particles: Vec::new(),
         sky: None,
@@ -260,8 +315,11 @@ fn pack_v8_wire_schema_roundtrip() {
             },
         )
         .unwrap();
+    writer.insert(mat_link, &material).unwrap();
     writer.insert(static_link, &static_model).unwrap();
     writer.insert(hero_link, &hero_model).unwrap();
+    writer.insert(static_chunk_link, &static_chunk).unwrap();
+    writer.insert(terrain_chunk_link, &terrain_chunk).unwrap();
     writer.insert(world_link, &world).unwrap();
     let encoded = writer.finish().unwrap();
     let pack = Pack::open(&encoded.index, identity()).unwrap();
@@ -353,6 +411,21 @@ fn pack_v8_wire_schema_roundtrip() {
     assert_eq!(dec_world.map_frame, Some(map_frame));
     assert_eq!(dec_world.heightfield.as_ref(), Some(&heightfield));
     assert_eq!(dec_world.lighting.as_ref(), Some(&lighting));
+    assert_eq!(
+        dec_world.chunks,
+        vec![static_chunk_link, terrain_chunk_link]
+    );
+    assert_eq!(dec_world.water_z, Some(16.0));
+    let AssetState::Ready(dec_static_chunk) = assets.get(pack.key(static_chunk_link).unwrap())
+    else {
+        panic!("decoded static chunk missing");
+    };
+    assert_eq!(dec_static_chunk, &static_chunk);
+    let AssetState::Ready(dec_terrain_chunk) = assets.get(pack.key(terrain_chunk_link).unwrap())
+    else {
+        panic!("decoded terrain chunk missing");
+    };
+    assert_eq!(dec_terrain_chunk, &terrain_chunk);
     let AssetState::Ready(dec_static) = assets.get(pack.key(static_link).unwrap()) else {
         panic!("decoded static model missing");
     };

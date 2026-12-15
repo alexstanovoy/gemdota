@@ -1,7 +1,7 @@
 //! Single centralized WebGPU adapter/device limits bridge (G28) and reusable
 //! device-scoped shader, pipeline, sampler, and immutable texture cache (`RenderDevice`).
 use crate::{
-    Batching, Error, Material, Page, PageFormat, ResidencyKey,
+    Batching, Error, Material, Page, PageFormat, ResidencyKey, VertexFamily,
     gpu::{
         Animation0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1,
         PortraitBg0, Post0, Surface0, Surface1, Surface2, WearableMerge0,
@@ -192,7 +192,7 @@ impl TextureCacheKey {
 
 #[derive(Default)]
 struct DeviceCaches {
-    surface: BTreeMap<(bool, u8, bool, bool), wgpu::RenderPipeline>,
+    surface: BTreeMap<(bool, u8, bool, bool, u8), wgpu::RenderPipeline>,
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
     overlay: BTreeMap<
         u8,
@@ -456,8 +456,15 @@ impl RenderDevice {
         material: Material,
         shadow: bool,
         fixed: bool,
+        family: VertexFamily,
     ) -> wgpu::RenderPipeline {
-        let key = (shadow, material.blend as u8, material.double_sided, fixed);
+        let key = (
+            shadow,
+            material.blend as u8,
+            material.double_sided,
+            fixed && family == VertexFamily::Skinned,
+            family as u8,
+        );
         if let Some(p) = self
             .caches
             .with(|caches| caches.surface.get(&key).cloned())
@@ -477,6 +484,7 @@ impl RenderDevice {
             material,
             shadow,
             fixed,
+            family,
         );
         self.caches.with_mut(|caches| {
             caches

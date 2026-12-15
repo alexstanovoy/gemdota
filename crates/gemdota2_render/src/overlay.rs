@@ -770,7 +770,7 @@ impl Paint {
             let blend_conflict = current_blend.is_some_and(|b| b != slot.blend);
             if group_conflict || mask_conflict || blend_conflict {
                 if self.next_runs.len() >= available {
-                    return Err(Error::Limit("overlay draws"));
+                    return Err(Error::DrawBudget("overlay runs"));
                 }
                 self.next_runs.push(Run {
                     group: current_group.unwrap_or(0),
@@ -795,7 +795,7 @@ impl Paint {
         }
         if !self.pending.is_empty() {
             if self.next_runs.len() >= available {
-                return Err(Error::Limit("overlay draws"));
+                return Err(Error::DrawBudget("overlay runs"));
             }
             self.next_runs.push(Run {
                 group: current_group.unwrap_or(0),

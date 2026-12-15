@@ -1241,7 +1241,7 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
         .collect();
     assert_eq!(
         apply(&mut renderer, 1, &[quads(&excess)]),
-        Err(Error::Limit("overlay draws"))
+        Err(Error::DrawBudget("overlay runs"))
     );
     let idle = renderer.draw(camera(), &target).unwrap();
     assert_eq!((idle.draws, idle.uploaded_bytes), (4, 0));
@@ -1689,6 +1689,7 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
             atlas_rect: [0, 0, 8, 8],
             view: camera(),
             instances: vec![id(0, gen_idx)],
+            static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 1.0],
         });
         renderer.set_offscreen(plan);
@@ -3471,6 +3472,7 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
             atlas_rect: [0, 0, 32, 32],
             view: camera(),
             instances: vec![off_id],
+            static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
         }],
         particle_scenes: Vec::new(),
@@ -4078,6 +4080,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
             atlas_rect: [0, 0, 32, 32],
             view: camera(),
             instances: vec![off_id],
+            static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
         }],
         particle_scenes: Vec::new(),
@@ -4230,6 +4233,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
                 atlas_rect: [0, 0, 32, 32],
                 view: camera(),
                 instances: vec![off_id],
+                static_slot_ranges: Vec::new(),
                 clear_color: [0.0, 0.0, 0.0, 0.0],
             }],
             particle_scenes: Vec::new(),

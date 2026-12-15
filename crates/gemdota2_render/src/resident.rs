@@ -1,19 +1,26 @@
-//! Incremental 3D GPU residency (`Resident`, `MaterialTable`, and resize-only `ViewState`)
-//! decoupled from `RenderDevice` pipeline lifetime.
+//! Incremental 3D GPU residency (`Resident`, `GeometryArena`, `MaterialTable`, and
+//! resize-only `ViewState`) decoupled from `RenderDevice` pipeline lifetime.
 //!
-//! All pages, materials, and models are admitted append-only by content-addressed
-//! BLAKE3 `ResidencyKey`. Draw buckets are ordered strictly by canonical `ResidentDrawKey`
-//! so GPU command streams and pixels are invariant to asset/shard arrival order.
+//! All pages, materials, models, and cooked world chunks are admitted append-only
+//! by content-addressed BLAKE3 `ResidencyKey`. Geometry is partitioned into
+//! multi-buffer `<= 64 MiB` chunks per `VertexFamily` (`Skinned` 144 B, `Static` 32 B,
+//! `Terrain` 40 B), staying strictly below WebGPU core `maxStorageBufferBindingSize`
+//! (128 MiB) and `maxBufferSize` (256 MiB). Draw buckets are ordered strictly by
+//! canonical `ResidentDrawKey` so GPU command streams and pixels are invariant to
+//! asset/shard arrival order.
 use crate::{
-    Blend, Config, Error, Image, Material, MaterialId, Model, ModelId, Page, PageId, ResidencyKey,
-    Surface,
+    Blend, Config, Error, Image, MAX_GEOMETRY_CHUNK_BYTES, Material, MaterialId, Model, ModelId,
+    Page, PageId, ResidencyKey, Surface, VertexFamily,
     device::{Limits, RenderDevice},
-    geometry::{MAX_DRAWS, PageMeta, Pool, Stage, bounded, pack_material_meta, pack_vertex},
+    geometry::{
+        GpuStaticVertex, GpuTerrainVertex, MAX_DRAWS, PageMeta, Pool, Stage, bounded,
+        pack_material_meta, pack_vertex,
+    },
     gpu::*,
     pipeline::{Composite, SurfacePass, Targets},
     texture,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView};
 
 /// Remaining GPU residency headroom reported by [`crate::Renderer::available_budget`].
@@ -25,11 +32,26 @@ pub struct ResidencyBudget {
     pub remaining_payload_bytes: u64,
 }
 
-/// Canonical total-order draw sort key completely independent of GPU slot or arrival order.
+/// Handle returned when a cooked `World` (main map or offscreen `<DOTAScenePanel>`)
+/// is admitted directly into `Resident` + static `State` slots.
+#[derive(Clone, Debug, Default)]
+pub struct StaticWorldHandle {
+    pub(crate) slot_ranges: Vec<Range<u32>>,
+    pub stats: crate::WorldUploadStats,
+}
+
+impl StaticWorldHandle {
+    #[must_use]
+    pub fn slot_ranges(&self) -> &[Range<u32>] {
+        &self.slot_ranges
+    }
+}
+
+/// Canonical total-order draw sort key completely independent of GPU slot, chunk, or arrival order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ResidentDrawKey {
     pub stage: u8,
-    pub pipeline: (bool, u8, bool),
+    pub pipeline: (bool, u8, bool, u8),
     pub material_key: ResidencyKey,
     pub model_key: ResidencyKey,
     pub part: u32,
@@ -40,8 +62,223 @@ pub(crate) struct ResidentDrawKey {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DrawEntry {
     pub key: ResidentDrawKey,
+    pub vertex_family: VertexFamily,
+    pub chunk_index: u16,
     pub bucket: GpuBucket,
     pub draw: GpuDraw,
+}
+
+/// One `<= 64 MiB` vertex + index buffer pair for a single `VertexFamily`.
+pub(crate) struct GeometryChunk<V: bytemuck::Pod> {
+    pub vertices: Vec<V>,
+    pub indices: Vec<u32>,
+    pub vertex_buffer: Buffer,
+    pub index_buffer: Buffer,
+    vertex_cap: usize,
+    index_cap: usize,
+    vertices_dirty_from: usize,
+    indices_dirty_from: usize,
+}
+
+impl<V: bytemuck::Pod> GeometryChunk<V> {
+    fn new(device: &Device, label_v: &'static str, label_i: &'static str, vertex_usage: U) -> Self {
+        let vertex_cap = 64usize;
+        let index_cap = 64usize;
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label_v),
+            size: (vertex_cap * size_of::<V>()) as u64,
+            usage: vertex_usage,
+            mapped_at_creation: false,
+        });
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label_i),
+            size: (index_cap * size_of::<u32>()) as u64,
+            usage: U::INDEX | U::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            vertex_buffer,
+            index_buffer,
+            vertex_cap,
+            index_cap,
+            vertices_dirty_from: 0,
+            indices_dirty_from: 0,
+        }
+    }
+
+    fn flush(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        max_chunk_bytes: u64,
+        label_v: &'static str,
+        label_i: &'static str,
+        vertex_usage: U,
+    ) {
+        if !self.vertices.is_empty() {
+            if self.vertices.len() > self.vertex_cap {
+                let max_cap = (max_chunk_bytes as usize / size_of::<V>()).max(64);
+                self.vertex_cap = self.vertices.len().next_power_of_two().max(64).min(max_cap);
+                self.vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label_v),
+                    size: (self.vertex_cap * size_of::<V>()) as u64,
+                    usage: vertex_usage,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&self.vertices));
+                self.vertices_dirty_from = self.vertices.len();
+            } else if self.vertices_dirty_from < self.vertices.len() {
+                let start = self.vertices_dirty_from;
+                queue.write_buffer(
+                    &self.vertex_buffer,
+                    (start * size_of::<V>()) as u64,
+                    bytemuck::cast_slice(&self.vertices[start..]),
+                );
+                self.vertices_dirty_from = self.vertices.len();
+            }
+        }
+        if !self.indices.is_empty() {
+            if self.indices.len() > self.index_cap {
+                let max_cap = (max_chunk_bytes as usize / size_of::<u32>()).max(64);
+                self.index_cap = self.indices.len().next_power_of_two().max(64).min(max_cap);
+                self.index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label_i),
+                    size: (self.index_cap * size_of::<u32>()) as u64,
+                    usage: U::INDEX | U::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&self.indices));
+                self.indices_dirty_from = self.indices.len();
+            } else if self.indices_dirty_from < self.indices.len() {
+                let start = self.indices_dirty_from;
+                queue.write_buffer(
+                    &self.index_buffer,
+                    (start * size_of::<u32>()) as u64,
+                    bytemuck::cast_slice(&self.indices[start..]),
+                );
+                self.indices_dirty_from = self.indices.len();
+            }
+        }
+    }
+}
+
+/// Multi-buffer `<= 64 MiB` geometry chunk arena for one `VertexFamily`.
+pub(crate) struct GeometryArena<V: bytemuck::Pod> {
+    chunks: Vec<GeometryChunk<V>>,
+    label_v: &'static str,
+    label_i: &'static str,
+    vertex_usage: U,
+}
+
+impl<V: bytemuck::Pod> GeometryArena<V> {
+    pub(crate) fn new(label_v: &'static str, label_i: &'static str, vertex_usage: U) -> Self {
+        Self {
+            chunks: Vec::new(),
+            label_v,
+            label_i,
+            vertex_usage,
+        }
+    }
+
+    pub(crate) fn chunk_cap(limits: &Limits) -> u64 {
+        limits
+            .buffer_cap()
+            .min(limits.max_storage_binding())
+            .min(MAX_GEOMETRY_CHUNK_BYTES)
+    }
+
+    pub(crate) fn validate_fit(
+        vertex_count: usize,
+        index_count: usize,
+        limits: &Limits,
+    ) -> Result<(), Error> {
+        let cap = Self::chunk_cap(limits);
+        let max_v = (cap / size_of::<V>() as u64) as usize;
+        let max_i = (cap / size_of::<u32>() as u64) as usize;
+        if vertex_count > max_v || index_count > max_i {
+            return Err(Error::Limit("geometry chunk exceeds 64 MiB"));
+        }
+        Ok(())
+    }
+
+    /// Select or allocate a `<= 64 MiB` chunk able to hold `vertex_count` vertices and
+    /// `index_count` indices contiguously.
+    pub(crate) fn ensure_chunk(
+        &mut self,
+        device: &Device,
+        vertex_count: usize,
+        index_count: usize,
+        limits: &Limits,
+    ) -> Result<u16, Error> {
+        Self::validate_fit(vertex_count, index_count, limits)?;
+        let cap = Self::chunk_cap(limits);
+        let max_v = (cap / size_of::<V>() as u64) as usize;
+        let max_i = (cap / size_of::<u32>() as u64) as usize;
+        if let Some(last) = self.chunks.last()
+            && last.vertices.len().saturating_add(vertex_count) <= max_v
+            && last.indices.len().saturating_add(index_count) <= max_i
+        {
+            return Ok((self.chunks.len() - 1) as u16);
+        }
+        if self.chunks.len() >= usize::from(u16::MAX) {
+            return Err(Error::Limit("geometry chunk count"));
+        }
+        self.chunks.push(GeometryChunk::new(
+            device,
+            self.label_v,
+            self.label_i,
+            self.vertex_usage,
+        ));
+        Ok((self.chunks.len() - 1) as u16)
+    }
+
+    pub(crate) fn chunk(&self, index: u16) -> &GeometryChunk<V> {
+        &self.chunks[usize::from(index)]
+    }
+
+    pub(crate) fn chunk_mut(&mut self, index: u16) -> &mut GeometryChunk<V> {
+        &mut self.chunks[usize::from(index)]
+    }
+
+    pub(crate) fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub(crate) fn vertex_used_bytes(&self) -> u64 {
+        self.chunks.iter().fold(0_u64, |acc, c| {
+            acc.saturating_add((c.vertices.len() * size_of::<V>()) as u64)
+        })
+    }
+
+    pub(crate) fn index_used_bytes(&self) -> u64 {
+        self.chunks.iter().fold(0_u64, |acc, c| {
+            acc.saturating_add((c.indices.len() * size_of::<u32>()) as u64)
+        })
+    }
+
+    pub(crate) fn max_buffer_bytes(&self) -> u64 {
+        self.chunks
+            .iter()
+            .flat_map(|c| [c.vertex_buffer.size(), c.index_buffer.size()])
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn flush(&mut self, device: &Device, queue: &Queue, limits: &Limits) {
+        let cap = Self::chunk_cap(limits);
+        for chunk in &mut self.chunks {
+            chunk.flush(
+                device,
+                queue,
+                cap,
+                self.label_v,
+                self.label_i,
+                self.vertex_usage,
+            );
+        }
+    }
 }
 
 /// Append-only content-addressed GPU material storage table and per-material `Surface1` bind groups.
@@ -195,6 +432,16 @@ impl ViewState {
     }
 }
 
+/// One compact static or terrain part to admit into a resident static world group.
+pub(crate) struct WorldPartInput<'a> {
+    pub family: VertexFamily,
+    pub static_verts: &'a [GpuStaticVertex],
+    pub terrain_verts: &'a [GpuTerrainVertex],
+    pub indices: &'a [u32],
+    pub material: MaterialId,
+    pub part_idx: u32,
+}
+
 /// Monotonic, content-addressed 3D GPU residency arena owned per active match/viewer session.
 pub(crate) struct Resident {
     page_index: BTreeMap<ResidencyKey, PageId>,
@@ -203,17 +450,13 @@ pub(crate) struct Resident {
     pub(crate) page_bytes: u64,
     pub(crate) materials: MaterialTable,
     model_index: BTreeMap<ResidencyKey, ModelId>,
+    world_group_index: BTreeMap<ResidencyKey, Range<u32>>,
     pub(crate) pools: Vec<Pool>,
     pub(crate) slots_count: u32,
     pub(crate) bones_count: u32,
-    pub(crate) vertices: Vec<GpuVertex>,
-    pub(crate) indices: Vec<u32>,
-    pub(crate) vertex_buffer: Buffer,
-    pub(crate) index_buffer: Buffer,
-    vertex_cap: usize,
-    index_cap: usize,
-    vertices_dirty_from: usize,
-    indices_dirty_from: usize,
+    pub(crate) skinned: GeometryArena<GpuVertex>,
+    pub(crate) static_geom: GeometryArena<GpuStaticVertex>,
+    pub(crate) terrain_geom: GeometryArena<GpuTerrainVertex>,
     pub(crate) entries: Vec<DrawEntry>,
     pub(crate) buckets: Vec<GpuBucket>,
     pub(crate) draws: Vec<GpuDraw>,
@@ -223,7 +466,7 @@ pub(crate) struct Resident {
     pub(crate) draws_dirty: bool,
 }
 
-fn vertex_usage() -> U {
+fn skinned_vertex_usage() -> U {
     if cfg!(feature = "snapshot") {
         U::VERTEX | U::STORAGE | U::COPY_DST
     } else {
@@ -233,20 +476,6 @@ fn vertex_usage() -> U {
 
 impl Resident {
     pub(crate) fn new(device: &Device) -> Self {
-        let vertex_cap = 64usize;
-        let index_cap = 64usize;
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("geometry"),
-            size: (vertex_cap * size_of::<GpuVertex>()) as u64,
-            usage: vertex_usage(),
-            mapped_at_creation: false,
-        });
-        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("triangles"),
-            size: (index_cap * size_of::<u32>()) as u64,
-            usage: U::INDEX | U::COPY_DST,
-            mapped_at_creation: false,
-        });
         Self {
             page_index: BTreeMap::new(),
             page_views: Vec::new(),
@@ -254,17 +483,25 @@ impl Resident {
             page_bytes: 0,
             materials: MaterialTable::new(device, 16),
             model_index: BTreeMap::new(),
+            world_group_index: BTreeMap::new(),
             pools: Vec::new(),
             slots_count: 0,
             bones_count: 0,
-            vertices: Vec::new(),
-            indices: Vec::new(),
-            vertex_buffer,
-            index_buffer,
-            vertex_cap,
-            index_cap,
-            vertices_dirty_from: 0,
-            indices_dirty_from: 0,
+            skinned: GeometryArena::new(
+                "skinned-geometry",
+                "skinned-indices",
+                skinned_vertex_usage(),
+            ),
+            static_geom: GeometryArena::new(
+                "static-geometry",
+                "static-indices",
+                U::VERTEX | U::COPY_DST,
+            ),
+            terrain_geom: GeometryArena::new(
+                "terrain-geometry",
+                "terrain-indices",
+                U::VERTEX | U::COPY_DST,
+            ),
             entries: Vec::new(),
             buckets: Vec::new(),
             draws: Vec::new(),
@@ -296,15 +533,51 @@ impl Resident {
     }
 
     #[must_use]
-    pub fn remaining_vertex_bytes(&self, limits: &Limits) -> u64 {
-        let used = (self.vertices.len() * size_of::<GpuVertex>()) as u64;
-        limits.buffer_cap().saturating_sub(used)
+    pub fn vertex_used_bytes(&self) -> u64 {
+        self.skinned
+            .vertex_used_bytes()
+            .saturating_add(self.static_geom.vertex_used_bytes())
+            .saturating_add(self.terrain_geom.vertex_used_bytes())
     }
 
     #[must_use]
-    pub fn remaining_index_bytes(&self, limits: &Limits) -> u64 {
-        let used = (self.indices.len() * size_of::<u32>()) as u64;
-        limits.buffer_cap().saturating_sub(used)
+    pub fn index_used_bytes(&self) -> u64 {
+        self.skinned
+            .index_used_bytes()
+            .saturating_add(self.static_geom.index_used_bytes())
+            .saturating_add(self.terrain_geom.index_used_bytes())
+    }
+
+    #[must_use]
+    pub fn max_geometry_buffer_bytes(&self) -> u64 {
+        self.skinned
+            .max_buffer_bytes()
+            .max(self.static_geom.max_buffer_bytes())
+            .max(self.terrain_geom.max_buffer_bytes())
+    }
+
+    #[must_use]
+    pub fn geometry_chunk_count(&self) -> usize {
+        self.skinned.chunk_count()
+            + self.static_geom.chunk_count()
+            + self.terrain_geom.chunk_count()
+    }
+
+    pub(crate) fn buffers_for(&self, family: VertexFamily, chunk: u16) -> (&Buffer, &Buffer) {
+        match family {
+            VertexFamily::Skinned => {
+                let c = self.skinned.chunk(chunk);
+                (&c.vertex_buffer, &c.index_buffer)
+            }
+            VertexFamily::Static => {
+                let c = self.static_geom.chunk(chunk);
+                (&c.vertex_buffer, &c.index_buffer)
+            }
+            VertexFamily::Terrain => {
+                let c = self.terrain_geom.chunk(chunk);
+                (&c.vertex_buffer, &c.index_buffer)
+            }
+        }
     }
 
     pub(crate) fn admit_page(
@@ -345,10 +618,11 @@ impl Resident {
         )
     }
 
-    /// Admit one model append-only by canonical `ResidencyKey`.
-    /// Returns `(ModelId, Some(Pool))` when newly admitted, or `(ModelId, None)` if already resident.
+    /// Admit one skinned actor/wearable model append-only by canonical `ResidencyKey`
+    /// into a `<= 64 MiB` `Skinned` geometry chunk.
     pub(crate) fn admit_model(
         &mut self,
+        device: &Device,
         key: ResidencyKey,
         model: &Model<'_>,
         limits: &Limits,
@@ -371,28 +645,14 @@ impl Resident {
             "bone table",
         )?;
 
-        let mut pool = Pool {
-            first: self.slots_count,
-            count: model.capacity,
-            palette: self.bones_count,
-            bones: model.bones,
-            extent: [0; 3],
-            #[cfg(feature = "snapshot")]
-            vertices: [self.vertices.len() as u32, 0],
-        };
-
-        let start_vertices = self.vertices.len();
-        let start_indices = self.indices.len();
-        let mut model_buckets: Vec<(GpuBucket, GpuDraw, u32, u16, u16)> = Vec::new();
-
-        for (part_idx, part) in model.parts.iter().enumerate() {
+        let mut total_verts = 0usize;
+        let mut total_indices = 0usize;
+        for part in model.parts {
             let mat_idx = part.material.get() as usize;
             if mat_idx >= self.materials.len()
                 || part.near > 32768
                 || part.far.is_some_and(|far| far <= part.near || far > 32768)
             {
-                self.vertices.truncate(start_vertices);
-                self.indices.truncate(start_indices);
                 return Err(Error::Invalid("part material or LOD interval"));
             }
             if part.indices.is_empty()
@@ -402,40 +662,52 @@ impl Resident {
                     .iter()
                     .any(|&i| i as usize >= part.vertices.len())
             {
-                self.vertices.truncate(start_vertices);
-                self.indices.truncate(start_indices);
                 return Err(Error::Invalid("triangle indices"));
             }
-            if bounded::<GpuVertex>(
-                self.vertices.len() as u64 + part.vertices.len() as u64,
-                limits.buffer_cap(),
-                "vertex buffer",
-            )
-            .is_err()
-                || bounded::<u32>(
-                    self.indices.len() as u64 + part.indices.len() as u64,
-                    limits.buffer_cap(),
-                    "index buffer",
-                )
-                .is_err()
-            {
-                self.vertices.truncate(start_vertices);
-                self.indices.truncate(start_indices);
-                return Err(Error::Limit("vertex or index buffer"));
-            }
-            let base = self.vertices.len() as u32;
-            let first_index = self.indices.len() as u32;
+            total_verts = total_verts.saturating_add(part.vertices.len());
+            total_indices = total_indices.saturating_add(part.indices.len());
+        }
+        GeometryArena::<GpuVertex>::validate_fit(total_verts, total_indices, limits)?;
+
+        let mut pool = Pool {
+            first: self.slots_count,
+            count: model.capacity,
+            palette: self.bones_count,
+            bones: model.bones,
+            extent: [0; 3],
+            #[cfg(feature = "snapshot")]
+            vertex_chunk: 0,
+            #[cfg(feature = "snapshot")]
+            vertices: [0, 0],
+        };
+
+        let mut packed_verts = Vec::with_capacity(total_verts);
+        for part in model.parts {
             for vertex in part.vertices {
-                match pack_vertex(*vertex, &mut pool) {
-                    Ok(v) => self.vertices.push(v),
-                    Err(err) => {
-                        self.vertices.truncate(start_vertices);
-                        self.indices.truncate(start_indices);
-                        return Err(err);
-                    }
-                }
+                packed_verts.push(pack_vertex(*vertex, &mut pool)?);
             }
-            self.indices
+        }
+
+        let chunk_idx = self
+            .skinned
+            .ensure_chunk(device, total_verts, total_indices, limits)?;
+        let chunk = self.skinned.chunk_mut(chunk_idx);
+        let start_vertices = chunk.vertices.len();
+        let start_indices = chunk.indices.len();
+        let mut model_buckets: Vec<(GpuBucket, GpuDraw, u32, u16, u16)> = Vec::new();
+        let mut vert_cursor = 0usize;
+
+        for (part_idx, part) in model.parts.iter().enumerate() {
+            let mat_idx = part.material.get() as usize;
+            let base = chunk.vertices.len() as u32;
+            let first_index = chunk.indices.len() as u32;
+            let next_cursor = vert_cursor + part.vertices.len();
+            chunk
+                .vertices
+                .extend_from_slice(&packed_verts[vert_cursor..next_cursor]);
+            vert_cursor = next_cursor;
+            chunk
+                .indices
                 .extend(part.indices.iter().map(|index| index + base));
             let bucket = GpuBucket {
                 first: pool.first,
@@ -471,22 +743,195 @@ impl Resident {
             }
         }
 
-        // Expand each model bucket into stage-specific canonical `DrawEntry`s.
-        let mut added_entries = Vec::with_capacity(model_buckets.len() * 2);
-        for (bucket, draw, part_idx, near, far) in model_buckets {
+        let added_entries = self.expand_entries(
+            key,
+            VertexFamily::Skinned,
+            chunk_idx,
+            model_buckets.into_iter(),
+        );
+        if let Err(err) = self.check_entry_budgets(&added_entries, storage) {
+            let chunk = self.skinned.chunk_mut(chunk_idx);
+            chunk.vertices.truncate(start_vertices);
+            chunk.indices.truncate(start_indices);
+            return Err(err);
+        }
+
+        #[cfg(feature = "snapshot")]
+        {
+            pool.vertex_chunk = chunk_idx;
+            pool.vertices = [start_vertices as u32, total_verts as u32];
+        }
+
+        let id = ModelId::new(self.pools.len() as u32);
+        self.model_index.insert(key, id);
+        self.pools.push(pool);
+        self.slots_count = next_slots;
+        self.bones_count = next_bones;
+        self.entries.extend(added_entries);
+        self.draws_dirty = true;
+        Ok((id, Some(pool)))
+    }
+
+    /// Admit one static world chunk or hardware-instanced `StaticPropGroup` directly into
+    /// `Static` (32 B) or `Terrain` (40 B) `<= 64 MiB` arenas without touching `Projection`.
+    /// Returns `Ok((slot_range, newly_added))`.
+    pub(crate) fn admit_world_group(
+        &mut self,
+        device: &Device,
+        group_key: ResidencyKey,
+        parts: &[WorldPartInput<'_>],
+        instance_count: u32,
+        limits: &Limits,
+    ) -> Result<(Range<u32>, bool), Error> {
+        if let Some(existing) = self.world_group_index.get(&group_key) {
+            return Ok((existing.clone(), false));
+        }
+        if parts.is_empty() || instance_count == 0 {
+            return Err(Error::Invalid("empty world group"));
+        }
+        let storage = limits.storage_cap();
+        let next_slots = bounded::<GpuSlot>(
+            u64::from(self.slots_count) + u64::from(instance_count),
+            storage,
+            "instance table",
+        )?;
+
+        let mut added_buckets = 0usize;
+        for part in parts {
+            let mat_idx = part.material.get() as usize;
+            if mat_idx >= self.materials.len() {
+                return Err(Error::Invalid("world part material"));
+            }
+            let vlen = match part.family {
+                VertexFamily::Static => {
+                    GeometryArena::<GpuStaticVertex>::validate_fit(
+                        part.static_verts.len(),
+                        part.indices.len(),
+                        limits,
+                    )?;
+                    part.static_verts.len()
+                }
+                VertexFamily::Terrain => {
+                    GeometryArena::<GpuTerrainVertex>::validate_fit(
+                        part.terrain_verts.len(),
+                        part.indices.len(),
+                        limits,
+                    )?;
+                    part.terrain_verts.len()
+                }
+                VertexFamily::Skinned => return Err(Error::Invalid("skinned world chunk")),
+            };
+            if vlen == 0
+                || part.indices.is_empty()
+                || !part.indices.len().is_multiple_of(3)
+                || part.indices.iter().any(|&i| i as usize >= vlen)
+            {
+                return Err(Error::Invalid("world part indices"));
+            }
+            let mat = self.materials.materials[mat_idx];
+            added_buckets += 1 + usize::from(mat.casts_shadow);
+        }
+
+        if self.entries.len() + added_buckets > MAX_DRAWS {
+            return Err(Error::DrawBudget("surface draw buckets"));
+        }
+        let existing_visible = self.entries.iter().fold(0_u64, |acc, e| {
+            acc.saturating_add(u64::from(e.bucket.count))
+        });
+        let added_visible = (added_buckets as u64).saturating_mul(u64::from(instance_count));
+        bounded::<[u32; 2]>(
+            existing_visible.saturating_add(added_visible),
+            storage,
+            "visible instances",
+        )?;
+
+        let first = self.slots_count;
+        let slot_range = first..next_slots;
+        let mut added_entries = Vec::with_capacity(added_buckets);
+        for part in parts {
+            let (chunk_idx, first_index, index_count) = match part.family {
+                VertexFamily::Static => {
+                    let cidx = self.static_geom.ensure_chunk(
+                        device,
+                        part.static_verts.len(),
+                        part.indices.len(),
+                        limits,
+                    )?;
+                    let chunk = self.static_geom.chunk_mut(cidx);
+                    let base = chunk.vertices.len() as u32;
+                    let first_index = chunk.indices.len() as u32;
+                    chunk.vertices.extend_from_slice(part.static_verts);
+                    chunk.indices.extend(part.indices.iter().map(|i| i + base));
+                    (cidx, first_index, part.indices.len() as u32)
+                }
+                VertexFamily::Terrain => {
+                    let cidx = self.terrain_geom.ensure_chunk(
+                        device,
+                        part.terrain_verts.len(),
+                        part.indices.len(),
+                        limits,
+                    )?;
+                    let chunk = self.terrain_geom.chunk_mut(cidx);
+                    let base = chunk.vertices.len() as u32;
+                    let first_index = chunk.indices.len() as u32;
+                    chunk.vertices.extend_from_slice(part.terrain_verts);
+                    chunk.indices.extend(part.indices.iter().map(|i| i + base));
+                    (cidx, first_index, part.indices.len() as u32)
+                }
+                VertexFamily::Skinned => unreachable!(),
+            };
+            let bucket = GpuBucket {
+                first,
+                count: instance_count,
+                material: part.material.get(),
+                near_squared: 0,
+                far_squared: u32::MAX,
+                ..Default::default()
+            };
+            let draw = GpuDraw {
+                first_index,
+                index_count,
+                ..Default::default()
+            };
+            added_entries.extend(self.expand_entries(
+                group_key,
+                part.family,
+                chunk_idx,
+                std::iter::once((bucket, draw, part.part_idx, 0, u16::MAX)),
+            ));
+        }
+
+        self.world_group_index.insert(group_key, slot_range.clone());
+        self.slots_count = next_slots;
+        self.entries.extend(added_entries);
+        self.draws_dirty = true;
+        Ok((slot_range, true))
+    }
+
+    fn expand_entries(
+        &self,
+        model_key: ResidencyKey,
+        family: VertexFamily,
+        chunk_index: u16,
+        buckets: impl Iterator<Item = (GpuBucket, GpuDraw, u32, u16, u16)>,
+    ) -> Vec<DrawEntry> {
+        let mut added = Vec::new();
+        for (bucket, draw, part_idx, near, far) in buckets {
             let mat = self.materials.materials[bucket.material as usize];
             let mat_key = self.materials.keys[bucket.material as usize];
             if mat.casts_shadow {
-                added_entries.push(DrawEntry {
+                added.push(DrawEntry {
                     key: ResidentDrawKey {
                         stage: Stage::Shadow as u8,
-                        pipeline: (true, mat.blend as u8, mat.double_sided),
+                        pipeline: (true, mat.blend as u8, mat.double_sided, family as u8),
                         material_key: mat_key,
-                        model_key: key,
+                        model_key,
                         part: part_idx,
                         near,
                         far,
                     },
+                    vertex_family: family,
+                    chunk_index,
                     bucket: GpuBucket {
                         plane_base: 6,
                         ..bucket
@@ -501,16 +946,18 @@ impl Resident {
             } else {
                 Stage::Transparent
             };
-            added_entries.push(DrawEntry {
+            added.push(DrawEntry {
                 key: ResidentDrawKey {
                     stage: stage as u8,
-                    pipeline: (false, mat.blend as u8, mat.double_sided),
+                    pipeline: (false, mat.blend as u8, mat.double_sided, family as u8),
                     material_key: mat_key,
-                    model_key: key,
+                    model_key,
                     part: part_idx,
                     near,
                     far,
                 },
+                vertex_family: family,
+                chunk_index,
                 bucket: GpuBucket {
                     plane_base: 0,
                     ..bucket
@@ -518,43 +965,25 @@ impl Resident {
                 draw,
             });
         }
+        added
+    }
 
-        if self.entries.len() + added_entries.len() > MAX_DRAWS {
-            self.vertices.truncate(start_vertices);
-            self.indices.truncate(start_indices);
-            return Err(Error::Limit("world and actor draws"));
+    fn check_entry_budgets(&self, added: &[DrawEntry], storage: u64) -> Result<(), Error> {
+        if self.entries.len() + added.len() > MAX_DRAWS {
+            return Err(Error::DrawBudget("surface draw buckets"));
         }
         let existing_visible = self.entries.iter().fold(0_u64, |acc, e| {
             acc.saturating_add(u64::from(e.bucket.count))
         });
-        let added_visible = added_entries.iter().fold(0_u64, |acc, e| {
+        let added_visible = added.iter().fold(0_u64, |acc, e| {
             acc.saturating_add(u64::from(e.bucket.count))
         });
-        if bounded::<[u32; 2]>(
+        bounded::<[u32; 2]>(
             existing_visible.saturating_add(added_visible),
             storage,
             "visible instances",
-        )
-        .is_err()
-        {
-            self.vertices.truncate(start_vertices);
-            self.indices.truncate(start_indices);
-            return Err(Error::Limit("visible instances"));
-        }
-
-        #[cfg(feature = "snapshot")]
-        {
-            pool.vertices[1] = self.vertices.len() as u32 - pool.vertices[0];
-        }
-
-        let id = ModelId::new(self.pools.len() as u32);
-        self.model_index.insert(key, id);
-        self.pools.push(pool);
-        self.slots_count = next_slots;
-        self.bones_count = next_bones;
-        self.entries.extend(added_entries);
-        self.draws_dirty = true;
-        Ok((id, Some(pool)))
+        )?;
+        Ok(())
     }
 
     /// Sort all resident draw entries by canonical `ResidentDrawKey` and recompute stage ranges.
@@ -590,54 +1019,13 @@ impl Resident {
         Ok(())
     }
 
-    /// Flush appended geometry and material buffers directly to GPU buffers.
+    /// Flush appended geometry chunks and material buffers directly to GPU buffers.
     /// Returns `true` if the material buffer was reallocated (requiring `Surface0` rebind).
     pub(crate) fn flush_gpu(&mut self, device: &Device, queue: &Queue, limits: &Limits) -> bool {
         let materials_rebound = self.materials.flush(device, queue, limits);
-        if !self.vertices.is_empty() {
-            if self.vertices.len() > self.vertex_cap {
-                let max_cap = (limits.buffer_cap() as usize / size_of::<GpuVertex>()).max(64);
-                self.vertex_cap = self.vertices.len().next_power_of_two().max(64).min(max_cap);
-                self.vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("geometry"),
-                    size: (self.vertex_cap * size_of::<GpuVertex>()) as u64,
-                    usage: vertex_usage(),
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&self.vertices));
-                self.vertices_dirty_from = self.vertices.len();
-            } else if self.vertices_dirty_from < self.vertices.len() {
-                let start = self.vertices_dirty_from;
-                queue.write_buffer(
-                    &self.vertex_buffer,
-                    (start * size_of::<GpuVertex>()) as u64,
-                    bytemuck::cast_slice(&self.vertices[start..]),
-                );
-                self.vertices_dirty_from = self.vertices.len();
-            }
-        }
-        if !self.indices.is_empty() {
-            if self.indices.len() > self.index_cap {
-                let max_cap = (limits.buffer_cap() as usize / size_of::<u32>()).max(64);
-                self.index_cap = self.indices.len().next_power_of_two().max(64).min(max_cap);
-                self.index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("triangles"),
-                    size: (self.index_cap * size_of::<u32>()) as u64,
-                    usage: U::INDEX | U::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&self.indices));
-                self.indices_dirty_from = self.indices.len();
-            } else if self.indices_dirty_from < self.indices.len() {
-                let start = self.indices_dirty_from;
-                queue.write_buffer(
-                    &self.index_buffer,
-                    (start * size_of::<u32>()) as u64,
-                    bytemuck::cast_slice(&self.indices[start..]),
-                );
-                self.indices_dirty_from = self.indices.len();
-            }
-        }
+        self.skinned.flush(device, queue, limits);
+        self.static_geom.flush(device, queue, limits);
+        self.terrain_geom.flush(device, queue, limits);
         materials_rebound
     }
 

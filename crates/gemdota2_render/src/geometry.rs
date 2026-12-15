@@ -27,7 +27,63 @@ impl PageMeta {
     }
 }
 
-pub(crate) const MAX_DRAWS: usize = 4096;
+pub(crate) const MAX_DRAWS: usize = gemdota2_draw::MAX_SURFACE_BUCKETS;
+
+/// Compact 32-byte GPU static world / prop vertex matching `StaticVertexIn` in `surface.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
+pub(crate) struct GpuStaticVertex {
+    pub position: [f32; 3],
+    pub normal_oct: [i16; 2],
+    pub tangent_oct: [i16; 2],
+    pub uv: [f32; 2],
+    pub color: [u8; 4],
+}
+const _: () = {
+    assert!(size_of::<GpuStaticVertex>() == 32);
+    assert!(std::mem::offset_of!(GpuStaticVertex, position) == 0);
+    assert!(std::mem::offset_of!(GpuStaticVertex, normal_oct) == 12);
+    assert!(std::mem::offset_of!(GpuStaticVertex, tangent_oct) == 16);
+    assert!(std::mem::offset_of!(GpuStaticVertex, uv) == 20);
+    assert!(std::mem::offset_of!(GpuStaticVertex, color) == 28);
+};
+
+impl From<gemdota2_assets::StaticVertex> for GpuStaticVertex {
+    fn from(v: gemdota2_assets::StaticVertex) -> Self {
+        Self {
+            position: v.position,
+            normal_oct: v.normal_oct,
+            tangent_oct: v.tangent_oct,
+            uv: v.uv,
+            color: v.color,
+        }
+    }
+}
+
+/// Compact 40-byte GPU terrain vertex matching `TerrainVertexIn` in `surface.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
+pub(crate) struct GpuTerrainVertex {
+    pub base: GpuStaticVertex,
+    pub blend: [u8; 4],
+    pub softness: [u8; 4],
+}
+const _: () = {
+    assert!(size_of::<GpuTerrainVertex>() == 40);
+    assert!(std::mem::offset_of!(GpuTerrainVertex, base) == 0);
+    assert!(std::mem::offset_of!(GpuTerrainVertex, blend) == 32);
+    assert!(std::mem::offset_of!(GpuTerrainVertex, softness) == 36);
+};
+
+impl From<gemdota2_assets::TerrainVertex> for GpuTerrainVertex {
+    fn from(v: gemdota2_assets::TerrainVertex) -> Self {
+        Self {
+            base: GpuStaticVertex::from(v.base),
+            blend: v.blend,
+            softness: v.softness,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Pool {
@@ -36,6 +92,8 @@ pub(crate) struct Pool {
     pub palette: u32,
     pub bones: u32,
     pub extent: [u32; 3],
+    #[cfg(feature = "snapshot")]
+    pub vertex_chunk: u16,
     #[cfg(feature = "snapshot")]
     pub vertices: [u32; 2],
 }

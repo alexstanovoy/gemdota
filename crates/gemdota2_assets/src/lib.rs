@@ -47,7 +47,11 @@ pub use schema::{
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;
-pub use world::{HeightField, LightZone, MapFrame, WorldLighting, ZoneShade};
+pub use world::{
+    HeightField, LightZone, MAX_WORLD_CHUNK_BYTES, MapFrame, StaticPropGroup, StaticPropInstance,
+    StaticVertex, TerrainVertex, WorldChunk, WorldChunkVertices, WorldCookStats, WorldLighting,
+    ZoneShade,
+};
 
 /// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
 pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));

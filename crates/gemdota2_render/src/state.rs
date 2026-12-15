@@ -20,6 +20,7 @@ pub(crate) struct State {
     touched: Vec<usize>,
     pub slots: Vec<GpuSlot>,
     pub bones: Vec<GpuBone>,
+    is_static: Vec<bool>,
     dirty_slots: Vec<bool>,
     dirty_palettes: Vec<bool>,
     pub dirty: bool,
@@ -48,6 +49,7 @@ impl State {
             touched: Vec::with_capacity(size),
             slots: vec![GpuSlot::default(); size],
             bones: vec![GpuBone::default(); bones as usize],
+            is_static: vec![false; size],
             dirty_slots: vec![false; size],
             dirty_palettes: vec![false; size],
             dirty: false,
@@ -64,12 +66,49 @@ impl State {
             self.life.resize(new_slots, Life::default());
             self.pending.resize(new_slots, None);
             self.slots.resize(new_slots, GpuSlot::default());
+            self.is_static.resize(new_slots, false);
             self.dirty_slots.resize(new_slots, false);
             self.dirty_palettes.resize(new_slots, false);
         }
         let new_bones = (pool.palette + pool.bones * pool.count) as usize;
         if new_bones > self.bones.len() {
             self.bones.resize(new_bones, GpuBone::default());
+        }
+    }
+
+    pub(crate) fn append_static_slots(&mut self, first: u32, static_slots: &[GpuSlot]) {
+        let start = first as usize;
+        let end = start + static_slots.len();
+        if end > self.slots.len() {
+            self.life.resize(end, Life::default());
+            self.pending.resize(end, None);
+            self.slots.resize(end, GpuSlot::default());
+            self.is_static.resize(end, false);
+            self.dirty_slots.resize(end, false);
+            self.dirty_palettes.resize(end, false);
+        }
+        self.slots[start..end].copy_from_slice(static_slots);
+        self.is_static[start..end].fill(true);
+        self.dirty_slots[start..end].fill(true);
+    }
+
+    /// Flush dirty static world slots directly to GPU during `Renderer::prepare`
+    /// so frame 1 carries zero static world upload cost.
+    pub(crate) fn flush_static_slots(&mut self, queue: &wgpu::Queue, slots: &wgpu::Buffer) {
+        let mut index = 0usize;
+        while index < self.dirty_slots.len() {
+            if !(self.dirty_slots[index] && self.is_static[index]) {
+                index += 1;
+                continue;
+            }
+            let begin = index;
+            while index < self.dirty_slots.len() && self.dirty_slots[index] && self.is_static[index]
+            {
+                self.dirty_slots[index] = false;
+                index += 1;
+            }
+            let slice = bytemuck::cast_slice(&self.slots[begin..index]);
+            queue.write_buffer(slots, (begin * size_of::<GpuSlot>()) as u64, slice);
         }
     }
 
@@ -121,9 +160,13 @@ impl State {
         self.life.fill(Life::default());
         self.pending.fill(None);
         self.touched.clear();
-        self.slots.fill(GpuSlot::default());
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if !self.is_static[idx] {
+                *slot = GpuSlot::default();
+                self.dirty_slots[idx] = true;
+            }
+        }
         self.bones.fill(GpuBone::default());
-        self.dirty_slots.fill(true);
         self.dirty_palettes.fill(true);
         self.dirty = true;
         let w = self.fog.width();
@@ -157,7 +200,11 @@ impl State {
         self.life.fill(Life::default());
         self.pending.fill(None);
         self.touched.clear();
-        self.slots.fill(GpuSlot::default());
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if !self.is_static[idx] {
+                *slot = GpuSlot::default();
+            }
+        }
         self.bones.fill(GpuBone::default());
         self.dirty_slots.fill(false);
         self.dirty_palettes.fill(false);
@@ -447,7 +494,7 @@ impl State {
     }
 
     #[cfg(feature = "snapshot")]
-    pub(crate) fn request(&self, id: InstanceId) -> Result<[u32; 4], Error> {
+    pub(crate) fn request(&self, id: InstanceId) -> Result<(u16, [u32; 4]), Error> {
         let pool = self
             .pools
             .get(id.model.get() as usize)
@@ -458,7 +505,10 @@ impl State {
         if !life.live || life.generation != Some(id.generation) {
             return Err(Error::Instance(id));
         }
-        Ok([index, pool.vertices[0], pool.vertices[1], 0])
+        Ok((
+            pool.vertex_chunk,
+            [index, pool.vertices[0], pool.vertices[1], 0],
+        ))
     }
 
     pub fn flush(

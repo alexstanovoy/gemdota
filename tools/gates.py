@@ -424,6 +424,28 @@ def incremental_residency(name, path, text):
             )
 
 
+def no_sentinel_world_keys(name, path, text):
+    """G37: forbid sentinel instance keys (`WORLD_*_KEY`, `u32::MAX - N`, `slot: u32::MAX`)."""
+    if name in ("client", "present", "render", "draw") and "/src/" in path:
+        forbid(
+            path,
+            text,
+            "G37 no sentinel instance keys",
+            r"u32::MAX\s*-\s*\d|\bslot\s*:\s*u32::MAX\b|\bWORLD_\w*_KEY\b",
+        )
+
+
+def no_runtime_world_placements(name, path, text):
+    """G38: forbid raw `.placements` traversal outside `gemdota2_assets` and audio soundscapes."""
+    if name in ("render", "client", "present", "draw", "engine", "native", "web") and "/src/" in path:
+        forbid(
+            path,
+            text,
+            "G38 single World::iter_placements / cooked WorldChunks boundary",
+            r"\.placements\b",
+        )
+
+
 def portable_math(root_deps, clippy_cfg):
     glam = root_deps.get("glam")
     glam_features = glam.get("features", []) if isinstance(glam, dict) else []
@@ -515,6 +537,8 @@ def sources():
             dashboard_scope(path, text)
             no_hud_draft_pruning(path, text)
             incremental_residency(name, path, text)
+            no_sentinel_world_keys(name, path, text)
+            no_runtime_world_placements(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

@@ -1,7 +1,9 @@
 use crate::{
-    Blend, Config, Material, PageFormat,
+    Blend, Config, Material, PageFormat, VertexFamily,
     device::RenderDevice,
+    geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::*,
+    resident::DrawEntry,
     texture::{self, DEPTH, HDR},
 };
 use wgpu::{
@@ -116,7 +118,7 @@ impl SurfacePass {
         rd: &RenderDevice,
         inputs: Bindings<'_>,
         materials: &[Material],
-        buckets: &[GpuBucket],
+        entries: &[DrawEntry],
         fixed: bool,
     ) -> Self {
         let device = rd.device();
@@ -153,7 +155,7 @@ impl SurfacePass {
             variants: Vec::new(),
             per_draw: Vec::new(),
         };
-        pass.sync_draws(rd, materials, buckets, fixed);
+        pass.sync_draws(rd, materials, entries, fixed);
         pass
     }
 
@@ -202,22 +204,23 @@ impl SurfacePass {
         &mut self,
         rd: &RenderDevice,
         materials: &[Material],
-        buckets: &[GpuBucket],
+        entries: &[DrawEntry],
         fixed: bool,
     ) {
         self.variants.clear();
         let mut keys = Vec::new();
-        self.per_draw = buckets
+        self.per_draw = entries
             .iter()
-            .map(|bucket| {
-                let material = materials[bucket.material as usize];
-                let shadow = bucket.plane_base != 0;
-                let key = (shadow, material.blend, material.double_sided);
+            .map(|entry| {
+                let material = materials[entry.bucket.material as usize];
+                let shadow = entry.bucket.plane_base != 0;
+                let family = entry.vertex_family;
+                let key = (shadow, material.blend, material.double_sided, family);
                 if let Some(index) = keys.iter().position(|&other| key == other) {
                     return index;
                 }
                 self.variants
-                    .push(rd.surface_pipeline(material, shadow, fixed));
+                    .push(rd.surface_pipeline(material, shadow, fixed, family));
                 keys.push(key);
                 keys.len() - 1
             })
@@ -296,11 +299,26 @@ const VERTEX: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
     4 => Uint32x4, 5 => Uint32x4, 3 => Float32x2, 8=>Float32x4,9=>Float32x4
 ];
 
+const STATIC_VERTEX: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Snorm16x2, 2 => Sint16x2, 3 => Float32x2, 4 => Unorm8x4
+];
+
+const TERRAIN_VERTEX: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Snorm16x2, 2 => Sint16x2, 3 => Float32x2, 4 => Unorm8x4,
+    5 => Unorm8x4, 6 => Unorm8x4
+];
+
 const _: () = {
     assert!(std::mem::offset_of!(GpuVertex, blend) == VERTEX[3].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, uv) == VERTEX[6].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, joints) == VERTEX[4].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, weights) == VERTEX[5].offset as usize);
+    assert!(std::mem::offset_of!(GpuStaticVertex, normal_oct) == STATIC_VERTEX[1].offset as usize);
+    assert!(std::mem::offset_of!(GpuStaticVertex, tangent_oct) == STATIC_VERTEX[2].offset as usize);
+    assert!(std::mem::offset_of!(GpuStaticVertex, uv) == STATIC_VERTEX[3].offset as usize);
+    assert!(std::mem::offset_of!(GpuStaticVertex, color) == STATIC_VERTEX[4].offset as usize);
+    assert!(std::mem::offset_of!(GpuTerrainVertex, blend) == TERRAIN_VERTEX[5].offset as usize);
+    assert!(std::mem::offset_of!(GpuTerrainVertex, softness) == TERRAIN_VERTEX[6].offset as usize);
 };
 
 pub(crate) fn create_surface_pipeline(
@@ -310,15 +328,21 @@ pub(crate) fn create_surface_pipeline(
     material: Material,
     shadow: bool,
     fixed: bool,
+    family: VertexFamily,
 ) -> RenderPipeline {
-    let mut attributes = VERTEX;
-    attributes[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
-    attributes[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
+    let mut skinned_attrs = VERTEX;
+    skinned_attrs[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
+    skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
+    let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
+        VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
+        VertexFamily::Static => (size_of::<GpuStaticVertex>() as u64, &STATIC_VERTEX),
+        VertexFamily::Terrain => (size_of::<GpuTerrainVertex>() as u64, &TERRAIN_VERTEX),
+    };
     let buffers = [
         Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<GpuVertex>() as u64,
+            array_stride: stride,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &attributes,
+            attributes: attrs,
         }),
         Some(wgpu::VertexBufferLayout {
             array_stride: 8,
@@ -326,6 +350,20 @@ pub(crate) fn create_surface_pipeline(
             attributes: &wgpu::vertex_attr_array![7 => Uint32x2],
         }),
     ];
+    let entry_point = match (family, shadow) {
+        (VertexFamily::Skinned, true) => "shadow_vertex",
+        (VertexFamily::Skinned, false) => "world_vertex",
+        (VertexFamily::Static, true) => "shadow_static_vertex",
+        (VertexFamily::Static, false) => "world_static_vertex",
+        (VertexFamily::Terrain, true) => "shadow_terrain_vertex",
+        (VertexFamily::Terrain, false) => "world_terrain_vertex",
+    };
+    let skin_const = [("fixed_skin", f64::from(fixed))];
+    let constants: &[(&str, f64)] = if family == VertexFamily::Skinned {
+        &skin_const
+    } else {
+        &[]
+    };
     let blend = if material.blend == Blend::Opaque {
         Blend::Alpha
     } else {
@@ -337,14 +375,10 @@ pub(crate) fn create_surface_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if shadow {
-                "shadow_vertex"
-            } else {
-                "world_vertex"
-            }),
+            entry_point: Some(entry_point),
             buffers: &buffers,
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("fixed_skin", f64::from(fixed))],
+                constants,
                 ..Default::default()
             },
         },

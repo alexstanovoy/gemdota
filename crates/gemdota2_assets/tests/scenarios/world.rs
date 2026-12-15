@@ -83,6 +83,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     // without needing to insert all 17k model dependencies.
     let probe = gemdota2_assets::World {
         placements: Vec::new(),
+        chunks: Vec::new(),
+        prop_groups: Vec::new(),
+        cook_stats: world.cook_stats,
+        water_z: world.water_z,
         grass: Vec::new(),
         particles: Vec::new(),
         sky: None,
@@ -139,7 +143,7 @@ fn hero_demo_world_cooks_lighting_gracefully() {
 #[test]
 fn pack_v8_cooked_fields_roundtrip() {
     use gemdota2_assets::{
-        AssetState, Assets, Cache, Epoch, Link, MapFrame, Model, ShopTab,
+        AssetState, Assets, Cache, Epoch, MapFrame, ShopTab,
         cook::{CookOptions, HeroSelection, MapChoice, cook_pack},
     };
     let dota_dir = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
@@ -323,28 +327,61 @@ fn pack_v8_cooked_fields_roundtrip() {
             .is_some_and(|v| !v.is_empty())
     );
 
-    // 8. Model.source is None for static world props and Some for hero base models.
-    let mut static_props_checked = 0usize;
-    let mut static_with_source = 0usize;
-    let mut seen_props = std::collections::BTreeSet::<Link<Model>>::new();
-    for placement in &world.placements {
-        if !seen_props.insert(placement.model) {
-            continue;
-        }
-        if let Some(key) = pack.key(placement.model)
-            && let AssetState::Ready(model) = assets.get(key)
-        {
-            static_props_checked += 1;
-            if model.source.is_some() {
-                static_with_source += 1;
+    // 8. Static world geometry cooks into compact WorldChunks + StaticPropGroups
+    //    (zero dead raw static Model shards in world closure) while hero base models keep
+    //    Model.source and wearables omit Model.source.
+    assert!(
+        !world.chunks.is_empty(),
+        "cooked world must emit WorldChunks"
+    );
+    assert!(
+        !world.prop_groups.is_empty(),
+        "cooked world must emit instanced StaticPropGroups"
+    );
+    assert!(
+        world.water_z.is_some_and(|z| (z - 16.0).abs() < 1.0),
+        "expected Dota river water_z near 16.0, got {:?}",
+        world.water_z
+    );
+    let mut terrain_chunks = 0usize;
+    let mut static_chunks = 0usize;
+    for &chunk_link in &world.chunks {
+        let key = pack.key(chunk_link).expect("world chunk key");
+        let AssetState::Ready(chunk) = assets.get(key) else {
+            panic!("world chunk not resident");
+        };
+        assert!(chunk.byte_len() <= gemdota2_assets::MAX_WORLD_CHUNK_BYTES);
+        match &chunk.vertices {
+            gemdota2_assets::WorldChunkVertices::Terrain(v) => {
+                assert!(!v.is_empty());
+                terrain_chunks += 1;
+            }
+            gemdota2_assets::WorldChunkVertices::Static(v) => {
+                assert!(!v.is_empty());
+                static_chunks += 1;
             }
         }
     }
-    assert!(static_props_checked > 50);
-    assert_eq!(
-        static_with_source, 0,
-        "static world props must omit Model.source"
-    );
+    assert!(terrain_chunks > 0 && static_chunks > 0);
+    for group in &world.prop_groups {
+        assert!(!group.parts.is_empty() && !group.instances.is_empty());
+        for &part_link in &group.parts {
+            let key = pack.key(part_link).expect("prop part chunk key");
+            let AssetState::Ready(chunk) = assets.get(key) else {
+                panic!("prop part chunk not resident");
+            };
+            assert!(matches!(
+                chunk.vertices,
+                gemdota2_assets::WorldChunkVertices::Static(_)
+            ));
+        }
+    }
+    for placement in world.iter_placements() {
+        assert!(
+            pack.key(placement.model).is_none(),
+            "static world placements must not pack dead raw Model shards"
+        );
+    }
 
     let mut hero_base_checked = 0usize;
     let mut wearable_checked = 0usize;

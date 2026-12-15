@@ -1,7 +1,7 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
 use crate::{Appearance, SoundBank, SourcePanorama, SourceParticle, SourceSound};
-use crate::{ParticleSet, SourceMap, SourceSnapshot, World};
+use crate::{ParticleSet, SourceMap, SourceSnapshot, World, WorldChunk};
 use std::collections::BTreeMap;
 
 use super::{Install, install::compiled, textures::texture_with_svg_size};
@@ -31,6 +31,7 @@ struct Job {
 enum Task {
     Map(Link<SourceMap>),
     World(Link<World>),
+    WorldChunk(Link<WorldChunk>, Box<WorldChunk>),
     Model {
         key: Link<Model>,
         class: Class,
@@ -103,6 +104,15 @@ impl Plan {
 
     pub fn world(&mut self, path: &str) -> Result<Link<World>> {
         self.schedule(path, &[], Task::World)
+    }
+    pub(super) fn world_chunk(&mut self, chunk: WorldChunk) -> Result<Link<WorldChunk>> {
+        chunk.validate(self.tier)?;
+        let mut bytes = Vec::new();
+        chunk.write(&mut bytes);
+        let digest = blake3::hash(&bytes);
+        self.exact("world/chunk.gd2wc", digest.as_bytes(), |link| {
+            Task::WorldChunk(link, Box::new(chunk))
+        })
     }
     pub(super) fn map_data(&mut self, path: &str) -> Result<Link<SourceMap>> {
         self.exact(path, &[], Task::Map)
@@ -300,7 +310,10 @@ impl Plan {
         while let Some((id, job)) = self.pending.pop_last() {
             if !matches!(
                 job.task,
-                Task::Addon(..) | Task::PanoramaBytes(..) | Task::SoundBank(..)
+                Task::Addon(..)
+                    | Task::PanoramaBytes(..)
+                    | Task::SoundBank(..)
+                    | Task::WorldChunk(..)
             ) && !install.contains(&job.path)
             {
                 if matches!(
@@ -372,6 +385,7 @@ impl Plan {
                 },
             ),
             Task::World(key) => writer.insert(key, &self.place_world(install, &job.path)?),
+            Task::WorldChunk(key, ref chunk) => writer.insert(key, chunk.as_ref()),
             Task::Tree(key, class) => writer.insert(
                 key,
                 &super::particle::read(install, self, &job.path, class)?,

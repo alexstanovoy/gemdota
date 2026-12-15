@@ -127,22 +127,17 @@ fn world(install: &Install, report: &mut Coverage) -> Result<()> {
     let mut plan = Plan::new(Tier::Bc, 0);
     let world = plan.place(install, &data)?;
     let audit = plan.audit(install);
-    for (i, (instance, raw)) in world
-        .placements
-        .iter()
-        .zip(&data.geometry.placements)
-        .enumerate()
-    {
-        let mut issue = audit.issue(instance.model)?;
-        for slot in &instance.overrides {
-            issue = issue.or(audit.issue(slot.material)?);
+    for (i, &chunk) in world.chunks.iter().enumerate() {
+        report.observe("world chunks", &format!("chunk:{i}"), audit.issue(chunk)?)?;
+    }
+    for (gi, group) in world.prop_groups.iter().enumerate() {
+        for (pi, &part) in group.parts.iter().enumerate() {
+            report.observe(
+                "instanced prop chunks",
+                &format!("group:{gi}/part:{pi}"),
+                audit.issue(part)?,
+            )?;
         }
-        let label = match raw.source {
-            heatel::world::PlacementSource::Aggregate { .. } => "aggregate draws",
-            heatel::world::PlacementSource::Entity { .. } => "map entities",
-            _ => "scene objects",
-        };
-        report.observe(label, &format!("{i}:{}", raw.model), issue)?;
     }
     for (i, grass) in world.grass.iter().enumerate() {
         let mut issue = audit.issue(grass.tiles)?;

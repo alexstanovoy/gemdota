@@ -231,11 +231,12 @@ impl Renderer {
         if self.previous.is_none() || self.state.dirty {
             return Err(Error::Readback("draw the current batch first"));
         }
-        let request = self.state.request(id)?;
+        let (chunk_idx, request) = self.state.request(id)?;
         let bytes = (u64::from(request[2]) + 1) * 16;
         let limits = crate::device::Limits::portable();
         let groups = request[2].div_ceil(64);
-        if bytes.max(self.resident.vertex_buffer.size()) > limits.max_storage_binding()
+        let vertex_buffer = &self.resident.skinned.chunk(chunk_idx).vertex_buffer;
+        if bytes.max(vertex_buffer.size()) > limits.max_storage_binding()
             || groups > limits.max_workgroups_per_dim()
         {
             return Err(Error::Limit("vertex probe"));
@@ -252,7 +253,7 @@ impl Renderer {
             frame: &self.buffers.frame,
             slots: &self.buffers.slots,
             bones: &self.buffers.bones,
-            vertices: &self.resident.vertex_buffer,
+            vertices: vertex_buffer,
             points: &points,
             request: &self
                 .device

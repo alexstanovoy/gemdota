@@ -131,10 +131,6 @@ impl<'a> Surfaces<'a> {
         self
     }
 
-    pub(crate) fn water_flow(&self) -> Option<Link<Texture>> {
-        self.flow
-    }
-
     pub(crate) fn pack(&self) -> &'a assets::Pack {
         self.pack
     }

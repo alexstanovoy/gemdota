@@ -1676,6 +1676,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
                 atlas_rect: sp.atlas_rect,
                 view,
                 instances: Vec::new(),
+                static_slot_ranges: Vec::new(),
                 clear_color: scene_colors
                     .get(i)
                     .copied()

@@ -16,7 +16,7 @@ use gemdota2_engine::api::{
     Tick,
 };
 use gemdota2_render::{
-    Batching, Bone, Environment, FrameStats, PreparedWorld, RenderDevice, View,
+    Batching, Bone, Environment, FrameStats, RenderDevice, View,
     snapshot::{Draw, Snapshot},
 };
 use gemdota2_ui::{
@@ -744,12 +744,6 @@ fn advance_ns(at: Instant, nanos: u64) -> Result<Instant, PresentError> {
 const MAX_CACHED_SCENES: usize = 2;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_CACHED_SCENES: usize = 12;
-#[cfg(target_arch = "wasm32")]
-const MAX_PREPARED_WORLDS: usize = 1;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_PREPARED_WORLDS: usize = 2;
-
-type PreparedWorldKey = ([u8; 32], usize, Option<Link<World>>, Option<Link<Texture>>);
 
 type ActorRigKey = (Link<Model>, u16, bool, Vec<(Link<Model>, u16)>);
 
@@ -839,28 +833,10 @@ impl SceneSignature {
 
 #[derive(Default)]
 pub(crate) struct ScenePool {
-    prepared_worlds: Vec<(PreparedWorldKey, Arc<PreparedWorld>)>,
     scenes: Vec<(SceneSignature, GpuScene)>,
 }
 
 impl ScenePool {
-    pub(crate) fn get_prepared_world(&self, key: &PreparedWorldKey) -> Option<Arc<PreparedWorld>> {
-        self.prepared_worlds
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, w)| Arc::clone(w))
-    }
-
-    pub(crate) fn put_prepared_world(&mut self, key: PreparedWorldKey, world: Arc<PreparedWorld>) {
-        if let Some(pos) = self.prepared_worlds.iter().position(|(k, _)| k == &key) {
-            self.prepared_worlds.remove(pos);
-        }
-        while self.prepared_worlds.len() >= MAX_PREPARED_WORLDS {
-            self.prepared_worlds.remove(0);
-        }
-        self.prepared_worlds.push((key, world));
-    }
-
     pub(crate) fn take_scene(&mut self, sig: &SceneSignature) -> Option<GpuScene> {
         let pos = self.scenes.iter().position(|(s, _)| s == sig)?;
         Some(self.scenes.remove(pos).1)
@@ -886,17 +862,6 @@ pub(crate) struct SharedScenePool {
 }
 
 impl SharedScenePool {
-    pub(crate) fn with<R>(&self, f: impl FnOnce(&ScenePool) -> R) -> Option<R> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.inner.lock().ok().map(|guard| f(&guard))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.inner.try_borrow().ok().map(|guard| f(&guard))
-        }
-    }
-
     pub(crate) fn with_mut<R>(&self, f: impl FnOnce(&mut ScenePool) -> R) -> Option<R> {
         #[cfg(not(target_arch = "wasm32"))]
         {

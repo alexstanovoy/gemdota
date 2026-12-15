@@ -2,13 +2,14 @@
 //! `OverlayPageId` slots (`BLUR`, `SCENE_PORTRAIT`, `SCENE_PARTICLE`) before
 //! final Panorama overlay compositing.
 use crate::{
-    BlurPass, Error, InstanceId, Material, PageId, ParticleRow, SpriteDraw, Surface, View, cull,
+    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, Surface, VertexFamily, View,
+    cull,
     device::RenderDevice,
-    geometry::PageMeta,
     gpu::*,
     overlay::Paint,
     particles::{OffscreenParticlePool, OffscreenParticleTarget, ParticlePipelines},
     pipeline::{self, SurfacePass},
+    resident::Resident,
     state::State,
     texture::{self, DEPTH, HDR},
 };
@@ -16,13 +17,14 @@ use gemdota2_draw::{
     BLUR_ATLAS_SIZE, MAX_BLUR_REGIONS, MAX_PARTICLE_SCENES, MAX_SCENE_PANELS,
     SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_MAX_CELL_SIDE,
 };
+use std::ops::Range;
 use wgpu::{
     BindGroup, Buffer, BufferUsages as U, CommandEncoder, Device, Queue, RenderPipeline,
     TextureFormat, TextureUsages as Usage, TextureView,
 };
 
 const SCENE_CELL_SCRATCH_SIZE: [u32; 2] = [SCENE_PANEL_MAX_CELL_SIDE, SCENE_PANEL_MAX_CELL_SIDE];
-const MAX_PORTRAIT_VISIBLE_PER_PANEL: usize = 256;
+const MAX_PORTRAIT_VISIBLE_PER_PANEL: usize = 2048;
 const MAX_PORTRAIT_VISIBLE: usize = MAX_SCENE_PANELS * MAX_PORTRAIT_VISIBLE_PER_PANEL;
 const SCENE_BLIT_BASE: usize = 0;
 const PARTICLE_BLIT_BASE: usize = MAX_SCENE_PANELS;
@@ -51,6 +53,7 @@ pub struct OffscreenScenePanel {
     pub atlas_rect: [u32; 4],
     pub view: View,
     pub instances: Vec<InstanceId>,
+    pub static_slot_ranges: Vec<Range<u32>>,
     pub clear_color: [f32; 4],
 }
 
@@ -151,7 +154,7 @@ pub(crate) struct Offscreen {
     particle_out_2d: TextureView,
     particle_blit_bind: BindGroup,
     visible_scratch: Vec<[u32; 2]>,
-    draws_scratch: Vec<(usize, u32)>,
+    draws_scratch: Vec<(usize, u32, u32)>,
     params_scratch: Vec<GpuBlurParams>,
 }
 
@@ -164,17 +167,9 @@ pub(crate) struct DynamicViews {
 pub(crate) struct ScenePanelContext<'a> {
     pub device: &'a Device,
     pub state: &'a State,
-    pub vertices: &'a Buffer,
-    pub indices: &'a Buffer,
+    pub resident: &'a Resident,
     pub surface: &'a SurfacePass,
     pub offscreen_lighting: &'a BindGroup,
-    pub materials: &'a [Material],
-    pub material_binds: &'a [BindGroup],
-    pub page_views: &'a [TextureView],
-    pub page_metas: &'a [PageMeta],
-    pub buckets: &'a [GpuBucket],
-    pub draws_table: &'a [GpuDraw],
-    pub shadows: usize,
     pub time_secs: f32,
 }
 
@@ -713,24 +708,48 @@ impl Offscreen {
                 }
             }
             let mut panel_vis = 0usize;
-            for (i, bucket) in ctx.buckets.iter().enumerate().skip(ctx.shadows) {
-                if ctx.materials[bucket.material as usize].surface == Surface::Water
+            for (i, bucket) in ctx
+                .resident
+                .buckets
+                .iter()
+                .enumerate()
+                .skip(ctx.resident.shadows)
+            {
+                if ctx.resident.materials.materials[bucket.material as usize].surface
+                    == Surface::Water
                     || bucket.near_squared != 0
                 {
                     continue;
                 }
+                let bucket_end = bucket.first + bucket.count;
+                let vis_start = self.visible_scratch.len() as u32;
                 for &slot_idx in &slot_indices {
-                    if slot_idx >= bucket.first && slot_idx < bucket.first + bucket.count {
+                    if slot_idx >= bucket.first && slot_idx < bucket_end {
                         if panel_vis >= MAX_PORTRAIT_VISIBLE_PER_PANEL
                             || self.visible_scratch.len() >= MAX_PORTRAIT_VISIBLE
                         {
                             break;
                         }
-                        let offset = self.visible_scratch.len() as u32;
                         self.visible_scratch.push([slot_idx, bucket.material]);
-                        self.draws_scratch.push((i, offset));
                         panel_vis += 1;
                     }
+                }
+                for range in &panel.static_slot_ranges {
+                    let lo = bucket.first.max(range.start);
+                    let hi = bucket_end.min(range.end);
+                    for slot_idx in lo..hi {
+                        if panel_vis >= MAX_PORTRAIT_VISIBLE_PER_PANEL
+                            || self.visible_scratch.len() >= MAX_PORTRAIT_VISIBLE
+                        {
+                            break;
+                        }
+                        self.visible_scratch.push([slot_idx, bucket.material]);
+                        panel_vis += 1;
+                    }
+                }
+                let count = self.visible_scratch.len() as u32 - vis_start;
+                if count > 0 {
+                    self.draws_scratch.push((i, vis_start, count));
                 }
             }
             let draw_end = self.draws_scratch.len();
@@ -782,9 +801,10 @@ impl Offscreen {
             };
             let has_bg = if let Some(bg) = backgrounds.get(panel_idx).copied().flatten() {
                 let page_idx = bg.page.get() as usize;
-                if let (Some(view), Some(meta)) =
-                    (ctx.page_views.get(page_idx), ctx.page_metas.get(page_idx))
-                {
+                if let (Some(view), Some(meta)) = (
+                    ctx.resident.page_views.get(page_idx),
+                    ctx.resident.page_metas.get(page_idx),
+                ) {
                     let uniform = GpuPortraitBg {
                         tint_tl: [bg.tints[0][0], bg.tints[0][1], bg.tints[0][2], 1.0],
                         tint_tr: [bg.tints[1][0], bg.tints[1][1], bg.tints[1][2], 1.0],
@@ -860,22 +880,35 @@ impl Offscreen {
                     pass.draw(0..3, 0..1);
                     calls += 1;
                 }
-                pass.set_vertex_buffer(0, ctx.vertices.slice(..));
-                pass.set_index_buffer(ctx.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
                 pass.set_bind_group(2, ctx.offscreen_lighting, &[]);
+                let mut active_chunk: Option<(VertexFamily, u16)> = None;
                 let mut active_pipe = None;
                 let mut active_mat = None;
-                for &(bucket_idx, vis_off) in &self.draws_scratch[draw_range.clone()] {
-                    let bucket = ctx.buckets[bucket_idx];
-                    let draw = ctx.draws_table[bucket_idx];
+                for &(bucket_idx, vis_off, inst_count) in &self.draws_scratch[draw_range.clone()] {
+                    let entry = ctx.resident.entries[bucket_idx];
+                    let bucket = ctx.resident.buckets[bucket_idx];
+                    let draw = ctx.resident.draws[bucket_idx];
+                    let chunk_key = (entry.vertex_family, entry.chunk_index);
+                    if active_chunk != Some(chunk_key) {
+                        let (vb, ib) = ctx
+                            .resident
+                            .buffers_for(entry.vertex_family, entry.chunk_index);
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        active_chunk = Some(chunk_key);
+                    }
                     let variant = ctx.surface.per_draw[bucket_idx];
                     if active_pipe != Some(variant) {
                         pass.set_pipeline(&ctx.surface.variants[variant]);
                         active_pipe = Some(variant);
                     }
                     if active_mat != Some(bucket.material) {
-                        pass.set_bind_group(1, &ctx.material_binds[bucket.material as usize], &[]);
+                        pass.set_bind_group(
+                            1,
+                            &ctx.resident.materials.bind_groups[bucket.material as usize],
+                            &[],
+                        );
                         active_mat = Some(bucket.material);
                     }
                     pass.set_vertex_buffer(
@@ -885,7 +918,7 @@ impl Offscreen {
                     pass.draw_indexed(
                         draw.first_index..draw.first_index + draw.index_count,
                         0,
-                        0..1,
+                        0..inst_count,
                     );
                     calls += 1;
                 }

@@ -11,14 +11,13 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, feed_all_shards, gpu, view};
-use gemdota2_render::{Batching, Sample, Upload};
+use gemdota2_render::{Batching, MAX_GEOMETRY_CHUNK_BYTES, Sample};
 use gemdota2_testkit::{
     Client, Expected, Manual, Server,
     capture::{render_and_readback, save_png},
     expect,
 };
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -172,8 +171,8 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     )
     .expect("feed shards");
 
-    // Audit cooked world + Upload::world_scene directly from ClientApp's single residency owner.
-    {
+    // Audit cooked WorldChunks + lighting directly from ClientApp's single residency owner.
+    let (expected_chunks, expected_prop_groups) = {
         let app = presenter.session().app();
         let pack = app.pack().expect("mounted pack");
         let assets = app.assets().expect("mounted assets");
@@ -230,87 +229,11 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
                 (true, true, true, true, true, true, true, true, true, true),
             ),
         );
+        (world.chunks.len(), world.prop_groups.len())
+    };
 
-        // 2. Audit Upload::world_scene on full maps/dota.vpk (instanced trees/props + batched terrain/water/props).
-        let mut shader_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for placement in &world.placements {
-            let Some(m_key) = pack.key(placement.model) else {
-                continue;
-            };
-            let AssetState::Ready(model) = assets.get(m_key) else {
-                continue;
-            };
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let mask = model
-                .body_mask(placement.body)
-                .unwrap_or(model.default_mask);
-            let skin = placement
-                .skin
-                .as_deref()
-                .and_then(|name| {
-                    model.skins.iter().position(|s| s.name == name).or_else(|| {
-                        name.parse::<usize>()
-                            .ok()
-                            .filter(|&i| i < model.skins.len())
-                    })
-                })
-                .unwrap_or(0);
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
-                    continue;
-                }
-                for (di, prim) in mesh.primitives.iter().enumerate() {
-                    if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                        continue;
-                    }
-                    let mat_link = placement
-                        .overrides
-                        .iter()
-                        .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32))
-                        .map(|o| o.material)
-                        .or_else(|| model.material(prim, skin));
-                    if let Some(link) = mat_link
-                        && let Some(k) = pack.key(link)
-                        && let AssetState::Ready(mat) = assets.surface(pack, k)
-                    {
-                        *shader_counts.entry(mat.shader.clone()).or_default() += 1;
-                    }
-                }
-            }
-        }
-        let mut upload = Upload::new(pack, assets, 768 << 20);
-        if let Some(flow) = desc.water_flow {
-            upload = upload.with_water_flow(flow);
-        }
-        let world_budget = Upload::max_draws().saturating_sub(70);
-        let uploaded = upload
-            .world_scene(world, world_budget, device.limits().max_buffer_size)
-            .expect("upload instanced world scene");
-        let up_stats = uploaded.stats;
-        eprintln!("WORLD_SCENE_AUDIT: {up_stats:?}");
-        eprintln!("WORLD_SHADER_PRIMS: {shader_counts:?}");
-        expect(
-            (
-                uploaded.static_model.is_some(),
-                up_stats.instanced_models >= 10,
-                up_stats.instanced_placements >= 2000,
-                up_stats.body_selected_placements >= 2000,
-                up_stats.terrain_materials > 0,
-                up_stats.water_materials > 0,
-                up_stats.instanced_models + up_stats.prop_materials >= 40,
-            ),
-            Expected::contract(
-                "world_scene uploads instanced trees/props plus terrain, water, and remaining prop materials within 256 MiB",
-                (true, true, true, true, true, true, true),
-            ),
-        );
-    }
-
-    // 3. Attach headless Vulkan GPU and verify Day/Night & FoW perspective isolation.
+    // 2. Attach headless Vulkan GPU, admit cooked WorldChunks, and verify zero dropped materials
+    //    within <= 64 MiB multi-buffer arenas + Day/Night & FoW perspective isolation.
     presenter
         .attach_gpu(
             device.clone(),
@@ -332,6 +255,39 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     presenter.center_on_hero(at(ns));
     let hero_day_px =
         render_and_readback(&device, &queue, &mut presenter, at(ns), size, format).expect("render");
+    let up_stats = presenter
+        .last_world_upload_stats()
+        .expect("admitted world upload stats");
+    let max_buf = presenter.gpu_max_buffer_bytes();
+    let vertex_used = presenter.gpu_vertex_used_bytes();
+    eprintln!(
+        "WORLD_CHUNK_AUDIT: stats={up_stats:?} vertex_used_mib={:.2} max_buf_mib={:.2}",
+        vertex_used as f64 / (1024.0 * 1024.0),
+        max_buf as f64 / (1024.0 * 1024.0),
+    );
+    expect(
+        [
+            size_of::<gemdota2_assets::StaticVertex>() == 32,
+            size_of::<gemdota2_assets::TerrainVertex>() == 40,
+            up_stats.uploaded_chunks == expected_chunks,
+            up_stats.instanced_models == expected_prop_groups,
+            up_stats.instanced_models >= 10,
+            up_stats.instanced_placements >= 2000,
+            up_stats.body_selected_placements >= 2000,
+            up_stats.terrain_materials > 0,
+            up_stats.water_materials > 0,
+            up_stats.prop_materials >= 40,
+            up_stats.dropped_bucket_budget == 0,
+            up_stats.dropped_buffer_or_bytes == 0,
+            up_stats.dropped_bind_error == 0,
+            max_buf <= MAX_GEOMETRY_CHUNK_BYTES,
+            vertex_used < (128 << 20),
+        ],
+        Expected::contract(
+            "world_has_no_dropped_materials_under_webgpu_limits: all cooked WorldChunks and instanced StaticPropGroups admit with 0 drops inside <= 64 MiB chunks",
+            [true; 15],
+        ),
+    );
     if let Some(dir) = &capture_dir {
         save_png(&dir.join("render-hero.png"), size[0], size[1], &hero_day_px).expect("save png");
     }

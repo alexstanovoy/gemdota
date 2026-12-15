@@ -1,16 +1,18 @@
 use crate::{
     Batch, Batching, Config, Epoch, Error, FrameStats, Material, MaterialId, Model, ModelId,
-    Overlay, OverlayPageId, Page, PageId, ResidencyKey, Scene, Timing, View, cull,
+    Overlay, OverlayPageId, Page, PageId, ResidencyKey, Scene, Timing, VertexFamily, View, cull,
     device::{DeviceShared, Limits, RenderDevice},
+    geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::*,
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
     pipeline::{Bindings, SurfacePass},
-    resident::{ResidencyBudget, Resident, ViewState},
+    resident::{ResidencyBudget, Resident, ViewState, WorldPartInput},
     state::State,
     texture,
     timer::Timer,
 };
+use std::ops::Range;
 use wgpu::{
     Buffer, BufferUsages as U, Device, Queue, TextureUsages as Usage, TextureView, util::DeviceExt,
 };
@@ -380,7 +382,7 @@ impl Renderer {
         let mut init_pools = Vec::with_capacity(scene.models.len());
         for (i, model) in scene.models.iter().enumerate() {
             let key = Resident::ordinal_key(3, i);
-            let (_, pool) = resident.admit_model(key, model, &limits)?;
+            let (_, pool) = resident.admit_model(device, key, model, &limits)?;
             if let Some(pool) = pool {
                 init_pools.push(pool);
             }
@@ -426,7 +428,7 @@ impl Renderer {
             rd,
             inputs,
             &resident.materials.materials,
-            &resident.buckets,
+            &resident.entries,
             fixed,
         );
         let visibility = Visibility::new(
@@ -646,7 +648,9 @@ impl Renderer {
             return Err(Error::Limit("GPU payload"));
         }
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
-        let (id, pool) = self.resident.admit_model(key, model, &limits)?;
+        let (id, pool) = self
+            .resident
+            .admit_model(&self.device, key, model, &limits)?;
         if let Some(pool) = pool {
             self.state.append_pool(pool);
             self.resident_bytes = self.resident_bytes.saturating_add(added_bytes);
@@ -654,6 +658,45 @@ impl Renderer {
         } else {
             Ok((id, false))
         }
+    }
+
+    pub(crate) fn admit_world_group(
+        &mut self,
+        group_key: ResidencyKey,
+        parts: &[WorldPartInput<'_>],
+        static_slots: &[GpuSlot],
+    ) -> Result<(Range<u32>, bool), Error> {
+        let geom_bytes = parts.iter().fold(0_u64, |acc, p| {
+            let v =
+                match p.family {
+                    VertexFamily::Static => (p.static_verts.len() as u64)
+                        .saturating_mul(size_of::<GpuStaticVertex>() as u64),
+                    VertexFamily::Terrain => (p.terrain_verts.len() as u64)
+                        .saturating_mul(size_of::<GpuTerrainVertex>() as u64),
+                    VertexFamily::Skinned => 0,
+                };
+            let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
+            acc.saturating_add(v).saturating_add(i)
+        });
+        let slot_bytes = (static_slots.len() as u64).saturating_mul(size_of::<GpuSlot>() as u64);
+        let added_bytes = geom_bytes.saturating_add(slot_bytes);
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        if self.resident_bytes.saturating_add(added_bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let (slot_range, added) = self.resident.admit_world_group(
+            &self.device,
+            group_key,
+            parts,
+            static_slots.len() as u32,
+            &limits,
+        )?;
+        if added {
+            self.state
+                .append_static_slots(slot_range.start, static_slots);
+            self.resident_bytes = self.resident_bytes.saturating_add(added_bytes);
+        }
+        Ok((slot_range, added))
     }
 
     pub(crate) fn has_page(&self, key: ResidencyKey) -> bool {
@@ -671,12 +714,12 @@ impl Renderer {
     /// Remaining GPU residency capacity available for subsequent world/model/page admissions.
     #[must_use]
     pub fn available_budget(&self) -> ResidencyBudget {
-        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let rem_payload = self.config.max_bytes.saturating_sub(self.resident_bytes);
         ResidencyBudget {
             remaining_buckets: self.resident.remaining_buckets(),
-            remaining_vertex_bytes: self.resident.remaining_vertex_bytes(&limits),
-            remaining_index_bytes: self.resident.remaining_index_bytes(&limits),
-            remaining_payload_bytes: self.config.max_bytes.saturating_sub(self.resident_bytes),
+            remaining_vertex_bytes: rem_payload,
+            remaining_index_bytes: rem_payload,
+            remaining_payload_bytes: rem_payload,
         }
     }
 
@@ -711,6 +754,8 @@ impl Renderer {
                 );
             }
         }
+        self.state
+            .flush_static_slots(&self.queue, &self.buffers.slots);
 
         if self.resident.draws_dirty {
             self.resident.rebuild_sorted_draws(&limits)?;
@@ -736,7 +781,7 @@ impl Renderer {
             self.surface.sync_draws(
                 &self.render_device,
                 &self.resident.materials.materials,
-                &self.resident.buckets,
+                &self.resident.entries,
                 self.fixed,
             );
             let _ = self.buffers.sync_visible_and_draws(
@@ -855,7 +900,6 @@ impl Renderer {
             indices.fill([0; 2]);
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.clear_buffer(&self.buffers.slots, 0, None);
         encoder.clear_buffer(&self.buffers.bones, 0, None);
         encoder.clear_buffer(&self.buffers.visible, 0, None);
         let removed_overlay_bytes = self.state.reset_for_capture(
@@ -866,6 +910,15 @@ impl Renderer {
             &self.buffers.frame,
             base_overlay_pages,
         );
+        if self.state.slots.is_empty() {
+            encoder.clear_buffer(&self.buffers.slots, 0, None);
+        } else {
+            self.queue.write_buffer(
+                &self.buffers.slots,
+                0,
+                bytemuck::cast_slice(&self.state.slots),
+            );
+        }
         self.resident_bytes = self.resident_bytes.saturating_sub(removed_overlay_bytes);
         if let Some(offscreen) = &mut self.offscreen {
             offscreen.clear_for_capture(&mut encoder);
@@ -1044,18 +1097,28 @@ impl Renderer {
         self.particles.as_ref().map_or(0, |p| p.bytes)
     }
 
-    /// Actual geometry vertex bytes currently uploaded into `resident.vertex_buffer`.
+    /// Actual geometry vertex bytes currently uploaded across all `<= 64 MiB` vertex arenas.
     #[must_use]
     pub fn vertex_used_bytes(&self) -> u64 {
-        (self.resident.vertices.len() * size_of::<GpuVertex>()) as u64
+        self.resident.vertex_used_bytes()
     }
 
-    /// Remaining vertex payload bytes before reaching the portable 256 MiB single-buffer cap.
+    /// Remaining GPU payload headroom for additional vertex/geometry chunks.
     #[must_use]
     pub fn vertex_remaining_bytes(&self) -> u64 {
-        Limits::portable()
-            .buffer_cap()
-            .saturating_sub(self.vertex_used_bytes())
+        self.config.max_bytes.saturating_sub(self.resident_bytes)
+    }
+
+    /// Largest single vertex/index chunk buffer across `Skinned`, `Static`, and `Terrain` arenas.
+    #[must_use]
+    pub fn max_geometry_chunk_bytes(&self) -> u64 {
+        self.resident.max_geometry_buffer_bytes()
+    }
+
+    /// Number of allocated `<= 64 MiB` geometry chunks across all vertex families.
+    #[must_use]
+    pub fn geometry_chunk_count(&self) -> usize {
+        self.resident.geometry_chunk_count()
     }
 
     #[cfg(feature = "snapshot")]
@@ -1078,17 +1141,12 @@ impl Renderer {
         Ok(())
     }
 
-    /// Largest single GPU buffer allocated by this `Renderer` (for WebGPU 256 MiB limit checks).
+    /// Largest single GPU buffer allocated by this `Renderer` (strictly `<= 64 MiB` per chunk).
     #[must_use]
     pub fn max_buffer_bytes(&self) -> u64 {
-        [
-            self.resident.vertex_buffer.size(),
-            self.resident.index_buffer.size(),
-            self.max_storage_binding_bytes(),
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(0)
+        self.resident
+            .max_geometry_buffer_bytes()
+            .max(self.max_storage_binding_bytes())
     }
 
     /// Largest single GPU storage-buffer binding allocated by this `Renderer` across world,
@@ -1303,17 +1361,9 @@ impl Renderer {
                 let ctx = offscreen::ScenePanelContext {
                     device: &self.device,
                     state: &self.state,
-                    vertices: &self.resident.vertex_buffer,
-                    indices: &self.resident.index_buffer,
+                    resident: &self.resident,
                     surface: &self.surface,
                     offscreen_lighting: &self.render_device.offscreen_lighting,
-                    materials: &self.resident.materials.materials,
-                    material_binds: &self.resident.materials.bind_groups,
-                    page_views: &self.resident.page_views,
-                    page_metas: &self.resident.page_metas,
-                    buckets: &self.resident.buckets,
-                    draws_table: &self.resident.draws,
-                    shadows: self.resident.shadows,
                     time_secs: offscreen_time_secs,
                 };
                 let (d, b) = offscreen.execute_scene_panels(
@@ -1430,23 +1480,29 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_vertex_buffer(0, self.resident.vertex_buffer.slice(..));
-        pass.set_index_buffer(
-            self.resident.index_buffer.slice(..),
-            wgpu::IndexFormat::Uint32,
-        );
         pass.set_bind_group(0, &self.surface.scene, &[]);
         if !shadow {
             pass.set_bind_group(2, &self.surface.lighting, &[]);
         }
         let mut calls = 0;
+        let mut bound_chunk: Option<(VertexFamily, u16)> = None;
         let mut pipeline = None;
         let mut material = None;
         for i in range {
+            let entry = self.resident.entries[i];
             let bucket = self.resident.buckets[i];
             let draw = self.resident.draws[i];
             if self.config.batching == Batching::Direct && draw.instance_count == 0 {
                 continue;
+            }
+            let chunk_key = (entry.vertex_family, entry.chunk_index);
+            if bound_chunk != Some(chunk_key) {
+                let (vb, ib) = self
+                    .resident
+                    .buffers_for(entry.vertex_family, entry.chunk_index);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                bound_chunk = Some(chunk_key);
             }
             let variant = self.surface.per_draw[i];
             if pipeline != Some(variant) {
@@ -1552,8 +1608,8 @@ fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
             .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes())
         + table(r.slots_count, size_of::<GpuSlot>())
         + table(r.bones_count, size_of::<GpuBone>())
-        + table(r.vertices.len() as u32, size_of::<GpuVertex>())
-        + table(r.indices.len() as u32, 4)
+        + r.vertex_used_bytes()
+        + r.index_used_bytes()
         + table(r.materials.len() as u32, size_of::<GpuMaterial>())
         + table(r.visible_count, 8)
         + table(r.draws.len() as u32, size_of::<GpuDraw>())

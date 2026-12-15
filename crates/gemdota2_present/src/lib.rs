@@ -29,21 +29,19 @@ use gemdota2_client::{
 };
 use gemdota2_draw::{
     Bone, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE, OffscreenPasses, OverlayPageId,
-    PORTABLE_MAX_BUFFER_BYTES, ResidencyKey, SpriteDraw,
+    ResidencyKey, SpriteDraw,
 };
 use gemdota2_engine::api::{
     AllyClick, CameraRig, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
     MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack, TerrainGrid,
 };
 use gemdota2_feed::{Match, MatchError};
-use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
-    Animator, Batching, Body, Config, Delta, Epoch, FrameStats, Instance, InstanceId,
-    LiveDispatchOutcome, LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES,
-    ModelId, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
-    OffscreenScenePanel, Page, PageId, PreparedWorld, Projection, RenderDevice, Renderer, Scene,
-    Transform as GpuTransform, Upload, WearableMerge, WorldInstance, WorldUploadStats,
-    from_wgpu_format, texture_page,
+    Animator, Batching, Body, Config, Delta, Epoch, FrameStats, InstanceId, LiveDispatchOutcome,
+    LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
+    OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
+    OffscreenScenePanel, Page, PageId, Projection, RenderDevice, Renderer, Scene,
+    StaticWorldHandle, Upload, WearableMerge, WorldUploadStats, from_wgpu_format, texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -53,37 +51,16 @@ use std::{
 
 pub const PRODUCT_SAFE: bool = gemdota2_client::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE;
 
-const WORLD_PROP_KEY: InstanceKey = InstanceKey {
-    slot: u32::MAX - 1,
-    generation: 0,
-};
-const WORLD_INSTANCE_KEY: InstanceKey = InstanceKey {
-    slot: u32::MAX,
-    generation: 0,
-};
 /// Default GPU payload budget per active `Renderer`.
 const DEFAULT_GPU_MAX_BYTES: u64 = 1024 << 20;
 /// Maximum host staging bytes per incremental `Upload` batch.
 const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 /// Shared static identity bone palette passed only when spawning a new animated body.
 static IDENTITY_PALETTE: [Bone; MAX_ANIM_BONES] = [Bone::IDENTITY; MAX_ANIM_BONES];
-/// Draw-bucket allocation reserved for static/instanced world geometry (leaves 2048 buckets
-/// inside `MAX_DRAWS = 4096` for actors, wearables, isolated portraits, and scene panels).
-const WORLD_BUCKET_BUDGET: usize = 2048;
-/// Portable vertex/index buffer budget reserved for the main match map world (leaves 48 MiB
-/// inside `PORTABLE_MAX_BUFFER_BYTES = 256 MiB` for heroes, creeps, wearables, and scene panels
-/// independent of shard arrival order).
-const WORLD_MAX_BUFFER_BYTES: u64 = PORTABLE_MAX_BUFFER_BYTES - (48 << 20);
-/// Draw-bucket allocation reserved per standalone `<DOTAScenePanel map="...">` background world.
-const SCENE_WORLD_BUCKET_BUDGET: usize = 256;
-/// Portable vertex/index buffer budget per standalone `<DOTAScenePanel map="...">` background world.
-const SCENE_WORLD_MAX_BUFFER_BYTES: u64 = 16 << 20;
 
 /// Extra slots reserved per GPU actor model pool so isolated offscreen portraits
 /// never contend with live match hero clones or illusions.
 const PORTRAIT_POOL_RESERVE: usize = 2;
-/// Offscreen `<DOTAScenePanel map="...">` background-world instance generation tag.
-const SCENE_WORLD_INSTANCE_GENERATION: u32 = 2;
 
 /// Deterministic GPU actor pool capacity derived strictly from hero vs unit template class
 /// (reserving `PORTRAIT_POOL_RESERVE` slots for isolated offscreen portraits).
@@ -98,7 +75,9 @@ const fn actor_pool_capacity(is_hero: bool) -> usize {
 const fn is_recoverable_residency_error(err: &gemdota2_render::Error) -> bool {
     matches!(
         err,
-        gemdota2_render::Error::Limit(_) | gemdota2_render::Error::Invalid(_)
+        gemdota2_render::Error::Limit(_)
+            | gemdota2_render::Error::Invalid(_)
+            | gemdota2_render::Error::DrawBudget(_)
     )
 }
 
@@ -163,12 +142,10 @@ pub(crate) struct GpuScene {
     world_admitted: bool,
     failed_world: bool,
     last_world_stats: Option<WorldUploadStats>,
-    world_model: Option<ModelId>,
-    world_instances: Vec<WorldInstance>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
     failed_actors: BTreeSet<(Link<Model>, u16)>,
     actor_pool_caps: BTreeMap<ModelId, usize>,
-    scene_worlds: BTreeMap<Link<World>, (Option<ModelId>, Vec<WorldInstance>)>,
+    scene_worlds: BTreeMap<Link<World>, StaticWorldHandle>,
     failed_scene_worlds: BTreeSet<Link<World>>,
     portrait_bg_pages: BTreeMap<Link<Texture>, PageId>,
     failed_portrait_bgs: BTreeSet<Link<Texture>>,
@@ -1025,7 +1002,7 @@ impl Presenter {
             .as_ref()
             .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?;
         #[cfg(feature = "snapshot")]
-        let (cached_sig, prepared_world) = if let Some(pool) = &self.capture_pool {
+        let cached_sig = if let Some(pool) = &self.capture_pool {
             let sig = capture::SceneSignature::from_client(gpu.format, gpu.batching, &self.client);
             if let Some(mut cached) = pool.with_mut(|g| g.take_scene(&sig)).flatten() {
                 cached.renderer.reset_for_capture(
@@ -1059,12 +1036,10 @@ impl Presenter {
                     .saturating_add(cached.initial_particle_failures);
                 return Ok(cached);
             }
-            (Some(sig), get_or_build_prepared_world(pool, &self.client))
+            Some(sig)
         } else {
-            (None, None)
+            None
         };
-        #[cfg(not(feature = "snapshot"))]
-        let prepared_world: Option<Arc<PreparedWorld>> = None;
 
         let mut built = GpuScene::init(gpu, cut, self.gpu_max_bytes)?;
         let mut init_overlay_fallbacks = 0u64;
@@ -1074,7 +1049,7 @@ impl Presenter {
             particle_upload_failures: &mut init_particle_failures,
             residency_failures: &mut self.residency_failures,
         };
-        let _ = built.sync_residency(&self.client, prepared_world.as_deref(), &mut counters)?;
+        let _ = built.sync_residency(&self.client, &mut counters)?;
         self.overlay_upload_fallbacks = self
             .overlay_upload_fallbacks
             .saturating_add(init_overlay_fallbacks);
@@ -1144,21 +1119,12 @@ impl Presenter {
                 scene.renderer.resize(gpu_size)?;
                 scene.size = gpu_size;
             }
-            #[cfg(feature = "snapshot")]
-            let prepared_world = self
-                .capture_pool
-                .as_ref()
-                .filter(|_| !scene.world_admitted && !scene.failed_world)
-                .and_then(|pool| get_or_build_prepared_world(pool, &self.client));
-            #[cfg(not(feature = "snapshot"))]
-            let prepared_world: Option<Arc<PreparedWorld>> = None;
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                 particle_upload_failures: &mut self.particle_upload_failures,
                 residency_failures: &mut self.residency_failures,
             };
-            let outcome =
-                scene.sync_residency(&self.client, prepared_world.as_deref(), &mut counters)?;
+            let outcome = scene.sync_residency(&self.client, &mut counters)?;
             if outcome.overlay_enabled {
                 reset_client_gpu_state = true;
             }
@@ -1188,7 +1154,6 @@ impl Presenter {
         #[cfg(not(feature = "snapshot"))]
         let _ = offscreen_mutated_buckets;
 
-        let sim_offset_q16 = prepared.draw.sim_offset_q16;
         let offscreen = &prepared.draw.overlay.offscreen;
         let offscreen_actor_count: usize = offscreen
             .scene_panels
@@ -1196,58 +1161,8 @@ impl Presenter {
             .map(|sp| sp.actors.len())
             .sum();
 
-        let mut bodies: Vec<Body<'_>> = Vec::with_capacity(
-            usize::from(scene.world_model.is_some())
-                + scene.world_instances.len()
-                + prepared.draw.actors.len()
-                + offscreen_actor_count
-                + offscreen.scene_panels.len() * 8,
-        );
-        if let Some(world_model) = scene.world_model {
-            let offset_pose = gemdota2_gpu_types::Transform {
-                xy: sim_offset_q16,
-                facing: 0,
-            };
-            let mut transform = GpuTransform::IDENTITY;
-            transform.origin = [sim_offset_q16[0], sim_offset_q16[1], 0];
-            bodies.push(Body {
-                key: WORLD_INSTANCE_KEY,
-                part: 0,
-                model: world_model,
-                offscreen: false,
-                bracket: [offset_pose, offset_pose],
-                instance: Instance {
-                    from: transform,
-                    to: transform,
-                    radius: 32767,
-                    tint: [1.0; 4],
-                },
-                palette: &[],
-            });
-        }
-        for (idx, inst) in scene.world_instances.iter().enumerate() {
-            let mut transform = inst.transform;
-            transform.origin[0] = transform.origin[0].saturating_add(sim_offset_q16[0]);
-            transform.origin[1] = transform.origin[1].saturating_add(sim_offset_q16[1]);
-            let pose = gemdota2_gpu_types::Transform {
-                xy: [transform.origin[0], transform.origin[1]],
-                facing: 0,
-            };
-            bodies.push(Body {
-                key: WORLD_PROP_KEY,
-                part: idx as u32,
-                model: inst.model,
-                offscreen: false,
-                bracket: [pose, pose],
-                instance: Instance {
-                    from: transform,
-                    to: transform,
-                    radius: inst.radius,
-                    tint: inst.tint,
-                },
-                palette: &[],
-            });
-        }
+        let mut bodies: Vec<Body<'_>> =
+            Vec::with_capacity(prepared.draw.actors.len() + offscreen_actor_count);
         let mut used_per_model: BTreeMap<ModelId, usize> = BTreeMap::new();
         let push_actor = |bodies: &mut Vec<Body<'_>>,
                           actor: &gemdota2_draw::ActorDraw,
@@ -1304,10 +1219,8 @@ impl Presenter {
             );
         }
 
-        // Stage isolated offscreen portrait actors and `<DOTAScenePanel map="...">` background worlds.
-        let mut panel_world_keys: Vec<Option<InstanceKey>> =
-            Vec::with_capacity(offscreen.scene_panels.len());
-        let mut staged_scene_worlds: BTreeMap<Link<World>, InstanceKey> = BTreeMap::new();
+        // Stage isolated offscreen portrait actors (`<DOTAScenePanel map="...">` worlds are
+        // resident directly in static GPU slots with zero per-frame staging).
         for sp in &offscreen.scene_panels {
             for actor in &sp.actors {
                 let Some(&model) = scene.actor_models.get(&(actor.model, actor.skin)) else {
@@ -1321,66 +1234,6 @@ impl Presenter {
                 *count += 1;
                 push_actor(&mut bodies, actor, model, true, &scene.projection);
             }
-            let world_key = if let Some(wlink) = sp.world_link {
-                if let Some(&existing) = staged_scene_worlds.get(&wlink) {
-                    Some(existing)
-                } else if let Some((static_model, instances)) = scene.scene_worlds.get(&wlink) {
-                    let wkey = InstanceKey {
-                        slot: sp.panel_id,
-                        generation: SCENE_WORLD_INSTANCE_GENERATION,
-                    };
-                    staged_scene_worlds.insert(wlink, wkey);
-                    let mut part = 0u32;
-                    if let Some(model) = *static_model {
-                        let identity_pose = gemdota2_gpu_types::Transform {
-                            xy: [0, 0],
-                            facing: 0,
-                        };
-                        bodies.push(Body {
-                            key: wkey,
-                            part,
-                            model,
-                            offscreen: true,
-                            bracket: [identity_pose, identity_pose],
-                            instance: Instance {
-                                from: GpuTransform::IDENTITY,
-                                to: GpuTransform::IDENTITY,
-                                radius: 32767,
-                                tint: [1.0; 4],
-                            },
-                            palette: &[],
-                        });
-                        part = part.saturating_add(1);
-                    }
-                    for inst in instances {
-                        let pose = gemdota2_gpu_types::Transform {
-                            xy: [inst.transform.origin[0], inst.transform.origin[1]],
-                            facing: 0,
-                        };
-                        bodies.push(Body {
-                            key: wkey,
-                            part,
-                            model: inst.model,
-                            offscreen: true,
-                            bracket: [pose, pose],
-                            instance: Instance {
-                                from: inst.transform,
-                                to: inst.transform,
-                                radius: inst.radius,
-                                tint: inst.tint,
-                            },
-                            palette: &[],
-                        });
-                        part = part.saturating_add(1);
-                    }
-                    Some(wkey)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            panel_world_keys.push(world_key);
         }
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
@@ -1509,17 +1362,18 @@ impl Presenter {
             scene_panels: offscreen
                 .scene_panels
                 .iter()
-                .zip(panel_world_keys)
-                .map(|(sp, world_key)| {
+                .map(|sp| {
                     // Always run each scene panel even when it has zero instances yet
                     // (map background / streaming / pool cap) so its atlas cell clears cleanly.
-                    let mut instances = sp
+                    let instances = sp
                         .actor_key
                         .map(|key| scene.projection.instance_ids_for_key(key, true))
                         .unwrap_or_default();
-                    if let Some(wkey) = world_key {
-                        instances.extend(scene.projection.instance_ids_for_key(wkey, true));
-                    }
+                    let static_slot_ranges = sp
+                        .world_link
+                        .and_then(|wlink| scene.scene_worlds.get(&wlink))
+                        .map(|handle| handle.slot_ranges().to_vec())
+                        .unwrap_or_default();
                     let bg = sp.background.as_ref().and_then(|bg| {
                         scene
                             .portrait_bg_pages
@@ -1536,6 +1390,7 @@ impl Presenter {
                         atlas_rect: sp.atlas_rect,
                         view: sp.view,
                         instances,
+                        static_slot_ranges,
                         clear_color: sp.clear_color,
                     }
                 })
@@ -1749,21 +1604,6 @@ fn actor_model_key(graph: [u8; 32], link: Link<Model>, skin: u16) -> ResidencyKe
     ResidencyKey::from_tagged(b"actor.model.", &buf)
 }
 
-fn world_pool_key(
-    tag: &[u8],
-    graph: [u8; 32],
-    world: Option<Link<World>>,
-    pool_index: usize,
-) -> ResidencyKey {
-    let mut buf = [0u8; 56];
-    buf[..32].copy_from_slice(&graph);
-    if let Some(link) = world {
-        buf[32..48].copy_from_slice(&link.digest());
-    }
-    buf[48..56].copy_from_slice(&(pool_index as u64).to_le_bytes());
-    ResidencyKey::from_tagged(tag, &buf)
-}
-
 fn placeholder_overlay_page() -> OwnedPage {
     OwnedPage {
         size: [1, 1],
@@ -1804,38 +1644,6 @@ fn stage_overlay_page(
             (placeholder_overlay_page(), None)
         }
     }
-}
-
-#[cfg(feature = "snapshot")]
-fn get_or_build_prepared_world(
-    pool: &capture::SharedScenePool,
-    client: &Client,
-) -> Option<Arc<PreparedWorld>> {
-    let app = client.session().app();
-    let (pack, assets) = (app.pack()?, app.assets()?);
-    let desc = app.descriptor();
-    let world = gemdota2_client::hydrate::ready_world(pack, assets, desc)?;
-    let water_flow = gemdota2_client::hydrate::ready_water_flow(pack, assets, desc);
-    let key = (
-        pack.graph(),
-        assets.census().ready,
-        desc.and_then(|d| d.map_world),
-        water_flow,
-    );
-    if let Some(cached) = pool.with(|guard| guard.get_prepared_world(&key)).flatten() {
-        return Some(cached);
-    }
-    let prepared = Arc::new(PreparedWorld::build(
-        pack,
-        assets,
-        world,
-        water_flow,
-        WORLD_BUCKET_BUDGET,
-        WORLD_MAX_BUFFER_BYTES,
-        UPLOAD_STAGING_BYTES,
-    ));
-    pool.with_mut(|guard| guard.put_prepared_world(key, Arc::clone(&prepared)));
-    Some(prepared)
 }
 
 struct ResidencyCounters<'a> {
@@ -1891,8 +1699,6 @@ impl GpuScene {
             world_admitted: false,
             failed_world: false,
             last_world_stats: None,
-            world_model: None,
-            world_instances: Vec::new(),
             actor_models: BTreeMap::new(),
             failed_actors: BTreeSet::new(),
             actor_pool_caps: BTreeMap::new(),
@@ -1996,7 +1802,6 @@ impl GpuScene {
     fn sync_residency(
         &mut self,
         client: &Client,
-        prepared_world: Option<&PreparedWorld>,
         counters: &mut ResidencyCounters<'_>,
     ) -> Result<SyncOutcome, PresentError> {
         let mut outcome = SyncOutcome {
@@ -2103,7 +1908,7 @@ impl GpuScene {
         }
 
         // 4. Admit the main map world once its dependency closure + water flow are resolved,
-        //    budgeted strictly against actual remaining `Resident` capacity.
+        //    directly into `<= 64 MiB` compact `Static`/`Terrain` arenas and static GPU slots.
         if !self.world_admitted && !self.failed_world {
             let desc_world = desc.and_then(|d| d.map_world);
             let world_key = if let Some(d) = desc {
@@ -2121,13 +1926,9 @@ impl GpuScene {
                 && assets.is_closure_resolved(pack, wkey)
             {
                 let avail = self.renderer.available_budget();
-                let bucket_budget = WORLD_BUCKET_BUDGET.min(avail.remaining_buckets);
-                let buffer_budget = WORLD_MAX_BUFFER_BYTES
-                    .min(avail.remaining_vertex_bytes)
-                    .min(avail.remaining_index_bytes);
                 let staging_bytes =
                     UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
-                if bucket_budget == 0 || buffer_budget == 0 || staging_bytes == 0 {
+                if avail.remaining_buckets == 0 || staging_bytes == 0 {
                     self.failed_world = true;
                     *counters.residency_failures = counters.residency_failures.saturating_add(1);
                 } else {
@@ -2137,45 +1938,22 @@ impl GpuScene {
                     {
                         upload = upload.with_water_flow(flow);
                     }
-                    let use_prepared = prepared_world.filter(|_| {
-                        bucket_budget == WORLD_BUCKET_BUDGET
-                            && buffer_budget == WORLD_MAX_BUFFER_BYTES
-                    });
-                    let staged = if let Some(prepared) = use_prepared {
-                        upload.world_scene_prepared(prepared, world, bucket_budget, buffer_budget)
-                    } else {
-                        upload.world_scene(world, bucket_budget, buffer_budget)
-                    };
-                    match staged {
-                        Ok(mut uploaded) => {
-                            let model_keys: Vec<ResidencyKey> = (0..upload.pool_count())
-                                .map(|idx| world_pool_key(b"world.pool.", graph, desc_world, idx))
-                                .collect();
-                            match upload.admit_into(
-                                &mut self.renderer,
-                                &mut self.projection,
-                                &gpu::limits(),
-                                &model_keys,
-                            ) {
-                                Ok(model_map) => {
-                                    self.world_model = uploaded
-                                        .static_model
-                                        .map(|id| model_map[id.get() as usize]);
-                                    for inst in &mut uploaded.instances {
-                                        inst.model = model_map[inst.model.get() as usize];
-                                    }
-                                    self.world_instances = uploaded.instances;
-                                    self.last_world_stats = Some(uploaded.stats);
-                                    self.world_admitted = true;
-                                    outcome.mutated_3d = true;
-                                }
-                                Err(err) if is_recoverable_residency_error(&err) => {
-                                    self.failed_world = true;
-                                    *counters.residency_failures =
-                                        counters.residency_failures.saturating_add(1);
-                                }
-                                Err(err) => return Err(err.into()),
-                            }
+                    let sim_offset_q16 = world
+                        .map_frame
+                        .or_else(|| desc.and_then(|d| d.map_frame))
+                        .map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
+                    match upload.admit_world(
+                        &mut self.renderer,
+                        world,
+                        b"world.chunk.",
+                        desc_world,
+                        sim_offset_q16,
+                        false,
+                    ) {
+                        Ok(handle) => {
+                            self.last_world_stats = Some(handle.stats);
+                            self.world_admitted = true;
+                            outcome.mutated_3d = true;
                         }
                         Err(err) if is_recoverable_residency_error(&err) => {
                             self.failed_world = true;
@@ -2298,48 +2076,25 @@ impl GpuScene {
                 && assets.is_closure_resolved(pack, wkey)
             {
                 let avail = self.renderer.available_budget();
-                let bucket_budget = SCENE_WORLD_BUCKET_BUDGET.min(avail.remaining_buckets);
-                let buffer_budget = SCENE_WORLD_MAX_BUFFER_BYTES
-                    .min(avail.remaining_vertex_bytes)
-                    .min(avail.remaining_index_bytes);
                 let staging_bytes =
                     UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
-                if bucket_budget == 0 || buffer_budget == 0 || staging_bytes == 0 {
+                if avail.remaining_buckets == 0 || staging_bytes == 0 {
                     self.failed_scene_worlds.insert(wlink);
                     *residency_failures = residency_failures.saturating_add(1);
                 } else {
                     let mut upload = Upload::new(pack, assets, staging_bytes);
-                    match upload.world_scene(world, bucket_budget, buffer_budget) {
-                        Ok(mut uploaded) => {
-                            let model_keys: Vec<ResidencyKey> = (0..upload.pool_count())
-                                .map(|idx| {
-                                    world_pool_key(b"scene_world.pool.", graph, Some(wlink), idx)
-                                })
-                                .collect();
-                            match upload.admit_into(
-                                &mut self.renderer,
-                                &mut self.projection,
-                                &gpu::limits(),
-                                &model_keys,
-                            ) {
-                                Ok(model_map) => {
-                                    let static_model = uploaded
-                                        .static_model
-                                        .map(|id| model_map[id.get() as usize]);
-                                    for inst in &mut uploaded.instances {
-                                        inst.model = model_map[inst.model.get() as usize];
-                                    }
-                                    self.scene_worlds
-                                        .insert(wlink, (static_model, uploaded.instances));
-                                    mutated_buckets = true;
-                                    admitted_any = true;
-                                }
-                                Err(err) if is_recoverable_residency_error(&err) => {
-                                    self.failed_scene_worlds.insert(wlink);
-                                    *residency_failures = residency_failures.saturating_add(1);
-                                }
-                                Err(err) => return Err(err.into()),
-                            }
+                    match upload.admit_world(
+                        &mut self.renderer,
+                        world,
+                        b"scene_world.chunk.",
+                        Some(wlink),
+                        [0, 0],
+                        true,
+                    ) {
+                        Ok(handle) => {
+                            self.scene_worlds.insert(wlink, handle);
+                            mutated_buckets = true;
+                            admitted_any = true;
                         }
                         Err(err) if is_recoverable_residency_error(&err) => {
                             self.failed_scene_worlds.insert(wlink);
