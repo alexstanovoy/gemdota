@@ -150,6 +150,14 @@ impl Viewport {
         })
     }
 
+    /// Convert subpixel Q26.6 device coordinates to 1080-high design `LayoutUnit`s.
+    pub fn point_q6(self, x_q6: i32, y_q6: i32) -> [LayoutUnit; 2] {
+        std::array::from_fn(|a| {
+            LayoutUnit::from_raw([x_q6, y_q6][a].saturating_sub(self.origin[a].saturating_mul(64)))
+                .scaled(DESIGN_HEIGHT, self.size[1])
+        })
+    }
+
     /// [x, y, width, height]. Round the two edges so adjacent boxes stay adjacent.
     pub fn physical(self, rect: Rect) -> [PhysicalPx; 4] {
         let edge = |v: LayoutUnit, axis: usize| {

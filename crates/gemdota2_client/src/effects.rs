@@ -1,10 +1,18 @@
 //! Bounded `EffectStream` lifecycle + GPU-evaluated live particle effect coordinator.
 //! Pure CPU: zero `wgpu`, zero direct `heatel` (drives real `dotaoss` spell, buff, and
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
-use crate::hydrate;
-use dotaoss_proto::{AbilityId, Angle, EntityId, Inflictor, ProjectileModel, ProjectileView, Vec2};
+use crate::{hydrate, world_overlay};
+use dotaoss_proto::{
+    AbilityId, Angle, EntityId, Fixed, Inflictor, ProjectileModel, ProjectileView, SlotId, Team,
+    UnitView, Vec2,
+};
 use gemdota2_assets::{
-    AbilityFxParams, AssetState, Assets, Descriptor, Link, Pack, Texture,
+    AbilityFxParams, AssetState, Assets, Descriptor, Link, Pack, Texture, UnitCombatMeta,
+    dota_7029_constants::{
+        SELECTION_HERO_ACTIVE_PARTICLE, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_FLAG,
+        SELECTION_RING_ENEMY_CP1, SELECTION_RING_FRIENDLY_CP1, SELECTION_RING_NEUTRAL_CP1,
+        SELECTION_UNIT_HIGHLIGHT_PARTICLE, SELECTION_UNIT_PARTICLE,
+    },
     texture::{Class, Role},
 };
 use gemdota2_draw::{
@@ -25,7 +33,9 @@ use std::{
     sync::Arc,
 };
 
-const MAX_ACTIVE_EFFECTS: usize = 48;
+const MAX_ACTIVE_CAST_EFFECTS: usize = 48;
+const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
+const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
 
 /// Resolved sprite metadata for one preorder system node in a `SystemDefinition`.
 #[derive(Clone, Copy, Debug)]
@@ -55,6 +65,31 @@ enum EffectBinding {
         projectile_id: EntityId,
         ending_sent: bool,
     },
+    Selection {
+        unit_id: EntityId,
+        is_hover: bool,
+        ending_sent: bool,
+    },
+}
+
+/// Active unit selection/hover inputs used to drive stock Dota 7029 selection ring `.vpcf`s.
+pub struct SelectionRingInputs<'a> {
+    pub seat: Option<SlotId>,
+    pub viewer_team: Option<Team>,
+    pub selected_units: &'a [EntityId],
+    pub hovered_unit: Option<EntityId>,
+    pub combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
+}
+
+/// Per-frame parameters for `EffectStage::sync_frame`.
+pub struct EffectSyncContext<'a> {
+    pub frame: Option<&'a WorldFrame<'a>>,
+    pub terrain: &'a TerrainGrid,
+    pub game_micros: i64,
+    pub pack: Option<&'a Pack>,
+    pub assets: Option<&'a Assets>,
+    pub tracked_textures: &'a BTreeSet<Link<Texture>>,
+    pub selection: SelectionRingInputs<'a>,
 }
 
 /// One active GPU-evaluated spell/projectile effect managed by `EffectStage`.
@@ -70,6 +105,23 @@ pub struct LiveEffect {
     pending_actions: Vec<FxAction>,
 }
 
+impl LiveEffect {
+    #[must_use]
+    pub fn is_projectile(&self) -> bool {
+        matches!(self.binding, EffectBinding::Projectile { .. })
+    }
+
+    #[must_use]
+    pub fn is_selection(&self) -> bool {
+        matches!(self.binding, EffectBinding::Selection { .. })
+    }
+
+    #[must_use]
+    pub fn is_cast(&self) -> bool {
+        matches!(self.binding, EffectBinding::Cast { .. })
+    }
+}
+
 /// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
 #[derive(Default)]
 pub struct EffectStage {
@@ -79,8 +131,11 @@ pub struct EffectStage {
     sprite_templates: BTreeMap<AbilityId, Vec<Option<SystemSpriteSpec>>>,
     unit_projectiles: BTreeMap<String, Arc<SystemDefinition>>,
     unit_projectile_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
+    selection_defs: BTreeMap<String, Arc<SystemDefinition>>,
+    selection_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
     active: VecDeque<LiveEffect>,
     next_projectile_id: u64,
+    next_selection_id: u64,
     draws_dropped: u64,
     evicted_effects: u64,
 }
@@ -93,6 +148,8 @@ impl EffectStage {
         self.sprite_templates.clear();
         self.unit_projectiles.clear();
         self.unit_projectile_sprites.clear();
+        self.selection_defs.clear();
+        self.selection_sprites.clear();
         self.active.clear();
         self.draws_dropped = 0;
         self.evicted_effects = 0;
@@ -133,6 +190,26 @@ impl EffectStage {
     #[must_use]
     pub fn unit_projectile_def_count(&self) -> usize {
         self.unit_projectiles.len()
+    }
+
+    #[must_use]
+    pub fn selection_def_count(&self) -> usize {
+        self.selection_defs.len()
+    }
+
+    #[must_use]
+    pub fn active_cast_effect_count(&self) -> usize {
+        self.active.iter().filter(|e| e.is_cast()).count()
+    }
+
+    #[must_use]
+    pub fn active_projectile_effect_count(&self) -> usize {
+        self.active.iter().filter(|e| e.is_projectile()).count()
+    }
+
+    #[must_use]
+    pub fn active_selection_effect_count(&self) -> usize {
+        self.active.iter().filter(|e| e.is_selection()).count()
     }
 
     #[must_use]
@@ -217,12 +294,39 @@ impl EffectStage {
                     sprites
                 });
         }
-        saw_pending || proj_pending
+        let sel_pending = hydrate::compile_selection_particles(
+            pack,
+            assets,
+            desc,
+            &mut self.selection_defs,
+            textures_out,
+        );
+        for (path, def) in &self.selection_defs {
+            self.selection_sprites
+                .entry(path.clone())
+                .or_insert_with(|| {
+                    let mut sprites = Vec::new();
+                    collect_system_sprites(def, pack, assets, &mut sprites);
+                    sprites
+                });
+        }
+        saw_pending || proj_pending || sel_pending
     }
 
     fn push_live_effect(&mut self, effect: LiveEffect) {
-        if self.active.len() >= MAX_ACTIVE_EFFECTS
-            && let Some(evicted) = self.active.pop_front()
+        let (cap, same_category): (usize, fn(&LiveEffect) -> bool) = match effect.binding {
+            EffectBinding::Cast { .. } => (MAX_ACTIVE_CAST_EFFECTS, LiveEffect::is_cast),
+            EffectBinding::Projectile { .. } => {
+                (MAX_ACTIVE_PROJECTILE_EFFECTS, LiveEffect::is_projectile)
+            }
+            EffectBinding::Selection { .. } => {
+                (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection)
+            }
+        };
+        let count = self.active.iter().filter(|e| same_category(e)).count();
+        if count >= cap
+            && let Some(idx) = self.active.iter().position(same_category)
+            && let Some(evicted) = self.active.remove(idx)
         {
             self.stream.retire(&[evicted.start.id]);
             self.evicted_effects = self.evicted_effects.saturating_add(1);
@@ -322,47 +426,83 @@ impl EffectStage {
         }
     }
 
-    /// Synchronize live spell, buff, and projectile control points against `frame`
-    /// and emit a canonical `ParticleFrame` digest (zero CPU particle stepping).
-    pub fn sync_frame(
-        &mut self,
-        frame: Option<&WorldFrame<'_>>,
-        terrain: &TerrainGrid,
-        game_micros: i64,
-        pack: Option<&Pack>,
-        assets: Option<&Assets>,
-        tracked_textures: &BTreeSet<Link<Texture>>,
-    ) -> ParticleFrame {
+    /// Synchronize live spell, buff, projectile, and selection-ring control points against
+    /// `frame` and emit a canonical `ParticleFrame` digest (zero CPU particle stepping).
+    pub fn sync_frame(&mut self, ctx: EffectSyncContext<'_>) -> ParticleFrame {
+        let EffectSyncContext {
+            frame,
+            terrain,
+            game_micros,
+            pack,
+            assets,
+            tracked_textures,
+            selection,
+        } = ctx;
+        let combat_meta = selection.combat_meta;
+
         // 1. Spawn / update projectile-bound live effects from real `WorldView.projectiles`
-        //    (both ability projectiles and `inflictor == None` auto-attack projectiles).
+        //    (interpolated by `header().fraction`, using cooked `.vmdl_c` attachment heights).
         let mut live_projectile_ids = BTreeSet::new();
         if let Some(frame) = frame {
+            let frac = f32::from(frame.header().fraction) / 65536.0;
             for proj in frame.projectiles() {
                 live_projectile_ids.insert(proj.id);
-                let z_lift = match proj.model {
-                    Some(ProjectileModel::Tower | ProjectileModel::Fountain) => 180.0,
-                    _ => 84.0,
+                let src_tpl = projectile_template_key(proj, frame);
+                let z_lift = src_tpl
+                    .and_then(|k| combat_meta.get(k))
+                    .and_then(|m| {
+                        m.attack_attach_z
+                            .or_else(|| m.bounds_height.map(|h| h / 2))
+                    })
+                    .map_or(0.0, f32::from);
+                let next_info = frame.projectile_next(proj.id);
+                let interp_xy = match next_info {
+                    Some((next_xy, dt_ticks)) if dt_ticks > 0 && frac > 0.0 => {
+                        let t = (frac / dt_ticks as f32).clamp(0.0, 1.0);
+                        let dx = (next_xy.x.raw - proj.pos.x.raw) as f32 * t;
+                        let dy = (next_xy.y.raw - proj.pos.y.raw) as f32 * t;
+                        Vec2 {
+                            x: Fixed {
+                                raw: proj.pos.x.raw.saturating_add(libm::roundf(dx) as i32),
+                            },
+                            y: Fixed {
+                                raw: proj.pos.y.raw.saturating_add(libm::roundf(dy) as i32),
+                            },
+                        }
+                    }
+                    _ => proj.pos,
                 };
-                let raw_pos = world_pos(proj.pos, terrain);
+                let raw_pos = world_pos(interp_xy, terrain);
                 let pos = [raw_pos[0], raw_pos[1], raw_pos[2] + z_lift];
                 let quat = facing_quat(proj.facing);
-                let vel = if let Some((next_xy, dt_ticks)) = frame.projectile_next(proj.id) {
+                let vel = if let Some((next_xy, dt_ticks)) = next_info {
+                    let base_raw = world_pos(proj.pos, terrain);
                     let next_raw = world_pos(next_xy, terrain);
-                    let scale = f32::from(frame.rate().per_second()) / dt_ticks as f32;
+                    let scale = f32::from(frame.rate().per_second()) / dt_ticks.max(1) as f32;
                     FxVec3::new(
-                        (next_raw[0] - raw_pos[0]) * scale,
-                        (next_raw[1] - raw_pos[1]) * scale,
-                        (next_raw[2] - raw_pos[2]) * scale,
+                        (next_raw[0] - base_raw[0]) * scale,
+                        (next_raw[1] - base_raw[1]) * scale,
+                        (next_raw[2] - base_raw[2]) * scale,
                     )
                 } else {
                     FxVec3::ZERO
                 };
-                let speed = libm::sqrtf(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z).max(900.0);
+                let speed = libm::sqrtf(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
                 let target_pos = proj.target.and_then(|tid| frame.unit(tid)).map(|u| {
-                    let tp = world_pos(u.observation().pos, terrain);
+                    let obs = u.observation();
+                    let t_xy = world_overlay::interpolated_unit_xy(&u);
+                    let tp = world_pos(t_xy, terrain);
+                    let hit_z = obs
+                        .template
+                        .and_then(|t| t.key())
+                        .and_then(|k| combat_meta.get(k))
+                        .and_then(|m| m.hitloc_z.or_else(|| m.bounds_height.map(|h| h / 2)))
+                        .map_or(0.0, f32::from);
                     (
-                        [tp[0], tp[1], tp[2] + 72.0],
-                        facing_quat(u.observation().facing),
+                        [tp[0], tp[1], tp[2] + hit_z],
+                        facing_quat(Angle {
+                            brads: u.transform().facing,
+                        }),
                     )
                 });
                 let apply_proj_cps = |points: &mut ControlPoints| {
@@ -408,7 +548,7 @@ impl EffectStage {
                             self.sprite_templates.get(&ab).cloned().unwrap_or_default(),
                         )
                     }),
-                    None => projectile_template_key(proj, frame).and_then(|k| {
+                    None => src_tpl.and_then(|k| {
                         self.unit_projectiles.get(k).map(|def| {
                             (
                                 None,
@@ -455,6 +595,128 @@ impl EffectStage {
             }
         }
 
+        // 1b. Spawn / update stock Dota 7029 selection & hover ring `.vpcf` particle effects
+        //     (`select_unit.vpcf` / `unit_highlight.vpcf`, exact `libclient.so` CP0/CP1/CP2).
+        let mut live_selections: BTreeSet<(EntityId, bool)> = BTreeSet::new();
+        if let Some(frame) = frame
+            && !self.selection_defs.is_empty()
+        {
+            let mut desired: Vec<(EntityId, bool)> = Vec::new();
+            for &uid in selection.selected_units {
+                if !desired.iter().any(|&(id, _)| id == uid) {
+                    desired.push((uid, false));
+                }
+            }
+            if let Some(hid) = selection.hovered_unit
+                && !desired.iter().any(|&(id, _)| id == hid)
+            {
+                desired.push((hid, true));
+            }
+            for (uid, is_hover) in desired {
+                let Some(unit) = frame.unit(uid) else {
+                    continue;
+                };
+                let obs = unit.observation();
+                if obs.hp <= 0 {
+                    continue;
+                }
+                live_selections.insert((uid, is_hover));
+                let xy = world_overlay::interpolated_unit_xy(&unit);
+                let ring_radius = world_overlay::unit_ring_radius(obs, combat_meta);
+                let pos = ring_ground_pos(xy, ring_radius, terrain);
+                let quat = terrain_normal_quat(xy, terrain);
+                let cp1_rgb = selection_ring_cp1(frame, obs, selection.seat, selection.viewer_team);
+                let apply_sel_cps = |points: &mut ControlPoints| {
+                    points.set_transform(CpIndex::ORIGIN, FxVec3::from_array(pos), quat);
+                    if let Some(cp1) = CpIndex::new(1) {
+                        points.set(
+                            cp1,
+                            ControlPoint {
+                                pos: FxVec3::from_array(cp1_rgb),
+                                ..ControlPoint::default()
+                            },
+                        );
+                    }
+                    if let Some(cp2) = CpIndex::new(2) {
+                        points.set(
+                            cp2,
+                            ControlPoint {
+                                pos: FxVec3::new(
+                                    ring_radius,
+                                    SELECTION_RING_CP2_ALPHA,
+                                    SELECTION_RING_CP2_FLAG,
+                                ),
+                                ..ControlPoint::default()
+                            },
+                        );
+                    }
+                };
+                if let Some(existing) = self.active.iter_mut().find(|item| {
+                    matches!(
+                        item.binding,
+                        EffectBinding::Selection {
+                            unit_id,
+                            is_hover: h,
+                            ending_sent: false,
+                        } if unit_id == uid && h == is_hover
+                    )
+                }) {
+                    apply_sel_cps(&mut existing.points);
+                    continue;
+                }
+                let candidates: [&'static str; 2] = if is_hover {
+                    [
+                        SELECTION_UNIT_HIGHLIGHT_PARTICLE,
+                        SELECTION_UNIT_PARTICLE,
+                    ]
+                } else {
+                    [SELECTION_UNIT_PARTICLE, SELECTION_HERO_ACTIVE_PARTICLE]
+                };
+                let Some((tpl_key, definition, sprites)) = candidates.into_iter().find_map(|k| {
+                    self.selection_defs.get(k).map(|def| {
+                        (
+                            k,
+                            Arc::clone(def),
+                            self.selection_sprites.get(k).cloned().unwrap_or_default(),
+                        )
+                    })
+                }) else {
+                    continue;
+                };
+                self.next_selection_id = self.next_selection_id.saturating_add(1);
+                let raw_id = (1_u64 << 61) | self.next_selection_id;
+                if let Some(id) = FxEffectId::new(raw_id) {
+                    // Start 100 ms in the past so steady-state selection/hover rings emit and
+                    // settle immediately on their first visible frame (including paused/single-frame).
+                    let start = FxStart {
+                        at: GameTime::from_micros(game_micros.saturating_sub(100_000)),
+                        id,
+                        variation: (u64::from(is_hover) << 63)
+                            | (u64::from(uid.generation) << 32)
+                            | u64::from(uid.idx),
+                        held: true,
+                    };
+                    let mut points = ControlPoints::default();
+                    apply_sel_cps(&mut points);
+                    self.push_live_effect(LiveEffect {
+                        ability: None,
+                        template: Some(tpl_key),
+                        start,
+                        definition,
+                        points,
+                        sprites,
+                        binding: EffectBinding::Selection {
+                            unit_id: uid,
+                            is_hover,
+                            ending_sent: false,
+                        },
+                        last_sync_micros: Some(game_micros),
+                        pending_actions: Vec::new(),
+                    });
+                }
+            }
+        }
+
         // 2. Refresh unit-anchored CPs, preserve future buffered casts until `start.at <= game_micros`,
         //    retire backward/oversized time jumps, and end expired bindings.
         let mut dropped = Vec::new();
@@ -488,8 +750,11 @@ impl EffectStage {
                     if let Some(frame) = frame {
                         if let Some(c_unit) = frame.unit(*caster) {
                             let obs = c_unit.observation();
-                            let c_pos = FxVec3::from_array(world_pos(obs.pos, terrain));
-                            let c_quat = facing_quat(obs.facing);
+                            let c_xy = world_overlay::interpolated_unit_xy(&c_unit);
+                            let c_pos = FxVec3::from_array(world_pos(c_xy, terrain));
+                            let c_quat = facing_quat(Angle {
+                                brads: c_unit.transform().facing,
+                            });
                             if point.is_none() {
                                 if target.is_some() {
                                     item.points.set_transform(CpIndex::ORIGIN, c_pos, c_quat);
@@ -530,11 +795,13 @@ impl EffectStage {
                             && let Some(t_unit) = frame.unit(tid)
                             && let Some(cp1) = CpIndex::new(1)
                         {
-                            let tobs = t_unit.observation();
+                            let t_xy = world_overlay::interpolated_unit_xy(&t_unit);
                             item.points.set_transform(
                                 cp1,
-                                FxVec3::from_array(world_pos(tobs.pos, terrain)),
-                                facing_quat(tobs.facing),
+                                FxVec3::from_array(world_pos(t_xy, terrain)),
+                                facing_quat(Angle {
+                                    brads: t_unit.transform().facing,
+                                }),
                             );
                         }
                     } else if !*ending_sent && end_at.is_some_and(|end| game_micros >= end) {
@@ -549,6 +816,17 @@ impl EffectStage {
                 } => {
                     if !*ending_sent && !live_projectile_ids.contains(projectile_id) {
                         item.pending_actions.push(FxAction::EndCap);
+                        item.pending_actions.push(FxAction::Release);
+                        *ending_sent = true;
+                    }
+                }
+                EffectBinding::Selection {
+                    unit_id,
+                    is_hover,
+                    ending_sent,
+                } => {
+                    if !*ending_sent && !live_selections.contains(&(*unit_id, *is_hover)) {
+                        item.pending_actions.push(FxAction::Destroy);
                         item.pending_actions.push(FxAction::Release);
                         *ending_sent = true;
                     }
@@ -575,6 +853,29 @@ impl EffectStage {
             draws: Vec::new(),
             live_effects_digest,
         }
+    }
+}
+
+fn selection_ring_cp1(
+    frame: &WorldFrame<'_>,
+    unit: &UnitView,
+    seat: Option<SlotId>,
+    viewer_team: Option<Team>,
+) -> [f32; 3] {
+    if seat.is_some_and(|s| frame.unit_controllable_by(unit, s)) {
+        return SELECTION_RING_FRIENDLY_CP1;
+    }
+    if unit.team == Team::Neutral {
+        return SELECTION_RING_NEUTRAL_CP1;
+    }
+    let friendly = match viewer_team {
+        Some(vt) => unit.team == vt,
+        None => unit.team == Team::Radiant,
+    };
+    if friendly {
+        SELECTION_RING_FRIENDLY_CP1
+    } else {
+        SELECTION_RING_ENEMY_CP1
     }
 }
 
@@ -611,9 +912,102 @@ fn world_pos(xy: Vec2, terrain: &TerrainGrid) -> [f32; 3] {
     ]
 }
 
+/// Sample the highest terrain elevation across a unit's `RingRadius` footprint so a
+/// ground-projected selection ring clears local cobbles and ramp edges cleanly.
+fn ring_ground_pos(xy: Vec2, ring_radius: f32, terrain: &TerrainGrid) -> [f32; 3] {
+    let mut pos = world_pos(xy, terrain);
+    let r_q16 = (ring_radius * 65536.0) as i32;
+    let d_q16 = (ring_radius * 0.707_106_77 * 65536.0) as i32;
+    for (dx, dy) in [
+        (r_q16, 0),
+        (-r_q16, 0),
+        (0, r_q16),
+        (0, -r_q16),
+        (d_q16, d_q16),
+        (-d_q16, d_q16),
+        (d_q16, -d_q16),
+        (-d_q16, -d_q16),
+    ] {
+        let z = terrain
+            .height_at(Vec2 {
+                x: Fixed {
+                    raw: xy.x.raw.saturating_add(dx),
+                },
+                y: Fixed {
+                    raw: xy.y.raw.saturating_add(dy),
+                },
+            })
+            .raw as f32
+            / 65536.0;
+        if z > pos[2] {
+            pos[2] = z;
+        }
+    }
+    pos
+}
+
 fn facing_quat(angle: Angle) -> Quat {
     let half = (f32::from(angle.brads) * core::f32::consts::PI) / 65536.0;
     Quat::from_xyzw(0.0, 0.0, libm::sinf(half), libm::cosf(half))
+}
+
+/// Compute a unit quaternion rotating `+Z` onto the local `TerrainGrid` surface normal at `xy`
+/// so ground-conforming particles (`C_OP_SetCPOrientationToGroundNormal`) tilt cleanly on slopes.
+fn terrain_normal_quat(xy: Vec2, terrain: &TerrainGrid) -> Quat {
+    const STEP_Q16: i32 = 16 << 16;
+    const INV_2STEP: f32 = 1.0 / 32.0;
+    let h_px = terrain
+        .height_at(Vec2 {
+            x: Fixed {
+                raw: xy.x.raw.saturating_add(STEP_Q16),
+            },
+            y: xy.y,
+        })
+        .raw as f32
+        / 65536.0;
+    let h_nx = terrain
+        .height_at(Vec2 {
+            x: Fixed {
+                raw: xy.x.raw.saturating_sub(STEP_Q16),
+            },
+            y: xy.y,
+        })
+        .raw as f32
+        / 65536.0;
+    let h_py = terrain
+        .height_at(Vec2 {
+            x: xy.x,
+            y: Fixed {
+                raw: xy.y.raw.saturating_add(STEP_Q16),
+            },
+        })
+        .raw as f32
+        / 65536.0;
+    let h_ny = terrain
+        .height_at(Vec2 {
+            x: xy.x,
+            y: Fixed {
+                raw: xy.y.raw.saturating_sub(STEP_Q16),
+            },
+        })
+        .raw as f32
+        / 65536.0;
+    let nx = -(h_px - h_nx) * INV_2STEP;
+    let ny = -(h_py - h_ny) * INV_2STEP;
+    let nz = 1.0_f32;
+    let len = libm::sqrtf(nx * nx + ny * ny + nz * nz);
+    if !len.is_finite() || len <= 1e-6 {
+        return Quat::IDENTITY;
+    }
+    let (nx, ny, nz) = (nx / len, ny / len, nz / len);
+    // Minimal-arc quaternion rotating +Z (0, 0, 1) to (nx, ny, nz): q = (-ny, nx, 0, 1 + nz).
+    let w = 1.0 + nz;
+    let qlen = libm::sqrtf(ny * ny + nx * nx + w * w);
+    if qlen <= 1e-6 {
+        Quat::IDENTITY
+    } else {
+        Quat::from_xyzw(-ny / qlen, nx / qlen, 0.0, w / qlen)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -821,6 +1215,22 @@ fn collect_system_sprites(
                 overbright: info.overbright,
                 radius_scale: info.radius_scale,
                 alpha_scale: info.alpha_scale,
+            });
+            break;
+        }
+        if let Some(proj) = hydrate::projected_renderer_spec(&stage.function, pack, assets) {
+            let mut uv = texture_sheet_uv(pack, assets, proj.texture);
+            if proj.flip_horizontal {
+                uv.swap(0, 2);
+            }
+            found = Some(SystemSpriteSpec {
+                texture: proj.texture,
+                blend: proj.blend,
+                orientation: proj.orientation,
+                uv,
+                overbright: proj.overbright,
+                radius_scale: proj.radius_scale,
+                alpha_scale: proj.alpha_scale,
             });
             break;
         }

@@ -105,6 +105,12 @@ pub enum Update {
     Particle(Box<Operator>),
     Write(CpWriter),
     Offset(CpOffset),
+    /// Copies the host-supplied ground-normal orientation from `input` onto `output`
+    /// (`C_OP_SetCPOrientationToGroundNormal`).
+    OrientToGround {
+        input: CpIndex,
+        output: CpIndex,
+    },
     PerChild {
         group: i32,
         cp: CpIndex,
@@ -351,6 +357,13 @@ impl<R: Resources> Compiler<'_, R> {
                     op.reads(),
                     op.scales_with_strength(),
                     Update::Particle(Box::new(op.clone())),
+                ));
+            }
+            if let Some(&(input, output)) = decoded.ground_orientations.get(&ordinal) {
+                return Some((
+                    CpMask::of(input),
+                    false,
+                    Update::OrientToGround { input, output },
                 ));
             }
             update(class, status_only)

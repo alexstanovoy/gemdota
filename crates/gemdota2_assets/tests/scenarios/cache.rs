@@ -123,6 +123,7 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
         default_portrait: None,
         scene_worlds: vec![],
         ui_particles: vec![],
+        selection_particles: vec![],
     };
     cache.store_descriptor(&desc).unwrap();
     let (loaded, reopened) = cache.open_descriptor().unwrap();

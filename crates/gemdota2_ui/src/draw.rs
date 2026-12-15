@@ -192,190 +192,6 @@ pub struct DrawList {
     stack: Vec<usize>,
 }
 
-/// Lightweight deterministic builder for world-space overlays (overhead HP/MP bars, level badges,
-/// RTS marquee box) that composes underneath Panorama HUD via `DrawList::composite_over`.
-/// Batches all solid rects first and all glyph quads second to minimize GPU overlay draw runs.
-pub struct OverlayBuilder {
-    document: DocumentId,
-    viewport: Viewport,
-    fonts: Arc<Fonts>,
-    clip: [i32; 4],
-    solids: Vec<Quad>,
-    glyphs: Vec<Quad>,
-}
-
-impl OverlayBuilder {
-    #[must_use]
-    pub fn new(document: DocumentId, viewport: Viewport, fonts: Arc<Fonts>) -> Self {
-        let ([ox, oy], [sw, sh]) = viewport.physical_bounds();
-        let clip = [
-            ox.saturating_mul(64),
-            oy.saturating_mul(64),
-            ox.saturating_add(sw).saturating_mul(64),
-            oy.saturating_add(sh).saturating_mul(64),
-        ];
-        Self {
-            document,
-            viewport,
-            fonts,
-            clip,
-            solids: Vec::new(),
-            glyphs: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.solids.is_empty() && self.glyphs.is_empty()
-    }
-
-    pub fn push_rect(
-        &mut self,
-        rect_q6: [i32; 4],
-        tint: Color,
-        radius_q6: i32,
-        border_q6: [i32; 4],
-    ) {
-        let [x0, y0, x1, y1] = rect_q6;
-        if tint[3] == 0
-            || x1 <= x0
-            || y1 <= y0
-            || x1 <= self.clip[0]
-            || x0 >= self.clip[2]
-            || y1 <= self.clip[1]
-            || y0 >= self.clip[3]
-        {
-            return;
-        }
-        self.solids.push(Quad {
-            panel: PanelId {
-                document: self.document,
-                slot: 0,
-            },
-            source: Source::Solid,
-            corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-            clip: self.clip,
-            uv_q16: PaintRegion::FULL_UV,
-            tint,
-            brightness: Ratio::ONE,
-            saturation: Ratio::ONE,
-            contrast: Ratio::ONE,
-            hue_turn: 0,
-            radius: radius_q6,
-            radii: [radius_q6; 4],
-            border: border_q6,
-            progress: None,
-            radial_clip: None,
-            shadow_blur: 0,
-            shadow_mode: ShadowMode::None,
-            silhouette: false,
-            blend: BlendMode::Normal,
-            gradient: None,
-            opacity_mask: None,
-            opacity_brush: None,
-        });
-    }
-
-    pub fn push_centered_text(
-        &mut self,
-        cx_q6: i32,
-        cy_q6: i32,
-        em_q6: i32,
-        text: &str,
-        color: Color,
-    ) {
-        if color[3] == 0 || text.is_empty() || self.fonts.is_empty() {
-            return;
-        }
-        let mut shaped = Vec::with_capacity(text.len());
-        let mut total_w = 0i32;
-        let mut max_h = 0i32;
-        for (i, ch) in text.chars().enumerate() {
-            let Some((key, adv_q6)) = self.fonts.ascii_glyph(ch, em_q6) else {
-                continue;
-            };
-            if let Ok(mask) = self.fonts.rasterize(key) {
-                let h_q6 = (mask.size[1] as i32).saturating_mul(64);
-                max_h = max_h.max(h_q6);
-                shaped.push((i as u32, key, adv_q6, mask.bearing, mask.size));
-                total_w = total_w.saturating_add(adv_q6);
-            }
-        }
-        if shaped.is_empty() {
-            return;
-        }
-        let mut pen_x = cx_q6.saturating_sub(total_w / 2);
-        let baseline_y = cy_q6.saturating_add(max_h / 2);
-        for (cluster, key, adv_q6, bearing, size) in shaped {
-            if size[0] > 0 && size[1] > 0 {
-                let x0 = pen_x.saturating_add(bearing[0].saturating_mul(64));
-                let y0 = baseline_y.saturating_add(bearing[1].saturating_mul(64));
-                let x1 = x0.saturating_add((size[0] as i32).saturating_mul(64));
-                let y1 = y0.saturating_add((size[1] as i32).saturating_mul(64));
-                if x1 > self.clip[0] && x0 < self.clip[2] && y1 > self.clip[1] && y0 < self.clip[3]
-                {
-                    self.glyphs.push(Quad {
-                        panel: PanelId {
-                            document: self.document,
-                            slot: 0,
-                        },
-                        source: Source::Glyph { key, cluster },
-                        corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-                        clip: self.clip,
-                        uv_q16: PaintRegion::FULL_UV,
-                        tint: color,
-                        brightness: Ratio::ONE,
-                        saturation: Ratio::ONE,
-                        contrast: Ratio::ONE,
-                        hue_turn: 0,
-                        radius: 0,
-                        radii: [0; 4],
-                        border: [0; 4],
-                        progress: None,
-                        radial_clip: None,
-                        shadow_blur: 0,
-                        shadow_mode: ShadowMode::None,
-                        silhouette: false,
-                        blend: BlendMode::Normal,
-                        gradient: None,
-                        opacity_mask: None,
-                        opacity_brush: None,
-                    });
-                }
-            }
-            pen_x = pen_x.saturating_add(adv_q6);
-        }
-    }
-
-    #[must_use]
-    pub fn finish(self) -> DrawList {
-        let total = self.solids.len() + self.glyphs.len();
-        let mut quads = Vec::with_capacity(total);
-        quads.extend(self.solids);
-        quads.extend(self.glyphs);
-        let ops = (0..quads.len() as u32).map(Op::Quad).collect();
-        DrawList {
-            document: self.document,
-            viewport: self.viewport,
-            revision: 0,
-            order_revision: 0,
-            fonts: self.fonts,
-            data: Stream {
-                ops,
-                quads,
-                text: Vec::new(),
-                clips: Vec::new(),
-            },
-            blur_layers: Vec::new(),
-            in_blur: Vec::new(),
-            ranges: Vec::new(),
-            updates: Vec::new(),
-            scratch: Stream::default(),
-            stack: Vec::new(),
-        }
-    }
-}
-
 impl Ui {
     pub fn draw_list(&self) -> DrawList {
         let mut list = DrawList {
@@ -429,15 +245,14 @@ impl DrawList {
         &self.updates
     }
 
-    /// Composite a modal `DrawList` above a `base` `DrawList`, inserting an optional
-    /// full-viewport translucent backdrop scrim (`#PopupManager` dimmer) between them.
+    /// Composite a modal `DrawList` above a `base` `DrawList`.
     /// Both lists share the same `Viewport` and `Arc<Fonts>` so one `Panorama` adapter
-    /// compiles base blur/scene layers, scrim, and modal into a single `Publication`.
+    /// compiles base blur/scene layers and modal into a single `Publication`.
     #[must_use]
-    pub fn composite_over(base: &DrawList, modal: &DrawList, scrim: Option<Color>) -> Self {
+    pub fn composite_over(base: &DrawList, modal: &DrawList) -> Self {
         let mut data = Stream {
-            ops: Vec::with_capacity(base.data.ops.len() + modal.data.ops.len() + 1),
-            quads: Vec::with_capacity(base.data.quads.len() + modal.data.quads.len() + 1),
+            ops: Vec::with_capacity(base.data.ops.len() + modal.data.ops.len()),
+            quads: Vec::with_capacity(base.data.quads.len() + modal.data.quads.len()),
             text: Vec::with_capacity(base.data.text.len() + modal.data.text.len()),
             clips: Vec::with_capacity(base.data.clips.len() + modal.data.clips.len()),
         };
@@ -447,44 +262,6 @@ impl DrawList {
         data.clips.extend_from_slice(&base.data.clips);
 
         let mut blur_layers = base.blur_layers.clone();
-        if let Some(tint) = scrim
-            && tint[3] > 0
-        {
-            let ([ox, oy], [sw, sh]) = modal.viewport.physical_bounds();
-            let x0 = ox.saturating_mul(64);
-            let y0 = oy.saturating_mul(64);
-            let x1 = ox.saturating_add(sw).saturating_mul(64);
-            let y1 = oy.saturating_add(sh).saturating_mul(64);
-            let scrim_idx = data.quads.len() as u32;
-            data.quads.push(Quad {
-                panel: PanelId {
-                    document: modal.document,
-                    slot: 0,
-                },
-                source: Source::Solid,
-                corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-                clip: [x0, y0, x1, y1],
-                uv_q16: PaintRegion::FULL_UV,
-                tint,
-                brightness: Ratio::ONE,
-                saturation: Ratio::ONE,
-                contrast: Ratio::ONE,
-                hue_turn: 0,
-                radius: 0,
-                radii: [0; 4],
-                border: [0; 4],
-                progress: None,
-                radial_clip: None,
-                shadow_blur: 0,
-                shadow_mode: ShadowMode::None,
-                silhouette: false,
-                blend: BlendMode::Normal,
-                gradient: None,
-                opacity_mask: None,
-                opacity_brush: None,
-            });
-            data.ops.push(Op::Quad(scrim_idx));
-        }
 
         let quad_off = data.quads.len() as u32;
         let text_off = data.text.len() as u32;
@@ -1615,7 +1392,41 @@ fn emit(
             );
         }
 
-        // 5. Minimap sight, FoW tinting, markers, pings, and camera frustum trapezoid.
+        // 5. Native `DOTAHeroHealthBarTicks` vertical HP-segment dividers.
+        if let Some(ticks) = panel.health_ticks
+            && ticks.minor_step > 0
+            && ticks.max_hp > ticks.minor_step
+            && g.content_box.size[0] > U::ZERO
+            && g.content_box.size[1] > U::ZERO
+        {
+            let box_rect = g.content_box;
+            let mut mark = ticks.minor_step;
+            let mut drawn = 0u32;
+            while mark < ticks.max_hp && drawn < 40 {
+                let major = ticks.major_step > 0 && mark % ticks.major_step == 0;
+                let tx = box_rect.origin[0]
+                    + box_rect.size[0].scaled(mark as i32, ticks.max_hp as i32);
+                let tw = if major { U::px(2) } else { U::px(1) };
+                let th = if major {
+                    box_rect.size[1]
+                } else {
+                    box_rect.size[1].scaled(3, 5)
+                };
+                w.rect(
+                    Rect {
+                        origin: [tx, box_rect.origin[1]],
+                        size: [tw, th],
+                    },
+                    Source::Solid,
+                    [0, 0, 0, 210],
+                    [0; 4],
+                );
+                mark = mark.saturating_add(ticks.minor_step);
+                drawn += 1;
+            }
+        }
+
+        // 6. Minimap sight, FoW tinting, markers, pings, and camera frustum trapezoid.
         if let Some(map) = &panel.map {
             if let Some(sight) = &map.sight {
                 w.rect(
@@ -2733,7 +2544,7 @@ mod tests {
     }
 
     #[test]
-    fn composite_over_merges_base_scrim_and_modal_with_shifted_indices() {
+    fn composite_over_merges_base_and_modal_with_shifted_indices() {
         let base_css = r#"
             #BaseRoot { width: 100%; height: 100%; background-color: #102030ff; }
             #BaseCard { width: 200px; height: 120px; border-radius: 12px; background-color: #304050ff; }
@@ -2805,18 +2616,16 @@ mod tests {
 
         let base_list = base_ui.draw_list();
         let modal_list = modal_ui.draw_list();
-        let scrim = [6, 6, 6, 168];
-        let composed = DrawList::composite_over(&base_list, &modal_list, Some(scrim));
+        let composed = DrawList::composite_over(&base_list, &modal_list);
 
         assert_eq!(
             composed.quads().len(),
-            base_list.quads().len() + 1 + modal_list.quads().len()
+            base_list.quads().len() + modal_list.quads().len()
         );
         assert_eq!(
             composed.clips().len(),
             base_list.clips().len() + modal_list.clips().len()
         );
-        assert_eq!(composed.quads()[base_list.quads().len()].tint, scrim);
 
         let mut adapter = Panorama::new(&composed, 128).unwrap();
         let cut = adapter.prepare(&composed, |_| None).unwrap();

@@ -1351,8 +1351,8 @@ fn panorama_motion_colors_shadows_keyframes() {
             fog_size: [1, 1],
             fog_visibility: vec![255],
             point_lights: Vec::new(),
-            ground_rings: Vec::new(),
             particles: ParticleFrame::default(),
+            world_overlay: gemdota2_draw::OverlayFrame::default(),
             overlay,
         };
         let digest = frame.digest().expect("digest");

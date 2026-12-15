@@ -50,6 +50,14 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
         "HUD StatBranchDrawer child",
     ),
     (
+        "panorama/layout/hud/dota_hud_hero_healthbars.vxml_c",
+        "world-space unit overhead healthbars",
+    ),
+    (
+        "panorama/layout/selection_box.vxml_c",
+        "RTS drag-selection marquee box",
+    ),
+    (
         "panorama/layout/dashboard_background_default.vxml_c",
         "Dashboard default background",
     ),
@@ -230,10 +238,12 @@ pub const NATIVE_TAGS: &[&str] = &[
     "DOTAFeedTimestamp",
     "DOTAGridlines",
     "DOTAGuildImage",
+    "DOTAHUDHeroHealthBars",
     "DOTAHUDHeroIndicators",
     "DOTAHUDShopTextEntry",
     "DOTAHealthManaTicks",
     "DOTAHeroCardList",
+    "DOTAHeroHealthBarTicks",
     "DOTAHeroImage",
     "DOTAHeroMovie",
     "DOTAHeroPickingCaptainsModeHeroPickOption",

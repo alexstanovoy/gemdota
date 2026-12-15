@@ -293,6 +293,60 @@ fn literal_scale(input: &heatel::particle::FloatInput) -> f32 {
     }
 }
 
+/// Resolved sprite/decal parameters for `C_OP_RenderProjected` using its cooked `.vmat_c`.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectedRendererSpec {
+    pub texture: Link<Texture>,
+    pub blend: Blend,
+    pub orientation: gemdota2_draw::SpriteOrientation,
+    pub flip_horizontal: bool,
+    pub overbright: f32,
+    pub radius_scale: f32,
+    pub alpha_scale: f32,
+}
+
+/// Resolve a `C_OP_RenderProjected` particle decal renderer from its cooked `.vmat_c` material.
+pub fn projected_renderer_spec(
+    renderer: &gemdota2_particles::Renderer,
+    pack: &Pack,
+    assets: &Assets,
+) -> Option<ProjectedRendererSpec> {
+    let heatel::particle::Renderer::Projected(proj) = &renderer.class else {
+        return None;
+    };
+    let mat_path = proj.materials.first()?;
+    let mat_link = Link::<gemdota2_assets::Material>::material(mat_path, Class::Hero).ok()?;
+    let mat_key = pack.key(mat_link)?;
+    let AssetState::Ready(material) = assets.surface(pack, mat_key) else {
+        return None;
+    };
+    let texture = material.texture("g_tColor")?;
+    let blend = if material.flag("F_ADDITIVE_BLENDING").unwrap_or(false) {
+        Blend::Additive
+    } else {
+        Blend::Alpha
+    };
+    let orientation = if proj.orient_to_normal {
+        gemdota2_draw::SpriteOrientation::ParticleNormal
+    } else {
+        gemdota2_draw::SpriteOrientation::WorldZ
+    };
+    let mod_2x = if material.flag("F_MOD_2X").unwrap_or(false) {
+        2.0
+    } else {
+        1.0
+    };
+    Some(ProjectedRendererSpec {
+        texture,
+        blend,
+        orientation,
+        flip_horizontal: proj.flip_horizontal,
+        overbright: literal_scale(&proj.look.overbright) * mod_2x,
+        radius_scale: literal_scale(&proj.look.radius_scale),
+        alpha_scale: literal_scale(&proj.look.alpha_scale),
+    })
+}
+
 /// Extract sprite texture path, draw blend mode, and card orientation from a particle
 /// renderer node. Refraction normal-map sprites (`m_bRefract`) are skipped because the
 /// color billboard pipeline does not perform screen-space refraction distortion.
@@ -1040,6 +1094,47 @@ pub fn build_dashboard_with_shared(
     }))
 }
 
+/// Mount Dota 7029's stock world-space overhead healthbar + marquee box document
+/// (`dota_hud_hero_healthbars.vxml_c` + `selection_box.vcss_c`), reusing `PanoramaShared`.
+/// Returns `None` while any required layout/style shard is still pending; returns `Some(None)`
+/// if the pack omits the world healthbar layout (e.g. minimal non-HUD test packs).
+pub fn build_world_bars_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+) -> Option<Option<gemdota2_ui::hud::WorldBars>> {
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    let saw_pending = Cell::new(false);
+    let stock = Stock::new(
+        DocumentId::new(9001).expect("nonzero doc id"),
+        vp,
+        ui_time,
+        &shared.index,
+        Arc::clone(&shared.fonts),
+        Arc::clone(&shared.locale),
+        |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+    );
+    match gemdota2_ui::hud::WorldBars::mount(stock) {
+        Ok(bars) => {
+            if saw_pending.get() {
+                None
+            } else {
+                Some(Some(bars))
+            }
+        }
+        Err(_) => {
+            if saw_pending.get() {
+                None
+            } else {
+                Some(None)
+            }
+        }
+    }
+}
+
 /// Mount stock `Settings` reusing pre-parsed `PanoramaShared`.
 /// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
 /// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
@@ -1707,16 +1802,32 @@ impl Resources for PackParticleResources<'_> {
         Decoded::read(&resource).map_err(|e| e.to_string())
     }
 
-    fn resolve(&self, _kind: AssetKind, path: &str) -> Option<AssetId> {
-        let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
-        let key = self.pack.key(link)?;
-        match self.assets.get(key) {
-            AssetState::Ready(_) => {}
-            AssetState::Pending => {
-                self.saw_pending.set(true);
-                return None;
+    fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId> {
+        match kind {
+            AssetKind::Material => {
+                let link = Link::<gemdota2_assets::Material>::material(path, Class::Hero).ok()?;
+                let key = self.pack.key(link)?;
+                match self.assets.surface(self.pack, key) {
+                    AssetState::Ready(_) => {}
+                    AssetState::Pending => {
+                        self.saw_pending.set(true);
+                        return None;
+                    }
+                    AssetState::Missing(_) => return None,
+                }
             }
-            AssetState::Missing(_) => return None,
+            _ => {
+                let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
+                let key = self.pack.key(link)?;
+                match self.assets.get(key) {
+                    AssetState::Ready(_) => {}
+                    AssetState::Pending => {
+                        self.saw_pending.set(true);
+                        return None;
+                    }
+                    AssetState::Missing(_) => return None,
+                }
+            }
         }
         let mut table = self.table.borrow_mut();
         let idx = table.iter().position(|p| p == path).unwrap_or_else(|| {
@@ -1783,6 +1894,13 @@ pub fn compile_particle_set(
     }) {
         return (None, true);
     }
+    for &mat_link in &set.materials {
+        if let Some(key) = pack.key(mat_link)
+            && matches!(assets.surface(pack, key), AssetState::Pending)
+        {
+            return (None, true);
+        }
+    }
     let bridge_res = PackParticleResources {
         pack,
         assets,
@@ -1800,6 +1918,14 @@ pub fn compile_particle_set(
     for &tex_link in &set.textures {
         if let Some(key) = pack.key(tex_link)
             && matches!(assets.get(key), AssetState::Ready(_))
+        {
+            textures_out.insert(tex_link);
+        }
+    }
+    for &mat_link in &set.materials {
+        if let Some(key) = pack.key(mat_link)
+            && let AssetState::Ready(material) = assets.surface(pack, key)
+            && let Some(tex_link) = material.texture("g_tColor")
         {
             textures_out.insert(tex_link);
         }
@@ -1898,6 +2024,37 @@ pub fn compile_unit_projectiles(
         }
         if let Some(def) = def {
             compiled.insert(meta.name.clone(), def);
+        }
+    }
+    any_pending
+}
+
+/// Compile cooked Dota 7029 world selection & hover ring `.vpcf` particle sets from
+/// `Descriptor::selection_particles`, keyed by canonical uncompiled path (`particles/.../*.vpcf`).
+pub fn compile_selection_particles(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) -> bool {
+    let mut any_pending = false;
+    for entry in &desc.selection_particles {
+        let key = entry
+            .path
+            .strip_suffix("_c")
+            .unwrap_or(&entry.path)
+            .to_owned();
+        if compiled.contains_key(&key) {
+            continue;
+        }
+        let (def, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, textures_out);
+        if pending {
+            any_pending = true;
+            continue;
+        }
+        if let Some(def) = def {
+            compiled.insert(key, def);
         }
     }
     any_pending

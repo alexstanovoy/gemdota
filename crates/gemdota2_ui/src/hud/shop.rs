@@ -675,9 +675,12 @@ impl Shop {
             bind_combine_node(ui, slot_panel, node)?;
             if let Some(n) = node {
                 let cx = combine_slot_center_x(up_count, idx, up_pitch);
-                ui.set_inline_style(
+                ui.set_panel_placement(
                     slot_panel,
-                    &format!("margin-left: {}px;", cx - m.item_w / 2),
+                    crate::PanelPlacement {
+                        margin_left: Some(crate::LayoutUnit::px(cx - m.item_w / 2)),
+                        ..crate::PanelPlacement::default()
+                    },
                 )?;
                 self.combine_items.push((slot_panel, n.item));
             }
@@ -698,9 +701,12 @@ impl Shop {
             bind_combine_node(ui, slot_panel, node)?;
             if let Some(n) = node {
                 let cx = combine_slot_center_x(part_count, idx, part_pitch);
-                ui.set_inline_style(
+                ui.set_panel_placement(
                     slot_panel,
-                    &format!("margin-left: {}px;", cx - m.item_w / 2),
+                    crate::PanelPlacement {
+                        margin_left: Some(crate::LayoutUnit::px(cx - m.item_w / 2)),
+                        ..crate::PanelPlacement::default()
+                    },
                 )?;
                 self.combine_items.push((slot_panel, n.item));
             }
@@ -988,12 +994,6 @@ fn atan2_hundredths_deg(dy: i32, dx: i32) -> i32 {
     deg100
 }
 
-fn format_hundredths(v: i32) -> String {
-    let sign = if v < 0 { "-" } else { "" };
-    let abs = v.unsigned_abs();
-    format!("{sign}{}.{:02}", abs / 100, abs % 100)
-}
-
 /// Lay out stock diagonal `.Connector` beams (`transform-origin: 0% 50%` + `rotateZ(atan2)`)
 /// connecting the selected item center straight to each upgrade/component item center.
 fn bind_diagonal_connectors(
@@ -1025,15 +1025,15 @@ fn bind_diagonal_connectors(
         ui.toggle(panel, "GoldtoNothing", start_gold && !end_gold)?;
         ui.toggle(panel, "NothingtoGold", !start_gold && end_gold)?;
         ui.toggle(panel, "NothingtoNothing", !start_gold && !end_gold)?;
-        ui.set_inline_style(
+        ui.set_panel_placement(
             panel,
-            &format!(
-                "margin-left: {COMBINE_CENTER_X}px; margin-top: {}px; width: {}.{}px; transform: rotateZ({}deg);",
-                start_y - half_t,
-                len_tenths / 10,
-                len_tenths % 10,
-                format_hundredths(deg100),
-            ),
+            crate::PanelPlacement {
+                margin_left: Some(crate::LayoutUnit::px(COMBINE_CENTER_X)),
+                margin_top: Some(crate::LayoutUnit::px(start_y - half_t)),
+                width: Some(crate::LayoutUnit::px(len_tenths).scaled(1, 10)),
+                height: None,
+                rotate_z: Some(crate::PanelPlacement::rotate_z_hundredths_deg(deg100)),
+            },
         )?;
     }
     Ok(())

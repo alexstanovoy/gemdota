@@ -20,6 +20,10 @@ impl Ratio {
         self.0
     }
 
+    pub const fn from_raw(raw: i32) -> Self {
+        Self(raw)
+    }
+
     pub fn apply(self, v: U) -> U {
         v.scaled(self.0, Self::ONE.0)
     }

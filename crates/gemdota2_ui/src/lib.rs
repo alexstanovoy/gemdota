@@ -35,6 +35,7 @@ pub use dialog::{DialogVar, LocKey, Locale, PlayerText, SpecialValue, TextRun, U
 use std::{num::NonZeroU32, sync::Arc};
 
 use cascade::{Block, Cascade};
+pub use cascade::PanelPlacement;
 use heatel::panorama::{self, Stylesheet};
 use layout::Cache;
 pub use layout::Geometry;
@@ -139,6 +140,15 @@ pub struct State {
     pub parent_disabled: bool,
 }
 
+/// Vertical HP-bar tick divider spec for native `DOTAHeroHealthBarTicks` widgets
+/// (driven by Dota 7029 `dota_health_per_vertical_marker`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HealthTicks {
+    pub max_hp: u32,
+    pub minor_step: u32,
+    pub major_step: u32,
+}
+
 /// Stable document order. Repeated anonymous panels are identified by
 /// parent and ordinal, independently of their eventual paint order.
 #[derive(Debug, PartialEq, Eq)]
@@ -153,6 +163,7 @@ pub struct Panel {
     pub action: Option<ActionId>,
     pub value: Option<Ratio>,
     pub map: Option<Arc<hud::Minimap>>,
+    pub health_ticks: Option<HealthTicks>,
     pub style: Style,
     pub text: Option<String>,
     pub runs: Vec<TextRun>,
@@ -440,10 +451,29 @@ impl Ui {
         Ok(())
     }
 
-    pub(crate) fn set_inline_style(&mut self, id: PanelId, css: &str) -> Result<(), Error> {
+    pub fn set_panel_placement(
+        &mut self,
+        id: PanelId,
+        placement: PanelPlacement,
+    ) -> Result<(), Error> {
         let i = self.check(id)?;
-        self.nodes[i].inline = self.css.inline(Some(css))?;
-        self.mark_style(i);
+        if self.nodes[i].inline.placement != placement {
+            self.nodes[i].inline.placement = placement;
+            self.mark_style(i);
+        }
+        Ok(())
+    }
+
+    pub fn set_health_ticks(
+        &mut self,
+        id: PanelId,
+        ticks: Option<HealthTicks>,
+    ) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.rows[i].health_ticks != ticks {
+            self.rows[i].health_ticks = ticks;
+            self.pending.push(id);
+        }
         Ok(())
     }
 

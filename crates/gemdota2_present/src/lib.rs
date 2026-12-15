@@ -157,6 +157,7 @@ pub(crate) struct GpuScene {
     last_anim_program_key: Option<ResidencyKey>,
     last_failed_anim_key: Option<ResidencyKey>,
     has_overlay: bool,
+    has_underlay: bool,
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
     uploaded_overlay_pages: usize,
@@ -1344,6 +1345,16 @@ impl Presenter {
                 .publish_with(prepared.cut, &bodies, extra, &mut deltas, |batch| {
                     renderer.apply(batch)
                 })?;
+        if scene.has_underlay {
+            if prepared.world_overlay_ready
+                && let Some(pub_ref) = self.client.world_overlay_publication()
+            {
+                scene.renderer.apply_underlay(pub_ref.changes())?;
+                scene.renderer.set_underlay_visible(true);
+            } else {
+                scene.renderer.set_underlay_visible(false);
+            }
+        }
 
         // Synchronize GPU animation + wearable bone-merge compute program across all
         // live world actors and isolated offscreen portrait actors.
@@ -1627,9 +1638,6 @@ impl Presenter {
         scene
             .renderer
             .set_point_lights(&prepared.draw.point_lights)?;
-        scene
-            .renderer
-            .set_ground_rings(&prepared.draw.ground_rings)?;
         Ok(Some(PreparedRender {
             prepared,
             dispatch_outcome,
@@ -1834,6 +1842,7 @@ impl GpuScene {
             last_anim_program_key: None,
             last_failed_anim_key: None,
             has_overlay: false,
+            has_underlay: false,
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
             uploaded_overlay_pages: 0,
@@ -1948,6 +1957,21 @@ impl GpuScene {
                 .ensure_overlay(&glyph_atlas, gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY)?;
             self.has_overlay = true;
             self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
+            outcome.overlay_enabled = true;
+        }
+        if client.has_world_overlay() && !self.has_underlay {
+            let glyph_side = gemdota2_client::hud::GLYPH_ATLAS_SIDE;
+            let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
+            let glyph_atlas = Page {
+                size: [glyph_side; 2],
+                display: [glyph_side; 2],
+                layers: 1,
+                mips: 1,
+                format: PageFormat::R8Unorm,
+                data: &glyph_bytes,
+            };
+            self.renderer.ensure_underlay(&glyph_atlas, 4096)?;
+            self.has_underlay = true;
             outcome.overlay_enabled = true;
         }
 

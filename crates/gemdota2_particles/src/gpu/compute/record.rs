@@ -108,7 +108,7 @@ impl Feedback {
             match &stage.function {
                 Update::Write(w) if w.from_yaw => return None,
                 Update::Write(_) | Update::PerChild { .. } => f.motion = true,
-                Update::Offset(_) => {}
+                Update::Offset(_) | Update::OrientToGround { .. } => {}
                 Update::Particle(op) => match **op {
                     Op::AlphaDecay { .. } => f.alpha = true,
                     Op::RadiusDecay { .. } => f.radius = true,

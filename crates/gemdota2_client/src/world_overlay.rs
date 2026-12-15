@@ -1,174 +1,176 @@
-//! Ground-conforming 3D selection/hover rings, Dota 7029 world-space overhead HP/MP bars,
-//! and RTS marquee box projection. Zero per-hero/unit hardcoding; all offsets come from cooked
-//! Dota 7029 `HealthBarOffset` KV metadata and authoritative `UnitView` bounds/stats.
-use dotaoss_proto::{
-    BarrierKind, EntityId, Fixed, SlotId, StatusFlags, Team, UnitKind, UnitView, Vec2,
+//! Stock Dota 7029 world-space overhead healthbars (`dota_hud_hero_healthbars.vxml_c`),
+//! RTS marquee selection box (`selection_box.vcss_c`), and unit ring/anchor queries.
+//!
+//! Mounted on its OWN dedicated Panorama underlay surface (`WorldOverlayStage`) composited
+//! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame. Zero custom
+//! shaders, zero hand-painted Rust RGBA rectangles, zero per-hero hardcoding.
+use crate::{ClientError, hud};
+use dotaoss_proto::{EntityId, Fixed, SlotId, StatusFlags, Team, UnitKind, UnitView, Vec2};
+use gemdota2_assets::{
+    UnitCombatMeta,
+    dota_7029_constants::{HEALTH_MAJOR_VERTICAL_MARKER, HEALTH_PER_VERTICAL_MARKER},
 };
-use gemdota2_draw::{GroundRingVertex, MAX_GROUND_RING_VERTICES};
-use gemdota2_engine::api::{Camera, TerrainGrid, WorldFrame};
+use gemdota2_draw::{OverlayFrame, ResidencyKey};
+use gemdota2_engine::api::{Camera, Instant, TerrainGrid, UnitSample, WorldFrame};
 use gemdota2_ui::{
-    DocumentId, Ui,
-    draw::{DrawList, OverlayBuilder},
+    HealthTicks, PlayerText, Ratio, UiText, UiTime, Viewport,
+    hud::{MAX_WORLD_PLATES, PlateAffiliation, WorldBars, WorldOverlayView, WorldPlate},
 };
 use std::collections::BTreeMap;
 
-const RING_SEGMENTS: usize = 32;
-const RING_Z_BIAS: f32 = 4.0;
-const WORLD_OVERLAY_DOC_ID: u32 = 9001;
+/// Dedicated stock Panorama underlay stage for world-space overhead healthbars & RTS marquee.
+#[derive(Default)]
+pub struct WorldOverlayStage {
+    surface: Option<(WorldBars, hud::UiSurface)>,
+}
 
-/// World-space selection/hover ring colors in linear HDR RGB + alpha.
-fn ring_color(
-    frame: &WorldFrame<'_>,
-    unit: &UnitView,
-    seat: Option<SlotId>,
-    viewer_team: Option<Team>,
-    active: bool,
-    hover_only: bool,
-) -> [f32; 4] {
-    let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
-    let alpha = if hover_only {
-        0.52
-    } else if active {
-        0.92
-    } else {
-        0.72
-    };
-    if controllable {
-        if active {
-            [0.10, 0.96, 0.22, alpha]
-        } else {
-            [0.08, 0.76, 0.18, alpha]
+/// Frame inputs for updating the world-space Panorama underlay.
+pub struct WorldOverlayContext<'a> {
+    pub frame: &'a WorldFrame<'a>,
+    pub camera: &'a Camera,
+    pub terrain: &'a TerrainGrid,
+    pub viewport: [u32; 2],
+    pub viewer_team: Option<Team>,
+    pub seat: Option<SlotId>,
+    pub hovered_unit: Option<EntityId>,
+    pub active_unit: Option<EntityId>,
+    pub marquee: Option<[[u32; 2]; 2]>,
+    pub combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
+}
+
+impl WorldOverlayStage {
+    pub fn mount(&mut self, bars: WorldBars) -> Result<(), ClientError> {
+        let surface = hud::UiSurface::new(bars.ui(), Vec::new(), BTreeMap::new())?;
+        self.surface = Some((bars, surface));
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.surface = None;
+    }
+
+    #[must_use]
+    pub fn is_mounted(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    pub fn resize(&mut self, viewport: [u32; 2]) {
+        if let Some((bars, _)) = &mut self.surface
+            && let Some(vp) = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)
+        {
+            bars.resize(vp);
         }
-    } else if unit.team == Team::Neutral {
-        [0.95, 0.78, 0.14, alpha]
-    } else {
-        let friendly = match viewer_team {
-            Some(vt) => unit.team == vt,
-            None => unit.team == Team::Radiant,
+    }
+
+    pub fn reset_incremental(&mut self) -> Result<(), ClientError> {
+        if let Some((bars, surface)) = &mut self.surface {
+            surface.invalidate(bars.ui())?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn publication(&self) -> Option<&gemdota2_draw::overlay::Publication> {
+        self.surface.as_ref().map(|(_, s)| &s.publication)
+    }
+
+    #[must_use]
+    pub fn clamped_frames(&self) -> u64 {
+        self.surface.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+    }
+
+    /// Bind interpolated world-space unit plates and marquee into the stock Panorama underlay,
+    /// returning its canonical `OverlayFrame` for `DrawFrame::world_overlay`.
+    pub fn refresh(
+        &mut self,
+        ctx: &WorldOverlayContext<'_>,
+        at: Instant,
+    ) -> Result<OverlayFrame, ClientError> {
+        let Some((bars, surface)) = &mut self.surface else {
+            return Ok(OverlayFrame::default());
         };
-        if friendly {
-            [0.10, 0.76, 0.96, alpha]
-        } else {
-            [0.96, 0.14, 0.10, alpha]
-        }
+        let ui_time = UiTime::from_micros(at.nanos() / 1000);
+        let _ = bars.present(ui_time);
+
+        let plates = build_world_plates(ctx);
+        let marquee_q6 = ctx.marquee.and_then(|[p0, p1]| {
+            let x0 = (p0[0].min(p1[0]) as i32).saturating_mul(64);
+            let y0 = (p0[1].min(p1[1]) as i32).saturating_mul(64);
+            let x1 = (p0[0].max(p1[0]) as i32).saturating_mul(64);
+            let y1 = (p0[1].max(p1[1]) as i32).saturating_mul(64);
+            (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+        });
+        let view = WorldOverlayView {
+            plates: &plates,
+            marquee_q6,
+        };
+        bars.bind(&view)?;
+        let _ = surface.refresh_with_offscreen(bars.ui(), hud::OffscreenAvailability::default())?;
+        let atlas_keys = [ResidencyKey::from_bytes(b"world_overlay.glyph_atlas")];
+        Ok(surface.overlay_frame(&atlas_keys))
     }
 }
 
-fn push_ground_ring(
-    out: &mut Vec<GroundRingVertex>,
-    terrain: &TerrainGrid,
-    center: Vec2,
-    inner_r: f32,
-    outer_r: f32,
-    color: [f32; 4],
-) {
-    if out.len() + RING_SEGMENTS * 6 > MAX_GROUND_RING_VERTICES {
-        return;
-    }
-    let cx = center.x.raw as f32 / 65536.0;
-    let cy = center.y.raw as f32 / 65536.0;
-    let sample = |r: f32, angle: f32| -> [f32; 3] {
-        let wx = cx + r * libm::cosf(angle);
-        let wy = cy + r * libm::sinf(angle);
-        let pos = Vec2 {
-            x: Fixed {
-                raw: libm::roundf(wx * 65536.0) as i32,
-            },
-            y: Fixed {
-                raw: libm::roundf(wy * 65536.0) as i32,
-            },
-        };
-        let wz = terrain.height_at(pos).raw as f32 / 65536.0 + RING_Z_BIAS;
-        [wx, wy, wz]
-    };
-    let tau = core::f32::consts::TAU;
-    for seg in 0..RING_SEGMENTS {
-        let a0 = tau * (seg as f32 / RING_SEGMENTS as f32);
-        let a1 = tau * (((seg + 1) % RING_SEGMENTS) as f32 / RING_SEGMENTS as f32);
-        let i0 = GroundRingVertex {
-            pos: sample(inner_r, a0),
-            color,
-        };
-        let o0 = GroundRingVertex {
-            pos: sample(outer_r, a0),
-            color,
-        };
-        let i1 = GroundRingVertex {
-            pos: sample(inner_r, a1),
-            color,
-        };
-        let o1 = GroundRingVertex {
-            pos: sample(outer_r, a1),
-            color,
-        };
-        out.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
-    }
-}
-
-/// Build depth-tested 3D ground-conforming rings for all selected units and the hovered unit.
+/// Interpolated Q16.16 ground XY for `unit` at the current presentation fraction.
 #[must_use]
-pub fn build_ground_rings(
-    frame: &WorldFrame<'_>,
-    terrain: &TerrainGrid,
-    seat: Option<SlotId>,
-    viewer_team: Option<Team>,
-    selected_units: &[EntityId],
-    active_unit: Option<EntityId>,
-    hovered_unit: Option<EntityId>,
-) -> Vec<GroundRingVertex> {
-    let mut out = Vec::new();
-    for &id in selected_units {
-        let Some(sample) = frame.unit(id) else {
-            continue;
-        };
-        let obs = sample.observation();
-        if obs.hp <= 0 {
-            continue;
-        }
-        let active = active_unit == Some(id);
-        let base_r = (obs.bound.raw.max(obs.collision.raw) as f32 / 65536.0).max(28.0);
-        let outer_r = base_r + if active { 22.0 } else { 18.0 };
-        let thickness = if active { 9.5 } else { 6.5 };
-        let inner_r = (outer_r - thickness).max(8.0);
-        let color = ring_color(frame, obs, seat, viewer_team, active, false);
-        push_ground_ring(&mut out, terrain, obs.pos, inner_r, outer_r, color);
-        if active {
-            // Subtle inner accent ring to emphasize the active sub-selected unit in a group.
-            let inner_band_out = (inner_r - 3.0).max(6.0);
-            let inner_band_in = (inner_band_out - 3.0).max(3.0);
-            let accent = [color[0], color[1], color[2], color[3] * 0.45];
-            push_ground_ring(
-                &mut out,
-                terrain,
-                obs.pos,
-                inner_band_in,
-                inner_band_out,
-                accent,
-            );
-        }
+pub fn interpolated_unit_xy(unit: &UnitSample<'_>) -> Vec2 {
+    let t = unit.transform();
+    Vec2 {
+        x: Fixed { raw: t.xy[0] },
+        y: Fixed { raw: t.xy[1] },
     }
-    if let Some(hid) = hovered_unit
-        && !selected_units.contains(&hid)
-        && let Some(sample) = frame.unit(hid)
-    {
-        let obs = sample.observation();
-        if obs.hp > 0 {
-            let base_r = (obs.bound.raw.max(obs.collision.raw) as f32 / 65536.0).max(28.0);
-            let outer_r = base_r + 24.0;
-            let inner_r = (outer_r - 5.5).max(8.0);
-            let color = ring_color(frame, obs, seat, viewer_team, false, true);
-            push_ground_ring(&mut out, terrain, obs.pos, inner_r, outer_r, color);
-        }
-    }
-    out
 }
 
-/// Collect all visible alive controllable units whose screen projection lies inside the marquee box.
+/// Resolved world-space Z height above ground for a unit's overhead bar from cooked Dota KV
+/// (`HealthBarOffset`) or cooked `.vmdl_c` hitbox height (zero hardcoded fallback constants).
+#[must_use]
+pub fn health_bar_z_offset(
+    unit: &UnitView,
+    combat_meta: &BTreeMap<String, UnitCombatMeta>,
+) -> i32 {
+    if let Some(meta) = unit
+        .template
+        .and_then(|t| t.key())
+        .and_then(|k| combat_meta.get(k))
+    {
+        if let Some(offset) = meta.health_bar_offset.filter(|&v| v > 0) {
+            return i32::from(offset);
+        }
+        if let Some(h) = meta.bounds_height.filter(|&v| v > 0) {
+            return i32::from(h);
+        }
+    }
+    0
+}
+
+/// Resolved world-space selection ring radius from cooked Dota KV `RingRadius`, falling back
+/// to the authoritative unit hull radius (`bound.max(collision)`).
+#[must_use]
+pub fn unit_ring_radius(
+    unit: &UnitView,
+    combat_meta: &BTreeMap<String, UnitCombatMeta>,
+) -> f32 {
+    if let Some(rr) = unit
+        .template
+        .and_then(|t| t.key())
+        .and_then(|k| combat_meta.get(k))
+        .and_then(|m| m.ring_radius)
+        .filter(|&v| v > 0)
+    {
+        return f32::from(rr);
+    }
+    let hull = unit.bound.raw.max(unit.collision.raw) as f32 / 65536.0;
+    hull.max(1.0)
+}
+
+/// Collect all visible alive controllable units whose interpolated screen projection lies
+/// inside the marquee box.
 #[must_use]
 pub fn collect_marquee_units(
     frame: &WorldFrame<'_>,
     camera: &Camera,
     terrain: &TerrainGrid,
+    combat_meta: &BTreeMap<String, UnitCombatMeta>,
     seat: SlotId,
     start: [u32; 2],
     end: [u32; 2],
@@ -183,13 +185,19 @@ pub fn collect_marquee_units(
         if !frame.unit_controllable_by(obs, seat) {
             continue;
         }
-        let z = terrain.height_at(obs.pos);
-        // Project torso center (~56 units above ground) as well as ground origin for reliable drag hits.
+        let xy = interpolated_unit_xy(&unit);
+        let z = terrain.height_at(xy);
+        let torso_z = obs
+            .template
+            .and_then(|t| t.key())
+            .and_then(|k| combat_meta.get(k))
+            .and_then(|m| m.hitloc_z.or_else(|| m.bounds_height.map(|h| h / 2)))
+            .map_or(0_i32, |h| i32::from(h) << 16);
         let mut inside = false;
-        for z_off in [0_i32, 56 << 16] {
+        for z_off in [0_i32, torso_z] {
             let pt = [
-                i64::from(obs.pos.x.raw),
-                i64::from(obs.pos.y.raw),
+                i64::from(xy.x.raw),
+                i64::from(xy.y.raw),
                 i64::from(z.raw).saturating_add(i64::from(z_off)),
             ];
             if let Some(([sx, sy], _)) = camera.project_screen_q6(pt) {
@@ -208,78 +216,60 @@ pub fn collect_marquee_units(
     selected
 }
 
-/// Resolved world-space Z height above ground for a unit's overhead bar from cooked Dota KV.
-#[must_use]
-pub fn health_bar_z_offset(unit: &UnitView, health_bar_offsets: &BTreeMap<String, i16>) -> i32 {
-    if let Some(offset) = unit
-        .template
-        .and_then(|t| t.key())
-        .and_then(|k| health_bar_offsets.get(k).copied())
-        && offset > 0
-    {
-        return i32::from(offset);
+fn ratio_from_fraction(cur: i32, max: i32) -> Ratio {
+    if max <= 0 {
+        return Ratio::ZERO;
     }
-    if unit.kind == UnitKind::Roshan {
-        360
-    } else if dotaoss_core::kind_def(unit.kind).structure {
-        320
-    } else if unit.kind == UnitKind::Hero {
-        200
-    } else {
-        160
-    }
+    let clamped = i64::from(cur.clamp(0, max));
+    let raw = ((clamped << 16) + i64::from(max) / 2) / i64::from(max);
+    Ratio::ONE
+        .min(Ratio::ZERO.max(Ratio::from_raw(raw.clamp(0, 65536) as i32)))
 }
 
-fn bar_hp_color(
+fn plate_affiliation(
     frame: &WorldFrame<'_>,
     unit: &UnitView,
     seat: Option<SlotId>,
     viewer_team: Option<Team>,
-) -> [u8; 4] {
-    if unit.kind == UnitKind::Roshan {
-        return [222, 104, 42, 255];
-    }
-    if unit.team == Team::Neutral {
-        return [216, 168, 56, 255];
-    }
+) -> PlateAffiliation {
     let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
     if controllable && unit.kind == UnitKind::Hero {
-        return [98, 214, 54, 255];
+        return PlateAffiliation::LocalPlayer;
+    }
+    if unit.team == Team::Neutral || unit.kind == UnitKind::Roshan {
+        return PlateAffiliation::Enemy;
     }
     let friendly = match viewer_team {
         Some(vt) => unit.team == vt,
         None => unit.team == Team::Radiant,
     };
     if friendly {
-        if unit.kind == UnitKind::Hero {
-            [74, 206, 118, 255]
-        } else {
-            [118, 198, 72, 255]
-        }
-    } else if unit.kind == UnitKind::Hero {
-        [226, 62, 46, 255]
+        PlateAffiliation::Friendly
     } else {
-        [214, 58, 46, 255]
+        PlateAffiliation::Enemy
     }
 }
 
-/// Context passed to `build_world_overlay` to keep parameters clean and structured.
-pub struct WorldOverlayContext<'a> {
-    pub frame: &'a WorldFrame<'a>,
-    pub camera: &'a Camera,
-    pub terrain: &'a TerrainGrid,
-    pub viewport: [u32; 2],
-    pub viewer_team: Option<Team>,
-    pub seat: Option<SlotId>,
-    pub marquee: Option<[[u32; 2]; 2]>,
-    pub health_bar_offsets: &'a BTreeMap<String, i16>,
-    pub hud_ui: &'a Ui,
+fn status_label_for(obs: &UnitView) -> Option<UiText> {
+    let text = if obs.channel.is_some() {
+        "CHANNELING"
+    } else if (obs.statuses.bits & StatusFlags::STUNNED) != 0 {
+        "STUNNED"
+    } else if (obs.statuses.bits & StatusFlags::HEXED) != 0 {
+        "HEXED"
+    } else if (obs.statuses.bits & StatusFlags::SILENCED) != 0 {
+        "SILENCED"
+    } else if (obs.statuses.bits & StatusFlags::ROOTED) != 0 {
+        "ROOTED"
+    } else {
+        return None;
+    };
+    PlayerText::new(text).ok().map(UiText::Player)
 }
 
-/// Build the world-space overlay `DrawList` (Dota 7029 overhead HP/MP bars + level badges +
-/// translucent green RTS marquee box) designed to composite UNDERNEATH Panorama HUD.
+/// Project all visible alive units into back-to-front sorted stock `WorldPlate` entries.
 #[must_use]
-pub fn build_world_overlay(ctx: &WorldOverlayContext<'_>) -> Option<DrawList> {
+pub fn build_world_plates(ctx: &WorldOverlayContext<'_>) -> Vec<WorldPlate> {
     let WorldOverlayContext {
         frame,
         camera,
@@ -287,17 +277,15 @@ pub fn build_world_overlay(ctx: &WorldOverlayContext<'_>) -> Option<DrawList> {
         viewport,
         viewer_team,
         seat,
-        marquee,
-        health_bar_offsets,
-        hud_ui,
+        hovered_unit,
+        combat_meta,
+        ..
     } = *ctx;
-    let doc_id = DocumentId::new(WORLD_OVERLAY_DOC_ID)?;
-    let mut builder = OverlayBuilder::new(doc_id, hud_ui.viewport(), hud_ui.font_set().clone());
-    let scale = (viewport[1] as f32 / 1080.0).clamp(0.65, 1.5);
-    let q6 = |px: f32| -> i32 { libm::roundf(px * 64.0) as i32 };
+    let margin = (viewport[1].max(1) as i32 / 6).saturating_mul(64);
+    let max_x = (viewport[0] as i32).saturating_mul(64).saturating_add(margin);
+    let max_y = (viewport[1] as i32).saturating_mul(64).saturating_add(margin);
 
-    // Collect projected alive units with positive HP and sort back-to-front by camera depth.
-    let mut bars: Vec<(i64, [i32; 2], &UnitView)> = Vec::new();
+    let mut projected: Vec<(i64, [i32; 2], &UnitView)> = Vec::new();
     for unit in frame.units() {
         let obs = unit.observation();
         if obs.hp <= 0
@@ -307,216 +295,71 @@ pub fn build_world_overlay(ctx: &WorldOverlayContext<'_>) -> Option<DrawList> {
         {
             continue;
         }
-        let ground_z = terrain.height_at(obs.pos);
-        let z_off = health_bar_z_offset(obs, health_bar_offsets);
+        let xy = interpolated_unit_xy(&unit);
+        let ground_z = terrain.height_at(xy);
+        let z_off = health_bar_z_offset(obs, combat_meta);
         let anchor = [
-            i64::from(obs.pos.x.raw),
-            i64::from(obs.pos.y.raw),
+            i64::from(xy.x.raw),
+            i64::from(xy.y.raw),
             i64::from(ground_z.raw).saturating_add(i64::from(z_off) << 16),
         ];
-        if let Some((screen, depth)) = camera.project_screen_q6(anchor) {
-            // Cull comfortably outside viewport.
-            let margin = q6(160.0 * scale);
-            let max_x = (viewport[0] as i32).saturating_mul(64) + margin;
-            let max_y = (viewport[1] as i32).saturating_mul(64) + margin;
-            if screen[0] >= -margin
-                && screen[0] <= max_x
-                && screen[1] >= -margin
-                && screen[1] <= max_y
-            {
-                bars.push((depth, screen, obs));
-            }
+        if let Some((screen, depth)) = camera.project_screen_q6(anchor)
+            && screen[0] >= -margin
+            && screen[0] <= max_x
+            && screen[1] >= -margin
+            && screen[1] <= max_y
+        {
+            projected.push((depth, screen, obs));
         }
     }
-    bars.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.id.cmp(&b.2.id)));
+    projected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.id.cmp(&b.2.id)));
+    if projected.len() > MAX_WORLD_PLATES {
+        let start = projected.len() - MAX_WORLD_PLATES;
+        projected.drain(..start);
+    }
 
-    let border_q6 = q6((1.5 * scale).max(1.0));
-    for (_, [cx, cy], obs) in bars {
-        let is_hero = obs.kind == UnitKind::Hero;
-        let is_roshan = obs.kind == UnitKind::Roshan;
-        let is_structure = dotaoss_core::kind_def(obs.kind).structure;
-
-        let (w_px, hp_h_px, mp_h_px, show_ticks) = if is_hero {
-            (104.0 * scale, 10.0 * scale, 4.0 * scale, true)
-        } else if is_roshan {
-            (142.0 * scale, 12.0 * scale, 0.0, true)
-        } else if is_structure {
-            (96.0 * scale, 8.0 * scale, 0.0, true)
-        } else {
-            (
-                62.0 * scale,
-                5.5 * scale,
-                if obs.max_mana > 0 { 3.0 * scale } else { 0.0 },
-                false,
-            )
-        };
-
-        let w = q6(w_px);
-        let hp_h = q6(hp_h_px).max(192);
-        let mp_h = if obs.max_mana > 0 && mp_h_px > 0.0 {
-            q6(mp_h_px).max(128)
-        } else {
-            0
-        };
-        let gap = if mp_h > 0 { q6(1.0) } else { 0 };
-        let total_h = hp_h + gap + mp_h;
-        let x0 = cx - w / 2;
-        let y0 = cy - total_h;
-        let x1 = x0 + w;
-
-        // 1. Outer crisp dark frame around HP (+ MP) bar.
-        builder.push_rect(
-            [
-                x0 - border_q6,
-                y0 - border_q6,
-                x1 + border_q6,
-                y0 + total_h + border_q6,
-            ],
-            [10, 12, 16, 240],
-            0,
-            [0; 4],
-        );
-        // 2. HP track + current fill.
-        builder.push_rect([x0, y0, x1, y0 + hp_h], [22, 26, 32, 235], 0, [0; 4]);
-        let hp_w = ((i64::from(w) * i64::from(obs.hp.clamp(0, obs.max_hp)))
-            / i64::from(obs.max_hp.max(1))) as i32;
-        let hp_color = bar_hp_color(frame, obs, seat, viewer_team);
-        if hp_w > 0 {
-            builder.push_rect([x0, y0, x0 + hp_w, y0 + hp_h], hp_color, 0, [0; 4]);
-            // Subtle top highlight stripe for crisp Dota 7029 bevel legibility.
-            let hi_h = (hp_h / 4).max(64);
-            builder.push_rect(
-                [x0, y0, x0 + hp_w, y0 + hi_h],
-                [255, 255, 255, 42],
-                0,
-                [0; 4],
-            );
-        }
-
-        // 3. Damage barrier overlay (Physical = amber-red, Magical = violet-blue, All = white-cyan).
-        if !obs.barriers.is_empty() {
-            let mut total_rem = 0u64;
-            let mut dom_kind = BarrierKind::All;
-            let mut dom_rem = 0u32;
-            for b in &obs.barriers {
-                total_rem = total_rem.saturating_add(u64::from(b.remaining));
-                if b.remaining >= dom_rem {
-                    dom_rem = b.remaining;
-                    dom_kind = b.kind;
-                }
-            }
-            if total_rem > 0 {
-                let b_w = ((i64::from(w) * (total_rem.min(obs.max_hp as u64) as i64))
-                    / i64::from(obs.max_hp.max(1))) as i32;
-                let b_col = match dom_kind {
-                    BarrierKind::Physical => [245, 138, 66, 220],
-                    BarrierKind::Magical => [124, 152, 255, 220],
-                    BarrierKind::All => [232, 248, 255, 225],
+    projected
+        .into_iter()
+        .map(|(_, anchor_q6, obs)| {
+            let is_hero = obs.kind == UnitKind::Hero;
+            let is_roshan = obs.kind == UnitKind::Roshan;
+            let is_structure = dotaoss_core::kind_def(obs.kind).structure;
+            let affiliation = plate_affiliation(frame, obs, seat, viewer_team);
+            let show_ticks = is_hero || is_roshan || is_structure;
+            let ticks = (show_ticks && obs.max_hp as u32 > HEALTH_PER_VERTICAL_MARKER).then(|| {
+                let minor = if is_roshan || obs.max_hp as u32 > HEALTH_MAJOR_VERTICAL_MARKER * 8 {
+                    HEALTH_MAJOR_VERTICAL_MARKER
+                } else {
+                    HEALTH_PER_VERTICAL_MARKER
                 };
-                let bar_h = (hp_h / 3).max(64);
-                builder.push_rect([x0, y0, x0 + b_w.min(w), y0 + bar_h], b_col, 0, [0; 4]);
+                HealthTicks {
+                    max_hp: obs.max_hp as u32,
+                    minor_step: minor,
+                    major_step: HEALTH_MAJOR_VERTICAL_MARKER,
+                }
+            });
+            let mana_ratio = (obs.max_mana > 0 && is_hero)
+                .then(|| ratio_from_fraction(obs.mana, obs.max_mana));
+            let status = status_label_for(obs).map(|label| (label, Ratio::ONE));
+            let name = is_hero
+                .then(|| {
+                    obs.hero
+                        .and_then(dotaoss_core::hero_def)
+                        .and_then(|d| PlayerText::new(d.key).ok())
+                        .map(UiText::Player)
+                })
+                .flatten();
+            WorldPlate {
+                anchor_q6,
+                affiliation,
+                highlighted: hovered_unit == Some(obs.id),
+                show_name: false,
+                name,
+                hp_ratio: ratio_from_fraction(obs.hp, obs.max_hp),
+                mana_ratio,
+                status,
+                ticks,
             }
-        }
-
-        // 4. Dota 250 HP minor & 1000 HP major tick dividers.
-        if show_ticks && obs.max_hp > 250 {
-            let step = if is_roshan || obs.max_hp > 8000 {
-                1000
-            } else {
-                250
-            };
-            let mut mark = step;
-            let mut drawn = 0usize;
-            while mark < obs.max_hp && drawn < 40 {
-                let major = mark % 1000 == 0;
-                let tx = x0 + ((i64::from(w) * i64::from(mark)) / i64::from(obs.max_hp)) as i32;
-                let tw = if major { q6(1.6) } else { q6(1.0) };
-                let th = if major { hp_h } else { (hp_h * 3) / 5 };
-                builder.push_rect([tx, y0, tx + tw, y0 + th], [8, 10, 14, 215], 0, [0; 4]);
-                mark += step;
-                drawn += 1;
-            }
-        }
-
-        // 5. Mana bar below HP when unit has mana.
-        if mp_h > 0 {
-            let my0 = y0 + hp_h + gap;
-            builder.push_rect([x0, my0, x1, my0 + mp_h], [14, 22, 38, 235], 0, [0; 4]);
-            let mp_w = ((i64::from(w) * i64::from(obs.mana.clamp(0, obs.max_mana)))
-                / i64::from(obs.max_mana.max(1))) as i32;
-            if mp_w > 0 {
-                builder.push_rect(
-                    [x0, my0, x0 + mp_w, my0 + mp_h],
-                    [56, 138, 250, 255],
-                    0,
-                    [0; 4],
-                );
-            }
-        }
-
-        // 6. Status / Channel bar above HP bar when stunned/silenced/hexed/rooted or channeling.
-        let cc_mask =
-            StatusFlags::STUNNED | StatusFlags::SILENCED | StatusFlags::HEXED | StatusFlags::ROOTED;
-        if obs.channel.is_some() || (obs.statuses.bits & cc_mask) != 0 {
-            let sh = q6(3.5 * scale).max(128);
-            let sy1 = y0 - border_q6 - q6(2.0 * scale);
-            let sy0 = sy1 - sh;
-            builder.push_rect(
-                [x0 - border_q6, sy0 - 64, x1 + border_q6, sy1 + 64],
-                [10, 12, 16, 220],
-                0,
-                [0; 4],
-            );
-            let status_col = if obs.channel.is_some() {
-                [248, 218, 110, 255]
-            } else {
-                [245, 248, 255, 255]
-            };
-            builder.push_rect([x0, sy0, x1, sy1], status_col, 0, [0; 4]);
-        }
-
-        // 7. Hero level badge to the left of the HP/MP bar.
-        if is_hero && obs.level > 0 {
-            let badge_s = (total_h + border_q6 * 2).max(q6(18.0 * scale));
-            let bx1 = x0 - border_q6 - q6(2.0 * scale);
-            let bx0 = bx1 - badge_s;
-            let by1 = y0 + total_h + border_q6;
-            let by0 = by1 - badge_s;
-            // Badge border + dark interior.
-            builder.push_rect([bx0, by0, bx1, by1], [18, 22, 28, 245], q6(2.0), [0; 4]);
-            builder.push_rect(
-                [bx0 + 64, by0 + 64, bx1 - 64, by1 - 64],
-                [30, 36, 44, 245],
-                0,
-                [0; 4],
-            );
-            let lvl_text = obs.level.to_string();
-            let em_q6 = q6((11.5 * scale).max(8.0));
-            builder.push_centered_text(
-                (bx0 + bx1) / 2,
-                (by0 + by1) / 2,
-                em_q6,
-                &lvl_text,
-                [242, 244, 248, 255],
-            );
-        }
-    }
-
-    // 8. Translucent green RTS marquee selection rectangle.
-    if let Some([p0, p1]) = marquee {
-        let mx0 = (p0[0].min(p1[0]) as i32).saturating_mul(64);
-        let my0 = (p0[1].min(p1[1]) as i32).saturating_mul(64);
-        let mx1 = (p0[0].max(p1[0]) as i32).saturating_mul(64);
-        let my1 = (p0[1].max(p1[1]) as i32).saturating_mul(64);
-        if mx1 > mx0 && my1 > my0 {
-            let edge = q6(1.5).max(64);
-            builder.push_rect([mx0, my0, mx1, my1], [62, 224, 96, 46], 0, [0; 4]);
-            builder.push_rect([mx0, my0, mx1, my0 + edge], [92, 255, 124, 224], 0, [0; 4]);
-            builder.push_rect([mx0, my1 - edge, mx1, my1], [92, 255, 124, 224], 0, [0; 4]);
-            builder.push_rect([mx0, my0, mx0 + edge, my1], [92, 255, 124, 224], 0, [0; 4]);
-            builder.push_rect([mx1 - edge, my0, mx1, my1], [92, 255, 124, 224], 0, [0; 4]);
-        }
-    }
-
-    (!builder.is_empty()).then(|| builder.finish())
+        })
+        .collect()
 }

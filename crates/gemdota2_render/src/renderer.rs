@@ -41,11 +41,7 @@ pub struct Renderer {
     reflect_culled: bool,
     point_lights: Vec<GpuPointLight>,
     point_lights_dirty: bool,
-    ground_ring_bind: wgpu::BindGroup,
-    ground_ring_buffer: Buffer,
-    ground_ring_vertices: Vec<[f32; 7]>,
-    ground_ring_count: u32,
-    ground_ring_dirty: bool,
+    underlay_visible: bool,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident_bytes: u64,
@@ -566,16 +562,6 @@ impl Renderer {
             fog,
             paint,
         );
-        let ground_ring_bind = GroundRing0 {
-            frame: &buffers.frame,
-        }
-        .bind(device, &rd.ground_ring_layout);
-        let ground_ring_buffer = storage(
-            device,
-            "ground-rings",
-            (gemdota2_draw::MAX_GROUND_RING_VERTICES * size_of::<[f32; 7]>()) as u64,
-            U::VERTEX | U::COPY_DST,
-        );
         Ok(Self {
             render_device: rd.clone(),
             device: device.clone(),
@@ -597,11 +583,7 @@ impl Renderer {
             reflect_culled: false,
             point_lights: Vec::new(),
             point_lights_dirty: false,
-            ground_ring_bind,
-            ground_ring_buffer,
-            ground_ring_vertices: Vec::new(),
-            ground_ring_count: 0,
-            ground_ring_dirty: false,
+            underlay_visible: false,
             previous: None,
             frame: 0,
             resident_bytes,
@@ -685,6 +667,52 @@ impl Renderer {
         self.offscreen = Some(offscreen);
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(())
+    }
+
+    /// Enable the dedicated world-space Panorama underlay surface (overhead healthbars &
+    /// marquee selection box), composited underneath the main HUD overlay so `MatchHud`
+    /// stays strictly incremental.
+    pub fn ensure_underlay(&mut self, atlas: &Page<'_>, capacity: u32) -> Result<(), Error> {
+        if self.state.underlay.is_some() {
+            return Ok(());
+        }
+        let pages = [*atlas];
+        let keys = [None];
+        let overlay = Overlay {
+            pages: &pages,
+            capacity,
+        };
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        overlay::validate_overlay(&overlay, &self.device, &limits)?;
+        let bytes = overlay::overlay_bytes(&overlay);
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let paint = Paint::new(
+            &self.render_device,
+            self.config,
+            &self.buffers.frame,
+            overlay,
+            &keys,
+        );
+        self.state.underlay = Some(paint);
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        Ok(())
+    }
+
+    /// Apply incremental overlay deltas to the world-space Panorama underlay surface.
+    pub fn apply_underlay<'a>(
+        &mut self,
+        changes: impl Iterator<Item = crate::Delta<'a>> + Clone,
+    ) -> Result<(), Error> {
+        let available = self.resident.page_views.len();
+        self.state.apply_underlay(&self.queue, changes, available)
+    }
+
+    /// Toggle visibility of the world-space Panorama underlay without disturbing its
+    /// retained incremental delta buffer.
+    pub fn set_underlay_visible(&mut self, visible: bool) {
+        self.underlay_visible = visible;
     }
 
     /// Incrementally admit a 3D texture page by content-addressed `ResidencyKey`.
@@ -1014,31 +1042,6 @@ impl Renderer {
         self.offscreen_particles = batches;
     }
 
-    /// Set depth-tested world-space ground-conforming selection & hover ring triangles.
-    pub fn set_ground_rings(
-        &mut self,
-        vertices: &[gemdota2_draw::GroundRingVertex],
-    ) -> Result<(), Error> {
-        if vertices.len() > gemdota2_draw::MAX_GROUND_RING_VERTICES {
-            return Err(Error::DrawBudget("ground ring vertices"));
-        }
-        let mut next = Vec::with_capacity(vertices.len());
-        for v in vertices {
-            if !v.pos.iter().all(|c| c.is_finite()) || !v.color.iter().all(|c| c.is_finite()) {
-                return Err(Error::Invalid("ground ring vertex"));
-            }
-            next.push([
-                v.pos[0], v.pos[1], v.pos[2], v.color[0], v.color[1], v.color[2], v.color[3],
-            ]);
-        }
-        if next != self.ground_ring_vertices {
-            self.ground_ring_count = next.len() as u32;
-            self.ground_ring_vertices = next;
-            self.ground_ring_dirty = true;
-        }
-        Ok(())
-    }
-
     /// Set the active visible local deferred point lights (up to `MAX_VISIBLE_POINT_LIGHTS` = 64,
     /// canonical ascending ID order) for subsequent draws.
     pub fn set_point_lights(&mut self, lights: &[PointLightDraw]) -> Result<(), Error> {
@@ -1228,9 +1231,7 @@ impl Renderer {
         self.offscreen_particles.clear();
         self.point_lights.clear();
         self.point_lights_dirty = false;
-        self.ground_ring_vertices.clear();
-        self.ground_ring_count = 0;
-        self.ground_ring_dirty = false;
+        self.underlay_visible = false;
         self.particle_budget_drops = 0;
         self.reflect_culled = false;
         self.previous = None;
@@ -1262,9 +1263,7 @@ impl Renderer {
         self.offscreen_particles.clear();
         self.point_lights.clear();
         self.point_lights_dirty = false;
-        self.ground_ring_vertices.clear();
-        self.ground_ring_count = 0;
-        self.ground_ring_dirty = false;
+        self.underlay_visible = false;
         self.particle_budget_drops = 0;
         self.reflect_culled = false;
         self.previous = None;
@@ -1560,6 +1559,10 @@ impl Renderer {
                 .as_ref()
                 .map_or(0, Offscreen::max_storage_binding_bytes),
             self.state
+                .underlay
+                .as_ref()
+                .map_or(0, Paint::max_storage_binding_bytes),
+            self.state
                 .paint
                 .as_ref()
                 .map_or(0, Paint::max_storage_binding_bytes),
@@ -1679,14 +1682,6 @@ impl Renderer {
                 uploaded_bytes += bytes.len() as u64;
             }
             self.point_lights_dirty = false;
-        }
-        if self.ground_ring_dirty {
-            if !self.ground_ring_vertices.is_empty() {
-                let bytes = bytemuck::cast_slice(&self.ground_ring_vertices);
-                self.queue.write_buffer(&self.ground_ring_buffer, 0, bytes);
-                uploaded_bytes += bytes.len() as u64;
-            }
-            self.ground_ring_dirty = false;
         }
         let water_visible = self.resident.opaque_end < self.resident.transparent_start
             && cull::any_bucket_visible(
@@ -1838,9 +1833,7 @@ impl Renderer {
                 texture::extent(self.config.size, 1),
             );
         }
-        if self.resident.transparent_start < self.resident.buckets.len()
-            || self.particles.is_some()
-            || self.ground_ring_count > 0
+        if self.resident.transparent_start < self.resident.buckets.len() || self.particles.is_some()
         {
             main += self.geometry(
                 &mut encoder,
@@ -2023,13 +2016,6 @@ impl Renderer {
                 },
             }),
         );
-        if stage == GeometryPass::Transparent && self.ground_ring_count > 0 {
-            pass.set_pipeline(&self.render_device.ground_ring_pipeline);
-            pass.set_bind_group(0, &self.ground_ring_bind, &[]);
-            pass.set_vertex_buffer(0, self.ground_ring_buffer.slice(..));
-            pass.draw(0..self.ground_ring_count, 0..1);
-            calls += 1;
-        }
         if stage == GeometryPass::Transparent
             && let Some(particles) = &self.particles
         {
@@ -2148,10 +2134,16 @@ impl Renderer {
         pass.set_pipeline(&self.view_state.composite.pipeline);
         pass.set_bind_group(0, &self.view_state.composite.bind, &[]);
         pass.draw(0..3, 0..1);
-        let Some(paint) = self.state.paint.as_ref().filter(|p| p.len != 0) else {
-            return 1;
-        };
-        1 + paint.draw(&mut pass)
+        let mut calls = 1;
+        if self.underlay_visible
+            && let Some(underlay) = self.state.underlay.as_ref().filter(|p| p.len != 0)
+        {
+            calls += underlay.draw(&mut pass);
+        }
+        if let Some(paint) = self.state.paint.as_ref().filter(|p| p.len != 0) {
+            calls += paint.draw(&mut pass);
+        }
+        calls
     }
 }
 

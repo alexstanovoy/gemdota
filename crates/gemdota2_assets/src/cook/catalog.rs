@@ -27,6 +27,8 @@ pub struct UnitTemplate {
     pub hero_meta: Option<HeroScriptMeta>,
     /// Positive world-space Z height above ground from Dota KV `HealthBarOffset` (`-1` = auto).
     pub health_bar_offset: Option<i16>,
+    /// Selection ring world radius from Dota KV `RingRadius`.
+    pub ring_radius: Option<i16>,
     /// Auto-attack `.vpcf` projectile path from Dota KV `ProjectileModel`.
     pub projectile_model: Option<String>,
 }
@@ -112,6 +114,16 @@ impl Catalog {
                 })
                 .and_then(|s| s.trim().parse::<i16>().ok())
                 .filter(|&v| v > 0);
+            let ring_radius = inherit(&definitions, name, "RingRadius")?
+                .or_else(|| {
+                    base_key.and_then(|bk| {
+                        definitions
+                            .get(bk)
+                            .and_then(|(_, kv)| kv.trimmed("RingRadius"))
+                    })
+                })
+                .and_then(|s| s.trim().parse::<i16>().ok())
+                .filter(|&v| v > 0);
             let projectile_model = inherit(&definitions, name, "ProjectileModel")?
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && *s != "0")
@@ -127,6 +139,7 @@ impl Catalog {
                 anim,
                 hero_meta,
                 health_bar_offset,
+                ring_radius,
                 projectile_model,
             });
         }
@@ -183,6 +196,7 @@ impl Catalog {
                     anim: AnimBindings::default(),
                     hero_meta: None,
                     health_bar_offset: None,
+                    ring_radius: None,
                     projectile_model: None,
                 });
             }

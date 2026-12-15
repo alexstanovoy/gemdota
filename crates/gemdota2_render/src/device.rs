@@ -4,7 +4,7 @@ use crate::{
     Batching, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
     gpu::{
         Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuPointLight,
-        GpuVertex, GroundRing0, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1,
+        GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1,
         Surface2, Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
     },
     offscreen, overlay,
@@ -274,8 +274,6 @@ pub struct RenderDevice {
     pub(crate) water_main_layout: wgpu::PipelineLayout,
     pub(crate) sky_layout: wgpu::BindGroupLayout,
     pub(crate) sky_pipeline: wgpu::RenderPipeline,
-    pub(crate) ground_ring_layout: wgpu::BindGroupLayout,
-    pub(crate) ground_ring_pipeline: wgpu::RenderPipeline,
     pub(crate) repeat_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
     pub(crate) compare_sampler: wgpu::Sampler,
@@ -382,18 +380,6 @@ impl RenderDevice {
         let sky_pipeline_layout = pipeline::layout(&device, &[Some(&sky_layout)]);
         let sky_pipeline =
             pipeline::create_sky_pipeline(&device, &sky_module, &sky_pipeline_layout);
-        let ground_ring_module = pipeline::shader(
-            &device,
-            "ground-ring",
-            include_str!(concat!(env!("OUT_DIR"), "/groundring.wgsl")),
-        );
-        let ground_ring_layout = GroundRing0::layout(&device);
-        let ground_ring_pipeline_layout = pipeline::layout(&device, &[Some(&ground_ring_layout)]);
-        let ground_ring_pipeline = pipeline::create_ground_ring_pipeline(
-            &device,
-            &ground_ring_module,
-            &ground_ring_pipeline_layout,
-        );
         let repeat_sampler = pipeline::sampler(&device, true, false);
         let clamp_sampler = pipeline::sampler(&device, false, false);
         let compare_sampler = pipeline::sampler(&device, false, true);
@@ -612,8 +598,6 @@ impl RenderDevice {
             water_main_layout,
             sky_layout,
             sky_pipeline,
-            ground_ring_layout,
-            ground_ring_pipeline,
             repeat_sampler,
             clamp_sampler,
             compare_sampler,

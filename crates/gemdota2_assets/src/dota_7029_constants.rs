@@ -79,7 +79,10 @@ pub const fn edge_pan_margin_px(viewport: [u32; 2]) -> u32 {
 // --- Overhead Healthbar & Selection ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
 
 /// `dota_health_per_vertical_marker = 250.0` (`libclient.so`).
-pub const HEALTH_PER_VERTICAL_MARKER: i32 = 250;
+pub const HEALTH_PER_VERTICAL_MARKER: u32 = 250;
+
+/// Major vertical HP marker interval (4× `dota_health_per_vertical_marker`, `libclient.so`).
+pub const HEALTH_MAJOR_VERTICAL_MARKER: u32 = 1000;
 
 /// `dota_hud_new_healthbar_local` default RGB `(64, 128, 64)` (`libclient.so`).
 pub const HEALTHBAR_LOCAL_RGB: [u8; 3] = [64, 128, 64];
@@ -90,6 +93,25 @@ pub const HEALTHBAR_ALLY_RGB: [u8; 3] = [48, 80, 48];
 /// `dota_hud_new_healthbar_enemy` default RGB `(96, 48, 48)` (`libclient.so`).
 pub const HEALTHBAR_ENEMY_RGB: [u8; 3] = [96, 48, 48];
 
+/// Stock selection/hover ring particle systems (`libclient.so` & `pak01_dir.vpk`).
+pub const SELECTION_UNIT_PARTICLE: &str = "particles/ui_mouseactions/select_unit.vpcf";
+pub const SELECTION_HERO_ACTIVE_PARTICLE: &str = "particles/ui_mouseactions/select_hero_active.vpcf";
+pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/selected_ring.vpcf";
+pub const SELECTION_SELECTED_RING_HIT_PARTICLE: &str =
+    "particles/ui_mouseactions/selected_ring_hit.vpcf";
+pub const SELECTION_DRAG_RING_PARTICLE: &str = "particles/ui_mouseactions/drag_selected_ring.vpcf";
+pub const SELECTION_UNIT_HIGHLIGHT_PARTICLE: &str = "particles/ui_mouseactions/unit_highlight.vpcf";
+
+/// Complete list of stock Dota 7029 unit selection & hover `.vpcf` particle systems cooked into packs.
+pub const SELECTION_PARTICLE_PATHS: [&str; 6] = [
+    SELECTION_UNIT_PARTICLE,
+    SELECTION_HERO_ACTIVE_PARTICLE,
+    SELECTION_SELECTED_RING_PARTICLE,
+    SELECTION_SELECTED_RING_HIT_PARTICLE,
+    SELECTION_DRAG_RING_PARTICLE,
+    SELECTION_UNIT_HIGHLIGHT_PARTICLE,
+];
+
 /// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so`) CP1 RGB (0..255 scale) for friendly/selected ring.
 pub const SELECTION_RING_FRIENDLY_CP1: [f32; 3] = [0.0, 255.0, 0.0];
 
@@ -98,6 +120,12 @@ pub const SELECTION_RING_ENEMY_CP1: [f32; 3] = [255.0, 0.0, 0.0];
 
 /// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so`) CP1 RGB (0..255 scale) for neutral/unseated ring.
 pub const SELECTION_RING_NEUTRAL_CP1: [f32; 3] = [255.0, 255.0, 0.0];
+
+/// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so @ 0x437f0000`) CP2.y opacity scalar (`255.0`).
+pub const SELECTION_RING_CP2_ALPHA: f32 = 255.0;
+
+/// `C_DOTA_BaseNPC::UpdateSelectionRing` (`libclient.so @ 0x42e3ad0`) CP2.z active flag (`1.0`).
+pub const SELECTION_RING_CP2_FLAG: f32 = 1.0;
 
 // --- Rendering & Shader Constants (`libclient.so` & `multiblend_vulkan_50_vs.vcs`, build 7029) ---
 

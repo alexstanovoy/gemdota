@@ -1295,7 +1295,7 @@ impl Cast {
         picker: &mut Picker<'_, '_>,
         frame: &WorldFrame<'_>,
         terrain: &TerrainGrid,
-        health_bar_offsets: &BTreeMap<String, i16>,
+        combat_meta: &BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
     ) {
         let rigs = &mut self.rigs;
         let anims = &self.anims;
@@ -1331,19 +1331,23 @@ impl Cast {
                 }
             }
             if !picked_with_mesh {
-                let radius = obs.bound.max(obs.collision).max(Fixed::from_int(32));
-                let default_h = if dotaoss_core::kind_def(obs.kind).structure {
-                    260
-                } else {
-                    160
-                };
-                let cooked_h = obs
+                let meta = obs
                     .template
                     .and_then(|t| t.key())
-                    .and_then(|k| health_bar_offsets.get(k).copied())
+                    .and_then(|k| combat_meta.get(k));
+                let radius_i32 = meta
+                    .and_then(|m| m.bounds_radius)
                     .map(i32::from)
-                    .unwrap_or(default_h)
-                    .max(96);
+                    .unwrap_or(0);
+                let radius = obs
+                    .bound
+                    .max(obs.collision)
+                    .max(Fixed::from_int(radius_i32))
+                    .max(Fixed::from_int(1));
+                let cooked_h = meta
+                    .and_then(|m| m.bounds_height.or(m.health_bar_offset))
+                    .map(i32::from)
+                    .unwrap_or_else(|| (radius.raw >> 16).saturating_mul(2).max(1));
                 picker.consider_bounds(obs.id, z, radius, Fixed::from_int(cooked_h), 0);
             }
         }

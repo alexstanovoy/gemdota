@@ -423,25 +423,6 @@ impl HudStage {
         }
         self.refresh_surface(page_keys, available)
     }
-
-    pub fn refresh_surface_with_underlay(
-        &mut self,
-        underlay: Option<DrawList>,
-        page_keys: &[ResidencyKey],
-        available: OffscreenAvailability,
-    ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
-        let Some((hud, surface)) = &mut self.hud else {
-            return Ok(None);
-        };
-        let detected = match underlay {
-            Some(base) => {
-                let composed = DrawList::composite_over(&base, &hud.ui().draw_list(), None);
-                surface.refresh_draw_list_with_offscreen(composed, available)?
-            }
-            None => surface.refresh_with_offscreen(hud.ui(), available)?,
-        };
-        Ok(Some((surface.overlay_frame(page_keys), detected)))
-    }
 }
 
 fn quad_size_q6(corners: [[i32; 2]; 4]) -> [i32; 2] {

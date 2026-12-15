@@ -8,7 +8,49 @@ use heatel::panorama::{
     Selector, Stylesheet,
 };
 
-use crate::{Error, Panel, Style, motion::Sequence};
+use crate::{Error, LayoutUnit, Length, Panel, Style, Transform, geometry::div_round, motion::Sequence};
+
+/// Typed per-panel layout placement overrides applied cleanly in the CSS cascade without
+/// runtime CSS string formatting or parsing (used for combine-tree links, world healthbar
+/// anchors, and the RTS drag-selection marquee).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelPlacement {
+    pub margin_left: Option<LayoutUnit>,
+    pub margin_top: Option<LayoutUnit>,
+    pub width: Option<LayoutUnit>,
+    pub height: Option<LayoutUnit>,
+    /// Planar Z rotation in binary angles (65536 = 1 full turn).
+    pub rotate_z: Option<i32>,
+}
+
+impl PanelPlacement {
+    /// Convert hundredths of a degree (e.g. `4500` = `45.00°`) to binary angles (`65536 = 360°`).
+    #[must_use]
+    pub fn rotate_z_hundredths_deg(deg100: i32) -> i32 {
+        div_round(i64::from(deg100) * 65536, 36000)
+    }
+
+    fn apply(&self, style: &mut Style) {
+        if let Some(left) = self.margin_left {
+            style.layout.margin[3] = Length::Px(left);
+        }
+        if let Some(top) = self.margin_top {
+            style.layout.margin[0] = Length::Px(top);
+        }
+        if let Some(width) = self.width {
+            style.layout.size[0] = Length::Px(width);
+        }
+        if let Some(height) = self.height {
+            style.layout.size[1] = Length::Px(height);
+        }
+        if let Some(rot) = self.rotate_z {
+            style.transform = Transform {
+                rotation: rot,
+                ..Transform::default()
+            };
+        }
+    }
+}
 
 type Defines = BTreeMap<String, String>;
 
@@ -21,6 +63,7 @@ struct Property {
 #[derive(Default)]
 pub(crate) struct Block {
     props: Vec<Property>,
+    pub(crate) placement: PanelPlacement,
     pub(crate) scroll_axes: [bool; 2],
 }
 
@@ -49,7 +92,11 @@ impl Block {
                 important: important.is_some(),
             });
         }
-        Ok(Self { props, scroll_axes })
+        Ok(Self {
+            props,
+            placement: PanelPlacement::default(),
+            scroll_axes,
+        })
     }
 
     fn apply(&self, style: &mut Style, important: bool) {
@@ -57,6 +104,9 @@ impl Block {
             if prop.important == important {
                 style.apply(&prop.name, &prop.value);
             }
+        }
+        if !important {
+            self.placement.apply(style);
         }
     }
 

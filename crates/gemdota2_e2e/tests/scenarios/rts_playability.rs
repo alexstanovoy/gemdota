@@ -9,12 +9,15 @@ use dotaoss_proto::{Cheat, HeroId, SlotId, UnitKind, Vec2};
 use gemdota2_assets::cook::{Catalog, CookOptions, HeroSelection, Install, MapChoice};
 use gemdota2_client::{
     Client, HostEvent, Modifiers,
-    world_overlay::{WorldOverlayContext, build_ground_rings, build_world_overlay},
+    world_overlay::{WorldOverlayContext, WorldOverlayStage, unit_ring_radius},
 };
 use gemdota2_engine::api::{Action, AllyClick, Clock, Control, Gesture, Hover, Input, MatchHud};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Expected, Manual, expect, panorama};
-use gemdota2_ui::{DocumentId, Pointer, UiTime, Viewport, hud::Hud};
+use gemdota2_ui::{
+    DocumentId, Pointer, UiTime, Viewport,
+    hud::{Hud, WorldBars},
+};
 use std::collections::BTreeMap;
 
 fn project_unit_px(
@@ -702,52 +705,59 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
     );
     let _ = enemy_pos;
 
-    // 6. Verify ground-conforming selection rings and world-space overhead HP/MP bar DrawList.
+    // 6. Verify stock Panorama `WorldBars` (`dota_hud_hero_healthbars.vxml_c` + `selection_box.vcss_c`)
+    //    and cooked KV `RingRadius` resolution on a dedicated underlay surface.
     let stock = panorama::install().mount(
         DocumentId::new(502).expect("doc id"),
         Viewport::new(1280, 720).expect("viewport"),
         UiTime::ZERO,
     );
-    let mut hud = MatchHud::new(Hud::with_history(stock, 8, &[], 8).expect("mount HUD"));
+    let bars = WorldBars::mount(stock).expect("mount stock Dota 7029 WorldBars");
+    let mut overlay_stage = WorldOverlayStage::default();
+    overlay_stage.mount(bars).expect("mount world overlay stage");
     let snap = client.session().snapshot(t_box);
-    hud.bind(&snap, client.session().app().quotes_for(&snap))
-        .expect("bind HUD");
     let frame = snap.frame.as_ref().expect("frame");
     let cam = client
         .camera()
         .camera(t_box, [1280, 720], client.terrain(), Some(sf_cur))
         .expect("cam");
-    let rings = build_ground_rings(
-        frame,
-        client.terrain(),
-        Some(SlotId(0)),
-        Some(dotaoss_proto::Team::Radiant),
-        snap.selected_units,
-        snap.selected_unit,
-        Some(enemy_id),
+    let mut combat_meta = BTreeMap::new();
+    combat_meta.insert(
+        "npc_dota_hero_nevermore".to_owned(),
+        gemdota2_assets::UnitCombatMeta {
+            name: "npc_dota_hero_nevermore".to_owned(),
+            health_bar_offset: Some(200),
+            ring_radius: Some(70),
+            ..gemdota2_assets::UnitCombatMeta::default()
+        },
     );
-    let mut offsets = BTreeMap::new();
-    offsets.insert("npc_dota_hero_nevermore".to_owned(), 200);
-    let overlay = build_world_overlay(&WorldOverlayContext {
-        frame,
-        camera: &cam,
-        terrain: client.terrain(),
-        viewport: [1280, 720],
-        viewer_team: Some(dotaoss_proto::Team::Radiant),
-        seat: Some(SlotId(0)),
-        marquee: Some([box_min, box_max]),
-        health_bar_offsets: &offsets,
-        hud_ui: hud.ui(),
-    })
-    .expect("non-empty world overlay DrawList");
+    let sf_sample = frame.hero(SlotId(0)).expect("SF");
+    let ring_r = unit_ring_radius(sf_sample.observation(), &combat_meta);
+    let world_overlay = overlay_stage
+        .refresh(
+            &WorldOverlayContext {
+                frame,
+                camera: &cam,
+                terrain: client.terrain(),
+                viewport: [1280, 720],
+                viewer_team: Some(dotaoss_proto::Team::Radiant),
+                seat: Some(SlotId(0)),
+                hovered_unit: Some(enemy_id),
+                active_unit: snap.selected_unit,
+                marquee: Some([box_min, box_max]),
+                combat_meta: &combat_meta,
+            },
+            t_box,
+        )
+        .expect("refresh stock WorldOverlayStage");
     expect(
         (
-            rings.len() >= 32 * 6 * 2,
-            overlay.quads().len() >= 10,
-            !overlay.ops().is_empty(),
+            (ring_r - 70.0).abs() < 0.01,
+            world_overlay.quads.len() >= 6,
+            overlay_stage.publication().is_some(),
         ),
         Expected::contract(
-            "ground rings tessellate selected+hovered units and world overlay emits overhead bars + marquee",
+            "stock Panorama WorldOverlayStage emits overhead healthbars + marquee and reads KV RingRadius",
             (true, true, true),
         ),
     );
@@ -824,22 +834,25 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         .insert("npc_dota_goodguys_tower1_mid".to_owned());
     opts.skip_mips = 1;
     let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&opts);
-    let cooked_proj_ok = [
+    let cooked_meta_ok = [
         "npc_dota_hero_nevermore",
         "npc_dota_creep_goodguys_ranged",
         "npc_dota_goodguys_tower1_mid",
     ]
     .iter()
     .all(|name| {
-        desc.unit_combat_meta
-            .iter()
-            .any(|m| m.name == *name && m.projectile_set.is_some())
+        desc.unit_combat_meta.iter().any(|m| {
+            m.name == *name
+                && m.projectile_set.is_some()
+                && m.ring_radius.is_some_and(|r| r > 0)
+                && (m.attack_attach_z.is_some() || m.bounds_height.is_some())
+        })
     });
     expect(
-        cooked_proj_ok,
+        (cooked_meta_ok, desc.selection_particles.len() == 6),
         Expected::contract(
-            "Descriptor v10 cooks projectile_set .vpcf shards for ranged hero, ranged creep, and tower",
-            true,
+            "Descriptor v12 cooks projectile_set, RingRadius, model attachments/bounds, and all 6 selection .vpcf particles",
+            (true, true),
         ),
     );
 
@@ -859,6 +872,100 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         }
     }
     client.hydrate_pack(t0);
+
+    // Prove Dota 7029 stock selection & hover `.vpcf`s (`select_hero_active.vpcf`, `select_unit.vpcf`,
+    // `unit_highlight.vpcf`) compile cleanly, orient flat onto ground (`normal.z > 0.9`), resolve
+    // their stock `.vmat`/`.vtex` textures, and emit live ring samples.
+    {
+        use gemdota2_assets::dota_7029_constants::{
+            SELECTION_HERO_ACTIVE_PARTICLE, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_FLAG,
+            SELECTION_RING_FRIENDLY_CP1, SELECTION_UNIT_HIGHLIGHT_PARTICLE,
+            SELECTION_UNIT_PARTICLE,
+        };
+        use gemdota2_particles::{
+            ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, Start, Vec3,
+        };
+        let app = client.session().app();
+        let pack_ref = app.pack().unwrap();
+        let assets_ref = app.assets().unwrap();
+        let desc_ref = app.descriptor().unwrap();
+        let mut compiled = BTreeMap::new();
+        let mut tex = std::collections::BTreeSet::new();
+        gemdota2_client::hydrate::compile_selection_particles(
+            pack_ref,
+            assets_ref,
+            desc_ref,
+            &mut compiled,
+            &mut tex,
+        );
+        for (key, step_us, check_projected) in [
+            (SELECTION_HERO_ACTIVE_PARTICLE, 5_000_000_i64, true),
+            (SELECTION_UNIT_PARTICLE, 100_000_i64, false),
+            (SELECTION_UNIT_HIGHLIGHT_PARTICLE, 100_000_i64, false),
+        ] {
+            let def = compiled.get(key).expect("compiled selection particle");
+            let mut pts = ControlPoints::default();
+            pts.set(
+                CpIndex::ORIGIN,
+                ControlPoint {
+                    pos: Vec3::new(0.0, 0.0, 128.0),
+                    ..Default::default()
+                },
+            );
+            pts.set(
+                CpIndex::new(1).unwrap(),
+                ControlPoint {
+                    pos: Vec3::from_array(SELECTION_RING_FRIENDLY_CP1),
+                    ..Default::default()
+                },
+            );
+            pts.set(
+                CpIndex::new(2).unwrap(),
+                ControlPoint {
+                    pos: Vec3::new(70.0, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_FLAG),
+                    ..Default::default()
+                },
+            );
+            let start = Start {
+                at: GameTime::from_micros(0),
+                id: EffectId::new(1).unwrap(),
+                variation: 1,
+                held: true,
+            };
+            let mut sim = CpuParticleSim::new(std::sync::Arc::clone(def), start, &pts);
+            sim.advance(GameTime::from_micros(step_us), &pts)
+                .expect("advance selection particle");
+            let mut samples = 0usize;
+            let mut all_ground_flat = true;
+            let mut resolved_renderer = false;
+            sim.root().render(|batch| {
+                if check_projected {
+                    resolved_renderer |= gemdota2_client::hydrate::projected_renderer_spec(
+                        batch.renderer,
+                        pack_ref,
+                        assets_ref,
+                    )
+                    .is_some();
+                } else {
+                    resolved_renderer |=
+                        gemdota2_client::hydrate::sprite_renderer_info(batch.renderer).is_some();
+                }
+                for s in batch.samples() {
+                    samples += 1;
+                    if s.normal.z < 0.9 {
+                        all_ground_flat = false;
+                    }
+                }
+            });
+            expect(
+                samples > 0 && all_ground_flat && resolved_renderer,
+                Expected::contract(
+                    "stock Dota 7029 selection/hover .vpcf emits flat ground-aligned ring samples with resolved renderer",
+                    true,
+                ),
+            );
+        }
+    }
 
     // Spawn an enemy right within SF's 500 attack range and order SF to attack it!
     let (sf_pos, stamp0) = {
@@ -915,31 +1022,40 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         )
         .expect("attack enemy");
     let mut saw_auto_attack_proj = false;
-    let mut saw_live_fx = false;
+    let mut saw_live_proj_fx = false;
+    let mut saw_selection_ring_fx = false;
     for _ in 0..45 {
         clock.port_mut().nanos += 33_333_334;
         let t = clock.now().expect("step");
         client.advance_frame(t).expect("advance");
         if let Ok(Some(prepared)) = client.prepare_frame(t) {
+            if client.active_selection_effect_count() > 0 {
+                saw_selection_ring_fx = true;
+            }
             let snap = client.session().snapshot(t);
             if let Some(f) = &snap.frame
                 && f.projectiles().iter().any(|p| p.inflictor.is_none())
             {
                 saw_auto_attack_proj = true;
                 if prepared.draw.particles.live_effects_digest != gemdota2_draw::ResidencyKey::ZERO
-                    && client.active_effect_count() > 0
+                    && client.active_projectile_effect_count() > 0
                 {
-                    saw_live_fx = true;
+                    saw_live_proj_fx = true;
                     break;
                 }
             }
         }
     }
     expect(
-        (saw_auto_attack_proj, saw_live_fx),
+        (
+            client.selection_particle_def_count() >= 2,
+            saw_selection_ring_fx,
+            saw_auto_attack_proj,
+            saw_live_proj_fx,
+        ),
         Expected::contract(
-            "Shadow Fiend auto-attack projectile (inflictor == None) spawns live .vpcf particle effect",
-            (true, true),
+            "Selection ring .vpcf and SF auto-attack projectile .vpcf both spawn live GPU particle effects",
+            (true, true, true, true),
         ),
     );
 }

@@ -280,6 +280,7 @@ impl Ui {
             action: None,
             value: initial_value,
             map: None,
+            health_ticks: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
             name: xml

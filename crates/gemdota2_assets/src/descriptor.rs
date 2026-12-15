@@ -10,7 +10,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 11;
+pub const DESCRIPTOR_VERSION: u16 = 12;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -265,13 +265,24 @@ pub struct AppearanceBinding {
 }
 wire!(AppearanceBinding { name, appearance });
 
-/// Cooked per-template combat presentation metadata from Dota NPC KV scripts
-/// (`HealthBarOffset` and `ProjectileModel`), zero per-hero hardcoding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Cooked per-template combat presentation metadata from Dota NPC KV scripts and `.vmdl_c`
+/// rigs (`HealthBarOffset`, `RingRadius`, `attach_attack1`, `attach_hitloc`, hitbox bounds,
+/// and `ProjectileModel`), zero per-hero hardcoding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitCombatMeta {
     pub name: String,
     /// Positive world-space Z height above ground (`HealthBarOffset` KV; `None` if auto/`-1`).
     pub health_bar_offset: Option<i16>,
+    /// Selection ring world radius (`RingRadius` KV; `None` if absent).
+    pub ring_radius: Option<i16>,
+    /// World-space Z height of `attach_attack1` (or `attach_attack2`) scaled by `ModelScale`.
+    pub attack_attach_z: Option<i16>,
+    /// World-space Z height of `attach_hitloc` scaled by `ModelScale`.
+    pub hitloc_z: Option<i16>,
+    /// Scaled `.vmdl_c` hitbox upper Z extent in world units.
+    pub bounds_height: Option<i16>,
+    /// Scaled `.vmdl_c` hitbox horizontal radius in world units.
+    pub bounds_radius: Option<i16>,
     /// Compiled auto-attack projectile `.vpcf_c` path (`ProjectileModel` KV).
     pub projectile_path: Option<String>,
     /// Cooked auto-attack projectile `ParticleSet` shard link.
@@ -280,6 +291,11 @@ pub struct UnitCombatMeta {
 wire!(UnitCombatMeta {
     name,
     health_bar_offset,
+    ring_radius,
+    attack_attach_z,
+    hitloc_z,
+    bounds_height,
+    bounds_radius,
     projectile_path,
     projectile_set
 });
@@ -393,6 +409,8 @@ pub struct Descriptor {
     pub scene_worlds: Vec<SceneWorldEntry>,
     /// Standalone `<DOTAParticleScenePanel>` cooked `.vpcf` particle systems.
     pub ui_particles: Vec<NamedParticle>,
+    /// Stock Dota 7029 world selection & hover ring `.vpcf` particle systems.
+    pub selection_particles: Vec<NamedParticle>,
 }
 wire!(Descriptor {
     identity,
@@ -416,6 +434,7 @@ wire!(Descriptor {
     default_portrait,
     scene_worlds,
     ui_particles,
+    selection_particles,
 });
 
 impl Descriptor {
@@ -491,6 +510,7 @@ impl Descriptor {
             self.unit_combat_meta.len(),
             self.scene_worlds.len(),
             self.ui_particles.len(),
+            self.selection_particles.len(),
         ];
         if counts.into_iter().any(|n| n > MAX_TABLE) {
             return Err(Error::Limit("descriptor table"));
@@ -513,6 +533,9 @@ impl Descriptor {
             if let Some(path) = &meta.projectile_path {
                 validate_path(path)?;
             }
+        }
+        for sel in &self.selection_particles {
+            validate_path(&sel.path)?;
         }
         for sw in &self.scene_worlds {
             validate_path(&sw.name)?;

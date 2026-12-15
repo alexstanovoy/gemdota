@@ -212,17 +212,6 @@ pub struct OverlayFrame {
     pub offscreen: OffscreenPasses,
 }
 
-/// Maximum vertices in the depth-tested 3D ground-conforming selection/hover ring batch.
-pub const MAX_GROUND_RING_VERTICES: usize = 16_384;
-
-/// One world-space vertex in a ground-conforming 3D selection or hover ring strip.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GroundRingVertex {
-    pub pos: [f32; 3],
-    pub color: [f32; 4],
-}
-
 /// Complete, deterministic, GPU-independent CPU→GPU frame description.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawFrame {
@@ -233,14 +222,15 @@ pub struct DrawFrame {
     pub sim_offset_q16: [i32; 2],
     /// Visible local deferred point lights sorted canonically by `PointLightDraw::id`.
     pub point_lights: Vec<PointLightDraw>,
-    /// Depth-tested world-space ground-conforming selection & hover ring triangles.
-    pub ground_rings: Vec<GroundRingVertex>,
     /// Sorted strictly by `ActorDraw::draw_key`.
     pub actors: Vec<ActorDraw>,
     pub fog_size: [u32; 2],
     /// Complete row-major R8 visibility grid (`fog_size[0] * fog_size[1]` bytes).
     pub fog_visibility: Vec<u8>,
     pub particles: ParticleFrame,
+    /// Dedicated world-space Panorama underlay (stock overhead healthbars & marquee box),
+    /// composited underneath `overlay` so `MatchHud` remains strictly incremental.
+    pub world_overlay: OverlayFrame,
     pub overlay: OverlayFrame,
 }
 
@@ -666,11 +656,6 @@ impl CanonicalHasher {
             self.f32("point_light.radius", *radius)?;
             self.f32("point_light.start_falloff", *start_falloff)?;
         }
-        self.u64(frame.ground_rings.len() as u64);
-        for v in &frame.ground_rings {
-            self.f32_slice("ground_ring.pos", &v.pos)?;
-            self.f32_slice("ground_ring.color", &v.color)?;
-        }
         Ok(())
     }
 
@@ -826,32 +811,42 @@ impl CanonicalHasher {
         Ok(())
     }
 
-    fn overlay_meta_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
-        self.residency_key(frame.overlay.draw_list_digest);
-        let mut canonical_pages = frame.overlay.page_keys.clone();
+    fn overlay_meta(&mut self, overlay: &OverlayFrame) -> Result<(), DrawError> {
+        self.residency_key(overlay.draw_list_digest);
+        let mut canonical_pages = overlay.page_keys.clone();
         canonical_pages.sort();
         self.u64(canonical_pages.len() as u64);
         for &key in &canonical_pages {
             self.residency_key(key);
         }
-        self.u64(frame.overlay.clips.len() as u64);
-        for clip in &frame.overlay.clips {
+        self.u64(overlay.clips.len() as u64);
+        for clip in &overlay.clips {
             self.clip_region(clip);
         }
-        self.u64(frame.overlay.gradients.len() as u64);
-        for grad in &frame.overlay.gradients {
+        self.u64(overlay.gradients.len() as u64);
+        for grad in &overlay.gradients {
             self.gradient(grad)?;
         }
-        self.offscreen_passes(&frame.overlay.offscreen, &frame.overlay.page_keys)?;
+        self.offscreen_passes(&overlay.offscreen, &overlay.page_keys)?;
+        Ok(())
+    }
+
+    fn overlay_meta_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.overlay_meta(&frame.world_overlay)?;
+        self.overlay_meta(&frame.overlay)
+    }
+
+    fn overlay_quads(&mut self, overlay: &OverlayFrame) -> Result<(), DrawError> {
+        self.u64(overlay.quads.len() as u64);
+        for quad in &overlay.quads {
+            self.quad(quad, &overlay.page_keys)?;
+        }
         Ok(())
     }
 
     fn overlay_quads_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
-        self.u64(frame.overlay.quads.len() as u64);
-        for quad in &frame.overlay.quads {
-            self.quad(quad, &frame.overlay.page_keys)?;
-        }
-        Ok(())
+        self.overlay_quads(&frame.world_overlay)?;
+        self.overlay_quads(&frame.overlay)
     }
 
     fn finish(self) -> FrameDigest {
@@ -958,7 +953,6 @@ mod tests {
             world_key: Some(ResidencyKey::from_bytes(b"dota_world")),
             sim_offset_q16: [9216 << 16, 9216 << 16],
             point_lights: Vec::new(),
-            ground_rings: Vec::new(),
             actors: vec![ActorDraw {
                 draw_key: DrawKey {
                     pass: DrawPass::Opaque,
@@ -997,6 +991,7 @@ mod tests {
             fog_size: [2, 2],
             fog_visibility: vec![255, 128, 64, 0],
             particles: ParticleFrame::default(),
+            world_overlay: OverlayFrame::default(),
             overlay: OverlayFrame {
                 draw_list_digest: ResidencyKey::from_bytes(b"hud_v1"),
                 page_keys: vec![ResidencyKey::from_bytes(b"overlay.glyph_atlas")],

@@ -67,10 +67,6 @@ use std::{
 
 pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_draw::PRODUCT_SAFE;
 
-/// Stock `#PopupManager` translucent dark backdrop scrim composited between the blurred
-/// base surface (`Dashboard`/`Selection`/`Hud`) and an open modal such as Settings.
-const MODAL_SCRIM_RGBA: [u8; 4] = [6, 6, 6, 168];
-
 /// Diagnostic summary of subsystems hydrated from the mounted pack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MountStats {
@@ -159,6 +155,7 @@ pub struct PreparedFrame {
     pub phase: Phase,
     pub fog_patch: Option<fog::FogPatch>,
     pub ui_ready: bool,
+    pub world_overlay_ready: bool,
     pub camera: Camera,
 }
 
@@ -251,6 +248,7 @@ pub struct Client {
     custom_keys: bool,
     custom_terrain: bool,
     hud: hud::HudStage,
+    world_overlay: world_overlay::WorldOverlayStage,
     menu: menu::MenuStage,
     modal_surface: Option<hud::UiSurface>,
     last_active_surface: ActiveSurface,
@@ -273,7 +271,7 @@ pub struct Client {
     hovered_unit: Option<EntityId>,
     marquee: Option<MarqueeDrag>,
     last_select_key_tap: Option<(EntityId, Instant)>,
-    health_bar_offsets: BTreeMap<String, i16>,
+    unit_combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
     pan_keys: [bool; 4],
     ally_click: AllyClick,
     last_epoch: Option<u64>,
@@ -300,6 +298,7 @@ impl Client {
             custom_keys: false,
             custom_terrain: false,
             hud: hud::HudStage::default(),
+            world_overlay: world_overlay::WorldOverlayStage::default(),
             menu: menu::MenuStage::default(),
             modal_surface: None,
             last_active_surface: ActiveSurface::None,
@@ -322,7 +321,7 @@ impl Client {
             hovered_unit: None,
             marquee: None,
             last_select_key_tap: None,
-            health_bar_offsets: BTreeMap::new(),
+            unit_combat_meta: BTreeMap::new(),
             pan_keys: [false; 4],
             ally_click: AllyClick::Follow,
             last_epoch: None,
@@ -359,12 +358,12 @@ impl Client {
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let terrain = &self.terrain;
-        let health_bar_offsets: BTreeMap<String, i16> = descriptor
+        let unit_combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta> = descriptor
             .as_ref()
             .map(|d| {
                 d.unit_combat_meta
                     .iter()
-                    .filter_map(|m| m.health_bar_offset.map(|off| (m.name.clone(), off)))
+                    .map(|m| (m.name.clone(), m.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -378,7 +377,7 @@ impl Client {
                 observe_tick(audio, effects, terrain, &ctx);
             },
         )?;
-        self.health_bar_offsets = health_bar_offsets;
+        self.unit_combat_meta = unit_combat_meta;
         self.reset_session_state(at, true);
         let epoch = self
             .session
@@ -417,6 +416,7 @@ impl Client {
             self.cast.reset();
             self.effects.reset_compiled();
             self.hud.clear();
+            self.world_overlay.clear();
             self.menu.clear();
             if !self.custom_terrain {
                 self.terrain = TerrainGrid::default();
@@ -617,6 +617,9 @@ impl Client {
                     if let Some(set) = meta.projectile_set {
                         push_link_closure(pack, assets, epoch, set, &mut out);
                     }
+                }
+                for sel in &desc.selection_particles {
+                    push_link_closure(pack, assets, epoch, sel.set, &mut out);
                 }
             }
             // On-demand Appearance closures strictly for observed/picked/inspected templates.
@@ -891,6 +894,13 @@ impl Client {
             } else if assets.census().pending == 0 {
                 self.hydrated.hud_hydrated = true;
             }
+        }
+        if !self.world_overlay.is_mounted()
+            && let Some(shared) = &panorama_shared
+            && let Some(Some(bars)) =
+                hydrate::build_world_bars_with_shared(pack, assets, shared, self.viewport, at)
+        {
+            let _ = self.world_overlay.mount(bars);
         }
 
         // 2b. Stock Panorama Menu screens (mounted on demand: Dashboard, Settings, SelectionScreen).
@@ -1239,6 +1249,7 @@ impl Client {
         ];
         if let Some(vp) = Viewport::new(clamped[0] as i32, clamped[1] as i32) {
             self.hud.resize(vp);
+            self.world_overlay.resize(clamped);
             self.menu.resize(vp);
         }
     }
@@ -1261,6 +1272,21 @@ impl Client {
     #[must_use]
     pub fn has_overlay(&self) -> bool {
         self.hud.is_mounted() || self.menu.has_any()
+    }
+
+    #[must_use]
+    pub fn has_world_overlay(&self) -> bool {
+        self.world_overlay.is_mounted()
+    }
+
+    #[must_use]
+    pub fn world_overlay_publication(&self) -> Option<&Publication> {
+        self.world_overlay.publication()
+    }
+
+    #[must_use]
+    pub fn unit_combat_meta(&self) -> &BTreeMap<String, gemdota2_assets::UnitCombatMeta> {
+        &self.unit_combat_meta
     }
 
     #[must_use]
@@ -1634,6 +1660,21 @@ impl Client {
     }
 
     #[must_use]
+    pub fn active_projectile_effect_count(&self) -> usize {
+        self.effects.active_projectile_effect_count()
+    }
+
+    #[must_use]
+    pub fn active_selection_effect_count(&self) -> usize {
+        self.effects.active_selection_effect_count()
+    }
+
+    #[must_use]
+    pub fn selection_particle_def_count(&self) -> usize {
+        self.effects.selection_def_count()
+    }
+
+    #[must_use]
     pub fn audio_perspective(&self) -> Option<AudioPerspective> {
         self.audio.soundtrack.as_ref().map(Soundtrack::perspective)
     }
@@ -1699,6 +1740,7 @@ impl Client {
     #[must_use]
     pub fn clamped_frames(&self) -> u64 {
         self.hud.clamped_frames()
+            + self.world_overlay.clamped_frames()
             + self.menu.clamped_frames()
             + self.modal_surface.as_ref().map_or(0, |s| s.clamped_frames)
     }
@@ -2410,7 +2452,7 @@ impl Client {
             &mut picker,
             &frame,
             &self.terrain,
-            &self.health_bar_offsets,
+            &self.unit_combat_meta,
         );
         self.router.release(&picker).ok().flatten()
     }
@@ -2547,7 +2589,7 @@ impl Client {
                 &mut picker,
                 frame,
                 &self.terrain,
-                &self.health_bar_offsets,
+                &self.unit_combat_meta,
             );
 
             let router_busy = self.router.has_pending_or_learn();
@@ -2666,6 +2708,7 @@ impl Client {
                                     frame,
                                     &cam,
                                     &self.terrain,
+                                    &self.unit_combat_meta,
                                     seat,
                                     drag.start,
                                     drag.current,
@@ -2953,6 +2996,7 @@ impl Client {
     pub fn reset_incremental_gpu_state(&mut self) -> Result<(), ClientError> {
         self.fog.invalidate();
         self.hud.invalidate()?;
+        self.world_overlay.reset_incremental()?;
         self.menu.invalidate()?;
         self.modal_surface = None;
         self.ui_particle_sims.clear();
@@ -3174,29 +3218,8 @@ impl Client {
                         let Some((hud, surf)) = &self.hud.hud else {
                             return Ok(None);
                         };
-                        let hud_list = hud.ui().draw_list();
-                        let base_list = match snap.frame.as_ref().and_then(|frame| {
-                            world_overlay::build_world_overlay(
-                                &world_overlay::WorldOverlayContext {
-                                    frame,
-                                    camera: &camera,
-                                    terrain: &self.terrain,
-                                    viewport: self.viewport,
-                                    viewer_team,
-                                    seat: snap.authority.seat,
-                                    marquee: active_marquee,
-                                    health_bar_offsets: &self.health_bar_offsets,
-                                    hud_ui: hud.ui(),
-                                },
-                            )
-                        }) {
-                            Some(under) => {
-                                gemdota2_ui::draw::DrawList::composite_over(&under, &hud_list, None)
-                            }
-                            None => hud_list,
-                        };
                         (
-                            base_list,
+                            hud.ui().draw_list(),
                             surf.paths.clone(),
                             surf.texture_links.clone(),
                             surf.texture_regions.clone(),
@@ -3210,11 +3233,8 @@ impl Client {
                 }
                 if let Some(settings_ui) = self.menu.present_settings(at)? {
                     let modal_list = settings_ui.draw_list();
-                    let composed = gemdota2_ui::draw::DrawList::composite_over(
-                        &base_list,
-                        &modal_list,
-                        Some(MODAL_SCRIM_RGBA),
-                    );
+                    let composed =
+                        gemdota2_ui::draw::DrawList::composite_over(&base_list, &modal_list);
                     let (surface, detected) = match &mut self.modal_surface {
                         Some(s) => {
                             s.paths = paths;
@@ -3249,28 +3269,7 @@ impl Client {
                     hud.set_keys(self.router.keys());
                 }
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
-                let underlay =
-                    snap.frame
-                        .as_ref()
-                        .zip(self.hud.ui())
-                        .and_then(|(frame, hud_ui)| {
-                            world_overlay::build_world_overlay(
-                                &world_overlay::WorldOverlayContext {
-                                    frame,
-                                    camera: &camera,
-                                    terrain: &self.terrain,
-                                    viewport: self.viewport,
-                                    viewer_team,
-                                    seat: snap.authority.seat,
-                                    marquee: active_marquee,
-                                    health_bar_offsets: &self.health_bar_offsets,
-                                    hud_ui,
-                                },
-                            )
-                        });
-                let refreshed =
-                    self.hud
-                        .refresh_surface_with_underlay(underlay, page_keys, offscreen_avail)?;
+                let refreshed = self.hud.refresh_surface(page_keys, offscreen_avail)?;
                 match refreshed {
                     Some((frame, detected)) => (true, frame, detected),
                     None => (
@@ -3518,14 +3517,46 @@ impl Client {
             Some(frame) => self.cast.stage_actors(frame, &self.terrain),
             None => Vec::new(),
         };
-        let particles = self.effects.sync_frame(
-            snap.frame.as_ref(),
-            &self.terrain,
+        let (world_overlay_ready, world_overlay) = if matches!(
+            target_surface,
+            ActiveSurface::Hud | ActiveSurface::ModalOverHud
+        ) && self.world_overlay.is_mounted()
+            && let Some(frame) = snap.frame.as_ref()
+        {
+            let wo = self.world_overlay.refresh(
+                &world_overlay::WorldOverlayContext {
+                    frame,
+                    camera: &camera,
+                    terrain: &self.terrain,
+                    viewport: self.viewport,
+                    viewer_team,
+                    seat: snap.authority.seat,
+                    hovered_unit: self.hovered_unit,
+                    active_unit: snap.selected_unit,
+                    marquee: active_marquee,
+                    combat_meta: &self.unit_combat_meta,
+                },
+                at,
+            )?;
+            (true, wo)
+        } else {
+            (false, OverlayFrame::default())
+        };
+        let particles = self.effects.sync_frame(effects::EffectSyncContext {
+            frame: snap.frame.as_ref(),
+            terrain: &self.terrain,
             game_micros,
-            app.pack(),
-            app.assets(),
-            &self.hydrated.particle_textures,
-        );
+            pack: app.pack(),
+            assets: app.assets(),
+            tracked_textures: &self.hydrated.particle_textures,
+            selection: effects::SelectionRingInputs {
+                seat: snap.authority.seat,
+                viewer_team,
+                selected_units: snap.selected_units,
+                hovered_unit: self.hovered_unit,
+                combat_meta: &self.unit_combat_meta,
+            },
+        });
 
         let fog_size = self.fog.dimensions();
         let fog_visibility = self.fog.texels().to_vec();
@@ -3554,17 +3585,6 @@ impl Client {
         let point_lights = ready_world.map_or_else(Vec::new, |world| {
             view::select_visible_point_lights(&camera, &world.point_lights, lighting_origin)
         });
-        let ground_rings = snap.frame.as_ref().map_or_else(Vec::new, |frame| {
-            world_overlay::build_ground_rings(
-                frame,
-                &self.terrain,
-                snap.authority.seat,
-                viewer_team,
-                snap.selected_units,
-                snap.selected_unit,
-                self.hovered_unit,
-            )
-        });
 
         let draw = DrawFrame {
             viewport: self.viewport,
@@ -3573,11 +3593,11 @@ impl Client {
             world_key,
             sim_offset_q16,
             point_lights,
-            ground_rings,
             actors,
             fog_size,
             fog_visibility,
             particles,
+            world_overlay,
             overlay,
         };
         let digest = draw.digest()?;
@@ -3590,6 +3610,7 @@ impl Client {
             phase,
             fog_patch,
             ui_ready,
+            world_overlay_ready,
             camera,
         }))
     }

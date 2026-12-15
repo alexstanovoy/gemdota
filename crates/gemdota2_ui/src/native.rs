@@ -93,10 +93,12 @@ pub const NATIVE_TAGS: &[&str] = &[
     "DOTAFeedTimestamp",
     "DOTAGridlines",
     "DOTAGuildImage",
+    "DOTAHUDHeroHealthBars",
     "DOTAHUDHeroIndicators",
     "DOTAHUDShopTextEntry",
     "DOTAHealthManaTicks",
     "DOTAHeroCardList",
+    "DOTAHeroHealthBarTicks",
     "DOTAHeroImage",
     "DOTAHeroMovie",
     "DOTAHeroPickingCaptainsModeHeroPickOption",
@@ -164,7 +166,8 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
         }
 
         // Native widgets whose C++ constructors start hidden until gameplay activates them.
-        if matches!(
+        if panel.id != ui.root()
+            && matches!(
             kind,
             "DOTAMultiUnit"
                 | "DOTAGuideBrowser"

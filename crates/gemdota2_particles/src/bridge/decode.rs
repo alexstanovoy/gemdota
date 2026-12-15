@@ -2,7 +2,7 @@
 //! Normalization is confined to the cook. Runtime instructions never see KV3.
 
 use super::{Operator, PreEmission, attributes};
-use crate::{CpIndex, Force, Initializer, SetMethod, Vec3, geometry::Path};
+use crate::{CpIndex, Force, Initializer, ScalarInput, SetMethod, Vec3, geometry::Path};
 use heatel::{
     Error, Resource, Result,
     kv3::{Document, Value},
@@ -18,6 +18,7 @@ pub struct Decoded {
     pub(super) initializers: BTreeMap<usize, Initializer>,
     pub(super) forces: BTreeMap<usize, Force>,
     pub(super) operators: BTreeMap<usize, Operator>,
+    pub(super) ground_orientations: BTreeMap<usize, (CpIndex, CpIndex)>,
     pub(super) shakes: BTreeMap<usize, crate::ScreenShake>,
 }
 
@@ -30,6 +31,7 @@ impl From<source::System> for Decoded {
             initializers: BTreeMap::new(),
             forces: BTreeMap::new(),
             operators: BTreeMap::new(),
+            ground_orientations: BTreeMap::new(),
             shakes: BTreeMap::new(),
         }
     }
@@ -69,11 +71,16 @@ impl Decoded {
             .zip(raw("m_PreEmissionOperators"))
             .enumerate()
         {
-            if let source::PreEmission::Unsupported(name) = &stage.class
-                && name == "C_OP_SetControlPointRotation"
-                && let Some(op) = rotation(item)
-            {
-                decoded.pre.insert(ordinal, op);
+            if let source::PreEmission::Unsupported(name) = &stage.class {
+                if name == "C_OP_SetControlPointRotation"
+                    && let Some(op) = rotation(item)
+                {
+                    decoded.pre.insert(ordinal, op);
+                } else if name == "C_OP_SetCPOrientationToGroundNormal"
+                    && let Some(op) = ground_normal_orientation(item)
+                {
+                    decoded.pre.insert(ordinal, op);
+                }
             }
         }
         for (ordinal, (stage, item)) in decoded
@@ -128,10 +135,14 @@ impl Decoded {
             .zip(raw("m_Operators"))
             .enumerate()
         {
-            if let source::Operator::Unsupported(name) = &stage.class
-                && let Some(op) = operator(name, item)
-            {
-                decoded.operators.insert(ordinal, op);
+            if let source::Operator::Unsupported(name) = &stage.class {
+                if name == "C_OP_SetCPOrientationToGroundNormal"
+                    && let Some((input, output)) = ground_normal_cps(item)
+                {
+                    decoded.ground_orientations.insert(ordinal, (input, output));
+                } else if let Some(op) = operator(name, item) {
+                    decoded.operators.insert(ordinal, op);
+                }
             }
         }
         for (ordinal, (stage, item)) in decoded
@@ -275,6 +286,36 @@ fn rotation(item: &Value) -> Option<PreEmission> {
         cp: point(item, "m_nCP", 0)?,
         axis: vector(item, "m_vecRotAxis", Vec3::Z)?.try_normalize()?,
         rate: number(item, "m_flRotRate")?.to_radians(),
+    })
+}
+
+/// Source 2 `C_OP_SetCPOrientationToGroundNormal` control-point binding:
+/// schema defaults are `m_nCPInput` = 0 and `m_nCPOutput` = 1.
+fn ground_normal_cps(item: &Value) -> Option<(CpIndex, CpIndex)> {
+    let input = if item.get("m_nCPInput").is_some() {
+        point(item, "m_nCPInput", 0)?
+    } else {
+        point(item, "m_nInputCP", 0)?
+    };
+    let output = if item.get("m_nCPOutput").is_some() {
+        point(item, "m_nCPOutput", 1)?
+    } else {
+        point(item, "m_nOutputCP", 1)?
+    };
+    Some((input, output))
+}
+
+/// Source 2 `C_OP_SetCPOrientationToGroundNormal`: copies the host-supplied ground-normal
+/// orientation from `m_nCPInput` (default 0) onto `m_nCPOutput` (default 1).
+fn ground_normal_orientation(item: &Value) -> Option<PreEmission> {
+    let (input, output) = ground_normal_cps(item)?;
+    Some(PreEmission::SetControlPointOrientation {
+        cp: output,
+        rotation: [Vec3::ZERO; 2],
+        random: false,
+        head: Some(input),
+        share: ScalarInput::literal(1.0),
+        once: false,
     })
 }
 

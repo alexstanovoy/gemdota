@@ -895,6 +895,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     hero_meta.sort_by(|a, b| a.key.cmp(&b.key));
     hero_meta.dedup_by(|a, b| a.key == b.key);
 
+    let mut selection_particles: Vec<NamedParticle> = Vec::new();
     if options.include_particles {
         cook_ability_particles(
             &install,
@@ -911,8 +912,20 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             &mut ability_particles,
             &mut particle_count,
         )?;
+        for raw_path in crate::dota_7029_constants::SELECTION_PARTICLE_PATHS {
+            let norm = normalize_asset_path(raw_path);
+            if install.contains_resource(&norm) {
+                let set = plan.particle(&norm, Class::Hero)?;
+                selection_particles.push(NamedParticle {
+                    path: compiled(&norm),
+                    set,
+                });
+                particle_count += 1;
+            }
+        }
     }
 
+    let mut model_geom_cache: BTreeMap<String, ModelCombatGeom> = BTreeMap::new();
     let mut unit_combat_meta: Vec<crate::UnitCombatMeta> = Vec::new();
     for template in catalog.iter() {
         let mut projectile_path = None;
@@ -929,10 +942,42 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 particle_count += 1;
             }
         }
-        if template.health_bar_offset.is_some() || projectile_set.is_some() {
+        let geom = template
+            .model
+            .as_deref()
+            .filter(|_| cooked_appearances.contains(&template.name))
+            .map(|raw_model| {
+                let norm = normalize_asset_path(raw_model);
+                *model_geom_cache
+                    .entry(norm.clone())
+                    .or_insert_with(|| extract_model_combat_geom(&install, &norm))
+            })
+            .unwrap_or_default();
+        let scale_f = template.scale.q16() as f32 / 65536.0;
+        let scaled_i16 = |opt: Option<f32>| -> Option<i16> {
+            let v = (opt? * scale_f).round();
+            (v.is_finite() && v >= 1.0 && v <= f32::from(i16::MAX)).then_some(v as i16)
+        };
+        let attack_attach_z = scaled_i16(geom.attack_attach_z);
+        let hitloc_z = scaled_i16(geom.hitloc_z);
+        let bounds_height = scaled_i16(geom.bounds_height);
+        let bounds_radius = scaled_i16(geom.bounds_radius);
+        if template.health_bar_offset.is_some()
+            || template.ring_radius.is_some()
+            || attack_attach_z.is_some()
+            || hitloc_z.is_some()
+            || bounds_height.is_some()
+            || bounds_radius.is_some()
+            || projectile_set.is_some()
+        {
             unit_combat_meta.push(crate::UnitCombatMeta {
                 name: template.name.clone(),
                 health_bar_offset: template.health_bar_offset,
+                ring_radius: template.ring_radius,
+                attack_attach_z,
+                hitloc_z,
+                bounds_height,
+                bounds_radius,
                 projectile_path,
                 projectile_set,
             });
@@ -994,6 +1039,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         default_portrait,
         scene_worlds,
         ui_particles,
+        selection_particles,
     };
 
     Ok(CookReport {
@@ -1886,6 +1932,88 @@ fn extract_scene_world_entities(
         }
     }
     (cameras, particles)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ModelCombatGeom {
+    attack_attach_z: Option<f32>,
+    hitloc_z: Option<f32>,
+    bounds_height: Option<f32>,
+    bounds_radius: Option<f32>,
+}
+
+fn rotate_quat_vec3(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let tx = 2.0 * (y * v[2] - z * v[1]);
+    let ty = 2.0 * (z * v[0] - x * v[2]);
+    let tz = 2.0 * (x * v[1] - y * v[0]);
+    [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
+}
+
+fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
+    let att = rig
+        .attachments
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(name))?;
+    let inf = att
+        .influences
+        .iter()
+        .max_by(|a, b| a.weight.total_cmp(&b.weight))?;
+    let mut pos = inf.position;
+    let mut cursor = inf.bone;
+    for _ in 0..rig.bones.len() {
+        let Some(idx) = cursor else {
+            break;
+        };
+        let bone = rig.bones.get(idx)?;
+        let scaled = [
+            pos[0] * bone.scale,
+            pos[1] * bone.scale,
+            pos[2] * bone.scale,
+        ];
+        let rot = rotate_quat_vec3(bone.rotation, scaled);
+        pos = [
+            rot[0] + bone.position[0],
+            rot[1] + bone.position[1],
+            rot[2] + bone.position[2],
+        ];
+        cursor = bone.parent;
+    }
+    (pos[2].is_finite() && pos[2] > 0.0).then_some(pos[2])
+}
+
+fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> ModelCombatGeom {
+    let path = compiled(raw_model_path);
+    let Ok(bytes) = install.read(&path) else {
+        return ModelCombatGeom::default();
+    };
+    let Ok(resource) = Resource::parse(&bytes) else {
+        return ModelCombatGeom::default();
+    };
+    let mut out = ModelCombatGeom::default();
+    if let Ok(rig) = heatel::model::ModelRig::read(&resource) {
+        out.attack_attach_z =
+            rig_attachment_z(&rig, "attach_attack1").or_else(|| rig_attachment_z(&rig, "attach_attack2"));
+        out.hitloc_z = rig_attachment_z(&rig, "attach_hitloc");
+    }
+    if let Ok(Some([min, max])) = heatel::model::Model::hitbox_bounds(&resource) {
+        if max[2].is_finite() && max[2] > 0.0 {
+            out.bounds_height = Some(max[2]);
+        }
+        let rad = min[0]
+            .abs()
+            .max(max[0].abs())
+            .max(min[1].abs())
+            .max(max[1].abs());
+        if rad.is_finite() && rad > 0.0 {
+            out.bounds_radius = Some(rad);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

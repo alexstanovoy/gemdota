@@ -25,6 +25,7 @@ pub(crate) struct State {
     dirty_palettes: Vec<bool>,
     pub dirty: bool,
     pub fog: wgpu::Texture,
+    pub underlay: Option<crate::overlay::Paint>,
     pub paint: Option<crate::overlay::Paint>,
     pub queued_bytes: u64,
 }
@@ -54,6 +55,7 @@ impl State {
             dirty_palettes: vec![false; size],
             dirty: false,
             fog,
+            underlay: None,
             paint,
             queued_bytes: 0,
         }
@@ -211,11 +213,41 @@ impl State {
         self.dirty = false;
         self.queued_bytes = 0;
         rd.zero_r8_texture(&self.fog);
-        if let Some(paint) = &mut self.paint {
-            paint.reset_for_capture(rd, encoder, frame, base_overlay_pages)
-        } else {
-            0
+        let mut removed = 0u64;
+        if let Some(underlay) = &mut self.underlay {
+            removed = removed.saturating_add(underlay.reset_for_capture(rd, encoder, frame, 1));
         }
+        if let Some(paint) = &mut self.paint {
+            removed = removed.saturating_add(paint.reset_for_capture(
+                rd,
+                encoder,
+                frame,
+                base_overlay_pages,
+            ));
+        }
+        removed
+    }
+
+    pub fn apply_underlay<'a>(
+        &mut self,
+        queue: &wgpu::Queue,
+        changes: impl Iterator<Item = Delta<'a>> + Clone,
+        available: usize,
+    ) -> Result<(), Error> {
+        let Some(underlay) = &mut self.underlay else {
+            return Err(Error::Invalid("no underlay"));
+        };
+        let mut quads = underlay.len;
+        let mut clips = underlay.clips_len;
+        let mut gradients = underlay.gradients_len;
+        for change in changes.clone() {
+            validate_paint_delta(underlay, change, &mut quads, &mut clips, &mut gradients)?;
+        }
+        underlay.schedule(changes.clone(), available)?;
+        for change in changes {
+            self.queued_bytes += apply_paint_delta(underlay, queue, change);
+        }
+        Ok(())
     }
 
     pub fn check_epoch(&self, epoch: Epoch) -> Result<(), Error> {
@@ -280,43 +312,13 @@ impl State {
         gradients: &mut u32,
     ) -> Result<(), Error> {
         let id = match change {
-            Delta::Clips(items) => {
+            Delta::Clips(_)
+            | Delta::Gradients(_)
+            | Delta::Quads { .. }
+            | Delta::TruncateQuads(_)
+            | Delta::Atlas { .. } => {
                 let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                *clips = paint.validate_clips(items)?;
-                return Ok(());
-            }
-            Delta::Gradients(items) => {
-                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                *gradients = paint.validate_gradients(items)?;
-                return Ok(());
-            }
-            Delta::Quads { first, items } => {
-                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                *quads = paint.validate(first.get(), items, *quads, *clips, *gradients)?;
-                return Ok(());
-            }
-            Delta::TruncateQuads(len) => {
-                if self.paint.is_none() || len > *quads {
-                    return Err(Error::Invalid("quad count"));
-                }
-                *quads = len;
-                return Ok(());
-            }
-            Delta::Atlas {
-                layer,
-                origin,
-                size,
-                bytes,
-            } => {
-                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                return Patch {
-                    texture: &paint.atlas,
-                    layer,
-                    origin,
-                    size,
-                    bytes,
-                }
-                .validate("atlas rectangle");
+                return validate_paint_delta(paint, change, quads, clips, gradients);
             }
             Delta::Fog {
                 origin,
@@ -393,12 +395,10 @@ impl State {
             Delta::Quads { .. }
             | Delta::TruncateQuads(_)
             | Delta::Clips(_)
-            | Delta::Gradients(_) => {
-                self.queued_bytes += self
-                    .paint
-                    .as_mut()
-                    .expect("validated overlay")
-                    .update(queue, change);
+            | Delta::Gradients(_)
+            | Delta::Atlas { .. } => {
+                let paint = self.paint.as_mut().expect("validated overlay");
+                self.queued_bytes += apply_paint_delta(paint, queue, change);
             }
             Delta::Spawn(id, instance, palette) => {
                 self.set_slot(id, instance);
@@ -429,22 +429,6 @@ impl State {
                 self.slots[index] = GpuSlot::default();
                 self.dirty_slots[index] = true;
                 self.dirty = true;
-            }
-            Delta::Atlas {
-                layer,
-                origin,
-                size,
-                bytes,
-            } => {
-                let texture = &self.paint.as_ref().expect("validated overlay").atlas;
-                self.queued_bytes += Patch {
-                    texture,
-                    layer,
-                    origin,
-                    size,
-                    bytes,
-                }
-                .upload(queue);
             }
             Delta::Fog {
                 origin,
@@ -534,6 +518,73 @@ impl State {
             );
         }
         bytes
+    }
+}
+
+fn validate_paint_delta(
+    paint: &crate::overlay::Paint,
+    change: Delta<'_>,
+    quads: &mut u32,
+    clips: &mut u32,
+    gradients: &mut u32,
+) -> Result<(), Error> {
+    match change {
+        Delta::Clips(items) => {
+            *clips = paint.validate_clips(items)?;
+            Ok(())
+        }
+        Delta::Gradients(items) => {
+            *gradients = paint.validate_gradients(items)?;
+            Ok(())
+        }
+        Delta::Quads { first, items } => {
+            *quads = paint.validate(first.get(), items, *quads, *clips, *gradients)?;
+            Ok(())
+        }
+        Delta::TruncateQuads(len) => {
+            if len > *quads {
+                return Err(Error::Invalid("quad count"));
+            }
+            *quads = len;
+            Ok(())
+        }
+        Delta::Atlas {
+            layer,
+            origin,
+            size,
+            bytes,
+        } => Patch {
+            texture: &paint.atlas,
+            layer,
+            origin,
+            size,
+            bytes,
+        }
+        .validate("atlas rectangle"),
+        _ => Err(Error::Invalid("non-overlay delta on underlay")),
+    }
+}
+
+fn apply_paint_delta(
+    paint: &mut crate::overlay::Paint,
+    queue: &wgpu::Queue,
+    change: Delta<'_>,
+) -> u64 {
+    match change {
+        Delta::Atlas {
+            layer,
+            origin,
+            size,
+            bytes,
+        } => Patch {
+            texture: &paint.atlas,
+            layer,
+            origin,
+            size,
+            bytes,
+        }
+        .upload(queue),
+        other => paint.update(queue, other),
     }
 }
 

@@ -412,6 +412,30 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
         nav_items.push(sub_box);
     }
     element(tree, "SettingsNavigationButtonsContainer")?.children = nav_items;
+    if stock.has_asset("panorama/styles/popups/popup_manager.vcss_c") {
+        layout.styles.push(StyleInclude {
+            path: "s2r://panorama/styles/popups/popup_manager.css".into(),
+        });
+        if let Some(settings_root) = layout.root.take() {
+            layout.root = Some(Xml {
+                kind: "PopupManager".into(),
+                id: Some("SettingsPopupHost".into()),
+                children: vec![
+                    Xml {
+                        kind: "Panel".into(),
+                        id: Some("BlurBackground".into()),
+                        attributes: vec![Attribute {
+                            name: "hittest".into(),
+                            value: "false".into(),
+                        }],
+                        ..Xml::default()
+                    },
+                    settings_root,
+                ],
+                ..Xml::default()
+            });
+        }
+    }
     layout.styles.push(StyleInclude {
         path: "s2r://panorama/styles/gemdota/settings.css".into(),
     });
@@ -928,11 +952,15 @@ impl Settings {
             controls.bind(&mut ui, btn, SettingAction::ResetDefaults(scope), 0)?;
             reset_by_scope.push((scope, btn));
         }
-        let root_id = ui.root();
-        let close_btn = ui
-            .descendants(root_id)?
+        let popup_root = ui
+            .panels()
             .iter()
-            .find(|p| p.parent == Some(root_id) && p.name.as_deref() == Some("CloseButton"))
+            .find(|p| p.kind == "PopupSettingsReborn")
+            .map_or_else(|| ui.root(), |p| p.id);
+        let close_btn = ui
+            .descendants(popup_root)?
+            .iter()
+            .find(|p| p.parent == Some(popup_root) && p.name.as_deref() == Some("CloseButton"))
             .map(|p| p.id)
             .ok_or_else(|| Error::MissingPanel("CloseButton".into()))?;
         controls.bind(&mut ui, close_btn, SettingAction::Close, 0)?;

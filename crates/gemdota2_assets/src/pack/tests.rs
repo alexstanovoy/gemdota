@@ -442,12 +442,18 @@ fn pack_v8_wire_schema_roundtrip() {
         unit_combat_meta: vec![crate::UnitCombatMeta {
             name: "sample_unit".into(),
             health_bar_offset: Some(190),
+            ring_radius: Some(70),
+            attack_attach_z: Some(92),
+            hitloc_z: Some(76),
+            bounds_height: Some(154),
+            bounds_radius: Some(48),
             projectile_path: Some("particles/base_attacks/ranged_goodguy.vpcf_c".into()),
             projectile_set: Some(Link::<crate::ParticleSet>::from_digest([21; 16])),
         }],
         default_portrait: None,
         scene_worlds: Vec::new(),
         ui_particles: Vec::new(),
+        selection_particles: Vec::new(),
     };
     let decoded_desc = Descriptor::decode(&desc.encode()).unwrap();
     assert_eq!(decoded_desc, desc);

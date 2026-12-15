@@ -688,6 +688,13 @@ impl SystemInstance {
                     let position = offset.place(&self.points);
                     self.points.write_position(offset.output, position);
                 }
+                Update::OrientToGround { input, output } => {
+                    // Source 2 `C_OP_SetCPOrientationToGroundNormal` aligns `output`'s forward
+                    // axis (`+X`) to the terrain up normal so `C_OP_NormalLock` tilts
+                    // `m_ConstantNormal = [1, 0, 0]` sprites flat onto the ground surface.
+                    let normal = self.points[*input].up;
+                    self.points.write_facing(*output, normal);
+                }
                 Update::Write(writer) => match writer.target {
                     CpWriterTarget::Own => write_points(&self.pool, &mut self.points, writer),
                     CpWriterTarget::Children { group } => {

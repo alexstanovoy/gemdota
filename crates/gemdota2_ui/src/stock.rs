@@ -123,6 +123,15 @@ impl<'a> Stock<'a> {
     pub fn locale(&self) -> &Locale {
         &self.locale
     }
+
+    pub fn has_asset(&mut self, path: &str) -> bool {
+        (self.read)(path).is_some()
+    }
+
+    pub fn layout_path(&mut self, path: &str) -> Result<Layout, Error> {
+        self.load_path(path)
+    }
+
     pub fn layout(&mut self, tag: &str) -> Result<Layout, Error> {
         let path = self.index.path(tag)?;
         let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
