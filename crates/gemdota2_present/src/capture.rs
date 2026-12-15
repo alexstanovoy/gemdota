@@ -553,6 +553,8 @@ pub struct UnitSnapshot {
     pub abilities: Vec<AbilitySnapshot>,
     pub items: Vec<ItemSnapshot>,
     pub buffs: Vec<BuffSnapshot>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1596,8 +1598,18 @@ async fn execute_capture_from_prepared(
         .last_capture_meta()
         .cloned()
         .ok_or_else(|| PresentError::Capture("missing last capture metadata".into()))?;
+    let drawn_visible_slots: BTreeSet<u32> = snap
+        .draws
+        .iter()
+        .filter(|d| !d.shadow)
+        .flat_map(|d| d.visible.iter().map(|v| v[0]))
+        .collect();
     let world = match presenter.world_view(at) {
-        Some(view) => snapshot_world(&view),
+        Some(view) => snapshot_world(&view, |key| {
+            presenter
+                .drawn_instance_slot(key)
+                .is_some_and(|slot| drawn_visible_slots.contains(&slot))
+        }),
         None if !spec.scene.is_match() => WorldSnapshot {
             tick: 0,
             viewer: None,
@@ -1760,7 +1772,10 @@ fn hash_depth(depth: &[u32]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-fn snapshot_world(view: &WorldView) -> WorldSnapshot {
+fn snapshot_world(
+    view: &WorldView,
+    is_drawn: impl Fn(gemdota2_engine::api::InstanceKey) -> bool,
+) -> WorldSnapshot {
     let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
     for p in &view.players {
         player_gold.insert(p.slot, p.gold);
@@ -1841,6 +1856,10 @@ fn snapshot_world(view: &WorldView) -> WorldSnapshot {
                 abilities,
                 items,
                 buffs,
+                drawn: is_drawn(gemdota2_engine::api::InstanceKey {
+                    slot: u.id.idx,
+                    generation: u.id.generation,
+                }),
             }
         })
         .collect();

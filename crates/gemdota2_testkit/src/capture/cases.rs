@@ -4040,11 +4040,12 @@ fn verify_hero_spell_gpu_particles_live(cap: &FrameCapture) -> Vec<String> {
         }
         count
     };
-    let upper_crimson = count_crimson(w * 35 / 100, w * 65 / 100, h * 30 / 100, h * 50 / 100);
-    let lower_crimson = count_crimson(w * 35 / 100, w * 65 / 100, h * 52 / 100, h * 78 / 100);
-    if upper_crimson < 400 || lower_crimson < 800 {
+    // Verify `WorldZ` ground-plane orientation strictly in rows 55–78% below Axe (where the
+    // river-clipped C3 screen billboard had 0 crimson pixels and flat `WorldZ` has ~9,589).
+    let lower_river_crimson = count_crimson(w * 35 / 100, w * 65 / 100, h * 55 / 100, h * 78 / 100);
+    if lower_river_crimson < 4_000 {
         errs.push(format!(
-            "expected WorldZ crimson Berserker's Call ring both above and below Axe without river depth clipping (upper_crimson={upper_crimson}, lower_crimson={lower_crimson})"
+            "expected WorldZ crimson Berserker's Call ring in rows 55–78% below Axe without river depth clipping (got {lower_river_crimson}, expected >= 4000)"
         ));
     }
     errs
@@ -4085,7 +4086,7 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
         let showcase_tick;
         {
             let server = crate::Server::five_v_five_cheats_recording(path.clone());
-            let mut clients = server.playing_ten(FIVE_V_FIVE_SHOWCASE_HEROES);
+            let mut clients = server.playing(FIVE_V_FIVE_SHOWCASE_HEROES);
 
             // Jump straight to the horn (daytime, Roshan live), spawn lane waves + neutrals,
             // and spawn opposing lane creeps directly in mid river so creeps & heroes clash.
@@ -4279,10 +4280,25 @@ fn build_heroes_5v5_showcase(_replay: &Path, pack: &Path) -> FrameSpec {
 
 fn verify_heroes_5v5_showcase(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
-    if cap.gpu.visible_instances < 10 {
+    let drawn_hero_templates: std::collections::BTreeSet<&str> = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind == "Hero" && u.drawn)
+        .filter_map(|u| u.template.as_deref())
+        .collect();
+    let expected_heroes: Vec<&str> = FIVE_V_FIVE_SHOWCASE_HEROES
+        .iter()
+        .filter_map(|&id| dotaoss_core::hero_def(id).map(|h| h.key))
+        .collect();
+    let missing_drawn: Vec<&str> = expected_heroes
+        .iter()
+        .copied()
+        .filter(|k| !drawn_hero_templates.contains(k))
+        .collect();
+    if !missing_drawn.is_empty() {
         errs.push(format!(
-            "expected >= 10 visible GPU hero/unit instances in 5v5 showcase, got {}",
-            cap.gpu.visible_instances
+            "expected all 10 showcase heroes actually drawn in GPU pass, missing drawn instances for: {missing_drawn:?} (drawn={drawn_hero_templates:?})"
         ));
     }
     if cap.gpu.non_identity_bones == 0 {

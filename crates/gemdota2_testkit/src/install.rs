@@ -2,13 +2,24 @@
 use heatel::{DirSource, Vpk};
 use std::path::PathBuf;
 
+/// Resolve the installed Dota `game/dota` directory from `DOTA_DIR` or `DOTAOSS_DOTA_PATH`.
+#[must_use]
+pub fn resolve_dota_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("DOTA_DIR") {
+        return PathBuf::from(dir);
+    }
+    let root = PathBuf::from(
+        std::env::var_os("DOTAOSS_DOTA_PATH")
+            .expect("set DOTA_DIR or DOTAOSS_DOTA_PATH to game/dota"),
+    );
+    let sub = root.join("game/dota");
+    if sub.is_dir() { sub } else { root }
+}
+
 pub struct Install([(DirSource, Vpk); 2]);
 impl Install {
     pub fn open() -> Self {
-        let dota = PathBuf::from(
-            std::env::var_os("DOTA_DIR")
-                .expect("set DOTA_DIR to game/dota for build 6997 fixtures"),
-        );
+        let dota = resolve_dota_dir();
         Self([dota.clone(), dota.join("../core")].map(|path| {
             let source = DirSource::new(path);
             let archive = Vpk::open(&source, "pak01_dir.vpk").expect("mount installed package");

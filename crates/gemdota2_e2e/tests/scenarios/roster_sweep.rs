@@ -1,4 +1,4 @@
-//! Full 128-hero E2E hydrate/pose/portrait/HUD/SoundBank sweep and real 10-hero 5v5
+//! Full 128-hero E2E runtime hydrate/pose/pick/portrait sweep and real 10-hero 5v5
 //! teamfight GPU residency & WebGPU core-limit budget stress verification.
 use dotaoss_proto::{HeroId, SlotId, UnitKind, UnitTemplateId};
 use gemdota2_anim::{
@@ -12,53 +12,52 @@ use gemdota2_assets::{
     cook::{CookOptions, HeroSelection, MapChoice},
 };
 use gemdota2_draw::{Bone, PORTABLE_MAX_BUFFER_BYTES};
-use gemdota2_engine::api::{Clock, Control, Duration, Input, Perspective, PickMesh, Tick};
+use gemdota2_engine::api::{
+    Clock, Control, Duration, Input, InstanceKey, Perspective, PickMesh, Tick,
+};
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
 use gemdota2_testkit::{
     Expected, Manual, all_hero_kits,
     capture::{cases, native::mount_pack_any},
-    expect,
+    expect, resolve_dota_dir,
 };
 use std::collections::BTreeSet;
 
 const WEBGPU_MAX_STORAGE_BINDING_BYTES: u64 = 128 << 20;
-const MAX_ANIM_BONES_LIMIT: usize = gemdota2_render::MAX_ANIM_BONES;
 
 #[derive(Debug, PartialEq, Eq)]
 struct RosterSweepSummary {
     total_heroes: usize,
-    posed_heroes: usize,
+    posed_portrait_heroes: usize,
     pickable_heroes: usize,
-    hero_icons: usize,
-    missing_ability_icons: Vec<String>,
-    heroes_with_particles: usize,
-    bones_within_limit: bool,
     mount_errors: u32,
+    rig_errors: u32,
     has_menu: bool,
-    compiled_particle_defs_ok: bool,
+    particle_defs_ok: bool,
     sound_bank_ok: bool,
     failures: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct FiveVFiveStressSummary {
-    distinct_heroes: usize,
-    visible_instances_ok: bool,
+    drawn_distinct_heroes: usize,
     particles_active: bool,
-    bex_270_bone_gpu_pose_exact: bool,
+    bex_every_sample_exact: bool,
     residency_failures: u64,
     overlay_upload_fallbacks: u64,
     particle_upload_failures: u64,
     actors_capped: u64,
     live_particle_spawn_failures: u64,
     live_particle_global_wipes: u64,
+    evicted_effects: u64,
     scene_rebuilds: u64,
     mount_errors: u32,
-    effect_stream_bounded: bool,
     anim_rebuilds_bounded: bool,
-    eval_pipeline_cached: bool,
+    eval_pipeline_compiles: u64,
+    resident_headroom_positive: bool,
+    vertex_headroom_positive: bool,
     within_webgpu_buffer_limit: bool,
     within_webgpu_storage_limit: bool,
 }
@@ -66,7 +65,7 @@ struct FiveVFiveStressSummary {
 #[test]
 fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let native = super::deterministic_capture::native_harness();
-    let dota_dir = super::deterministic_capture::resolve_dota_dir();
+    let dota_dir = resolve_dota_dir();
     let mut options = CookOptions::for_map(dota_dir, MapChoice::Dota, HeroSelection::All);
     options.tier = native.asset_tier();
     options.skip_mips = 2;
@@ -79,8 +78,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let pack_dir = super::pack_cache::ensure_dual_pack(&options);
 
     // Mount and hydrate through a real `Client` on the cached 128-hero pack (single pack
-    // residency!) to prove zero Panorama/Audio/HUD/Particle hydration errors and verify all
-    // 128 heroes directly from the client's live resident `Assets` store.
+    // residency; cook-level catalog/icon/particle/SoundBank coverage lives in `roster_audit`).
     let mut clock = Clock::new(Manual::default());
     let base = clock.now().expect("base clock");
     let mut client = gemdota2_client::Client::new(Match::network(), base, [1280, 720]);
@@ -92,29 +90,10 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let assets = app.assets().expect("mounted 128-hero assets");
     let desc = app.descriptor().expect("mounted 128-hero descriptor");
 
-    let hero_icon_ids: BTreeSet<u16> = desc
-        .hud_art
-        .heroes
-        .iter()
-        .filter(|h| {
-            h.portrait.is_some() && h.selection_portrait.is_some() && h.minimap_icon.is_some()
-        })
-        .map(|h| h.hero_id)
-        .collect();
-    let ability_icon_ids: BTreeSet<u16> = desc.hud_art.abilities.iter().map(|a| a.id).collect();
-    let particle_abilities: BTreeSet<&str> = desc
-        .ability_particles
-        .iter()
-        .map(|b| b.ability.as_str())
-        .collect();
-
     let kits = all_hero_kits();
     let mut failures = Vec::new();
-    let mut max_hero_bones = 0usize;
-    let mut posed_heroes = 0usize;
+    let mut posed_portrait_heroes = 0usize;
     let mut pickable_heroes = 0usize;
-    let mut heroes_with_particles = 0usize;
-    let mut missing_ability_icons = Vec::new();
 
     for hero_def in &kits {
         let key = hero_def.key;
@@ -125,8 +104,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: missing appearance binding in descriptor"));
             continue;
         };
-        let app_link = desc.appearances[idx].appearance;
-        let Some(app_key) = pack.key(app_link) else {
+        let Some(app_key) = pack.key(desc.appearances[idx].appearance) else {
             failures.push(format!("{key}: appearance link missing from pack"));
             continue;
         };
@@ -134,23 +112,10 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: appearance not ready in Assets"));
             continue;
         };
-        if appearance.anim.attack.point_us.is_none() || appearance.anim.casts.is_empty() {
-            failures.push(format!(
-                "{key}: incomplete AnimBindings (attack={:?}, casts={})",
-                appearance.anim.attack.point_us,
-                appearance.anim.casts.len()
-            ));
-        }
         let Some(portrait) = &appearance.portrait else {
             failures.push(format!("{key}: missing cooked Portrait framing"));
             continue;
         };
-        if portrait.activity.is_empty() || !portrait.fov.is_finite() || portrait.fov <= 0.0 {
-            failures.push(format!(
-                "{key}: invalid Portrait framing activity={:?} fov={}",
-                portrait.activity, portrait.fov
-            ));
-        }
         let Some(model_key) = pack.key(appearance.base.model) else {
             failures.push(format!("{key}: base model link missing"));
             continue;
@@ -159,26 +124,14 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: base model not ready"));
             continue;
         };
-        let Some(src_link) = model.source else {
-            failures.push(format!("{key}: base model missing SourceModel link"));
-            continue;
-        };
-        let Some(src_key) = pack.key(src_link) else {
-            failures.push(format!("{key}: base source model link missing from pack"));
+        let Some(src_key) = model.source.and_then(|s| pack.key(s)) else {
+            failures.push(format!("{key}: base source model link missing"));
             continue;
         };
         let AssetState::Ready(src) = assets.get(src_key) else {
             failures.push(format!("{key}: base source model not ready"));
             continue;
         };
-        max_hero_bones = max_hero_bones.max(model.bones.len());
-        if model.bones.is_empty() || model.bones.len() > MAX_ANIM_BONES_LIMIT {
-            failures.push(format!(
-                "{key}: invalid bone count {} (limit {MAX_ANIM_BONES_LIMIT})",
-                model.bones.len()
-            ));
-            continue;
-        }
         let Ok(res) = heatel::Resource::parse(&src.bytes) else {
             failures.push(format!("{key}: SourceModel resource parse failed"));
             continue;
@@ -196,7 +149,6 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             continue;
         }
 
-        // Verify PickMesh builds cleanly for hitbox picking.
         if let Some(template) = UnitTemplateId::of_key(key)
             && let Some(level) = model.levels().next()
             && PickMesh::from_model(
@@ -226,94 +178,68 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: PickMesh::from_model failed"));
         }
 
-        // Drive Animator + PoseSampler + Palette solver on real portrait / idle / run / attack
-        // activity and verify a valid full-skeleton skinning palette solves cleanly.
-        let mut animator = Animator::new(&graph);
-        let chosen_seq = [
-            portrait.activity.as_str(),
-            "ACT_DOTA_IDLE",
-            "ACT_DOTA_RUN",
-            "ACT_DOTA_ATTACK",
-        ]
-        .into_iter()
-        .find_map(|act_name| {
-            let act = graph.activity(act_name)?;
-            let variants = graph.variants(act)?;
-            variants
-                .iter()
-                .find(|v| v.required.is_empty())
-                .or_else(|| variants.first())
-                .map(|v| v.sequence)
-        })
-        .or_else(|| graph.sequences().next().map(|(seq, _)| seq));
+        // Strict portrait activity resolution (zero silent fallback to unrelated sequences).
+        let Some(portrait_seq) = graph
+            .activity(portrait.activity.as_str())
+            .and_then(|act| graph.variants(act))
+            .and_then(|variants| {
+                variants
+                    .iter()
+                    .find(|v| v.required.is_empty())
+                    .or_else(|| variants.first())
+                    .map(|v| v.sequence)
+            })
+        else {
+            failures.push(format!(
+                "{key}: cooked Portrait activity {:?} did not resolve in SequenceGraph",
+                portrait.activity
+            ));
+            continue;
+        };
 
-        if let Some(seq) = chosen_seq {
-            let draw_key = AnimDrawKey {
-                match_id: AnimMatchId(1),
-                perspective: AnimPerspective(0),
-                instance: AnimInstanceId(u64::from(hero_def.id.0) + 1),
-                occurrence: AnimOccurrenceId(1),
-                role: 0,
-                path: 0,
-                ordinal: 0,
-            };
-            if let Err(err) = animator.start(
-                AnimSlot::Base,
-                AnimIntent {
-                    selection: Selection::Named(seq),
-                    phase: AnimPhase::Rest,
-                    key: draw_key,
-                    timing: AnimTiming {
-                        at: AnimGameTime(0),
-                        age: Age::ZERO,
-                        rate: AnimRate::NORMAL,
-                    },
+        let mut animator = Animator::new(&graph);
+        let draw_key = AnimDrawKey {
+            match_id: AnimMatchId(1),
+            perspective: AnimPerspective(0),
+            instance: AnimInstanceId(u64::from(hero_def.id.0) + 1),
+            occurrence: AnimOccurrenceId(1),
+            role: 0,
+            path: 0,
+            ordinal: 0,
+        };
+        if let Err(err) = animator.start(
+            AnimSlot::Base,
+            AnimIntent {
+                selection: Selection::Named(portrait_seq),
+                phase: AnimPhase::Rest,
+                key: draw_key,
+                timing: AnimTiming {
+                    at: AnimGameTime(0),
+                    age: Age::ZERO,
+                    rate: AnimRate::NORMAL,
                 },
-            ) {
-                failures.push(format!("{key}: animator.start failed: {err:?}"));
-                continue;
-            }
-            let posed_ok = animator.state(AnimGameTime(350_000)).and_then(|state| {
-                let mut sampler = PoseSampler::new(&graph);
-                sampler.sample(state).ok()?;
-                let mut solver = anim_gpu::Palette::new(&graph).ok()?;
-                let solved = solver.solve(sampler.local()).ok()?;
-                Some(solved.len())
-            });
-            if posed_ok == Some(model.bones.len()) {
-                posed_heroes += 1;
-            } else {
-                failures.push(format!(
-                    "{key}: Animator+Palette solve mismatch (got {posed_ok:?}, expected {})",
-                    model.bones.len()
-                ));
-            }
+            },
+        ) {
+            failures.push(format!("{key}: animator.start failed: {err:?}"));
+            continue;
+        }
+        let posed_ok = animator.state(AnimGameTime(350_000)).and_then(|state| {
+            let mut sampler = PoseSampler::new(&graph);
+            sampler.sample(state).ok()?;
+            let mut solver = anim_gpu::Palette::new(&graph).ok()?;
+            let solved = solver.solve(sampler.local()).ok()?;
+            Some(solved.len())
+        });
+        if posed_ok == Some(model.bones.len()) {
+            posed_portrait_heroes += 1;
         } else {
             failures.push(format!(
-                "{key}: no playable animation sequence in SequenceGraph"
+                "{key}: Animator+Palette solve mismatch (got {posed_ok:?}, expected {})",
+                model.bones.len()
             ));
-        }
-
-        if !hero_icon_ids.contains(&hero_def.id.0) {
-            failures.push(format!(
-                "{key}: missing hero portrait/selection/minimap HUD icons"
-            ));
-        }
-        for &(ab_id, ab_key) in &hero_def.visible_abilities {
-            if !ability_icon_ids.contains(&ab_id.0) {
-                missing_ability_icons.push(format!("{key}:{ab_key}"));
-            }
-        }
-        if hero_def
-            .core_abilities
-            .iter()
-            .any(|ab_key| particle_abilities.contains(ab_key))
-        {
-            heroes_with_particles += 1;
         }
     }
 
-    // Verify SoundBank decodes cleanly from the 128-hero pack.
     let sound_bank_ok = desc
         .sound_bank
         .and_then(|link| pack.key(link))
@@ -321,36 +247,30 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             AssetState::Ready(blob) => gemdota2_audio::SoundBank::decode(&blob.bytes).ok(),
             _ => None,
         })
-        .is_some_and(|bank| bank.bound_abilities.len() >= 550);
+        .is_some_and(|bank| bank.bound_abilities.len() == 567);
 
     expect(
         RosterSweepSummary {
             total_heroes: kits.len(),
-            posed_heroes,
+            posed_portrait_heroes,
             pickable_heroes,
-            hero_icons: hero_icon_ids.len(),
-            missing_ability_icons,
-            heroes_with_particles,
-            bones_within_limit: max_hero_bones <= MAX_ANIM_BONES_LIMIT,
             mount_errors: mount_stats.errors.total(),
+            rig_errors: mount_stats.errors.rig,
             has_menu: mount_stats.has_menu,
-            compiled_particle_defs_ok: mount_stats.particle_defs >= 700,
+            particle_defs_ok: mount_stats.particle_defs == desc.ability_particles.len(),
             sound_bank_ok,
             failures,
         },
         Expected::contract(
-            "all 128/128 Dota 7.42a heroes hydrate, pose, build PickMesh, frame 3D portraits, bind HUD hero & ability icons, compile particles, and decode SoundBank with zero errors",
+            "all 128/128 Dota 7.42a heroes hydrate in Client with 0 errors, resolve their cooked Portrait activity without fallback, solve full-skeleton Animator+Palette poses, build PickMesh, compile every cooked ability particle, and decode SoundBank",
             RosterSweepSummary {
                 total_heroes: 128,
-                posed_heroes: 128,
+                posed_portrait_heroes: 128,
                 pickable_heroes: 128,
-                hero_icons: 128,
-                missing_ability_icons: Vec::new(),
-                heroes_with_particles: 128,
-                bones_within_limit: true,
                 mount_errors: 0,
+                rig_errors: 0,
                 has_menu: true,
-                compiled_particle_defs_ok: true,
+                particle_defs_ok: true,
                 sound_bank_ok: true,
                 failures: Vec::new(),
             },
@@ -414,11 +334,10 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
     presenter.center_on_hero(t);
 
     let frame_step = Duration::from_nanos(16_666_667);
-    let mut max_visible_instances = 0usize;
     let mut max_particles = 0usize;
-    let mut max_active_effects = 0usize;
-    let mut saw_bex_270_bone_gpu_pose = false;
-    let mut distinct_heroes_observed = BTreeSet::new();
+    let mut bex_samples_checked = 0usize;
+    let mut bex_samples_exact = 0usize;
+    let mut drawn_heroes_observed = BTreeSet::new();
 
     for frame in 0..90u32 {
         // Rotate focus across diverse heroes (Bex 270-bone, Void Spirit 164-bone wearable,
@@ -443,30 +362,45 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
         presenter
             .present(t, &target_view)
             .expect("present 5v5 teamfight frame");
-        max_active_effects = max_active_effects.max(presenter.client().active_effect_count());
 
         if frame.is_multiple_of(10) || frame == 24 || frame == 89 {
             let snap = pollster::block_on(presenter.snapshot(&target)).expect("5v5 GPU snapshot");
-            let visible: usize = snap.draws.iter().map(|d| d.visible.len()).sum();
-            max_visible_instances = max_visible_instances.max(visible);
             max_particles = max_particles.max(snap.particles.len());
+            let drawn_slots: BTreeSet<u32> = snap
+                .draws
+                .iter()
+                .filter(|d| !d.shadow)
+                .flat_map(|d| d.visible.iter().map(|v| v[0]))
+                .collect();
             if let Some(view) = presenter.world_view(t) {
                 for unit in &view.units {
-                    if unit.kind == UnitKind::Hero
-                        && let Some(hid) = unit.hero
+                    if unit.kind != UnitKind::Hero {
+                        continue;
+                    }
+                    let key = InstanceKey {
+                        slot: unit.id.idx,
+                        generation: unit.id.generation,
+                    };
+                    if let Some(hid) = unit.hero
+                        && presenter
+                            .drawn_instance_slot(key)
+                            .is_some_and(|slot| drawn_slots.contains(&slot))
                     {
-                        distinct_heroes_observed.insert(hid);
+                        drawn_heroes_observed.insert(hid);
                     }
                     if unit.hero == Some(HeroId::BEX)
                         && let Some(palette) = presenter.actor_pose_palette(unit.id)
-                        && palette.len() == 270
-                        && palette.iter().any(|b| *b != Bone::IDENTITY)
-                        && snap
-                            .palettes
-                            .windows(palette.len())
-                            .any(|w| w == palette.as_slice())
                     {
-                        saw_bex_270_bone_gpu_pose = true;
+                        bex_samples_checked += 1;
+                        if palette.len() == 270
+                            && palette.iter().any(|b| *b != Bone::IDENTITY)
+                            && snap
+                                .palettes
+                                .windows(palette.len())
+                                .any(|w| w == palette.as_slice())
+                        {
+                            bex_samples_exact += 1;
+                        }
                     }
                 }
             }
@@ -478,58 +412,68 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
     let max_buf = presenter.gpu_max_buffer_bytes();
     let max_storage = presenter.gpu_max_storage_binding_bytes();
     let resident_bytes = presenter.gpu_resident_bytes();
+    let resident_remaining = presenter.gpu_resident_remaining_bytes();
+    let vertex_used = presenter.gpu_vertex_used_bytes();
+    let vertex_remaining = presenter.gpu_vertex_remaining_bytes();
     eprintln!(
-        "5V5_STRESS: heroes={} visible={} max_particles={} active_effects_peak={} scene_rebuilds={} anim_rebuilds={} eval_compiles={} resident_mib={} max_buf_mib={} max_storage_mib={}",
-        distinct_heroes_observed.len(),
-        max_visible_instances,
+        "5V5_STRESS: drawn_heroes={} max_particles={} bex_exact={}/{} evicted_fx={} scene_rebuilds={} anim_rebuilds={} eval_compiles={} resident_mib={} resident_free_mib={} vertex_used_mib={} vertex_free_kib={} max_buf_mib={} max_storage_mib={}",
+        drawn_heroes_observed.len(),
         max_particles,
-        max_active_effects,
+        bex_samples_exact,
+        bex_samples_checked,
+        presenter.client().evicted_effects(),
         presenter.scene_rebuild_count(),
         presenter.anim_program_rebuild_count(),
         presenter.particle_eval_pipeline_compiles(),
         resident_bytes >> 20,
+        resident_remaining >> 20,
+        vertex_used >> 20,
+        vertex_remaining >> 10,
         max_buf >> 20,
         max_storage >> 20,
     );
 
     expect(
         FiveVFiveStressSummary {
-            distinct_heroes: distinct_heroes_observed.len(),
-            visible_instances_ok: max_visible_instances >= 10,
+            drawn_distinct_heroes: drawn_heroes_observed.len(),
             particles_active: max_particles > 0,
-            bex_270_bone_gpu_pose_exact: saw_bex_270_bone_gpu_pose,
+            bex_every_sample_exact: bex_samples_checked > 0
+                && bex_samples_exact == bex_samples_checked,
             residency_failures: presenter.residency_failures(),
             overlay_upload_fallbacks: presenter.overlay_upload_fallbacks(),
             particle_upload_failures: presenter.particle_upload_failures(),
             actors_capped: presenter.actors_capped(),
             live_particle_spawn_failures: presenter.live_particle_spawn_failures(),
             live_particle_global_wipes: presenter.live_particle_global_wipes(),
+            evicted_effects: presenter.client().evicted_effects(),
             scene_rebuilds: presenter.scene_rebuild_count(),
             mount_errors,
-            effect_stream_bounded: max_active_effects <= 48,
-            anim_rebuilds_bounded: presenter.anim_program_rebuild_count() <= 96,
-            eval_pipeline_cached: presenter.particle_eval_pipeline_compiles() <= 1,
+            anim_rebuilds_bounded: presenter.anim_program_rebuild_count() <= 50,
+            eval_pipeline_compiles: presenter.particle_eval_pipeline_compiles(),
+            resident_headroom_positive: resident_remaining > 0,
+            vertex_headroom_positive: vertex_remaining > 0,
             within_webgpu_buffer_limit: max_buf <= PORTABLE_MAX_BUFFER_BYTES,
             within_webgpu_storage_limit: max_storage <= WEBGPU_MAX_STORAGE_BINDING_BYTES,
         },
         Expected::contract(
-            "10-hero 5v5 teamfight renders all 10 heroes (including 270-bone Bex bit-exact on GPU) + casts/projectiles/illusions/creeps/wards with 0 residency failures, 0 errors, 0 bone overflows, 0 mid-match rebuilds, 0 LiveParticleEngine global wipes, bounded EffectStream & anim rebuilds, and buffers within WebGPU core limits (256 MiB / 128 MiB)",
+            "10-hero 5v5 teamfight actually draws all 10 distinct heroes (with every sampled 270-bone Bex GPU palette bit-exact) + casts/projectiles/illusions/creeps/wards with 0 failures/evictions/wipes, 1 scene rebuild, <= 50 anim rebuilds, 1 eval compile, positive resident & vertex headroom, and all buffers within WebGPU core limits (256 MiB / 128 MiB)",
             FiveVFiveStressSummary {
-                distinct_heroes: 10,
-                visible_instances_ok: true,
+                drawn_distinct_heroes: 10,
                 particles_active: true,
-                bex_270_bone_gpu_pose_exact: true,
+                bex_every_sample_exact: true,
                 residency_failures: 0,
                 overlay_upload_fallbacks: 0,
                 particle_upload_failures: 0,
                 actors_capped: 0,
                 live_particle_spawn_failures: 0,
                 live_particle_global_wipes: 0,
+                evicted_effects: 0,
                 scene_rebuilds: 1,
                 mount_errors: 0,
-                effect_stream_bounded: true,
                 anim_rebuilds_bounded: true,
-                eval_pipeline_cached: true,
+                eval_pipeline_compiles: 1,
+                resident_headroom_positive: true,
+                vertex_headroom_positive: true,
                 within_webgpu_buffer_limit: true,
                 within_webgpu_storage_limit: true,
             },

@@ -4249,14 +4249,14 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
         if s <= 0.04045 {
             s / 12.92
         } else {
-            ((s + 0.055) / 1.055).powf(2.4)
+            libm::powf((s + 0.055) / 1.055, 2.4)
         }
     };
     let linear_to_srgb = |l: f32| -> u8 {
         let s = if l <= 0.0031308 {
             l * 12.92
         } else {
-            1.055 * l.powf(1.0 / 2.4) - 0.055
+            1.055 * libm::powf(l, 1.0 / 2.4) - 0.055
         };
         (s.clamp(0.0, 1.0) * 255.0).round() as u8
     };

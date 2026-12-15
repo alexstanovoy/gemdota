@@ -376,7 +376,9 @@ impl Evaluator {
             self.buffers = new_buffers;
             self.bind = self.buffers.bind(&self.device, &self.pipeline);
             self.row_capacity = new_rows;
-        } else if new_cmds > cmd_cap && projected_buffer_bytes(self.row_capacity, new_cmds) > max_bytes {
+        } else if new_cmds > cmd_cap
+            && projected_buffer_bytes(self.row_capacity, new_cmds) > max_bytes
+        {
             return Err(Error::Capacity);
         }
         self.effects.push(CpuParticleSim::start(
@@ -552,7 +554,9 @@ impl Evaluator {
             .saturating_sub(self.buffers.commands.size());
         let affordable_cmds =
             (max_bytes.saturating_sub(non_cmd_bytes) / size_of::<Command>() as u64) as usize;
-        let effective_cmd_cap = self.command_budget.min(affordable_cmds.max(current_cmd_cap));
+        let effective_cmd_cap = self
+            .command_budget
+            .min(affordable_cmds.max(current_cmd_cap));
         let mut available = self.command_budget;
         let mut required_total = 0usize;
         for ((effect, limit), &pending) in self

@@ -10,11 +10,20 @@ mod templates;
 mod textures;
 
 use gemdota2_assets::cook::{Catalog, Cosmetics, Install};
-use std::sync::OnceLock;
+use std::{path::PathBuf, sync::OnceLock};
+
+fn dota_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("DOTA_DIR") {
+        return PathBuf::from(dir);
+    }
+    let root = PathBuf::from(std::env::var_os("DOTAOSS_DOTA_PATH").expect("set DOTA_DIR"));
+    let sub = root.join("game/dota");
+    if sub.is_dir() { sub } else { root }
+}
 
 fn install() -> &'static Install {
     static DATA: OnceLock<Install> = OnceLock::new();
-    DATA.get_or_init(|| Install::open(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR")).unwrap())
+    DATA.get_or_init(|| Install::open(dota_dir()).unwrap())
 }
 
 fn catalog() -> &'static Catalog {

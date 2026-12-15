@@ -96,6 +96,17 @@ impl State {
         Ok((pool.palette + id.slot * pool.bones, pool.bones))
     }
 
+    #[cfg(feature = "snapshot")]
+    pub fn instance_slot(&self, id: InstanceId) -> Option<u32> {
+        let pool = self
+            .pools
+            .get(id.model.get() as usize)
+            .filter(|pool| id.slot < pool.count)?;
+        let global = pool.first + id.slot;
+        let life = self.life[global as usize];
+        (life.live && life.generation == Some(id.generation)).then_some(global)
+    }
+
     pub fn restore_palette(&mut self, id: InstanceId) {
         let pool = self.pools[id.model.get() as usize];
         self.dirty_palettes[(pool.first + id.slot) as usize] = true;

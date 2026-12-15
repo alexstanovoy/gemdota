@@ -1,11 +1,15 @@
-use dotaoss_proto::{AbilityId, UnitTemplateId};
+use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
-    AssetState, Assets, Epoch, Pack, Tier,
-    cook::{CookOptions, HeroSelection, MapChoice, Plan, cook_pack, model},
+    AssetState, Assets, Cache, Descriptor, Epoch, Pack, Tier,
+    cook::{
+        CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits,
+        cook_cache_key_hex, cook_pack, model,
+    },
     texture::Class,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::PathBuf,
 };
 
@@ -112,20 +116,20 @@ fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_ico
         }
     }
 
-    assert!(
-        max_hero_bones == 270,
-        "expected Dota 7029 max hero bone count == 270 (Bex), got {max_hero_bones}"
+    assert_eq!(
+        max_hero_bones, 270,
+        "expected Dota 7029 max hero bones == 270 (Bex)"
     );
-    assert!(
-        total_wearables >= 580,
-        "expected >= 580 default wearables across 128 heroes, got {total_wearables}"
+    assert_eq!(
+        total_wearables, 583,
+        "expected 583 default wearables across 128 heroes"
     );
-    assert!(
-        max_wearable_bones <= 256,
-        "unexpected wearable bone count {max_wearable_bones}"
+    assert_eq!(
+        max_wearable_bones, 164,
+        "expected max wearable bones == 164 (Void Spirit)"
     );
 
-    // Core map entities (`UnitTemplateId` excluding the two map-entity fountain triggers).
+    // Core map entities (`UnitTemplateId` excluding the two non-rendered map-entity fountain triggers).
     let mut core_units_checked = 0usize;
     let mut max_unit_bones = 0usize;
     for tid in UnitTemplateId::all() {
@@ -158,28 +162,95 @@ fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_ico
         max_unit_bones = max_unit_bones.max(cooked.bones.len());
         core_units_checked += 1;
     }
-    assert!(
-        core_units_checked >= 320,
-        "expected >= 320 core unit templates verified, got {core_units_checked}"
+    assert_eq!(
+        core_units_checked, 328,
+        "expected 328 core unit templates verified"
     );
     println!(
         "128-hero & core unit audit OK: 128 heroes, {total_wearables} wearables (max_hero_bones={max_hero_bones}, max_wearable_bones={max_wearable_bones}), {core_units_checked} core unit templates (max_unit_bones={max_unit_bones})"
     );
 }
 
-fn resolve_dota_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("DOTA_DIR") {
-        return PathBuf::from(dir);
+fn open_or_cook_audit_pack(
+    opts: &CookOptions,
+) -> (Descriptor, Pack, Option<Cache>, Option<Vec<Vec<u8>>>) {
+    if let Some(cache_root) = std::env::var_os("GEMDOTA_PACK_CACHE").filter(|v| !v.is_empty())
+        && let Ok(key_hex) = cook_cache_key_hex(opts)
+    {
+        let entry_dir = PathBuf::from(&cache_root).join(".audit").join(&key_hex);
+        let ready = entry_dir.join(".ready");
+        if ready.is_file() {
+            let cache = Cache::new(&entry_dir);
+            if let Ok((desc, pack)) = cache.open_descriptor() {
+                return (desc, pack, Some(cache), None);
+            }
+        }
+        let report = cook_pack(opts).expect("cook_pack for all 128 heroes");
+        let tmp_dir = PathBuf::from(&cache_root)
+            .join(".audit")
+            .join(format!(".tmp-{key_hex}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&tmp_dir));
+        if fs::create_dir_all(&tmp_dir).is_ok() {
+            let tmp_cache = Cache::new(&tmp_dir);
+            if tmp_cache
+                .store(report.cooked.identity, &report.cooked.bytes)
+                .is_ok()
+                && tmp_cache.store_descriptor(&report.descriptor).is_ok()
+                && fs::write(tmp_dir.join(".ready"), format!("{key_hex}\n")).is_ok()
+            {
+                drop(fs::rename(&tmp_dir, &entry_dir));
+            }
+            drop(fs::remove_dir_all(&tmp_dir));
+        }
+        let pack =
+            Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open pack");
+        return (
+            report.descriptor,
+            pack,
+            None,
+            Some(report.cooked.bytes.shards),
+        );
     }
-    let root = PathBuf::from(std::env::var_os("DOTAOSS_DOTA_PATH").expect("DOTA_DIR"));
-    let sub = root.join("game/dota");
-    if sub.is_dir() { sub } else { root }
+    let report = cook_pack(opts).expect("cook_pack for all 128 heroes");
+    let pack = Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open pack");
+    (
+        report.descriptor,
+        pack,
+        None,
+        Some(report.cooked.bytes.shards),
+    )
+}
+
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let (mut i, mut j, mut edits) = (0usize, 0usize, 0u8);
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if short.len() == long.len() {
+                i += 1;
+                j += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    true
 }
 
 #[test]
 fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
-    let dota_dir = resolve_dota_dir();
-    let mut opts = CookOptions::for_map(dota_dir, MapChoice::Dota, HeroSelection::All);
+    let mut opts = CookOptions::for_map(super::dota_dir(), MapChoice::Dota, HeroSelection::All);
     opts.skip_mips = 2;
     opts.include_world = false;
     opts.include_all_units = true;
@@ -187,19 +258,13 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     opts.include_particles = true;
     opts.include_audio = true;
 
-    let report = cook_pack(&opts).expect("cook_pack for all 128 heroes");
-    assert_eq!(report.hero_count, 128, "expected 128 cooked heroes");
-    assert!(
-        report.unit_count >= 190,
-        "expected >= 190 cooked non-hero unit templates, got {}",
-        report.unit_count
-    );
+    let (descriptor, pack, cache, mem_shards) = open_or_cook_audit_pack(&opts);
     assert_eq!(
-        report.descriptor.hud_art.heroes.len(),
+        descriptor.hud_art.heroes.len(),
         128,
         "expected all 128 heroes in HudArt"
     );
-    for h in &report.descriptor.hud_art.heroes {
+    for h in &descriptor.hud_art.heroes {
         assert!(
             h.portrait.is_some() && h.selection_portrait.is_some() && h.minimap_icon.is_some(),
             "incomplete hero HUD icons for HeroId({})",
@@ -207,156 +272,195 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         );
     }
 
-    // Verify ZERO missing icons across every slotted, innate, scepter, and shard ability of all 128 heroes!
-    let icon_ids: BTreeSet<u16> = report
-        .descriptor
-        .hud_art
-        .abilities
-        .iter()
-        .map(|a| a.id)
-        .collect();
+    let kits = all_hero_kits();
+    let icon_ids: BTreeSet<u16> = descriptor.hud_art.abilities.iter().map(|a| a.id).collect();
     let mut missing_hero_ability_icons = Vec::new();
-    for hero_def in &dotaoss_core::HEROES {
-        let mut kit = BTreeSet::new();
-        for &ab in hero_def.abilities.iter().chain(&hero_def.innate) {
-            kit.insert(ab);
-        }
-        if let Some(hdata) = dotaoss_core::hero_data(hero_def.id) {
-            for &key in hdata.abilities.iter().chain(hdata.script_slots) {
-                if key.is_empty() || key == "generic_hidden" || key.starts_with("special_bonus_") {
-                    continue;
-                }
-                if let Some(ab_id) = AbilityId::from_key(key) {
-                    kit.insert(ab_id);
-                }
-            }
-        }
-        for ab_id in kit {
-            let Some(ab_def) = dotaoss_core::ability_def(ab_id) else {
-                continue;
-            };
-            if ab_def.retired
-                || (ab_def.hidden
-                    && !ab_def.granted_by_scepter
-                    && !ab_def.granted_by_shard
-                    && !ab_def.innate)
-            {
-                continue;
-            }
+    let mut ability_owner: BTreeMap<&str, &str> = BTreeMap::new();
+    for kit in &kits {
+        for &(ab_id, ab_key) in &kit.visible_abilities {
             if !icon_ids.contains(&ab_id.0) {
-                missing_hero_ability_icons.push((hero_def.key, ab_def.key));
+                missing_hero_ability_icons.push((kit.key, ab_key));
             }
+        }
+        for &ab_key in &kit.core_abilities {
+            ability_owner.entry(ab_key).or_insert(kit.key);
         }
     }
     assert!(
         missing_hero_ability_icons.is_empty(),
-        "missing cooked HUD icons for {} hero abilities: {:?}",
-        missing_hero_ability_icons.len(),
-        missing_hero_ability_icons
+        "missing cooked HUD icons for {} hero abilities: {missing_hero_ability_icons:?}",
+        missing_hero_ability_icons.len()
     );
 
-    // Check per-hero particle binding coverage (including the 10 heroes with non-verbatim particle dirs!).
+    // Verify per-hero particle coverage AND enforce that EVERY bound particle shares an
+    // ability-specific word (or exact match) and ownerless abilities never bind hero effects.
+    let hero_prefixes: Vec<(String, String, &'static str)> = kits
+        .iter()
+        .filter_map(|kit| {
+            let short = kit.key.split_once("_hero_")?.1.to_ascii_lowercase();
+            let compact = short.replace('_', "");
+            Some((format!("{short}_"), format!("{compact}_"), kit.key))
+        })
+        .collect();
+    let owner_of = |ab: &str| -> Option<&str> {
+        ability_owner.get(ab).copied().or_else(|| {
+            hero_prefixes
+                .iter()
+                .find(|(p, c, _)| ab.starts_with(p.as_str()) || ab.starts_with(c.as_str()))
+                .map(|(_, _, key)| *key)
+        })
+    };
     let mut particles_by_ability: BTreeMap<&str, &str> = BTreeMap::new();
-    for b in &report.descriptor.ability_particles {
+    let mut bad_bindings = Vec::new();
+    for b in &descriptor.ability_particles {
         particles_by_ability.insert(b.ability.as_str(), b.path.as_str());
-    }
-    let mut heroes_with_particles = 0usize;
-    let mut heroes_without_particles = Vec::new();
-    for hero_def in &dotaoss_core::HEROES {
-        let has_any = hero_def
-            .abilities
-            .iter()
-            .filter_map(|&id| dotaoss_core::ability_def(id))
-            .any(|ab| particles_by_ability.contains_key(ab.key));
-        if has_any {
-            heroes_with_particles += 1;
-        } else {
-            heroes_without_particles.push(hero_def.key);
+        let owner = owner_of(&b.ability);
+        if owner.is_none() && !b.path.starts_with("particles/neutral_fx/") {
+            bad_bindings.push(format!(
+                "ownerless ability {} bound outside particles/neutral_fx/: {}",
+                b.ability, b.path
+            ));
+            continue;
+        }
+        let words = ability_specific_words(&b.ability, owner);
+        let lower = b.path.to_ascii_lowercase();
+        let file = lower.rsplit('/').next().unwrap_or(&lower);
+        let stem = file
+            .strip_suffix(".vpcf_c")
+            .or_else(|| file.strip_suffix(".vpcf"))
+            .unwrap_or(file);
+        let tokens: Vec<&str> = stem.split('_').filter(|t| !t.is_empty()).collect();
+        let compact = b.ability.to_ascii_lowercase().replace('_', "");
+        let file_compact = stem.replace('_', "");
+        let exact =
+            stem.contains(&b.ability.to_ascii_lowercase()) || file_compact.contains(&compact);
+        let shares_word = exact
+            || words.iter().any(|w| {
+                stem.contains(w.as_str())
+                    || (owner.is_some()
+                        && w.len() >= 5
+                        && tokens
+                            .iter()
+                            .any(|&t| t.len() >= 5 && within_one_edit(w, t)))
+            });
+        if !shares_word {
+            bad_bindings.push(format!(
+                "{} (owner={owner:?}, words={words:?}) -> {}",
+                b.ability, b.path
+            ));
         }
     }
-    assert_eq!(
-        heroes_with_particles, 128,
-        "expected all 128/128 heroes with bound ability particles, got {heroes_with_particles}/128 (without: {heroes_without_particles:?})"
+    assert!(
+        bad_bindings.is_empty(),
+        "found {} unrelated ability->particle bindings: {:?}",
+        bad_bindings.len(),
+        &bad_bindings[..bad_bindings.len().min(20)]
     );
-    // Explicitly check heroes whose particle dirs differ from `hero_<short>` now resolve real particles.
-    for expected_ab in [
-        "drow_ranger_frost_arrows",
-        "crystal_maiden_crystal_nova",
-        "witch_doctor_paralyzing_cask",
-        "sandking_burrowstrike",
-        "storm_spirit_static_remnant",
-        "vengefulspirit_magic_missile",
-        "naga_siren_mirror_image",
-        "abyssal_underlord_firestorm",
-        "axe_berserkers_call",
-        "invoker_sun_strike",
-    ] {
+
+    let heroes_without_particles: Vec<&str> = kits
+        .iter()
+        .filter(|kit| {
+            !kit.core_abilities
+                .iter()
+                .any(|ab_key| particles_by_ability.contains_key(ab_key))
+        })
+        .map(|kit| kit.key)
+        .collect();
+    assert!(
+        heroes_without_particles.is_empty(),
+        "expected all 128/128 heroes with bound ability particles, missing: {heroes_without_particles:?}"
+    );
+
+    // Regression pins from P1-1: verify exact non-hero-word matching, exact > children ranking,
+    // and neutral_fx isolation.
+    let cm_frostbite = particles_by_ability
+        .get("crystal_maiden_frostbite")
+        .copied()
+        .expect("crystal_maiden_frostbite particle");
+    assert!(
+        cm_frostbite.contains("frostbite") && !cm_frostbite.contains("clone"),
+        "crystal_maiden_frostbite bound wrong effect: {cm_frostbite}"
+    );
+    let pl_doppelwalk = particles_by_ability
+        .get("phantom_lancer_doppelwalk")
+        .copied()
+        .expect("phantom_lancer_doppelwalk particle");
+    assert!(
+        pl_doppelwalk.contains("doppelwalk") && !pl_doppelwalk.contains("death"),
+        "phantom_lancer_doppelwalk bound wrong effect: {pl_doppelwalk}"
+    );
+    let harpy_lightning = particles_by_ability
+        .get("harpy_storm_chain_lightning")
+        .copied()
+        .expect("harpy_storm_chain_lightning particle");
+    assert!(
+        harpy_lightning.starts_with("particles/neutral_fx/harpy_chain_lightning"),
+        "harpy_storm_chain_lightning must bind neutral_fx, got: {harpy_lightning}"
+    );
+    if let Some(stomp) = particles_by_ability.get("spawnlord_master_stomp") {
         assert!(
-            particles_by_ability.contains_key(expected_ab),
-            "expected cooked ability particle for {expected_ab}"
+            stomp.starts_with("particles/neutral_fx/"),
+            "spawnlord_master_stomp must never bind a hero effect, got: {stomp}"
         );
     }
 
-    // Verify SoundBank decodes cleanly and binds hero cast, attack, and death triggers across the 128 roster!
-    let pack = Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open pack");
+    // Verify SoundBank decodes cleanly with exact Dota 7029 hero attack/death/cast counts.
     let mut assets = Assets::new(&pack, Epoch::new(1));
-    let bank_link = report
-        .descriptor
-        .sound_bank
-        .expect("cooked SoundBank must exist");
+    let bank_link = descriptor.sound_bank.expect("cooked SoundBank must exist");
     let bank_key = pack.key(bank_link).expect("bank key");
     let req = pack.request(bank_key, assets.epoch()).expect("bank req");
-    assets
-        .publish(
-            pack.decode(req, &report.cooked.bytes.shards[req.ordinal()])
-                .expect("decode bank shard"),
-        )
-        .expect("publish bank shard");
+    let completion = match (&cache, &mem_shards) {
+        (Some(c), _) => c.load(&pack, req).expect("load cached SoundBank shard"),
+        (_, Some(shards)) => pack
+            .decode(req, &shards[req.ordinal()])
+            .expect("decode SoundBank shard"),
+        _ => unreachable!(),
+    };
+    assets.publish(completion).expect("publish SoundBank shard");
     let AssetState::Ready(bank_blob) = assets.get(bank_key) else {
         panic!("SoundBank not ready");
     };
     let bank = gemdota2_audio::SoundBank::decode(&bank_blob.bytes).expect("decode SoundBank");
-    let mut attack_heroes = 0usize;
-    let mut death_heroes = 0usize;
-    for hero_def in &dotaoss_core::HEROES {
-        if bank
-            .bindings
-            .events(gemdota2_audio::Trigger::AttackLaunched, hero_def.key)
-            .next()
-            .is_some()
-        {
-            attack_heroes += 1;
-        }
-        if bank
-            .bindings
-            .events(gemdota2_audio::Trigger::Death, hero_def.key)
-            .next()
-            .is_some()
-        {
-            death_heroes += 1;
-        }
-    }
-    assert!(
-        bank.bound_abilities.len() >= 550,
-        "expected >= 550 bound ability cast sounds, got {}",
-        bank.bound_abilities.len()
+    let missing_attack: Vec<&str> = dotaoss_core::HEROES
+        .iter()
+        .filter(|h| {
+            bank.bindings
+                .events(gemdota2_audio::Trigger::AttackLaunched, h.key)
+                .next()
+                .is_none()
+        })
+        .map(|h| h.key)
+        .collect();
+    let missing_death: Vec<&str> = dotaoss_core::HEROES
+        .iter()
+        .filter(|h| {
+            bank.bindings
+                .events(gemdota2_audio::Trigger::Death, h.key)
+                .next()
+                .is_none()
+        })
+        .map(|h| h.key)
+        .collect();
+    assert_eq!(
+        bank.bound_abilities.len(),
+        567,
+        "expected exact 567 bound ability cast sounds in Dota 7029 SoundBank"
     );
-    assert!(
-        attack_heroes >= 125,
-        "expected >= 125/128 heroes with AttackLaunched sound bindings in SoundBank, got {attack_heroes}"
+    assert_eq!(
+        missing_attack,
+        vec!["npc_dota_hero_huskar", "npc_dota_hero_troll_warlord"],
+        "expected exact 126/128 heroes with AttackLaunched bindings in Dota 7029"
     );
-    assert!(
-        death_heroes >= 90,
-        "expected >= 90/128 heroes with Death sound bindings in SoundBank, got {death_heroes}"
+    assert_eq!(
+        128 - missing_death.len(),
+        96,
+        "expected exact 96/128 heroes with Death bindings (32 heroes lack .Death in 7029; missing={})",
+        missing_death.len()
     );
     println!(
-        "128-hero cook_pack OK: raw={} MiB, entries={}, heroes={}, units={}, ability_icons={}, ability_particles={} ({heroes_with_particles}/128 heroes, without={heroes_without_particles:?}), sound_bank(cast_abilities={}, attack_heroes={attack_heroes}/128, death_heroes={death_heroes}/128, clips={})",
-        report.raw_bytes >> 20,
-        report.total_entries,
-        report.hero_count,
-        report.unit_count,
-        report.descriptor.hud_art.abilities.len(),
-        report.descriptor.ability_particles.len(),
+        "128-hero cook_pack OK: heroes=128, ability_icons={}, ability_particles={} (128/128 heroes), sound_bank(cast_abilities={}, attack_heroes=126/128 [missing={missing_attack:?}], death_heroes=96/128, clips={})",
+        descriptor.hud_art.abilities.len(),
+        descriptor.ability_particles.len(),
         bank.bound_abilities.len(),
         bank.catalog.clips().len(),
     );

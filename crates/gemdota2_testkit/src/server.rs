@@ -159,31 +159,18 @@ impl Server {
         }
     }
 
-    pub fn playing(&self, heroes: [dotaoss_proto::HeroId; 2]) -> [Client; 2] {
+    pub fn playing<const N: usize>(&self, heroes: [dotaoss_proto::HeroId; N]) -> [Client; N] {
         use gemdota2_engine::api::Phase;
-        let mut left = self.connect("left");
-        left.until("first player seated", |app| {
-            app.lobby().slot == Some(dotaoss_proto::SlotId(0))
-        });
-        let right = self.connect("right");
-        let mut clients = [left, right];
-        for (client, pick) in clients.iter_mut().zip(heroes) {
-            client.until("selection", |app| app.phase() == Phase::Selecting);
-            client.act(Input::LockIn(pick));
-        }
-        for client in &mut clients {
-            client.until("opening record", |app| app.phase() == Phase::Playing);
-        }
-        clients
-    }
-
-    pub fn playing_ten(&self, heroes: [dotaoss_proto::HeroId; 10]) -> Vec<Client> {
-        use gemdota2_engine::api::Phase;
-        let mut clients = Vec::with_capacity(10);
-        for slot in 0..10u8 {
-            let mut client = self.connect(&format!("player{slot}"));
+        let mut clients = Vec::with_capacity(N);
+        for slot in 0..N {
+            let name = match (N, slot) {
+                (2, 0) => "left".to_owned(),
+                (2, 1) => "right".to_owned(),
+                _ => format!("player{slot}"),
+            };
+            let mut client = self.connect(&name);
             client.until("player seated", |app| {
-                app.lobby().slot == Some(dotaoss_proto::SlotId(slot))
+                app.lobby().slot == Some(dotaoss_proto::SlotId(slot as u8))
             });
             clients.push(client);
         }
@@ -195,6 +182,8 @@ impl Server {
             client.until("opening record", |app| app.phase() == Phase::Playing);
         }
         clients
+            .try_into()
+            .unwrap_or_else(|_| panic!("expected {N} connected clients"))
     }
 
     pub fn connect(&self, name: &str) -> Client {
@@ -295,65 +284,6 @@ fn solo_options() -> ServerOpts {
 
 pub fn all_hero_ids() -> Vec<dotaoss_proto::HeroId> {
     dotaoss_core::HEROES.iter().map(|h| h.id).collect()
-}
-
-pub struct HeroKitInfo {
-    pub id: dotaoss_proto::HeroId,
-    pub key: &'static str,
-    pub visible_abilities: Vec<(dotaoss_proto::AbilityId, &'static str)>,
-    pub core_abilities: Vec<&'static str>,
-}
-
-pub fn all_hero_kits() -> Vec<HeroKitInfo> {
-    use std::collections::BTreeSet;
-    dotaoss_core::HEROES
-        .iter()
-        .map(|hero_def| {
-            let mut kit = BTreeSet::new();
-            for &ab in hero_def.abilities.iter().chain(&hero_def.innate) {
-                kit.insert(ab);
-            }
-            if let Some(hdata) = dotaoss_core::hero_data(hero_def.id) {
-                for &ab_key in hdata.abilities.iter().chain(hdata.script_slots) {
-                    if ab_key.is_empty()
-                        || ab_key == "generic_hidden"
-                        || ab_key.starts_with("special_bonus_")
-                    {
-                        continue;
-                    }
-                    if let Some(ab_id) = dotaoss_proto::AbilityId::from_key(ab_key) {
-                        kit.insert(ab_id);
-                    }
-                }
-            }
-            let visible_abilities = kit
-                .into_iter()
-                .filter_map(|ab_id| {
-                    let ab_def = dotaoss_core::ability_def(ab_id)?;
-                    if ab_def.retired
-                        || (ab_def.hidden
-                            && !ab_def.granted_by_scepter
-                            && !ab_def.granted_by_shard
-                            && !ab_def.innate)
-                    {
-                        return None;
-                    }
-                    Some((ab_id, ab_def.key))
-                })
-                .collect();
-            let core_abilities = hero_def
-                .abilities
-                .iter()
-                .filter_map(|&id| dotaoss_core::ability_def(id).map(|d| d.key))
-                .collect();
-            HeroKitInfo {
-                id: hero_def.id,
-                key: hero_def.key,
-                visible_abilities,
-                core_abilities,
-            }
-        })
-        .collect()
 }
 
 pub struct RawWire {

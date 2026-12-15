@@ -769,9 +769,9 @@ impl Presenter {
 
     #[must_use]
     pub fn gpu_resident_remaining_bytes(&self) -> u64 {
-        self.scene
-            .as_ref()
-            .map_or(self.gpu_max_bytes, |s| s.renderer.resident_remaining_bytes())
+        self.scene.as_ref().map_or(self.gpu_max_bytes, |s| {
+            s.renderer.resident_remaining_bytes()
+        })
     }
 
     #[must_use]
@@ -783,10 +783,11 @@ impl Presenter {
 
     #[must_use]
     pub fn gpu_vertex_remaining_bytes(&self) -> u64 {
-        self.scene.as_ref().map_or(
-            gemdota2_draw::PORTABLE_MAX_BUFFER_BYTES,
-            |s| s.renderer.vertex_remaining_bytes(),
-        )
+        self.scene
+            .as_ref()
+            .map_or(gemdota2_draw::PORTABLE_MAX_BUFFER_BYTES, |s| {
+                s.renderer.vertex_remaining_bytes()
+            })
     }
 
     #[must_use]
@@ -823,6 +824,14 @@ impl Presenter {
     #[must_use]
     pub fn actor_pose_palette(&self, id: dotaoss_proto::EntityId) -> Option<Vec<Bone>> {
         self.client.actor_pose_palette(id)
+    }
+
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn drawn_instance_slot(&self, key: gemdota2_engine::api::InstanceKey) -> Option<u32> {
+        let scene = self.scene.as_ref()?;
+        let id = scene.projection.instance_id_for_part(false, key, 0)?;
+        scene.renderer.instance_slot(id)
     }
 
     #[must_use]
@@ -1240,10 +1249,11 @@ impl Presenter {
             });
         }
         let mut used_per_model: BTreeMap<ModelId, usize> = BTreeMap::new();
-        let mut push_actor = |actor: &gemdota2_draw::ActorDraw,
-                              model: ModelId,
-                              offscreen_flag: bool,
-                              projection: &Projection| {
+        let push_actor = |bodies: &mut Vec<Body<'_>>,
+                          actor: &gemdota2_draw::ActorDraw,
+                          model: ModelId,
+                          offscreen_flag: bool,
+                          projection: &Projection| {
             let already_live = projection.has_live_part(
                 offscreen_flag,
                 actor.draw_key.instance_key,
@@ -1285,7 +1295,13 @@ impl Presenter {
                 continue;
             }
             *count += 1;
-            push_actor(actor, model, actor.offscreen, &scene.projection);
+            push_actor(
+                &mut bodies,
+                actor,
+                model,
+                actor.offscreen,
+                &scene.projection,
+            );
         }
 
         // Stage isolated offscreen portrait actors and `<DOTAScenePanel map="...">` background worlds.
@@ -1303,7 +1319,7 @@ impl Presenter {
                     continue;
                 }
                 *count += 1;
-                push_actor(actor, model, true, &scene.projection);
+                push_actor(&mut bodies, actor, model, true, &scene.projection);
             }
             let world_key = if let Some(wlink) = sp.world_link {
                 if let Some(&existing) = staged_scene_worlds.get(&wlink) {

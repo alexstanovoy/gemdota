@@ -54,11 +54,13 @@ pub use mix::mix_offline;
 mod network;
 pub use network::ScriptedNetwork;
 
+pub use gemdota2_assets::cook::{HeroKit, all_hero_kits};
+
 mod server;
-pub use server::{Client, HeroKitInfo, RawWire, Server, all_hero_ids, all_hero_kits};
+pub use server::{Client, RawWire, Server, all_hero_ids};
 
 mod install;
-pub use install::Install;
+pub use install::{Install, resolve_dota_dir};
 
 // Reuse the installed Panorama index and font fixture for every client path.
 #[path = "../../gemdota2_ui/tests/real/mod.rs"]

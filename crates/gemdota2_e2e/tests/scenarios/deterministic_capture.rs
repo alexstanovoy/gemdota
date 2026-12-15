@@ -38,15 +38,6 @@ pub(super) fn capture_out_dir() -> Option<PathBuf> {
     env::var_os("GEMDOTA_CAPTURE_OUT").map(PathBuf::from)
 }
 
-pub(super) fn resolve_dota_dir() -> PathBuf {
-    if let Some(dir) = env::var_os("DOTA_DIR") {
-        return PathBuf::from(dir);
-    }
-    let root = PathBuf::from(env::var_os("DOTAOSS_DOTA_PATH").expect("set DOTA_DIR to game/dota"));
-    let sub = root.join("game/dota");
-    if sub.is_dir() { sub } else { root }
-}
-
 pub(super) fn five_v_five_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK_5V5: OnceLock<PathBuf> = OnceLock::new();
     PACK_5V5.get_or_init(|| {
@@ -55,7 +46,7 @@ pub(super) fn five_v_five_pack_dir(native: &NativeHarness) -> &'static PathBuf {
         fs::write(&tmp, bytes).expect("write temp 5v5 replay for inspect");
         let summary = inspect_replay(&tmp).expect("inspect 5v5 replay");
         super::remove_if_exists(&tmp);
-        let dota_dir = resolve_dota_dir();
+        let dota_dir = gemdota2_testkit::resolve_dota_dir();
         let mut options = options_from_replay(dota_dir, &summary);
         options.tier = native.asset_tier();
         options.skip_mips = 0;

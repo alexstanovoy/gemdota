@@ -1058,6 +1058,12 @@ impl Renderer {
             .saturating_sub(self.vertex_used_bytes())
     }
 
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn instance_slot(&self, id: crate::InstanceId) -> Option<u32> {
+        self.state.instance_slot(id)
+    }
+
     /// Charge external GPU particle evaluator buffer bytes against `config.max_bytes`.
     pub fn set_external_particle_bytes(&mut self, bytes: u64) -> Result<(), Error> {
         let base = self
