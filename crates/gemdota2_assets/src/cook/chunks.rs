@@ -13,7 +13,12 @@ use heatel::{
     world::{EntityLump, PlacementSource, WorldDescriptors},
 };
 
-use super::{Install, Plan, fields::wide, install::compiled};
+use super::{
+    Install, Plan,
+    fields::wide,
+    install::compiled,
+    math::{entity_body, fadd, fdiv, fmul, fneg, fsub, srgb_to_linear},
+};
 use crate::{
     Link, Material, Model, Result, StaticPropGroup, StaticPropInstance, StaticVertex,
     TerrainVertex, WorldChunk, WorldChunkVertices, WorldCookStats,
@@ -21,20 +26,16 @@ use crate::{
     model::VertexBuffer,
     texture::Class,
     world::{
-        MAX_WORLD_CHUNK_BYTES, Placement, encode_oct16, encode_tangent_oct16, linear_to_srgb_u8,
-        unorm_u8,
+        MAX_WORLD_CHUNK_BYTES, encode_oct16, encode_tangent_oct16, linear_to_srgb_u8, unorm_u8,
     },
 };
 
 const INV_65536: f64 = 1.0 / 65536.0;
-const INV_12_92: f64 = 0.077_399_380_804_953_56;
-const INV_1_055: f64 = 0.947_867_298_578_199_1;
-const BIAS_1_055: f64 = 0.052_132_701_421_800_95;
 const INV_4096: f64 = 1.0 / 4096.0;
 const INV_8192: f64 = 1.0 / 8192.0;
 const INV_3: f64 = 1.0 / 3.0;
 const CHUNK_SOFT_BYTES: usize = 12 << 20;
-const MAX_CHUNK_RADIUS: f64 = 30_000.0;
+const MAX_CHUNK_RADIUS: f64 = 8_192.0;
 const MIN_INSTANCED_SAVED_VERTS: usize = 4_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,47 +188,6 @@ impl WaterZHistogram {
     }
 }
 
-#[inline]
-fn fadd(a: f64, b: f64) -> f64 {
-    libm::fma(1.0, a, b)
-}
-
-#[inline]
-fn fsub(a: f64, b: f64) -> f64 {
-    libm::fma(-1.0, b, a)
-}
-
-#[inline]
-fn fmul(a: f64, b: f64) -> f64 {
-    libm::fma(a, b, 0.0)
-}
-
-#[inline]
-fn fneg(a: f64) -> f64 {
-    if a == 0.0 {
-        0.0
-    } else {
-        f64::from_bits(a.to_bits() ^ (1_u64 << 63))
-    }
-}
-
-#[inline]
-fn fdiv(a: f64, b: f64) -> f64 {
-    fmul(a, libm::copysign(libm::pow(libm::fabs(b), -1.0), b))
-}
-
-fn srgb_to_linear(v: f64) -> f64 {
-    if !v.is_finite() || v <= 0.0 {
-        return 0.0;
-    }
-    let c = v.min(1.0);
-    if c <= 0.04045 {
-        fmul(c, INV_12_92)
-    } else {
-        libm::pow(libm::fma(c, INV_1_055, BIAS_1_055), 2.4)
-    }
-}
-
 /// Cook all static world geometry, terrain, water, and repeated rigid props
 /// in a single placement traversal.
 pub(super) fn cook_world_chunks(
@@ -235,13 +195,13 @@ pub(super) fn cook_world_chunks(
     plan: &mut Plan,
     data: &WorldDescriptors,
     lumps: &[EntityLump],
-    placements: &[Placement],
 ) -> Result<CookedChunks> {
+    let raw_placements = &data.geometry.placements;
     let mut stats = WorldCookStats {
-        total_placements: u32::try_from(placements.len()).unwrap_or(u32::MAX),
+        total_placements: u32::try_from(raw_placements.len()).unwrap_or(u32::MAX),
         ..WorldCookStats::default()
     };
-    if placements.is_empty() {
+    if raw_placements.is_empty() {
         return Ok(CookedChunks {
             chunks: Vec::new(),
             prop_groups: Vec::new(),
@@ -255,35 +215,29 @@ pub(super) fn cook_world_chunks(
 
     // Lightweight transform-only pass to group repeated rigid prop placements.
     let mut rigid_groups: BTreeMap<InstKey, Vec<(usize, RigidPose)>> = BTreeMap::new();
-    for (idx, (raw, placement)) in data
-        .geometry
-        .placements
-        .iter()
-        .zip(placements.iter())
-        .enumerate()
-    {
-        if placement.overlay {
+    for (idx, raw) in raw_placements.iter().enumerate() {
+        if matches!(
+            raw.source,
+            PlacementSource::SceneObject { overlay: true, .. }
+        ) {
             stats.overlay_placements = stats.overlay_placements.saturating_add(1);
         }
-        if placement.body.is_some() {
+        let body = entity_body(lumps, raw.source);
+        if body.is_some() {
             stats.body_selected_placements = stats.body_selected_placements.saturating_add(1);
         }
-        if placement.overrides.is_empty()
-            && let Some(rigid) = rigid_transform(placement.transform)
+        let draw = raw.draw_call.and_then(|d| u32::try_from(d).ok());
+        if raw.material_overrides.is_empty()
+            && let Some(rigid) = rigid_transform(raw.transform)
         {
             rigid_groups
-                .entry((
-                    compiled(&raw.model),
-                    placement.body,
-                    placement.draw,
-                    placement.skin.clone(),
-                ))
+                .entry((compiled(&raw.model), body, draw, raw.skin.clone()))
                 .or_default()
                 .push((idx, rigid));
         }
     }
 
-    let mut instanced_flag = vec![false; placements.len()];
+    let mut instanced_flag = vec![false; raw_placements.len()];
     let mut prop_groups: Vec<StaticPropGroup> = Vec::new();
 
     for ((model_path, body, draw, skin_name), entries) in rigid_groups {
@@ -408,7 +362,7 @@ pub(super) fn cook_world_chunks(
                 rotation,
                 scale,
                 radius,
-                tint: placements[p_idx].tint,
+                tint: raw_placements[p_idx].tint,
             });
         }
         stats.instanced_groups = stats.instanced_groups.saturating_add(1);
@@ -425,29 +379,26 @@ pub(super) fn cook_world_chunks(
     let mut buckets: BTreeMap<(u8, Link<Material>, [i32; 2]), WorldBucket> = BTreeMap::new();
     let mut water_hist = WaterZHistogram::new();
 
-    for (p_idx, (raw, placement)) in data
-        .geometry
-        .placements
-        .iter()
-        .zip(placements.iter())
-        .enumerate()
-    {
+    for (p_idx, raw) in raw_placements.iter().enumerate() {
         if instanced_flag[p_idx] {
             stats.resolved_placements = stats.resolved_placements.saturating_add(1);
             continue;
         }
         let model_path = compiled(&raw.model);
         let Some(cached) = decode_model_cached(install, &mut models, &model_path) else {
+            stats.dropped_missing_model = stats.dropped_missing_model.saturating_add(1);
             continue;
         };
         let model = &cached.model;
         let Some(lod) = model.levels().next() else {
+            stats.dropped_missing_model = stats.dropped_missing_model.saturating_add(1);
             continue;
         };
-        let skin = resolve_skin(model, placement.skin.as_deref());
-        let body = entity_body(lumps, raw.source).or(placement.body);
+        let skin = resolve_skin(model, raw.skin.as_deref());
+        let body = entity_body(lumps, raw.source);
         let mask = model.body_mask(body).unwrap_or(model.default_mask);
-        let Some((normal_mat, flip)) = normal_matrix(placement.transform) else {
+        let Some((normal_mat, flip)) = normal_matrix(raw.transform) else {
+            stats.dropped_invalid_geometry = stats.dropped_invalid_geometry.saturating_add(1);
             continue;
         };
         stats.resolved_placements = stats.resolved_placements.saturating_add(1);
@@ -459,7 +410,7 @@ pub(super) fn cook_world_chunks(
                 continue;
             }
             for (di, primitive) in mesh.primitives.iter().enumerate() {
-                if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
+                if raw.draw_call.is_some_and(|d| mi != 0 || di != d) {
                     continue;
                 }
                 let override_raw = raw
@@ -470,9 +421,13 @@ pub(super) fn cook_world_chunks(
                     compiled(&ov.material)
                 } else {
                     let Some(link) = model.material(primitive, skin) else {
+                        stats.dropped_missing_material =
+                            stats.dropped_missing_material.saturating_add(1);
                         continue;
                     };
                     let Some(path) = cached.mat_paths.get(&link) else {
+                        stats.dropped_missing_material =
+                            stats.dropped_missing_material.saturating_add(1);
                         continue;
                     };
                     path.clone()
@@ -483,18 +438,22 @@ pub(super) fn cook_world_chunks(
                     continue;
                 };
                 let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
+                    stats.dropped_invalid_geometry =
+                        stats.dropped_invalid_geometry.saturating_add(1);
                     continue;
                 };
                 let Ok((_, mat_link)) = logical_link::<Material>(&mat_path, &[Class::World as u8])
                 else {
+                    stats.dropped_missing_material =
+                        stats.dropped_missing_material.saturating_add(1);
                     continue;
                 };
 
                 let mut tint = [
-                    f64::from(placement.tint[0]),
-                    f64::from(placement.tint[1]),
-                    f64::from(placement.tint[2]),
-                    f64::from(placement.tint[3]),
+                    f64::from(raw.tint[0]),
+                    f64::from(raw.tint[1]),
+                    f64::from(raw.tint[2]),
+                    f64::from(raw.tint[3]),
                 ];
                 for (c, factor) in tint.iter_mut().zip(primitive.tint) {
                     *c = fmul(*c, f64::from(factor));
@@ -506,12 +465,12 @@ pub(super) fn cook_world_chunks(
                 }
 
                 let xform = PlacementTransform {
-                    matrix: placement.transform,
+                    matrix: raw.transform,
                     normal: normal_mat,
                     flip,
                     tint,
                 };
-                append_world_primitive(
+                if !append_world_primitive(
                     &mut buckets,
                     &mut water_hist,
                     PrimitiveEmit {
@@ -522,7 +481,10 @@ pub(super) fn cook_world_chunks(
                         src_indices: &primitive.indices,
                         xform,
                     },
-                );
+                ) {
+                    stats.dropped_invalid_geometry =
+                        stats.dropped_invalid_geometry.saturating_add(1);
+                }
             }
         }
     }
@@ -800,14 +762,6 @@ fn classify_material(
         .flatten();
     cache.insert(compiled_path.to_owned(), class);
     class
-}
-
-fn entity_body(lumps: &[EntityLump], source: PlacementSource) -> Option<u64> {
-    let PlacementSource::Entity { lump, entity } = source else {
-        return None;
-    };
-    let value = lumps.get(lump)?.entities.get(entity)?.get("body")?;
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 fn resolve_skin(model: &Model, skin: Option<&str>) -> usize {
@@ -1090,7 +1044,7 @@ fn append_world_primitive(
     buckets: &mut BTreeMap<(u8, Link<Material>, [i32; 2]), WorldBucket>,
     water_hist: &mut WaterZHistogram,
     emit: PrimitiveEmit<'_>,
-) {
+) -> bool {
     let PrimitiveEmit {
         class,
         mat_path,
@@ -1105,11 +1059,11 @@ fn append_world_primitive(
         .find(|a| a.semantic == "TEXCOORD" && a.index == 0)
         .map(|a| &a.values)
     else {
-        return;
+        return false;
     };
     let n = data.positions.len();
     if uv.len() != n || data.normals.len() != n || data.tangents.len() != n {
-        return;
+        return false;
     }
     let channel = |semantic: &str, index| {
         data.attributes
@@ -1122,16 +1076,11 @@ fn append_world_primitive(
     let paint = channel("TEXCOORD", 3).or_else(|| channel("COLOR", 0));
 
     let priority = class.priority();
-    let is_terrain = class == MaterialClass::Terrain;
     let is_water = class == MaterialClass::Water;
 
-    // For non-terrain buckets (single cell `(0, 0)`), reuse a per-primitive remap table.
+    // Partition every world surface (terrain, water, and static props) into spatial 4096u cells
+    // so GPU frustum culling skips off-screen chunks across shadow, main, and reflection passes.
     let mut cell_remaps: BTreeMap<[i32; 2], BTreeMap<usize, u32>> = BTreeMap::new();
-    let mut flat_remap = if is_terrain {
-        Vec::new()
-    } else {
-        vec![u32::MAX; n]
-    };
 
     for &[a, b, c] in src_indices.as_chunks::<3>().0 {
         let tri = if xform.flip { [a, c, b] } else { [a, b, c] };
@@ -1154,22 +1103,18 @@ fn append_world_primitive(
         if is_water {
             water_hist.observe(world_pos[0], world_pos[1], world_pos[2]);
         }
-        let cell = if is_terrain {
-            let cx = fmul(
-                fadd(fadd(world_pos[0][0], world_pos[1][0]), world_pos[2][0]),
-                INV_3,
-            );
-            let cy = fmul(
-                fadd(fadd(world_pos[0][1], world_pos[1][1]), world_pos[2][1]),
-                INV_3,
-            );
-            [
-                libm::floor(fmul(cx, INV_4096)) as i32,
-                libm::floor(fmul(cy, INV_4096)) as i32,
-            ]
-        } else {
-            [0, 0]
-        };
+        let cx = fmul(
+            fadd(fadd(world_pos[0][0], world_pos[1][0]), world_pos[2][0]),
+            INV_3,
+        );
+        let cy = fmul(
+            fadd(fadd(world_pos[0][1], world_pos[1][1]), world_pos[2][1]),
+            INV_3,
+        );
+        let cell = [
+            libm::floor(fmul(cx, INV_4096)) as i32,
+            libm::floor(fmul(cy, INV_4096)) as i32,
+        ];
 
         let bucket = buckets
             .entry((priority, mat_link, cell))
@@ -1177,13 +1122,7 @@ fn append_world_primitive(
 
         for (idx, pos) in tri.into_iter().zip(world_pos) {
             let i = idx as usize;
-            let mapped = if is_terrain {
-                cell_remaps.entry(cell).or_default().get(&i).copied()
-            } else if flat_remap[i] != u32::MAX {
-                Some(flat_remap[i])
-            } else {
-                None
-            };
+            let mapped = cell_remaps.entry(cell).or_default().get(&i).copied();
             let out_idx = if let Some(existing) = mapped {
                 existing
             } else {
@@ -1198,7 +1137,7 @@ fn append_world_primitive(
                 let mut lin = xform.tint;
                 if let Some(p) = paint {
                     for k in 0..3 {
-                        lin[k] = fmul(lin[k], srgb_to_linear(f64::from(p[i][k])));
+                        lin[k] = fmul(lin[k], srgb_to_linear(f64::from(p[i][k]).min(1.0)));
                     }
                     lin[3] = fmul(lin[3], f64::from(p[i][3]));
                 }
@@ -1227,7 +1166,7 @@ fn append_world_primitive(
                         let b_val =
                             blend.map_or([0_u8; 4], |a| a[i].map(|v| unorm_u8(f64::from(v))));
                         let s_val =
-                            softness.map_or([128_u8; 4], |a| a[i].map(|v| unorm_u8(f64::from(v))));
+                            softness.map_or([0_u8; 4], |a| a[i].map(|v| unorm_u8(f64::from(v))));
                         let next = verts.len() as u32;
                         verts.push(RawTerrainVertex {
                             pos,
@@ -1241,14 +1180,11 @@ fn append_world_primitive(
                         next
                     }
                 };
-                if is_terrain {
-                    cell_remaps.entry(cell).or_default().insert(i, next);
-                } else {
-                    flat_remap[i] = next;
-                }
+                cell_remaps.entry(cell).or_default().insert(i, next);
                 next
             };
             bucket.indices.push(out_idx);
         }
     }
+    true
 }

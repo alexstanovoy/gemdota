@@ -47,6 +47,7 @@ enum Task {
     Panorama(Link<SourcePanorama>),
     PanoramaBytes(Link<SourcePanorama>, SourcePanorama),
     Texture(Link<Texture>, Class, Role),
+    TextureBytes(Link<Texture>, Box<Texture>),
     Material(Link<Material>, Class),
 }
 
@@ -105,6 +106,20 @@ impl Plan {
     pub fn world(&mut self, path: &str) -> Result<Link<World>> {
         self.schedule(path, &[], Task::World)
     }
+    pub(super) fn tier(&self) -> Tier {
+        self.tier
+    }
+
+    pub(super) fn cooked_texture(&mut self, path: &str, texture: Texture) -> Result<Link<Texture>> {
+        texture.validate(self.tier)?;
+        let mut bytes = Vec::new();
+        texture.write(&mut bytes);
+        let digest = blake3::hash(&bytes);
+        self.exact(path, digest.as_bytes(), |link| {
+            Task::TextureBytes(link, Box::new(texture))
+        })
+    }
+
     pub(super) fn world_chunk(&mut self, chunk: WorldChunk) -> Result<Link<WorldChunk>> {
         chunk.validate(self.tier)?;
         let mut bytes = Vec::new();
@@ -314,6 +329,7 @@ impl Plan {
                     | Task::PanoramaBytes(..)
                     | Task::SoundBank(..)
                     | Task::WorldChunk(..)
+                    | Task::TextureBytes(..)
             ) && !install.contains(&job.path)
             {
                 if matches!(
@@ -446,6 +462,7 @@ impl Plan {
                     &texture_with_svg_size(&source, self.tier, class, role, self.skip, svg_size)?,
                 )
             }
+            Task::TextureBytes(key, ref texture) => writer.insert(key, texture.as_ref()),
             Task::Material(key, class) => {
                 let material =
                     install.resource(&job.path, |r| super::materials::read(r, self, class))?;

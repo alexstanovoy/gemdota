@@ -32,6 +32,7 @@ cook = [
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }
+bytemuck = { workspace = true, features = ["derive"] }
 gemdota2_wire.workspace = true
 libm.workspace = true
 miniz_oxide = { workspace = true, features = ["with-alloc"] }

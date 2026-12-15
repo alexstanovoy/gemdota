@@ -1,11 +1,11 @@
 //! Pure fixed-point (`i64`/`i128`) cook-time terrain heightfield rasterizer.
 //! Produces deterministic Q16.16 Z elevation samples in simulation coordinates
 //! with zero floating-point arithmetic.
-use super::{Install, fields::wide, install::compiled};
+use super::{Install, fields::wide, install::compiled, math::entity_body};
 use crate::{Model, model::VertexBuffer, texture::Class, world::HeightField};
 use heatel::{
     Budget,
-    world::{EntityLump, PlacementSource, WorldDescriptors},
+    world::{EntityLump, WorldDescriptors},
 };
 use std::collections::BTreeMap;
 
@@ -148,14 +148,6 @@ pub(super) fn cook_heightfield(
     };
     hf.validate().ok()?;
     Some(hf)
-}
-
-fn entity_body(lumps: &[EntityLump], source: PlacementSource) -> Option<u64> {
-    let PlacementSource::Entity { lump, entity } = source else {
-        return None;
-    };
-    let value = lumps.get(lump)?.entities.get(entity)?.get("body")?;
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 fn is_terrain_material_path(

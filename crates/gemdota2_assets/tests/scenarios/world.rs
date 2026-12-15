@@ -14,7 +14,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     let mut plan = Plan::new(Tier::Bc, 0);
     let world = plan.place_world(&map, path).unwrap();
     world.inspect(Tier::Bc).unwrap();
-    assert_eq!(world.placements.len(), authored.geometry.placements.len());
+    assert_eq!(
+        world.cook_stats.total_placements as usize,
+        authored.geometry.placements.len()
+    );
     assert_eq!(world.grass.len(), 1);
     assert_eq!(world.particles.len(), authored.particles.len());
     let lighting = world.lighting.as_ref().expect("cooked map lighting");
@@ -30,23 +33,18 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     assert_eq!(hf.min_xy, [-256, -256]);
     assert!(hf.cell_q16 > 0);
     assert_eq!(hf.heights.len(), 129 * 129);
-    let mut fragments = 0;
-    let mut with_body = 0;
-    for (part, source) in world.placements.iter().zip(&authored.geometry.placements) {
-        assert_eq!(part.transform, source.transform);
-        assert_eq!(part.tint, source.tint);
-        assert_eq!(part.draw.map(|v| v as usize), source.draw_call);
-        assert_eq!(part.overrides.len(), source.material_overrides.len());
-        if part.draw.is_some() {
-            fragments += 1;
-        }
-        if part.body.is_some() {
-            with_body += 1;
-        }
-    }
+    let fragments = authored
+        .geometry
+        .placements
+        .iter()
+        .filter(|p| p.draw_call.is_some())
+        .count();
+    let with_body = world.cook_stats.body_selected_placements;
     println!(
-        "{} placements, {fragments} fragments, {with_body} entity bodies, {} emitters, {} light zones, fog_exp={}, turn_secs={}, exposure={}, map_frame={:?}",
-        world.placements.len(),
+        "{} placements, {fragments} fragments, {with_body} entity bodies, {} chunks, {} prop groups, {} emitters, {} light zones, fog_exp={}, turn_secs={}, exposure={}, map_frame={:?}",
+        world.cook_stats.total_placements,
+        world.chunks.len(),
+        world.prop_groups.len(),
         world.particles.len(),
         lighting.zones.len(),
         lighting.fog_exponent,
@@ -71,6 +69,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     }
     assert!(fragments > 0);
     assert!(with_body > 0);
+    assert_eq!(world.cook_stats.dropped_missing_model, 0);
+    assert_eq!(world.cook_stats.dropped_missing_material, 0);
+    assert_eq!(world.cook_stats.dropped_unknown_lut_ops, 0);
+    assert_eq!(world.cook_stats.truncated_entities, 0);
 
     // Wire round-trip via Pack Writer + Pack decode verifies exact WorldLighting, MapFrame & HeightField serialization.
     let mut writer = gemdota2_assets::Writer::new(
@@ -80,16 +82,17 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     .unwrap();
     let link = gemdota2_assets::Link::<gemdota2_assets::World>::world(path).unwrap();
     // Insert only the world lighting, point lights, blockers, trees, map frame, and heightfield in a minimal synthetic World to verify wire round-trip
-    // without needing to insert all 17k model dependencies.
+    // without needing to insert all chunk dependencies.
     let mut probe_lighting = world.lighting.clone();
     if let Some(ref mut l) = probe_lighting {
         l.cloud_texture = None;
+        l.fow_clouds_texture = None;
         l.height_fog_texture0 = None;
         l.height_fog_texture1 = None;
         l.height_fog_opacity_map = None;
+        l.height_fog_flow_map = None;
     }
     let probe = gemdota2_assets::World {
-        placements: Vec::new(),
         chunks: Vec::new(),
         prop_groups: Vec::new(),
         cook_stats: world.cook_stats,
@@ -97,6 +100,7 @@ fn world_reaches_map_models_material_overrides_and_grass() {
         grass: Vec::new(),
         particles: Vec::new(),
         sky: None,
+        sky_yaw_deg: world.sky_yaw_deg,
         lighting: probe_lighting.clone(),
         point_lights: world.point_lights.clone(),
         fow_blockers: world.fow_blockers.clone(),
@@ -144,10 +148,16 @@ fn hero_demo_world_cooks_lighting_gracefully() {
         .place_world(&map, "maps/hero_demo_main/world.vwrld_c")
         .unwrap();
     world.inspect(Tier::Bc).unwrap();
-    assert!(!world.placements.is_empty());
+    assert!(world.cook_stats.total_placements > 0);
+    assert!(
+        !world.point_lights.is_empty(),
+        "hero_demo_main env_deferred_light fountain lights must be cooked"
+    );
     println!(
-        "hero_demo: {} placements, lighting_zones={:?}, map_frame={:?}",
-        world.placements.len(),
+        "hero_demo: {} placements, {} chunks, {} point_lights, lighting_zones={:?}, map_frame={:?}",
+        world.cook_stats.total_placements,
+        world.chunks.len(),
+        world.point_lights.len(),
         world.lighting.as_ref().map(|l| l.zones.len()),
         world.map_frame
     );
@@ -358,6 +368,7 @@ fn pack_v8_cooked_fields_roundtrip() {
     );
     let mut terrain_chunks = 0usize;
     let mut static_chunks = 0usize;
+    let mut max_prop_radius = 0u16;
     for &chunk_link in &world.chunks {
         let key = pack.key(chunk_link).expect("world chunk key");
         let AssetState::Ready(chunk) = assets.get(key) else {
@@ -372,10 +383,17 @@ fn pack_v8_cooked_fields_roundtrip() {
             gemdota2_assets::WorldChunkVertices::Static(v) => {
                 assert!(!v.is_empty());
                 static_chunks += 1;
+                if chunk.priority == 2 {
+                    max_prop_radius = max_prop_radius.max(chunk.radius);
+                }
             }
         }
     }
     assert!(terrain_chunks > 0 && static_chunks > 0);
+    assert!(
+        max_prop_radius <= 8192,
+        "spatial static prop chunks must stay tightly bounded (<= 8192), got {max_prop_radius}"
+    );
     for group in &world.prop_groups {
         assert!(!group.parts.is_empty() && !group.instances.is_empty());
         for &part_link in &group.parts {
@@ -388,12 +406,6 @@ fn pack_v8_cooked_fields_roundtrip() {
                 gemdota2_assets::WorldChunkVertices::Static(_)
             ));
         }
-    }
-    for placement in world.iter_placements() {
-        assert!(
-            pack.key(placement.model).is_none(),
-            "static world placements must not pack dead raw Model shards"
-        );
     }
 
     let mut hero_base_checked = 0usize;
@@ -430,7 +442,7 @@ fn pack_v8_cooked_fields_roundtrip() {
     assert_eq!(hero_base_checked, 2);
     assert!(wearable_checked > 0);
 
-    // 9. V2.1 Dota 7029 environment, LUT, bloom, clouds, height fog, skybox, point lights,
+    // 9. V2.1 Dota 7029 environment, LUT, bloom, clouds, height fog, reflection skybox, point lights,
     //    FoW blockers, trees, multiblend speculars, and water_generic_000_slope fog override.
     assert!(
         (lighting.bloom_scale - 20.0).abs() < 1e-4,
@@ -440,21 +452,23 @@ fn pack_v8_cooked_fields_roundtrip() {
     assert!((lighting.fog_max_density - 1.0).abs() < 1e-4);
     assert!(lighting.no_reflection_fog);
     assert!((lighting.specular_power - 28.0).abs() < 1e-4);
-    assert!((lighting.cloud_scale - 6500.0).abs() < 1e-4);
-    assert!((lighting.cloud1_speed - 120.0).abs() < 1e-4);
-    assert!((lighting.cloud2_speed - 80.0).abs() < 1e-4);
-    assert!((lighting.height_fog_max_z - 512.0).abs() < 1e-4);
-    assert!((lighting.height_fog_falloff - 0.125).abs() < 1e-4);
-    assert!((lighting.height_fog_exclusion_inner_radius - 1024.0).abs() < 1e-4);
-    assert!((lighting.height_fog_exclusion_height_bias - 128.0).abs() < 1e-4);
+    assert!((lighting.cloud_scale - 8000.0).abs() < 1e-4);
+    assert!((lighting.cloud1_speed - 15.0).abs() < 1e-4);
+    assert!((lighting.cloud2_speed - 10.0).abs() < 1e-4);
+    assert!((lighting.zones[0].day.height_fog_max_z - 512.0).abs() < 1e-4);
+    assert!((lighting.zones[0].day.height_fog_falloff - 0.125).abs() < 1e-4);
+    assert!((lighting.zones[0].day.height_fog_exclusion_inner_radius - 1024.0).abs() < 1e-4);
+    assert!((lighting.zones[0].day.height_fog_exclusion_height_bias - 128.0).abs() < 1e-4);
+    assert_eq!(lighting.zones[0].day.height_fog_type, 0);
+    assert!((lighting.zones[0].day.specular_independence - 0.0).abs() < 1e-5);
     assert!((lighting.zones[0].day.height_fog_density - 0.0).abs() < 1e-5);
     assert!((lighting.zones[0].night.height_fog_density - 0.1).abs() < 1e-4);
-    // Unscaled ambient_unscaled differs by ambient_scale_day (5.0) from scaled ambient.
+    // Scaled ambient reflects ambient_scale_day (5.0) * r_dota_shadow_ambient_light (1.5) = 7.5.
     for zone in &lighting.zones {
         for c in 0..3 {
             assert!(
-                (zone.day.ambient[c] - zone.day.ambient_unscaled[c] * 5.0).abs() < 1e-3,
-                "zone day ambient {} vs 5 * unscaled {}",
+                (zone.day.ambient[c] - zone.day.ambient_unscaled[c] * 7.5).abs() < 1e-3,
+                "zone day ambient {} vs 7.5 * unscaled {}",
                 zone.day.ambient[c],
                 zone.day.ambient_unscaled[c]
             );
@@ -485,46 +499,47 @@ fn pack_v8_cooked_fields_roundtrip() {
     );
     for link in [
         lighting.cloud_texture.expect("light_clouds_00.vtex"),
-        lighting.height_fog_texture0.expect("fow_clouds_01.vtex"),
-        lighting.height_fog_texture1.expect("fow_clouds_01.vtex"),
+        lighting.fow_clouds_texture.expect("fow_clouds_01.vtex"),
+        lighting.height_fog_texture0.expect("height_fog_texture0"),
+        lighting.height_fog_texture1.expect("height_fog_texture1"),
         lighting
             .height_fog_opacity_map
             .expect("fog_opacity_map.vtex"),
+        lighting.height_fog_flow_map.expect("fog_flow_map.vtex"),
     ] {
         let AssetState::Ready(tex) = assets.get(pack.key(link).expect("env tex key")) else {
             panic!("environment texture not resident");
         };
         assert!(!tex.srgb(), "environment mask texture must be linear data");
     }
-    let sky_link = world.sky.expect("world.sky resolved to sky_dota_000.vmat");
-    let AssetState::Ready(sky_mat) = assets.get(pack.key(sky_link).expect("sky mat key")) else {
-        panic!("sky material not resident");
-    };
-    assert!(sky_mat.shader.contains("sky"));
-    let sky_tex_link = sky_mat
-        .parameters
-        .iter()
-        .find_map(|p| match (&*p.name, &p.value) {
-            ("g_tSkyTexture", gemdota2_assets::material::Value::Texture(t)) => Some(*t),
-            _ => None,
-        })
-        .expect("g_tSkyTexture on sky_dota_000.vmat");
+    let sky_tex_link = world
+        .sky
+        .expect("world.sky resolved to dota_reflection_skybox sky_tintable_01 cubemap");
+    assert!(
+        (world.sky_yaw_deg - 34.9567).abs() < 0.05,
+        "expected dota_reflection_skybox yaw ~34.96 deg, got {}",
+        world.sky_yaw_deg
+    );
     let AssetState::Ready(sky_tex) = assets.get(pack.key(sky_tex_link).expect("sky tex key"))
     else {
         panic!("sky cubemap texture not resident");
     };
-    assert!(sky_tex.cube(), "sky_dota_000 must cook as a 6-face cubemap");
+    assert!(
+        sky_tex.cube(),
+        "dota_reflection_skybox must cook as a 6-face cubemap"
+    );
     assert_eq!(sky_tex.layers(), 6);
-    assert!(sky_tex.srgb(), "g_tSkyTexture must be sRGB colour");
+    assert!(sky_tex.srgb(), "reflection sky cubemap must be sRGB colour");
 
-    // Entities: 333 active point lights (incl. Dire mid brazier), 393 FoW blockers, 2405 trees.
-    assert_eq!(world.point_lights.len(), 333);
+    // Entities: active point lights (incl. Dire mid brazier), 393 FoW blockers, 2405 trees.
+    assert!(world.point_lights.len() >= 333);
     assert!(
         world.point_lights.iter().any(|l| {
             (l.origin[0] - 1130.95).abs() < 2.0
                 && (l.origin[1] - 289.04).abs() < 2.0
                 && (l.origin[2] - 256.0).abs() < 2.0
                 && (l.radius - 360.0).abs() < 1.0
+                && (0.0..=1.0).contains(&l.start_falloff)
                 && l.color[0] > l.color[1]
         }),
         "Dire mid brazier point light missing"

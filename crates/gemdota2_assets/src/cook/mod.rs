@@ -13,6 +13,7 @@ mod heightfield;
 mod hud;
 mod install;
 mod materials;
+mod math;
 mod mesh;
 mod models;
 mod panorama;

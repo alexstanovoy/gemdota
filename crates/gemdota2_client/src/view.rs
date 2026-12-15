@@ -260,9 +260,16 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
     let mut distance_fog = Vec3::ZERO;
     let mut height_fog_color = Vec3::ZERO;
     let mut veil_tint = Vec3::ZERO;
+    let mut ambient_shadow_amount = 0.0_f32;
     let mut fog_start = 0.0_f32;
     let mut fog_end = 0.0_f32;
     let mut height_fog_density = 0.0_f32;
+    let mut height_fog_max_z = 0.0_f32;
+    let mut height_fog_falloff = 0.0_f32;
+    let mut height_fog_exclusion_inner_radius = 0.0_f32;
+    let mut height_fog_exclusion_height_bias = 0.0_f32;
+    let mut height_fog_scale = [0.0_f32; 2];
+    let mut height_fog_rotation = [0.0_f32; 2];
     let mut height_fog_scroll0 = [0.0_f32; 2];
     let mut height_fog_scroll1 = [0.0_f32; 2];
     let mut veil_darkness = 0.0_f32;
@@ -282,12 +289,21 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
         shade += Vec3::from_array(z.shade) * w;
         ground += Vec3::from_array(z.ground) * w;
         specular += Vec3::from_array(z.specular) * w;
+        ambient_shadow_amount += z.ambient_shadow_amount * w;
         distance_fog += Vec3::from_array(z.fog) * w;
         height_fog_color += Vec3::from_array(z.height_fog_color) * w;
         veil_tint += Vec3::from_array(z.veil_tint) * w;
         fog_start += z.fog_start * w;
         fog_end += z.fog_end * w;
         height_fog_density += z.height_fog_density * w;
+        height_fog_max_z += z.height_fog_max_z * w;
+        height_fog_falloff += z.height_fog_falloff * w;
+        height_fog_exclusion_inner_radius += z.height_fog_exclusion_inner_radius * w;
+        height_fog_exclusion_height_bias += z.height_fog_exclusion_height_bias * w;
+        height_fog_scale[0] += z.height_fog_scale[0] * w;
+        height_fog_scale[1] += z.height_fog_scale[1] * w;
+        height_fog_rotation[0] += z.height_fog_rotation[0] * w;
+        height_fog_rotation[1] += z.height_fog_rotation[1] * w;
         height_fog_scroll0[0] += z.height_fog_scroll0[0] * w;
         height_fog_scroll0[1] += z.height_fog_scroll0[1] * w;
         height_fog_scroll1[0] += z.height_fog_scroll1[0] * w;
@@ -315,7 +331,7 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
             specular: specular.to_array(),
             specular_direction: spec_dir.normalize_or(Vec3::Z).to_array(),
             specular_power: lighting.specular_power,
-            ambient_shadow_amount: lighting.ambient_shadow_amount,
+            ambient_shadow_amount: ambient_shadow_amount.clamp(0.0, 1.0),
             distance_fog: distance_fog.to_array(),
             fog_start,
             fog_end,
@@ -329,12 +345,12 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
             water_z: 0.0,
             height_fog_color: height_fog_color.max(Vec3::ZERO).to_array(),
             height_fog_density: height_fog_density.max(0.0),
-            height_fog_max_z: lighting.height_fog_max_z,
-            height_fog_falloff: lighting.height_fog_falloff,
-            height_fog_exclusion_inner_radius: lighting.height_fog_exclusion_inner_radius,
-            height_fog_exclusion_height_bias: lighting.height_fog_exclusion_height_bias,
-            height_fog_scale: lighting.height_fog_scale,
-            height_fog_rotation: lighting.height_fog_rotation,
+            height_fog_max_z,
+            height_fog_falloff: height_fog_falloff.max(0.0),
+            height_fog_exclusion_inner_radius: height_fog_exclusion_inner_radius.max(0.0),
+            height_fog_exclusion_height_bias,
+            height_fog_scale: [height_fog_scale[0].max(0.0), height_fog_scale[1].max(0.0)],
+            height_fog_rotation,
             height_fog_scroll0,
             height_fog_scroll1,
             cloud_scale: lighting.cloud_scale,
@@ -989,16 +1005,27 @@ mod tests {
             ambient_direction: day_dir,
             specular_direction: day_spec,
             sun: [2.2, 1.918, 1.421],
+            sun_scale: 5.0,
             ambient: [0.312, 0.599, 1.111],
             ambient_unscaled: [0.0624, 0.1198, 0.2222],
             shade: [0.083, 0.125, 0.178],
+            shade_unscaled: [0.055, 0.083, 0.119],
             ground: [0.052, 0.078, 0.111],
             specular: [1.0, 0.913, 0.716],
+            specular_independence: 0.0,
+            ambient_shadow_amount: 0.0,
             fog: [0.402, 0.546, 0.716],
             fog_start: 1200.0,
             fog_end: 4500.0,
             height_fog_color: [0.57, 0.78, 0.94],
             height_fog_density: 0.0,
+            height_fog_max_z: 512.0,
+            height_fog_falloff: 0.125,
+            height_fog_exclusion_inner_radius: 1024.0,
+            height_fog_exclusion_height_bias: 128.0,
+            height_fog_scale: [1024.0, 1024.0],
+            height_fog_rotation: [-33.0, 0.0],
+            height_fog_type: 0,
             height_fog_scroll0: [33.0, -33.0],
             height_fog_scroll1: [33.0, -33.0],
             veil_darkness: 2.7,
@@ -1010,16 +1037,27 @@ mod tests {
             ambient_direction: night_dir,
             specular_direction: night_spec,
             sun: [0.172, 0.311, 0.747],
+            sun_scale: 5.0,
             ambient: [0.026, 0.061, 0.188],
             ambient_unscaled: [0.0052, 0.0122, 0.0376],
             shade: [0.015, 0.029, 0.072],
+            shade_unscaled: [0.01, 0.019, 0.048],
             ground: [0.007, 0.013, 0.032],
             specular: [0.223, 0.376, 0.791],
+            specular_independence: 0.0,
+            ambient_shadow_amount: 0.0,
             fog: [0.021, 0.038, 0.102],
             fog_start: 900.0,
             fog_end: 3600.0,
             height_fog_color: [0.16, 0.34, 0.74],
             height_fog_density: 0.1,
+            height_fog_max_z: 512.0,
+            height_fog_falloff: 0.125,
+            height_fog_exclusion_inner_radius: 1024.0,
+            height_fog_exclusion_height_bias: 128.0,
+            height_fog_scale: [1024.0, 1024.0],
+            height_fog_rotation: [-33.0, 0.0],
+            height_fog_type: 0,
             height_fog_scroll0: [33.0, -33.0],
             height_fog_scroll1: [33.0, -33.0],
             veil_darkness: 3.2,
@@ -1031,16 +1069,27 @@ mod tests {
             ambient_direction: day_dir,
             specular_direction: day_spec,
             sun: [1.424, 0.873, 0.633],
+            sun_scale: 5.0,
             ambient: [0.207, 0.172, 0.245],
             ambient_unscaled: [0.0414, 0.0344, 0.049],
             shade: [0.055, 0.041, 0.064],
+            shade_unscaled: [0.037, 0.027, 0.043],
             ground: [0.037, 0.027, 0.043],
             specular: [0.716, 0.456, 0.352],
+            specular_independence: 0.0,
+            ambient_shadow_amount: 0.0,
             fog: [0.188, 0.127, 0.156],
             fog_start: 1100.0,
             fog_end: 4200.0,
             height_fog_color: [0.77, 0.69, 0.81],
             height_fog_density: 0.0,
+            height_fog_max_z: 512.0,
+            height_fog_falloff: 0.125,
+            height_fog_exclusion_inner_radius: 1024.0,
+            height_fog_exclusion_height_bias: 128.0,
+            height_fog_scale: [1024.0, 1024.0],
+            height_fog_rotation: [-33.0, 0.0],
+            height_fog_type: 0,
             height_fog_scroll0: [33.0, -33.0],
             height_fog_scroll1: [33.0, -33.0],
             veil_darkness: 2.9,
@@ -1070,24 +1119,19 @@ mod tests {
             turn_secs: 5.0,
             exposure: 1.0,
             specular_power: 28.0,
-            ambient_shadow_amount: 0.0,
             bloom_scale: 20.0,
             color_lut: None,
             cloud_texture: None,
-            cloud_scale: 6500.0,
-            cloud1_dir: [-0.9659, 0.2588],
-            cloud1_speed: 120.0,
-            cloud2_dir: [-0.8192, 0.5736],
-            cloud2_speed: 80.0,
-            height_fog_max_z: 512.0,
-            height_fog_falloff: 0.125,
-            height_fog_exclusion_inner_radius: 1024.0,
-            height_fog_exclusion_height_bias: 128.0,
-            height_fog_scale: [1024.0, 1024.0],
-            height_fog_rotation: [-33.0, 0.0],
+            cloud_scale: 8000.0,
+            cloud1_dir: [1.0, 0.0],
+            cloud1_speed: 15.0,
+            cloud2_dir: [0.0707, 0.9975],
+            cloud2_speed: 10.0,
+            fow_clouds_texture: None,
             height_fog_texture0: None,
             height_fog_texture1: None,
             height_fog_opacity_map: None,
+            height_fog_flow_map: None,
         }
     }
 
@@ -1403,18 +1447,21 @@ mod tests {
                 origin: [100.0, 0.0, 128.0],
                 color: [2.0, 0.5, 0.2],
                 radius: 400.0,
+                start_falloff: 0.5,
             },
             PointLight {
                 id: 2,
                 origin: [-100.0, 50.0, 128.0],
                 color: [1.0, 1.0, 0.5],
                 radius: 300.0,
+                start_falloff: 0.5,
             },
             PointLight {
                 id: 1,
                 origin: [9000.0, -9000.0, 128.0],
                 color: [5.0, 5.0, 5.0],
                 radius: 200.0,
+                start_falloff: 0.5,
             },
         ];
         let mut reversed = forward.clone();

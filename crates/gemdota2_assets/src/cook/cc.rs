@@ -1,5 +1,6 @@
 //! Generic Source 2 DMX KV2 `.vcc` (`DmeColorCorrectionOperatorList`) parser
 //! and deterministic 16x16x16 RGBA8 3D LUT baker (`libm`-only).
+use super::math::{fadd, fdiv, fmul, fsub, mix};
 use crate::{Error, Result, world::COLOR_LUT_SIZE};
 
 const MAX_TOKENS: usize = 16_384;
@@ -9,41 +10,6 @@ const INV_15: f64 = 1.0 / 15.0;
 const INV_60: f64 = 1.0 / 60.0;
 const INV_180: f64 = 1.0 / 180.0;
 const INV_360: f64 = 1.0 / 360.0;
-
-#[inline]
-fn fadd(a: f64, b: f64) -> f64 {
-    libm::fma(1.0, a, b)
-}
-
-#[inline]
-fn fneg(a: f64) -> f64 {
-    if a == 0.0 {
-        0.0
-    } else {
-        f64::from_bits(a.to_bits() ^ (1_u64 << 63))
-    }
-}
-
-#[inline]
-fn fsub(a: f64, b: f64) -> f64 {
-    libm::fma(1.0, a, fneg(b))
-}
-
-#[inline]
-fn fmul(a: f64, b: f64) -> f64 {
-    libm::fma(a, b, 0.0)
-}
-
-#[inline]
-fn fdiv(a: f64, b: f64) -> f64 {
-    let inv = libm::copysign(libm::pow(libm::fabs(b), -1.0), b);
-    libm::fma(a, inv, 0.0)
-}
-
-#[inline]
-fn mix(a: f64, b: f64, t: f64) -> f64 {
-    libm::fma(fsub(b, a), t, a)
-}
 
 #[derive(Debug)]
 enum Operator {
@@ -140,6 +106,7 @@ fn tokenize(text: &str) -> Result<Vec<Token<'_>>> {
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
     pos: usize,
+    unknown_ops: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -307,7 +274,10 @@ impl<'a> Parser<'a> {
                     }))
                 }
             }
-            _ => Ok(None),
+            _ => {
+                self.unknown_ops = self.unknown_ops.saturating_add(1);
+                Ok(None)
+            }
         }
     }
 
@@ -618,11 +588,16 @@ fn apply_operator(rgb: [f64; 3], op: &Operator) -> [f64; 3] {
 }
 
 /// Parse a Source 2 DMX KV2 `.vcc` file and bake a deterministic `16x16x16` RGBA8
-/// 3D LUT (`16,384` bytes, indexed `((b * 16 + g) * 16 + r) * 4`).
-pub(super) fn bake_vcc_lut(bytes: &[u8]) -> Result<Vec<u8>> {
+/// 3D LUT (`16,384` bytes, indexed `((b * 16 + g) * 16 + r) * 4`), returning the LUT
+/// bytes alongside the count of unrecognized operator classes skipped.
+pub(super) fn bake_vcc_lut_counted(bytes: &[u8]) -> Result<(Vec<u8>, u32)> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Invalid("vcc utf8"))?;
     let tokens = tokenize(text)?;
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        unknown_ops: 0,
+    };
     let ops = parser.parse_root()?;
     let side = COLOR_LUT_SIZE as usize;
     let mut out = Vec::with_capacity(side * side * side * 4);
@@ -642,7 +617,12 @@ pub(super) fn bake_vcc_lut(bytes: &[u8]) -> Result<Vec<u8>> {
             }
         }
     }
-    Ok(out)
+    Ok((out, parser.unknown_ops))
+}
+
+#[cfg(test)]
+fn bake_vcc_lut(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(bake_vcc_lut_counted(bytes)?.0)
 }
 
 #[cfg(test)]
@@ -750,5 +730,24 @@ mod tests {
         let water_teal = [0.0392, 0.1843, 0.2667];
         let shifted = apply_operator(water_teal, &op);
         assert!(shifted[2] > water_teal[2] + 0.02 && shifted[0] < water_teal[0]);
+    }
+
+    #[test]
+    fn unknown_vcc_operator_is_counted_explicitly() {
+        let src = br#"<!-- dmx encoding keyvalues2 1 format dmx 1 -->
+"DmeColorCorrectionOperatorList"
+{
+    "operators" "element_array"
+    [
+        "CDmeColorCorrectionFutureOp"
+        {
+            "enabled" "bool" "1"
+            "blend" "float" "1.0"
+        }
+    ]
+}"#;
+        let (lut, dropped) = bake_vcc_lut_counted(src).expect("unknown op counted");
+        assert_eq!(lut.len(), COLOR_LUT_BYTES);
+        assert_eq!(dropped, 1);
     }
 }

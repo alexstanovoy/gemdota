@@ -581,6 +581,7 @@ class Gates(unittest.TestCase):
         for crate in ("client", "present", "render", "draw"):
             gates.no_sentinel_world_keys(crate, f"crates/gemdota2_{crate}/src/lib.rs", good)
         for bad in (
+            "const WORLD_KEY: InstanceKey = InstanceKey { slot: 0, generation: 0 };",
             "const WORLD_PROP_KEY: InstanceKey = InstanceKey { slot: 1, generation: 0 };",
             "const WORLD_INSTANCE_KEY: InstanceKey = InstanceKey { slot: 2, generation: 0 };",
             "InstanceKey { slot: u32::MAX - 1, generation: 0 }",
@@ -595,14 +596,17 @@ class Gates(unittest.TestCase):
         good = "for chunk in &world.chunks { admit(chunk); }"
         for crate in ("render", "client", "present", "draw", "engine", "native", "web"):
             gates.no_runtime_world_placements(crate, f"crates/gemdota2_{crate}/src/lib.rs", good)
-        bad = "for p in &world.placements { visit(p); }"
-        # Assets cook/world and audio soundscape placements remain allowed.
-        gates.no_runtime_world_placements("assets", "crates/gemdota2_assets/src/world.rs", bad)
-        gates.no_runtime_world_placements("assets", "crates/gemdota2_assets/src/cook/world.rs", bad)
-        gates.no_runtime_world_placements("audio", "crates/gemdota2_audio/src/engine/ambient.rs", bad)
-        for crate in ("render", "client", "present", "draw", "engine", "native", "web"):
-            with self.subTest(crate=crate), self.assertRaisesRegex(SystemExit, "G38"):
-                gates.no_runtime_world_placements(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
+        for bad in (
+            "for p in &world.placements { visit(p); }",
+            "for p in world.iter_placements() { visit(p); }",
+        ):
+            # Assets cook/world and audio soundscape placements remain allowed.
+            gates.no_runtime_world_placements("assets", "crates/gemdota2_assets/src/world.rs", bad)
+            gates.no_runtime_world_placements("assets", "crates/gemdota2_assets/src/cook/world.rs", bad)
+            gates.no_runtime_world_placements("audio", "crates/gemdota2_audio/src/engine/ambient.rs", bad)
+            for crate in ("render", "client", "present", "draw", "engine", "native", "web"):
+                with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G38"):
+                    gates.no_runtime_world_placements(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
 
 
 if __name__ == "__main__":

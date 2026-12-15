@@ -399,12 +399,12 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
             menu_census.pending > 0,
             match_extra > 0 || match_presenter.resident_model_count() > 0,
             match_presenter.scene_rebuild_count(),
-            world_stats.dropped_bucket_budget,
-            world_stats.dropped_buffer_or_bytes,
+            world_stats.dropped_bind_error,
+            world_stats.dropped_env_assets,
             world_stats.uploaded_buckets > 0,
         ),
         Expected::contract(
-            "menu leaves unused hero shards pending, match admits heroes on-demand with single init, and shipped full-map upload has 0 bucket and 0 byte/buffer drops",
+            "menu leaves unused hero shards pending, match admits heroes on-demand with single init, and shipped full-map upload has 0 bind/env drops",
             (true, true, true, 1_u64, 0_usize, 0_usize, true),
         ),
     );

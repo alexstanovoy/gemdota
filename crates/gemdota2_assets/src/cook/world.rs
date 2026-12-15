@@ -3,38 +3,53 @@ use std::collections::BTreeMap;
 use super::{
     Install, Plan,
     catalog::brads,
-    cc::bake_vcc_lut,
+    cc::bake_vcc_lut_counted,
     fields::{fixed, wide},
     heightfield::cook_heightfield,
     hud::{MapOverview, parse_overview},
+    install::compiled,
+    math::{fadd, fmul, fneg, linear_rgb, normalize_255},
+    textures::{cube_from_faces, decode_vtex_mip0},
 };
 use crate::{
-    Error, Link, Material, Model, Result,
+    Link, Result, Texture,
     texture::{Class, Role},
     world::{
-        Emitter, FowBlocker, Grass, LightZone, MapFrame, Override, Placement, Point, PointLight,
-        World, WorldLighting, ZoneShade,
+        Emitter, FowBlocker, Grass, LightZone, MapFrame, Point, PointLight, World, WorldLighting,
+        ZoneShade, linear_to_srgb_u8,
     },
 };
 use heatel::{
     Budget,
     kv3::Value as Kv3Value,
     material::{MaterialParameter, Source2Material},
-    world::{EntityKeyTable, EntityLump, GrassFile, PlacementSource, WorldDescriptors},
+    world::{EntityKeyTable, EntityLump, GrassFile, WorldDescriptors},
 };
 use heatel_dota::world::{DOTA_ENTITY_KEYS, DotaEnvironment};
 
 /// Exact Source 2 centered -> `dotaoss` simulation coordinate shift derived once at cook time.
 const SIM_ORIGIN_SHIFT: i32 = dotaoss_core::rules::MAP_SIZE >> 1;
 
-const INV_255: f64 = 0.003_921_568_627_450_98;
-const INV_12_92: f64 = 0.077_399_380_804_953_56;
-const INV_1_055: f64 = 0.947_867_298_578_199_1;
-const BIAS_1_055: f64 = 0.052_132_701_421_800_95;
 const DEG_TO_RAD: f64 = 0.017_453_292_519_943_295;
 const DEFAULT_ZONE_PREFIX: &str = "[PR#]default_";
 const CC_GLOBAL_PATH: &str = "materials/correction/cc_global.vcc";
 const BLOOM_MATERIAL_PATH: &str = "materials/dev/bloom.vmat";
+const FOW_CLOUDS_PATH: &str = "materials/dev/fow_clouds_01.vtex";
+const DEFAULT_CLOUD_TEXTURE_PATH: &str = "materials/effects/light_clouds_00.vtex";
+
+/// Dota 2 `7.42a` (`build 7029`) `r_dota_shadow_ambient_light` runtime default multiplier
+/// applied to both `g_flGlobalLightAmbientScale1` and `g_flGlobalLightAmbientScale2`.
+const SHADOW_AMBIENT_LIGHT_SCALE: f64 = 1.5;
+
+/// Dota 2 `7.42a` (`build 7029`) runtime cloud-shadow defaults applied by the client when
+/// `env_global_light` does not set `dota_no_clouds`.
+const STOCK_CLOUD_SCALE: f32 = 8000.0;
+const STOCK_CLOUD1_SPEED: f32 = 15.0;
+const STOCK_CLOUD2_SPEED: f32 = 10.0;
+const STOCK_CLOUD2_ANGLE_RAD: f64 = 1.5;
+
+/// Dota 2 `7.42a` (`build 7029`) default `start_falloff` for deferred point lights when omitted.
+const DEFAULT_LIGHT_START_FALLOFF: f64 = 0.5;
 
 const EXTRA_ENTITY_KEYS: &[&str] = &[
     "MinExposure",
@@ -48,9 +63,13 @@ const EXTRA_ENTITY_KEYS: &[&str] = &[
     "cloud2direction",
     "cloud2speed",
     "specularpower",
+    "specularindependence",
+    "specular_independence_day",
+    "specular_independence_night",
     "ambient_shadow_amount",
     "shadow_secondary_color_day",
     "shadow_secondary_color_night",
+    "height_fog_type",
     "height_fog_texture1",
     "height_fog_scale0",
     "height_fog_scale1",
@@ -66,15 +85,21 @@ const EXTRA_ENTITY_KEYS: &[&str] = &[
     "height_fog_scroll1V_night",
     "height_fog_exclusion_inner_radius",
     "height_fog_exclusion_height_bias",
+    "fog_flow_map_texture",
     "lightcolor",
     "intensity",
     "radius",
+    "start_falloff",
+    "enabled",
+    "skyname",
+    "angles",
 ];
 
 #[derive(Default)]
 struct WorldExtras<'a> {
     env: Option<&'a DotaEnvironment>,
     lighting: Option<WorldLighting>,
+    dropped_unknown_lut_ops: u32,
     map_frame: Option<MapFrame>,
     heightfield: Option<crate::HeightField>,
 }
@@ -96,7 +121,7 @@ impl Plan {
         let keys = world_entity_keys();
         let lumps = install.entities_with_keys(path, &keys)?;
         let env = DotaEnvironment::from_lumps(&lumps)?;
-        let lighting = self.cook_lighting(install, &env, &lumps)?;
+        let (lighting, dropped_unknown_lut_ops) = self.cook_lighting(install, &env, &lumps)?;
         let overview = read_map_overview(install, path, self.overview_for(path));
         let resolved = resolve_map_frame(&env, Some(&data), overview.as_ref());
         let map_frame = resolved.map(|(frame, _)| frame);
@@ -106,6 +131,7 @@ impl Plan {
         let extras = WorldExtras {
             env: Some(&env),
             lighting,
+            dropped_unknown_lut_ops,
             map_frame,
             heightfield,
         };
@@ -128,42 +154,12 @@ impl Plan {
         let WorldExtras {
             env,
             lighting,
+            dropped_unknown_lut_ops,
             map_frame,
             heightfield,
         } = extras;
-        let mut placements = Vec::with_capacity(data.geometry.placements.len());
-        for prop in &data.geometry.placements {
-            let overrides = prop
-                .material_overrides
-                .iter()
-                .map(|slot| {
-                    Ok(Override {
-                        mesh: index(slot.mesh)?,
-                        draw: slot.draw_call.map(index).transpose()?,
-                        material: Link::<Material>::material(&slot.material, Class::World)?,
-                        tint: slot.linear_tint,
-                    })
-                })
-                .collect::<Result<_>>()?;
-            let body = entity_body(lumps, prop.source);
-            placements.push(Placement {
-                model: Link::<Model>::model(&prop.model, Class::World)?,
-                transform: prop.transform,
-                tint: prop.tint,
-                skin: prop.skin.clone(),
-                layer: prop.layer.clone(),
-                class: prop.classname.clone(),
-                draw: prop.draw_call.map(index).transpose()?,
-                body,
-                overrides,
-                overlay: matches!(
-                    prop.source,
-                    PlacementSource::SceneObject { overlay: true, .. }
-                ),
-            });
-        }
-        let cooked_chunks =
-            super::chunks::cook_world_chunks(install, self, data, lumps, &placements)?;
+        let mut cooked_chunks = super::chunks::cook_world_chunks(install, self, data, lumps)?;
+        cooked_chunks.stats.dropped_unknown_lut_ops = dropped_unknown_lut_ops;
         let mut grass = Vec::new();
         for path in data
             .geometry
@@ -210,7 +206,48 @@ impl Plan {
                     .transpose()?,
             });
         }
-        let sky_path = data
+        let (sky, sky_yaw_deg) = self.cook_world_sky(install, data, lumps, env)?;
+        let (point_lights, cut_lights) = extract_point_lights(lumps);
+        let (fow_blockers, cut_blockers) = extract_fow_blockers(lumps);
+        let (trees, cut_trees) = extract_trees(lumps);
+        cooked_chunks.stats.truncated_entities = cut_lights
+            .saturating_add(cut_blockers)
+            .saturating_add(cut_trees);
+        Ok(World {
+            chunks: cooked_chunks.chunks,
+            prop_groups: cooked_chunks.prop_groups,
+            cook_stats: cooked_chunks.stats,
+            water_z: cooked_chunks.water_z,
+            grass,
+            particles,
+            sky,
+            sky_yaw_deg,
+            lighting,
+            point_lights,
+            fow_blockers,
+            trees,
+            map_frame,
+            heightfield,
+        })
+    }
+
+    fn cook_world_sky(
+        &mut self,
+        install: &Install,
+        data: &WorldDescriptors,
+        lumps: &[EntityLump],
+        env: Option<&DotaEnvironment>,
+    ) -> Result<(Option<Link<Texture>>, f32)> {
+        if let Some(prefix) = env.and_then(|e| e.reflection_sky.as_deref()) {
+            let yaw = find_entity(lumps, "dota_reflection_skybox")
+                .and_then(|e| entity_vec3(e, "angles"))
+                .map_or(0.0, |a| a[1] as f32);
+            if let Some(tex) = cook_reflection_skybox(install, prefix, self.tier())? {
+                let link = self.cooked_texture("world/reflection_sky.gd2tex", tex)?;
+                return Ok((Some(link), yaw));
+            }
+        }
+        let sky_mat_path = data
             .environment
             .sky
             .as_deref()
@@ -225,29 +262,16 @@ impl Plan {
                     })
                 })
             });
-        let sky = sky_path
-            .filter(|path| install.contains_resource(path))
-            .map(|path| self.material(path, Class::World))
-            .transpose()?;
-        let point_lights = extract_point_lights(lumps);
-        let fow_blockers = extract_fow_blockers(lumps);
-        let trees = extract_trees(lumps);
-        Ok(World {
-            placements,
-            chunks: cooked_chunks.chunks,
-            prop_groups: cooked_chunks.prop_groups,
-            cook_stats: cooked_chunks.stats,
-            water_z: cooked_chunks.water_z,
-            grass,
-            particles,
-            sky,
-            lighting,
-            point_lights,
-            fow_blockers,
-            trees,
-            map_frame,
-            heightfield,
-        })
+        if let Some(mat_path) = sky_mat_path.filter(|p| install.contains_resource(p))
+            && let Some(tex_path) = read_material_texture_param(install, mat_path, "g_tSkyTexture")
+            && install.contains_resource(&tex_path)
+        {
+            return Ok((
+                Some(self.texture(&tex_path, Class::World, Role::Colour)?),
+                0.0,
+            ));
+        }
+        Ok((None, 0.0))
     }
 
     fn cook_lighting(
@@ -255,16 +279,16 @@ impl Plan {
         install: &Install,
         env: &DotaEnvironment,
         lumps: &[EntityLump],
-    ) -> Result<Option<WorldLighting>> {
+    ) -> Result<(Option<WorldLighting>, u32)> {
         let Some(profile) = env.lighting.as_ref() else {
-            return Ok(None);
+            return Ok((None, 0));
         };
         if profile.zones.is_empty() {
-            return Ok(None);
+            return Ok((None, 0));
         }
         let exposure = read_exposure(lumps);
         let bloom_scale = read_bloom_scale(install);
-        let color_lut = read_color_lut(install)?;
+        let (color_lut, dropped_unknown_lut_ops) = read_color_lut(install)?;
 
         let fog_ctrl = find_entity(lumps, "env_fog_controller");
         let fog_max_density = fog_ctrl
@@ -272,36 +296,35 @@ impl Plan {
             .map_or(1.0, |v| (v as f32).clamp(0.0, 1.0));
         let no_reflection_fog = fog_ctrl
             .and_then(|e| entity_bool(e, "no_reflection_fog"))
-            .unwrap_or(true);
+            .unwrap_or(false);
 
         let global_light = find_entity(lumps, "env_global_light");
         let specular_power = global_light
             .and_then(|e| entity_f64(e, "specularpower"))
             .filter(|&v| v > 0.0)
-            .map_or(32.0, |v| v as f32);
+            .map_or(0.0, |v| v as f32);
         let no_clouds = global_light
             .and_then(|e| entity_bool(e, "dota_no_clouds"))
             .unwrap_or(false);
-        let cloud_path = (!no_clouds)
-            .then(|| global_light.and_then(|e| entity_path(e, "texturename")))
-            .flatten();
+        let cloud_path = (!no_clouds).then(|| {
+            global_light
+                .and_then(|e| entity_path(e, "texturename"))
+                .unwrap_or_else(|| DEFAULT_CLOUD_TEXTURE_PATH.to_owned())
+        });
         let cloud_texture = self.schedule_world_data_tex(install, cloud_path.as_deref())?;
-        let cloud_scale = global_light
-            .and_then(|e| entity_f64(e, "cloudscale"))
-            .filter(|&v| v > 0.0)
-            .map_or(0.0, |v| v as f32);
-        let cloud1_dir = global_light
-            .and_then(|e| entity_vec3(e, "cloud1direction"))
-            .map_or([1.0, 0.0], yaw_dir_2d);
-        let cloud1_speed = global_light
-            .and_then(|e| entity_f64(e, "cloud1speed"))
-            .map_or(0.0, |v| v as f32);
-        let cloud2_dir = global_light
-            .and_then(|e| entity_vec3(e, "cloud2direction"))
-            .map_or([0.0, 1.0], yaw_dir_2d);
-        let cloud2_speed = global_light
-            .and_then(|e| entity_f64(e, "cloud2speed"))
-            .map_or(0.0, |v| v as f32);
+        let (cloud_scale, cloud1_dir, cloud1_speed, cloud2_dir, cloud2_speed) =
+            if cloud_texture.is_some() {
+                let (s2, c2) = libm::sincos(STOCK_CLOUD2_ANGLE_RAD);
+                (
+                    STOCK_CLOUD_SCALE,
+                    [1.0, 0.0],
+                    STOCK_CLOUD1_SPEED,
+                    [c2 as f32, s2 as f32],
+                    STOCK_CLOUD2_SPEED,
+                )
+            } else {
+                (0.0, [1.0, 0.0], 0.0, [0.0, 1.0], 0.0)
+            };
 
         let raw_zones: Vec<&Kv3Value> = lumps
             .iter()
@@ -309,60 +332,26 @@ impl Plan {
             .filter(|e| is_default_lightinfo(e))
             .collect();
         let first_zone = raw_zones.first().copied();
-        let ambient_shadow_amount = first_zone
-            .and_then(|e| entity_f64(e, "ambient_shadow_amount"))
-            .or_else(|| global_light.and_then(|e| entity_f64(e, "ambient_shadow_amount")))
-            .map_or(0.0, |v| (v as f32).clamp(0.0, 1.0));
-        let height_fog_max_z = first_zone
-            .and_then(|e| entity_f64(e, "height_fog_max_z"))
-            .or_else(|| global_light.and_then(|e| entity_f64(e, "height_fog_max_z")))
-            .map_or(0.0, |v| v as f32);
-        let height_fog_falloff = first_zone
-            .and_then(|e| entity_f64(e, "height_fog_falloff"))
-            .or_else(|| global_light.and_then(|e| entity_f64(e, "height_fog_falloff")))
-            .map_or(0.0, |v| (v as f32).max(0.0));
-        let height_fog_exclusion_inner_radius = first_zone
-            .and_then(|e| entity_f64(e, "height_fog_exclusion_inner_radius"))
-            .or_else(|| {
-                global_light.and_then(|e| entity_f64(e, "height_fog_exclusion_inner_radius"))
-            })
-            .map_or(0.0, |v| (v as f32).max(0.0));
-        let height_fog_exclusion_height_bias = first_zone
-            .and_then(|e| entity_f64(e, "height_fog_exclusion_height_bias"))
-            .or_else(|| {
-                global_light.and_then(|e| entity_f64(e, "height_fog_exclusion_height_bias"))
-            })
-            .map_or(0.0, |v| v as f32);
-        let height_fog_scale = [
+        let path_zone_or_global = |key: &str| {
             first_zone
-                .and_then(|e| entity_f64(e, "height_fog_scale0"))
-                .map_or(1024.0, |v| (v as f32).max(0.0)),
-            first_zone
-                .and_then(|e| entity_f64(e, "height_fog_scale1"))
-                .map_or(1024.0, |v| (v as f32).max(0.0)),
-        ];
-        let height_fog_rotation = [
-            first_zone
-                .and_then(|e| entity_f64(e, "height_fog_rotation0"))
-                .map_or(0.0, |v| v as f32),
-            first_zone
-                .and_then(|e| entity_f64(e, "height_fog_rotation1"))
-                .map_or(0.0, |v| v as f32),
-        ];
-        let hf_tex0_path = first_zone
-            .and_then(|e| entity_path(e, "height_fog_texture0"))
-            .or_else(|| global_light.and_then(|e| entity_path(e, "height_fog_texture0")));
-        let hf_tex1_path = first_zone
-            .and_then(|e| entity_path(e, "height_fog_texture1"))
-            .or_else(|| global_light.and_then(|e| entity_path(e, "height_fog_texture1")));
-        let hf_opacity_path = first_zone
-            .and_then(|e| entity_path(e, "height_fog_textureOpacity"))
-            .or_else(|| env.zones.first().and_then(|z| z.fog_opacity_map.clone()))
-            .or_else(|| global_light.and_then(|e| entity_path(e, "height_fog_textureOpacity")));
+                .and_then(|e| entity_path(e, key))
+                .or_else(|| global_light.and_then(|e| entity_path(e, key)))
+        };
+        let hf_tex0_path = path_zone_or_global("height_fog_texture0");
+        let hf_tex1_path = path_zone_or_global("height_fog_texture1");
+        let hf_opacity_path = path_zone_or_global("height_fog_textureOpacity")
+            .or_else(|| env.zones.first().and_then(|z| z.fog_opacity_map.clone()));
+        let hf_flow_path = env
+            .zones
+            .first()
+            .and_then(|z| z.fog_flow_map.clone())
+            .or_else(|| path_zone_or_global("fog_flow_map_texture"));
+        let fow_clouds_texture = self.schedule_world_data_tex(install, Some(FOW_CLOUDS_PATH))?;
         let height_fog_texture0 = self.schedule_world_data_tex(install, hf_tex0_path.as_deref())?;
         let height_fog_texture1 = self.schedule_world_data_tex(install, hf_tex1_path.as_deref())?;
         let height_fog_opacity_map =
             self.schedule_world_data_tex(install, hf_opacity_path.as_deref())?;
+        let height_fog_flow_map = self.schedule_world_data_tex(install, hf_flow_path.as_deref())?;
 
         let zones = profile
             .zones
@@ -381,6 +370,7 @@ impl Plan {
                     day: convert_shade(
                         zone.day,
                         raw,
+                        global_light,
                         "day",
                         to_light_direction(sun_angles[0], profile.sun_dir),
                         to_ambient_direction(ambient_angles[0], profile.sun_dir),
@@ -389,6 +379,7 @@ impl Plan {
                     night: convert_shade(
                         zone.night,
                         raw,
+                        global_light,
                         "night",
                         to_light_direction(sun_angles[1], profile.sun_dir),
                         to_ambient_direction(ambient_angles[1], profile.sun_dir),
@@ -398,33 +389,31 @@ impl Plan {
             })
             .collect();
 
-        Ok(Some(WorldLighting {
-            zones,
-            fog_exponent: profile.fog_exponent as f32,
-            fog_max_density,
-            no_reflection_fog,
-            turn_secs: profile.turn_secs as f32,
-            exposure,
-            specular_power,
-            ambient_shadow_amount,
-            bloom_scale,
-            color_lut,
-            cloud_texture,
-            cloud_scale,
-            cloud1_dir,
-            cloud1_speed,
-            cloud2_dir,
-            cloud2_speed,
-            height_fog_max_z,
-            height_fog_falloff,
-            height_fog_exclusion_inner_radius,
-            height_fog_exclusion_height_bias,
-            height_fog_scale,
-            height_fog_rotation,
-            height_fog_texture0,
-            height_fog_texture1,
-            height_fog_opacity_map,
-        }))
+        Ok((
+            Some(WorldLighting {
+                zones,
+                fog_exponent: profile.fog_exponent as f32,
+                fog_max_density,
+                no_reflection_fog,
+                turn_secs: profile.turn_secs as f32,
+                exposure,
+                specular_power,
+                bloom_scale,
+                color_lut,
+                cloud_texture,
+                cloud_scale,
+                cloud1_dir,
+                cloud1_speed,
+                cloud2_dir,
+                cloud2_speed,
+                fow_clouds_texture,
+                height_fog_texture0,
+                height_fog_texture1,
+                height_fog_opacity_map,
+                height_fog_flow_map,
+            }),
+            dropped_unknown_lut_ops,
+        ))
     }
 
     fn schedule_world_data_tex(
@@ -594,12 +583,117 @@ fn entity_vec3(entity: &Kv3Value, key: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn entity_body(lumps: &[EntityLump], source: PlacementSource) -> Option<u64> {
-    let PlacementSource::Entity { lump, entity } = source else {
-        return None;
-    };
-    let value = lumps.get(lump)?.entities.get(entity)?.get("body")?;
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+fn read_material_texture_param(install: &Install, mat_path: &str, param: &str) -> Option<String> {
+    install
+        .resource(mat_path, |resource| {
+            let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
+            Ok(mat
+                .parameters()
+                .find_map(|(name, value)| match (name, value) {
+                    (n, MaterialParameter::Texture(path)) if n == param && !path.is_empty() => {
+                        Some(path.to_owned())
+                    }
+                    _ => None,
+                }))
+        })
+        .ok()
+        .flatten()
+}
+
+/// Cook a Source 2 6-face reflection skybox (`dota_reflection_skybox`, e.g.
+/// `materials/skybox/sky_tintable_01{rt,lf,up,dn,ft,bk}.vmat`) into one 6-face
+/// sRGB cubemap `Texture` ordered `(+X=rt, -X=lf, +Y=up, -Y=dn, +Z=ft, -Z=bk)`.
+fn cook_reflection_skybox(
+    install: &Install,
+    prefix: &str,
+    tier: crate::Tier,
+) -> Result<Option<Texture>> {
+    const SUFFIXES: [&str; 6] = ["rt", "lf", "up", "dn", "ft", "bk"];
+    enum FaceSource {
+        Pixels(Vec<u8>),
+        Solid([u8; 4]),
+    }
+    let mut decoded = Vec::with_capacity(6);
+    let mut extent: Option<u32> = None;
+    for suffix in SUFFIXES {
+        let mat_path = format!("{prefix}{suffix}.vmat");
+        if !install.contains_resource(&mat_path) {
+            return Ok(None);
+        }
+        let (solid, tint, color_tex) = install.resource(&mat_path, |resource| {
+            let mat = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
+            let mut solid = false;
+            let mut tint = [1.0_f64; 3];
+            let mut color_tex: Option<String> = None;
+            for (name, value) in mat.parameters() {
+                match (name, value) {
+                    ("F_SOLID_COLOR", MaterialParameter::Int(v)) => solid = v != 0,
+                    ("g_vColorTint", MaterialParameter::Vector(v)) => {
+                        tint = [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+                    }
+                    ("g_tColor", MaterialParameter::Texture(path)) if !path.is_empty() => {
+                        color_tex = Some(path.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            Ok((solid, tint, color_tex))
+        })?;
+        if !solid
+            && let Some(tex_path) = color_tex
+            && install.contains_resource(&tex_path)
+        {
+            let raw = install.read(&compiled(&tex_path))?;
+            let (mut rgba, [w, h]) = decode_vtex_mip0(&raw)?;
+            if w != h || w == 0 {
+                return Ok(None);
+            }
+            if let Some(prev) = extent {
+                if prev != w {
+                    return Ok(None);
+                }
+            } else {
+                extent = Some(w);
+            }
+            if tint.iter().any(|&c| libm::fabs(fadd(c, -1.0)) > 1e-4) {
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    for k in 0..3 {
+                        let s = fmul(f64::from(px[k]), tint[k].clamp(0.0, 1.0));
+                        px[k] = libm::round(s.clamp(0.0, 255.0)) as u8;
+                    }
+                }
+            }
+            decoded.push(FaceSource::Pixels(rgba));
+        } else {
+            decoded.push(FaceSource::Solid([
+                linear_to_srgb_u8(tint[0]),
+                linear_to_srgb_u8(tint[1]),
+                linear_to_srgb_u8(tint[2]),
+                255,
+            ]));
+        }
+    }
+    let side = extent.unwrap_or(4);
+    let mut faces: [Vec<u8>; 6] = std::array::from_fn(|_| Vec::new());
+    for (slot, src) in faces.iter_mut().zip(decoded) {
+        *slot = match src {
+            FaceSource::Pixels(rgba) => rgba,
+            FaceSource::Solid(px) => {
+                let mut buf = Vec::with_capacity((side * side * 4) as usize);
+                for _ in 0..(side * side) {
+                    buf.extend_from_slice(&px);
+                }
+                buf
+            }
+        };
+    }
+    Ok(Some(cube_from_faces(
+        faces,
+        side,
+        tier,
+        Class::World,
+        true,
+    )?))
 }
 
 fn read_exposure(lumps: &[EntityLump]) -> f32 {
@@ -639,21 +733,27 @@ fn read_bloom_scale(install: &Install) -> f32 {
         .unwrap_or(0.0)
 }
 
-fn read_color_lut(install: &Install) -> Result<Option<Vec<u8>>> {
+fn read_color_lut(install: &Install) -> Result<(Option<Vec<u8>>, u32)> {
     if !install.contains(CC_GLOBAL_PATH) {
-        return Ok(None);
+        return Ok((None, 0));
     }
     let bytes = install.read(CC_GLOBAL_PATH)?;
-    Ok(Some(bake_vcc_lut(&bytes)?))
+    let (lut, unknown_ops) = bake_vcc_lut_counted(&bytes)?;
+    Ok((Some(lut), unknown_ops))
 }
 
-fn extract_point_lights(lumps: &[EntityLump]) -> Vec<PointLight> {
-    let mut raw: Vec<([f32; 3], [f32; 3], f32)> = Vec::new();
+fn extract_point_lights(lumps: &[EntityLump]) -> (Vec<PointLight>, u32) {
+    let mut raw: Vec<([f32; 3], [f32; 3], f32, f32)> = Vec::new();
     for entity in lumps.iter().flat_map(|l| &l.entities) {
-        if entity_str(entity, "classname") != Some("env_deferred_light_client_only") {
+        let Some(class) = entity_str(entity, "classname") else {
+            continue;
+        };
+        if class != "env_deferred_light_client_only" && class != "env_deferred_light" {
             continue;
         }
-        if entity_bool(entity, "StartDisabled") == Some(true) {
+        if entity_bool(entity, "StartDisabled") == Some(true)
+            || entity_bool(entity, "enabled") == Some(false)
+        {
             continue;
         }
         let Some(origin) = entity_vec3(entity, "origin") else {
@@ -665,6 +765,9 @@ fn extract_point_lights(lumps: &[EntityLump]) -> Vec<PointLight> {
         let Some(intensity) = entity_f64(entity, "intensity").filter(|&i| i > 0.0) else {
             continue;
         };
+        let start_falloff = entity_f64(entity, "start_falloff")
+            .unwrap_or(DEFAULT_LIGHT_START_FALLOFF)
+            .clamp(0.0, 1.0) as f32;
         let color_srgb = entity_vec3(entity, "lightcolor").unwrap_or([255.0; 3]);
         let color = linear_rgb(color_srgb, intensity);
         if color.iter().all(|&c| c <= 0.0) {
@@ -674,6 +777,7 @@ fn extract_point_lights(lumps: &[EntityLump]) -> Vec<PointLight> {
             [origin[0] as f32, origin[1] as f32, origin[2] as f32],
             color,
             radius as f32,
+            start_falloff,
         ));
     }
     raw.sort_by(|a, b| {
@@ -682,23 +786,28 @@ fn extract_point_lights(lumps: &[EntityLump]) -> Vec<PointLight> {
             .then_with(|| a.0[1].total_cmp(&b.0[1]))
             .then_with(|| a.0[2].total_cmp(&b.0[2]))
             .then_with(|| a.2.total_cmp(&b.2))
+            .then_with(|| a.3.total_cmp(&b.3))
             .then_with(|| a.1[0].total_cmp(&b.1[0]))
             .then_with(|| a.1[1].total_cmp(&b.1[1]))
             .then_with(|| a.1[2].total_cmp(&b.1[2]))
     });
+    let truncated = u32::try_from(raw.len().saturating_sub(4096)).unwrap_or(u32::MAX);
     raw.truncate(4096);
-    raw.into_iter()
+    let lights = raw
+        .into_iter()
         .enumerate()
-        .map(|(idx, (origin, color, radius))| PointLight {
+        .map(|(idx, (origin, color, radius, start_falloff))| PointLight {
             id: idx as u32,
             origin,
             color,
             radius,
+            start_falloff,
         })
-        .collect()
+        .collect();
+    (lights, truncated)
 }
 
-fn extract_fow_blockers(lumps: &[EntityLump]) -> Vec<FowBlocker> {
+fn extract_fow_blockers(lumps: &[EntityLump]) -> (Vec<FowBlocker>, u32) {
     let mut nodes: Vec<([f32; 2], Option<String>, Option<String>)> = Vec::new();
     for entity in lumps.iter().flat_map(|l| &l.entities) {
         if entity_str(entity, "classname") != Some("ent_fow_blocker_node") {
@@ -715,6 +824,7 @@ fn extract_fow_blockers(lumps: &[EntityLump]) -> Vec<FowBlocker> {
             .map(str::to_owned);
         nodes.push(([origin[0] as f32, origin[1] as f32], name, next));
     }
+    let truncated = u32::try_from(nodes.len().saturating_sub(4096)).unwrap_or(u32::MAX);
     nodes.truncate(4096);
     let mut by_name: BTreeMap<String, u32> = BTreeMap::new();
     for (idx, (_, name, _)) in nodes.iter().enumerate() {
@@ -722,16 +832,17 @@ fn extract_fow_blockers(lumps: &[EntityLump]) -> Vec<FowBlocker> {
             by_name.entry(name.clone()).or_insert(idx as u32);
         }
     }
-    nodes
+    let blockers = nodes
         .into_iter()
         .map(|(origin, _, next)| FowBlocker {
             origin,
             next: next.and_then(|target| by_name.get(&target).copied()),
         })
-        .collect()
+        .collect();
+    (blockers, truncated)
 }
 
-fn extract_trees(lumps: &[EntityLump]) -> Vec<[f32; 2]> {
+fn extract_trees(lumps: &[EntityLump]) -> (Vec<[f32; 2]>, u32) {
     let mut trees: Vec<[f32; 2]> = Vec::new();
     for entity in lumps.iter().flat_map(|l| &l.entities) {
         if entity_str(entity, "classname") != Some("ent_dota_tree") {
@@ -743,55 +854,9 @@ fn extract_trees(lumps: &[EntityLump]) -> Vec<[f32; 2]> {
         trees.push([origin[0] as f32, origin[1] as f32]);
     }
     trees.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    let truncated = u32::try_from(trees.len().saturating_sub(16384)).unwrap_or(u32::MAX);
     trees.truncate(16384);
-    trees
-}
-
-fn yaw_dir_2d([_, yaw_deg, _]: [f64; 3]) -> [f32; 2] {
-    if !yaw_deg.is_finite() {
-        return [1.0, 0.0];
-    }
-    let (sy, cy) = libm::sincos(libm::fma(yaw_deg, DEG_TO_RAD, 0.0));
-    [cy as f32, sy as f32]
-}
-
-fn srgb_channel_to_linear(c_255: f64) -> f64 {
-    if !c_255.is_finite() || c_255 <= 0.0 {
-        return 0.0;
-    }
-    let v = libm::fma(c_255, INV_255, 0.0);
-    if v <= 0.04045 {
-        libm::fma(v, INV_12_92, 0.0)
-    } else {
-        libm::pow(libm::fma(v, INV_1_055, BIAS_1_055), 2.4)
-    }
-}
-
-fn linear_rgb(color: [f64; 3], scale: f64) -> [f32; 3] {
-    let s = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        0.0
-    };
-    color.map(|c| libm::fma(srgb_channel_to_linear(c), s, 0.0) as f32)
-}
-
-fn normalize_255(color: [f64; 3]) -> [f32; 3] {
-    color.map(|c| {
-        if c.is_finite() && c > 0.0 {
-            libm::fma(c, INV_255, 0.0) as f32
-        } else {
-            0.0
-        }
-    })
-}
-
-fn negate_f64(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else {
-        f64::from_bits(v.to_bits() ^ (1_u64 << 63))
-    }
+    (trees, truncated)
 }
 
 /// Convert Source 2 `[pitch, yaw, roll]` light angles into a unit vector pointing
@@ -801,11 +866,11 @@ fn to_light_direction(angles: Option<heatel::world::LightAngles>, fallback: [f64
     if !pitch_deg.is_finite() || !yaw_deg.is_finite() {
         return [0.0, 0.0, 1.0];
     }
-    let (sp, cp) = libm::sincos(libm::fma(pitch_deg, DEG_TO_RAD, 0.0));
-    let (sy, cy) = libm::sincos(libm::fma(yaw_deg, DEG_TO_RAD, 0.0));
+    let (sp, cp) = libm::sincos(fmul(pitch_deg, DEG_TO_RAD));
+    let (sy, cy) = libm::sincos(fmul(yaw_deg, DEG_TO_RAD));
     let dir = [
-        negate_f64(libm::fma(cp, cy, 0.0)) as f32,
-        negate_f64(libm::fma(cp, sy, 0.0)) as f32,
+        fneg(fmul(cp, cy)) as f32,
+        fneg(fmul(cp, sy)) as f32,
         sp as f32,
     ];
     if dir.iter().all(|v| v.is_finite()) && dir.iter().any(|&v| v != 0.0) {
@@ -829,13 +894,9 @@ fn to_ambient_direction(
     if !pitch_deg.is_finite() || !yaw_deg.is_finite() {
         return [0.0, 0.0, 1.0];
     }
-    let (sp, cp) = libm::sincos(libm::fma(pitch_deg, DEG_TO_RAD, 0.0));
-    let (sy, cy) = libm::sincos(libm::fma(yaw_deg, DEG_TO_RAD, 0.0));
-    let dir = [
-        libm::fma(cp, cy, 0.0) as f32,
-        libm::fma(cp, sy, 0.0) as f32,
-        negate_f64(sp) as f32,
-    ];
+    let (sp, cp) = libm::sincos(fmul(pitch_deg, DEG_TO_RAD));
+    let (sy, cy) = libm::sincos(fmul(yaw_deg, DEG_TO_RAD));
+    let dir = [fmul(cp, cy) as f32, fmul(cp, sy) as f32, fneg(sp) as f32];
     if dir.iter().all(|v| v.is_finite()) && dir.iter().any(|&v| v != 0.0) {
         dir
     } else {
@@ -846,63 +907,96 @@ fn to_ambient_direction(
 fn convert_shade(
     shade: heatel_dota::world::ZoneShade,
     raw: Option<&Kv3Value>,
+    global_light: Option<&Kv3Value>,
     time: &str,
     sun_direction: [f32; 3],
     ambient_direction: [f32; 3],
     specular_direction: [f32; 3],
 ) -> ZoneShade {
+    let f64_zone_or_global = |key: &str| {
+        raw.and_then(|e| entity_f64(e, key))
+            .or_else(|| global_light.and_then(|e| entity_f64(e, key)))
+    };
     let secondary_ground = raw
         .and_then(|e| entity_vec3(e, &format!("shadow_secondary_color_{time}")))
         .unwrap_or(shade.shade);
+    let specular_independence = raw
+        .and_then(|e| entity_f64(e, &format!("specular_independence_{time}")))
+        .or_else(|| global_light.and_then(|e| entity_f64(e, "specularindependence")))
+        .map_or(0.0, |v| (v as f32).clamp(0.0, 1.0));
+    let ambient_shadow_amount =
+        f64_zone_or_global("ambient_shadow_amount").map_or(0.0, |v| (v as f32).clamp(0.0, 1.0));
     let height_fog_rgb = raw
         .and_then(|e| {
             entity_vec3(e, &format!("height_fog_color_{time}"))
                 .or_else(|| entity_vec3(e, &format!("fog_height_color_{time}")))
                 .or_else(|| entity_vec3(e, &format!("fog_hight_color_{time}")))
         })
-        .unwrap_or(shade.fog);
+        .unwrap_or([0.0; 3]);
     let height_fog_density = raw
         .and_then(|e| entity_f64(e, &format!("height_fog_density_{time}")))
         .map_or(0.0, |v| (v as f32).max(0.0));
-    let scroll0_u = raw
-        .and_then(|e| entity_f64(e, &format!("height_fog_scroll0U_{time}")))
-        .map_or(0.0, |v| v as f32);
-    let scroll0_v = raw
-        .and_then(|e| entity_f64(e, &format!("height_fog_scroll0V_{time}")))
-        .map_or(0.0, |v| v as f32);
-    let scroll1_u = raw
-        .and_then(|e| entity_f64(e, &format!("height_fog_scroll1U_{time}")))
-        .map_or(0.0, |v| v as f32);
-    let scroll1_v = raw
-        .and_then(|e| entity_f64(e, &format!("height_fog_scroll1V_{time}")))
-        .map_or(0.0, |v| v as f32);
+    let height_fog_max_z = f64_zone_or_global("height_fog_max_z").map_or(0.0, |v| v as f32);
+    let height_fog_falloff =
+        f64_zone_or_global("height_fog_falloff").map_or(0.0, |v| (v as f32).max(0.0));
+    let height_fog_exclusion_inner_radius = f64_zone_or_global("height_fog_exclusion_inner_radius")
+        .map_or(0.0, |v| (v as f32).max(0.0));
+    let height_fog_exclusion_height_bias =
+        f64_zone_or_global("height_fog_exclusion_height_bias").map_or(0.0, |v| v as f32);
+    let height_fog_scale = [
+        f64_zone_or_global("height_fog_scale0").map_or(0.0, |v| (v as f32).max(0.0)),
+        f64_zone_or_global("height_fog_scale1").map_or(0.0, |v| (v as f32).max(0.0)),
+    ];
+    let height_fog_rotation = [
+        f64_zone_or_global("height_fog_rotation0").map_or(0.0, |v| v as f32),
+        f64_zone_or_global("height_fog_rotation1").map_or(0.0, |v| v as f32),
+    ];
+    let height_fog_type =
+        u8::from(f64_zone_or_global("height_fog_type").is_some_and(|v| v >= 0.5));
+    let scroll = |axis: &str| {
+        raw.and_then(|e| entity_f64(e, &format!("height_fog_scroll{axis}_{time}")))
+            .map_or(0.0, |v| v as f32)
+    };
+    let shadow_ambient_scale = fmul(shade.ground_scale, SHADOW_AMBIENT_LIGHT_SCALE);
 
     ZoneShade {
         sun_direction,
         ambient_direction,
         specular_direction,
         sun: linear_rgb(shade.sun, shade.sun_scale),
-        ambient: linear_rgb(shade.sky, shade.sky_scale),
+        sun_scale: if shade.sun_scale.is_finite() && shade.sun_scale > 0.0 {
+            shade.sun_scale as f32
+        } else {
+            0.0
+        },
+        ambient: linear_rgb(shade.sky, fmul(shade.sky_scale, SHADOW_AMBIENT_LIGHT_SCALE)),
         ambient_unscaled: linear_rgb(shade.sky, 1.0),
-        shade: linear_rgb(shade.shade, shade.shade_scale),
-        ground: linear_rgb(secondary_ground, shade.ground_scale),
+        shade: linear_rgb(shade.shade, shadow_ambient_scale),
+        shade_unscaled: linear_rgb(shade.shade, 1.0),
+        ground: linear_rgb(secondary_ground, shadow_ambient_scale),
         specular: linear_rgb(shade.specular, 1.0),
+        specular_independence,
+        ambient_shadow_amount,
         fog: linear_rgb(shade.fog, 1.0),
         fog_start: shade.fog_start as f32,
         fog_end: shade.fog_end as f32,
         height_fog_color: linear_rgb(height_fog_rgb, 1.0),
         height_fog_density,
-        height_fog_scroll0: [scroll0_u, scroll0_v],
-        height_fog_scroll1: [scroll1_u, scroll1_v],
+        height_fog_max_z,
+        height_fog_falloff,
+        height_fog_exclusion_inner_radius,
+        height_fog_exclusion_height_bias,
+        height_fog_scale,
+        height_fog_rotation,
+        height_fog_type,
+        height_fog_scroll0: [scroll("0U"), scroll("0V")],
+        height_fog_scroll1: [scroll("1U"), scroll("1V")],
         veil_darkness: shade.veil_darkness as f32,
         veil_tint: normalize_255(shade.veil_cast),
         sky_tint: linear_rgb(shade.sky_tint, 1.0),
     }
 }
 
-fn index(n: usize) -> Result<u32> {
-    u32::try_from(n).map_err(|_| Error::Limit("world index"))
-}
 fn triple([x, y, z]: [f64; 3]) -> Result<[i64; 3]> {
     Ok([
         wide(x as f32, 16)?,
@@ -919,34 +1013,22 @@ mod tests {
     fn ambient_direction_uses_unnegated_source2_forward_angles() {
         let angles = Some(heatel::world::LightAngles([0.0, 23.0, 0.0]));
         let amb = to_ambient_direction(angles, [64.0, 180.0]);
-        let (sy, cy) = libm::sincos(libm::fma(23.0_f64, DEG_TO_RAD, 0.0));
+        let (sy, cy) = libm::sincos(fmul(23.0_f64, DEG_TO_RAD));
         assert!(
-            libm::fabs(libm::fma(1.0, f64::from(amb[0]), negate_f64(cy))) < 1e-6,
+            libm::fabs(fadd(f64::from(amb[0]), fneg(cy))) < 1e-6,
             "x={}",
             amb[0]
         );
         assert!(
-            libm::fabs(libm::fma(1.0, f64::from(amb[1]), negate_f64(sy))) < 1e-6,
+            libm::fabs(fadd(f64::from(amb[1]), fneg(sy))) < 1e-6,
             "y={}",
             amb[1]
         );
         assert_eq!(amb[2], 0.0);
 
         let sun_from_same = to_light_direction(angles, [64.0, 180.0]);
-        assert!(
-            libm::fabs(libm::fma(
-                1.0,
-                f64::from(amb[0]),
-                f64::from(sun_from_same[0])
-            )) < 1e-6
-        );
-        assert!(
-            libm::fabs(libm::fma(
-                1.0,
-                f64::from(amb[1]),
-                f64::from(sun_from_same[1])
-            )) < 1e-6
-        );
+        assert!(libm::fabs(fadd(f64::from(amb[0]), f64::from(sun_from_same[0]))) < 1e-6);
+        assert!(libm::fabs(fadd(f64::from(amb[1]), f64::from(sun_from_same[1]))) < 1e-6);
 
         let fallback = to_ambient_direction(None, [64.0, 180.0]);
         assert_eq!(fallback, to_light_direction(None, [64.0, 180.0]));

@@ -425,24 +425,24 @@ def incremental_residency(name, path, text):
 
 
 def no_sentinel_world_keys(name, path, text):
-    """G37: forbid sentinel instance keys (`WORLD_*_KEY`, `u32::MAX - N`, `slot: u32::MAX`)."""
+    """G37: forbid sentinel instance keys (`WORLD_*_KEY`, `WORLD_KEY`, `u32::MAX - N`, `slot: u32::MAX`)."""
     if name in ("client", "present", "render", "draw") and "/src/" in path:
         forbid(
             path,
             text,
             "G37 no sentinel instance keys",
-            r"u32::MAX\s*-\s*\d|\bslot\s*:\s*u32::MAX\b|\bWORLD_\w*_KEY\b",
+            r"u32::MAX\s*-\s*\d|\bslot\s*:\s*u32::MAX\b|\bWORLD_(?:\w*_)?KEY\b",
         )
 
 
 def no_runtime_world_placements(name, path, text):
-    """G38: forbid raw `.placements` traversal outside `gemdota2_assets` and audio soundscapes."""
+    """G38: forbid raw `.placements` or `iter_placements` traversal outside `gemdota2_assets` and audio soundscapes."""
     if name in ("render", "client", "present", "draw", "engine", "native", "web") and "/src/" in path:
         forbid(
             path,
             text,
-            "G38 single World::iter_placements / cooked WorldChunks boundary",
-            r"\.placements\b",
+            "G38 cooked WorldChunks boundary (no runtime placements traversal)",
+            r"\.placements\b|\biter_placements\b",
         )
 
 

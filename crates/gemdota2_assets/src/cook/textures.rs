@@ -252,6 +252,54 @@ fn png(source: &[u8], tier: Tier, class: Class, role: Role) -> Result<Texture> {
     single_image(rgba, [image.width, image.height], None, tier, class, role)
 }
 
+/// Decode mip 0 of a 2D Source 2 `.vtex_c` resource into tightly packed RGBA8 pixels.
+pub(super) fn decode_vtex_mip0(source: &[u8]) -> Result<(Vec<u8>, [u32; 2])> {
+    let vtex = VTex::parse(source)?;
+    let mip = vtex.mip(0).ok_or(Error::Invalid("missing VTEX mip"))?;
+    let [w, h, _] = mip.dimensions();
+    let rgba = match blocks(vtex.pixel_format()) {
+        Some(format) => {
+            let data = mip.image(0, 0).ok_or(Error::Invalid("VTEX face"))?;
+            unpack(data, format, w as usize, h as usize)?
+        }
+        None => mip.decode_rgba8(0, 0, Rgba8Options::default())?,
+    };
+    Ok((rgba, [w, h]))
+}
+
+/// Encode six square RGBA8 faces (`+X, -X, +Y, -Y, +Z, -Z`) into a cooked 6-face cubemap `Texture`.
+pub(super) fn cube_from_faces(
+    faces: [Vec<u8>; 6],
+    extent: u32,
+    tier: Tier,
+    class: Class,
+    srgb: bool,
+) -> Result<Texture> {
+    if extent == 0 || extent > 4096 {
+        return Err(Error::Invalid("cubemap extent"));
+    }
+    let format = target(tier, class, None);
+    let storage = format.storage([extent, extent]);
+    let mut encoder = Encoder::new(format, srgb)?;
+    let mut mip0 = Vec::new();
+    for face in faces {
+        mip0.extend(encoder.encode(face, [extent, extent], storage)?);
+    }
+    let texture = Texture {
+        format,
+        packing: Packing::Plain,
+        srgb,
+        extent: [extent, extent],
+        display: [extent, extent],
+        layers: 6,
+        cube: true,
+        volume: false,
+        levels: vec![mip0],
+        sequences: Vec::new(),
+    };
+    encoder.finish(texture)
+}
+
 fn single_image(
     rgba: Vec<u8>,
     extent: [u32; 2],

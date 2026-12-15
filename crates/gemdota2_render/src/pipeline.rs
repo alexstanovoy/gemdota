@@ -1,11 +1,11 @@
 use crate::{
     Blend, Config, Material, PageFormat, Surface, VertexFamily,
     device::RenderDevice,
-    geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::*,
     resident::DrawEntry,
     texture::{self, DEPTH, HDR},
 };
+use gemdota2_assets::{StaticVertex, TerrainVertex};
 use wgpu::{
     BindGroup, BindGroupLayout, Device, RenderPipeline, ShaderModule, TextureUsages as Usage,
     TextureView,
@@ -575,12 +575,12 @@ const _: () = {
     assert!(std::mem::offset_of!(GpuVertex, uv) == VERTEX[6].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, joints) == VERTEX[4].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, weights) == VERTEX[5].offset as usize);
-    assert!(std::mem::offset_of!(GpuStaticVertex, normal_oct) == STATIC_VERTEX[1].offset as usize);
-    assert!(std::mem::offset_of!(GpuStaticVertex, tangent_oct) == STATIC_VERTEX[2].offset as usize);
-    assert!(std::mem::offset_of!(GpuStaticVertex, uv) == STATIC_VERTEX[3].offset as usize);
-    assert!(std::mem::offset_of!(GpuStaticVertex, color) == STATIC_VERTEX[4].offset as usize);
-    assert!(std::mem::offset_of!(GpuTerrainVertex, blend) == TERRAIN_VERTEX[5].offset as usize);
-    assert!(std::mem::offset_of!(GpuTerrainVertex, softness) == TERRAIN_VERTEX[6].offset as usize);
+    assert!(std::mem::offset_of!(StaticVertex, normal_oct) == STATIC_VERTEX[1].offset as usize);
+    assert!(std::mem::offset_of!(StaticVertex, tangent_oct) == STATIC_VERTEX[2].offset as usize);
+    assert!(std::mem::offset_of!(StaticVertex, uv) == STATIC_VERTEX[3].offset as usize);
+    assert!(std::mem::offset_of!(StaticVertex, color) == STATIC_VERTEX[4].offset as usize);
+    assert!(std::mem::offset_of!(TerrainVertex, blend) == TERRAIN_VERTEX[5].offset as usize);
+    assert!(std::mem::offset_of!(TerrainVertex, softness) == TERRAIN_VERTEX[6].offset as usize);
 };
 
 pub(crate) struct SurfacePipelineSpec {
@@ -609,8 +609,8 @@ pub(crate) fn create_surface_pipeline(
     skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
     let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
         VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
-        VertexFamily::Static => (size_of::<GpuStaticVertex>() as u64, &STATIC_VERTEX),
-        VertexFamily::Terrain => (size_of::<GpuTerrainVertex>() as u64, &STATIC_VERTEX),
+        VertexFamily::Static => (size_of::<StaticVertex>() as u64, &STATIC_VERTEX),
+        VertexFamily::Terrain => (size_of::<TerrainVertex>() as u64, &STATIC_VERTEX),
     };
     let buffers = [
         Some(wgpu::VertexBufferLayout {
@@ -735,8 +735,8 @@ pub(crate) fn create_terrain_pipeline(
     skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
     let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
         VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
-        VertexFamily::Static => (size_of::<GpuStaticVertex>() as u64, &STATIC_VERTEX),
-        VertexFamily::Terrain => (size_of::<GpuTerrainVertex>() as u64, &TERRAIN_VERTEX),
+        VertexFamily::Static => (size_of::<StaticVertex>() as u64, &STATIC_VERTEX),
+        VertexFamily::Terrain => (size_of::<TerrainVertex>() as u64, &TERRAIN_VERTEX),
     };
     let buffers = [
         Some(wgpu::VertexBufferLayout {
@@ -851,8 +851,13 @@ pub(crate) fn create_water_pipeline(
             &skinned_attrs,
             "water_vertex",
         ),
-        VertexFamily::Static | VertexFamily::Terrain => (
-            size_of::<GpuStaticVertex>() as u64,
+        VertexFamily::Static => (
+            size_of::<StaticVertex>() as u64,
+            &STATIC_VERTEX,
+            "water_static_vertex",
+        ),
+        VertexFamily::Terrain => (
+            size_of::<TerrainVertex>() as u64,
             &STATIC_VERTEX,
             "water_static_vertex",
         ),

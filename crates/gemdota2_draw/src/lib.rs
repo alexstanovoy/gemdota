@@ -31,9 +31,6 @@ pub const MAX_SURFACE_BUCKETS: usize = 4096;
 /// Dedicated Panorama overlay draw-run budget, independent of 3D world and particle draws.
 pub const MAX_OVERLAY_DRAWS: usize = 1024;
 
-/// Alias for the dedicated Panorama overlay run budget.
-pub const MAX_OVERLAY_RUNS: usize = MAX_OVERLAY_DRAWS;
-
 /// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
 pub const MAX_PARTICLE_DRAWS: usize = 256;
 

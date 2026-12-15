@@ -1938,6 +1938,10 @@ impl GpuScene {
                 let staging_bytes =
                     UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
                 if avail.remaining_buckets == 0 || staging_bytes == 0 {
+                    eprintln!(
+                        "gemdota2_present: world admission skipped due to exhausted GPU budget (buckets={}, payload_bytes={})",
+                        avail.remaining_buckets, avail.remaining_payload_bytes
+                    );
                     self.failed_world = true;
                     *counters.residency_failures = counters.residency_failures.saturating_add(1);
                 } else {
@@ -1965,6 +1969,7 @@ impl GpuScene {
                             outcome.mutated_3d = true;
                         }
                         Err(err) if is_recoverable_residency_error(&err) => {
+                            eprintln!("gemdota2_present: world admission failed: {err}");
                             self.failed_world = true;
                             *counters.residency_failures =
                                 counters.residency_failures.saturating_add(1);

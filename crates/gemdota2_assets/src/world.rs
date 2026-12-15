@@ -1,7 +1,7 @@
 //! Author order and placement-specific draw selection survive batching.
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
-    Error, Link, Material, Model, ParticleSet, Result, SourceMap, Texture, Tier,
+    Error, Link, Material, ParticleSet, Result, SourceMap, Texture, Tier,
     schema::Id,
     wire::{Reader, Wire, wire},
 };
@@ -23,7 +23,7 @@ const INV_2_4: f64 = 0.416_666_666_666_666_7;
 /// Positions are stored relative to the chunk `origin_q16` (or local model space
 /// for instanced `StaticPropGroup` parts).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
 pub struct StaticVertex {
     pub position: [f32; 3],
     /// Octahedral 16-bit normal (`[-32767, 32767]`, `Snorm16x2`).
@@ -36,6 +36,11 @@ pub struct StaticVertex {
 }
 const _: () = {
     assert!(size_of::<StaticVertex>() == 32);
+    assert!(std::mem::offset_of!(StaticVertex, position) == 0);
+    assert!(std::mem::offset_of!(StaticVertex, normal_oct) == 12);
+    assert!(std::mem::offset_of!(StaticVertex, tangent_oct) == 16);
+    assert!(std::mem::offset_of!(StaticVertex, uv) == 20);
+    assert!(std::mem::offset_of!(StaticVertex, color) == 28);
 };
 wire!(StaticVertex {
     position,
@@ -47,7 +52,7 @@ wire!(StaticVertex {
 
 /// Compact 40-byte terrain vertex (`StaticVertex` + multiblend weights & softness).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Zeroable, bytemuck::Pod)]
 pub struct TerrainVertex {
     pub base: StaticVertex,
     /// Multiblend layer weights (`TEXCOORD_1`, `Unorm8x4`).
@@ -57,6 +62,9 @@ pub struct TerrainVertex {
 }
 const _: () = {
     assert!(size_of::<TerrainVertex>() == 40);
+    assert!(std::mem::offset_of!(TerrainVertex, base) == 0);
+    assert!(std::mem::offset_of!(TerrainVertex, blend) == 32);
+    assert!(std::mem::offset_of!(TerrainVertex, softness) == 36);
 };
 wire!(TerrainVertex {
     base,
@@ -213,7 +221,7 @@ pub struct StaticPropGroup {
 }
 wire!(StaticPropGroup { parts, instances });
 
-/// Cook-time accounting for static world chunking and instancing.
+/// Cook-time accounting for static world chunking, instancing, and skipped/truncated records.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldCookStats {
     pub total_placements: u32,
@@ -226,6 +234,11 @@ pub struct WorldCookStats {
     pub water_chunks: u32,
     pub prop_chunks: u32,
     pub dropped_unsupported_shader: u32,
+    pub dropped_missing_model: u32,
+    pub dropped_missing_material: u32,
+    pub dropped_invalid_geometry: u32,
+    pub dropped_unknown_lut_ops: u32,
+    pub truncated_entities: u32,
 }
 wire!(WorldCookStats {
     total_placements,
@@ -237,7 +250,12 @@ wire!(WorldCookStats {
     terrain_chunks,
     water_chunks,
     prop_chunks,
-    dropped_unsupported_shader
+    dropped_unsupported_shader,
+    dropped_missing_model,
+    dropped_missing_material,
+    dropped_invalid_geometry,
+    dropped_unknown_lut_ops,
+    truncated_entities
 });
 
 fn encode_oct_unit(n: [f32; 3], fallback: [f64; 3]) -> [f64; 2] {
@@ -407,8 +425,8 @@ impl MapFrame {
     }
 }
 
-/// Cooked local deferred point light (`env_deferred_light_client_only`) in Source 2
-/// centered world coordinates.
+/// Cooked local deferred point light (`env_deferred_light_client_only` / `env_deferred_light`)
+/// in Source 2 centered world coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointLight {
     /// Deterministic canonical light identifier assigned at cook time.
@@ -419,12 +437,15 @@ pub struct PointLight {
     pub color: [f32; 3],
     /// Falloff radius in world units (`> 0`).
     pub radius: f32,
+    /// Normalized inner falloff start `[0, 1]` (`start_falloff`, Dota 7.42a default `0.5`).
+    pub start_falloff: f32,
 }
 wire!(PointLight {
     id,
     origin,
     color,
-    radius
+    radius,
+    start_falloff
 });
 
 /// Cooked fog-of-war occlusion node (`ent_fow_blocker_node`) in Source 2
@@ -439,14 +460,17 @@ wire!(FowBlocker { origin, next });
 
 #[derive(Debug)]
 pub struct World {
-    pub placements: Vec<Placement>,
     pub chunks: Vec<Link<WorldChunk>>,
     pub prop_groups: Vec<StaticPropGroup>,
     pub cook_stats: WorldCookStats,
     pub water_z: Option<f32>,
     pub grass: Vec<Grass>,
     pub particles: Vec<Emitter>,
-    pub sky: Option<Link<Material>>,
+    /// Cooked 6-face sRGB cubemap texture for planar water reflections
+    /// (`dota_reflection_skybox` when authored, else map/zone sky cubemap).
+    pub sky: Option<Link<Texture>>,
+    /// Authored Z-axis yaw in degrees from `dota_reflection_skybox` (`angles[1]`).
+    pub sky_yaw_deg: f32,
     pub lighting: Option<WorldLighting>,
     pub point_lights: Vec<PointLight>,
     pub fow_blockers: Vec<FowBlocker>,
@@ -455,7 +479,6 @@ pub struct World {
     pub heightfield: Option<HeightField>,
 }
 wire!(World {
-    placements,
     chunks,
     prop_groups,
     cook_stats,
@@ -463,6 +486,7 @@ wire!(World {
     grass,
     particles,
     sky,
+    sky_yaw_deg,
     lighting,
     point_lights,
     fow_blockers,
@@ -472,7 +496,8 @@ wire!(World {
 });
 
 /// Map-authored regional day/night pre-linearized lighting zones, distance fog curve,
-/// height fog, cloud shadows, bloom scale, 3D color-correction LUT, and fixed tonemap exposure.
+/// height fog textures, FoW cloud mask, cloud shadows, bloom scale, 3D color-correction LUT,
+/// and fixed tonemap exposure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldLighting {
     pub zones: Vec<LightZone>,
@@ -486,10 +511,8 @@ pub struct WorldLighting {
     pub turn_secs: f32,
     /// Authored tonemap exposure from `env_tonemap_controller` (`MinExposure`).
     pub exposure: f32,
-    /// Map global specular exponent from `env_global_light` (`specularpower`).
+    /// Map global specular exponent from `env_global_light` (`specularpower`, `0` when absent).
     pub specular_power: f32,
-    /// Shadow modulation weight applied to primary sky ambient (`ambient_shadow_amount`).
-    pub ambient_shadow_amount: f32,
     /// Quarter-resolution HDR bloom scale from `materials/dev/bloom.vmat_c` (`g_flBloomScale`).
     pub bloom_scale: f32,
     /// Baked `16x16x16` RGBA8 3D color-correction LUT from `materials/correction/cc_global.vcc`.
@@ -501,16 +524,13 @@ pub struct WorldLighting {
     pub cloud1_speed: f32,
     pub cloud2_dir: [f32; 2],
     pub cloud2_speed: f32,
-    /// Night/regional height-fog envelope & scrolling cloud parameters from `ent_dota_lightinfo`.
-    pub height_fog_max_z: f32,
-    pub height_fog_falloff: f32,
-    pub height_fog_exclusion_inner_radius: f32,
-    pub height_fog_exclusion_height_bias: f32,
-    pub height_fog_scale: [f32; 2],
-    pub height_fog_rotation: [f32; 2],
+    /// Dedicated fog-of-war cloud texture (`materials/dev/fow_clouds_01.vtex`).
+    pub fow_clouds_texture: Option<Link<Texture>>,
+    /// Height-fog scrolling layer textures, flow advection map, and world opacity map.
     pub height_fog_texture0: Option<Link<Texture>>,
     pub height_fog_texture1: Option<Link<Texture>>,
     pub height_fog_opacity_map: Option<Link<Texture>>,
+    pub height_fog_flow_map: Option<Link<Texture>>,
 }
 wire!(WorldLighting {
     zones,
@@ -520,7 +540,6 @@ wire!(WorldLighting {
     turn_secs,
     exposure,
     specular_power,
-    ambient_shadow_amount,
     bloom_scale,
     color_lut,
     cloud_texture,
@@ -529,15 +548,11 @@ wire!(WorldLighting {
     cloud1_speed,
     cloud2_dir,
     cloud2_speed,
-    height_fog_max_z,
-    height_fog_falloff,
-    height_fog_exclusion_inner_radius,
-    height_fog_exclusion_height_bias,
-    height_fog_scale,
-    height_fog_rotation,
+    fow_clouds_texture,
     height_fog_texture0,
     height_fog_texture1,
-    height_fog_opacity_map
+    height_fog_opacity_map,
+    height_fog_flow_map
 });
 
 /// One regional `ent_dota_lightinfo` volume with pre-linearized day/night shading.
@@ -569,16 +584,24 @@ pub struct ZoneShade {
     pub specular_direction: [f32; 3],
     /// Direct sun linear RGB (pre-multiplied by `sun_scale`).
     pub sun: [f32; 3],
-    /// Hemisphere sky ambient linear RGB (pre-multiplied by `sky_scale`).
+    /// Authored direct sun intensity multiplier (`light_scale_day/night`).
+    pub sun_scale: f32,
+    /// Hemisphere sky ambient linear RGB (`ambient_color * ambient_scale * r_dota_shadow_ambient_light`).
     pub ambient: [f32; 3],
     /// Unscaled linear `ambient_color_day/night` (`g_vGlobalLightAmbientColor1` for hero rim tint).
     pub ambient_unscaled: [f32; 3],
-    /// Hemisphere shade linear RGB (pre-multiplied by `shade_scale`).
+    /// Hemisphere upper-shadow linear RGB (`shadow_color * shadow_ground_scale * r_dota_shadow_ambient_light`).
     pub shade: [f32; 3],
-    /// Hemisphere ground linear RGB (pre-multiplied by `ground_scale`, from `shadow_secondary_color_*`).
+    /// Unscaled linear `shadow_color_day/night` (`g_vGlobalLightAmbientColor2` for water fog lighting).
+    pub shade_unscaled: [f32; 3],
+    /// Hemisphere lower-shadow linear RGB (`shadow_secondary_color * shadow_ground_scale * r_dota_shadow_ambient_light`).
     pub ground: [f32; 3],
     /// Specular highlight linear RGB.
     pub specular: [f32; 3],
+    /// Specular independence blend `[0, 1]` (`0` = added to albedo before lighting, `1` = independent).
+    pub specular_independence: f32,
+    /// Shadow modulation weight applied to primary sky ambient (`ambient_shadow_amount`).
+    pub ambient_shadow_amount: f32,
     /// Distance fog linear RGB.
     pub fog: [f32; 3],
     pub fog_start: f32,
@@ -587,11 +610,20 @@ pub struct ZoneShade {
     pub height_fog_color: [f32; 3],
     /// Height fog density (`height_fog_density_day/night`).
     pub height_fog_density: f32,
+    /// Per-zone height-fog envelope & UV transform parameters from `ent_dota_lightinfo`.
+    pub height_fog_max_z: f32,
+    pub height_fog_falloff: f32,
+    pub height_fog_exclusion_inner_radius: f32,
+    pub height_fog_exclusion_height_bias: f32,
+    pub height_fog_scale: [f32; 2],
+    pub height_fog_rotation: [f32; 2],
+    /// Height fog shader variant (`0` = volumetric exponential fog, `1` = additive caustic fog).
+    pub height_fog_type: u8,
     /// Layer-0 height-fog UV scroll velocity `[u, v]`.
     pub height_fog_scroll0: [f32; 2],
     /// Layer-1 height-fog UV scroll velocity `[u, v]`.
     pub height_fog_scroll1: [f32; 2],
-    /// Fog-of-war darkness divisor (`fog_light = 1 / veil_darkness`).
+    /// Fog-of-war darkness scalar (`fow_darkess_*` / `fow_darkness_*`).
     pub veil_darkness: f32,
     /// Normalized fog-of-war veil RGB cast weights (`veil_cast / 255`).
     pub veil_tint: [f32; 3],
@@ -603,64 +635,32 @@ wire!(ZoneShade {
     ambient_direction,
     specular_direction,
     sun,
+    sun_scale,
     ambient,
     ambient_unscaled,
     shade,
+    shade_unscaled,
     ground,
     specular,
+    specular_independence,
+    ambient_shadow_amount,
     fog,
     fog_start,
     fog_end,
     height_fog_color,
     height_fog_density,
+    height_fog_max_z,
+    height_fog_falloff,
+    height_fog_exclusion_inner_radius,
+    height_fog_exclusion_height_bias,
+    height_fog_scale,
+    height_fog_rotation,
+    height_fog_type,
     height_fog_scroll0,
     height_fog_scroll1,
     veil_darkness,
     veil_tint,
     sky_tint
-});
-
-#[derive(Debug)]
-pub struct Placement {
-    pub model: Link<Model>,
-    /// Three rows of a Source-space affine transform.
-    pub transform: [[f32; 4]; 3],
-    pub tint: [f32; 4],
-    pub layer: Option<String>,
-    pub skin: Option<String>,
-    pub class: Option<String>,
-    pub overlay: bool,
-    /// Aggregate fragment, restricted to this draw in mesh zero.
-    pub draw: Option<u32>,
-    /// Entity `body` selector index for models with multiple mesh groups.
-    pub body: Option<u64>,
-    pub overrides: Vec<Override>,
-}
-wire!(Placement {
-    model,
-    transform,
-    tint,
-    layer,
-    skin,
-    class,
-    overlay,
-    draw,
-    body,
-    overrides
-});
-
-#[derive(Debug)]
-pub struct Override {
-    pub mesh: u32,
-    pub draw: Option<u32>,
-    pub material: Link<Material>,
-    pub tint: Option<[f32; 3]>,
-}
-wire!(Override {
-    mesh,
-    draw,
-    material,
-    tint
 });
 
 #[derive(Debug)]
@@ -693,14 +693,8 @@ pub struct Point {
 wire!(Point { index, value });
 
 impl World {
-    /// Single canonical placement traversal for cook and audit consumers.
-    pub fn iter_placements(&self) -> impl Iterator<Item = &Placement> {
-        self.placements.iter()
-    }
-
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
-        if self.placements.len() > 1 << 20
-            || self.chunks.len() > 65536
+        if self.chunks.len() > 65536
             || self.prop_groups.len() > 16384
             || self.particles.len() > 1 << 16
             || self.grass.len() > 4096
@@ -710,14 +704,16 @@ impl World {
         {
             return Err(Error::Limit("world records"));
         }
-        if self.water_z.is_some_and(|z| !z.is_finite()) {
-            return Err(Error::Invalid("world water_z"));
+        if self.water_z.is_some_and(|z| !z.is_finite()) || !self.sky_yaw_deg.is_finite() {
+            return Err(Error::Invalid("world water_z or sky_yaw_deg"));
         }
         for light in &self.point_lights {
             if !finite(&light.origin)
                 || !light.color.iter().all(|&v| v.is_finite() && v >= 0.0)
                 || !light.radius.is_finite()
                 || light.radius <= 0.0
+                || !light.start_falloff.is_finite()
+                || !(0.0..=1.0).contains(&light.start_falloff)
             {
                 return Err(Error::Invalid("world point light"));
             }
@@ -747,9 +743,11 @@ impl World {
         refs.extend(self.sky.map(Link::id));
         if let Some(lighting) = &self.lighting {
             refs.extend(lighting.cloud_texture.map(Link::id));
+            refs.extend(lighting.fow_clouds_texture.map(Link::id));
             refs.extend(lighting.height_fog_texture0.map(Link::id));
             refs.extend(lighting.height_fog_texture1.map(Link::id));
             refs.extend(lighting.height_fog_opacity_map.map(Link::id));
+            refs.extend(lighting.height_fog_flow_map.map(Link::id));
         }
         refs.extend(self.chunks.iter().map(|c| c.id()));
         for group in &self.prop_groups {
@@ -772,22 +770,6 @@ impl World {
                 }
             }
             refs.extend(group.parts.iter().map(|p| p.id()));
-        }
-        for p in &self.placements {
-            if p.transform
-                .iter()
-                .flatten()
-                .chain(&p.tint)
-                .any(|v| !v.is_finite())
-                || p.overrides.len() > 8192
-            {
-                return Err(Error::Invalid("world transform, tint or overrides"));
-            }
-            for value in &p.overrides {
-                if value.tint.is_some_and(|v| v.iter().any(|x| !x.is_finite())) {
-                    return Err(Error::Invalid("world material tint"));
-                }
-            }
         }
         for layer in &self.grass {
             if layer.materials.len() > 64 {
@@ -815,9 +797,7 @@ impl WorldLighting {
             || !self.exposure.is_finite()
             || self.exposure <= 0.0
             || !self.specular_power.is_finite()
-            || self.specular_power <= 0.0
-            || !self.ambient_shadow_amount.is_finite()
-            || !(0.0..=1.0).contains(&self.ambient_shadow_amount)
+            || self.specular_power < 0.0
             || !self.bloom_scale.is_finite()
             || self.bloom_scale < 0.0
             || self
@@ -830,15 +810,6 @@ impl WorldLighting {
             || !self.cloud1_speed.is_finite()
             || !finite(&self.cloud2_dir)
             || !self.cloud2_speed.is_finite()
-            || !self.height_fog_max_z.is_finite()
-            || !self.height_fog_falloff.is_finite()
-            || self.height_fog_falloff < 0.0
-            || !self.height_fog_exclusion_inner_radius.is_finite()
-            || self.height_fog_exclusion_inner_radius < 0.0
-            || !self.height_fog_exclusion_height_bias.is_finite()
-            || !finite(&self.height_fog_scale)
-            || self.height_fog_scale.iter().any(|&v| v < 0.0)
-            || !finite(&self.height_fog_rotation)
         {
             return Err(Error::Invalid("world lighting header"));
         }
@@ -872,11 +843,18 @@ impl ZoneShade {
             || !valid_dir(&self.ambient_direction)
             || !valid_dir(&self.specular_direction)
             || !non_neg(&self.sun)
+            || !self.sun_scale.is_finite()
+            || self.sun_scale < 0.0
             || !non_neg(&self.ambient)
             || !non_neg(&self.ambient_unscaled)
             || !non_neg(&self.shade)
+            || !non_neg(&self.shade_unscaled)
             || !non_neg(&self.ground)
             || !non_neg(&self.specular)
+            || !self.specular_independence.is_finite()
+            || !(0.0..=1.0).contains(&self.specular_independence)
+            || !self.ambient_shadow_amount.is_finite()
+            || !(0.0..=1.0).contains(&self.ambient_shadow_amount)
             || !non_neg(&self.fog)
             || !non_neg(&self.height_fog_color)
             || !non_neg(&self.veil_tint)
@@ -886,6 +864,16 @@ impl ZoneShade {
             || self.fog_end <= self.fog_start
             || !self.height_fog_density.is_finite()
             || self.height_fog_density < 0.0
+            || !self.height_fog_max_z.is_finite()
+            || !self.height_fog_falloff.is_finite()
+            || self.height_fog_falloff < 0.0
+            || !self.height_fog_exclusion_inner_radius.is_finite()
+            || self.height_fog_exclusion_inner_radius < 0.0
+            || !self.height_fog_exclusion_height_bias.is_finite()
+            || !finite(&self.height_fog_scale)
+            || self.height_fog_scale.iter().any(|&v| v < 0.0)
+            || !finite(&self.height_fog_rotation)
+            || self.height_fog_type > 1
             || !finite(&self.height_fog_scroll0)
             || !finite(&self.height_fog_scroll1)
             || !self.veil_darkness.is_finite()

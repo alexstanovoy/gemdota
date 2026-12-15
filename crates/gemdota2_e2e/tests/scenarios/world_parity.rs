@@ -277,15 +277,18 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
             up_stats.terrain_materials > 0,
             up_stats.water_materials > 0,
             up_stats.prop_materials >= 40,
-            up_stats.dropped_bucket_budget == 0,
-            up_stats.dropped_buffer_or_bytes == 0,
+            up_stats.dropped_missing_model == 0,
+            up_stats.dropped_missing_material == 0,
+            up_stats.dropped_unknown_lut_ops == 0,
+            up_stats.truncated_entities == 0,
             up_stats.dropped_bind_error == 0,
+            up_stats.dropped_env_assets == 0,
             max_buf <= MAX_GEOMETRY_CHUNK_BYTES,
             vertex_used < (128 << 20),
         ],
         Expected::contract(
             "world_has_no_dropped_materials_under_webgpu_limits: all cooked WorldChunks and instanced StaticPropGroups admit with 0 drops inside <= 64 MiB chunks",
-            [true; 15],
+            [true; 18],
         ),
     );
     if let Some(dir) = &capture_dir {

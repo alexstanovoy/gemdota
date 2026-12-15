@@ -12,14 +12,12 @@ use crate::{
     Blend, Config, CubePageId, Error, Image, MAX_GEOMETRY_CHUNK_BYTES, Material, MaterialId, Model,
     ModelId, Page, PageId, ResidencyKey, Surface, VertexFamily,
     device::{Limits, RenderDevice},
-    geometry::{
-        GpuStaticVertex, GpuTerrainVertex, MAX_DRAWS, PageMeta, Pool, Stage, bounded,
-        pack_material_meta, pack_vertex,
-    },
+    geometry::{MAX_DRAWS, PageMeta, Pool, Stage, bounded, pack_material_meta, pack_vertex},
     gpu::*,
     pipeline::{AtmospherePass, BloomPass, Composite, SkyPass, SurfacePass, Targets},
     texture,
 };
+use gemdota2_assets::{StaticVertex, TerrainVertex};
 use std::{collections::BTreeMap, ops::Range};
 use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView};
 
@@ -27,8 +25,6 @@ use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResidencyBudget {
     pub remaining_buckets: usize,
-    pub remaining_vertex_bytes: u64,
-    pub remaining_index_bytes: u64,
     pub remaining_payload_bytes: u64,
 }
 
@@ -234,16 +230,28 @@ impl<V: bytemuck::Pod> GeometryArena<V> {
         Ok((self.chunks.len() - 1) as u16)
     }
 
+    pub(crate) fn append_part(
+        &mut self,
+        device: &Device,
+        verts: &[V],
+        indices: &[u32],
+        limits: &Limits,
+    ) -> Result<(u16, u32, u32), Error> {
+        let cidx = self.ensure_chunk(device, verts.len(), indices.len(), limits)?;
+        let chunk = self.chunk_mut(cidx);
+        let base = chunk.vertices.len() as u32;
+        let first_index = chunk.indices.len() as u32;
+        chunk.vertices.extend_from_slice(verts);
+        chunk.indices.extend(indices.iter().map(|i| i + base));
+        Ok((cidx, first_index, indices.len() as u32))
+    }
+
     pub(crate) fn chunk(&self, index: u16) -> &GeometryChunk<V> {
         &self.chunks[usize::from(index)]
     }
 
     pub(crate) fn chunk_mut(&mut self, index: u16) -> &mut GeometryChunk<V> {
         &mut self.chunks[usize::from(index)]
-    }
-
-    pub(crate) fn chunk_count(&self) -> usize {
-        self.chunks.len()
     }
 
     pub(crate) fn vertex_used_bytes(&self) -> u64 {
@@ -527,8 +535,8 @@ impl ViewState {
 /// One compact static or terrain part to admit into a resident static world group.
 pub(crate) struct WorldPartInput<'a> {
     pub family: VertexFamily,
-    pub static_verts: &'a [GpuStaticVertex],
-    pub terrain_verts: &'a [GpuTerrainVertex],
+    pub static_verts: &'a [StaticVertex],
+    pub terrain_verts: &'a [TerrainVertex],
     pub indices: &'a [u32],
     pub material: MaterialId,
     pub part_idx: u32,
@@ -549,8 +557,8 @@ pub(crate) struct Resident {
     pub(crate) slots_count: u32,
     pub(crate) bones_count: u32,
     pub(crate) skinned: GeometryArena<GpuVertex>,
-    pub(crate) static_geom: GeometryArena<GpuStaticVertex>,
-    pub(crate) terrain_geom: GeometryArena<GpuTerrainVertex>,
+    pub(crate) static_geom: GeometryArena<StaticVertex>,
+    pub(crate) terrain_geom: GeometryArena<TerrainVertex>,
     pub(crate) entries: Vec<DrawEntry>,
     pub(crate) buckets: Vec<GpuBucket>,
     pub(crate) draws: Vec<GpuDraw>,
@@ -628,6 +636,11 @@ impl Resident {
     }
 
     #[must_use]
+    pub fn has_world_group(&self, key: ResidencyKey) -> bool {
+        self.world_group_index.contains_key(&key)
+    }
+
+    #[must_use]
     pub fn model_count(&self) -> usize {
         self.pools.len()
     }
@@ -635,6 +648,22 @@ impl Resident {
     #[must_use]
     pub fn remaining_buckets(&self) -> usize {
         MAX_DRAWS.saturating_sub(self.entries.len())
+    }
+
+    pub(crate) fn check_world_table_capacity(
+        &self,
+        added_slots: u64,
+        added_buckets: usize,
+        added_visible: u64,
+        limits: &Limits,
+    ) -> Result<(), Error> {
+        let storage = limits.storage_cap();
+        let _ = bounded::<GpuSlot>(
+            u64::from(self.slots_count).saturating_add(added_slots),
+            storage,
+            "instance table",
+        )?;
+        self.check_budget_counts(added_buckets, added_visible, storage)
     }
 
     #[must_use]
@@ -659,13 +688,6 @@ impl Resident {
             .max_buffer_bytes()
             .max(self.static_geom.max_buffer_bytes())
             .max(self.terrain_geom.max_buffer_bytes())
-    }
-
-    #[must_use]
-    pub fn geometry_chunk_count(&self) -> usize {
-        self.skinned.chunk_count()
-            + self.static_geom.chunk_count()
-            + self.terrain_geom.chunk_count()
     }
 
     pub(crate) fn buffers_for(&self, family: VertexFamily, chunk: u16) -> (&Buffer, &Buffer) {
@@ -932,7 +954,7 @@ impl Resident {
             }
             let vlen = match part.family {
                 VertexFamily::Static => {
-                    GeometryArena::<GpuStaticVertex>::validate_fit(
+                    GeometryArena::<StaticVertex>::validate_fit(
                         part.static_verts.len(),
                         part.indices.len(),
                         limits,
@@ -940,7 +962,7 @@ impl Resident {
                     part.static_verts.len()
                 }
                 VertexFamily::Terrain => {
-                    GeometryArena::<GpuTerrainVertex>::validate_fit(
+                    GeometryArena::<TerrainVertex>::validate_fit(
                         part.terrain_verts.len(),
                         part.indices.len(),
                         limits,
@@ -960,18 +982,8 @@ impl Resident {
             added_buckets += 1 + usize::from(mat.casts_shadow);
         }
 
-        if self.entries.len() + added_buckets > MAX_DRAWS {
-            return Err(Error::DrawBudget("surface draw buckets"));
-        }
-        let existing_visible = self.entries.iter().fold(0_u64, |acc, e| {
-            acc.saturating_add(u64::from(e.bucket.count))
-        });
         let added_visible = (added_buckets as u64).saturating_mul(u64::from(instance_count));
-        bounded::<[u32; 2]>(
-            existing_visible.saturating_add(added_visible),
-            storage,
-            "visible instances",
-        )?;
+        self.check_budget_counts(added_buckets, added_visible, storage)?;
 
         let first = self.slots_count;
         let slot_range = first..next_slots;
@@ -979,32 +991,12 @@ impl Resident {
         for part in parts {
             let (chunk_idx, first_index, index_count) = match part.family {
                 VertexFamily::Static => {
-                    let cidx = self.static_geom.ensure_chunk(
-                        device,
-                        part.static_verts.len(),
-                        part.indices.len(),
-                        limits,
-                    )?;
-                    let chunk = self.static_geom.chunk_mut(cidx);
-                    let base = chunk.vertices.len() as u32;
-                    let first_index = chunk.indices.len() as u32;
-                    chunk.vertices.extend_from_slice(part.static_verts);
-                    chunk.indices.extend(part.indices.iter().map(|i| i + base));
-                    (cidx, first_index, part.indices.len() as u32)
+                    self.static_geom
+                        .append_part(device, part.static_verts, part.indices, limits)?
                 }
                 VertexFamily::Terrain => {
-                    let cidx = self.terrain_geom.ensure_chunk(
-                        device,
-                        part.terrain_verts.len(),
-                        part.indices.len(),
-                        limits,
-                    )?;
-                    let chunk = self.terrain_geom.chunk_mut(cidx);
-                    let base = chunk.vertices.len() as u32;
-                    let first_index = chunk.indices.len() as u32;
-                    chunk.vertices.extend_from_slice(part.terrain_verts);
-                    chunk.indices.extend(part.indices.iter().map(|i| i + base));
-                    (cidx, first_index, part.indices.len() as u32)
+                    self.terrain_geom
+                        .append_part(device, part.terrain_verts, part.indices, limits)?
                 }
                 VertexFamily::Skinned => unreachable!(),
             };
@@ -1097,13 +1089,22 @@ impl Resident {
     }
 
     fn check_entry_budgets(&self, added: &[DrawEntry], storage: u64) -> Result<(), Error> {
-        if self.entries.len() + added.len() > MAX_DRAWS {
+        let added_visible = added.iter().fold(0_u64, |acc, e| {
+            acc.saturating_add(u64::from(e.bucket.count))
+        });
+        self.check_budget_counts(added.len(), added_visible, storage)
+    }
+
+    fn check_budget_counts(
+        &self,
+        added_buckets: usize,
+        added_visible: u64,
+        storage: u64,
+    ) -> Result<(), Error> {
+        if self.entries.len() + added_buckets > MAX_DRAWS {
             return Err(Error::DrawBudget("surface draw buckets"));
         }
         let existing_visible = self.entries.iter().fold(0_u64, |acc, e| {
-            acc.saturating_add(u64::from(e.bucket.count))
-        });
-        let added_visible = added.iter().fold(0_u64, |acc, e| {
             acc.saturating_add(u64::from(e.bucket.count))
         });
         bounded::<[u32; 2]>(

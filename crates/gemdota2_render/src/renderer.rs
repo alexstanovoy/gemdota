@@ -3,7 +3,6 @@ use crate::{
     Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page, PageId, PointLightDraw,
     ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
     device::{DeviceShared, Limits, RenderDevice},
-    geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::*,
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
@@ -13,6 +12,7 @@ use crate::{
     texture,
     timer::Timer,
 };
+use gemdota2_assets::{StaticVertex, TerrainVertex};
 use std::ops::Range;
 use wgpu::{
     Buffer, BufferUsages as U, Device, Queue, TextureUsages as Usage, TextureView, util::DeviceExt,
@@ -43,6 +43,8 @@ pub struct Renderer {
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident_bytes: u64,
+    world_lut_bytes: u64,
+    world_sky_bytes: u64,
     external_particle_bytes: u64,
     particle_budget_drops: u64,
     pub(crate) animation: Option<crate::animation::Animation>,
@@ -526,6 +528,8 @@ impl Renderer {
             previous: None,
             frame: 0,
             resident_bytes,
+            world_lut_bytes: 0,
+            world_sky_bytes: 0,
             external_particle_bytes: 0,
             particle_budget_drops: 0,
             animation: None,
@@ -721,9 +725,9 @@ impl Renderer {
             let v =
                 match p.family {
                     VertexFamily::Static => (p.static_verts.len() as u64)
-                        .saturating_mul(size_of::<GpuStaticVertex>() as u64),
+                        .saturating_mul(size_of::<StaticVertex>() as u64),
                     VertexFamily::Terrain => (p.terrain_verts.len() as u64)
-                        .saturating_mul(size_of::<GpuTerrainVertex>() as u64),
+                        .saturating_mul(size_of::<TerrainVertex>() as u64),
                     VertexFamily::Skinned => 0,
                 };
             let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
@@ -754,6 +758,10 @@ impl Renderer {
         self.resident.page_id(key).is_some()
     }
 
+    pub(crate) fn has_cube_page(&self, key: ResidencyKey) -> bool {
+        self.resident.cube_page_id(key).is_some()
+    }
+
     pub(crate) fn has_material(&self, key: ResidencyKey) -> bool {
         self.resident.materials.contains(key)
     }
@@ -762,14 +770,27 @@ impl Renderer {
         self.resident.model_id(key).is_some()
     }
 
+    pub(crate) fn has_world_group(&self, key: ResidencyKey) -> bool {
+        self.resident.has_world_group(key)
+    }
+
+    pub(crate) fn check_world_table_capacity(
+        &self,
+        added_slots: u64,
+        added_buckets: usize,
+        added_visible: u64,
+    ) -> Result<(), Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        self.resident
+            .check_world_table_capacity(added_slots, added_buckets, added_visible, &limits)
+    }
+
     /// Remaining GPU residency capacity available for subsequent world/model/page admissions.
     #[must_use]
     pub fn available_budget(&self) -> ResidencyBudget {
         let rem_payload = self.config.max_bytes.saturating_sub(self.resident_bytes);
         ResidencyBudget {
             remaining_buckets: self.resident.remaining_buckets(),
-            remaining_vertex_bytes: rem_payload,
-            remaining_index_bytes: rem_payload,
             remaining_payload_bytes: rem_payload,
         }
     }
@@ -966,7 +987,15 @@ impl Renderer {
 
     /// Install a baked `16×16×16` RGBA8 3D color-correction LUT (`cc_global.vcc`) for post-processing.
     pub fn set_world_color_lut(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let next_bytes = bytes.len() as u64;
+        let base = self.resident_bytes.saturating_sub(self.world_lut_bytes);
+        let total = base.saturating_add(next_bytes);
+        if total > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
         let view = self.render_device.create_color_lut_3d(bytes)?;
+        self.world_lut_bytes = next_bytes;
+        self.resident_bytes = total;
         self.view_state.color_lut = view;
         self.view_state.rebind_passes(
             &self.device,
@@ -978,7 +1007,21 @@ impl Renderer {
         Ok(())
     }
 
-    /// Install a cooked 6-face skybox cubemap (`sky_dota_000.vmat`) for planar water reflections.
+    /// Restore the identity 3D color-correction LUT and release any prior world LUT byte charge.
+    pub fn clear_world_color_lut(&mut self) {
+        self.resident_bytes = self.resident_bytes.saturating_sub(self.world_lut_bytes);
+        self.world_lut_bytes = 0;
+        self.view_state.color_lut = self.render_device.identity_lut.clone();
+        self.view_state.rebind_passes(
+            &self.device,
+            &self.buffers.frame,
+            &self.buffers.reflect_frame,
+            &self.state.fog,
+        );
+        self.previous = None;
+    }
+
+    /// Install a cooked 6-face skybox cubemap for planar water reflections.
     pub fn set_world_sky_cubemap(
         &mut self,
         key: Option<ResidencyKey>,
@@ -986,7 +1029,15 @@ impl Renderer {
     ) -> Result<(), Error> {
         let limits = Limits::portable();
         texture::validate_cube_page(page, &self.device, &limits)?;
+        let next_bytes = page.data.len() as u64;
+        let base = self.resident_bytes.saturating_sub(self.world_sky_bytes);
+        let total = base.saturating_add(next_bytes);
+        if total > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
         let view = self.render_device.upload_cached_cube_page(key, page);
+        self.world_sky_bytes = next_bytes;
+        self.resident_bytes = total;
         self.view_state.sky_cube = view;
         self.view_state.rebind_passes(
             &self.device,
@@ -996,6 +1047,20 @@ impl Renderer {
         );
         self.previous = None;
         Ok(())
+    }
+
+    /// Restore the neutral fallback reflection sky cubemap and release any prior world sky byte charge.
+    pub fn clear_world_sky_cubemap(&mut self) {
+        self.resident_bytes = self.resident_bytes.saturating_sub(self.world_sky_bytes);
+        self.world_sky_bytes = 0;
+        self.view_state.sky_cube = self.render_device.white_cube.clone();
+        self.view_state.rebind_passes(
+            &self.device,
+            &self.buffers.frame,
+            &self.buffers.reflect_frame,
+            &self.state.fog,
+        );
+        self.previous = None;
     }
 
     /// Bind cooked resident atmosphere mask textures (`fow_clouds_01`, `fog_opacity_map`) for the
@@ -1044,6 +1109,7 @@ impl Renderer {
         self.offscreen_particles.clear();
         self.point_lights.clear();
         self.point_lights_dirty = false;
+        self.particle_budget_drops = 0;
         self.previous = None;
     }
 
@@ -1073,6 +1139,7 @@ impl Renderer {
         self.offscreen_particles.clear();
         self.point_lights.clear();
         self.point_lights_dirty = false;
+        self.particle_budget_drops = 0;
         self.previous = None;
         self.frame = 0;
         for draw in &mut self.resident.draws {
@@ -1300,18 +1367,6 @@ impl Renderer {
     #[must_use]
     pub fn vertex_remaining_bytes(&self) -> u64 {
         self.config.max_bytes.saturating_sub(self.resident_bytes)
-    }
-
-    /// Largest single vertex/index chunk buffer across `Skinned`, `Static`, and `Terrain` arenas.
-    #[must_use]
-    pub fn max_geometry_chunk_bytes(&self) -> u64 {
-        self.resident.max_geometry_buffer_bytes()
-    }
-
-    /// Number of allocated `<= 64 MiB` geometry chunks across all vertex families.
-    #[must_use]
-    pub fn geometry_chunk_count(&self) -> usize {
-        self.resident.geometry_chunk_count()
     }
 
     #[cfg(feature = "snapshot")]
