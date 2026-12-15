@@ -34,7 +34,8 @@ pub use install::{Install, install_digest, mount_digest};
 pub use models::model;
 pub use plan::{Audit, Cooked, Plan};
 pub use scoped::{
-    CookOptions, CookReport, HeroSelection, MapChoice, ReplaySummary, cook_pack, count_appearances,
-    inspect_replay, options_from_replay,
+    CookOptions, CookReport, HeroKit, HeroSelection, MapChoice, ReplaySummary,
+    ability_specific_words, all_hero_kits, cook_pack, count_appearances, inspect_replay,
+    options_from_replay,
 };
 pub use textures::texture;

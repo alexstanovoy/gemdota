@@ -47,6 +47,7 @@ pub struct HydrationErrors {
     pub locale: u32,
     pub shop: u32,
     pub audio_manifest: u32,
+    pub rig: u32,
 }
 
 impl HydrationErrors {
@@ -60,6 +61,7 @@ impl HydrationErrors {
             + self.locale
             + self.shop
             + self.audio_manifest
+            + self.rig
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -71,6 +73,7 @@ impl HydrationErrors {
         self.locale = self.locale.saturating_add(other.locale);
         self.shop = self.shop.saturating_add(other.shop);
         self.audio_manifest = self.audio_manifest.saturating_add(other.audio_manifest);
+        self.rig = self.rig.saturating_add(other.rig);
     }
 }
 
@@ -196,6 +199,9 @@ pub fn sequence_graph(
             .cloned()
     });
     if let Some(out) = cached_hit {
+        if out.is_none() {
+            hydrated.errors.rig = hydrated.errors.rig.saturating_add(1);
+        }
         hydrated.sequence_graphs.insert(source, out.clone());
         return out;
     }
@@ -203,10 +209,16 @@ pub fn sequence_graph(
     let AssetState::Ready(raw) = assets.get(key) else {
         return None;
     };
-    let parsed = heatel::Resource::parse(&raw.bytes)
+    let parsed = match heatel::Resource::parse(&raw.bytes)
         .ok()
         .and_then(|resource| SequenceGraph::read(&resource).ok())
-        .map(Arc::new);
+    {
+        Some(graph) => Some(Arc::new(graph)),
+        None => {
+            hydrated.errors.rig = hydrated.errors.rig.saturating_add(1);
+            None
+        }
+    };
     if let Some(cache) = hydrated.cache_for(pack)
         && let Ok(mut state) = cache.state.lock()
     {
