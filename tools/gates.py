@@ -378,6 +378,13 @@ def no_hud_draft_pruning(path, text):
         )
 
 
+ALLOWED_RENDER_DEVICE_NEW = {
+    "crates/gemdota2_present/src/lib.rs": 1,
+    "crates/gemdota2_present/src/capture.rs": 1,
+    "crates/gemdota2_render/src/renderer.rs": 1,
+}
+
+
 def incremental_residency(name, path, text):
     if name in ("present", "render") and "/src/" in path:
         forbid(
@@ -386,19 +393,20 @@ def incremental_residency(name, path, text):
             "G36 no full scene rebuild",
             r"\bfn\s+rebuild(?:_gpu)?_scene\b",
         )
-    if path == "crates/gemdota2_present/src/lib.rs":
+    if name in ("present", "render", "native", "web") and "/src/" in path:
+        expected = ALLOWED_RENDER_DEVICE_NEW.get(path, 0)
         count = len(re.findall(r"\bRenderDevice\s*::\s*new\b", text))
-        if count != 1:
-            raise SystemExit(
-                f"{path}: G36 expected single RenderDevice::new in presenter (found {count})"
+        if expected == 0:
+            forbid(
+                path,
+                text,
+                "G36 single RenderDevice owner",
+                r"\bRenderDevice\s*::\s*new\b",
             )
-    if name in ("native", "web") and "/src/" in path:
-        forbid(
-            path,
-            text,
-            "G36 single RenderDevice owner",
-            r"\bRenderDevice\s*::\s*new\b",
-        )
+        elif count != expected:
+            raise SystemExit(
+                f"{path}: G36 expected {expected} RenderDevice::new (found {count})"
+            )
 
 
 def portable_math(root_deps, clippy_cfg):

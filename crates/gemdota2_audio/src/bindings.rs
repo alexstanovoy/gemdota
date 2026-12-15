@@ -5,7 +5,7 @@ use heatel::keyvalues::{self, Kv};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct OutcomeId(u16);
+pub struct OutcomeId(pub(crate) u16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Trigger {
@@ -122,7 +122,7 @@ pub struct Origins {
     pub point: Option<crate::Point>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     pub origin: Origin,
     pub event: String,
@@ -147,21 +147,21 @@ pub enum Definition {
     SharedAbility,
     Item,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Missing {
     pub trigger: Trigger,
     pub subject: String,
     pub event: String,
 }
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq, Eq)]
 pub struct Bindings {
-    inventory: Inventory,
-    outcomes: BTreeMap<&'static str, OutcomeId>,
-    behavior: BTreeMap<String, String>,
-    definitions: BTreeMap<Definition, BTreeSet<String>>,
-    files: BTreeSet<String>,
-    voices: BTreeMap<String, String>,
-    rows: BTreeMap<Trigger, BTreeMap<String, Vec<Binding>>>,
+    pub(crate) inventory: Inventory,
+    pub(crate) outcomes: BTreeMap<String, OutcomeId>,
+    pub(crate) behavior: BTreeMap<String, String>,
+    pub(crate) definitions: BTreeMap<Definition, BTreeSet<String>>,
+    pub(crate) files: BTreeSet<String>,
+    pub(crate) voices: BTreeMap<String, String>,
+    pub(crate) rows: BTreeMap<Trigger, BTreeMap<String, Vec<Binding>>>,
     pub missing: Vec<Missing>,
     pub ambiguous: Vec<Missing>,
 }
@@ -514,7 +514,12 @@ impl Bindings {
                         .ok_or_else(|| format!("unknown edge {edge}"))?;
                     let next = u16::try_from(self.outcomes.len())
                         .map_err(|_| "too many outcome labels")?;
-                    Trigger::Result(*self.outcomes.entry(outcome).or_insert(OutcomeId(next)))
+                    Trigger::Result(
+                        *self
+                            .outcomes
+                            .entry(outcome.to_owned())
+                            .or_insert(OutcomeId(next)),
+                    )
                 }
             };
             let origin = match source {
@@ -725,7 +730,7 @@ impl Bindings {
 pub struct HookId(usize);
 #[derive(Default)]
 pub struct Hooks {
-    outcomes: BTreeMap<&'static str, OutcomeId>,
+    outcomes: BTreeMap<String, OutcomeId>,
     keys: BTreeMap<Trigger, BTreeMap<String, HookId>>,
     plans: Vec<(Trigger, Vec<(EventId, Origin)>)>,
 }

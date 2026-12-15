@@ -177,7 +177,8 @@ sources!(
     SourceSound,
     SourcePanorama,
     SourceSnapshot,
-    SourceMap
+    SourceMap,
+    SoundBank
 );
 
 assets! {
@@ -193,4 +194,5 @@ assets! {
     Appearance = 10,
     SourceMap = 11,
     World = 12,
+    SoundBank = 13,
 }

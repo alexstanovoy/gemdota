@@ -246,6 +246,12 @@ impl AudioEngine {
     pub fn pending_count(&self) -> usize {
         self.pending.len()
     }
+    pub fn pending_events(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.pending.iter().map(|p| p.job.event)
+    }
+    pub fn waiting_clips(&self) -> impl Iterator<Item = ClipId> + '_ {
+        self.pending.iter().filter_map(|p| p.waiting)
+    }
 
     fn emit(&mut self, key: Key, logical: Time, action: Action) -> Result<(), Error> {
         // An overloaded producer can still revoke every active permission.

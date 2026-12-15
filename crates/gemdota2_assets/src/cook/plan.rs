@@ -1,6 +1,6 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
-use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
+use crate::{Appearance, SoundBank, SourcePanorama, SourceParticle, SourceSound};
 use crate::{ParticleSet, SourceMap, SourceSnapshot, World};
 use std::collections::BTreeMap;
 
@@ -38,6 +38,7 @@ enum Task {
     },
     Original(Link<SourceModel>),
     Addon(Link<SourceSound>, SourceSound),
+    SoundBank(Link<SoundBank>, SoundBank),
     Particle(Link<SourceParticle>),
     Snapshot(Link<SourceSnapshot>),
     Tree(Link<ParticleSet>, Class),
@@ -116,6 +117,13 @@ impl Plan {
     }
     pub fn sound_file(&mut self, path: &str) -> Result<Link<SourceSound>> {
         self.exact(path, &[], Task::Sound)
+    }
+    /// Store a pre-cooked binary `SoundBank` blob directly in the pack, keyed by its content hash.
+    pub fn sound_bank(&mut self, bytes: Vec<u8>) -> Result<Link<SoundBank>> {
+        let digest = blake3::hash(&bytes);
+        self.exact("sound/bank.gd2snd", digest.as_bytes(), |link| {
+            Task::SoundBank(link, SoundBank { bytes })
+        })
     }
     pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
         self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
@@ -290,8 +298,10 @@ impl Plan {
             writer.insert(key, &appearance)?;
         }
         while let Some((id, job)) = self.pending.pop_last() {
-            if !matches!(job.task, Task::Addon(..) | Task::PanoramaBytes(..))
-                && !install.contains(&job.path)
+            if !matches!(
+                job.task,
+                Task::Addon(..) | Task::PanoramaBytes(..) | Task::SoundBank(..)
+            ) && !install.contains(&job.path)
             {
                 if matches!(
                     job.task,
@@ -373,6 +383,7 @@ impl Plan {
                 },
             ),
             Task::Addon(key, ref clip) => writer.insert(key, clip),
+            Task::SoundBank(key, ref bank) => writer.insert(key, bank),
             Task::Sound(key) => writer.insert(
                 key,
                 &SourceSound {

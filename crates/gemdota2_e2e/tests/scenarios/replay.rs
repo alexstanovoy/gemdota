@@ -432,7 +432,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
             desc.hero_scripts.len() >= 2,
             !desc.hud_layouts.is_empty(),
             !desc.fonts.is_empty(),
-            !desc.sound_manifests.is_empty(),
+            desc.sound_bank.is_some(),
         ),
         Expected::contract(
             "scoped replay cook produces heroes, HUD layouts, fonts, and sounds",

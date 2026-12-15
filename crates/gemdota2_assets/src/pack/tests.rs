@@ -134,33 +134,25 @@ fn a_foreign_graph_cannot_address_an_equal_slot_in_another_pack() {
 
 #[test]
 fn pack_v7_rejected_with_specific_error() {
-    let mut pack_v7 = MAGIC.to_vec();
-    7_u16.write(&mut pack_v7);
-    identity().write(&mut pack_v7);
-    Vec::<Entry>::new().write(&mut pack_v7);
-    Vec::<Shard>::new().write(&mut pack_v7);
-    pack_v7.extend(blake3::hash(&pack_v7).as_bytes());
-    let pack_err = match Pack::open(&pack_v7, identity()) {
-        Ok(_) => panic!("pack v7 must be rejected"),
-        Err(err) => err,
-    };
-    assert!(matches!(pack_err, Error::Version(7)));
-    assert_eq!(pack_err.to_string(), "pack schema 7, expected 9");
+    for old_pack_ver in [7_u16, 8_u16, 9_u16] {
+        let mut pack_old = MAGIC.to_vec();
+        old_pack_ver.write(&mut pack_old);
+        identity().write(&mut pack_old);
+        Vec::<Entry>::new().write(&mut pack_old);
+        Vec::<Shard>::new().write(&mut pack_old);
+        pack_old.extend(blake3::hash(&pack_old).as_bytes());
+        let pack_err = match Pack::open(&pack_old, identity()) {
+            Ok(_) => panic!("pack v{old_pack_ver} must be rejected"),
+            Err(err) => err,
+        };
+        assert!(matches!(pack_err, Error::Version(v) if v == old_pack_ver));
+        assert_eq!(
+            pack_err.to_string(),
+            format!("pack schema {old_pack_ver}, expected 10")
+        );
+    }
 
-    let mut pack_v8 = MAGIC.to_vec();
-    8_u16.write(&mut pack_v8);
-    identity().write(&mut pack_v8);
-    Vec::<Entry>::new().write(&mut pack_v8);
-    Vec::<Shard>::new().write(&mut pack_v8);
-    pack_v8.extend(blake3::hash(&pack_v8).as_bytes());
-    let pack_err8 = match Pack::open(&pack_v8, identity()) {
-        Ok(_) => panic!("pack v8 must be rejected"),
-        Err(err) => err,
-    };
-    assert!(matches!(pack_err8, Error::Version(8)));
-    assert_eq!(pack_err8.to_string(), "pack schema 8, expected 9");
-
-    for old_ver in 1_u16..=5_u16 {
+    for old_ver in 1_u16..=6_u16 {
         let mut desc_old = b"GD2DESC\0".to_vec();
         old_ver.write(&mut desc_old);
         desc_old.extend(blake3::hash(&desc_old).as_bytes());
@@ -168,7 +160,7 @@ fn pack_v7_rejected_with_specific_error() {
         assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
         assert_eq!(
             desc_err.to_string(),
-            format!("descriptor schema {old_ver}, expected 6")
+            format!("descriptor schema {old_ver}, expected 7")
         );
     }
 }
@@ -332,9 +324,7 @@ fn pack_v8_wire_schema_roundtrip() {
                 }],
             }],
         },
-        sound_manifests: Vec::new(),
-        sound_mixers: None,
-        sound_vmix: None,
+        sound_bank: None,
         ability_scripts: Vec::new(),
         hero_scripts: Vec::new(),
         ability_particles: Vec::new(),

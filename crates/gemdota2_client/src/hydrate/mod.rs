@@ -14,8 +14,8 @@ use gemdota2_assets::{
     world::WorldLighting,
 };
 use gemdota2_audio::{
-    Bindings, Catalog, Clip, ClipId, Cooker, Epoch as AudioEpoch, Media,
-    Perspective as AudioPerspective, Routing, Seed,
+    Bindings, Catalog, Clip, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
+    Seed, SoundBank as AudioSoundBank,
 };
 use gemdota2_draw::Blend;
 use gemdota2_engine::api::{
@@ -90,12 +90,11 @@ pub struct PanoramaShared {
     pub image_dimensions: Mutex<BTreeMap<String, [u16; 2]>>,
 }
 
-/// Immutable pack-derived compiled audio catalog, bindings, and decoded clips.
+/// Immutable pack-derived pre-cooked audio catalog and bindings (clips decode lazily on demand).
 pub struct CompiledAudio {
     pub catalog: Arc<Catalog>,
     pub bindings: Arc<Bindings>,
     pub bound_abilities: Vec<AbilityId>,
-    pub clips: Vec<(ClipId, Clip)>,
     pub errors: HydrationErrors,
 }
 
@@ -1812,131 +1811,54 @@ fn compile_audio_from_pack(
     assets: &Assets,
     desc: &Descriptor,
 ) -> Option<(Option<Arc<CompiledAudio>>, HydrationErrors)> {
-    if pack
-        .keys::<SourceSound>()
-        .any(|key| matches!(assets.get(key), AssetState::Pending))
-    {
-        return None;
-    }
     let mut local_errors = HydrationErrors::default();
-    let saw_pending = Cell::new(false);
-    let Some(mixers_path) = desc.sound_mixers.as_deref() else {
+    let Some(bank_link) = desc.sound_bank else {
         return Some((None, local_errors));
     };
-    let mixers_bytes = match read_sound_entry_checked(pack, assets, mixers_path, &saw_pending) {
-        Ok(b) => b,
-        Err(_) if saw_pending.get() => return None,
-        Err(_) => return Some((None, local_errors)),
-    };
-    let vmix_bytes = desc
-        .sound_vmix
-        .as_deref()
-        .and_then(|p| read_sound_entry_checked(pack, assets, p, &saw_pending).ok());
-    if saw_pending.get() {
-        return None;
-    }
-    let Ok(routing) = Routing::read(&mixers_bytes, vmix_bytes.as_deref()) else {
+    let Some(bank_key) = pack.key(bank_link) else {
+        local_errors.audio_manifest = local_errors.audio_manifest.saturating_add(1);
         return Some((None, local_errors));
     };
-
-    let mut read = |path: &str| read_sound_entry_checked(pack, assets, path, &saw_pending);
-    let mut cooker = Cooker::default();
-    for manifest in &desc.sound_manifests {
-        if cooker.load(&mut read, manifest).is_err() {
-            if saw_pending.get() {
-                return None;
-            }
+    let bank_asset = match assets.get(bank_key) {
+        AssetState::Ready(asset) => asset,
+        AssetState::Pending => return None,
+        AssetState::Missing(_) => {
             local_errors.audio_manifest = local_errors.audio_manifest.saturating_add(1);
-            continue;
+            return Some((None, local_errors));
         }
-    }
-    for hero in &desc.hero_scripts {
-        if cooker.npc(&mut read, &hero.path, &hero.name).is_err() {
-            if saw_pending.get() {
-                return None;
-            }
-            local_errors.audio_script = local_errors.audio_script.saturating_add(1);
-            continue;
-        }
-    }
-
-    let Ok(mut bindings) = Bindings::read(&mut read) else {
-        if saw_pending.get() {
-            return None;
-        }
-        return Some((None, local_errors));
     };
-    if saw_pending.get() {
-        return None;
-    }
-    bindings.resolve(&cooker);
-
-    let known_events: BTreeSet<String> = cooker.graph.event_names().map(str::to_owned).collect();
-    let mut bound_abilities = Vec::new();
-    let mut event_names = BTreeSet::new();
-    for def in &dotaoss_core::HEROES {
-        for &ab in def.abilities.iter().chain(&def.innate) {
-            if let Some(ab_def) = dotaoss_core::ability_def(ab) {
-                let mut found = false;
-                for name in bindings.events(gemdota2_audio::Trigger::AbilityCast, ab_def.key) {
-                    if known_events.contains(name) {
-                        event_names.insert(name.to_owned());
-                        found = true;
-                    }
-                }
-                if found && !bound_abilities.contains(&ab) {
-                    bound_abilities.push(ab);
-                }
-            }
+    let bank = match AudioSoundBank::decode(&bank_asset.bytes) {
+        Ok(bank) => bank,
+        Err(_) => {
+            local_errors.audio_manifest = local_errors.audio_manifest.saturating_add(1);
+            return Some((None, local_errors));
         }
-    }
-    if event_names.is_empty() {
-        return Some((None, local_errors));
-    }
-
-    let roots: Vec<&str> = event_names.iter().map(String::as_str).collect();
-    let Ok(catalog) = Catalog::compile(&cooker.graph, routing, roots) else {
-        return Some((None, local_errors));
     };
-    let catalog = Arc::new(catalog);
-    let mut used_pcm = 0usize;
-    let pcm_limit = 64 << 20;
-    let mut clips = Vec::new();
-    for clip_id in catalog.clips() {
-        match read_sound_entry_checked(pack, assets, catalog.path(clip_id), &saw_pending) {
-            Ok(bytes) => match Clip::decode(&bytes) {
-                Ok(clip) => {
-                    let bytes_len = size_of_val(clip.samples());
-                    if bytes_len > pcm_limit - used_pcm {
-                        local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
-                        break;
-                    }
-                    used_pcm += bytes_len;
-                    clips.push((clip_id, clip));
-                }
-                Err(_) => {
-                    local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
-                }
-            },
-            Err(_) if saw_pending.get() => return None,
-            Err(_) => {
-                local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
-            }
-        }
-    }
-    if saw_pending.get() {
-        return None;
-    }
+    let bound_abilities = bank.bound_abilities.into_iter().map(AbilityId).collect();
     Some((
         Some(Arc::new(CompiledAudio {
-            catalog,
-            bindings: Arc::new(bindings),
+            catalog: bank.catalog,
+            bindings: Arc::new(bank.bindings),
             bound_abilities,
-            clips,
             errors: local_errors,
         })),
         local_errors,
     ))
+}
+
+/// Lazily decode one `.vsnd_c` clip from the mounted pack on demand when a cue needs it.
+/// Returns `Ok(None)` when the clip shard is still pending or absent, `Err(reason)` on decode error.
+pub fn decode_audio_clip(pack: &Pack, assets: &Assets, path: &str) -> Result<Option<Clip>, String> {
+    let link = Link::<SourceSound>::sound(path)
+        .or_else(|_| Link::<SourceSound>::sound_file(path))
+        .map_err(|e| e.to_string())?;
+    let Some(key) = pack.key(link) else {
+        return Ok(None);
+    };
+    match assets.get(key) {
+        AssetState::Ready(sound) => Clip::decode(&sound.bytes).map(Some),
+        AssetState::Pending | AssetState::Missing(_) => Ok(None),
+    }
 }
 
 fn instantiate_audio(
@@ -1944,12 +1866,7 @@ fn instantiate_audio(
     init: AudioInit,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
     let shared_routing = compiled.catalog.routing().clone();
-    let mut media = Media::new(64 << 20);
-    for (clip_id, clip) in &compiled.clips {
-        if media.insert(*clip_id, clip.clone()).is_err() {
-            break;
-        }
-    }
+    let media = Media::new(64 << 20);
     let mut soundtrack = Soundtrack::new(
         Arc::clone(&compiled.catalog),
         init.epoch,

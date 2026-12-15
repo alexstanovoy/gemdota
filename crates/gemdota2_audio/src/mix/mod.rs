@@ -1,5 +1,5 @@
 //! Authored routing, bus levels, layer envelopes and the VMIX output graph.
-mod graph;
+pub(crate) mod graph;
 
 use crate::{SAMPLE_RATE, time::UNIT};
 use heatel::{
@@ -7,7 +7,7 @@ use heatel::{
     sound::{GroupLevel, read_sound_mixer},
 };
 
-const GROUPS: usize = 32;
+pub(crate) const GROUPS: usize = 32;
 pub(crate) type Buses = [[f64; 2]; GROUPS];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -76,46 +76,46 @@ impl Default for AudioGains {
     }
 }
 
-#[derive(Debug)]
-struct Group {
-    name: String,
-    path: String,
-    class: String,
-    minimum: Option<i64>,
-    priority: i32,
-    duck_gain: Option<f32>,
-    threshold: Option<f32>,
+#[derive(Debug, PartialEq)]
+pub(crate) struct Group {
+    pub name: String,
+    pub path: String,
+    pub class: String,
+    pub minimum: Option<i64>,
+    pub priority: i32,
+    pub duck_gain: Option<f32>,
+    pub threshold: Option<f32>,
 }
 
-#[derive(Debug)]
-struct Layer {
-    levels: Vec<(usize, f32)>,
-    triggers: Vec<Trigger>,
+#[derive(Debug, PartialEq)]
+pub(crate) struct Layer {
+    pub levels: Vec<(usize, f32)>,
+    pub triggers: Vec<Trigger>,
 }
 
-#[derive(Debug)]
-struct Trigger {
-    group: usize,
-    threshold: f32,
-    amount: f32,
-    attack: u32,
-    release: u32,
+#[derive(Debug, PartialEq)]
+pub(crate) struct Trigger {
+    pub group: usize,
+    pub threshold: f32,
+    pub amount: f32,
+    pub attack: u32,
+    pub release: u32,
 }
 
-#[derive(Debug)]
-struct Mix {
-    name: String,
-    gain: [i64; GROUPS],
-    level: [i64; GROUPS],
+#[derive(Debug, PartialEq)]
+pub(crate) struct Mix {
+    pub name: String,
+    pub gain: [i64; GROUPS],
+    pub level: [i64; GROUPS],
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Routing {
-    groups: Vec<Group>,
-    mixes: Vec<Mix>,
-    layers: Vec<Layer>,
-    dynamics: Vec<graph::Dynamics>,
-    graph: Option<graph::MixGraph>,
+    pub(crate) groups: Vec<Group>,
+    pub(crate) mixes: Vec<Mix>,
+    pub(crate) layers: Vec<Layer>,
+    pub(crate) dynamics: Vec<graph::Dynamics>,
+    pub(crate) graph: Option<graph::MixGraph>,
 }
 
 impl Default for Routing {

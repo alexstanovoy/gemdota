@@ -45,6 +45,9 @@ pub use bindings::{
     OutcomeId, RegistryHooks, Trigger,
 };
 
+mod bank;
+pub use bank::{SOUND_BANK_VERSION, SoundBank};
+
 pub mod device;
 pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};
 mod panorama;

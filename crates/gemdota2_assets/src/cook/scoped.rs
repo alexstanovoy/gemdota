@@ -19,7 +19,6 @@ use heatel::{
     keyvalues::{parse_ordered, text},
     kv3::Value,
     panorama::{Panel as PanoramaPanel, read_layout_in},
-    sound::read_sound_events,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -603,6 +602,30 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 item_keys.insert(item.key.clone());
             }
         }
+        // Always include all Dota 7.42a neutral crafting artifacts & enchantments so the
+        // Shop Neutrals tab and neutral crafting HUD bind real cooked Dota 7029 icons.
+        for tier in dotaoss_core::NEUTRAL_CRAFTING.tiers {
+            for pool in tier.artifact_pools {
+                for art in pool.artifacts {
+                    if let Some(def) = dotaoss_core::item_def(art.item) {
+                        item_keys.insert(def.key.to_owned());
+                    }
+                }
+            }
+            for ench in tier
+                .enchantments
+                .global
+                .iter()
+                .chain(tier.enchantments.strength)
+                .chain(tier.enchantments.agility)
+                .chain(tier.enchantments.intelligence)
+                .chain(tier.enchantments.universal)
+            {
+                if let Some(def) = dotaoss_core::item_def(ench.item) {
+                    item_keys.insert(def.key.to_owned());
+                }
+            }
+        }
         if matches!(options.heroes, HeroSelection::All) || options.extra_items.is_empty() {
             for def in &dotaoss_core::ITEMS {
                 item_keys.insert(def.key.to_owned());
@@ -684,14 +707,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut hero_scripts = Vec::new();
     let mut ability_scripts = Vec::new();
     let mut ability_particles = Vec::new();
-    let mut sound_manifests = Vec::new();
-    let mut sound_mixers = None;
-    let mut sound_vmix = None;
+    let mut sound_bank = None;
     let mut sound_count = 0usize;
     let mut particle_count = 0usize;
 
-    let mut hero_sound_banks = BTreeSet::new();
-    let mut hero_voice_banks = BTreeSet::new();
     let mut precached_particles = BTreeSet::new();
     let mut particle_folders = BTreeSet::new();
     let mut ability_particle_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -707,14 +726,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             && let Ok(tree) = parse_ordered(raw)
             && let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(hero_name))
         {
-            if options.include_audio {
-                if let Some(bank) = block.nonempty("GameSoundsFile").filter(|s| *s != "0") {
-                    hero_sound_banks.insert(compiled(bank));
-                }
-                if let Some(voice) = block.nonempty("VoiceFile").filter(|s| *s != "0") {
-                    hero_voice_banks.insert(compiled(voice));
-                }
-            }
             if options.include_particles
                 && let Some(pfile) = block.nonempty("ParticleFile").filter(|s| *s != "0")
             {
@@ -732,9 +743,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                             let Some(val) = value.as_str() else {
                                 continue;
                             };
-                            if options.include_audio && field == "soundfile" {
-                                hero_sound_banks.insert(compiled(val));
-                            } else if options.include_particles && field == "particle" {
+                            if options.include_particles && field == "particle" {
                                 precached_particles.insert(val.to_owned());
                             } else if options.include_particles && field == "particle_folder" {
                                 let mut dir = val.replace('\\', "/").to_ascii_lowercase();
@@ -756,9 +765,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                                 let Some(val) = value.as_str() else {
                                     continue;
                                 };
-                                if options.include_audio && field == "soundfile" {
-                                    hero_sound_banks.insert(compiled(val));
-                                } else if options.include_particles && field == "particle" {
+                                if options.include_particles && field == "particle" {
                                     precached_particles.insert(val.to_owned());
                                     ability_particle_map
                                         .entry(ab_name.clone())
@@ -859,67 +866,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     if options.include_audio {
-        if install.contains("scripts/soundmixers.txt") {
-            plan.sound_file("scripts/soundmixers.txt")?;
-            sound_mixers = Some("scripts/soundmixers.txt".to_owned());
-            sound_count += 1;
-        }
-        if install.contains("sounds/graphs/__main__.vmix_c") {
-            plan.source_sound("sounds/graphs/__main__.vmix_c")?;
-            sound_vmix = Some("sounds/graphs/__main__.vmix_c".to_owned());
-            sound_count += 1;
-        }
-        let manifest_root = "soundevents/soundevents_manifest.vrman_c";
-        if install.contains(manifest_root) {
-            sound_manifests.push(manifest_root.to_owned());
-            let manifest_files = expand_sound_manifest(&install, manifest_root)?;
-            for file in &manifest_files {
-                plan.source_sound(file)?;
-                sound_count += 1;
-            }
-            // Schedule participating heroes' soundevent banks and their clips (plus chained events).
-            let mut event_banks = hero_sound_banks.clone();
-            for file in &manifest_files {
-                if file.ends_with(".vsndevts_c")
-                    && (file.contains("game_sounds_weapons")
-                        || file.contains("game_sounds_physics")
-                        || file.contains("game_sounds_items"))
-                {
-                    event_banks.insert(file.clone());
-                }
-            }
-            let mut scheduled_clips = BTreeSet::new();
-            for bank in &event_banks {
-                if !install.contains(bank) {
-                    continue;
-                }
-                plan.source_sound(bank)?;
-                sound_count += 1;
-                if let Ok(events) = install.resource(bank, |r| {
-                    Ok(read_sound_events(r, &mut Budget::new(128 << 20))?)
-                }) {
-                    let is_hero_bank = hero_sound_banks.contains(bank);
-                    for event in events {
-                        if !is_hero_bank && !event.name.starts_with("Damage_") {
-                            continue;
-                        }
-                        for clip in event.files {
-                            let target = compiled(&clip);
-                            if scheduled_clips.insert(target) && install.contains_resource(&clip) {
-                                plan.source_sound(&clip)?;
-                                sound_count += 1;
-                            }
-                        }
-                    }
-                }
-            }
-            for voice in &hero_voice_banks {
-                if !event_banks.contains(voice) && install.contains(voice) {
-                    plan.source_sound(voice)?;
-                    sound_count += 1;
-                }
-            }
-        }
+        sound_bank = cook_sound_bank(&install, &hero_scripts, &mut plan, &mut sound_count)?;
     }
 
     let digest_refs: Vec<(&str, &Path)> = digest_files
@@ -955,9 +902,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         shop_catalog,
         default_keymap,
         ability_specials,
-        sound_manifests,
-        sound_mixers,
-        sound_vmix,
+        sound_bank,
         ability_scripts,
         hero_scripts,
         ability_particles,
@@ -1081,54 +1026,94 @@ fn schedule_minimap(
     Ok(None)
 }
 
-fn expand_sound_manifest(install: &Install, root: &str) -> Result<Vec<String>> {
-    let mut visited = BTreeSet::new();
-    let mut pending = vec![compiled(root)];
-    let mut budget = Budget::new(256 << 20);
-    while let Some(path) = pending.pop() {
-        if !visited.insert(path.clone()) {
-            continue;
+fn cook_sound_bank(
+    install: &Install,
+    hero_scripts: &[NamedPath],
+    plan: &mut Plan,
+    sound_count: &mut usize,
+) -> Result<Option<Link<crate::SoundBank>>> {
+    let mixers_path = "scripts/soundmixers.txt";
+    let manifest_root = "soundevents/soundevents_manifest.vrman_c";
+    if !install.contains(mixers_path) || !install.contains(manifest_root) {
+        return Ok(None);
+    }
+    let mixers_bytes = install.read(mixers_path)?;
+    let vmix_path = "sounds/graphs/__main__.vmix_c";
+    let vmix_bytes = install
+        .contains(vmix_path)
+        .then(|| install.read(vmix_path))
+        .transpose()?;
+    let routing = gemdota2_audio::Routing::read(&mixers_bytes, vmix_bytes.as_deref())
+        .map_err(|_| Error::Invalid("sound routing"))?;
+
+    let mut read = |path: &str| -> std::result::Result<Vec<u8>, String> {
+        if install.contains(path) {
+            install.read(path).map_err(|e| e.to_string())
+        } else {
+            let comp = compiled(path);
+            install.read(&comp).map_err(|e| e.to_string())
         }
-        if visited.len() > 4096 {
-            return Err(Error::Limit("sound manifest entries"));
-        }
-        if !install.contains(&path) {
-            continue;
-        }
-        if !path.ends_with(".vrman_c") {
-            continue;
-        }
-        let bytes = install.read(&path)?;
-        let resource = Resource::parse(&bytes)?;
-        let Some(data) = resource.data_in(&mut budget) else {
-            continue;
-        };
-        let Ok(root_val) = data else {
-            continue;
-        };
-        let Some(groups) = root_val.get("resourceManifest").and_then(Value::as_array) else {
-            continue;
-        };
-        for group in groups {
-            for entry in group.as_array().unwrap_or(std::slice::from_ref(group)) {
-                let Some(raw) = entry.as_str() else {
-                    continue;
-                };
-                let normalized = compiled(raw);
-                if [".vsndstck_c", ".vsndevts_c", ".vrman_c"]
-                    .iter()
-                    .any(|ext| normalized.ends_with(ext))
-                    && !visited.contains(&normalized)
-                {
-                    pending.push(normalized);
+    };
+    let mut cooker = gemdota2_audio::Cooker::default();
+    cooker
+        .load(&mut read, manifest_root)
+        .map_err(|_| Error::Invalid("sound manifest"))?;
+    for hero in hero_scripts {
+        cooker.npc(&mut read, &hero.path, &hero.name).ok();
+    }
+
+    let mut bindings =
+        gemdota2_audio::Bindings::read(&mut read).map_err(|_| Error::Invalid("sound bindings"))?;
+    bindings.resolve(&cooker);
+
+    let known_events: BTreeSet<String> = cooker.graph.event_names().map(str::to_owned).collect();
+    let mut bound_abilities = Vec::new();
+    let mut event_names = BTreeSet::new();
+    for def in &dotaoss_core::HEROES {
+        for &ab in def.abilities.iter().chain(&def.innate) {
+            if let Some(ab_def) = dotaoss_core::ability_def(ab) {
+                let mut found = false;
+                for name in bindings.events(gemdota2_audio::Trigger::AbilityCast, ab_def.key) {
+                    if known_events.contains(name) {
+                        event_names.insert(name.to_owned());
+                        found = true;
+                    }
+                }
+                if found && !bound_abilities.contains(&ab.0) {
+                    bound_abilities.push(ab.0);
                 }
             }
         }
     }
-    Ok(visited
-        .into_iter()
-        .filter(|path| install.contains(path))
-        .collect())
+    if event_names.is_empty() {
+        return Ok(None);
+    }
+
+    let roots: Vec<&str> = event_names.iter().map(String::as_str).collect();
+    let catalog = gemdota2_audio::Catalog::compile(&cooker.graph, routing, roots)
+        .map_err(|_| Error::Invalid("sound catalog"))?;
+    let catalog = std::sync::Arc::new(catalog);
+
+    let mut scheduled_clips = BTreeSet::new();
+    for clip_id in catalog.clips() {
+        let clip_path = catalog.path(clip_id);
+        let target = compiled(clip_path);
+        if scheduled_clips.insert(target) && install.contains_resource(clip_path) {
+            plan.source_sound(clip_path)?;
+            *sound_count += 1;
+        }
+    }
+
+    let encoded = gemdota2_audio::SoundBank {
+        catalog,
+        bindings,
+        bound_abilities,
+    }
+    .encode()
+    .map_err(|_| Error::Invalid("sound bank encoding"))?;
+    let link = plan.sound_bank(encoded)?;
+    *sound_count += 1;
+    Ok(Some(link))
 }
 
 fn find_ability_particle(precached: &BTreeSet<String>, ability_key: &str) -> Option<String> {

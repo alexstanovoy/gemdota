@@ -1,15 +1,16 @@
 //! Soundtrack projection, perspective/epoch re-anchoring, and bounded multi-block audio mixing.
-use crate::ClientError;
+use crate::{ClientError, hydrate};
 use dotaoss_proto::{SlotId, Team};
+use gemdota2_assets::{Assets, Pack};
 use gemdota2_audio::{
-    Audience as AudioAudience, AudioGains, DeviceSupervisor, Emitter, End as AudioEnd,
+    Audience as AudioAudience, AudioGains, ClipId, DeviceSupervisor, Emitter, End as AudioEnd,
     Epoch as AudioEpoch, Listener as AudioListener, Media, Mixer, Perspective as AudioPerspective,
     Point, Routing, SAMPLE_RATE, Sample as AudioSample, Seed, View as AudioView,
 };
 use gemdota2_engine::api::{
     Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, WorldFrame,
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 /// Bounded audio blocks mixed per frame (16 * 512 = 8192 frames ~ 170 ms at 48 kHz).
 const MAX_AUDIO_BLOCKS_PER_FRAME: usize = 16;
@@ -33,6 +34,8 @@ pub struct AudioStage {
     pub(crate) project_errors: u64,
     pub(crate) commit_errors: u64,
     pub(crate) speed_errors: u64,
+    pub(crate) clip_decode_errors: u64,
+    failed_clips: BTreeSet<ClipId>,
     last_audio_at: Option<Instant>,
 }
 
@@ -63,6 +66,8 @@ impl AudioStage {
             project_errors: 0,
             commit_errors: 0,
             speed_errors: 0,
+            clip_decode_errors: 0,
+            failed_clips: BTreeSet::new(),
             last_audio_at: Some(at),
         }
     }
@@ -93,6 +98,7 @@ impl AudioStage {
         mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.media = Media::new(16 << 20);
+        self.failed_clips.clear();
         self.soundtrack = None;
         self.committed = at;
         self.world_epoch = None;
@@ -113,6 +119,7 @@ impl AudioStage {
         mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.media = media;
+        self.failed_clips.clear();
         self.soundtrack = Some(soundtrack);
         self.committed = at;
         self.world_epoch = world_epoch;
@@ -258,7 +265,11 @@ impl AudioStage {
         }
     }
 
-    pub(crate) fn pump(&mut self) -> Result<(), ClientError> {
+    pub(crate) fn pump(
+        &mut self,
+        pack: Option<&Pack>,
+        assets: Option<&Assets>,
+    ) -> Result<(), ClientError> {
         let Some(track) = &mut self.soundtrack else {
             return Ok(());
         };
@@ -266,10 +277,36 @@ impl AudioStage {
         let cap = written.saturating_add(MAX_AUDIO_BLOCKS_PER_FRAME as u64 * AUDIO_BLOCK_FRAMES);
         let target = AudioSample(self.horizon.0.min(cap).max(self.committed.0));
         if target > self.committed {
+            if let (Some(pack), Some(assets)) = (pack, assets) {
+                let needed = track.needed_clips(&self.media);
+                decode_lazy_clips(
+                    &mut self.media,
+                    track.catalog(),
+                    &needed,
+                    pack,
+                    assets,
+                    &mut self.failed_clips,
+                    &mut self.clip_decode_errors,
+                );
+            }
             track
                 .commit_until(target, &self.media)
                 .map_err(|e| ClientError::Audio(format!("commit: {e:?}")))?;
             self.committed = target;
+            let waiting = track.drain_waiting_clips();
+            if !waiting.is_empty()
+                && let (Some(pack), Some(assets)) = (pack, assets)
+            {
+                decode_lazy_clips(
+                    &mut self.media,
+                    track.catalog(),
+                    &waiting,
+                    pack,
+                    assets,
+                    &mut self.failed_clips,
+                    &mut self.clip_decode_errors,
+                );
+            }
         }
         for _ in 0..MAX_AUDIO_BLOCKS_PER_FRAME {
             let produced = self
@@ -288,6 +325,35 @@ impl AudioStage {
             }
         }
         Ok(())
+    }
+}
+
+fn decode_lazy_clips(
+    media: &mut Media,
+    catalog: &gemdota2_audio::Catalog,
+    clips: &[ClipId],
+    pack: &Pack,
+    assets: &Assets,
+    failed: &mut BTreeSet<ClipId>,
+    errors: &mut u64,
+) {
+    for &clip_id in clips {
+        if media.get(clip_id).is_some() || failed.contains(&clip_id) {
+            continue;
+        }
+        let path = catalog.path(clip_id);
+        match hydrate::decode_audio_clip(pack, assets, path) {
+            Ok(Some(clip)) => {
+                if media.insert(clip_id, clip).is_err() {
+                    *errors = errors.saturating_add(1);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                failed.insert(clip_id);
+                *errors = errors.saturating_add(1);
+            }
+        }
     }
 }
 

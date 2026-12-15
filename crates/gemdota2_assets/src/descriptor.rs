@@ -2,15 +2,15 @@
 //! link derivation shared between the offline cooker and native/browser players.
 use crate::{
     AbilitySpecials, Appearance, Asset, DefaultKeymap, Error, HudArt, Identity, Link, MapFrame,
-    Material, Model, ParticleSet, Result, ShopCatalog, SourceMap, SourceModel, SourcePanorama,
-    SourceParticle, SourceSnapshot, SourceSound, Texture, World,
+    Material, Model, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
+    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, World,
     appearance::Portrait,
     texture::{Class, Role},
     wire::{Reader, Wire, wire},
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 6;
+pub const DESCRIPTOR_VERSION: u16 = 7;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -277,9 +277,8 @@ pub struct Descriptor {
     pub shop_catalog: ShopCatalog,
     pub default_keymap: DefaultKeymap,
     pub ability_specials: AbilitySpecials,
-    pub sound_manifests: Vec<String>,
-    pub sound_mixers: Option<String>,
-    pub sound_vmix: Option<String>,
+    /// Pre-cooked audio `Routing` + `Catalog` + `Bindings` blob (clips decode lazily on demand).
+    pub sound_bank: Option<Link<SoundBank>>,
     pub ability_scripts: Vec<String>,
     pub hero_scripts: Vec<NamedPath>,
     pub ability_particles: Vec<ParticleBinding>,
@@ -306,9 +305,7 @@ wire!(Descriptor {
     shop_catalog,
     default_keymap,
     ability_specials,
-    sound_manifests,
-    sound_mixers,
-    sound_vmix,
+    sound_bank,
     ability_scripts,
     hero_scripts,
     ability_particles,
@@ -358,7 +355,6 @@ impl Descriptor {
             self.hud_layout_manifest.len(),
             self.fonts.len(),
             self.locales.len(),
-            self.sound_manifests.len(),
             self.ability_scripts.len(),
             self.hero_scripts.len(),
             self.ability_particles.len(),
@@ -420,9 +416,6 @@ impl Descriptor {
             .chain(self.hud_layout_manifest.iter().map(|entry| &entry.path))
             .chain(&self.fonts)
             .chain(&self.locales)
-            .chain(&self.sound_manifests)
-            .chain(&self.sound_mixers)
-            .chain(&self.sound_vmix)
             .chain(&self.ability_scripts)
             .chain(self.hero_scripts.iter().map(|entry| &entry.path))
             .chain(self.ability_particles.iter().map(|entry| &entry.path))

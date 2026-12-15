@@ -32,8 +32,8 @@ use gemdota2_anim::{
 };
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch,
-    Link, Model, Pack, ParticleSet, Request, SceneCamera, SourceMap, SourcePanorama, SourceSound,
-    Texture, World, appearance::Portrait as CookedPortrait, texture::Packing,
+    Link, Model, Pack, ParticleSet, Request, SceneCamera, SoundBank, SourceMap, SourcePanorama,
+    SourceSound, Texture, World, appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
@@ -58,6 +58,7 @@ use gemdota2_particles::{
 };
 use gemdota2_ui::{Pointer, Viewport};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -174,6 +175,17 @@ pub struct PortraitAnim {
     pub wearables: Vec<(u32, Vec<Option<u16>>)>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ShardRequestCacheKey {
+    pack_graph: [u8; 32],
+    residency_version: u64,
+    phase: Phase,
+    requested_templates_rev: u64,
+    lobby_heroes_digest: [u8; 32],
+    hud_link_counts: (usize, usize, usize),
+    has_descriptor: bool,
+}
+
 /// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
 /// pack hydration, animation rigs/poses, particle sims, FoW grid, Panorama HUD, and audio.
 pub struct Client {
@@ -197,6 +209,8 @@ pub struct Client {
     hydrated: hydrate::Hydrated,
     overlay_pages: overlay_pages::OverlayPageRegistry,
     requested_templates: BTreeSet<String>,
+    requested_templates_rev: u64,
+    shard_request_cache: RefCell<Option<(ShardRequestCacheKey, Vec<Request>)>>,
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
     portrait_animators: BTreeMap<u32, PortraitAnim>,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
@@ -240,6 +254,8 @@ impl Client {
             hydrated: hydrate::Hydrated::default(),
             overlay_pages: overlay_pages::OverlayPageRegistry::new(),
             requested_templates: BTreeSet::new(),
+            requested_templates_rev: 0,
+            shard_request_cache: RefCell::new(None),
             portrait_graphs: BTreeMap::new(),
             portrait_animators: BTreeMap::new(),
             ui_particle_defs: BTreeMap::new(),
@@ -296,7 +312,7 @@ impl Client {
             ..hydrate::Hydrated::default()
         };
         self.overlay_pages.reset();
-        self.requested_templates.clear();
+        self.clear_requested_templates();
         self.portrait_graphs.clear();
         self.portrait_animators.clear();
         self.ui_particle_defs.clear();
@@ -377,6 +393,14 @@ impl Client {
             .map(gemdota2_assets::Assets::census)
     }
 
+    fn clear_requested_templates(&mut self) {
+        if !self.requested_templates.is_empty() {
+            self.requested_templates.clear();
+            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+        }
+        *self.shard_request_cache.borrow_mut() = None;
+    }
+
     /// Deduplicated pending shard requests driven strictly by current phase, active UI,
     /// active match world, and observed/inspected hero & unit templates. Unpicked heroes'
     /// 3D shards remain untouched until requested.
@@ -389,10 +413,38 @@ impl Client {
         if assets.census().pending == 0 {
             return Vec::new();
         }
+        let phase = app.phase();
+        let mut lobby_hash = blake3::Hasher::new();
+        for seat in app.lobby().seats {
+            let raw = seat.hero.map_or(u16::MAX, |h| h.0);
+            lobby_hash.update(&raw.to_le_bytes());
+        }
+        let cache_key = ShardRequestCacheKey {
+            pack_graph: pack.graph(),
+            residency_version: app.residency_version(),
+            phase,
+            requested_templates_rev: self.requested_templates_rev,
+            lobby_heroes_digest: *lobby_hash.finalize().as_bytes(),
+            hud_link_counts: (
+                self.hydrated.hud_texture_links.len(),
+                self.hydrated.menu_texture_links.len(),
+                self.hydrated.hud_image_links.len(),
+            ),
+            has_descriptor: app.descriptor().is_some(),
+        };
+        if let Some((cached_key, cached_reqs)) = self.shard_request_cache.borrow().as_ref()
+            && *cached_key == cache_key
+        {
+            return cached_reqs.clone();
+        }
+
         let epoch = assets.epoch();
         let mut out: BTreeMap<usize, Request> = BTreeMap::new();
-        // Core UI layouts/styles/fonts/locales, audio, and terrain navigation grid.
+        // Core UI layouts/styles/fonts/locales, audio bank/clips, and terrain navigation grid.
         for key in pack.keys::<SourcePanorama>() {
+            push_closure_requests(pack, assets, epoch, key, &mut out);
+        }
+        for key in pack.keys::<SoundBank>() {
             push_closure_requests(pack, assets, epoch, key, &mut out);
         }
         for key in pack.keys::<SourceSound>() {
@@ -411,9 +463,11 @@ impl Client {
             push_link_closure(pack, assets, epoch, link, &mut out);
         }
 
-        let phase = app.phase();
         let in_match = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
         if let Some(desc) = app.descriptor() {
+            if let Some(bank) = desc.sound_bank {
+                push_link_closure(pack, assets, epoch, bank, &mut out);
+            }
             if let Some(minimap) = desc.hud_art.minimap {
                 push_link_closure(pack, assets, epoch, minimap, &mut out);
             }
@@ -507,7 +561,9 @@ impl Client {
                 push_closure_requests(pack, assets, epoch, key, &mut out);
             }
         }
-        out.into_values().collect()
+        let reqs: Vec<Request> = out.into_values().collect();
+        *self.shard_request_cache.borrow_mut() = Some((cache_key, reqs.clone()));
+        reqs
     }
 
     /// Diagnostic snapshot of mounted subsystems (world, terrain, actors, HUD, audio, particles).
@@ -1274,7 +1330,7 @@ impl Client {
             ..hydrate::Hydrated::default()
         };
         self.overlay_pages.reset();
-        self.requested_templates.clear();
+        self.clear_requested_templates();
         self.portrait_graphs.clear();
         self.portrait_animators.clear();
         self.ui_particle_defs.clear();
@@ -1427,6 +1483,7 @@ impl Client {
             + self.audio.project_errors
             + self.audio.commit_errors
             + self.audio.speed_errors
+            + self.audio.clip_decode_errors
     }
 
     #[must_use]
@@ -2448,13 +2505,16 @@ impl Client {
             if let Some(frame) = &snap.frame {
                 for unit in frame.units() {
                     let obs = unit.observation();
-                    if let Some(key) = obs.template.and_then(|t| t.key()) {
-                        self.requested_templates.insert(key.to_owned());
+                    if let Some(key) = obs.template.and_then(|t| t.key())
+                        && self.requested_templates.insert(key.to_owned())
+                    {
+                        self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
                     }
                     if let Some(hero) = obs.hero
                         && let Some(def) = dotaoss_core::hero_def(hero)
+                        && self.requested_templates.insert(def.key.to_owned())
                     {
-                        self.requested_templates.insert(def.key.to_owned());
+                        self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
                     }
                 }
                 if self.cast.sync_rigs(&mut self.hydrated, app, frame) {
@@ -2464,8 +2524,9 @@ impl Client {
             if snap.phase == Phase::Selecting
                 && let Some(hero) = self.menu.selection_mut().and_then(|s| s.inspected())
                 && let Some(def) = dotaoss_core::hero_def(hero)
+                && self.requested_templates.insert(def.key.to_owned())
             {
-                self.requested_templates.insert(def.key.to_owned());
+                self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
             }
             if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
                 let shared_ref = self.hydrated.panorama_shared.as_deref();
@@ -2860,8 +2921,9 @@ impl Client {
                 );
                 if let Some(unit_attr) = panel.attrs.unit.as_deref()
                     && !unit_attr.is_empty()
+                    && self.requested_templates.insert(unit_attr.to_owned())
                 {
-                    self.requested_templates.insert(unit_attr.to_owned());
+                    self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
                 }
                 if let Some(map_raw) = panel.attrs.map.as_deref() {
                     let norm_map = gemdota2_assets::descriptor::normalize_scene_map_name(map_raw);
@@ -3050,7 +3112,8 @@ impl Client {
 
         if let Some(frame) = &snap.frame {
             self.audio.project_frame(frame, &self.terrain)?;
-            self.audio.pump()?;
+            let app = self.session.app();
+            self.audio.pump(app.pack(), app.assets())?;
         }
 
         let app = self.session.app();
@@ -3148,7 +3211,8 @@ impl Client {
         if let Some(frame) = &snap.frame {
             self.effects.retire_before(frame.game_time());
             self.audio.project_frame(frame, &self.terrain)?;
-            self.audio.pump()?;
+            let app = self.session.app();
+            self.audio.pump(app.pack(), app.assets())?;
         }
         Ok(())
     }

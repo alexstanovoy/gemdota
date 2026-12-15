@@ -3,7 +3,7 @@ use super::{Buses, Levels, Routing};
 use crate::SAMPLE_RATE;
 use heatel::{Resource, kv3::Value};
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Dynamics {
+pub(crate) struct Dynamics {
     pub threshold: f32,
     pub ratio: f32,
     pub knee: f32,
@@ -16,13 +16,13 @@ pub(super) struct Dynamics {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct MixGraph {
+pub(crate) struct MixGraph {
     pub submixes: Vec<u32>,
-    commands: Vec<MixCommand>,
+    pub commands: Vec<MixCommand>,
     pub heap: Vec<f32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum MixValue {
+pub(crate) enum MixValue {
     Constant(f32),
     Heap(u8),
 }
@@ -35,7 +35,7 @@ impl MixValue {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum MixCommand {
+pub(crate) enum MixCommand {
     Copy {
         source: u8,
         target: u8,

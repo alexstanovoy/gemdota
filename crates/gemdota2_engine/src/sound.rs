@@ -1,7 +1,11 @@
 //! Sample-stamped output is pulled without a render callback. Pass an
 //! authorized binding at the logical marker, never a device play cursor.
 use crate::api::{Speed, TickRate};
-use alloc::{collections::BTreeMap, sync::Arc};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    vec::Vec,
+};
 use core::num::NonZeroU32;
 use dotaoss_proto::{AbilityId, EntityId};
 use gemdota2_audio::{
@@ -197,6 +201,39 @@ impl Soundtrack {
 
     pub fn routing(&self) -> &Arc<audio::Routing> {
         self.catalog.routing()
+    }
+
+    pub fn catalog(&self) -> &Arc<Catalog> {
+        &self.catalog
+    }
+
+    /// Collect clip IDs referenced by currently queued or waiting audio cues that are not yet
+    /// resident in `media`, enabling lazy on-demand `.vsnd_c` decoding.
+    pub fn needed_clips(&self, media: &Media) -> Vec<audio::ClipId> {
+        let mut clips = BTreeSet::new();
+        for event in self.engine.pending_events() {
+            self.catalog.reachable_clips(event, &mut clips);
+        }
+        for clip in self.engine.waiting_clips() {
+            clips.insert(clip);
+        }
+        clips
+            .into_iter()
+            .filter(|&id| media.get(id).is_none())
+            .collect()
+    }
+
+    /// Drain engine receipts and return any clip IDs reported as `Decision::Waiting`.
+    pub fn drain_waiting_clips(&mut self) -> Vec<audio::ClipId> {
+        let mut waiting = Vec::new();
+        for receipt in self.engine.drain_receipts() {
+            if let audio::Decision::Waiting(clip) = receipt.decision
+                && !waiting.contains(&clip)
+            {
+                waiting.push(clip);
+            }
+        }
+        waiting
     }
 
     /// Re-project the soundtrack onto a fresh epoch and listener perspective

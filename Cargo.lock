@@ -917,6 +917,7 @@ dependencies = [
  "dotaoss_core",
  "dotaoss_proto",
  "dotaoss_replay",
+ "gemdota2_audio",
  "gemdota2_particles",
  "heatel",
  "heatel_dota",

@@ -10,11 +10,11 @@ use std::{
     sync::Arc,
 };
 
-pub(super) type Text = Arc<str>;
-pub(super) type Fields = BTreeMap<Text, Port>;
+pub(crate) type Text = Arc<str>;
+pub(crate) type Fields = BTreeMap<Text, Port>;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) enum Port {
+pub(crate) enum Port {
     Vector([i64; 3]),
     Stereo([i64; 2]),
     Sample(ClipId, u16),
@@ -107,8 +107,8 @@ fn port(value: &Value, depth: u8) -> Result<Port, String> {
     ))
 }
 
-#[derive(Debug)]
-pub(super) struct Operator {
+#[derive(Debug, PartialEq)]
+pub(crate) struct Operator {
     pub name: Text,
     pub class: Text,
     pub fields: Fields,
@@ -116,28 +116,28 @@ pub(super) struct Operator {
     pub referenced: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Track {
     pub files: Vec<(ClipId, u32)>,
     pub selection: Option<Text>,
     pub index: usize,
 }
 
-#[derive(Debug)]
-pub(super) struct Event {
+#[derive(Debug, PartialEq)]
+pub(crate) struct Event {
     pub name: Text,
     pub stack: Text,
     pub params: Fields,
     pub tracks: BTreeMap<Text, Track>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Catalog {
-    pub(super) events: Vec<Event>,
-    names: BTreeMap<String, EventId>,
-    pub(super) stacks: BTreeMap<Text, Vec<Operator>>,
-    paths: Vec<String>,
-    pub(super) routing: Arc<Routing>,
+    pub(crate) events: Vec<Event>,
+    pub(crate) names: BTreeMap<String, EventId>,
+    pub(crate) stacks: BTreeMap<Text, Vec<Operator>>,
+    pub(crate) paths: Vec<String>,
+    pub(crate) routing: Arc<Routing>,
 }
 
 impl Catalog {
@@ -430,6 +430,49 @@ impl Catalog {
             }
         }
         Ok(names)
+    }
+
+    /// Collect every `ClipId` referenced by `root` and any statically reachable child events.
+    pub fn reachable_clips(&self, root: EventId, out: &mut BTreeSet<ClipId>) {
+        fn collect_port_clips(port: &Port, out: &mut BTreeSet<ClipId>) {
+            match port {
+                Port::Sample(id, _) => {
+                    out.insert(*id);
+                }
+                Port::List(items) => {
+                    for item in items.iter() {
+                        collect_port_clips(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut stack = vec![root];
+        let mut visited = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) || visited.len() > 256 {
+                continue;
+            }
+            let Some(ev) = self.events.get(id.index()) else {
+                continue;
+            };
+            for track in ev.tracks.values() {
+                for &(clip, _) in &track.files {
+                    out.insert(clip);
+                }
+            }
+            for value in ev.params.values() {
+                collect_port_clips(value, out);
+            }
+            if let Ok(children) = self.targets(&ev.stack, &ev.params) {
+                for child_name in children {
+                    if let Some(child_id) = self.event(child_name) {
+                        stack.push(child_id);
+                    }
+                }
+            }
+        }
     }
 }
 

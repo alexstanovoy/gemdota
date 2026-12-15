@@ -552,6 +552,8 @@ class Gates(unittest.TestCase):
     def test_g36_enforces_incremental_residency_and_single_render_device(self):
         good_present = "fn attach_gpu() { let rd = RenderDevice::new(device, queue); }\nfn sync_residency() {}"
         gates.incremental_residency("present", "crates/gemdota2_present/src/lib.rs", good_present)
+        gates.incremental_residency("present", "crates/gemdota2_present/src/capture.rs", "let rd = RenderDevice::new(d, q);")
+        gates.incremental_residency("render", "crates/gemdota2_render/src/renderer.rs", "RenderDevice::new(d, q)")
         gates.incremental_residency("render", "crates/gemdota2_render/src/resident.rs", "fn admit_model() {}")
         gates.incremental_residency("native", "crates/gemdota2_native/src/main.rs", "presenter.attach_gpu(d, q, f, s, b);")
         gates.incremental_residency("web", "crates/gemdota2_web/src/lib.rs", "presenter.attach_gpu(d, q, f, s, b);")
@@ -559,9 +561,13 @@ class Gates(unittest.TestCase):
         for crate, path, bad in (
             ("present", "crates/gemdota2_present/src/lib.rs", "fn rebuild_scene(&mut self) {} let rd = RenderDevice::new(d, q);"),
             ("present", "crates/gemdota2_present/src/lib.rs", "fn rebuild_gpu_scene(&mut self) {} let rd = RenderDevice::new(d, q);"),
-            ("render", "crates/gemdota2_render/src/renderer.rs", "pub fn rebuild_scene(&mut self) {}"),
+            ("render", "crates/gemdota2_render/src/renderer.rs", "pub fn rebuild_scene(&mut self) {} RenderDevice::new(d, q);"),
             ("present", "crates/gemdota2_present/src/lib.rs", "fn no_device_construction() {}"),
             ("present", "crates/gemdota2_present/src/lib.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
+            ("present", "crates/gemdota2_present/src/gpu.rs", "let rd = RenderDevice::new(d, q);"),
+            ("present", "crates/gemdota2_present/src/capture.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
+            ("render", "crates/gemdota2_render/src/offscreen.rs", "let rd = RenderDevice::new(d, q);"),
+            ("render", "crates/gemdota2_render/src/renderer.rs", "let a = RenderDevice::new(d, q); let b = RenderDevice::new(d, q);"),
             ("native", "crates/gemdota2_native/src/main.rs", "let rd = RenderDevice::new(d, q);"),
             ("web", "crates/gemdota2_web/src/lib.rs", "let rd = RenderDevice::new(d, q);"),
         ):

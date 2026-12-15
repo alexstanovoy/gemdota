@@ -40,8 +40,8 @@ pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, VERSION as PACK_VERSION, Writer};
 pub use particle::ParticleSet;
 pub use schema::{
-    Asset, Compression, Kind, Link, SourceMap, SourceModel, SourcePanorama, SourceParticle,
-    SourceSnapshot, SourceSound, Target, Tier,
+    Asset, Compression, Kind, Link, SoundBank, SourceMap, SourceModel, SourcePanorama,
+    SourceParticle, SourceSnapshot, SourceSound, Target, Tier,
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;
