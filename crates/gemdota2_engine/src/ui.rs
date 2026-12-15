@@ -10,9 +10,9 @@ use crate::api::{
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, Inflictor,
-    ItemId, ItemView, PlayerView, SlotId, Speaker, TalentSlot, Target, Team, UnitKind, UnitView,
-    Vec2,
+    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, EffectView, Fixed, Heard, HeroId,
+    Inflictor, ItemId, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot, Target,
+    Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::AbilitySpecials;
 use gemdota2_ui::{
@@ -28,6 +28,7 @@ const TOP_FOCUS_BASE: u32 = 1 << 15;
 const TALENT_TOGGLE_KEY: u32 = (1 << 18) + 1;
 const TALENT_ATTR_KEY: u32 = (1 << 18) + 2;
 const TALENT_SLOT_BASE: u32 = (1 << 18) + 16;
+const LEARN_ABILITY_BASE: u32 = (1 << 18) + 64;
 const TRANSPORT_PLAY_PAUSE_KEY: u32 = (1 << 19) + 1;
 const TRANSPORT_SKIP_BACK_60_KEY: u32 = (1 << 19) + 2;
 const TRANSPORT_SKIP_BACK_10_KEY: u32 = (1 << 19) + 3;
@@ -47,6 +48,17 @@ const MENU_SCOREBOARD_KEY: u32 = (1 << 20) + 3;
 const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
 const PING_DURATION_NANOS: u64 = 2_500_000_000;
 const MAX_MINIMAP_PINGS: usize = 8;
+
+/// Resolved stock map-rule & innate fallback buff icons from `pak01_dir.vpk`.
+#[derive(Clone, Debug, Default)]
+pub struct BuffIcons {
+    pub fountain: Option<Image>,
+    pub tower_guard: Option<Image>,
+    pub backdoor: Option<Image>,
+    pub fortified: Option<Image>,
+    pub outpost: Option<Image>,
+    pub innate: Option<Image>,
+}
 
 /// Resolved stock minimap marker sprites passed from a mounted pack's `HudArt::minimap_art`.
 #[derive(Clone, Debug, Default)]
@@ -187,6 +199,7 @@ pub struct MatchHud {
     minimap_sprites: MinimapSprites,
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
+    buff_icons: BuffIcons,
     ability_specials: BTreeMap<String, Vec<gemdota2_ui::SpecialValue>>,
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
@@ -250,6 +263,7 @@ impl MatchHud {
             minimap_sprites: MinimapSprites::default(),
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
+            buff_icons: BuffIcons::default(),
             ability_specials: BTreeMap::new(),
             minimap: None,
             map_bounds: None,
@@ -330,6 +344,11 @@ impl MatchHud {
     /// Supply stock minimap sprites (towers, barracks, ancient, wards, runes, courier, ping).
     pub fn set_minimap_sprites(&mut self, sprites: MinimapSprites) {
         self.minimap_sprites = sprites;
+    }
+
+    /// Supply stock map-rule buff spellicons and innate fallback icon.
+    pub fn set_buff_icons(&mut self, icons: BuffIcons) {
+        self.buff_icons = icons;
     }
 
     /// Supply the 4 ground-plane camera frustum corners projected into normalized `[0..1, 0..1]`
@@ -800,6 +819,23 @@ impl MatchHud {
                 unit_dead: p.respawn_left > 0,
             })
         });
+        let unit_name = hero_def
+            .map(|d| d.key)
+            .or_else(|| unit.and_then(|u| u.template.and_then(|t| t.key())))
+            .and_then(|key| self.hud.ui.token(key).ok())
+            .map(UiText::Token);
+        let quick_stats = player.map(|p| {
+            let (last_hits, denies) = p
+                .creep_score
+                .map_or((0, 0), |score| (score.last_hits, score.denies));
+            hud::QuickStats {
+                kills: p.kills,
+                deaths: p.deaths,
+                assists: p.assists,
+                last_hits,
+                denies,
+            }
+        });
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
             shop,
@@ -860,6 +896,8 @@ impl MatchHud {
                 _ => None,
             },
             portrait,
+            unit_name,
+            quick_stats,
             hero_class,
             scepter,
             shard,
@@ -1107,6 +1145,59 @@ impl MatchHud {
         }
     }
 
+    fn resolve_effect_icon(
+        &self,
+        actor: &UnitView,
+        effect: &EffectView,
+        key: &str,
+    ) -> Option<Image> {
+        if let Some(inf) = effect.inflictor {
+            let direct = match inf {
+                Inflictor::Ability(ab) => self.ability_icons.get(&ab).cloned(),
+                Inflictor::Item(it) => self.item_icons.get(&it).cloned(),
+                Inflictor::MapRule(src) => match src {
+                    MapRuleSource::FountainAura => self.buff_icons.fountain.clone(),
+                    MapRuleSource::TowerGuard => self.buff_icons.tower_guard.clone(),
+                    MapRuleSource::BackdoorProtection => self.buff_icons.backdoor.clone(),
+                    MapRuleSource::Fortified => self.buff_icons.fortified.clone(),
+                    MapRuleSource::OutpostGuard => self.buff_icons.outpost.clone(),
+                },
+            };
+            if direct.is_some() {
+                return direct;
+            }
+        }
+        let stem = modifier_stem(key);
+        if let Some(ab) = AbilityId::from_key(stem)
+            && let Some(img) = self.ability_icons.get(&ab)
+        {
+            return Some(img.clone());
+        }
+        if let Some(it) = dotaoss_core::item_by_key(stem)
+            .or_else(|| dotaoss_core::item_by_key(&format!("item_{stem}")))
+            && let Some(img) = self.item_icons.get(&it)
+        {
+            return Some(img.clone());
+        }
+        for ab in &actor.abilities {
+            if let Some(def) = dotaoss_core::ability_def(ab.id)
+                && !def.key.is_empty()
+                && (stem.starts_with(def.key) || def.key.starts_with(stem))
+                && let Some(img) = self.ability_icons.get(&ab.id)
+            {
+                return Some(img.clone());
+            }
+        }
+        if let Some(hero_id) = actor.hero
+            && let Some(hdef) = dotaoss_core::hero_def(hero_id)
+            && let Some(innate) = hdef.innate
+            && let Some(img) = self.ability_icons.get(&innate)
+        {
+            return Some(img.clone());
+        }
+        self.buff_icons.innate.clone()
+    }
+
     fn collect_buffs(&mut self, unit: Option<&UnitView>) {
         self.buffs.clear();
         let Some(actor) = unit else { return };
@@ -1117,11 +1208,7 @@ impl MatchHud {
             if def.hidden {
                 continue;
             }
-            let icon = effect.inflictor.and_then(|inf| match inf {
-                Inflictor::Ability(ab) => self.ability_icons.get(&ab).cloned(),
-                Inflictor::Item(it) => self.item_icons.get(&it).cloned(),
-                _ => None,
-            });
+            let icon = self.resolve_effect_icon(actor, effect, def.key);
             let duration = effect
                 .ticks_left
                 .zip(effect.ticks_total)
@@ -1394,8 +1481,12 @@ impl MatchHud {
                 button.binding = binding;
             }
             if let Some((slot, a)) = visible {
+                let level = a.level.unwrap_or(0);
+                let learned = level > 0;
                 let cost = a.mana_cost.unwrap_or(0);
-                let hotkey = if can_command && actor.is_some() && !a.passive {
+                let displayed_cost = if learned { cost } else { 0 };
+                let can_level_up = can_command && actor.is_some() && a.learnable == Some(true);
+                let hotkey = if learned && can_command && actor.is_some() && !a.passive {
                     let is_ult = dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate);
                     let action_name = if is_ult {
                         Some("AbilityUltimate")
@@ -1420,9 +1511,14 @@ impl MatchHud {
                     content: hud::AbilityId::new(u32::from(a.id.0) + 1),
                     enabled: actor.is_some() && !a.passive && a.enabled != Some(false),
                     passive: a.passive,
-                    learned: a.level.is_some_and(|level| level > 0),
-                    insufficient_mana: actor.is_some() && cost > unit_mana,
-                    mana_cost: cost
+                    learned,
+                    level,
+                    max_level: a.max_level,
+                    can_level_up,
+                    learn_action: can_level_up
+                        .then(|| ActionId::new(LEARN_ABILITY_BASE + slot as u32, button.revision)),
+                    insufficient_mana: learned && actor.is_some() && cost > unit_mana,
+                    mana_cost: displayed_cost
                         .try_into()
                         .map_err(|_| Error::Limit("ability mana cost"))?,
                     cooldown: cooldown(a.cooldown_left, frame.rate())?,
@@ -1686,6 +1782,17 @@ impl MatchHud {
                     )))
                 }));
             }
+            if let Some(slot_idx) = action.key().checked_sub(LEARN_ABILITY_BASE)
+                && slot_idx < 32
+            {
+                return Ok(self.shown.and_then(|displayed| {
+                    displayed.command_seat?;
+                    Some(HudPress::Command(Input::Play(
+                        displayed.stamp,
+                        Action::Learn(AbilitySlot(slot_idx as u8)),
+                    )))
+                }));
+            }
             if let Some(slot_idx) = action.key().checked_sub(TALENT_SLOT_BASE)
                 && slot_idx < u32::from(TalentSlot::COUNT)
             {
@@ -1767,6 +1874,12 @@ impl MatchHud {
         }
         None
     }
+}
+
+pub(super) fn modifier_stem(key: &str) -> &str {
+    key.split_once('_')
+        .filter(|(prefix, _)| *prefix == "modifier")
+        .map_or(key, |(_, rest)| rest)
 }
 
 fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {

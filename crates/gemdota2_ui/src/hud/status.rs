@@ -56,6 +56,15 @@ pub struct HeroStats {
     pub stats: Stats,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuickStats {
+    pub kills: u16,
+    pub deaths: u16,
+    pub assists: u16,
+    pub last_hits: u16,
+    pub denies: u16,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuffSlot {
     pub icon: Option<Image>,
@@ -140,6 +149,8 @@ pub(super) struct Status {
     stats_tooltip_region: PanelId,
     top: PanelId,
     portrait: Option<PanelId>,
+    unit_name: Option<PanelId>,
+    quick_stats: Option<PanelId>,
     aghs: Option<PanelId>,
     aghs_shard: Option<PanelId>,
     innate: Option<PanelId>,
@@ -149,6 +160,8 @@ pub(super) struct Status {
     previous: Option<TopBar>,
     last_hero: Option<Option<HeroStats>>,
     last_portrait: Option<Image>,
+    last_unit_name: Option<Option<UiText>>,
+    last_quick_stats: Option<(Option<QuickStats>, bool)>,
     last_hero_class: Option<String>,
     last_aghs: Option<(bool, bool)>,
     last_has_innate: Option<bool>,
@@ -175,6 +188,27 @@ impl Status {
             .map(|p| p.id)
             .collect();
         let portrait = ui.resolve(center_block, "portraitHUD").ok();
+        let unit_name = ui
+            .resolve(center_block, "UnitNameLabel")
+            .ok()
+            .or_else(|| ui.named("UnitNameLabel").ok());
+        let quick_stats = ui.named("quickstats").ok().or_else(|| {
+            ui.descendants(ui.root()).ok()?.iter().find_map(|p| {
+                matches!(p.kind.as_str(), "DOTAHudQuickStats" | "DOTAQuickStats").then_some(p.id)
+            })
+        });
+        if let Ok(stack) = ui.named("stackable_side_panels") {
+            let hide_siblings: Vec<PanelId> = ui
+                .descendants(stack)?
+                .iter()
+                .filter(|p| p.parent == Some(stack) && Some(p.id) != quick_stats)
+                .map(|p| p.id)
+                .collect();
+            for sib in hide_siblings {
+                ui.set_visible(sib, false)?;
+            }
+            ui.set_visible(stack, quick_stats.is_some())?;
+        }
         let invoker_aghs = ui.resolve(center_block, "InvokerAghsStatusContainer").ok();
         let aghs = ui.descendants(center_block)?.iter().find_map(|p| {
             (p.name.as_deref() == Some("AghsStatusContainer") && p.parent != invoker_aghs)
@@ -211,6 +245,8 @@ impl Status {
             stats_tooltip_region: ui.named("stats_tooltip_region")?,
             top,
             portrait,
+            unit_name,
+            quick_stats,
             aghs,
             aghs_shard,
             innate,
@@ -220,6 +256,8 @@ impl Status {
             previous: None,
             last_hero: None,
             last_portrait: None,
+            last_unit_name: None,
+            last_quick_stats: None,
             last_hero_class: None,
             last_aghs: None,
             last_has_innate: None,
@@ -431,6 +469,33 @@ impl Status {
         {
             ui.bind_image(pid, portrait.cloned())?;
             self.last_portrait = portrait.cloned();
+        }
+        if let Some(label_id) = self.unit_name
+            && self.last_unit_name.as_ref() != Some(&facts.unit_name)
+        {
+            ui.set_synth_native_text(label_id, facts.unit_name.clone())?;
+            ui.set_visible(label_id, facts.unit_name.is_some())?;
+            self.last_unit_name = Some(facts.unit_name.clone());
+        }
+        if let Some(qs_id) = self.quick_stats {
+            let key = (facts.quick_stats, facts.shop.open);
+            if self.last_quick_stats != Some(key) {
+                let show = facts.quick_stats.is_some() && !facts.shop.open;
+                ui.set_visible(qs_id, show)?;
+                ui.toggle(qs_id, "Hidden", !show)?;
+                if let Some(qs) = facts.quick_stats {
+                    for (name, val) in [
+                        ("kills", i32::from(qs.kills)),
+                        ("deaths", i32::from(qs.deaths)),
+                        ("assists", i32::from(qs.assists)),
+                        ("last_hits", i32::from(qs.last_hits)),
+                        ("denies", i32::from(qs.denies)),
+                    ] {
+                        let _ = ui.number(qs_id, name, val);
+                    }
+                }
+                self.last_quick_stats = Some(key);
+            }
         }
         if self.last_hero_class.as_deref() != hero_class {
             if let Some(old) = self.last_hero_class.take()

@@ -351,7 +351,8 @@ impl WorldBars {
             )?;
 
             if plate.kind.is_hero() {
-                self.ui.bind_image(slot.hero_icon, plate.hero_icon.clone())?;
+                self.ui
+                    .bind_image(slot.hero_icon, plate.hero_icon.clone())?;
                 self.ui.set_synth_native_text(
                     slot.level_label,
                     plate.level.map(|lvl| UiText::Unsigned(u32::from(lvl))),
@@ -433,7 +434,10 @@ fn plate_xml(idx: usize) -> Xml {
         "Panel",
         "HealthBarFG",
         &[],
-        vec![hp_container, node("ProgressBar", "ManaBar", &[], Vec::new())],
+        vec![
+            hp_container,
+            node("ProgressBar", "ManaBar", &[], Vec::new()),
+        ],
     );
     let level_badge = node(
         "Panel",

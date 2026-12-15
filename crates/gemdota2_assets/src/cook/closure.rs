@@ -297,9 +297,26 @@ pub const CUSTOM_MENU_IMAGE_PATHS: &[&str] = &[
 /// Stock Dota 7029 world-space overhead healthbar art used natively by
 /// `CDotaHealthBarsLayerRenderer` (`healthbar_sheet.vtex_c` + notched creep SVGs).
 pub const WORLD_HEALTHBAR_IMAGE_PATHS: &[(&str, Option<[u32; 2]>)] = &[
-    (crate::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH, Some([84, 14])),
-    (crate::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH, Some([84, 14])),
+    (
+        crate::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH,
+        Some([84, 14]),
+    ),
+    (
+        crate::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH,
+        Some([84, 14]),
+    ),
     (crate::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH, None),
+];
+
+/// Stock Dota 7029 HUD buff & innate spellicon paths (`pak01_dir.vpk`) used for map-rule buffs
+/// (fountain aura, tower protection, backdoor protection, Glyph, outpost guard) and innate fallback.
+pub const HUD_BUFF_ICON_PATHS: &[&str] = &[
+    crate::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH,
+    crate::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
+    crate::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH,
+    crate::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH,
+    crate::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH,
+    crate::dota_7029_constants::INNATE_ABILITY_ICON_PATH,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -593,6 +610,11 @@ impl PanoramaClosure {
             if let Some(dims) = svg_dims {
                 record_svg_size(&mut svg_sizes, path, dims);
             }
+        }
+        for &path in HUD_BUFF_ICON_PATHS {
+            image_origins
+                .entry(path.to_owned())
+                .or_insert_with(|| "HUD_BUFF_ICON_PATHS".into());
         }
 
         let mut images = BTreeMap::new();

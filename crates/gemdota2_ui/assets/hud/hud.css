@@ -45,11 +45,6 @@ DOTAShopItemCombines #CombineItemsInner #CombineRecipeCost {
 }
 DOTAShopItemCombines #CombineItemsInner.CombineHasUpgrades.CombineHasParts #CombineRecipeCost { margin-left: 216px; }
 
-/* Narrow stock 400px `#AbilityAttributes` inside `DOTAAbilityDetails` so rich stat lines stay within the 350px tooltip frame. */
-DOTAAbilityDetails #AbilityAttributes {
-    width: 330px;
-}
-
 /* Keep the Fog perspective dropdown visible when `ExpandBroadcastControls` is set even in team-fog replays
    where `IsLocalPlayerSpectatingAllTeams` is intentionally cleared (hiding spectator-only broadcast controls
    and TopBar health/mana bars outside full-Spectator view; FoW itself is enforced by `frame.perspective()`). */

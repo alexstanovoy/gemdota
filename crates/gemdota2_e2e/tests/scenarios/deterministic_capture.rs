@@ -1224,10 +1224,21 @@ fn hud_tooltips_have_zero_unexpanded_percent_tokens() {
             }
         }
     }
+    let buff_tc = cases::find_case("hud_hover_buff_tooltip").expect("buff tooltip case");
+    let buff_spec = buff_tc.build_spec(&fx.replay_path, &fx.pack_dir);
+    let buff_cap = assert_repeat_deterministic(native, &buff_spec)
+        .expect("hud_hover_buff_tooltip repeat-deterministic");
+    if let Some(out) = capture_out_dir() {
+        save_capture_pair(&out.join("single"), buff_tc.id, &buff_cap).expect("save buff tooltip");
+    }
+    for err in buff_tc.verify(&buff_cap) {
+        errors.push(format!("hud_hover_buff_tooltip: {err}"));
+    }
+
     expect(
         errors,
         Expected::contract(
-            "TP Scroll, all hero abilities, Glyph, and Scan tooltips expand cooked AbilitySpecials and rules cleanly with zero raw %...% tokens",
+            "TP Scroll, all hero abilities, Glyph, Scan, and Buff tooltips expand cooked AbilitySpecials and modifier properties cleanly with zero raw %...% tokens and zero blank buff icons",
             Vec::new(),
         ),
     );

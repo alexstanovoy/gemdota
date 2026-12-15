@@ -12,6 +12,8 @@ pub struct Cooldown {
     pub duration_micros: u32,
 }
 
+const MAX_LEVEL_PIPS: usize = 7;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot<T> {
     pub content: Option<T>,
@@ -20,6 +22,10 @@ pub struct Slot<T> {
     pub enabled: bool,
     pub passive: bool,
     pub learned: bool,
+    pub level: u8,
+    pub max_level: u8,
+    pub can_level_up: bool,
+    pub learn_action: Option<ActionId>,
     pub insufficient_mana: bool,
     pub mana_cost: u16,
     pub cooldown: Option<Cooldown>,
@@ -37,6 +43,10 @@ impl<T> Default for Slot<T> {
             enabled: false,
             passive: false,
             learned: false,
+            level: 0,
+            max_level: 0,
+            can_level_up: false,
+            learn_action: None,
             insufficient_mana: false,
             mana_cost: 0,
             cooldown: None,
@@ -96,7 +106,26 @@ pub(super) fn compose(
             .classes
             .push("InventoryItem".into());
     }
-    doc.register(stock.layout("DOTAAbilityPanel")?)
+    let mut ability_panel = stock.layout("DOTAAbilityPanel")?;
+    let make_pips = || -> Vec<heatel::panorama::Panel> {
+        (0..MAX_LEVEL_PIPS)
+            .map(|i| {
+                let mut pip = widget("Panel", format!("Level{i}"));
+                pip.classes.push("LevelPanel".into());
+                pip
+            })
+            .collect()
+    };
+    if let Ok(container) = element(root(&mut ability_panel)?, "AbilityLevelContainer") {
+        if container.children.is_empty() {
+            container.children.extend(make_pips());
+        }
+    } else if let Ok(parent) = element(root(&mut ability_panel)?, "ButtonAndLevel") {
+        let mut container = widget("Panel", "AbilityLevelContainer".into());
+        container.children.extend(make_pips());
+        parent.children.push(container);
+    }
+    doc.register(ability_panel)
 }
 
 struct Cell<T> {
@@ -104,6 +133,9 @@ struct Cell<T> {
     button: PanelId,
     icon: PanelId,
     sweep: PanelId,
+    level_up_tab: Option<PanelId>,
+    level_up_light: Option<PanelId>,
+    level_pips: Vec<PanelId>,
     item: bool,
     external: Option<PanelId>,
     last: Option<Slot<T>>,
@@ -111,11 +143,27 @@ struct Cell<T> {
 
 impl<T: Clone + Eq> Cell<T> {
     fn new(ui: &Ui, host: PanelId, item: bool) -> Result<Self, Error> {
+        let level_up_tab = (!item)
+            .then(|| ui.resolve(host, "LevelUpTab").ok())
+            .flatten();
+        let level_up_light = (!item)
+            .then(|| ui.resolve(host, "LevelUpLight").ok())
+            .flatten();
+        let level_pips = if item {
+            Vec::new()
+        } else {
+            (0..MAX_LEVEL_PIPS)
+                .filter_map(|i| ui.resolve(host, &format!("Level{i}")).ok())
+                .collect()
+        };
         Ok(Self {
             host,
             button: ui.resolve(host, "AbilityButton")?,
             icon: ui.resolve(host, if item { "ItemImage" } else { "AbilityImage" })?,
             sweep: ui.resolve(host, "CooldownOverlay")?,
+            level_up_tab,
+            level_up_light,
+            level_pips,
             item,
             external: None,
             last: None,
@@ -129,6 +177,7 @@ impl<T: Clone + Eq> Cell<T> {
         let id = self.host;
         let cooldown = value.cooldown.filter(|c| c.remaining_micros > 0);
         let present = value.content.is_some();
+        let show_level_up = !self.item && present && value.can_level_up;
         ui.bind_action(self.button, value.action.filter(|_| present))?;
         ui.set_enabled(self.button, present && value.enabled)?;
         ui.set_selected(self.host, present && value.selected)?;
@@ -137,6 +186,38 @@ impl<T: Clone + Eq> Cell<T> {
         ui.set_visible(self.icon, present)?;
         ui.toggle(id, "no_level", !self.item && !value.learned)?;
         ui.toggle(id, "is_passive", value.passive)?;
+        ui.toggle(id, "could_level_up", show_level_up)?;
+        ui.toggle(id, "show_level_up_tab", show_level_up)?;
+        ui.toggle(id, "show_level_up_frame", show_level_up)?;
+        if let Some(tab) = self.level_up_tab {
+            ui.set_visible(tab, show_level_up)?;
+            ui.bind_action(tab, value.learn_action.filter(|_| show_level_up))?;
+            if self.last.is_none() {
+                ui.cancel_motion(tab)?;
+            }
+        }
+        if let Some(light) = self.level_up_light
+            && self.last.is_none()
+        {
+            ui.cancel_motion(light)?;
+        }
+        if !self.item {
+            for max_lvl in [0u8, 5, 6, 7, 8, 9, 10, 11] {
+                if let Ok(cls) = ui.class(&format!("AbilityMaxLevel{max_lvl}")) {
+                    ui.set_class(id, &cls, present && value.max_level == max_lvl)?;
+                }
+            }
+            for (idx, &pip) in self.level_pips.iter().enumerate() {
+                let shown = present && idx < usize::from(value.max_level);
+                ui.set_visible(pip, shown)?;
+                ui.toggle(pip, "active_level", shown && idx < usize::from(value.level))?;
+                ui.toggle(
+                    pip,
+                    "next_level",
+                    shown && show_level_up && idx == usize::from(value.level),
+                )?;
+            }
+        }
         ui.toggle(id, "insufficient_mana", value.insufficient_mana)?;
         ui.toggle(id, "in_cooldown", cooldown.is_some())?;
         ui.toggle(id, "no_mana_cost", value.mana_cost == 0)?;
@@ -201,6 +282,7 @@ impl<T: Clone + Eq> Cell<T> {
 }
 
 pub(super) struct Slots {
+    hud_elements: PanelId,
     abilities: Vec<Cell<AbilityId>>,
     items: Vec<Cell<ItemId>>,
     count: Option<usize>,
@@ -208,6 +290,7 @@ pub(super) struct Slots {
 
 impl Slots {
     pub fn new(ui: &Ui, capacity: usize) -> Result<Self, Error> {
+        let hud_elements = ui.named("HUDElements").unwrap_or_else(|_| ui.root());
         let bar = ui.named("abilities")?;
         let mut abilities = Vec::new();
         for n in 0..capacity {
@@ -231,6 +314,7 @@ impl Slots {
             items.push(cell);
         }
         Ok(Self {
+            hud_elements,
             abilities,
             items,
             count: None,
@@ -250,13 +334,13 @@ impl Slots {
             for (n, cell) in self.abilities.iter().enumerate() {
                 ui.set_visible(cell.host, n < abilities.len())?;
             }
-            let root = ui.root();
+            let scope = self.hud_elements;
             let n = abilities.len();
-            ui.toggle(root, "FiveAbilities", n == 5)?;
-            ui.toggle(root, "SixAbilities", n >= 6)?;
-            ui.toggle(root, "SevenAbilities", n >= 7)?;
-            ui.toggle(root, "EightAbilities", n >= 8)?;
-            ui.toggle(root, "NineAbilities", n >= 9)?;
+            ui.toggle(scope, "FiveAbilities", n == 5)?;
+            ui.toggle(scope, "SixAbilities", n >= 6)?;
+            ui.toggle(scope, "SevenAbilities", n >= 7)?;
+            ui.toggle(scope, "EightAbilities", n >= 8)?;
+            ui.toggle(scope, "NineAbilities", n >= 9)?;
             self.count = Some(n);
         }
         for (cell, fact) in self.abilities.iter_mut().zip(abilities) {
@@ -279,6 +363,10 @@ impl Slots {
 
     pub fn hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.abilities.iter().map(|c| c.host)
+    }
+
+    pub fn level_up_tabs(&self) -> impl Iterator<Item = Option<PanelId>> + '_ {
+        self.abilities.iter().map(|c| c.level_up_tab)
     }
 
     pub fn item_buttons(&self) -> impl Iterator<Item = PanelId> + '_ {

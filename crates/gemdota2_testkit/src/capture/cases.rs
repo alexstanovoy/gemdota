@@ -1189,6 +1189,22 @@ fn verify_hud_shop_combines_quickbuy_tooltip(cap: &FrameCapture) -> Vec<String> 
             ));
         }
     }
+    if let (Some(title), Some(cost)) = (
+        find_panel(&cap.ui.panels, "AbilityName"),
+        find_panel(&cap.ui.panels, "BuyCostLabel"),
+    ) {
+        let vh = i64::from(cap.meta.viewport[1].max(1));
+        let gap_1080 = ((i64::from(cost.rect_q6[1]) - i64::from(title.rect_q6[1])) * 1080
+            + 32 * vh)
+            / (64 * vh);
+        if !(21..=24).contains(&gap_1080) {
+            errs.push(format!(
+                "expected item tooltip #AbilityName -> #BuyCostLabel vertical gap 22px +- 1 at 1080p, got {gap_1080}px"
+            ));
+        }
+    } else {
+        errs.push("expected visible #AbilityName and #BuyCostLabel in shop item tooltip".into());
+    }
     if let Some(hdr) = find_panel(&cap.ui.panels, "DescHeader0") {
         if !hdr.classes.iter().any(|c| c == "Active") {
             errs.push(format!(
@@ -3583,19 +3599,13 @@ fn build_hud_hover_buff_tooltip(_replay: &Path, pack: &Path) -> FrameSpec {
 fn verify_hud_hover_buff_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     verify_tooltip_common(cap, "DOTATooltipBuff", &mut errs);
+    verify_all_visible_buffs_have_images(cap, &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
-        // Cooked ability specials must expand; runtime `%[df]MODIFIER_PROPERTY_*%` placeholders
-        // are not guessed on the client and await a `dotaoss_proto::EffectView` data path.
         for line in &tip.body_texts {
             if let Some(tok) = find_unexpanded_percent_token(line) {
-                let lower = tok.to_ascii_lowercase();
-                if !lower.starts_with("%dmodifier_property_")
-                    && !lower.starts_with("%fmodifier_property_")
-                {
-                    errs.push(format!(
-                        "unexpanded buff special token {tok:?} in tooltip text {line:?}"
-                    ));
-                }
+                errs.push(format!(
+                    "unexpanded buff special/modifier token {tok:?} in tooltip text {line:?}"
+                ));
             }
             if line.contains("{s:") || line.contains("{d:") {
                 errs.push(format!(
@@ -3612,6 +3622,27 @@ fn verify_hud_hover_buff_tooltip(cap: &FrameCapture) -> Vec<String> {
         }
     }
     errs
+}
+
+fn verify_all_visible_buffs_have_images(cap: &FrameCapture, errs: &mut Vec<String>) {
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    for panel in &cap.ui.panels {
+        if !panel.visible || panel.kind != "DOTABuff" {
+            continue;
+        }
+        let has_img = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.id == "BuffImage"
+                && p.has_image
+                && is_descendant_of(p, panel.slot, &by_slot)
+        });
+        if !has_img {
+            errs.push(format!(
+                "visible DOTABuff panel {:?} has no bound BuffImage texture (blank buff circle)",
+                panel.id
+            ));
+        }
+    }
 }
 
 fn build_hud_hover_scan_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
@@ -4580,6 +4611,12 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
             "expected real Panorama overhead healthbar quads in dedicated world overlay".into(),
         );
     }
+    verify_all_visible_buffs_have_images(cap, &mut errs);
+    if !find_panel(&cap.ui.panels, "UnitNameLabel").is_some_and(|p| {
+        p.visible && p.rect_q6[3] > 0 && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    }) {
+        errs.push("expected non-empty #UnitNameLabel in selection_rings_and_bars".into());
+    }
     if cap.ui.clamped_frames != 0 {
         errs.push(format!(
             "expected zero clamped UI frames in demo_hero_sf_spawn, got {}",
@@ -4603,29 +4640,42 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     if slot_widths.len() == 6 {
         let w_spread = slot_widths.iter().max().unwrap() - slot_widths.iter().min().unwrap();
         let h_spread = slot_heights.iter().max().unwrap() - slot_heights.iter().min().unwrap();
-        if w_spread > 64 || h_spread > 64 {
+        let vh = i64::from(cap.meta.viewport[1].max(1));
+        let w_1080 = (i64::from(slot_widths[0]) * 1080 + 32 * vh) / (64 * vh);
+        if w_spread > 64 || h_spread > 64 || !(57..=59).contains(&w_1080) {
             errs.push(format!(
-                "expected uniform Shadow Fiend ability slot bounds (<= 1px spread), got widths={slot_widths:?} heights={slot_heights:?}"
+                "expected uniform 58px +- 1 Shadow Fiend ability slots at 1080p, got w_1080={w_1080} widths={slot_widths:?} heights={slot_heights:?}"
             ));
         }
     }
-    let visible_hotkeys: Vec<&str> = cap
+    // Level 1 unlearned Shadow Fiend hides hotkeys on unlearned skills and shows `+` #LevelUpTab.
+    let visible_level_up_tabs = cap
         .ui
         .panels
         .iter()
-        .filter(|p| p.id == "HotkeyText" && p.visible)
-        .filter_map(|p| p.text.as_deref())
-        .collect();
-    for expected_hk in ["Q", "W", "E", "D", "R"] {
-        if !visible_hotkeys.contains(&expected_hk) {
-            errs.push(format!(
-                "expected active Shadow Fiend hotkey {expected_hk:?} visible, got {visible_hotkeys:?}"
-            ));
-        }
+        .filter(|p| p.id == "LevelUpTab" && p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0)
+        .count();
+    if visible_level_up_tabs < 3 {
+        errs.push(format!(
+            "expected >= 3 visible + #LevelUpTab panels on Level 1 Shadow Fiend, got {visible_level_up_tabs}"
+        ));
     }
     if find_panel(&cap.ui.panels, "StatBranchHotkey").is_some_and(|p| p.visible) {
         errs.push("expected #StatBranchHotkey hidden (no stray [U] above Talent Tree)".into());
     }
+    if !find_panel(&cap.ui.panels, "UnitNameLabel").is_some_and(|p| {
+        p.visible && p.rect_q6[3] > 0 && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    }) {
+        errs.push("expected non-empty #UnitNameLabel with non-zero height in demo HUD".into());
+    }
+    if !find_panel(&cap.ui.panels, "quickstats")
+        .is_some_and(|p| p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0)
+    {
+        errs.push(
+            "expected visible #quickstats (K/D/A + LH/DN) with non-zero height in demo HUD".into(),
+        );
+    }
+    verify_all_visible_buffs_have_images(cap, &mut errs);
     for id in [
         "MenuButtons",
         "DashboardButton",
@@ -4745,6 +4795,12 @@ fn verify_selection_rings_and_bars(cap: &FrameCapture) -> Vec<String> {
             cap.ui.world_overlay_quad_count
         ));
     }
+    verify_all_visible_buffs_have_images(cap, &mut errs);
+    if !find_panel(&cap.ui.panels, "UnitNameLabel").is_some_and(|p| {
+        p.visible && p.rect_q6[3] > 0 && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    }) {
+        errs.push("expected non-empty #UnitNameLabel in selection_rings_and_bars".into());
+    }
     if cap.ui.clamped_frames != 0 {
         errs.push(format!(
             "expected zero clamped UI frames in selection_rings_and_bars, got {}",
@@ -4827,6 +4883,12 @@ fn verify_auto_attack_projectiles_live(cap: &FrameCapture) -> Vec<String> {
             "expected dedicated Panorama overhead bar quads >= 16, got {}",
             cap.ui.world_overlay_quad_count
         ));
+    }
+    verify_all_visible_buffs_have_images(cap, &mut errs);
+    if !find_panel(&cap.ui.panels, "UnitNameLabel").is_some_and(|p| {
+        p.visible && p.rect_q6[3] > 0 && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    }) {
+        errs.push("expected non-empty #UnitNameLabel in selection_rings_and_bars".into());
     }
     if cap.ui.clamped_frames != 0 {
         errs.push(format!(

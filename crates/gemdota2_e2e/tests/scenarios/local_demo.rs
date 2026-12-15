@@ -220,17 +220,21 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
         });
     hud.bind(&snap, client.session().app().quotes_for(&snap))
         .expect("bind high-ability hero HUD without limit error");
-    let root_has_six = hud
+    let hud_elements = hud
         .ui()
-        .panel(hud.ui().root())
-        .expect("root")
+        .resolve(hud.ui().root(), "HUDElements")
+        .expect("HUDElements");
+    let has_six = hud
+        .ui()
+        .panel(hud_elements)
+        .expect("HUDElements")
         .classes
         .iter()
         .any(|c| c == "SixAbilities");
     expect(
-        (invoker_abs >= 6, root_has_six == (invoker_vis >= 6)),
+        (invoker_abs >= 6, has_six == (invoker_vis >= 6)),
         Expected::contract(
-            "high-ability hero exposes >=6 abilities and matches SixAbilities on #Hud root to visible count",
+            "high-ability hero exposes >=6 abilities and matches SixAbilities on #HUDElements to visible count",
             (true, true),
         ),
     );
@@ -263,16 +267,16 @@ fn embedded_hero_demo_handles_high_ability_count_heroes_and_web_entrypoint() {
         });
     hud.bind(&snap_c, client.session().app().quotes_for(&snap_c))
         .expect("bind 8-ability courier HUD");
-    let root_classes = &hud.ui().panel(hud.ui().root()).expect("root").classes;
+    let elem_classes = &hud.ui().panel(hud_elements).expect("HUDElements").classes;
     expect(
         (
             courier_abs >= 7,
-            root_classes.iter().any(|c| c == "SixAbilities"),
-            root_classes.iter().any(|c| c == "SevenAbilities"),
-            courier_abs < 8 || root_classes.iter().any(|c| c == "EightAbilities"),
+            elem_classes.iter().any(|c| c == "SixAbilities"),
+            elem_classes.iter().any(|c| c == "SevenAbilities"),
+            courier_abs < 8 || elem_classes.iter().any(|c| c == "EightAbilities"),
         ),
         Expected::contract(
-            "7+/8-ability unit binds cleanly on 9-slot MatchHud and sets cumulative ability classes on #Hud",
+            "7+/8-ability unit binds cleanly on 9-slot MatchHud and sets cumulative ability classes on #HUDElements",
             (true, true, true, true),
         ),
     );
@@ -330,13 +334,14 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     client.hydrate_pack(t0);
     let _ = client.prepare_frame(t0).expect("prepare SF demo frame");
 
-    // 2. Assert HUD visual/layout parity invariants on Demo Hero A (Shadow Fiend):
+    // 2. Assert HUD visual/layout parity invariants on Demo Hero A (Shadow Fiend, Level 1 unlearned):
     //    - Top-left DOTAHudMenuButtons (#DashboardButton, #SettingsButton, #ToggleScoreboardButton) visible
     //    - #RoshanTimer and #TormentorTimer BOTH visible right of minimap
     //    - #StatBranchHotkey hidden (.HideStatBranchHotkey) at Level 1 with no learnable talent
-    //    - All 6 SF ability slots (#Ability0..5) have uniform #ButtonSize width & height
-    //    - Active SF abilities show hotkeys (Q/W/E/D/R), passive #Ability4 has no_hotkey
-    let (dash_px, settings_px, score_px) = {
+    //    - SixAbilities toggled on #HUDElements -> exact 58px (+/- 1px) ability host width at 1080p
+    //    - Unlearned abilities hide hotkey & mana cost and show clickable `+` #LevelUpTab
+    //    - #UnitNameLabel has non-empty hero name & #quickstats shows K/D/A + LH/DN with non-zero height
+    let (dash_px, settings_px, score_px, q_level_up_px) = {
         let ui = client.hud_ui().expect("hydrated HUD UI");
         let menu_bar = ui.resolve(ui.root(), "MenuButtons").expect("MenuButtons");
         let has_nonzero_rect = |scope: gemdota2_ui::PanelId, id: &str| {
@@ -348,9 +353,10 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
                     b.size[0].raw() > 0 && b.size[1].raw() > 0
                 })
         };
-        let root_has_six = ui
-            .panel(ui.root())
-            .expect("HUD root")
+        let hud_elements = ui.resolve(ui.root(), "HUDElements").expect("HUDElements");
+        let elems_has_six = ui
+            .panel(hud_elements)
+            .expect("HUDElements")
             .classes
             .iter()
             .any(|c| c == "SixAbilities");
@@ -361,13 +367,47 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
             .classes
             .iter()
             .any(|c| c == "HideStatBranchHotkey");
+        let unit_name_ok = ui
+            .resolve(center_block, "UnitNameLabel")
+            .ok()
+            .and_then(|pid| ui.panel(pid).ok())
+            .is_some_and(|p| {
+                p.geometry.visible
+                    && p.geometry.bounds().size[1].raw() > 0
+                    && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            });
+        let quick_stats_ok = ui
+            .resolve(ui.root(), "quickstats")
+            .ok()
+            .and_then(|qs| {
+                let p = ui.panel(qs).ok()?;
+                let non_empty_labels = ui
+                    .descendants(qs)
+                    .ok()?
+                    .iter()
+                    .filter(|d| {
+                        d.geometry.visible
+                            && d.geometry.bounds().size[1].raw() > 0
+                            && d.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                    })
+                    .count();
+                Some(
+                    p.geometry.visible
+                        && p.geometry.bounds().size[1].raw() > 0
+                        && non_empty_labels >= 2,
+                )
+            })
+            .unwrap_or(false);
+        let mut slot_design_widths = Vec::new();
         let mut slot_sizes = Vec::new();
-        let mut active_hotkeys_visible = true;
-        let mut passive_hotkey_hidden = false;
+        let mut unlearned_hides_hotkey_and_mana = true;
         for idx in 0..6 {
             let slot_id = ui
                 .resolve(ui.root(), &format!("Ability{idx}"))
                 .expect("ability slot panel");
+            let host_b = ui.panel(slot_id).expect("slot host").geometry.bounds();
+            let design_w_px = (i64::from(host_b.size[0].raw()) + 32) / 64;
+            slot_design_widths.push(design_w_px);
             let btn_size = ui.resolve(slot_id, "ButtonSize").expect("ButtonSize");
             let b = ui
                 .panel(btn_size)
@@ -376,15 +416,24 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
                 .bounds();
             slot_sizes.push((b.size[0].raw(), b.size[1].raw()));
             let classes = &ui.panel(slot_id).expect("slot panel").classes;
-            if idx == 4 {
-                passive_hotkey_hidden = classes.iter().any(|c| c == "no_hotkey");
-            } else if classes.iter().any(|c| c == "no_hotkey") {
-                active_hotkeys_visible = false;
+            if !classes.iter().any(|c| c == "no_hotkey")
+                || !classes.iter().any(|c| c == "no_mana_cost")
+            {
+                unlearned_hides_hotkey_and_mana = false;
             }
         }
-        let uniform_slots = slot_sizes.len() == 6
+        let uniform_58px_slots = slot_sizes.len() == 6
             && slot_sizes[0].0 > 0
-            && slot_sizes.iter().all(|&s| s == slot_sizes[0]);
+            && slot_sizes.iter().all(|&s| s == slot_sizes[0])
+            && slot_design_widths.iter().all(|&w| (57..=59).contains(&w));
+        let q_slot = ui.resolve(ui.root(), "Ability0").expect("Ability0");
+        let q_has_level_up_tab = has_nonzero_rect(q_slot, "LevelUpTab")
+            && ui
+                .panel(q_slot)
+                .expect("Ability0")
+                .classes
+                .iter()
+                .any(|c| c == "show_level_up_tab");
         expect(
             (
                 has_nonzero_rect(menu_bar, "DashboardButton"),
@@ -392,23 +441,72 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
                 has_nonzero_rect(menu_bar, "ToggleScoreboardButton"),
                 has_nonzero_rect(ui.root(), "RoshanTimer"),
                 has_nonzero_rect(ui.root(), "TormentorTimer"),
-                root_has_six,
+                elems_has_six,
                 stat_branch_hidden,
-                uniform_slots,
-                active_hotkeys_visible,
-                passive_hotkey_hidden,
+                uniform_58px_slots,
+                unlearned_hides_hotkey_and_mana,
+                q_has_level_up_tab,
+                unit_name_ok,
+                quick_stats_ok,
             ),
             Expected::contract(
-                "SF Demo HUD shows MenuButtons, Roshan+Tormentor timers, SixAbilities on #Hud, hides [U], renders uniform 6 ability slots & active hotkeys",
-                (true, true, true, true, true, true, true, true, true, true),
+                "SF Demo HUD shows MenuButtons, Roshan+Tormentor, SixAbilities on #HUDElements (58px cells), hides [U] & unlearned hotkey/mana, shows + LevelUpTab, UnitNameLabel, and QuickStats",
+                (
+                    true, true, true, true, true, true, true, true, true, true, true, true,
+                ),
             ),
         );
         (
             child_center_px(ui, menu_bar, "DashboardButton"),
             child_center_px(ui, menu_bar, "SettingsButton"),
             child_center_px(ui, menu_bar, "ToggleScoreboardButton"),
+            child_center_px(ui, q_slot, "LevelUpTab"),
         )
     };
+
+    // 2b. Click Q's `+` #LevelUpTab -> learns Q -> reveals hotkey `Q` and mana cost!
+    click_px(&mut client, &mut clock, q_level_up_px);
+    for _ in 0..4 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("learn tick");
+        client.advance_frame(t).expect("advance learn Q");
+    }
+    let t_learned = clock.now().expect("t_learned");
+    let _ = client
+        .prepare_frame(t_learned)
+        .expect("prepare learned Q frame");
+    let (q_learned_level, q_hotkey_text, q_shows_mana) = {
+        let snap = client.session().snapshot(t_learned);
+        let lvl = snap
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .and_then(|h| h.observation().abilities.first())
+            .and_then(|a| a.level)
+            .unwrap_or(0);
+        let ui = client.hud_ui().expect("HUD UI after learn Q");
+        let q_slot = ui.resolve(ui.root(), "Ability0").expect("Ability0");
+        let hk_text = ui
+            .resolve(q_slot, "HotkeyText")
+            .ok()
+            .and_then(|pid| ui.panel(pid).ok())
+            .filter(|p| p.geometry.visible)
+            .and_then(|p| p.text.clone());
+        let shows_mana = !ui
+            .panel(q_slot)
+            .expect("Ability0")
+            .classes
+            .iter()
+            .any(|c| c == "no_mana_cost");
+        (lvl, hk_text, shows_mana)
+    };
+    expect(
+        (q_learned_level, q_hotkey_text.as_deref(), q_shows_mana),
+        Expected::contract(
+            "clicking Q's + LevelUpTab learns Q (level 1) and reveals hotkey 'Q' + mana cost",
+            (1, Some("Q"), true),
+        ),
+    );
 
     // 3. Escape with no overlay open opens Settings over HUD; Escape again closes it.
     tap_key(&mut client, &mut clock, "Escape");
@@ -449,17 +547,60 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         ),
     );
 
-    // 6. Click top-left #DashboardButton -> leave Demo Hero A -> Phase::Offline & active_map == None.
+    // 6. Safe in-match Dashboard overlay: 1 click on #DashboardButton MUST NOT send LeaveGame;
+    //    it opens Dashboard with RETURN TO GAME & DISCONNECT. ReturnToGame restores HUD, Escape
+    //    dismisses overlay, and explicit DISCONNECT leaves Demo Hero A cleanly to Offline.
     click_px(&mut client, &mut clock, dash_px);
+    let t_ov = clock.now().expect("t_ov");
+    let _ = client
+        .prepare_frame(t_ov)
+        .expect("prepare in-match dashboard overlay");
+    let (return_px, disconnect_px) = {
+        let ui = client.active_ui().expect("in-match dashboard overlay UI");
+        (
+            child_center_px(ui, ui.root(), "ReturnToGameButton"),
+            child_center_px(ui, ui.root(), "DisconnectButton"),
+        )
+    };
     expect(
-        (client.phase(), client.active_map_id()),
+        (client.phase(), client.is_dashboard_over_match()),
         Expected::contract(
-            "Clicking #DashboardButton leaves Demo Hero A cleanly back to Offline Main Menu",
-            (Phase::Offline, None),
+            "One click on #DashboardButton opens in-match Dashboard overlay without leaving match",
+            (Phase::Playing, true),
+        ),
+    );
+    click_px(&mut client, &mut clock, return_px);
+    expect(
+        (client.phase(), client.is_dashboard_over_match()),
+        Expected::contract(
+            "Clicking RETURN TO GAME closes Dashboard overlay and keeps match Playing",
+            (Phase::Playing, false),
+        ),
+    );
+    click_px(&mut client, &mut clock, dash_px);
+    tap_key(&mut client, &mut clock, "Escape");
+    expect(
+        (client.phase(), client.is_dashboard_over_match()),
+        Expected::contract(
+            "Pressing Escape closes in-match Dashboard overlay back to HUD",
+            (Phase::Playing, false),
+        ),
+    );
+    click_px(&mut client, &mut clock, dash_px);
+    click_px(&mut client, &mut clock, disconnect_px);
+    expect(
+        (
+            client.phase(),
+            client.active_map_id(),
+            client.is_dashboard_over_match(),
+        ),
+        Expected::contract(
+            "Clicking DISCONNECT in Dashboard overlay leaves Demo Hero A cleanly back to Offline",
+            (Phase::Offline, None, false),
         ),
     );
 
-    // 7. Launch Demo Hero B (Invoker) -> verify hero & DEMO map -> click #DashboardButton to leave.
+    // 7. Launch Demo Hero B (Invoker) -> verify hero & DEMO map -> #DashboardButton -> DISCONNECT.
     let invoker = resolve_hero_name("invoker").expect("invoker");
     clock.port_mut().nanos += 16_000_000;
     let t_b = clock.now().expect("t_b");
@@ -485,10 +626,11 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         ),
     );
     click_px(&mut client, &mut clock, dash_px);
+    click_px(&mut client, &mut clock, disconnect_px);
     expect(
         (client.phase(), client.active_map_id()),
         Expected::contract(
-            "Clicking #DashboardButton leaves Demo Hero B back to Offline",
+            "Clicking #DashboardButton -> DISCONNECT leaves Demo Hero B back to Offline",
             (Phase::Offline, None),
         ),
     );

@@ -393,6 +393,7 @@ impl Client {
     fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
         self.router.cancel();
         self.menu.clear_searching();
+        self.menu.set_dashboard_over_match(false);
         self.modal_surface = None;
         self.last_active_surface = ActiveSurface::None;
         self.settings_requested = false;
@@ -740,10 +741,7 @@ impl Client {
             || self.menu.settings_needs_remount();
         let want_hud = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
         let want_selection = phase == Phase::Selecting;
-        let want_dashboard = matches!(
-            phase,
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
-        );
+        let want_dashboard = self.menu.shows_dashboard(phase);
 
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
@@ -912,7 +910,9 @@ impl Client {
             && let Some(Some(built)) =
                 hydrate::build_world_bars_with_shared(pack, assets, desc, shared, self.viewport, at)
         {
-            self.hydrated.hud_image_links.extend(built.image_links.clone());
+            self.hydrated
+                .hud_image_links
+                .extend(built.image_links.clone());
             self.hydrated.bump_hud_links_rev();
             let (texture_regions, regions) = hydrate::register_overlay_textures(
                 &mut self.overlay_pages,
@@ -933,8 +933,7 @@ impl Client {
                 )
                 .is_err()
             {
-                self.hydrated.errors.hud_layout =
-                    self.hydrated.errors.hud_layout.saturating_add(1);
+                self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
             }
         }
 
@@ -1545,9 +1544,34 @@ impl Client {
         }
     }
 
+    /// Whether the in-match Dashboard overlay (`RETURN TO GAME` / `DISCONNECT`) is currently open
+    /// over a live match (`Phase::Starting | Phase::Playing`).
+    #[must_use]
+    pub fn is_dashboard_over_match(&self) -> bool {
+        self.menu.dashboard_over_match()
+    }
+
+    /// Open the in-match Dashboard overlay (`RETURN TO GAME` / `DISCONNECT`) without sending
+    /// `ClientMsg::LeaveGame` so an accidental click on `#DashboardButton` cannot forfeit a match.
+    pub fn open_dashboard_over_match(&mut self, at: Instant) {
+        if matches!(self.phase(), Phase::Starting | Phase::Playing) {
+            self.menu.set_dashboard_over_match(true);
+            if !self.menu.has_dashboard() {
+                self.hydrate_pack(at);
+            }
+            let _ =
+                self.menu
+                    .bind_dashboard_for_frame(at, self.phase(), self.session.app().lobby());
+            let _ = self.menu.invalidate_dashboard();
+        } else {
+            self.leave_to_dashboard(at);
+        }
+    }
+
     /// Leave the active match (sending `ClientMsg::LeaveGame` when seated in a live match)
     /// and cleanly reset the session back to the Main Menu Dashboard (`Phase::Offline`).
     pub fn leave_to_dashboard(&mut self, at: Instant) {
+        self.menu.set_dashboard_over_match(false);
         if self.phase() == Phase::Playing && self.input(at, Input::Leave).is_err() {
             self.input_errors = self.input_errors.saturating_add(1);
         }
@@ -2257,6 +2281,14 @@ impl Client {
         {
             return Ok(true);
         }
+        if self.menu.dashboard_over_match()
+            && matches!(self.phase(), Phase::Starting | Phase::Playing)
+        {
+            if down && !repeat && code == "Escape" {
+                self.menu.set_dashboard_over_match(false);
+            }
+            return Ok(true);
+        }
         if self.phase() == Phase::Selecting
             && let Some(sel) = self.menu.selection_mut()
         {
@@ -2478,7 +2510,7 @@ impl Client {
                     self.hud.bind_snapshot(self.session.app(), &snap)?;
                 }
             }
-            KeyRoute::LeaveMatch => self.leave_to_dashboard(at),
+            KeyRoute::LeaveMatch => self.open_dashboard_over_match(at),
             KeyRoute::OpenSettings => self.open_settings_over_hud(at),
             KeyRoute::ToggleScoreboard => {
                 let open = !self.hud.scores_open();
@@ -2608,10 +2640,7 @@ impl Client {
             }
             return Ok(None);
         }
-        if matches!(
-            phase,
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
-        ) {
+        if self.menu.shows_dashboard(phase) {
             if matches!(gesture, Gesture::Up)
                 && (!self.menu.has_settings() || self.menu.settings_needs_remount())
             {
@@ -2628,6 +2657,9 @@ impl Client {
             }
             match outcome {
                 menu::DashboardOutcome::None => {}
+                menu::DashboardOutcome::ReturnToGame => {
+                    self.menu.set_dashboard_over_match(false);
+                }
                 menu::DashboardOutcome::ResetOffline => {
                     self.reset_network(at);
                 }
@@ -2644,7 +2676,11 @@ impl Client {
                     self.launch_practice(at, hero)?;
                 }
                 menu::DashboardOutcome::LeaveAndDisconnect => {
-                    self.input(at, Input::Leave)?;
+                    if matches!(self.phase(), Phase::Starting | Phase::Playing) {
+                        self.leave_to_dashboard(at);
+                    } else {
+                        self.input(at, Input::Leave)?;
+                    }
                 }
             }
             return Ok(None);
@@ -2892,7 +2928,7 @@ impl Client {
                     if !matches!(gesture, Gesture::Move) {
                         self.flush_pending_scrub_seek(at)?;
                     }
-                    self.leave_to_dashboard(at);
+                    self.open_dashboard_over_match(at);
                     return Ok(hover);
                 }
                 KeyRoute::OpenSettings => {
@@ -3224,11 +3260,7 @@ impl Client {
         let target_surface = if self.menu.settings_open() {
             if phase == Phase::Selecting && self.menu.has_selection() {
                 ActiveSurface::ModalOverSelection
-            } else if matches!(
-                phase,
-                Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
-            ) && self.menu.has_dashboard()
-            {
+            } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
                 ActiveSurface::ModalOverDashboard
             } else if snap.frame.is_some() && self.hud.is_mounted() {
                 ActiveSurface::ModalOverHud
@@ -3237,11 +3269,7 @@ impl Client {
             }
         } else if phase == Phase::Selecting && self.menu.has_selection() {
             ActiveSurface::Selection
-        } else if matches!(
-            phase,
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
-        ) && self.menu.has_dashboard()
-        {
+        } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
             ActiveSurface::Dashboard
         } else if snap.frame.is_some() && self.hud.is_mounted() {
             ActiveSurface::Hud

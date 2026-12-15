@@ -205,7 +205,6 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
                     | "DOTAHudItemBuild"
                     | "DOTAHudSpectatorItemStats"
                     | "DOTAHudErrorMessage"
-                    | "DOTAHudQuickStats"
                     | "DOTAHudOverlayMap"
                     | "DOTAHudHeroDemo"
                     | "DOTAHudNeutralItemPicker"

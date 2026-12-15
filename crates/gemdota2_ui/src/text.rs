@@ -521,12 +521,12 @@ impl Ui {
         let em = [x.apply(style.size), y.apply(style.size)];
         let order = self.fonts.priority(style);
         let face = &self.fonts.0[usize::from(order[0].0)];
-        let line_height = style
-            .line_height
-            .scaled(y)
-            .absolute(em[1])
-            .unwrap_or_else(|| em[1].scaled(face.height, face.em))
-            .max(U::ZERO);
+        let natural_height = em[1].scaled(face.height, face.em);
+        let line_height = match style.line_height {
+            crate::Length::Percent(ratio) => ratio.apply(em[1]).max(natural_height),
+            other => other.scaled(y).absolute(em[1]).unwrap_or(natural_height),
+        }
+        .max(U::ZERO);
         let mut shaper = Shaper {
             fonts: &self.fonts,
             runs: row

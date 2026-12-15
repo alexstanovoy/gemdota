@@ -38,6 +38,9 @@ pub struct Details {
     pub mana: Vec<u16>,
     pub cooldown: Vec<u16>,
     pub cost: Option<i32>,
+    pub available_main_shop: bool,
+    pub available_secret_shop: bool,
+    pub gold_deficit: Option<i32>,
     pub specials: Vec<SpecialValue>,
 }
 
@@ -479,6 +482,18 @@ impl Tooltips {
         ui.toggle(window, "ShowItemCost", item && d.cost.is_some())?;
         ui.toggle(window, "HasCooldown", item && !d.cooldown.is_empty())?;
         ui.toggle(window, "HasManaCost", item && !d.mana.is_empty())?;
+        ui.toggle(id, "AvailableAtMainShop", item && d.available_main_shop)?;
+        ui.toggle(id, "AvailableAtSecretShop", item && d.available_secret_shop)?;
+        let deficit = d
+            .gold_deficit
+            .filter(|&v| item && v > 0 && d.cost.is_some());
+        ui.toggle(id, "NotEnoughGold", deficit.is_some())?;
+        if let Ok(deficit_lbl) = ui.resolve(id, "BuyCostDeficit") {
+            let text = deficit
+                .and_then(|v| PlayerText::new(&format!("(-{v})")).ok())
+                .map(UiText::Player);
+            ui.set_synth_native_text(deficit_lbl, text)?;
+        }
         let name = d
             .name
             .as_ref()

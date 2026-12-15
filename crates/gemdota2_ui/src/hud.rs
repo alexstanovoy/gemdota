@@ -36,7 +36,8 @@ pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css"
 const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{
-    BuffSlot, HeroStats, PrimaryAttribute, Resource, Stats, TopBar, TopPlayer, UltStatus,
+    BuffSlot, HeroStats, PrimaryAttribute, QuickStats, Resource, Stats, TopBar, TopPlayer,
+    UltStatus,
 };
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{
@@ -76,6 +77,8 @@ pub struct HudFacts<'a> {
     pub inventory: Inventory,
     pub hero: Option<HeroStats>,
     pub portrait: Option<crate::Image>,
+    pub unit_name: Option<crate::UiText>,
+    pub quick_stats: Option<QuickStats>,
     pub hero_class: Option<&'a str>,
     pub scepter: bool,
     pub shard: bool,
@@ -201,6 +204,9 @@ impl Hud {
     }
     pub fn ability_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.slots.hosts()
+    }
+    pub fn ability_level_up_tabs(&self) -> impl Iterator<Item = Option<PanelId>> + '_ {
+        self.slots.level_up_tabs()
     }
     pub fn item_buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.slots.item_buttons()

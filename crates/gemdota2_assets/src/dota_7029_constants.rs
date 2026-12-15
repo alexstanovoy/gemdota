@@ -99,7 +99,8 @@ pub const HEALTHBAR_ALLY_RGB: [u8; 3] = [48, 80, 48];
 pub const HEALTHBAR_ENEMY_RGB: [u8; 3] = [96, 48, 48];
 
 /// Stock Dota 7029 overhead healthbar sprite sheet (`pak01_dir.vpk`, `CDotaHealthBarsLayerRenderer`).
-pub const WORLD_HEALTHBAR_SHEET_PATH: &str = "materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c";
+pub const WORLD_HEALTHBAR_SHEET_PATH: &str =
+    "materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c";
 
 /// Stock Dota 7029 notched creep healthbar background SVG (`pak01_dir.vpk`).
 pub const CREEP_HEALTHBAR_BG_PATH: &str =
@@ -111,6 +112,29 @@ pub const CREEP_HEALTHBAR_FG_PATH: &str =
 
 /// Named sequence inside `healthbar_sheet.vtex_c` used for opaque vertical HP ticks (`pak01_dir.vpk`).
 pub const WORLD_HEALTHBAR_TICK_SEQUENCE: &str = "hbuv_black";
+
+// --- Stock HUD Buff & Innate Icons (`pak01_dir.vpk`, Dota 2 7.42a build 7029) ---
+
+/// Fountain rejuvenation aura buff icon (`pak01_dir.vpk`).
+pub const MAP_RULE_FOUNTAIN_ICON_PATH: &str = "panorama/images/spellicons/fountain_heal_png.vtex_c";
+
+/// Tower protection aura buff icon (`pak01_dir.vpk`).
+pub const MAP_RULE_TOWER_GUARD_ICON_PATH: &str =
+    "panorama/images/spellicons/tower_armor_aura_png.vtex_c";
+
+/// Building backdoor protection buff icon (`pak01_dir.vpk`).
+pub const MAP_RULE_BACKDOOR_ICON_PATH: &str =
+    "panorama/images/spellicons/backdoor_protection_png.vtex_c";
+
+/// Glyph of Fortification buff icon (`pak01_dir.vpk`).
+pub const MAP_RULE_FORTIFIED_ICON_PATH: &str =
+    "panorama/images/spellicons/fountain_glyph_png.vtex_c";
+
+/// Outpost capture guard buff icon (`pak01_dir.vpk`).
+pub const MAP_RULE_OUTPOST_ICON_PATH: &str = "panorama/images/spellicons/icon_outpost_png.vtex_c";
+
+/// Fallback innate ability badge icon (`pak01_dir.vpk`).
+pub const INNATE_ABILITY_ICON_PATH: &str = "panorama/images/hud/facets/innate_icon_png.vtex_c";
 
 /// Stock persistent unit selection & hover ground ring particle (`libclient.so`, `pak01_dir.vpk`).
 pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/selected_ring.vpcf";

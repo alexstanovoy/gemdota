@@ -1405,7 +1405,10 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         .expect("DOTA_HealthBar_Status_Stunned locale token");
     expect(
         bars.ui().locale().get(&stunned_tok),
-        Expected::contract("stock DOTA_HealthBar_Status_Stunned token resolves", Some("Stunned")),
+        Expected::contract(
+            "stock DOTA_HealthBar_Status_Stunned token resolves",
+            Some("Stunned"),
+        ),
     );
 
     let half = Ratio::from_raw(32768);
@@ -1527,7 +1530,16 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         ),
         Expected::contract(
             "own hero 1080p bar matches 108.5x18.5 (HP 10, mana 4+1.5), 26x25.5 icon, 19 badge, hidden name",
-            ([108.5, 18.5], 10.0, 5.5, [26.0, 25.5], 19.0, true, Some("7"), true),
+            (
+                [108.5, 18.5],
+                10.0,
+                5.5,
+                [26.0, 25.5],
+                19.0,
+                true,
+                Some("7"),
+                true,
+            ),
         ),
     );
     expect(
@@ -1541,7 +1553,14 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         ),
         Expected::contract(
             "ally hero 1080p bar matches 102x17.5 (HP 8, mana visible, level badge, localized name)",
-            ([102.0, 17.5], 8.0, true, Some("4"), Some("Shadow Fiend"), true),
+            (
+                [102.0, 17.5],
+                8.0,
+                true,
+                Some("4"),
+                Some("Shadow Fiend"),
+                true,
+            ),
         ),
     );
     expect(
@@ -1556,7 +1575,15 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         ),
         Expected::contract(
             "enemy hero 1080p bar matches 102x16 with visible mana bar, localized name, and localized STUNNED status",
-            ([102.0, 16.0], 8.0, 5.0, Some("6"), Some("Axe"), Some("STUNNED"), Some(half)),
+            (
+                [102.0, 16.0],
+                8.0,
+                5.0,
+                Some("6"),
+                Some("Axe"),
+                Some("STUNNED"),
+                Some(half),
+            ),
         ),
     );
     expect(
@@ -1573,7 +1600,17 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         ),
         Expected::contract(
             "creep (84x14 SVG), tower (102x10, zero ticks), and courier (27.5x6) bars match Dota 7029 measurements",
-            ([84.0, 14.0], true, true, true, [102.0, 10.0], true, true, [27.5, 6.0], true),
+            (
+                [84.0, 14.0],
+                true,
+                true,
+                true,
+                [102.0, 10.0],
+                true,
+                true,
+                [27.5, 6.0],
+                true,
+            ),
         ),
     );
 
@@ -1584,7 +1621,10 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     let st0 = rad.frame().presented();
     rad.act(Input::Play(st0, Action::Setup(Cheat::StartGame)));
     let mid_pos = Vec2::from_ints(7600, 7600);
-    rad.act(Input::Play(st0, Action::Setup(Cheat::Teleport { at: mid_pos })));
+    rad.act(Input::Play(
+        st0,
+        Action::Setup(Cheat::Teleport { at: mid_pos }),
+    ));
     let dire_st0 = dire.frame().presented();
     dire.act(Input::Play(
         dire_st0,
@@ -1592,7 +1632,10 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             at: Vec2::from_ints(7800, 7600),
         }),
     ));
-    rad.act(Input::Play(st0, Action::Learn(dotaoss_proto::AbilitySlot(0))));
+    rad.act(Input::Play(
+        st0,
+        Action::Learn(dotaoss_proto::AbilitySlot(0)),
+    ));
     for _ in 0..4 {
         gemdota2_testkit::Client::step(&mut rad, &mut dire);
     }
@@ -1640,8 +1683,9 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             None,
         );
         if let Some(enemy_plate) = built.iter().find(|p| p.kind == PlateKind::EnemyHero) {
-            enemy_has_mana_and_name =
-                enemy_plate.mana_ratio.is_some() && enemy_plate.show_name && enemy_plate.level == Some(1);
+            enemy_has_mana_and_name = enemy_plate.mana_ratio.is_some()
+                && enemy_plate.show_name
+                && enemy_plate.level == Some(1);
             if let Some((UiText::Token(tok), ratio)) = &enemy_plate.status
                 && bars.ui().locale().get(tok) == Some("Stunned")
                 && *ratio > Ratio::ZERO

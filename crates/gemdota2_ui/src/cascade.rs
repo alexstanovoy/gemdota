@@ -199,7 +199,7 @@ impl Cascade {
                         css.has_active = true;
                         let c = &seg.compound;
                         if let Some(id) = &c.id {
-                            css.ancestor_active_ids.insert(id.clone());
+                            css.ancestor_active_ids.insert(id.to_ascii_lowercase());
                         } else if let Some(class) = c.classes.first() {
                             css.ancestor_active_classes.insert(class.clone());
                         } else if let Some(tag) = &c.tag {
@@ -215,7 +215,7 @@ impl Cascade {
             };
             let c = &last.compound;
             let bucket = if let Some(id) = &c.id {
-                css.ids.entry(id.clone()).or_default()
+                css.ids.entry(id.to_ascii_lowercase()).or_default()
             } else if let Some(class) = c.classes.first() {
                 css.classes.entry(class.clone()).or_default()
             } else if let Some(tag) = &c.tag {
@@ -386,11 +386,10 @@ impl Cascade {
         if self.ancestor_active_any {
             return true;
         }
-        if panel
-            .name
-            .as_ref()
-            .is_some_and(|name| self.ancestor_active_ids.contains(name))
-        {
+        if panel.name.as_ref().is_some_and(|name| {
+            self.ancestor_active_ids
+                .contains(&name.to_ascii_lowercase())
+        }) {
             return true;
         }
         if panel
@@ -424,7 +423,10 @@ impl Cascade {
         let scratch = &mut self.scratch;
         scratch.clear();
         scratch.extend_from_slice(&self.any);
-        if let Some(bucket) = node.name.and_then(|n| self.ids.get(n)) {
+        if let Some(bucket) = node
+            .name
+            .and_then(|n| self.ids.get(&n.to_ascii_lowercase()))
+        {
             scratch.extend_from_slice(bucket);
         }
         for class in node.classes {
@@ -625,7 +627,8 @@ fn matches(selector: &Selector, rows: &[Panel], node: Subject<'_>, ancestors: &[
 
 fn compound_matches(c: &CompoundSelector, p: Subject<'_>) -> bool {
     let s = p.state;
-    c.id.as_ref().is_none_or(|id| p.name == Some(id))
+    c.id.as_ref()
+        .is_none_or(|id| p.name.is_some_and(|n| n.eq_ignore_ascii_case(id)))
         && c.tag
             .as_ref()
             .is_none_or(|tag| p.tag.eq_ignore_ascii_case(tag))

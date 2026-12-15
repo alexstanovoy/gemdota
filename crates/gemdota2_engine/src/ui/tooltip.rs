@@ -83,7 +83,19 @@ pub(super) fn resolve(
                 let neutral = actor.neutral.as_ref()?;
                 (neutral.artifact, None, neutral.mana_cost, None)
             };
-            let details = item_details(ui, item_id, level, mana_cost, aim, rate, art)?;
+            let details = item_details(
+                ui,
+                ItemQuery {
+                    id: item_id,
+                    level,
+                    current_mana: mana_cost,
+                    aim,
+                    player_gold: None,
+                    from_shop: false,
+                },
+                rate,
+                art,
+            )?;
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, cursor, anchor, hud::Edge::Above),
@@ -92,9 +104,24 @@ pub(super) fn resolve(
         }
         if let Some(shop_item) = hud.shop_item_at_panel(cursor) {
             let raw_id = ItemId(u16::try_from(shop_item.get().checked_sub(1)?).ok()?);
-            let mut details = item_details(ui, raw_id, Some(1), None, None, rate, art)?;
+            let player_gold = player.and_then(|p| p.gold);
+            let mut details = item_details(
+                ui,
+                ItemQuery {
+                    id: raw_id,
+                    level: Some(1),
+                    current_mana: None,
+                    aim: None,
+                    player_gold,
+                    from_shop: true,
+                },
+                rate,
+                art,
+            )?;
             if let Some(cost) = art.shop.offer_cost(raw_id) {
                 details.cost = Some(cost as i32);
+                details.gold_deficit =
+                    player_gold.and_then(|g| (cost as i32 > g).then_some(cost as i32 - g));
             }
             let fallback = if art.flipped {
                 hud::Edge::Right
@@ -191,7 +218,7 @@ pub(super) fn resolve(
         }
         if hud.aghs_shard_panel() == Some(cursor) {
             let anchor = hud.aghs_panel().unwrap_or(cursor);
-            let details = item_details(ui, dotaoss_core::SHARD_ITEM, None, None, None, rate, art)?;
+            let details = item_details(ui, ItemQuery::plain(dotaoss_core::SHARD_ITEM), rate, art)?;
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, anchor, anchor, hud::Edge::Above),
@@ -200,7 +227,7 @@ pub(super) fn resolve(
         }
         if hud.aghs_panel() == Some(cursor) {
             let details =
-                item_details(ui, dotaoss_core::SCEPTER_ITEM, None, None, None, rate, art)?;
+                item_details(ui, ItemQuery::plain(dotaoss_core::SCEPTER_ITEM), rate, art)?;
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
@@ -567,25 +594,47 @@ fn ability_details(
         mana,
         cooldown,
         cost: None,
+        available_main_shop: false,
+        available_secret_shop: false,
+        gold_deficit: None,
         specials,
     })
 }
 
-fn item_details(
-    ui: &Ui,
+struct ItemQuery {
     id: ItemId,
     level: Option<u16>,
     current_mana: Option<i32>,
     aim: Option<Aim>,
+    player_gold: Option<i32>,
+    from_shop: bool,
+}
+
+impl ItemQuery {
+    fn plain(id: ItemId) -> Self {
+        Self {
+            id,
+            level: None,
+            current_mana: None,
+            aim: None,
+            player_gold: None,
+            from_shop: false,
+        }
+    }
+}
+
+fn item_details(
+    ui: &Ui,
+    q: ItemQuery,
     rate: TickRate,
     art: &TooltipArt<'_>,
 ) -> Option<hud::Details> {
-    let def = dotaoss_core::item_def(id)?;
+    let def = dotaoss_core::item_def(q.id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
     let name = opt_token(ui, &prefix)?;
     let description = opt_token(ui, &format!("{prefix}_Description"));
     let lore = opt_token(ui, &format!("{prefix}_Lore"));
-    let active_aim = aim.or(def.aim);
+    let active_aim = q.aim.or(def.aim);
     let cast_key = match active_aim {
         None => "DOTA_ToolTip_Ability_Passive",
         Some(Aim::Own) => "DOTA_ToolTip_Ability_NoTarget",
@@ -593,7 +642,7 @@ fn item_details(
         Some(Aim::Point | Aim::Vector) => "DOTA_ToolTip_Ability_Point",
     };
     let mut mana = Vec::new();
-    let cost_mana = current_mana.unwrap_or(def.mana_cost);
+    let cost_mana = q.current_mana.unwrap_or(def.mana_cost);
     if cost_mana > 0 {
         mana.push(cost_mana.min(i32::from(u16::MAX)) as u16);
     }
@@ -602,10 +651,17 @@ fn item_details(
         cooldown.push(ticks_to_secs(def.cooldown, rate));
     }
     let specials = cooked_specials(art.ability_specials, def.key, &mana, &cooldown);
+    let cost = (def.cost > 0).then_some(def.cost);
+    let gold_deficit = if q.from_shop {
+        cost.zip(q.player_gold)
+            .and_then(|(c, g)| (c > g).then_some(c - g))
+    } else {
+        None
+    };
     Some(hud::Details {
         name: Some(name),
-        level: level.filter(|&n| n > 0),
-        icon: art.item_icons.get(&id).cloned(),
+        level: q.level.filter(|&n| n > 0),
+        icon: art.item_icons.get(&q.id).cloned(),
         description,
         lore,
         cast_type: opt_token(ui, cast_key),
@@ -614,7 +670,10 @@ fn item_details(
         dispel: None,
         mana,
         cooldown,
-        cost: (def.cost > 0).then_some(def.cost),
+        cost,
+        available_main_shop: q.from_shop && cost.is_some() && !def.secret_shop,
+        available_secret_shop: q.from_shop && cost.is_some() && def.secret_shop,
+        gold_deficit,
         specials,
     })
 }
@@ -669,12 +728,37 @@ fn buff_tooltip(
             (key, lvl)
         }
         Some(Inflictor::Item(it)) => (dotaoss_core::item_def(it).map(|i| i.key), Some(1)),
-        _ => (None, None),
+        _ => {
+            let stem = super::modifier_stem(def.key);
+            if let Some(ab) = AbilityId::from_key(stem)
+                && let Some(adef) = dotaoss_core::ability_def(ab)
+            {
+                let lvl = unit
+                    .abilities
+                    .iter()
+                    .find(|a| a.id == ab)
+                    .and_then(|a| a.level)
+                    .map(u16::from)
+                    .filter(|&l| l > 0)
+                    .or(Some(1));
+                (Some(adef.key), lvl)
+            } else if let Some(it) = dotaoss_core::item_by_key(stem)
+                .or_else(|| dotaoss_core::item_by_key(&format!("item_{stem}")))
+                && let Some(idef) = dotaoss_core::item_def(it)
+            {
+                (Some(idef.key), Some(1))
+            } else {
+                (None, None)
+            }
+        }
     };
-    let specials = inflictor_key
+    let mut specials = inflictor_key
         .and_then(|k| art.ability_specials.get(k))
         .cloned()
         .unwrap_or_default();
+    if let Some(raw_desc) = ui.locale().get(&description) {
+        synthesize_modifier_properties(raw_desc, unit, effect, level, &mut specials);
+    }
     let seconds = effect.ticks_left.map(|t| ticks_to_secs(t, rate));
     Some(hud::Tooltip {
         target: target(ui, panel)?,
@@ -687,6 +771,198 @@ fn buff_tooltip(
             specials,
         },
     })
+}
+
+fn special_value_at(
+    specials: &[SpecialValue],
+    level: Option<u16>,
+    needles: &[&str],
+) -> Option<String> {
+    let idx = level
+        .and_then(|l| usize::from(l).checked_sub(1))
+        .unwrap_or(0);
+    for needle in needles {
+        if let Some(sv) = specials
+            .iter()
+            .find(|s| s.name.to_ascii_lowercase().contains(needle) && !s.levels.is_empty())
+        {
+            let chosen = sv.levels.get(idx).or_else(|| sv.levels.last())?;
+            return Some(chosen.as_ref().to_string());
+        }
+    }
+    None
+}
+
+fn parse_i32_prefix(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim().trim_end_matches('%');
+    let head = trimmed.split('.').next()?;
+    head.parse::<i32>().ok()
+}
+
+fn synthesize_modifier_properties(
+    raw_desc: &str,
+    unit: &UnitView,
+    effect: &EffectView,
+    level: Option<u16>,
+    specials: &mut Vec<SpecialValue>,
+) {
+    let bytes = raw_desc.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let Some(rel_end) = bytes[start..].iter().position(|&b| b == b'%') else {
+            break;
+        };
+        let end = start + rel_end;
+        i = end + 1;
+        if end == start {
+            continue;
+        }
+        let token = &raw_desc[start..end];
+        let body = token
+            .strip_prefix(['d', 'D', 'f', 'F'])
+            .filter(|r| {
+                r.len() > "MODIFIER_PROPERTY_".len()
+                    && r[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
+            })
+            .unwrap_or(token);
+        if body.len() <= "MODIFIER_PROPERTY_".len()
+            || !body[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
+        {
+            continue;
+        }
+        let key_lower = body.to_ascii_lowercase();
+        if specials
+            .iter()
+            .any(|s| s.name.eq_ignore_ascii_case(&key_lower))
+        {
+            continue;
+        }
+        let prop = &body["MODIFIER_PROPERTY_".len()..].to_ascii_uppercase();
+        let resolved: String = match prop.as_str() {
+            "STATS_STRENGTH_BONUS" | "EXTRA_STRENGTH_BONUS" => {
+                if let Some(pct_str) = special_value_at(
+                    specials,
+                    level,
+                    &["armor_pct_as_strength", "strength_per_armor"],
+                ) && let Some(pct) = parse_i32_prefix(&pct_str)
+                {
+                    let bonus =
+                        ((i64::from(unit.armor.raw).max(0) * i64::from(pct)) / 100 + 32768) >> 16;
+                    bonus.to_string()
+                } else {
+                    special_value_at(
+                        specials,
+                        level,
+                        &["bonus_strength", "strength_bonus", "strength", "all_stats"],
+                    )
+                    .unwrap_or_else(|| effect.stacks.unwrap_or(0).to_string())
+                }
+            }
+            "STATS_AGILITY_BONUS" => {
+                special_value_at(specials, level, &["bonus_agility", "agility", "all_stats"])
+                    .unwrap_or_else(|| effect.stacks.unwrap_or(0).to_string())
+            }
+            "STATS_INTELLECT_BONUS" => special_value_at(
+                specials,
+                level,
+                &[
+                    "bonus_intellect",
+                    "bonus_intelligence",
+                    "intellect",
+                    "all_stats",
+                ],
+            )
+            .unwrap_or_else(|| effect.stacks.unwrap_or(0).to_string()),
+            "PHYSICAL_ARMOR_BONUS" => {
+                special_value_at(specials, level, &["bonus_armor", "armor_bonus", "armor"])
+                    .unwrap_or_else(|| {
+                        effect.stacks.map_or_else(
+                            || unit.armor.to_int().max(0).to_string(),
+                            |s| s.to_string(),
+                        )
+                    })
+            }
+            "HEALTH_REGEN_CONSTANT" => special_value_at(
+                specials,
+                level,
+                &["bonus_hp_regen", "health_regen", "hp_regen", "regen"],
+            )
+            .unwrap_or_else(|| unit.hp_regen.to_int().max(0).to_string()),
+            "HEALTH_REGEN_PERCENTAGE" => special_value_at(
+                specials,
+                level,
+                &["hp_regen_pct", "health_regen_pct", "regen_pct", "heal_pct"],
+            )
+            .unwrap_or_else(|| {
+                if unit.max_hp > 0 {
+                    ((i64::from(unit.hp_regen.to_int().max(0)) * 100) / i64::from(unit.max_hp))
+                        .max(1)
+                        .to_string()
+                } else {
+                    "0".to_string()
+                }
+            }),
+            "MANA_REGEN_TOTAL_PERCENTAGE" | "MANA_REGEN_CONSTANT" => {
+                special_value_at(specials, level, &["mana_regen_pct", "mana_regen"]).unwrap_or_else(
+                    || {
+                        if unit.max_mana > 0 {
+                            ((i64::from(unit.mana_regen.to_int().max(0)) * 100)
+                                / i64::from(unit.max_mana))
+                            .max(1)
+                            .to_string()
+                        } else {
+                            "0".to_string()
+                        }
+                    },
+                )
+            }
+            "TOOLTIP" | "TOOLTIP2" => effect
+                .stacks
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    specials
+                        .first()
+                        .and_then(|s| s.levels.first())
+                        .map(|v| v.as_ref().to_string())
+                })
+                .unwrap_or_else(|| "0".to_string()),
+            _ => {
+                let needles: &[&str] = if prop.contains("MOVESPEED") {
+                    &["move_speed", "movespeed", "slow", "speed"]
+                } else if prop.contains("ATTACKSPEED") {
+                    &["attack_speed", "attackspeed"]
+                } else if prop.contains("DAMAGE") {
+                    &["bonus_damage", "damage"]
+                } else if prop.contains("MAGICAL_RESISTANCE") {
+                    &["magic_resist", "magical_resist"]
+                } else if prop.contains("EVASION") {
+                    &["evasion"]
+                } else if prop.contains("RANGE") {
+                    &["range"]
+                } else if prop.contains("COOLDOWN") {
+                    &["cooldown"]
+                } else if prop.contains("HEALTH") {
+                    &["health", "hp"]
+                } else if prop.contains("MANA") {
+                    &["mana"]
+                } else {
+                    &[]
+                };
+                special_value_at(specials, level, needles)
+                    .or_else(|| effect.stacks.map(|s| s.to_string()))
+                    .unwrap_or_else(|| "0".to_string())
+            }
+        };
+        specials.push(SpecialValue {
+            name: Arc::from(key_lower),
+            levels: alloc::vec![Arc::from(resolved)],
+        });
+    }
 }
 
 fn topbar_tooltip(

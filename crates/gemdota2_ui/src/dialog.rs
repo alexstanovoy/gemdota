@@ -1138,13 +1138,18 @@ fn lookup_special<'a>(
     mut i: usize,
     name: &str,
 ) -> Option<(&'a [Arc<str>], Option<u16>)> {
+    let modifier_prop_alias = name.strip_prefix(['d', 'D', 'f', 'F']).filter(|rest| {
+        rest.len() > "MODIFIER_PROPERTY_".len()
+            && rest[.."MODIFIER_PROPERTY_".len()].eq_ignore_ascii_case("MODIFIER_PROPERTY_")
+    });
     loop {
         let binding = &nodes[i].binding;
-        if let Some(entry) = binding
-            .specials
-            .iter()
-            .find(|entry| !entry.levels.is_empty() && entry.name.eq_ignore_ascii_case(name))
-        {
+        if let Some(entry) = binding.specials.iter().find(|entry| {
+            !entry.levels.is_empty()
+                && (entry.name.eq_ignore_ascii_case(name)
+                    || modifier_prop_alias
+                        .is_some_and(|alias| entry.name.eq_ignore_ascii_case(alias)))
+        }) {
             return Some((&entry.levels, binding.special_level));
         }
         i = rows[i].parent?.index();

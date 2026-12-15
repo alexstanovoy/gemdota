@@ -150,6 +150,7 @@ pub enum DashboardOutcome {
     ResetAndConnect { name: String, role: Role },
     LaunchDemo { hero: HeroId },
     LaunchPractice { hero: HeroId },
+    ReturnToGame,
     LeaveAndDisconnect,
 }
 
@@ -426,6 +427,7 @@ pub struct MenuStage {
     capabilities: MenuCapabilities,
     present_mode: PresentModeSetting,
     settings_open: bool,
+    dashboard_over_match: bool,
     popup_blur: bool,
     settings_needs_remount: bool,
     listening_key: Option<(PanelId, String)>,
@@ -466,6 +468,7 @@ impl Default for MenuStage {
             capabilities: MenuCapabilities::default(),
             present_mode: PresentModeSetting::Fifo,
             settings_open: false,
+            dashboard_over_match: false,
             popup_blur: false,
             settings_needs_remount: false,
             listening_key: None,
@@ -533,6 +536,27 @@ impl MenuStage {
     #[must_use]
     pub fn settings_open(&self) -> bool {
         self.settings_open && self.settings.is_some()
+    }
+
+    #[must_use]
+    pub fn dashboard_over_match(&self) -> bool {
+        self.dashboard_over_match
+    }
+
+    pub fn set_dashboard_over_match(&mut self, open: bool) {
+        if self.dashboard_over_match != open {
+            self.dashboard_over_match = open;
+            self.bump_dashboard_revision();
+        }
+    }
+
+    /// Whether the Dashboard surface should be rendered and receive input in `phase`.
+    #[must_use]
+    pub fn shows_dashboard(&self, phase: Phase) -> bool {
+        matches!(
+            phase,
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+        ) || (self.dashboard_over_match && matches!(phase, Phase::Starting | Phase::Playing))
     }
 
     #[must_use]
@@ -1178,23 +1202,23 @@ impl MenuStage {
     /// Underlying menu UI behind an open modal (Dashboard or SelectionScreen), or `None` for match HUD.
     #[must_use]
     pub fn base_ui(&self, phase: Phase) -> Option<&Ui> {
-        match phase {
-            Phase::Selecting => self.selection_ui(),
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
-                self.dashboard_ui()
-            }
-            Phase::Starting | Phase::Playing | Phase::Ended(_) => None,
+        if phase == Phase::Selecting {
+            return self.selection_ui();
         }
+        if self.shows_dashboard(phase) {
+            return self.dashboard_ui();
+        }
+        None
     }
 
     pub fn base_ui_mut(&mut self, phase: Phase) -> Option<&mut Ui> {
-        match phase {
-            Phase::Selecting => self.selection_ui_mut(),
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
-                self.dashboard_ui_mut()
-            }
-            Phase::Starting | Phase::Playing | Phase::Ended(_) => None,
+        if phase == Phase::Selecting {
+            return self.selection_ui_mut();
         }
+        if self.shows_dashboard(phase) {
+            return self.dashboard_ui_mut();
+        }
+        None
     }
 
     /// Propagate newly resident pack image display dimensions into every mounted menu `Ui`,
@@ -1319,6 +1343,7 @@ impl MenuStage {
 
         let active_match = match phase {
             Phase::Disconnected => ActiveMatchDock::Disconnected,
+            Phase::Starting | Phase::Playing => ActiveMatchDock::Running,
             _ => ActiveMatchDock::Idle,
         };
         let searching = self.searching.map(|(card, started_at)| {
@@ -1400,17 +1425,19 @@ impl MenuStage {
                 .as_ref()
                 .map_or(&[], |(_, s)| &s.texture_links);
         }
-        match phase {
-            Phase::Selecting => self
+        if phase == Phase::Selecting {
+            return self
                 .selection
                 .as_ref()
-                .map_or(&[], |(_, s)| &s.texture_links),
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => self
+                .map_or(&[], |(_, s)| &s.texture_links);
+        }
+        if self.shows_dashboard(phase) {
+            return self
                 .dashboard
                 .as_ref()
-                .map_or(&[], |(_, s)| &s.texture_links),
-            Phase::Starting | Phase::Playing | Phase::Ended(_) => &[],
+                .map_or(&[], |(_, s)| &s.texture_links);
         }
+        &[]
     }
 
     #[must_use]
@@ -1418,13 +1445,13 @@ impl MenuStage {
         if self.settings_open() {
             return self.settings.as_ref().map(|(_, s)| &s.publication);
         }
-        match phase {
-            Phase::Selecting => self.selection.as_ref().map(|(_, s)| &s.publication),
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
-                self.dashboard.as_ref().map(|(_, s)| &s.publication)
-            }
-            Phase::Starting | Phase::Playing | Phase::Ended(_) => None,
+        if phase == Phase::Selecting {
+            return self.selection.as_ref().map(|(_, s)| &s.publication);
         }
+        if self.shows_dashboard(phase) {
+            return self.dashboard.as_ref().map(|(_, s)| &s.publication);
+        }
+        None
     }
 
     #[must_use]
@@ -1756,10 +1783,7 @@ impl MenuStage {
         modifiers: crate::Modifiers,
         down: bool,
     ) -> bool {
-        if !matches!(
-            phase,
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
-        ) {
+        if !self.shows_dashboard(phase) {
             return false;
         }
         let Some((dash, _)) = &mut self.dashboard else {
@@ -2040,10 +2064,14 @@ impl MenuStage {
                 self.status_is_error = false;
                 self.set_dashboard_view(DashboardView::Home);
                 self.push_command(HostCommand::Disconnect);
-                if matches!(phase, Phase::Lobby | Phase::Playing) {
+                if matches!(phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Ok(DashboardOutcome::LeaveAndDisconnect);
                 }
                 return Ok(DashboardOutcome::ResetOffline);
+            }
+            MenuAction::ReturnToGame => {
+                self.set_dashboard_over_match(false);
+                return Ok(DashboardOutcome::ReturnToGame);
             }
             MenuAction::ReconnectMatch => {
                 self.status_message = None;
@@ -2062,8 +2090,7 @@ impl MenuStage {
             MenuAction::JoinLobbyRow(_)
             | MenuAction::Seat(_)
             | MenuAction::Edit
-            | MenuAction::Start
-            | MenuAction::ReturnToGame => {}
+            | MenuAction::Start => {}
         }
         Ok(DashboardOutcome::None)
     }
@@ -2121,29 +2148,27 @@ impl MenuStage {
             let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
             return Ok(Some((surface.overlay_frame(page_keys), detected)));
         }
-        match phase {
-            Phase::Selecting => {
-                if self.bind_selection_for_frame(at, lobby)?.is_none() {
-                    return Ok(None);
-                }
-                let Some((screen, surface)) = &mut self.selection else {
-                    return Ok(None);
-                };
-                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
-                Ok(Some((surface.overlay_frame(page_keys), detected)))
+        if phase == Phase::Selecting {
+            if self.bind_selection_for_frame(at, lobby)?.is_none() {
+                return Ok(None);
             }
-            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
-                if self.bind_dashboard_for_frame(at, phase, lobby)?.is_none() {
-                    return Ok(None);
-                }
-                let Some((dash, surface)) = &mut self.dashboard else {
-                    return Ok(None);
-                };
-                let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
-                Ok(Some((surface.overlay_frame(page_keys), detected)))
-            }
-            Phase::Starting | Phase::Playing | Phase::Ended(_) => Ok(None),
+            let Some((screen, surface)) = &mut self.selection else {
+                return Ok(None);
+            };
+            let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+            return Ok(Some((surface.overlay_frame(page_keys), detected)));
         }
+        if self.shows_dashboard(phase) {
+            if self.bind_dashboard_for_frame(at, phase, lobby)?.is_none() {
+                return Ok(None);
+            }
+            let Some((dash, surface)) = &mut self.dashboard else {
+                return Ok(None);
+            };
+            let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
+            return Ok(Some((surface.overlay_frame(page_keys), detected)));
+        }
+        Ok(None)
     }
 }
 

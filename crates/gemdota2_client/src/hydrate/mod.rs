@@ -933,6 +933,26 @@ pub fn build_hud_with_shared(
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
     match_hud.set_minimap_sprites(minimap_sprites);
+    let mut reg_path = |path: &str| -> Option<Option<UiImage>> {
+        let Ok(link) = Link::<Texture>::interface_texture(path) else {
+            return Some(None);
+        };
+        if pack.key(link).is_none() {
+            return Some(None);
+        }
+        register_texture(link).ok()
+    };
+    let buff_icons = gemdota2_engine::api::BuffIcons {
+        fountain: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH)?,
+        tower_guard: reg_path(
+            gemdota2_assets::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
+        )?,
+        backdoor: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH)?,
+        fortified: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH)?,
+        outpost: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH)?,
+        innate: reg_path(gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH)?,
+    };
+    match_hud.set_buff_icons(buff_icons);
     match_hud.set_ability_specials(desc.ability_specials.clone());
 
     let stock_paths = match_hud.stock_image_paths();
@@ -1219,11 +1239,7 @@ pub fn build_world_bars_with_shared(
             bars
         }
         Err(_) => {
-            return if saw_pending.get() {
-                None
-            } else {
-                Some(None)
-            };
+            return if saw_pending.get() { None } else { Some(None) };
         }
     };
 
