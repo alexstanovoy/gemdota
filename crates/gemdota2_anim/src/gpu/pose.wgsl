@@ -118,47 +118,63 @@ fn fetch(clip:u32,joint:u32,stamp:vec4u,rest:Pose)->Pose{
     return result;
 }
 
-// A WORLD operation temporarily reuses the shared matrix rows. Each lane
-// follows the same root-to-parent order as CPU forward kinematics.
-fn world_blend(rig:u32, joint:u32, bones:u32, a:Pose, b:Pose, mask:u32, amount:u32)->Pose{
-    var weight=amount;
-    if joint<bones{
-        if mask!=0u{weight=mul_weight(weight,data[mask+joint]);}
-        local_bones[joint]=Bone(a.q,b.q,vec4i(i32(weight),0,0,0));
-    }
-    workgroupBarrier();
-    var result=a;
-    if joint<bones && weight!=0u{
-        let bind=rig+22u*joint;
-        let first=data[bind+20u];
-        let count=data[bind+21u];
-        var original=identity_pose().q;
-        var desired=original;
-        var solved=original;
-        for(var k=0u;k<count;k++){
-            let row=local_bones[data[first+k]];
-            original=compose_rotation(original,row.x);
-            desired=compose_rotation(desired,row.y);
-            if row.z.x==0{
-                solved=compose_rotation(solved,row.x);
-            }else{
-                solved=nlerp(original,desired,u32(row.z.x));
-            }
+// A WORLD operation temporarily reuses the actor's disjoint palette slice. Each
+// lane follows the same root-to-parent order as CPU forward kinematics.
+fn world_blend_solve(rig:u32, dest:u32, joint:u32, a:Pose, b:Pose, weight:u32)->Pose{
+    let bind=rig+22u*joint;
+    let first=data[bind+20u];
+    let count=data[bind+21u];
+    var original=identity_pose().q;
+    var desired=original;
+    var solved=original;
+    for(var k=0u;k<count;k++){
+        let row=palette[dest+data[first+k]];
+        original=compose_rotation(original,row.x);
+        desired=compose_rotation(desired,row.y);
+        if row.z.x==0{
+            solved=compose_rotation(solved,row.x);
+        }else{
+            solved=nlerp(original,desired,u32(row.z.x));
         }
-        let absolute=nlerp(compose_rotation(original,a.q),compose_rotation(desired,b.q),weight);
-        result.q=compose_rotation(vec4i(-solved.xyz,solved.w),absolute);
-        result.ts=lerp4(a.ts,b.ts,weight);
     }
-    workgroupBarrier();
-    return result;
+    let absolute=nlerp(compose_rotation(original,a.q),compose_rotation(desired,b.q),weight);
+    return Pose(lerp4(a.ts,b.ts,weight),compose_rotation(vec4i(-solved.xyz,solved.w),absolute));
 }
 
-fn evaluate(first:u32,count:u32,rig:u32,joint:u32,bones:u32)->Pose{
-    let bind=rig+min(joint,bones-1u)*22u;
-    var regs:array<Pose,12>;
-    regs[0]=Pose(load4(bind),load4(bind+4u));
-    regs[1]=regs[0];
-    regs[2]=identity_pose();
+fn eval_op(op:u32, dst_pose:Pose, src_pose:Pose, joint:u32, stamp:vec4u, arg:u32, mode:u32)->Pose{
+    if op==0u{
+        return src_pose;
+    }else if op==1u{
+        return blend(dst_pose,fetch(arg,joint,stamp,src_pose),mode);
+    }else if op==2u{
+        var weight=stamp.z;
+        if arg!=0u{weight=mul_weight(weight,data[arg+joint]);}
+        if weight==0u{return dst_pose;}
+        if mode==0u{return blend(dst_pose,src_pose,weight);}
+        return additive(dst_pose,src_pose,weight);
+    }else{
+        let weight=select(select(stamp.z,stamp.w,arg==1u),mode,arg==2u);
+        return blend(dst_pose,src_pose,weight);
+    }
+}
+
+fn evaluate(first:u32,count:u32,rig:u32,dest:u32,lane:u32,bones:u32)->array<Pose,2>{
+    let bind0=rig+min(lane,bones-1u)*22u;
+    var regs0:array<Pose,12>;
+    regs0[0]=Pose(load4(bind0),load4(bind0+4u));
+    regs0[1]=regs0[0];
+    regs0[2]=identity_pose();
+
+    let wide=bones>256u;
+    let lane1=lane+256u;
+    var regs1:array<Pose,12>;
+    if wide{
+        let bind1=rig+min(lane1,bones-1u)*22u;
+        regs1[0]=Pose(load4(bind1),load4(bind1+4u));
+        regs1[1]=regs1[0];
+        regs1[2]=identity_pose();
+    }
+
     for(var i=0u;i<count;i++){
         let address=first+i*4u;
         let instruction=state[address];
@@ -169,25 +185,32 @@ fn evaluate(first:u32,count:u32,rig:u32,joint:u32,bones:u32)->Pose{
         let arg=state[address+1u];
         let mode=state[address+2u];
         if op==4u{
-            regs[dst]=world_blend(rig,joint,bones,regs[dst],regs[src],arg,stamp.z);
-        }else if joint>=bones{
-            continue;
-        }else if op==0u{
-            regs[dst]=regs[src];
-        }else if op==1u{
-            let pose=fetch(arg,joint,stamp,regs[src]);
-            regs[dst]=blend(regs[dst],pose,mode);
-        }else if op==2u{
-            var weight=stamp.z;
-            if arg!=0u{weight=mul_weight(weight,data[arg+joint]);}
-            if weight!=0u{
-                if mode==0u{regs[dst]=blend(regs[dst],regs[src],weight);}
-                else{regs[dst]=additive(regs[dst],regs[src],weight);}
+            var w0=stamp.z;
+            if lane<bones{
+                if arg!=0u{w0=mul_weight(w0,data[arg+lane]);}
+                palette[dest+lane]=Bone(regs0[dst].q,regs0[src].q,vec4i(i32(w0),0,0,0));
             }
+            var w1=stamp.z;
+            if wide && lane1<bones{
+                if arg!=0u{w1=mul_weight(w1,data[arg+lane1]);}
+                palette[dest+lane1]=Bone(regs1[dst].q,regs1[src].q,vec4i(i32(w1),0,0,0));
+            }
+            storageBarrier();
+            if lane<bones && w0!=0u{
+                regs0[dst]=world_blend_solve(rig,dest,lane,regs0[dst],regs0[src],w0);
+            }
+            if wide && lane1<bones && w1!=0u{
+                regs1[dst]=world_blend_solve(rig,dest,lane1,regs1[dst],regs1[src],w1);
+            }
+            storageBarrier();
         }else{
-            let weight=select(select(stamp.z,stamp.w,arg==1u),mode,arg==2u);
-            regs[dst]=blend(regs[dst],regs[src],weight);
+            if lane<bones{
+                regs0[dst]=eval_op(op,regs0[dst],regs0[src],lane,stamp,arg,mode);
+            }
+            if wide && lane1<bones{
+                regs1[dst]=eval_op(op,regs1[dst],regs1[src],lane1,stamp,arg,mode);
+            }
         }
     }
-    return regs[0];
+    return array<Pose,2>(regs0[0],regs1[0]);
 }

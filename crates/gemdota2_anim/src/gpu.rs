@@ -7,7 +7,7 @@ use crate::{Animator, BoneTrack, Clip, ClipId, GraphRef, Key};
 pub use palette::{Bone, Palette};
 
 pub const VERSION: u32 = 1;
-pub const MAX_BONES: usize = 256;
+pub const MAX_BONES: usize = 512;
 const MAX_CLOCKS: usize = 128;
 const MAX_OPS: usize = 2048;
 const REGISTERS: usize = 12;

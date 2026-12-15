@@ -287,3 +287,89 @@ fn model_space_mask_and_nested_directional_blend_match_cpu_at_every_joint() {
         }
     }
 }
+
+#[test]
+#[ignore = "headless Vulkan and the build 7029 install"]
+fn wide_skeleton_over_256_bones_matches_cpu_at_every_joint() {
+    let install = Install::open();
+    let bex = load(&install, "bex");
+    assert!(
+        bex.bind_pose().len() > 256 && bex.bind_pose().len() <= gpu::MAX_BONES,
+        "expected Bex wide skeleton > 256 and <= {}, got {}",
+        gpu::MAX_BONES,
+        bex.bind_pose().len()
+    );
+    let mut anim = Animator::new(&bex);
+    let idle = bex
+        .activity("ACT_DOTA_IDLE")
+        .or_else(|| bex.activity("ACT_DOTA_LOADOUT"))
+        .expect("bex idle activity");
+    anim.start(
+        Slot::Base,
+        AnimIntent {
+            selection: Selection::Activity(idle, &[]),
+            phase: Phase::Gesture,
+            key: DrawKey {
+                match_id: MatchId(1),
+                perspective: Perspective(0),
+                instance: InstanceId(42),
+                occurrence: OccurrenceId(1),
+                role: 0,
+                path: 0,
+                ordinal: 0,
+            },
+            timing: Timing {
+                at: GameTime(0),
+                age: Age::ZERO,
+                rate: Rate::NORMAL,
+            },
+        },
+    )
+    .unwrap();
+    let mut packed = Batch::default();
+    packed
+        .update(&[Instance {
+            animator: &anim,
+            palette: PaletteBase(0),
+        }])
+        .unwrap();
+    let times = [0, 33_333, 250_000, 750_000];
+    let gpu = compute::Compute::new(
+        gpu::SHADER,
+        "animate",
+        packed.assets(),
+        packed.instances(),
+        (packed.palette_len() * 48) as u64,
+        times.len() as u32,
+    );
+    let identity: gpu::Bone = [[65536, 0, 0, 0], [0, 65536, 0, 0], [0, 0, 65536, 0]];
+    let mut moved_joints = 0usize;
+    for (frame, time) in times.into_iter().enumerate() {
+        let at = GameTime(time);
+        gpu.run(
+            packed.sample(at).unwrap(),
+            packed.workgroups(),
+            frame as u32,
+        );
+        let rows: Vec<gpu::Bone> = gpu.output();
+        let mut sampler = PoseSampler::new(&bex);
+        sampler.sample(anim.state(at).unwrap()).unwrap();
+        let mut cpu = Palette::new(&bex).unwrap();
+        let expected = cpu.solve(sampler.local()).unwrap();
+        assert_eq!(expected.len(), bex.bind_pose().len());
+        for (joint, reference) in expected.iter().enumerate() {
+            assert_eq!(
+                &rows[joint], reference,
+                "wide skeleton frame {frame} joint {joint}/{len} t {time}",
+                len = expected.len()
+            );
+            if *reference != identity {
+                moved_joints += 1;
+            }
+        }
+    }
+    assert!(
+        moved_joints > 256,
+        "expected animated non-identity bones across Bex's wide skeleton, got {moved_joints}"
+    );
+}

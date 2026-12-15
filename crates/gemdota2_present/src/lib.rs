@@ -204,6 +204,7 @@ pub struct Presenter {
     live_particle_spawn_failures: u64,
     live_particle_dropped_spans: u64,
     anim_program_rebuilds: u64,
+    anim_bone_overflows: u64,
     actors_capped: u64,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
@@ -232,6 +233,7 @@ impl Presenter {
             live_particle_spawn_failures: 0,
             live_particle_dropped_spans: 0,
             anim_program_rebuilds: 0,
+            anim_bone_overflows: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
@@ -756,6 +758,11 @@ impl Presenter {
     #[must_use]
     pub fn anim_program_rebuild_count(&self) -> u64 {
         self.anim_program_rebuilds
+    }
+
+    #[must_use]
+    pub fn anim_bone_overflow_count(&self) -> u64 {
+        self.anim_bone_overflows
     }
 
     #[cfg(feature = "snapshot")]
@@ -1349,9 +1356,11 @@ impl Presenter {
         let mut wearable_merges: Vec<WearableMerge<'_>> = Vec::new();
         for live in self.client.live_animated_actors() {
             let bones = live.animator.graph().bind_pose().len();
-            if !(1..=MAX_ANIM_BONES).contains(&bones)
-                || live.animator.latest_time().0 > anim_time.get()
-            {
+            if bones > MAX_ANIM_BONES {
+                self.anim_bone_overflows = self.anim_bone_overflows.saturating_add(1);
+                continue;
+            }
+            if bones == 0 || live.animator.latest_time().0 > anim_time.get() {
                 continue;
             }
             let Some(base_id) = scene
@@ -1379,9 +1388,11 @@ impl Presenter {
         }
         for portrait in self.client.portrait_animators() {
             let bones = portrait.animator.graph().bind_pose().len();
-            if !(1..=MAX_ANIM_BONES).contains(&bones)
-                || portrait.animator.latest_time().0 > anim_time.get()
-            {
+            if bones > MAX_ANIM_BONES {
+                self.anim_bone_overflows = self.anim_bone_overflows.saturating_add(1);
+                continue;
+            }
+            if bones == 0 || portrait.animator.latest_time().0 > anim_time.get() {
                 continue;
             }
             let Some(base_id) =

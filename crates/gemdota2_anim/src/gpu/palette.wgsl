@@ -8,7 +8,6 @@ struct Bone {
 @group(0) @binding(1) var<storage,read> data:array<u32>;
 @group(0) @binding(2) var<storage,read> state:array<u32>;
 @group(0) @binding(3) var<storage,read_write> palette:array<Bone>;
-var<workgroup> local_bones:array<Bone,256>;
 
 fn component(a:i32,b:i32,c:i32,d:i32)->i32{
     return i32(add64(signed_product(a,b),signed_product(c,d)).y)>>11u;
@@ -32,6 +31,20 @@ fn compose(a:Bone,b:Bone)->Bone{
     return Bone(transform_row(a.x,b),transform_row(a.y,b),transform_row(a.z,b));
 }
 
+fn solve_bone(rig:u32,dest:u32,i:u32)->Bone{
+    let bind=rig+22u*i;
+    let start=data[bind+20u];
+    let n=data[bind+21u];
+    var world=palette[dest+i];
+    if n>0u {
+        world=palette[dest+data[start]];
+        for(var k=1u;k<n;k++){world=compose(world,palette[dest+data[start+k]]);}
+        world=compose(world,palette[dest+i]);
+    }
+    let inverse=Bone(load4(bind+8u),load4(bind+12u),load4(bind+16u));
+    return compose(world,inverse);
+}
+
 @compute @workgroup_size(256)
 fn animate(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
     if group.x>=sample_time.z || sample_time.w!=1u {return;}
@@ -44,23 +57,29 @@ fn animate(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) l
     let first=clock_at(base,clocks);
     if lane==0u {prepare(base,clocks,first+ops*4u);}
     workgroupBarrier();
-    let pose=evaluate(first,ops,rig,lane,count);
+    let poses=evaluate(first,ops,rig,dest,lane,count);
+    let wide=count>256u;
+    let lane1=lane+256u;
     if lane<count{
-        local_bones[lane]=local_matrix(pose);
+        palette[dest+lane]=local_matrix(poses[0]);
     }
-    workgroupBarrier();
+    if wide && lane1<count{
+        palette[dest+lane1]=local_matrix(poses[1]);
+    }
+    storageBarrier();
+    var out0=Bone(vec4i(0),vec4i(0),vec4i(0));
     if lane<count{
-        let i=lane;
-        let bind=rig+22u*i;
-        let start=data[bind+20u];
-        let n=data[bind+21u];
-        var world=local_bones[i];
-        if n>0u {
-            world=local_bones[data[start]];
-            for(var k=1u;k<n;k++){world=compose(world,local_bones[data[start+k]]);}
-            world=compose(world,local_bones[i]);
-        }
-        let inverse=Bone(load4(bind+8u),load4(bind+12u),load4(bind+16u));
-        palette[dest+i]=compose(world,inverse);
+        out0=solve_bone(rig,dest,lane);
+    }
+    var out1=Bone(vec4i(0),vec4i(0),vec4i(0));
+    if wide && lane1<count{
+        out1=solve_bone(rig,dest,lane1);
+    }
+    storageBarrier();
+    if lane<count{
+        palette[dest+lane]=out0;
+    }
+    if wide && lane1<count{
+        palette[dest+lane1]=out1;
     }
 }
