@@ -42,6 +42,7 @@ struct TerrainInterpolants {
     @location(6) @interpolate(flat) material: u32,
     @location(7) @interpolate(flat) owner: u32,
     @location(8) softness: vec4f,
+    @location(9) tri_weights: vec2f,
 }
 
 fn terrain_vertex_common(v: TerrainVertexIn, projection: mat4x4f) -> TerrainInterpolants {
@@ -51,10 +52,19 @@ fn terrain_vertex_common(v: TerrainVertexIn, projection: mat4x4f) -> TerrainInte
     let tangent = decode_tangent_oct(v.tangent_oct);
     let paint = vec4f(srgb_to_linear_rgb(v.color.rgb), v.color.a);
     let world = slot_world_pos(slot, frame.fraction, rotation, v.position);
+    let world_normal = rotate(rotation, normal);
+    let wn_len = length(world_normal);
+    let wn = select(vec3f(0.0, 0.0, 1.0), world_normal / wn_len, wn_len > 1e-6);
+    let an = abs(wn);
+    let mn = max(max(an.x, an.y), an.z);
+    let tri_weights = vec2f(
+        select(0.0, 1.0, (mn - an.y) < 0.01),
+        select(0.0, 1.0, (mn - an.z) < 0.01),
+    );
     return TerrainInterpolants(
         projection * vec4f(world, 1.0),
         world,
-        rotate(rotation, normal),
+        world_normal,
         vec4f(rotate(rotation, tangent.xyz), tangent.w),
         v.uv,
         slot.tint * paint,
@@ -62,6 +72,7 @@ fn terrain_vertex_common(v: TerrainVertexIn, projection: mat4x4f) -> TerrainInte
         v.instance.y,
         v.instance.x,
         v.softness,
+        tri_weights,
     );
 }
 
@@ -99,10 +110,7 @@ fn terrain_sample(
     let tr = m.uv_transform[k];
     let movement = m.terrain_scroll[k];
     let basis = mat2x2f(tr.xy, vec2f(-tr.y, tr.x));
-    let worldspace = (m.extra_flags.x & 1u) != 0u;
-    let base_uv = select(uv - 0.5, uv, worldspace);
-    let center = select(0.5, 0.0, worldspace);
-    let p = fract(basis * base_uv + center + movement.xy + movement.zw * frame.time.x);
+    let p = fract(basis * (uv - 0.5) + 0.5 + movement.xy + movement.zw * frame.time.x);
     let u = basis * du;
     let v = basis * dv;
     let raw = textureSampleGrad(page, repeat_sampler, p * tr.zw, m.indices[k], u * tr.zw, v * tr.zw);
@@ -138,8 +146,49 @@ fn terrain_sample(
 }
 
 fn modulation(x: f32, mask: f32, softness: f32) -> f32 {
-    let s = max(softness, 0.0001);
+    let s = max(softness * 0.5, 0.0001);
     return smoothstep(max(0.0, mask - s), min(1.0, mask + s), x);
+}
+
+struct PlaneSample {
+    base_rgb: vec3f,
+    world_normal: vec3f,
+    spec_rgb: vec3f,
+}
+
+fn ortho_axis(axis: vec3f, n: vec3f) -> vec3f {
+    let p = axis - n * dot(n, axis);
+    let len_sq = dot(p, p);
+    return select(vec3f(0.0), p * inverseSqrt(len_sq), len_sq > 1e-10);
+}
+
+fn blend_plane(
+    uv: vec2f,
+    du: vec2f,
+    dv: vec2f,
+    m: GpuMaterial,
+    blend: vec4f,
+    softness: vec4f,
+    n: vec3f,
+    t: vec3f,
+    b: vec3f,
+) -> PlaneSample {
+    let a = terrain_sample(color0, normal0, spec0, uv, du, dv, m, 0u);
+    let l1 = terrain_sample(color1, normal1, spec1, uv, du, dv, m, 1u);
+    let l2 = terrain_sample(color2, normal2, spec2, uv, du, dv, m, 2u);
+    let l3 = terrain_sample(color3, normal3, spec3, uv, du, dv, m, 3u);
+    let y = modulation(blend.x, l1.color.a, softness.x);
+    let z = min(1.0 - y, modulation(blend.y, l2.color.a, softness.y));
+    let w = min(1.0 - y - z, modulation(blend.z, l3.color.a, softness.z));
+    let x = 1.0 - y - z - w;
+    let ts = a.normal * x + l1.normal * y + l2.normal * z + l3.normal * w;
+    let base_rgb = a.color.rgb * x + l1.color.rgb * y + l2.color.rgb * z + l3.color.rgb * w;
+    let spec_rgb = a.spec_channels * x + l1.spec_channels * y + l2.spec_channels * z + l3.spec_channels * w;
+    var wn = n;
+    if any(ts.xy != vec2f(0.0)) && dot(t, t) > 0.0 && dot(b, b) > 0.0 {
+        wn = normalize(t * ts.x - b * ts.y + n * ts.z);
+    }
+    return PlaneSample(base_rgb, wn, spec_rgb);
 }
 
 struct TerrainPixel {
@@ -150,30 +199,64 @@ struct TerrainPixel {
 
 fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
     let m = materials[i.material];
-    let dx = dpdx(i.uv);
-    let dy = dpdy(i.uv);
-    let a = terrain_sample(color0, normal0, spec0, i.uv, dx, dy, m, 0u);
-    let b = terrain_sample(color1, normal1, spec1, i.uv, dx, dy, m, 1u);
-    let c = terrain_sample(color2, normal2, spec2, i.uv, dx, dy, m, 2u);
-    let d = terrain_sample(color3, normal3, spec3, i.uv, dx, dy, m, 3u);
-    let y = modulation(i.blend.x, b.color.a, i.softness.x);
-    let z = min(1.0 - y, modulation(i.blend.y, c.color.a, i.softness.y));
-    let w = min(1.0 - y - z, modulation(i.blend.z, d.color.a, i.softness.z));
-    let x = 1.0 - y - z - w;
-    let ts = a.normal * x + b.normal * y + c.normal * z + d.normal * w;
-    let base_rgb = a.color.rgb * x + b.color.rgb * y + c.color.rgb * z + d.color.rgb * w;
-    let spec_rgb = a.spec_channels * x + b.spec_channels * y + c.spec_channels * z + d.spec_channels * w;
+    let ws = i.world * 0.0078125;
+    let uv_x = vec2f(ws.y, -ws.z);
+    let uv_y = vec2f(ws.x, -ws.z);
+    let uv_z = vec2f(ws.x, -ws.y);
+    let dux = dpdx(uv_x);
+    let dvx = dpdy(uv_x);
+    let duy = dpdx(uv_y);
+    let dvy = dpdy(uv_y);
+    let duz = dpdx(uv_z);
+    let dvz = dpdy(uv_z);
+    let du_uv = dpdx(i.uv);
+    let dv_uv = dpdy(i.uv);
 
     if frame.time.z > 0.5 && i.world.z < frame.time.y {
         discard;
     }
 
-    var n = normalize(select(-i.normal, i.normal, front));
-    let tangent = i.tangent.xyz - n * dot(n, i.tangent.xyz);
-    if any(ts.xy != vec2f(0.0)) && dot(tangent, tangent) > 0.0 {
-        let t = normalize(tangent);
-        let bitangent = cross(n, t) * i.tangent.w;
-        n = normalize(t * ts.x - bitangent * ts.y + n * ts.z);
+    let geom_n = normalize(select(-i.normal, i.normal, front));
+    var base_rgb = vec3f(0.0);
+    var spec_rgb = vec3f(0.0);
+    var n = geom_n;
+    if (m.extra_flags.x & 1u) != 0u {
+        let wy = saturate(i.tri_weights.x * 2.0);
+        let wz = saturate(i.tri_weights.y * 2.0);
+        var px = PlaneSample(vec3f(0.0), geom_n, vec3f(0.0));
+        var py = PlaneSample(vec3f(0.0), geom_n, vec3f(0.0));
+        var pz = PlaneSample(vec3f(0.0), geom_n, vec3f(0.0));
+        if wz < 1.0 && wy < 1.0 {
+            let tx = ortho_axis(vec3f(0.0, 1.0, 0.0), geom_n);
+            let bx = ortho_axis(vec3f(0.0, 0.0, -1.0), geom_n);
+            px = blend_plane(uv_x, dux, dvx, m, i.blend, i.softness, geom_n, tx, bx);
+        }
+        if wz < 1.0 && wy > 0.0 {
+            let ty = ortho_axis(vec3f(1.0, 0.0, 0.0), geom_n);
+            let by = ortho_axis(vec3f(0.0, 0.0, -1.0), geom_n);
+            py = blend_plane(uv_y, duy, dvy, m, i.blend, i.softness, geom_n, ty, by);
+        }
+        if wz > 0.0 {
+            let tz = ortho_axis(vec3f(1.0, 0.0, 0.0), geom_n);
+            let bz = ortho_axis(vec3f(0.0, -1.0, 0.0), geom_n);
+            pz = blend_plane(uv_z, duz, dvz, m, i.blend, i.softness, geom_n, tz, bz);
+        }
+        let xy_base = mix(px.base_rgb, py.base_rgb, wy);
+        let xy_spec = mix(px.spec_rgb, py.spec_rgb, wy);
+        let xy_norm = mix(px.world_normal, py.world_normal, wy);
+        base_rgb = mix(xy_base, pz.base_rgb, wz);
+        spec_rgb = mix(xy_spec, pz.spec_rgb, wz);
+        let blended_n = mix(xy_norm, pz.world_normal, wz);
+        n = select(geom_n, normalize(blended_n), dot(blended_n, blended_n) > 1e-10);
+    } else {
+        let tangent = i.tangent.xyz - geom_n * dot(geom_n, i.tangent.xyz);
+        let t_len_sq = dot(tangent, tangent);
+        let t = select(vec3f(0.0), tangent * inverseSqrt(t_len_sq), t_len_sq > 1e-10);
+        let b = cross(geom_n, t) * i.tangent.w;
+        let sample = blend_plane(i.uv, du_uv, dv_uv, m, i.blend, i.softness, geom_n, t, b);
+        base_rgb = sample.base_rgb;
+        spec_rgb = sample.spec_rgb;
+        n = sample.world_normal;
     }
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
     let shadow_factor = shadow_and_clouds(

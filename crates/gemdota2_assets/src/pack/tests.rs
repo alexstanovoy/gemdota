@@ -134,7 +134,7 @@ fn a_foreign_graph_cannot_address_an_equal_slot_in_another_pack() {
 
 #[test]
 fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
-    for old_pack_ver in [7_u16, 8_u16, 9_u16, 10_u16] {
+    for old_pack_ver in 7_u16..crate::PACK_VERSION {
         let mut pack_old = MAGIC.to_vec();
         old_pack_ver.write(&mut pack_old);
         identity().write(&mut pack_old);
@@ -148,7 +148,10 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         assert!(matches!(pack_err, Error::Version(v) if v == old_pack_ver));
         assert_eq!(
             pack_err.to_string(),
-            format!("pack schema {old_pack_ver}, expected 11")
+            format!(
+                "pack schema {old_pack_ver}, expected {}",
+                crate::PACK_VERSION
+            )
         );
     }
 
@@ -200,6 +203,7 @@ fn pack_v8_wire_schema_roundtrip() {
         shade_unscaled: [0.06, 0.06, 0.1],
         ground: [0.15, 0.12, 0.1],
         specular: [0.5, 0.5, 0.5],
+        specular_power: 28.0,
         specular_independence: 0.0,
         ambient_shadow_amount: 0.0,
         fog: [0.3, 0.4, 0.5],

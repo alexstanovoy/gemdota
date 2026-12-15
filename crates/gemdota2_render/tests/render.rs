@@ -1819,7 +1819,8 @@ fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
         slot: 0,
         generation: 1,
     };
-    // 1. Black additive quad beyond fog_end with bright salmon distance fog + green FoW veil -> exact (0,0,0).
+    // 0. World view fills uncovered void pixels with opaque distance fog (no alpha=0 holes),
+    //    while portrait views (`environment: None`) preserve transparent alpha=0.
     let mut view = camera();
     view.environment = Some(Environment {
         distance_fog: [1.0, 0.35, 0.3],
@@ -1829,27 +1830,35 @@ fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
         fog_exponent: 2.0,
         ..Environment::default()
     });
+    apply(&mut renderer, 0, &[fog(&[0])]).unwrap();
+    renderer.draw(view, &target).unwrap();
+    let empty_void = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        empty_void.color[3], 255,
+        "world view void pixels must be opaque fog, never alpha=0"
+    );
+
+    // 1. Black additive quad beyond fog_end with bright salmon distance fog + green FoW veil
+    //    adds zero RGB over the fog-filled void (never injects extra fog.rgb or veil.rgb).
     apply(
         &mut renderer,
-        0,
-        &[
-            Delta::Spawn(black_id, instance(0), &[Bone::IDENTITY]),
-            fog(&[0]),
-        ],
+        1,
+        &[Delta::Spawn(black_id, instance(0), &[Bone::IDENTITY])],
     )
     .unwrap();
     renderer.draw(view, &target).unwrap();
     let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert_eq!(
-        &snap.color[0..3],
-        &[0, 0, 0],
-        "black additive quad must never inject fog.rgb or veil.rgb"
+        &snap.color[0..4],
+        &empty_void.color[0..4],
+        "black additive quad must add zero RGB over the background void"
     );
 
-    // 2. White additive quad fades to black beyond fog_end even when visible, and fades to black under FoW.
+    // 2. White additive quad fades to zero contribution beyond fog_end even when visible,
+    //    and fades to zero contribution under FoW.
     apply(
         &mut renderer,
-        1,
+        2,
         &[
             Delta::Despawn(black_id),
             Delta::Spawn(white_id, instance(0), &[Bone::IDENTITY]),
@@ -1860,9 +1869,9 @@ fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
     renderer.draw(view, &target).unwrap();
     let distant_white = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert_eq!(
-        &distant_white.color[0..3],
-        &[0, 0, 0],
-        "additive quad beyond fog_end must fade to black"
+        &distant_white.color[0..4],
+        &empty_void.color[0..4],
+        "additive quad beyond fog_end must fade to zero contribution"
     );
 
     view.environment = Some(Environment {
@@ -1875,19 +1884,21 @@ fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
     });
     renderer.draw(view, &target).unwrap();
     let near_visible = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(
-        &near_visible.color[0..3],
-        &[255, 255, 255],
-        "visible near additive quad keeps full intensity"
+    assert!(
+        near_visible.color[1] > empty_void.color[1] + 80
+            && near_visible.color[2] > empty_void.color[2] + 80,
+        "visible near additive quad adds bright white over fog void: near={:?} void={:?}",
+        &near_visible.color[0..4],
+        &empty_void.color[0..4]
     );
 
-    apply(&mut renderer, 2, &[fog(&[0])]).unwrap();
+    apply(&mut renderer, 3, &[fog(&[0])]).unwrap();
     renderer.draw(view, &target).unwrap();
     let near_fow = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert_eq!(
-        &near_fow.color[0..3],
-        &[0, 0, 0],
-        "additive quad in FoW must attenuate to black without adding veil"
+        &near_fow.color[0..4],
+        &empty_void.color[0..4],
+        "additive quad in FoW must attenuate to zero contribution without adding veil"
     );
 }
 
@@ -2490,12 +2501,13 @@ fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_ma
         })
     };
 
-    // With blend=0.7, mask=0.502, softness=0.4:
-    //   raw softness: smoothstep(0.102, 0.902, 0.7) ~= 0.844 (< 1.0, strictly intermediate!)
-    //   buggy 0.5*softness: smoothstep(0.302, 0.702, 0.7) ~= 0.9999 (~255 white!)
+    // Dota 2 build 7029 multiblend VS multiplies vertex softness by 0.5 before clamping to 0.0001
+    // and passing to PS smoothstep(mask - s, mask + s, blend):
+    //   with blend=0.7, mask=0.502, softness=0.8 -> s=0.4 -> smoothstep(0.102, 0.902, 0.7) ~= 0.844
+    //   whereas without 0.5* -> s=0.8 -> smoothstep(0.0, 1.0, 0.7) ~= 0.784 (visibly darker).
     let mb_verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex {
         blend: [0.7, 0.0, 0.0, 0.0],
-        softness: [0.4, 0.4, 0.4, 0.4],
+        softness: [0.8, 0.8, 0.8, 0.8],
         ..vertex(p)
     });
     let plain_verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
@@ -2548,7 +2560,8 @@ fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_ma
         generation: 1,
     };
 
-    // 1. Multiblend softness uses full softness (not 0.5*softness): partial blend at x=0.7.
+    // 1. Multiblend softness halves vertex softness (`s = max(softness * 0.5, 0.0001)`),
+    //    matching Dota 2 build 7029 multiblend VS: partial blend ~0.844 at x=0.7, softness=0.8.
     let mut v = camera();
     v.sun = [0.6, 0.6, 0.6]; // keep linear below filmic clip (~0.506 -> ~0.55)
     apply(
@@ -2567,8 +2580,8 @@ fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_ma
     // Full blend (1.0 * 0.6) -> dota_filmic(0.6) = 0.665 -> sRGB ~212.
     // Partial blend (0.844 * 0.6 = 0.506) -> dota_filmic(0.506) = 0.551 -> sRGB ~195.
     assert!(
-        mb_px > 180 && mb_px < 204,
-        "multiblend softness without 0.5* factor must produce partial blend ~195, got {mb_px}"
+        mb_px > 188 && mb_px < 204,
+        "multiblend 0.5*softness at softness=0.8 must produce partial blend ~195, got {mb_px}"
     );
 
     // 2. GlobalLit self-illum reads g_tSpecular.g (TextureSelfIllumMask), NOT .b (bloom mask).
@@ -5693,8 +5706,8 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
     ];
     let pages = [
         pixel_page(PageFormat::Rgba8UnormSrgb, &[60, 60, 60, 255]),
-        pixel_page(PageFormat::Rgba8Unorm, &[0, 0, 0, 255]),
-        pixel_page(PageFormat::Rgba8Unorm, &[255, 0, 0, 255]),
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[0, 0, 0, 255]),
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[255, 0, 0, 255]),
         Page {
             size: [2, 2],
             display: [2, 2],
@@ -5703,6 +5716,7 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
             format: PageFormat::Rgba8UnormSrgb,
             data: &stripe_bytes,
         },
+        pixel_page(PageFormat::Rgba8Unorm, &[220, 128, 220, 255]),
     ];
     let make_layer = |color_page: u32, spec_page: Option<u32>, scale: f32| Layer {
         color: Image {
@@ -5747,22 +5761,42 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
         ]
     };
     let left_verts = make_quad(-100, 0);
-    let right_verts = make_quad(0, 100);
+    let mut right_verts = make_quad(0, 100);
+    // Rotate UVs and flip tangent on the right tile to prove F_WORLDSPACE_UVS=1 is seamless
+    // across rotated Hammer tiles (no UV or tangent seam).
+    for v in &mut right_verts {
+        v.uv = [0.9, 0.9];
+        v.tangent = [0.0, 1.0, 0.0, 1.0];
+    }
+    let mut ws_normal_mat = make_mb(0, 1, true, 1.0);
+    for layer in ws_normal_mat.terrain.as_mut().unwrap() {
+        layer.normal = Some((
+            Image {
+                page: PageId::new(4),
+                layer: 0,
+            },
+            NormalPacking::Rg,
+        ));
+    }
     let materials = [
-        make_mb(0, 1, false, 1.0), // 0: spec = 0
-        make_mb(0, 2, false, 1.0), // 1: spec = 1
-        make_mb(3, 1, false, 1.5), // 2: scaled around (0.5, 0.5) -> u=0.35 (red)
-        make_mb(3, 1, true, 1.5),  // 3: scaled around (0.0, 0.0) -> u=0.60 (blue)
+        make_mb(0, 1, false, 1.0), // 0: spec = 0 (sRGB)
+        make_mb(0, 2, false, 1.0), // 1: spec = 1 (sRGB)
+        make_mb(3, 1, true, 1.0),  // 2: F_WORLDSPACE_UVS=1 triplanar world projection
+        ws_normal_mat,             // 3: F_WORLDSPACE_UVS=1 world-axis triplanar tangent basis
     ];
     let p0 = quad_part(0, &left_verts);
     let p1 = quad_part(1, &right_verts);
     let p2 = quad_part(2, &left_verts);
-    let p3 = quad_part(3, &right_verts);
+    let p3 = quad_part(2, &right_verts);
+    let p4 = quad_part(3, &left_verts);
+    let p5 = quad_part(3, &right_verts);
     let models = [
         static_model(&p0),
         static_model(&p1),
         static_model(&p2),
         static_model(&p3),
+        static_model(&p4),
+        static_model(&p5),
     ];
     let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
@@ -5813,7 +5847,9 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
         "multiblend g_tSpecular0 must produce bright specular lobe on right quad: left={left_px:?} right={right_px:?}"
     );
 
-    // Swap to UV rotation pivot comparison: F_WORLDSPACE_UVS=0 vs F_WORLDSPACE_UVS=1 at uv=(0.25, 0.25), rot=90°.
+    // F_WORLDSPACE_UVS=1 projects from world.xy / 128 ignoring per-tile mesh UVs (left x=-50 ->
+    // fract(-50/128)=0.61 blue, right x=+50 -> fract(50/128)=0.39 red) and uses world-axis
+    // triplanar tangent bases so rotated adjacent tiles match seamlessly across the seam.
     apply(
         &mut renderer,
         1,
@@ -5830,11 +5866,35 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
     let uv_snap = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
         .color;
-    let non_ws = &uv_snap[4 * (8 * 16 + 4)..][..3];
-    let ws = &uv_snap[4 * (8 * 16 + 12)..][..3];
+    let left_ws = &uv_snap[4 * (8 * 16 + 4)..][..3];
+    let right_ws = &uv_snap[4 * (8 * 16 + 12)..][..3];
     assert_ne!(
-        non_ws, ws,
-        "F_WORLDSPACE_UVS=1 must pivot rotation around (0,0) instead of (0.5,0.5): non_ws={non_ws:?} ws={ws:?}"
+        left_ws, right_ws,
+        "F_WORLDSPACE_UVS=1 must project stripes from world.xy instead of constant mesh UVs: left={left_ws:?} right={right_ws:?}"
+    );
+
+    // Adjacent tiles with opposite mesh tangents must produce identical lit color across x=0 seam.
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(mid(2)),
+            Delta::Despawn(mid(3)),
+            Delta::Spawn(mid(4), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(5), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    view.light_direction = [0.7, 0.2, 0.68];
+    renderer.draw(view, &target).unwrap();
+    let seam_snap = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let seam_left = &seam_snap[4 * (8 * 16 + 7)..][..3];
+    let seam_right = &seam_snap[4 * (8 * 16 + 8)..][..3];
+    assert_eq!(
+        seam_left, seam_right,
+        "F_WORLDSPACE_UVS=1 must use world-axis triplanar tangents with zero seam across rotated tiles: left={seam_left:?} right={seam_right:?}"
     );
 }
 

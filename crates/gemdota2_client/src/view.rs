@@ -259,6 +259,7 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
     let mut ground = Vec3::ZERO;
     let mut sun_scale = 0.0_f32;
     let mut specular = Vec3::ZERO;
+    let mut specular_power = 0.0_f32;
     let mut specular_independence = 0.0_f32;
     let mut distance_fog = Vec3::ZERO;
     let mut height_fog_color = Vec3::ZERO;
@@ -300,6 +301,7 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
         ground += Vec3::from_array(z.ground) * w;
         sun_scale += z.sun_scale * w;
         specular += Vec3::from_array(z.specular) * w;
+        specular_power += z.specular_power * w;
         specular_independence += z.specular_independence * w;
         ambient_shadow_amount += z.ambient_shadow_amount * w;
         distance_fog += Vec3::from_array(z.fog) * w;
@@ -344,7 +346,11 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
             sun_scale: sun_scale.max(0.0),
             specular: specular.to_array(),
             specular_direction: spec_dir.normalize_or(Vec3::Z).to_array(),
-            specular_power: lighting.specular_power,
+            specular_power: if specular_power > 0.0 {
+                specular_power
+            } else {
+                lighting.specular_power
+            },
             specular_independence: specular_independence.clamp(0.0, 1.0),
             ambient_shadow_amount: ambient_shadow_amount.clamp(0.0, 1.0),
             distance_fog: distance_fog.to_array(),
@@ -477,6 +483,8 @@ pub fn sample_lighting(
                 night.environment.specular_direction,
                 t,
             ),
+            specular_power: day.environment.specular_power
+                + (night.environment.specular_power - day.environment.specular_power) * t,
             specular_independence: day.environment.specular_independence
                 + (night.environment.specular_independence - day.environment.specular_independence)
                     * t,
@@ -1126,6 +1134,7 @@ mod tests {
             shade_unscaled: [0.055, 0.083, 0.119],
             ground: [0.052, 0.078, 0.111],
             specular: [1.0, 0.913, 0.716],
+            specular_power: 28.0,
             specular_independence: 0.0,
             ambient_shadow_amount: 0.0,
             fog: [0.402, 0.546, 0.716],
@@ -1158,6 +1167,7 @@ mod tests {
             shade_unscaled: [0.01, 0.019, 0.048],
             ground: [0.007, 0.013, 0.032],
             specular: [0.223, 0.376, 0.791],
+            specular_power: 28.0,
             specular_independence: 0.0,
             ambient_shadow_amount: 0.0,
             fog: [0.021, 0.038, 0.102],
@@ -1190,6 +1200,7 @@ mod tests {
             shade_unscaled: [0.037, 0.027, 0.043],
             ground: [0.037, 0.027, 0.043],
             specular: [0.716, 0.456, 0.352],
+            specular_power: 28.0,
             specular_independence: 0.0,
             ambient_shadow_amount: 0.0,
             fog: [0.188, 0.127, 0.156],

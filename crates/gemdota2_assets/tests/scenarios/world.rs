@@ -703,12 +703,40 @@ fn pack_v8_cooked_fields_roundtrip() {
         let shader = mat.shader.trim_end_matches(".vfx");
         if shader == "multiblend" {
             multiblend_total += 1;
-            let has_spec = mat.parameters.iter().any(|p| {
-                p.name.starts_with("g_tSpecular")
-                    && matches!(p.value, gemdota2_assets::material::Value::Texture(_))
-            });
+            let mut has_spec = false;
+            for p in &mat.parameters {
+                if p.name.starts_with("g_tSpecular")
+                    && let gemdota2_assets::material::Value::Texture(link) = p.value
+                {
+                    has_spec = true;
+                    let AssetState::Ready(tex) = assets.get(pack.key(link).expect("spec tex key"))
+                    else {
+                        panic!("multiblend specular texture not resident");
+                    };
+                    assert!(
+                        tex.srgb(),
+                        "Dota 7029 multiblend {} must cook as sRGB (SrgbRead=true)",
+                        p.name
+                    );
+                }
+            }
             if has_spec {
                 multiblend_with_spec += 1;
+            }
+        } else if shader == "global_lit_simple" {
+            for p in &mat.parameters {
+                if p.name == "g_tSpecular"
+                    && let gemdota2_assets::material::Value::Texture(link) = p.value
+                {
+                    let AssetState::Ready(tex) = assets.get(pack.key(link).expect("spec tex key"))
+                    else {
+                        panic!("global_lit_simple specular texture not resident");
+                    };
+                    assert!(
+                        tex.srgb(),
+                        "Dota 7029 global_lit_simple g_tSpecular must cook as sRGB (SrgbRead=true)"
+                    );
+                }
             }
         } else if shader == "water_dota" {
             let force_override = mat.parameters.iter().any(|p| {

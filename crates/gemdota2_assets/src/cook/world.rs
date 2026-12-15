@@ -62,6 +62,8 @@ const EXTRA_ENTITY_KEYS: &[&str] = &[
     "cloud2direction",
     "cloud2speed",
     "specularpower",
+    "specular_power_day",
+    "specular_power_night",
     "specularindependence",
     "specular_independence_day",
     "specular_independence_night",
@@ -932,6 +934,15 @@ fn convert_shade(
     let secondary_ground = raw
         .and_then(|e| entity_vec3(e, &format!("shadow_secondary_color_{time}")))
         .unwrap_or(shade.shade);
+    let specular_power = raw
+        .and_then(|e| entity_f64(e, &format!("specular_power_{time}")))
+        .filter(|&v| v > 0.0)
+        .or_else(|| {
+            global_light
+                .and_then(|e| entity_f64(e, "specularpower"))
+                .filter(|&v| v > 0.0)
+        })
+        .map_or(0.0, |v| v as f32);
     let specular_independence = raw
         .and_then(|e| entity_f64(e, &format!("specular_independence_{time}")))
         .or_else(|| global_light.and_then(|e| entity_f64(e, "specularindependence")))
@@ -986,6 +997,7 @@ fn convert_shade(
         shade_unscaled: linear_rgb(shade.shade, 1.0),
         ground: linear_rgb(secondary_ground, shadow_ambient_scale),
         specular: linear_rgb(shade.specular, 1.0),
+        specular_power,
         specular_independence,
         ambient_shadow_amount,
         fog: linear_rgb(shade.fog, 1.0),

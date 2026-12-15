@@ -181,7 +181,10 @@ pub(crate) fn pack_material_meta(
             return Err(Error::Page(image.page, "layer range"));
         }
         scales[i] = std::array::from_fn(|j| page.display[j] as f32 / page.size[j] as f32);
-        if (i != 0 && i != 5 || material.ycocg) && page.format.is_srgb() {
+        let allows_srgb = i == 0
+            || i == 5
+            || (i == 3 && matches!(material.surface, Surface::GlobalLit | Surface::Unlit));
+        if (!allows_srgb || (i == 0 && material.ycocg)) && page.format.is_srgb() {
             return Err(Error::Page(image.page, "sRGB data map"));
         }
     }
@@ -274,7 +277,7 @@ pub(crate) fn pack_material_meta(
                 let spec = pages
                     .get(image.page.get() as usize)
                     .ok_or(Error::Invalid("terrain specular page"))?;
-                if spec.format.is_srgb() || image.layer >= spec.layers {
+                if image.layer >= spec.layers {
                     return Err(Error::Invalid("terrain specular layer"));
                 }
                 terrain_spec_uv[i] = [

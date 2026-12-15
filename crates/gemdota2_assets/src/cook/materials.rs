@@ -36,12 +36,13 @@ pub(super) fn read(resource: &Resource<'_>, plan: &mut Plan, class: Class) -> Re
     })
 }
 
-// Source 2 shader semantics, including indexed terrain inputs. Non-colour
-// parameters are numeric data and must not receive an sRGB transfer.
+// Source 2 shader semantics, including indexed terrain inputs (`g_tColor0..3`,
+// `g_tSpecular0..3`). `multiblend.vfx` and `global_lit_simple.vfx` mark
+// `g_tSpecular*` with `SrgbRead(true)`. Other parameters are linear data.
 fn role(slot: &str) -> Role {
     match slot.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '_') {
         "g_tColor" | "g_tDetail" | "g_tCubeMap" | "g_tCubeMapExterior" | "g_tCubeMapInterior"
-        | "g_tSkyTexture" | "g_tAlbedo" | "g_tSelfIllum" => Role::Colour,
+        | "g_tSkyTexture" | "g_tAlbedo" | "g_tSelfIllum" | "g_tSpecular" => Role::Colour,
         "g_tNormal" | "g_tDetailNormal" => Role::Normal,
         "g_tDiffuseWarp"
         | "g_tFresnelWarp"

@@ -598,6 +598,8 @@ pub struct ZoneShade {
     pub ground: [f32; 3],
     /// Specular highlight linear RGB.
     pub specular: [f32; 3],
+    /// Per-zone specular exponent (`specular_power_day/night`, falling back to `env_global_light.specularpower`).
+    pub specular_power: f32,
     /// Specular independence blend `[0, 1]` (`0` = added to albedo before lighting, `1` = independent).
     pub specular_independence: f32,
     /// Shadow modulation weight applied to primary sky ambient (`ambient_shadow_amount`).
@@ -642,6 +644,7 @@ wire!(ZoneShade {
     shade_unscaled,
     ground,
     specular,
+    specular_power,
     specular_independence,
     ambient_shadow_amount,
     fog,
@@ -851,6 +854,8 @@ impl ZoneShade {
             || !non_neg(&self.shade_unscaled)
             || !non_neg(&self.ground)
             || !non_neg(&self.specular)
+            || !self.specular_power.is_finite()
+            || self.specular_power < 0.0
             || !self.specular_independence.is_finite()
             || !(0.0..=1.0).contains(&self.specular_independence)
             || !self.ambient_shadow_amount.is_finite()
