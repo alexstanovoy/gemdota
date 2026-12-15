@@ -919,6 +919,7 @@ dependencies = [
  "dotaoss_replay",
  "gemdota2_audio",
  "gemdota2_particles",
+ "gemdota2_wire",
  "heatel",
  "heatel_dota",
  "libm",
@@ -937,6 +938,7 @@ dependencies = [
 name = "gemdota2_audio"
 version = "0.1.0"
 dependencies = [
+ "gemdota2_wire",
  "heatel",
  "libm",
  "nanomp3",
@@ -1169,6 +1171,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota2_wire"
+version = "0.1.0"
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1263,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "heatel"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "foldhash",

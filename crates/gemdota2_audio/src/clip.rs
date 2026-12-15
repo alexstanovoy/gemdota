@@ -214,6 +214,12 @@ impl Media {
     pub fn pcm_bytes(&self) -> usize {
         self.used
     }
+    pub fn limit_bytes(&self) -> usize {
+        self.limit
+    }
+    pub fn available_bytes(&self) -> usize {
+        self.limit.saturating_sub(self.used)
+    }
     pub fn get(&self, id: crate::ClipId) -> Option<&Arc<Clip>> {
         self.clips.get(&id)
     }

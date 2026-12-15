@@ -18,8 +18,8 @@ impl Wire for HeroId {
     fn write(&self, out: &mut Vec<u8>) {
         self.0.write(out);
     }
-    fn read(input: &mut Reader<'_>) -> Result<Self> {
-        Self::new(u16::read(input)?).ok_or(Error::Invalid("hero id"))
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
+        Self::new(u16::read(input)?).ok_or(crate::wire::WireError::Invalid("hero id"))
     }
 }
 

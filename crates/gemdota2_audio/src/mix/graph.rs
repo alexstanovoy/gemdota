@@ -1,6 +1,7 @@
 //! Main graph sends, control heap, sidechains, compressors and limiter.
 use super::{Buses, Levels, Routing};
 use crate::SAMPLE_RATE;
+#[cfg(feature = "cook")]
 use heatel::{Resource, kv3::Value};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Dynamics {
@@ -67,6 +68,7 @@ pub(crate) enum MixCommand {
         other_gain: MixValue,
     },
 }
+#[cfg(feature = "cook")]
 pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), String> {
     let resource = Resource::parse(bytes).map_err(|e| e.to_string())?;
     let root = resource
@@ -260,9 +262,11 @@ pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(feature = "cook")]
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
+#[cfg(feature = "cook")]
 fn num(value: &Value, key: &str) -> Option<f32> {
     match value.get(key)? {
         Value::String(s) => s.parse().ok(),

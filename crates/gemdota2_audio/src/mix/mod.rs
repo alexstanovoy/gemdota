@@ -1,7 +1,10 @@
 //! Authored routing, bus levels, layer envelopes and the VMIX output graph.
 pub(crate) mod graph;
 
-use crate::{SAMPLE_RATE, time::UNIT};
+#[cfg(feature = "cook")]
+use crate::SAMPLE_RATE;
+use crate::time::UNIT;
+#[cfg(feature = "cook")]
 use heatel::{
     Budget,
     sound::{GroupLevel, read_sound_mixer},
@@ -147,6 +150,7 @@ pub(crate) fn fixed(number: f32) -> i64 {
 }
 
 impl Routing {
+    #[cfg(feature = "cook")]
     pub fn read(bytes: &[u8], main_graph: Option<&[u8]>) -> Result<Self, String> {
         let source =
             read_sound_mixer(bytes, &mut Budget::new(16 << 20)).map_err(|e| e.to_string())?;

@@ -386,7 +386,7 @@ fn read_table<T: Wire>(reader: &mut Reader<'_>) -> Result<Vec<T>> {
         return Err(Error::Limit("entries"));
     }
     reader.reserve::<T>(n)?;
-    T::read_vec(reader, n)
+    Ok(T::read_vec(reader, n)?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

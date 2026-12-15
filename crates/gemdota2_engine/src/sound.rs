@@ -207,6 +207,21 @@ impl Soundtrack {
         &self.catalog
     }
 
+    /// Complete a failed lazy clip decode so waiting speakers unblock cleanly.
+    pub fn decode_failed(&mut self, clip: audio::ClipId) -> Result<(), Error> {
+        self.engine.decode_failed(self.epoch, clip)
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> audio::Counts {
+        self.engine.counts()
+    }
+
+    #[must_use]
+    pub fn waiting_count(&self) -> usize {
+        self.engine.waiting_clips().count()
+    }
+
     /// Collect clip IDs referenced by currently queued or waiting audio cues that are not yet
     /// resident in `media`, enabling lazy on-demand `.vsnd_c` decoding.
     pub fn needed_clips(&self, media: &Media) -> Vec<audio::ClipId> {

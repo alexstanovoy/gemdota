@@ -129,7 +129,7 @@ impl Wire for Op {
             }
         }
     }
-    fn read(input: &mut Reader<'_>) -> Result<Self> {
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
         Ok(match u8::read(input)? {
             0 => Self::Constant(Wire::read(input)?),
             1 => Self::Controller(Wire::read(input)?),
@@ -142,7 +142,7 @@ impl Wire for Op {
             8 => Self::Max,
             9 => Self::Min,
             10 => Self::NWay(Wire::read(input)?),
-            _ => return Err(Error::Invalid("flex operation")),
+            _ => return Err(crate::wire::WireError::Invalid("flex operation")),
         })
     }
 }

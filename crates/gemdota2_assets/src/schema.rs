@@ -93,7 +93,7 @@ impl<T: Asset> Link<T> {
     }
 }
 impl<T> Wire for Link<T> {
-    fn read(input: &mut Reader<'_>) -> Result<Self> {
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
         Ok(Self::from_digest(Wire::read(input)?))
     }
     fn write(&self, out: &mut Vec<u8>) {

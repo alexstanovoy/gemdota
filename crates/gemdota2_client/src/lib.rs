@@ -1478,6 +1478,22 @@ impl Client {
     }
 
     #[must_use]
+    pub fn audio_counts(&self) -> gemdota2_audio::Counts {
+        self.audio
+            .soundtrack
+            .as_ref()
+            .map_or_else(gemdota2_audio::Counts::default, Soundtrack::counts)
+    }
+
+    #[must_use]
+    pub fn audio_waiting_clips(&self) -> usize {
+        self.audio
+            .soundtrack
+            .as_ref()
+            .map_or(0, Soundtrack::waiting_count)
+    }
+
+    #[must_use]
     pub fn audio_errors(&self) -> u64 {
         self.audio.reproject_errors
             + self.audio.project_errors

@@ -1,11 +1,15 @@
 //! A placement owns its loops and random deadlines. Map and weather selection
 //! remain with the engine that knows which placements are active.
 use super::*;
-use crate::{Cooker, Point, draw::select};
+#[cfg(feature = "cook")]
+use crate::Cooker;
+use crate::{Point, draw::select};
+use heatel::sound::soundscapes;
+#[cfg(feature = "cook")]
 use heatel::{
     Budget,
     kv3::Value,
-    sound::soundscapes::{self, Soundscape, SoundscapeEntry, Soundscapes},
+    sound::soundscapes::{Soundscape, SoundscapeEntry, Soundscapes},
 };
 
 #[derive(Clone, Copy)]
@@ -38,6 +42,7 @@ impl Scape {
     }
 }
 
+#[cfg(feature = "cook")]
 impl Cooker {
     pub fn soundscapes(
         read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
@@ -156,6 +161,7 @@ impl Cooker {
         Ok(Scape(rows))
     }
 }
+#[cfg(feature = "cook")]
 fn point(pos: [f64; 3]) -> Point {
     Point(pos.map(|v| (v * 1000.).round() as i32))
 }

@@ -27,7 +27,7 @@ web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
 wgpu = { workspace = true, features = ["std", "webgpu"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-gemdota2_audio.workspace = true
+gemdota2_audio = { workspace = true, features = ["cook"] }
 
 [[example]]
 name = "browser_probe"

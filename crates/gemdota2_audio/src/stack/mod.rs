@@ -1,5 +1,8 @@
 //! Compile event parameters separately from reusable ordered operator programs.
-use crate::{ClipId, EventId, Routing, mix::fixed, time::UNIT};
+use crate::{ClipId, EventId, Routing};
+#[cfg(feature = "cook")]
+use crate::{mix::fixed, time::UNIT};
+#[cfg(feature = "cook")]
 use heatel::{
     Budget,
     kv3::Value,
@@ -43,6 +46,7 @@ impl Port {
     }
 }
 
+#[cfg(feature = "cook")]
 fn port(value: &Value, depth: u8) -> Result<Port, String> {
     if depth > 4 {
         return Err("excessive operator array depth".into());
@@ -143,6 +147,7 @@ pub struct Catalog {
 impl Catalog {
     /// Compile just the selected roots and reachable child events. Lookups are case
     /// insensitive, playback IDs index this immutable catalogue for the entire epoch.
+    #[cfg(feature = "cook")]
     pub fn compile<'a>(
         graph: &SoundEventGraph,
         routing: Routing,
@@ -209,7 +214,7 @@ impl Catalog {
                     let Some(path) = file.compiled_path() else {
                         continue;
                     };
-                    let path = crate::cook::asset(&path.replace('\\', "/"))?;
+                    let path = crate::asset(&path.replace('\\', "/"))?;
                     let id = *clips.entry(path.clone()).or_insert_with(|| {
                         let id = ClipId(bank.paths.len() as u32);
                         bank.paths.push(path);
@@ -301,6 +306,7 @@ impl Catalog {
         self.stacks.values().map(Vec::len).sum()
     }
 
+    #[cfg(feature = "cook")]
     fn program(
         &mut self,
         g: &SoundEventGraph,

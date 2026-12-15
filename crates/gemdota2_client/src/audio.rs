@@ -10,11 +10,17 @@ use gemdota2_audio::{
 use gemdota2_engine::api::{
     Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, WorldFrame,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 /// Bounded audio blocks mixed per frame (16 * 512 = 8192 frames ~ 170 ms at 48 kHz).
 const MAX_AUDIO_BLOCKS_PER_FRAME: usize = 16;
 const AUDIO_BLOCK_FRAMES: u64 = 512;
+/// Bounded per-frame lazy `.vsnd_c` decode budget to prevent frame hitching during teamfight spikes.
+const MAX_LAZY_CLIPS_PER_PUMP: usize = 8;
+const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 4 << 20;
 
 pub struct AudioStage {
     pub(crate) supervisor: DeviceSupervisor,
@@ -35,6 +41,7 @@ pub struct AudioStage {
     pub(crate) commit_errors: u64,
     pub(crate) speed_errors: u64,
     pub(crate) clip_decode_errors: u64,
+    clip_lru: VecDeque<ClipId>,
     failed_clips: BTreeSet<ClipId>,
     last_audio_at: Option<Instant>,
 }
@@ -67,6 +74,7 @@ impl AudioStage {
             commit_errors: 0,
             speed_errors: 0,
             clip_decode_errors: 0,
+            clip_lru: VecDeque::new(),
             failed_clips: BTreeSet::new(),
             last_audio_at: Some(at),
         }
@@ -98,6 +106,7 @@ impl AudioStage {
         mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.media = Media::new(16 << 20);
+        self.clip_lru.clear();
         self.failed_clips.clear();
         self.soundtrack = None;
         self.committed = at;
@@ -119,6 +128,7 @@ impl AudioStage {
         mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.media = media;
+        self.clip_lru.clear();
         self.failed_clips.clear();
         self.soundtrack = Some(soundtrack);
         self.committed = at;
@@ -270,44 +280,43 @@ impl AudioStage {
         pack: Option<&Pack>,
         assets: Option<&Assets>,
     ) -> Result<(), ClientError> {
-        let Some(track) = &mut self.soundtrack else {
+        if self.soundtrack.is_none() {
             return Ok(());
-        };
+        }
         let written = self.supervisor.metrics().written.0;
         let cap = written.saturating_add(MAX_AUDIO_BLOCKS_PER_FRAME as u64 * AUDIO_BLOCK_FRAMES);
         let target = AudioSample(self.horizon.0.min(cap).max(self.committed.0));
         if target > self.committed {
+            let mut budget = LazyDecodeBudget::default();
             if let (Some(pack), Some(assets)) = (pack, assets) {
-                let needed = track.needed_clips(&self.media);
-                decode_lazy_clips(
-                    &mut self.media,
-                    track.catalog(),
-                    &needed,
-                    pack,
-                    assets,
-                    &mut self.failed_clips,
-                    &mut self.clip_decode_errors,
-                );
+                let needed = self
+                    .soundtrack
+                    .as_ref()
+                    .expect("checked soundtrack present")
+                    .needed_clips(&self.media);
+                self.decode_lazy_clips(&needed, pack, assets, &mut budget);
             }
-            track
-                .commit_until(target, &self.media)
-                .map_err(|e| ClientError::Audio(format!("commit: {e:?}")))?;
+            let waiting = {
+                let track = self
+                    .soundtrack
+                    .as_mut()
+                    .expect("checked soundtrack present");
+                track
+                    .commit_until(target, &self.media)
+                    .map_err(|e| ClientError::Audio(format!("commit: {e:?}")))?;
+                track.drain_waiting_clips()
+            };
             self.committed = target;
-            let waiting = track.drain_waiting_clips();
             if !waiting.is_empty()
                 && let (Some(pack), Some(assets)) = (pack, assets)
             {
-                decode_lazy_clips(
-                    &mut self.media,
-                    track.catalog(),
-                    &waiting,
-                    pack,
-                    assets,
-                    &mut self.failed_clips,
-                    &mut self.clip_decode_errors,
-                );
+                self.decode_lazy_clips(&waiting, pack, assets, &mut budget);
             }
         }
+        let track = self
+            .soundtrack
+            .as_mut()
+            .expect("checked soundtrack present");
         for _ in 0..MAX_AUDIO_BLOCKS_PER_FRAME {
             let produced = self
                 .supervisor
@@ -326,33 +335,95 @@ impl AudioStage {
         }
         Ok(())
     }
-}
 
-fn decode_lazy_clips(
-    media: &mut Media,
-    catalog: &gemdota2_audio::Catalog,
-    clips: &[ClipId],
-    pack: &Pack,
-    assets: &Assets,
-    failed: &mut BTreeSet<ClipId>,
-    errors: &mut u64,
-) {
-    for &clip_id in clips {
-        if media.get(clip_id).is_some() || failed.contains(&clip_id) {
-            continue;
-        }
-        let path = catalog.path(clip_id);
-        match hydrate::decode_audio_clip(pack, assets, path) {
-            Ok(Some(clip)) => {
-                if media.insert(clip_id, clip).is_err() {
-                    *errors = errors.saturating_add(1);
+    fn decode_lazy_clips(
+        &mut self,
+        clips: &[ClipId],
+        pack: &Pack,
+        assets: &Assets,
+        budget: &mut LazyDecodeBudget,
+    ) {
+        let Some(track) = &mut self.soundtrack else {
+            return;
+        };
+        for &clip_id in clips {
+            if self.media.get(clip_id).is_some() {
+                touch_lru(&mut self.clip_lru, clip_id);
+                continue;
+            }
+            if self.failed_clips.contains(&clip_id) {
+                if track.decode_failed(clip_id).is_err() {
+                    self.commit_errors = self.commit_errors.saturating_add(1);
+                }
+                continue;
+            }
+            if budget.clips >= MAX_LAZY_CLIPS_PER_PUMP
+                || (budget.clips > 0 && budget.bytes >= MAX_LAZY_DECODE_BYTES_PER_PUMP)
+            {
+                break;
+            }
+            let path = track.catalog().path(clip_id);
+            match hydrate::decode_audio_clip(pack, assets, path) {
+                Ok(Some(clip)) => {
+                    let clip_bytes = size_of_val(clip.samples());
+                    budget.clips += 1;
+                    budget.bytes = budget.bytes.saturating_add(clip_bytes);
+                    if clip_bytes > self.media.limit_bytes() {
+                        self.failed_clips.insert(clip_id);
+                        self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
+                        if track.decode_failed(clip_id).is_err() {
+                            self.commit_errors = self.commit_errors.saturating_add(1);
+                        }
+                        continue;
+                    }
+                    if self.media.available_bytes() < clip_bytes {
+                        evict_for(&mut self.media, &mut self.clip_lru, clip_bytes);
+                    }
+                    if self.media.insert(clip_id, clip).is_ok() {
+                        touch_lru(&mut self.clip_lru, clip_id);
+                    } else {
+                        self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
+                        if track.decode_failed(clip_id).is_err() {
+                            self.commit_errors = self.commit_errors.saturating_add(1);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.failed_clips.insert(clip_id);
+                    self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
+                    if track.decode_failed(clip_id).is_err() {
+                        self.commit_errors = self.commit_errors.saturating_add(1);
+                    }
                 }
             }
-            Ok(None) => {}
-            Err(_) => {
-                failed.insert(clip_id);
-                *errors = errors.saturating_add(1);
-            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct LazyDecodeBudget {
+    clips: usize,
+    bytes: usize,
+}
+
+fn touch_lru(lru: &mut VecDeque<ClipId>, id: ClipId) {
+    if let Some(pos) = lru.iter().position(|&c| c == id) {
+        lru.remove(pos);
+    }
+    lru.push_back(id);
+}
+
+fn evict_for(media: &mut Media, lru: &mut VecDeque<ClipId>, needed_bytes: usize) {
+    let mut attempts = lru.len();
+    while media.available_bytes() < needed_bytes && attempts > 0 {
+        attempts -= 1;
+        let Some(candidate) = lru.pop_front() else {
+            break;
+        };
+        if !media.evict(candidate) && media.get(candidate).is_some() {
+            // Still pinned by an active voice; keep at LRU tail so unpinned clips evict first.
+            lru.push_back(candidate);
         }
     }
 }

@@ -47,8 +47,6 @@ pub struct HydrationErrors {
     pub locale: u32,
     pub shop: u32,
     pub audio_manifest: u32,
-    pub audio_script: u32,
-    pub audio_clip: u32,
 }
 
 impl HydrationErrors {
@@ -62,8 +60,6 @@ impl HydrationErrors {
             + self.locale
             + self.shop
             + self.audio_manifest
-            + self.audio_script
-            + self.audio_clip
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -75,8 +71,6 @@ impl HydrationErrors {
         self.locale = self.locale.saturating_add(other.locale);
         self.shop = self.shop.saturating_add(other.shop);
         self.audio_manifest = self.audio_manifest.saturating_add(other.audio_manifest);
-        self.audio_script = self.audio_script.saturating_add(other.audio_script);
-        self.audio_clip = self.audio_clip.saturating_add(other.audio_clip);
     }
 }
 
@@ -1852,17 +1846,19 @@ fn compile_audio_from_pack(
 }
 
 /// Lazily decode one `.vsnd_c` clip from the mounted pack on demand when a cue needs it.
-/// Returns `Ok(None)` when the clip shard is still pending or absent, `Err(reason)` on decode error.
+/// Returns `Ok(None)` ONLY when the clip shard is still `Pending`; returns `Err` when the clip
+/// is absent from the pack, marked `Missing`, or fails to decode.
 pub fn decode_audio_clip(pack: &Pack, assets: &Assets, path: &str) -> Result<Option<Clip>, String> {
     let link = Link::<SourceSound>::sound(path)
         .or_else(|_| Link::<SourceSound>::sound_file(path))
         .map_err(|e| e.to_string())?;
-    let Some(key) = pack.key(link) else {
-        return Ok(None);
-    };
+    let key = pack
+        .key(link)
+        .ok_or_else(|| format!("missing sound link {path}"))?;
     match assets.get(key) {
         AssetState::Ready(sound) => Clip::decode(&sound.bytes).map(Some),
-        AssetState::Pending | AssetState::Missing(_) => Ok(None),
+        AssetState::Pending => Ok(None),
+        AssetState::Missing(_) => Err(format!("missing sound asset {path}")),
     }
 }
 

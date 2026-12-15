@@ -17,8 +17,10 @@ pub use mix::{AudioGains, BusCategory, GroupId, Meters, MixId, Mixer, PullError,
 
 /// Physical voices after authored limits and repeat blocking.
 pub const MAX_VOICES: usize = 64;
+#[cfg(feature = "cook")]
 mod cook;
 mod stack;
+#[cfg(feature = "cook")]
 pub use cook::{Cooker, Npc};
 pub use stack::{Catalog, Control, Track};
 
@@ -51,3 +53,18 @@ pub use bank::{SOUND_BANK_VERSION, SoundBank};
 pub mod device;
 pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};
 mod panorama;
+
+pub(crate) fn asset(path: &str) -> Result<String, String> {
+    if path.is_empty()
+        || path.len() > 1024
+        || path.contains(['\\', ':', '\0'])
+        || path.split('/').any(|v| matches!(v, "" | "." | ".."))
+    {
+        return Err(format!("invalid asset name {path:?}"));
+    }
+    Ok(if path.ends_with("_c") {
+        path.to_owned()
+    } else {
+        format!("{path}_c")
+    })
+}

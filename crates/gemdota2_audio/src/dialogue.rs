@@ -1,6 +1,6 @@
 //! Compile VRR includes before their users. Names are resolved at cook time,
 //! while speaker, concept, contexts and history belong to a projected occurrence.
-use crate::{BookId, RuleId, Speech, Subject, Time, cook::asset, mix::fixed, stack::frames};
+use crate::{BookId, RuleId, Speech, Subject, Time, asset, mix::fixed, stack::frames};
 use heatel::{
     Budget, Resource,
     face::Scene,

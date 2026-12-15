@@ -1,5 +1,6 @@
 //! Manifest expansion is ordered. The host resolves paths using its mount order, including
 //! the shared core package. Only explicitly selected NPCs and overrides are added afterward.
+use crate::asset;
 use heatel::{Budget, Resource, keyvalues, kv3::Value, sound::SoundEventGraph};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,21 +18,6 @@ pub struct Npc {
     pub base_class: Option<String>,
     pub ability_sounds: BTreeMap<String, String>,
     pub sounds: BTreeMap<String, String>,
-}
-
-pub(crate) fn asset(path: &str) -> Result<String, String> {
-    if path.is_empty()
-        || path.len() > 1024
-        || path.contains(['\\', ':', '\0'])
-        || path.split('/').any(|v| matches!(v, "" | "." | ".."))
-    {
-        return Err(format!("invalid asset name {path:?}"));
-    }
-    Ok(if path.ends_with("_c") {
-        path.to_owned()
-    } else {
-        format!("{path}_c")
-    })
 }
 
 impl Cooker {

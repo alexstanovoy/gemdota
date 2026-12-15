@@ -71,7 +71,7 @@ impl Wire for Value {
             }
         }
     }
-    fn read(input: &mut Reader<'_>) -> Result<Self> {
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
         match u8::read(input)? {
             0 => Ok(Self::Int(Wire::read(input)?)),
             1 => Ok(Self::Float(Wire::read(input)?)),
@@ -80,7 +80,7 @@ impl Wire for Value {
             4 => Ok(Self::Text(Wire::read(input)?)),
             5 => Ok(Self::Dynamic(Wire::read(input)?)),
             6 => Ok(Self::DynamicTexture(Wire::read(input)?)),
-            _ => Err(Error::Invalid("material parameter")),
+            _ => Err(crate::wire::WireError::Invalid("material parameter")),
         }
     }
 }

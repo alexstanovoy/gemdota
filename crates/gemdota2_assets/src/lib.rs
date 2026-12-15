@@ -92,4 +92,13 @@ pub enum Error {
     Limit(&'static str),
 }
 
+impl From<gemdota2_wire::WireError> for Error {
+    fn from(err: gemdota2_wire::WireError) -> Self {
+        match err {
+            gemdota2_wire::WireError::Invalid(s) => Self::Invalid(s),
+            gemdota2_wire::WireError::Limit(s) => Self::Limit(s),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

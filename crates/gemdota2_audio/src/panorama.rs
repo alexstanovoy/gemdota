@@ -1,6 +1,9 @@
 //! Only collect literal bindings at cook time. The UI owns style transitions,
 //! conditional actions and the time of nested AsyncEvent calls.
-use crate::{Bindings, HookId, Hooks, Trigger};
+#[cfg(feature = "cook")]
+use crate::Bindings;
+use crate::{HookId, Hooks, Trigger};
+#[cfg(feature = "cook")]
 use heatel::panorama::{Layout, Stylesheet};
 
 fn literal(value: &str) -> Option<&str> {
@@ -13,6 +16,7 @@ fn literal(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
+#[cfg(feature = "cook")]
 impl Bindings {
     pub fn layout(&mut self, doc: &Layout) {
         let mut panels: Vec<_> = doc

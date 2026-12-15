@@ -198,7 +198,7 @@ impl Wire for Positions {
             }
         }
     }
-    fn read(input: &mut Reader<'_>) -> Result<Self> {
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
         Ok(if bool::read(input)? {
             Self::Wide(Wire::read(input)?)
         } else {

@@ -1,6 +1,9 @@
 //! One cook-time join between NPC, item, interface and observed sound bindings.
 //! Trigger identity always comes from an event, authored marker or local action.
-use crate::{Audience, AudioEngine, Catalog, Cooker, Cue, Error, EventId, Request, Source};
+#[cfg(feature = "cook")]
+use crate::Cooker;
+use crate::{Audience, AudioEngine, Catalog, Cue, Error, EventId, Request, Source};
+#[cfg(feature = "cook")]
 use heatel::keyvalues::{self, Kv};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -166,6 +169,7 @@ pub struct Bindings {
     pub ambiguous: Vec<Missing>,
 }
 
+#[cfg(feature = "cook")]
 fn scripts(
     read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
     root: &str,
@@ -213,6 +217,7 @@ fn scripts(
     }
     Ok(result)
 }
+#[cfg(feature = "cook")]
 fn index<'a>(files: &'a [Kv], table: &str) -> BTreeMap<String, &'a Kv> {
     let mut result = BTreeMap::new();
     for (name, fields) in files.iter().flat_map(|file| file.children_of(table)) {
@@ -223,6 +228,7 @@ fn index<'a>(files: &'a [Kv], table: &str) -> BTreeMap<String, &'a Kv> {
     result
 }
 
+#[cfg(feature = "cook")]
 fn inherited<'a>(units: &BTreeMap<String, &'a Kv>, mut unit: &'a Kv, key: &str) -> Option<&'a str> {
     for _ in 0..16 {
         if let Some(value) = unit.trimmed(key) {
@@ -233,6 +239,7 @@ fn inherited<'a>(units: &BTreeMap<String, &'a Kv>, mut unit: &'a Kv, key: &str) 
     None
 }
 
+#[cfg(feature = "cook")]
 impl Bindings {
     pub fn read(read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
         let mut result = Self::default();
@@ -549,7 +556,10 @@ impl Bindings {
         }
         format!("{trigger:?}")
     }
+}
 
+#[cfg(feature = "cook")]
+impl Bindings {
     fn replays(&mut self) -> Result<(), String> {
         for row in include_str!("../data/replay_6997.tsv")
             .lines()
@@ -640,6 +650,9 @@ impl Bindings {
             });
         }
     }
+}
+
+impl Bindings {
     /// Preserve the declared behavior for audits. No trigger is inferred
     /// from these flags, including for hidden and passive abilities.
     pub fn behavior(&self, key: &str) -> Option<&str> {

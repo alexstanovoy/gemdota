@@ -543,6 +543,16 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn audio_counts(&self) -> gemdota2_audio::Counts {
+        self.client.audio_counts()
+    }
+
+    #[must_use]
+    pub fn audio_waiting_clips(&self) -> usize {
+        self.client.audio_waiting_clips()
+    }
+
+    #[must_use]
     pub fn audio_errors(&self) -> u64 {
         self.client.audio_errors()
     }
