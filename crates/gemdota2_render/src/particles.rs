@@ -483,6 +483,11 @@ impl ParticlePipelines {
                     targets: &[
                         Some(pipeline::color(texture::HDR, blend)),
                         Some(pipeline::mask(false)),
+                        Some(wgpu::ColorTargetState {
+                            format: texture::HDR,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::empty(),
+                        }),
                     ],
                 }),
                 primitive: Default::default(),

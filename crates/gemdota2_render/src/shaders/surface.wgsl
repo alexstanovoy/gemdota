@@ -208,6 +208,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     var env_spec = vec3f(0.0);
     let nl = dot(n, frame.light.xyz);
     var diffuse = vec3f(select(saturate(nl), nl * 0.5 + 0.5, m.flags.x == 1u));
+    var bloom_rgb = vec3f(0.0);
     if m.flags.x == 1u {
         if (m.extra_flags.x & 4u) != 0u && m.detail_params.x > 0.0 {
             let rot = m.detail_uv.z;
@@ -293,6 +294,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
 struct Pixel {
     @location(0) color: vec4f,
     @location(1) selection: vec4f,
+    @location(2) bloom: vec4f,
 }
 
 fn finish(slot: GpuSlot, color: vec4f, n: vec3f, eye: vec3f, light: vec3f) -> vec4f {
@@ -345,6 +347,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
             local_light += point_light_irradiance(i.world, s.normal, point_lights[li]);
         }
     }
+    var bloom_rgb = vec3f(0.0);
     if m.flags.x == 1u {
         let reach = shadow_factor * s.diffuse;
         let direct = frame.sun_exposure.rgb * reach;
@@ -411,6 +414,24 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
             frame.specular_direction.xyz,
             frame.spec_sky.x,
         );
+        if m.flags.x == 2u {
+            let has_env = frame.shade.w > 0.0;
+            let spec_dir = select(frame.light.xyz, frame.specular_direction.xyz, has_env);
+            let spec_col = select(frame.sun_exposure.rgb, frame.specular.rgb, has_env);
+            let spec_scalar = max(s.specular.x, max(s.specular.y, s.specular.z));
+            bloom_rgb = global_lit_bloom(
+                s.color,
+                s.normal,
+                eye,
+                spec_scalar,
+                s.exponent,
+                s.self_illum,
+                s.bloom_mask,
+                frame.ambient_unscaled.w,
+                spec_dir,
+                spec_col,
+            );
+        }
     }
     if frame.time.z > 0.5 && i.world.z < frame.time.y { discard; }
     if base.a < m.secondary_cutoff.w { discard; }
@@ -424,7 +445,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
     let pixel = finish(owner, vec4f(color, alpha), s.normal, eye, frame.light.xyz);
     if pixel.a <= 0.0 { discard; }
     if is_opaque {
-        return Pixel(pixel, owner.outline);
+        return Pixel(pixel, owner.outline, vec4f(bloom_rgb, 1.0));
     }
     let cam_eye = vec3f(frame.eye.xyz) / 65536.0;
     var fog_f = 0.0;
@@ -441,7 +462,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
     }
     if is_additive {
         let lit = pixel.rgb * visibility * (1.0 - fog_f);
-        return Pixel(vec4f(lit, pixel.a), owner.outline);
+        return Pixel(vec4f(lit, pixel.a), owner.outline, vec4f(0.0));
     }
     var lit = apply_fow_transfer(
         pixel.rgb,
@@ -453,7 +474,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
     if frame.shade.w > 0.0 {
         lit = mix(lit, frame.fog.rgb, fog_f);
     }
-    return Pixel(vec4f(lit, pixel.a), owner.outline);
+    return Pixel(vec4f(lit, pixel.a), owner.outline, vec4f(0.0));
 }
 
 @fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {

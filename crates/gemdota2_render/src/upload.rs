@@ -303,18 +303,29 @@ impl<'a> Upload<'a> {
                 Some((key, owned))
             };
         let env_stage = if !offscreen {
-            let (hf0, hf1, op, cloud, lut) = if let Some(lighting) = &world.lighting {
-                let hf0 = stage_env_tex(lighting.height_fog_texture0);
-                let hf1 = stage_env_tex(lighting.height_fog_texture1);
-                let op = stage_env_tex(lighting.height_fog_opacity_map);
-                let cloud = stage_env_tex(lighting.cloud_texture);
-                if let Some(lut_bytes) = &lighting.color_lut {
-                    needed_payload = needed_payload.saturating_add(lut_bytes.len() as u64);
-                }
-                (hf0, hf1, op, cloud, lighting.color_lut.as_deref())
-            } else {
-                (None, None, None, None, None)
-            };
+            let (hf0, hf1, op, hf_flow, fow_clouds, cloud, lut) =
+                if let Some(lighting) = &world.lighting {
+                    let hf0 = stage_env_tex(lighting.height_fog_texture0);
+                    let hf1 = stage_env_tex(lighting.height_fog_texture1);
+                    let op = stage_env_tex(lighting.height_fog_opacity_map);
+                    let hf_flow = stage_env_tex(lighting.height_fog_flow_map);
+                    let fow_clouds = stage_env_tex(lighting.fow_clouds_texture);
+                    let cloud = stage_env_tex(lighting.cloud_texture);
+                    if let Some(lut_bytes) = &lighting.color_lut {
+                        needed_payload = needed_payload.saturating_add(lut_bytes.len() as u64);
+                    }
+                    (
+                        hf0,
+                        hf1,
+                        op,
+                        hf_flow,
+                        fow_clouds,
+                        cloud,
+                        lighting.color_lut.as_deref(),
+                    )
+                } else {
+                    (None, None, None, None, None, None, None)
+                };
             let sky = if let Some(sky_link) = world.sky {
                 if let Ok(owned) = cube_texture_page(pack, assets, sky_link) {
                     let mut buf = [0u8; 48];
@@ -331,7 +342,7 @@ impl<'a> Upload<'a> {
             } else {
                 None
             };
-            Some((hf0, hf1, op, cloud, lut, sky))
+            Some((hf0, hf1, op, hf_flow, fow_clouds, cloud, lut, sky))
         } else {
             None
         };
@@ -477,7 +488,7 @@ impl<'a> Upload<'a> {
             }
         }
 
-        if let Some((hf0, hf1, op, cloud, lut, sky)) = env_stage {
+        if let Some((hf0, hf1, op, hf_flow, fow_clouds, cloud, lut, sky)) = env_stage {
             if let Some(lut_bytes) = lut {
                 renderer.set_world_color_lut(lut_bytes)?;
             } else {
@@ -494,8 +505,16 @@ impl<'a> Upload<'a> {
             let hf0_id = admit_opt(renderer, hf0)?;
             let hf1_id = admit_opt(renderer, hf1)?;
             let op_id = admit_opt(renderer, op)?;
+            let hf_flow_id = admit_opt(renderer, hf_flow)?;
+            let fow_clouds_id = admit_opt(renderer, fow_clouds)?;
             let cloud_id = admit_opt(renderer, cloud)?;
-            renderer.set_world_atmosphere_textures(hf0_id, hf1_id, op_id)?;
+            renderer.set_world_atmosphere_textures(
+                hf0_id,
+                hf1_id,
+                op_id,
+                hf_flow_id,
+                fow_clouds_id,
+            )?;
             renderer.set_world_cloud_texture(cloud_id)?;
             if let Some((key, owned)) = sky {
                 renderer.set_world_sky_cubemap(Some(key), &owned.as_page())?;

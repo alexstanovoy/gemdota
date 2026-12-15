@@ -1132,13 +1132,15 @@ impl Renderer {
         self.previous = None;
     }
 
-    /// Bind cooked resident atmosphere mask textures (`fow_clouds_01`, `fog_opacity_map`) for the
-    /// fullscreen post-water atmosphere pass.
+    /// Bind cooked resident atmosphere textures (`height_fog_texture0/1`, `fog_opacity_map`,
+    /// `fog_flow_map`, and dedicated `fow_clouds_01`) for the fullscreen post-water pass.
     pub fn set_world_atmosphere_textures(
         &mut self,
-        fow_clouds0: Option<PageId>,
-        fow_clouds1: Option<PageId>,
+        hf_tex0: Option<PageId>,
+        hf_tex1: Option<PageId>,
         fog_opacity: Option<PageId>,
+        hf_flow: Option<PageId>,
+        fow_clouds: Option<PageId>,
     ) -> Result<(), Error> {
         let resolve = |opt: Option<PageId>| -> Result<wgpu::TextureView, Error> {
             match opt {
@@ -1151,10 +1153,13 @@ impl Renderer {
                 None => Ok(self.render_device.white_2d_array.clone()),
             }
         };
-        self.view_state.fow_clouds0 = resolve(fow_clouds0)?;
-        self.view_state.fow_clouds1 = resolve(fow_clouds1)?;
+        self.view_state.hf_tex0 = resolve(hf_tex0)?;
+        self.view_state.hf_tex1 = resolve(hf_tex1)?;
         self.view_state.fog_opacity = resolve(fog_opacity)?;
-        self.view_state.has_fow_clouds = fow_clouds0.is_some() || fow_clouds1.is_some();
+        self.view_state.hf_flow = resolve(hf_flow)?;
+        self.view_state.fow_clouds = resolve(fow_clouds)?;
+        self.view_state.has_fow_clouds = fow_clouds.is_some();
+        self.view_state.has_hf_flow = hf_flow.is_some();
         self.view_state.rebind_passes(
             &self.device,
             &self.buffers.frame,
@@ -1570,6 +1575,7 @@ impl Renderer {
         let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
         let mut frame = cull::view_uniform(view, self.config.size, encode)?;
         frame.light[3] = f32::from(self.view_state.has_fow_clouds);
+        frame.spec_sky[3] = f32::from(self.view_state.has_hf_flow);
         frame.counts[0] = self.point_lights.len().min(MAX_VISIBLE_POINT_LIGHTS) as u32;
         let time_secs = wrapped_time_secs(time);
         if self.resident.water.is_some()
@@ -1762,6 +1768,9 @@ impl Renderer {
             );
         }
         if !self.resident.buckets.is_empty() {
+            if frame.ambient_unscaled[3] > 0.0 {
+                main += self.bloom(&mut encoder);
+            }
             main += self.atmosphere(&mut encoder);
         } else {
             encoder.copy_texture_to_texture(
@@ -1777,9 +1786,6 @@ impl Renderer {
                 GeometryPass::Transparent,
                 self.resident.transparent_start..self.resident.buckets.len(),
             );
-        }
-        if frame.ambient_unscaled[3] > 0.0 {
-            main += self.bloom(&mut encoder);
         }
         let mut offscreen_draws = 0u32;
         let mut offscreen_dispatches = 0u32;
@@ -1871,9 +1877,14 @@ impl Renderer {
         } else {
             &self.view_state.targets.hdr
         };
+        let mut bloom_att = color_attachment(&self.view_state.targets.bloom_src);
+        if stage == GeometryPass::Transparent {
+            bloom_att.ops.store = wgpu::StoreOp::Discard;
+        }
         let mut targets = [
             Some(color_attachment(color_view)),
             Some(color_attachment(&self.view_state.targets.selection)),
+            Some(bloom_att),
         ];
         if resume {
             for target in targets.iter_mut().flatten() {
@@ -2201,7 +2212,7 @@ fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
     let bloom_area = u64::from(b[0]) * u64::from(b[1]);
     let r = crate::pipeline::reflection_size(size);
     let refl_area = u64::from(r[0]) * u64::from(r[1]);
-    area * 24
+    area * 32
         + bloom_area * 16
         + if water {
             area * 12 + refl_area * 12

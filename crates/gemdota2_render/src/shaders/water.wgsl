@@ -63,6 +63,7 @@ fn water_normal(world: vec2f, m: GpuMaterial) -> vec3f {
 struct WaterPixel {
     @location(0) color: vec4f,
     @location(1) selection: vec4f,
+    @location(2) bloom: vec4f,
 }
 
 @fragment fn water_fragment(i: WaterInterpolants) -> WaterPixel {
@@ -113,5 +114,5 @@ struct WaterPixel {
     let indep = select(1.0, saturate(frame.spec_sky.x), shaded);
     let glint_col = mix(glint_base * frame.sun_exposure.rgb, glint_base, indep);
     let color = clamp(combined + glint_col * glint, vec3f(0.0), vec3f(1.0));
-    return WaterPixel(vec4f(color, 1.0), slots[i.owner].outline);
+    return WaterPixel(vec4f(color, 1.0), slots[i.owner].outline, vec4f(0.0));
 }

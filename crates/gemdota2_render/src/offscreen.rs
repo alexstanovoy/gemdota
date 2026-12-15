@@ -78,7 +78,7 @@ pub(crate) fn fixed_bytes() -> u64 {
         u64::from(SCENE_PANEL_ATLAS_SIZE[0]) * u64::from(SCENE_PANEL_ATLAS_SIZE[1]);
     let blur_area = u64::from(BLUR_ATLAS_SIZE[0]) * u64::from(BLUR_ATLAS_SIZE[1]);
     blur_area * 4 * 3
-        + scratch_area * 16 * 2
+        + scratch_area * (16 * 2 + 8)
         + scene_atlas_area * 4 * 2
         + ((MAX_SCENE_PANELS + MAX_PARTICLE_SCENES) * size_of::<GpuFrame>()) as u64
         + (MAX_PORTRAIT_VISIBLE * 8) as u64
@@ -144,6 +144,7 @@ pub(crate) struct Offscreen {
     portrait_visible: Buffer,
     portrait_hdr: TextureView,
     portrait_selection: TextureView,
+    scratch_bloom: TextureView,
     portrait_depth: TextureView,
     portrait_out_2d: TextureView,
     portrait_blit_bind: BindGroup,
@@ -213,6 +214,11 @@ pub(crate) fn create_portrait_bg_pipeline(
                     format: TextureFormat::Rgba8Unorm,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
                 }),
             ],
         }),
@@ -395,6 +401,14 @@ impl Offscreen {
             Usage::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
+        let scratch_bloom = texture::texture(
+            device,
+            "offscreen-scratch-bloom",
+            SCENE_CELL_SCRATCH_SIZE,
+            HDR,
+            Usage::RENDER_ATTACHMENT,
+        )
+        .create_view(&Default::default());
         let portrait_depth = texture::texture(
             device,
             "portrait-depth",
@@ -468,6 +482,7 @@ impl Offscreen {
             portrait_visible,
             portrait_hdr,
             portrait_selection,
+            scratch_bloom,
             portrait_depth,
             portrait_out_2d,
             portrait_blit_bind,
@@ -888,6 +903,15 @@ impl Offscreen {
                                 store: wgpu::StoreOp::Discard,
                             },
                         }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.scratch_bloom,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Discard,
+                            },
+                        }),
                     ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &self.portrait_depth,
@@ -1060,6 +1084,15 @@ impl Offscreen {
                         }),
                         Some(wgpu::RenderPassColorAttachment {
                             view: &self.particle_selection,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Discard,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.scratch_bloom,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {

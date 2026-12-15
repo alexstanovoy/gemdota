@@ -1,9 +1,8 @@
 @group(0) @binding(0) var<uniform> frame: GpuFrame;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var selection: texture_2d<f32>;
-@group(0) @binding(3) var bloom: texture_2d<f32>;
-@group(0) @binding(4) var color_lut: texture_3d<f32>;
-@group(0) @binding(5) var clamp_sampler: sampler;
+@group(0) @binding(3) var color_lut: texture_3d<f32>;
+@group(0) @binding(4) var clamp_sampler: sampler;
 
 fn border(p: vec2i) -> vec4f {
     let center = textureLoad(selection, p, 0);
@@ -25,25 +24,15 @@ fn border(p: vec2i) -> vec4f {
 @fragment fn composite(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let p = vec2i(position.xy);
     let pixel = textureLoad(hdr, p, 0);
-    var scene = max(pixel.rgb, vec3f(0.0));
-    if frame.ambient_unscaled.w > 0.0 {
-        let uv = position.xy / frame.viewport;
-        scene += max(textureSampleLevel(bloom, clamp_sampler, uv, 0.0).rgb, vec3f(0.0));
-    }
+    let scene = max(pixel.rgb, vec3f(0.0));
     var linear = dota_filmic(scene * frame.sun_exposure.w);
     if frame.time.w > 0.5 && pixel.a > 0.0 {
-        let gamma_in = select(
-            pow(max(linear, vec3f(1e-6)), vec3f(1.0 / 2.2)),
-            vec3f(0.0),
-            linear <= vec3f(0.0),
-        );
-        let lut_coord = (clamp(gamma_in, vec3f(0.0), vec3f(1.0)) * 15.0 + 0.5) / 16.0;
-        let graded_gamma = textureSampleLevel(color_lut, clamp_sampler, lut_coord, 0.0).rgb;
-        linear = select(
-            pow(max(graded_gamma, vec3f(1e-6)), vec3f(2.2)),
-            vec3f(0.0),
-            graded_gamma <= vec3f(0.0),
-        );
+        // Sample the 16x16x16 sRGB color-correction LUT in exact sRGB space so dark tones
+        // decode losslessly without gamma-2.2 dark crush (`P1-14`).
+        let srgb_in = display(linear, 1u);
+        let lut_coord = (clamp(srgb_in, vec3f(0.0), vec3f(1.0)) * 15.0 + 0.5) / 16.0;
+        let graded_srgb = textureSampleLevel(color_lut, clamp_sampler, lut_coord, 0.0).rgb;
+        linear = srgb_to_linear_rgb(graded_srgb);
     }
     let edge = border(p);
     return vec4f(

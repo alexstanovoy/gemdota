@@ -38,6 +38,7 @@ pub(crate) struct Targets {
     pub depth: TextureView,
     pub hdr: TextureView,
     pub hdr_atmo: TextureView,
+    pub bloom_src: TextureView,
     pub bloom_a: TextureView,
     pub bloom_b: TextureView,
     pub shadow: TextureView,
@@ -81,6 +82,7 @@ impl Targets {
                 HDR,
                 sampled | Usage::COPY_DST,
             ),
+            bloom_src: view("bloom source", config.size, HDR, sampled),
             bloom_a: view("bloom a", bloom_ext, HDR, sampled),
             bloom_b: view("bloom b", bloom_ext, HDR, sampled),
             selection: view(
@@ -687,7 +689,16 @@ pub(crate) fn create_geometry_pipeline(
     let use_skin_const = !matches!(material.surface, Surface::MultiBlend | Surface::Water)
         && family == VertexFamily::Skinned;
     let constants: &[(&str, f64)] = if use_skin_const { &skin_const } else { &[] };
-    let main_targets = [Some(color(HDR, blend)), Some(mask(true))];
+    let bloom_target = if depth_write {
+        color(HDR, Blend::Opaque)
+    } else {
+        wgpu::ColorTargetState {
+            format: HDR,
+            blend: None,
+            write_mask: wgpu::ColorWrites::empty(),
+        }
+    };
+    let main_targets = [Some(color(HDR, blend)), Some(mask(true)), Some(bloom_target)];
     let reflect_targets = [Some(color(HDR, blend))];
     let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
         &[]
@@ -875,9 +886,11 @@ pub(crate) fn create_fullscreen_hdr_pipeline(
 
 pub(crate) struct AtmosphereTextures<'a> {
     pub sight: &'a TextureView,
-    pub fow_clouds0: &'a TextureView,
-    pub fow_clouds1: &'a TextureView,
+    pub hf_tex0: &'a TextureView,
+    pub hf_tex1: &'a TextureView,
     pub fog_opacity: &'a TextureView,
+    pub hf_flow: &'a TextureView,
+    pub fow_clouds: &'a TextureView,
 }
 
 pub(crate) struct AtmospherePass {
@@ -903,9 +916,12 @@ impl AtmospherePass {
             hdr: &targets.hdr,
             depth_tex: &targets.depth,
             sight: textures.sight,
-            fow_clouds0: textures.fow_clouds0,
-            fow_clouds1: textures.fow_clouds1,
+            bloom: &targets.bloom_a,
+            hf_tex0: textures.hf_tex0,
+            hf_tex1: textures.hf_tex1,
             fog_opacity: textures.fog_opacity,
+            hf_flow: textures.hf_flow,
+            fow_clouds: textures.fow_clouds,
             clamp_sampler,
             repeat_sampler,
         }
@@ -983,7 +999,7 @@ impl BloomPass {
             .bind(device, layout)
         };
         (
-            make(&targets.hdr_atmo),
+            make(&targets.bloom_src),
             make(&targets.bloom_a),
             make(&targets.bloom_b),
         )
@@ -1072,7 +1088,6 @@ impl Composite {
             frame,
             hdr: &targets.hdr_atmo,
             selection: &targets.selection,
-            bloom: &targets.bloom_a,
             color_lut,
             clamp_sampler,
         }

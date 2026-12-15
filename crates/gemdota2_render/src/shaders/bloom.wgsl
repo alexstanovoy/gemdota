@@ -2,27 +2,34 @@
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var clamp_sampler: sampler;
 
-fn bright_extract(color: vec3f, bloom_scale: f32) -> vec3f {
-    let c = clamp(color, vec3f(0.0), vec3f(65504.0));
-    let lum = max(max(c.r, c.g), c.b);
-    let threshold = 1.0;
-    let knee = 0.5;
-    let soft = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
-    let contrib = max(lum - threshold, (soft * soft) / (4.0 * knee)) / max(lum, 1e-4);
-    return c * contrib * (bloom_scale / 255.0);
-}
-
+// Dota 2 build 7029 13-tap diamond downsample on pre-fog bloom emission (`bloom.metal`).
 @fragment fn extract(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let src_dims = vec2f(textureDimensions(source));
     let dst_dims = max(floor(frame.viewport * 0.25), vec2f(1.0));
     let uv = position.xy / dst_dims;
     let delta = 1.0 / src_dims;
-    let s0 = textureSampleLevel(source, clamp_sampler, uv + vec2f(-delta.x, -delta.y), 0.0).rgb;
-    let s1 = textureSampleLevel(source, clamp_sampler, uv + vec2f(delta.x, -delta.y), 0.0).rgb;
-    let s2 = textureSampleLevel(source, clamp_sampler, uv + vec2f(-delta.x, delta.y), 0.0).rgb;
-    let s3 = textureSampleLevel(source, clamp_sampler, uv + vec2f(delta.x, delta.y), 0.0).rgb;
-    let avg = 0.25 * (max(s0, vec3f(0.0)) + max(s1, vec3f(0.0)) + max(s2, vec3f(0.0)) + max(s3, vec3f(0.0)));
-    return vec4f(bright_extract(avg, frame.ambient_unscaled.w), 1.0);
+    let taps = array<vec3f, 13>(
+        vec3f(0.0, -2.0, 0.5),
+        vec3f(-1.0, -1.0, 0.5),
+        vec3f(0.0, -1.0, 0.75),
+        vec3f(1.0, -1.0, 0.5),
+        vec3f(-2.0, 0.0, 0.5),
+        vec3f(-1.0, 0.0, 0.75),
+        vec3f(0.0, 0.0, 1.0),
+        vec3f(1.0, 0.0, 0.75),
+        vec3f(2.0, 0.0, 0.5),
+        vec3f(-1.0, 1.0, 0.5),
+        vec3f(0.0, 1.0, 0.75),
+        vec3f(1.0, 1.0, 0.5),
+        vec3f(0.0, 2.0, 0.5),
+    );
+    var acc = vec3f(0.0);
+    for (var i = 0u; i < 13u; i++) {
+        let tap = taps[i];
+        let sample_uv = clamp(uv + tap.xy * delta, vec2f(0.0), vec2f(1.0));
+        acc += max(textureSampleLevel(source, clamp_sampler, sample_uv, 0.0).rgb, vec3f(0.0)) * tap.z;
+    }
+    return vec4f(acc * (1.0 / 8.0), 1.0);
 }
 
 fn gaussian_blur(position: vec4f, axis: vec2f) -> vec4f {

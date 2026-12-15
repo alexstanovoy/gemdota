@@ -424,10 +424,13 @@ pub(crate) struct ViewState {
     pub has_water: bool,
     pub sky_cube: TextureView,
     pub cloud_texture: TextureView,
-    pub fow_clouds0: TextureView,
-    pub fow_clouds1: TextureView,
+    pub hf_tex0: TextureView,
+    pub hf_tex1: TextureView,
     pub fog_opacity: TextureView,
+    pub hf_flow: TextureView,
+    pub fow_clouds: TextureView,
     pub has_fow_clouds: bool,
+    pub has_hf_flow: bool,
     pub color_lut: TextureView,
 }
 
@@ -444,9 +447,11 @@ impl ViewState {
         let sight = fog.create_view(&Default::default());
         let sky_cube = rd.white_cube.clone();
         let cloud_texture = rd.white_2d_array.clone();
-        let fow_clouds0 = rd.white_2d_array.clone();
-        let fow_clouds1 = rd.white_2d_array.clone();
+        let hf_tex0 = rd.white_2d_array.clone();
+        let hf_tex1 = rd.white_2d_array.clone();
         let fog_opacity = rd.white_2d_array.clone();
+        let hf_flow = rd.white_2d_array.clone();
+        let fow_clouds = rd.white_2d_array.clone();
         let color_lut = rd.identity_lut.clone();
         let sky = SkyPass::new(rd, reflect_frame, &sky_cube);
         let atmosphere = AtmospherePass::new(
@@ -455,9 +460,11 @@ impl ViewState {
             &targets,
             crate::pipeline::AtmosphereTextures {
                 sight: &sight,
-                fow_clouds0: &fow_clouds0,
-                fow_clouds1: &fow_clouds1,
+                hf_tex0: &hf_tex0,
+                hf_tex1: &hf_tex1,
                 fog_opacity: &fog_opacity,
+                hf_flow: &hf_flow,
+                fow_clouds: &fow_clouds,
             },
         );
         let bloom = BloomPass::new(rd, frame, &targets);
@@ -471,10 +478,13 @@ impl ViewState {
             has_water,
             sky_cube,
             cloud_texture,
-            fow_clouds0,
-            fow_clouds1,
+            hf_tex0,
+            hf_tex1,
             fog_opacity,
+            hf_flow,
+            fow_clouds,
             has_fow_clouds: false,
+            has_hf_flow: false,
             color_lut,
         }
     }
@@ -494,9 +504,11 @@ impl ViewState {
             &self.targets,
             crate::pipeline::AtmosphereTextures {
                 sight: &sight,
-                fow_clouds0: &self.fow_clouds0,
-                fow_clouds1: &self.fow_clouds1,
+                hf_tex0: &self.hf_tex0,
+                hf_tex1: &self.hf_tex1,
                 fog_opacity: &self.fog_opacity,
+                hf_flow: &self.hf_flow,
+                fow_clouds: &self.fow_clouds,
             },
         );
         self.bloom.rebind(device, frame, &self.targets);

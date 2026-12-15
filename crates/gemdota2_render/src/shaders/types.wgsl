@@ -457,6 +457,36 @@ fn shade_global_lit(
     return mix(lit, albedo, self_illum);
 }
 
+// Dota 2 build 7029 pre-fog bloom emission (`deferred_global_light` + `bloom.metal`).
+fn global_lit_bloom(
+    diffuse_color: vec3f,
+    n: vec3f,
+    eye: vec3f,
+    spec_mask_scalar: f32,
+    spec_exp: f32,
+    self_illum: f32,
+    bloom_mask: f32,
+    bloom_scale: f32,
+    spec_dir: vec3f,
+    spec_color: vec3f,
+) -> vec3f {
+    if bloom_mask <= 0.0 || bloom_scale <= 0.0 {
+        return vec3f(0.0);
+    }
+    var spec_scalar = 0.0;
+    if spec_exp > 0.0 && spec_mask_scalar > 0.0 {
+        let r_dot_l = saturate(dot(spec_dir, reflect(-eye, n)));
+        spec_scalar = select(0.0, pow(max(r_dot_l, 1e-6), spec_exp), r_dot_l > 0.0) * spec_mask_scalar;
+    }
+    let spec_w = bloom_mask * saturate(spec_scalar);
+    let spec_alpha = select(0.0, spec_w, spec_w >= 0.25);
+    var out = spec_color * saturate(spec_alpha * bloom_scale);
+    if self_illum > 0.0 {
+        out += diffuse_color * saturate(self_illum * bloom_mask);
+    }
+    return out;
+}
+
 @vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     let triangle = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
     return vec4f(triangle[index], 0.0, 1.0);

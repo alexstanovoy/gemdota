@@ -145,6 +145,7 @@ fn modulation(x: f32, mask: f32, softness: f32) -> f32 {
 struct TerrainPixel {
     @location(0) color: vec4f,
     @location(1) selection: vec4f,
+    @location(2) bloom: vec4f,
 }
 
 fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
@@ -198,15 +199,19 @@ fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
         select(0.0, frame.specular.w, has_env),
         m.specular_exponent.w <= 0.0,
     );
+    let diffuse_color = base_rgb * (m.tint.rgb * i.tint.rgb);
+    let self_illum = saturate(spec_rgb.y);
+    let bloom_mask = saturate(spec_rgb.z * m.emission.w);
+    let clamped_exp = select(0.0, max(1.0, spec_exp), spec_exp > 0.0);
     let color = shade_global_lit(
-        base_rgb * (m.tint.rgb * i.tint.rgb),
+        diffuse_color,
         n,
         eye,
         shadow_factor,
         m.specular_exponent.rgb * spec_rgb.x,
-        select(0.0, max(1.0, spec_exp), spec_exp > 0.0),
-        saturate(spec_rgb.y),
-        saturate(spec_rgb.z * m.emission.w),
+        clamped_exp,
+        self_illum,
+        bloom_mask,
         m.factors.y,
         local_light,
         has_env,
@@ -222,7 +227,22 @@ fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
         frame.specular_direction.xyz,
         frame.spec_sky.x,
     );
-    return TerrainPixel(vec4f(color, 1.0), slots[i.owner].outline);
+    let spec_dir = select(frame.light.xyz, frame.specular_direction.xyz, has_env);
+    let spec_col = select(frame.sun_exposure.rgb, frame.specular.rgb, has_env);
+    let spec_scalar = max(m.specular_exponent.x, max(m.specular_exponent.y, m.specular_exponent.z)) * spec_rgb.x;
+    let bloom_rgb = global_lit_bloom(
+        diffuse_color,
+        n,
+        eye,
+        spec_scalar,
+        clamped_exp,
+        self_illum,
+        bloom_mask,
+        frame.ambient_unscaled.w,
+        spec_dir,
+        spec_col,
+    );
+    return TerrainPixel(vec4f(color, 1.0), slots[i.owner].outline, vec4f(bloom_rgb, 1.0));
 }
 
 @fragment fn terrain_fragment(i: TerrainInterpolants, @builtin(front_facing) front: bool) -> TerrainPixel {
