@@ -235,7 +235,12 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
             let Some(ab_def) = dotaoss_core::ability_def(ab_id) else {
                 continue;
             };
-            if ab_def.retired || (ab_def.hidden && !ab_def.granted_by_scepter && !ab_def.granted_by_shard && !ab_def.innate) {
+            if ab_def.retired
+                || (ab_def.hidden
+                    && !ab_def.granted_by_scepter
+                    && !ab_def.granted_by_shard
+                    && !ab_def.innate)
+            {
                 continue;
             }
             if !icon_ids.contains(&ab_id.0) {

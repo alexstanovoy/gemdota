@@ -4049,3 +4049,258 @@ fn verify_hero_spell_gpu_particles_live(cap: &FrameCapture) -> Vec<String> {
     }
     errs
 }
+
+/// Ten diverse heavy heroes spanning the highest skeleton bone count (`BEX`: 270 bones),
+/// heaviest wearable (`VOID_SPIRIT`: 164 bones), invoked sub-abilities (`INVOKER`),
+/// WorldZ/ParticleNormal spell rings (`AXE`), illusions (`NAGA_SIREN`), projectiles (`PUDGE`,
+/// `DROW_RANGER`), non-verbatim particle directories (`CRYSTAL_MAIDEN`, `DROW_RANGER`,
+/// `NAGA_SIREN`, `ABYSSAL_UNDERLORD`), and multi-unit ultimate (`BREWMASTER`).
+/// Seats alternate Radiant (even: 0,2,4,6,8) and Dire (odd: 1,3,5,7,9) per `Roster::new`.
+pub const FIVE_V_FIVE_SHOWCASE_HEROES: [HeroId; 10] = [
+    HeroId::BEX,               // Seat 0 (Radiant)
+    HeroId::PUDGE,             // Seat 1 (Dire)
+    HeroId::VOID_SPIRIT,       // Seat 2 (Radiant)
+    HeroId::DROW_RANGER,       // Seat 3 (Dire)
+    HeroId::INVOKER,           // Seat 4 (Radiant)
+    HeroId::NAGA_SIREN,        // Seat 5 (Dire)
+    HeroId::AXE,               // Seat 6 (Radiant)
+    HeroId::ABYSSAL_UNDERLORD, // Seat 7 (Dire)
+    HeroId::CRYSTAL_MAIDEN,    // Seat 8 (Radiant)
+    HeroId::BREWMASTER,        // Seat 9 (Dire)
+];
+
+static FIVE_V_FIVE_REPLAY: OnceLock<(Vec<u8>, u32, u32)> = OnceLock::new();
+
+/// Deterministic 10-hero 5v5 mid-river teamfight `.drp` replay with creeps, towers, Roshan,
+/// an Observer Ward, illusions, projectiles, and simultaneous casts.
+/// Returns `(replay_bytes, teamfight_start_tick, showcase_tick)`.
+pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
+    FIVE_V_FIVE_REPLAY.get_or_init(|| {
+        let path = env::temp_dir().join(format!(
+            "gemdota2_5v5_showcase_capture_{}.drp",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path).ok();
+        let teamfight_start_tick;
+        let showcase_tick;
+        {
+            let server = crate::Server::five_v_five_cheats_recording(path.clone());
+            let mut clients = server.playing_ten(FIVE_V_FIVE_SHOWCASE_HEROES);
+
+            // Jump straight to the horn (daytime, Roshan live), spawn lane waves + neutrals,
+            // and spawn opposing lane creeps directly in mid river so creeps & heroes clash.
+            let s0 = clients[0].frame().presented();
+            clients[0].act(Input::Play(s0, Action::Setup(Cheat::StartGame)));
+            let s0 = clients[0].frame().presented();
+            clients[0].act(Input::Play(s0, Action::Setup(Cheat::SpawnCreeps)));
+            let s0 = clients[0].frame().presented();
+            clients[0].act(Input::Play(s0, Action::Setup(Cheat::SpawnNeutrals)));
+            let s0 = clients[0].frame().presented();
+            clients[0].act(Input::Play(
+                s0,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: false,
+                    at: Vec2::from_ints(MID_CENTER - 260, MID_CENTER - 260),
+                }),
+            ));
+            let s0 = clients[0].frame().presented();
+            clients[0].act(Input::Play(
+                s0,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: true,
+                    at: Vec2::from_ints(MID_CENTER + 260, MID_CENTER + 260),
+                }),
+            ));
+            if let Some(ward) = ItemId::from_key("item_ward_observer") {
+                let s0 = clients[0].frame().presented();
+                clients[0].act(Input::Play(s0, Action::Setup(Cheat::Item { item: ward })));
+            }
+
+            // Position all 10 heroes in two crisp 5v5 arcs across mid river (even seats = Radiant
+            // SW arc, odd seats = Dire NE arc), level to 12, and learn their signature abilities.
+            let positions = [
+                (MID_CENTER - 90, MID_CENTER - 90), // Seat 0 Radiant: Bex (270 bones, front-center)
+                (MID_CENTER + 110, MID_CENTER + 110), // Seat 1 Dire: Pudge
+                (MID_CENTER - 220, MID_CENTER + 10), // Seat 2 Radiant: Void Spirit (164-bone wearable)
+                (MID_CENTER + 230, MID_CENTER + 10), // Seat 3 Dire: Drow Ranger
+                (MID_CENTER - 20, MID_CENTER - 230), // Seat 4 Radiant: Invoker
+                (MID_CENTER + 10, MID_CENTER + 230), // Seat 5 Dire: Naga Siren
+                (MID_CENTER - 130, MID_CENTER - 160), // Seat 6 Radiant: Axe
+                (MID_CENTER + 150, MID_CENTER + 190), // Seat 7 Dire: Abyssal Underlord
+                (MID_CENTER - 260, MID_CENTER - 140), // Seat 8 Radiant: Crystal Maiden
+                (MID_CENTER + 240, MID_CENTER + 150), // Seat 9 Dire: Brewmaster
+            ];
+            for (client, (x, y)) in clients.iter_mut().zip(positions) {
+                let s = client.frame().presented();
+                client.act(Input::Play(s, Action::Setup(Cheat::Levels { count: 11 })));
+                let s = client.frame().presented();
+                client.act(Input::Play(
+                    s,
+                    Action::Setup(Cheat::Teleport {
+                        at: Vec2::from_ints(x, y),
+                    }),
+                ));
+            }
+            for _ in 0..3 {
+                crate::Client::step_many(&mut clients);
+            }
+            for client in &mut clients {
+                for slot in 0u8..6 {
+                    let s = client.frame().presented();
+                    drop(client.try_act(Input::Play(s, Action::Learn(AbilitySlot(slot)))));
+                }
+            }
+            // Spawn a river power rune right beside the mid teamfight.
+            let s0 = clients[0].frame().presented();
+            clients[0].act(Input::Play(
+                s0,
+                Action::Setup(Cheat::SpawnRune {
+                    kind: dotaoss_proto::RuneKind::AmplifyDamage,
+                    at: Vec2::from_ints(MID_CENTER, MID_CENTER),
+                }),
+            ));
+            for _ in 0..3 {
+                crate::Client::step_many(&mut clients);
+            }
+            teamfight_start_tick = clients[0].frame().header().tick;
+
+            // Simultaneous 10-hero teamfight casts, projectiles, illusions, and attacks!
+            // Seat 6 (Radiant): Axe Berserker's Call (WorldZ crimson ring + ParticleNormal shout).
+            let s6 = clients[6].frame().presented();
+            clients[6].act(Input::Play(s6, Action::Cast(AbilitySlot(0), Target::None)));
+            // Seat 8 (Radiant): Crystal Maiden Crystal Nova (AoE ground spell).
+            let s8 = clients[8].frame().presented();
+            clients[8].act(Input::Play(
+                s8,
+                Action::Cast(
+                    AbilitySlot(0),
+                    Target::Pos(Vec2::from_ints(MID_CENTER + 110, MID_CENTER + 110)),
+                ),
+            ));
+            // Seat 1 (Dire): Pudge Meat Hook (linear projectile across river).
+            let s1 = clients[1].frame().presented();
+            clients[1].act(Input::Play(
+                s1,
+                Action::Cast(
+                    AbilitySlot(0),
+                    Target::Pos(Vec2::from_ints(MID_CENTER - 130, MID_CENTER - 160)),
+                ),
+            ));
+            // Seat 5 (Dire): Naga Siren Mirror Image (real illusions sharing hero model pool!).
+            let s5 = clients[5].frame().presented();
+            clients[5].act(Input::Play(s5, Action::Cast(AbilitySlot(0), Target::None)));
+            // Seat 7 (Dire): Abyssal Underlord Firestorm (continuous AoE waves).
+            let s7 = clients[7].frame().presented();
+            clients[7].act(Input::Play(
+                s7,
+                Action::Cast(
+                    AbilitySlot(0),
+                    Target::Pos(Vec2::from_ints(MID_CENTER - 100, MID_CENTER - 100)),
+                ),
+            ));
+            // Seat 9 (Dire): Brewmaster Thunder Clap.
+            let s9 = clients[9].frame().presented();
+            clients[9].act(Input::Play(s9, Action::Cast(AbilitySlot(0), Target::None)));
+            // Seat 0 (Bex, 270 bones), Seat 2 (Void Spirit, 164-bone wearable),
+            // Seat 4 (Invoker), Seat 3 (Drow Ranger): attack-move into center.
+            for (idx, target_xy) in [
+                (0usize, (MID_CENTER + 110, MID_CENTER + 110)),
+                (2, (MID_CENTER + 110, MID_CENTER + 110)),
+                (4, (MID_CENTER + 110, MID_CENTER + 110)),
+                (3, (MID_CENTER - 90, MID_CENTER - 90)),
+            ] {
+                let s = clients[idx].frame().presented();
+                clients[idx].act(Input::Play(
+                    s,
+                    Action::Attack(Target::Pos(Vec2::from_ints(target_xy.0, target_xy.1))),
+                ));
+            }
+
+            // Step 16 ticks (~533ms) into the active teamfight for the showcase snapshot,
+            // then continue 32 more ticks for full stress replay coverage.
+            for _ in 0..16 {
+                crate::Client::step_many(&mut clients);
+            }
+            showcase_tick = clients[0].frame().header().tick;
+            for _ in 0..32 {
+                crate::Client::step_many(&mut clients);
+            }
+
+            // All Radiant seats (even indices) forfeit while Dire seats (odd indices) end turn.
+            for (idx, client) in clients.iter_mut().enumerate() {
+                if idx % 2 == 0 {
+                    client.act(Input::Leave);
+                } else {
+                    client.act(Input::EndTurn);
+                }
+            }
+            clients[1].until("5v5 replay ended", |app| {
+                matches!(app.phase(), Phase::Ended(_))
+            });
+        }
+        let bytes = fs::read(&path).expect("read 5v5 showcase replay");
+        let _ = fs::remove_file(&path).ok();
+        (bytes, teamfight_start_tick, showcase_tick)
+    })
+}
+
+/// Registered 10-hero 5v5 showcase testcase (requires a 10-hero cooked pack containing
+/// `FIVE_V_FIVE_SHOWCASE_HEROES`).
+#[must_use]
+pub fn five_v_five_showcase_case() -> TestCase {
+    TestCase {
+        id: "heroes_5v5_showcase",
+        description: "10-hero 5v5 mid-river teamfight (Bex 270-bone + Void Spirit + Invoker + Axe + CM vs Pudge + Drow + Naga + Underlord + Brewmaster) with animations, 3D portrait, and live GPU spell particles",
+        build: build_heroes_5v5_showcase,
+        verify: verify_heroes_5v5_showcase,
+    }
+}
+
+fn build_heroes_5v5_showcase(_replay: &Path, pack: &Path) -> FrameSpec {
+    let (bytes, start_tick, showcase_tick) = five_v_five_replay();
+    FrameSpec {
+        id: "heroes_5v5_showcase".to_owned(),
+        scene: CaptureScene::Match,
+        replay_path: None,
+        replay_bytes: Some(bytes.clone()),
+        pack_dir: pack.to_path_buf(),
+        tick: *showcase_tick,
+        play_from_tick: Some(start_tick.saturating_sub(2)),
+        fraction_q16: 0,
+        perspective: CapturePerspective::Spectator,
+        viewport: DEFAULT_VIEWPORT,
+        camera: CameraTarget::FocusSeat(0),
+        zoom_steps: -1,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn verify_heroes_5v5_showcase(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.gpu.visible_instances < 10 {
+        errs.push(format!(
+            "expected >= 10 visible GPU hero/unit instances in 5v5 showcase, got {}",
+            cap.gpu.visible_instances
+        ));
+    }
+    if cap.gpu.non_identity_bones == 0 {
+        errs.push(
+            "expected non-identity GPU animated bones > 0 across 10-hero 5v5 showcase".into(),
+        );
+    }
+    if cap.gpu.particle_count == 0 {
+        errs.push("expected active live GPU spell particles > 0 during 5v5 teamfight".into());
+    }
+    if !cap.ui.offscreen_scene_panel {
+        errs.push("expected active 3D portrait scene panel for focused 270-bone hero Bex".into());
+    }
+    let center = mean_rgb_center(cap);
+    if luma_rgb(center) < 12.0 {
+        errs.push(format!(
+            "expected lit 5v5 teamfight frame in viewport center, got {center:?}"
+        ));
+    }
+    errs
+}

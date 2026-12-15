@@ -1264,10 +1264,7 @@ impl Renderer {
                     fog_view: &self.render_device.unfogged_sight,
                     page_views: &self.resident.page_views,
                     time_secs: offscreen_time_secs,
-                    max_additional_bytes: self
-                        .config
-                        .max_bytes
-                        .saturating_sub(self.resident_bytes),
+                    max_additional_bytes: self.config.max_bytes.saturating_sub(self.resident_bytes),
                 };
                 let (d, b, disp, added_pool_bytes) = offscreen.execute_particle_scenes(
                     &mut encoder,

@@ -38,6 +38,32 @@ pub(super) fn capture_out_dir() -> Option<PathBuf> {
     env::var_os("GEMDOTA_CAPTURE_OUT").map(PathBuf::from)
 }
 
+pub(super) fn resolve_dota_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("DOTA_DIR") {
+        return PathBuf::from(dir);
+    }
+    let root = PathBuf::from(env::var_os("DOTAOSS_DOTA_PATH").expect("set DOTA_DIR to game/dota"));
+    let sub = root.join("game/dota");
+    if sub.is_dir() { sub } else { root }
+}
+
+pub(super) fn five_v_five_pack_dir(native: &NativeHarness) -> &'static PathBuf {
+    static PACK_5V5: OnceLock<PathBuf> = OnceLock::new();
+    PACK_5V5.get_or_init(|| {
+        let (bytes, _, _) = cases::five_v_five_replay();
+        let tmp = env::temp_dir().join(format!("gemdota2_5v5_inspect_{}.drp", std::process::id()));
+        fs::write(&tmp, bytes).expect("write temp 5v5 replay for inspect");
+        let summary = inspect_replay(&tmp).expect("inspect 5v5 replay");
+        super::remove_if_exists(&tmp);
+        let dota_dir = resolve_dota_dir();
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = native.asset_tier();
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        super::pack_cache::ensure_dual_pack(&options)
+    })
+}
+
 pub(super) fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
     FIXTURE.get_or_init(|| {
         let workspace_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -475,11 +501,15 @@ fn native_vs_web_deterministic_parity() {
     let web = WebHarness::discover().expect("Chromium WebGPU harness");
     let fx = fixture(native);
 
-    let all = cases::all_cases();
-    let specs: Vec<_> = all
+    let pack_5v5 = five_v_five_pack_dir(native);
+    let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
+    let showcase_5v5 = cases::five_v_five_showcase_case();
+    let mut specs: Vec<_> = all
         .iter()
         .map(|tc| tc.build_spec(&fx.replay_path, &fx.pack_dir))
         .collect();
+    specs.push(showcase_5v5.build_spec(&fx.replay_path, pack_5v5));
+    all.push(showcase_5v5);
 
     let native_caps = native
         .capture_batch(&specs)
@@ -546,8 +576,8 @@ fn native_vs_web_deterministic_parity() {
         }
     }
 
-    verify_animation_pose_progression("native", all, &native_caps, &mut all_failures);
-    verify_animation_pose_progression("web", all, &web_caps, &mut all_failures);
+    verify_animation_pose_progression("native", &all, &native_caps, &mut all_failures);
+    verify_animation_pose_progression("web", &all, &web_caps, &mut all_failures);
 
     expect(
         all_failures,

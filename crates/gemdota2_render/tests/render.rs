@@ -3574,7 +3574,8 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
     .unwrap();
 
     // Tilted isometric perspective camera looking down at (0, 0, 0) from (0, -4, 4).
-    let view_mat = glam::camera::rh::view::look_at_mat4(Vec3::new(0.0, -4.0, 4.0), Vec3::ZERO, Vec3::Z);
+    let view_mat =
+        glam::camera::rh::view::look_at_mat4(Vec3::new(0.0, -4.0, 4.0), Vec3::ZERO, Vec3::Z);
     let proj_mat =
         glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 0.5, 50.0);
     let vp = (proj_mat * view_mat).to_cols_array_2d();
@@ -3612,7 +3613,9 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
             )
             .unwrap();
         renderer.draw(iso_view, &target).unwrap();
-        pollster::block_on(renderer.snapshot(&output)).unwrap().color
+        pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .color
     };
 
     let red_pixels = |rgba: &[u8], y_range: std::ops::Range<usize>| -> usize {

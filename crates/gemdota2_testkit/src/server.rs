@@ -125,6 +125,19 @@ impl Server {
         })
     }
 
+    pub fn five_v_five_cheats_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            players: 10,
+            rules: RulePreset::Default,
+            same_heroes: false,
+            cheats: true,
+            spectators: Spectators::Open,
+            max_connections: Some(12),
+            replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
     fn start(options: ServerOpts) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("local test listener");
         let address = listener.local_addr().unwrap();
@@ -154,6 +167,26 @@ impl Server {
         });
         let right = self.connect("right");
         let mut clients = [left, right];
+        for (client, pick) in clients.iter_mut().zip(heroes) {
+            client.until("selection", |app| app.phase() == Phase::Selecting);
+            client.act(Input::LockIn(pick));
+        }
+        for client in &mut clients {
+            client.until("opening record", |app| app.phase() == Phase::Playing);
+        }
+        clients
+    }
+
+    pub fn playing_ten(&self, heroes: [dotaoss_proto::HeroId; 10]) -> Vec<Client> {
+        use gemdota2_engine::api::Phase;
+        let mut clients = Vec::with_capacity(10);
+        for slot in 0..10u8 {
+            let mut client = self.connect(&format!("player{slot}"));
+            client.until("player seated", |app| {
+                app.lobby().slot == Some(dotaoss_proto::SlotId(slot))
+            });
+            clients.push(client);
+        }
         for (client, pick) in clients.iter_mut().zip(heroes) {
             client.until("selection", |app| app.phase() == Phase::Selecting);
             client.act(Input::LockIn(pick));
@@ -262,6 +295,65 @@ fn solo_options() -> ServerOpts {
 
 pub fn all_hero_ids() -> Vec<dotaoss_proto::HeroId> {
     dotaoss_core::HEROES.iter().map(|h| h.id).collect()
+}
+
+pub struct HeroKitInfo {
+    pub id: dotaoss_proto::HeroId,
+    pub key: &'static str,
+    pub visible_abilities: Vec<(dotaoss_proto::AbilityId, &'static str)>,
+    pub core_abilities: Vec<&'static str>,
+}
+
+pub fn all_hero_kits() -> Vec<HeroKitInfo> {
+    use std::collections::BTreeSet;
+    dotaoss_core::HEROES
+        .iter()
+        .map(|hero_def| {
+            let mut kit = BTreeSet::new();
+            for &ab in hero_def.abilities.iter().chain(&hero_def.innate) {
+                kit.insert(ab);
+            }
+            if let Some(hdata) = dotaoss_core::hero_data(hero_def.id) {
+                for &ab_key in hdata.abilities.iter().chain(hdata.script_slots) {
+                    if ab_key.is_empty()
+                        || ab_key == "generic_hidden"
+                        || ab_key.starts_with("special_bonus_")
+                    {
+                        continue;
+                    }
+                    if let Some(ab_id) = dotaoss_proto::AbilityId::from_key(ab_key) {
+                        kit.insert(ab_id);
+                    }
+                }
+            }
+            let visible_abilities = kit
+                .into_iter()
+                .filter_map(|ab_id| {
+                    let ab_def = dotaoss_core::ability_def(ab_id)?;
+                    if ab_def.retired
+                        || (ab_def.hidden
+                            && !ab_def.granted_by_scepter
+                            && !ab_def.granted_by_shard
+                            && !ab_def.innate)
+                    {
+                        return None;
+                    }
+                    Some((ab_id, ab_def.key))
+                })
+                .collect();
+            let core_abilities = hero_def
+                .abilities
+                .iter()
+                .filter_map(|&id| dotaoss_core::ability_def(id).map(|d| d.key))
+                .collect();
+            HeroKitInfo {
+                id: hero_def.id,
+                key: hero_def.key,
+                visible_abilities,
+                core_abilities,
+            }
+        })
+        .collect()
 }
 
 pub struct RawWire {
@@ -467,6 +559,20 @@ impl Client {
 
     pub fn step(a: &mut Client, b: &mut Client) {
         Self::step_observing(a, b, |_| {});
+    }
+    pub fn step_many(clients: &mut [Client]) {
+        assert!(
+            !clients.is_empty(),
+            "step_many requires at least one client"
+        );
+        let next =
+            Tick::from_record(clients[0].app.latest_tick().expect("opening tick").index() + 1);
+        for client in clients.iter_mut() {
+            client.act(Input::EndTurn);
+        }
+        for client in clients.iter_mut() {
+            client.until("next complete tick", |app| app.latest_tick() == Some(next));
+        }
     }
     pub fn step_observing(a: &mut Client, b: &mut Client, observe: impl FnMut(&TickContext<'_>)) {
         let next = Tick::from_record(a.app.latest_tick().expect("opening tick").index() + 1);

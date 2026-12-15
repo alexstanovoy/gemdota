@@ -359,7 +359,8 @@ fn wide_skeleton_over_256_bones_matches_cpu_at_every_joint() {
         assert_eq!(expected.len(), bex.bind_pose().len());
         for (joint, reference) in expected.iter().enumerate() {
             assert_eq!(
-                &rows[joint], reference,
+                &rows[joint],
+                reference,
                 "wide skeleton frame {frame} joint {joint}/{len} t {time}",
                 len = expected.len()
             );

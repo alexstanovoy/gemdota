@@ -896,7 +896,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let mut ability_owner: BTreeMap<&str, &str> = BTreeMap::new();
         for (hero_name, ab_set) in &hero_abilities {
             for ab_key in ab_set {
-                ability_owner.entry(ab_key.as_str()).or_insert(hero_name.as_str());
+                ability_owner
+                    .entry(ab_key.as_str())
+                    .or_insert(hero_name.as_str());
             }
         }
 
@@ -909,9 +911,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 .get(ab_key.as_str())
                 .and_then(|hero| per_hero_pool.get(*hero))
                 .unwrap_or(&all_hero_particles);
-            let chosen = direct.or_else(|| {
-                find_ability_particle(pool, &child_counts, &child_refs, ab_key)
-            });
+            let chosen =
+                direct.or_else(|| find_ability_particle(pool, &child_counts, &child_refs, ab_key));
             if let Some(vpcf) = chosen
                 && install.contains_resource(&vpcf)
             {

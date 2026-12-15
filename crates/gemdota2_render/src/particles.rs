@@ -645,7 +645,10 @@ impl ParticlePipelines {
         }
         pool.active_draws.extend_from_slice(draws);
         pool.active_count = count;
-        Ok((uploaded, pool.storage_bytes().saturating_sub(old_pool_bytes)))
+        Ok((
+            uploaded,
+            pool.storage_bytes().saturating_sub(old_pool_bytes),
+        ))
     }
 }
 

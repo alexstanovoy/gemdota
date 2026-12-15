@@ -37,6 +37,8 @@ mod scenarios {
     mod replay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod residency;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod roster_sweep;
     mod scene;
     mod shop;
     mod team;

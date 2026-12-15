@@ -55,7 +55,7 @@ mod network;
 pub use network::ScriptedNetwork;
 
 mod server;
-pub use server::{Client, RawWire, Server, all_hero_ids};
+pub use server::{Client, HeroKitInfo, RawWire, Server, all_hero_ids, all_hero_kits};
 
 mod install;
 pub use install::Install;
