@@ -159,6 +159,7 @@ fn evaluated_spell_spans_survive_both_buffer_swaps_and_match_all_cpu_words() {
                     page: PageId::new(0),
                     count: span.count,
                     blend: Blend::Alpha,
+                    orientation: SpriteOrientation::Screen,
                     uv: [0., 0., 1., 1.],
                 },
             });

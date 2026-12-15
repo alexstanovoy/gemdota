@@ -4017,5 +4017,35 @@ fn verify_hero_spell_gpu_particles_live(cap: &FrameCapture) -> Vec<String> {
             "expected non-blank live spell particle frame in viewport center, got {center:?}"
         ));
     }
+    // Verify `WorldZ` ground-plane orientation: Berserker's Call's crimson ring must render
+    // cleanly across BOTH the upper half and the lower river half below Axe (under screen-facing
+    // billboards, the lower half clips sharply behind the closer river depth plane).
+    let w = cap.image.width;
+    let h = cap.image.height;
+    let count_crimson = |x0: u32, x1: u32, y0: u32, y1: u32| -> usize {
+        let mut count = 0usize;
+        for py in y0..y1.min(h) {
+            for px in x0..x1.min(w) {
+                let off = ((py * w + px) * 4) as usize;
+                let [r, g, b, _] = [
+                    cap.rgba8[off],
+                    cap.rgba8[off + 1],
+                    cap.rgba8[off + 2],
+                    cap.rgba8[off + 3],
+                ];
+                if r >= 120 && r > g.saturating_add(40) && r > b.saturating_add(40) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    let upper_crimson = count_crimson(w * 35 / 100, w * 65 / 100, h * 30 / 100, h * 50 / 100);
+    let lower_crimson = count_crimson(w * 35 / 100, w * 65 / 100, h * 52 / 100, h * 78 / 100);
+    if upper_crimson < 400 || lower_crimson < 800 {
+        errs.push(format!(
+            "expected WorldZ crimson Berserker's Call ring both above and below Axe without river depth clipping (upper_crimson={upper_crimson}, lower_crimson={lower_crimson})"
+        ));
+    }
     errs
 }

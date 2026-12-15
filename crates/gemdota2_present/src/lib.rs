@@ -1520,6 +1520,7 @@ impl Presenter {
                             page,
                             count: draw.count,
                             blend: draw.blend,
+                            orientation: draw.orientation,
                             uv: draw.uv,
                         });
                     }
@@ -1560,6 +1561,7 @@ impl Presenter {
                                 .map(|page| LiveSystemSprite {
                                     page,
                                     blend: spec.blend,
+                                    orientation: spec.orientation,
                                     uv: spec.uv,
                                 })
                         })

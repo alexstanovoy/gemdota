@@ -548,6 +548,7 @@ struct Run {
     image: Link<a::Texture>,
     data: Vec<Particle>,
     blend: Blend,
+    orientation: SpriteOrientation,
 }
 
 fn effects(install: &Install, plan: &mut Plan) -> Vec<Run> {
@@ -639,10 +640,20 @@ fn effects(install: &Install, plan: &mut Plan) -> Vec<Run> {
                     }
                     _ => Blend::Alpha,
                 };
+                let orientation = match sprite.look.orientation {
+                    heatel::particle::Orientation::ScreenZ => SpriteOrientation::ScreenZ,
+                    heatel::particle::Orientation::WorldZ => SpriteOrientation::WorldZ,
+                    heatel::particle::Orientation::ParticleNormal
+                    | heatel::particle::Orientation::ScreenToNormal => {
+                        SpriteOrientation::ParticleNormal
+                    }
+                    _ => SpriteOrientation::Screen,
+                };
                 runs.push(Run {
                     image: plan.texture(path, Class::Hero, Role::Colour).unwrap(),
                     data: rows,
                     blend,
+                    orientation,
                 });
             }
         });
@@ -770,6 +781,7 @@ fn assemble(
             count: run.data.len() as u32,
             uv,
             blend: run.blend,
+            orientation: run.orientation,
         });
         rows.extend_from_slice(bytemuck::cast_slice(&run.data));
     }

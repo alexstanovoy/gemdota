@@ -9,6 +9,7 @@ use gemdota2_assets::{
 };
 use gemdota2_draw::{
     Blend, MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey,
+    SpriteOrientation,
 };
 use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame};
 use gemdota2_particles::{
@@ -31,6 +32,7 @@ const MAX_ACTIVE_EFFECTS: usize = 48;
 pub struct SystemSpriteSpec {
     pub texture: Link<Texture>,
     pub blend: Blend,
+    pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
 }
 
@@ -727,13 +729,14 @@ fn collect_system_sprites(
 ) {
     let mut found = None;
     for stage in &def.renderers {
-        if let Some((path, blend)) = hydrate::sprite_renderer_info(&stage.function)
+        if let Some((path, blend, orientation)) = hydrate::sprite_renderer_info(&stage.function)
             && let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
         {
             let uv = texture_sheet_uv(pack, assets, link);
             found = Some(SystemSpriteSpec {
                 texture: link,
                 blend,
+                orientation,
                 uv,
             });
             break;
@@ -826,7 +829,7 @@ pub(crate) fn render_sim_into(
             }
             return;
         }
-        let Some((path, blend)) = hydrate::sprite_renderer_info(batch.renderer) else {
+        let Some((path, blend, orientation)) = hydrate::sprite_renderer_info(batch.renderer) else {
             return;
         };
         let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour) else {
@@ -881,6 +884,7 @@ pub(crate) fn render_sim_into(
                 texture_key: ResidencyKey::from_link(link),
                 count: added,
                 blend,
+                orientation,
                 uv,
             });
         }

@@ -992,6 +992,7 @@ fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
                 page: PageId::new(0),
                 count: 65,
                 blend: Blend::Alpha,
+                orientation: SpriteOrientation::Screen,
                 uv: [0., 0., 1., 1.],
             }],
         )
@@ -1552,6 +1553,7 @@ fn particle_pipelines_compiled_once() {
                 page: PageId::new(0),
                 count: count as u32,
                 blend,
+                orientation: SpriteOrientation::Screen,
                 uv: [0.0, 0.0, 1.0, 1.0],
             }]
         } else {
@@ -1585,6 +1587,7 @@ fn particle_pipelines_compiled_once() {
                 page: PageId::new(0),
                 count: 6,
                 blend: Blend::Alpha,
+                orientation: SpriteOrientation::Screen,
                 uv: [0.0, 0.0, 1.0, 1.0],
             }],
         )
@@ -3066,6 +3069,7 @@ fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alp
             page: PageId::new(0),
             count: 1,
             blend: Blend::Additive,
+            orientation: SpriteOrientation::Screen,
             uv: [0.0, 0.0, 1.0, 1.0],
         }],
     }]);
@@ -3095,6 +3099,7 @@ fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alp
             page: PageId::new(1),
             count: 1,
             blend: Blend::Alpha,
+            orientation: SpriteOrientation::Screen,
             uv: [0.0, 0.0, 1.0, 1.0],
         }],
     }]);
@@ -3492,5 +3497,180 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
     assert_eq!(
         snap_fogged.color, snap_lit.color,
         "offscreen additive panel must be invariant to main-world FoW visibility"
+    );
+}
+
+#[test]
+fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
+    use bytemuck::Zeroable;
+    use gemdota2_render::particles::{Particle, SpriteDraw};
+    use glam::Vec3;
+
+    let (device, queue) = device_and_queue();
+    let size = [64, 64];
+    let config = gpu::config(size, Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let epoch = Epoch::new(10);
+
+    // Opaque green floor at z = 0 spanning [-4, 4] x [-4, 4].
+    let floor_v = |x: i32, y: i32| Vertex {
+        position: [x * UNIT, y * UNIT, 0],
+        normal: [0., 0., 1.],
+        tangent: [1., 0., 0., 1.],
+        uv: [0.5; 2],
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [1., 0., 0., 0.],
+        softness: [0.5; 4],
+        paint: [1.; 4],
+    };
+    let vertices = [
+        floor_v(-4, -4),
+        floor_v(4, -4),
+        floor_v(4, 4),
+        floor_v(-4, 4),
+    ];
+    let part = Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    };
+    let model = Model {
+        capacity: 1,
+        bones: 0,
+        parts: &[part],
+    };
+    let mut floor_mat = unlit(0);
+    floor_mat.tint = [0.0, 0.5, 0.0, 1.0];
+    floor_mat.double_sided = true;
+    let scene = Scene {
+        first_sequence: 0,
+        epoch,
+        pages: &[white()],
+        materials: &[floor_mat],
+        models: &[model],
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    apply(
+        &mut renderer,
+        0,
+        &[
+            fog(&[255]),
+            Delta::Spawn(
+                id(0, 1),
+                Instance {
+                    radius: 8,
+                    ..instance(0)
+                },
+                &[],
+            ),
+        ],
+    )
+    .unwrap();
+
+    // Tilted isometric perspective camera looking down at (0, 0, 0) from (0, -4, 4).
+    let view_mat = glam::camera::rh::view::look_at_mat4(Vec3::new(0.0, -4.0, 4.0), Vec3::ZERO, Vec3::Z);
+    let proj_mat =
+        glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 0.5, 50.0);
+    let vp = (proj_mat * view_mat).to_cols_array_2d();
+    let iso_view = View {
+        view_projection: vp,
+        light_projection: vp,
+        eye: [0, -4 * UNIT, 4 * UNIT],
+        fog_bounds: [-8.0, -8.0, 16.0, 16.0],
+        ..camera()
+    };
+
+    // One bright red particle slightly above the floor (z = 0.05) with radius 1.5.
+    let mut row = Particle::zeroed();
+    row.id = [1, 0];
+    row.position = [0.0, 0.0, 0.05];
+    row.previous = [0.0, 0.0, 0.05];
+    row.radius = 1.5;
+    row.color = [1.0, 0.0, 0.0];
+    row.alpha = 1.0;
+    row.alpha2 = 1.0;
+    row.normal = [0.0, 0.0, 1.0];
+
+    let render_mode = |renderer: &mut Renderer, row: Particle, orientation: SpriteOrientation| {
+        renderer
+            .set_particles(
+                epoch,
+                &[row],
+                &[SpriteDraw {
+                    page: PageId::new(0),
+                    count: 1,
+                    blend: Blend::Alpha,
+                    orientation,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                }],
+            )
+            .unwrap();
+        renderer.draw(iso_view, &target).unwrap();
+        pollster::block_on(renderer.snapshot(&output)).unwrap().color
+    };
+
+    let red_pixels = |rgba: &[u8], y_range: std::ops::Range<usize>| -> usize {
+        let mut count = 0;
+        for y in y_range {
+            for x in 0..64 {
+                let px = &rgba[4 * (y * 64 + x)..][..4];
+                if px[0] > 180 && px[1] < 60 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+
+    let screen_img = render_mode(&mut renderer, row, SpriteOrientation::Screen);
+    let world_z_img = render_mode(&mut renderer, row, SpriteOrientation::WorldZ);
+    let normal_z_img = render_mode(&mut renderer, row, SpriteOrientation::ParticleNormal);
+    let screen_z_img = render_mode(&mut renderer, row, SpriteOrientation::ScreenZ);
+
+    let mut vertical_normal_row = row;
+    vertical_normal_row.normal = [0.0, -1.0, 0.0];
+    let normal_y_img = render_mode(
+        &mut renderer,
+        vertical_normal_row,
+        SpriteOrientation::ParticleNormal,
+    );
+
+    // Under `Screen` (constant center depth), the lower half (y >= 34, closer to camera) clips behind the floor!
+    let screen_upper = red_pixels(&screen_img, 4..30);
+    let screen_lower = red_pixels(&screen_img, 36..60);
+    assert!(
+        screen_upper > 200 && screen_lower == 0,
+        "Screen billboard at z=0.05 should clip its lower half behind the closer floor: upper={screen_upper} lower={screen_lower}"
+    );
+
+    // Under `WorldZ`, the quad stays flat at z=0.05 > 0.0 across both halves — ZERO floor clipping!
+    let world_z_upper = red_pixels(&world_z_img, 4..30);
+    let world_z_lower = red_pixels(&world_z_img, 36..60);
+    assert!(
+        world_z_upper > 150 && world_z_lower > 150,
+        "WorldZ card must lie flat above floor on both upper and lower halves: upper={world_z_upper} lower={world_z_lower}"
+    );
+
+    // `ParticleNormal` with normal=(0,0,1) matches `WorldZ` bit-for-bit, while normal=(0,-1,0) stands upright.
+    assert_eq!(
+        normal_z_img, world_z_img,
+        "ParticleNormal with normal=(0,0,1) must match WorldZ bit-for-bit"
+    );
+    assert_ne!(
+        normal_y_img, world_z_img,
+        "ParticleNormal with horizontal normal=(0,-1,0) must orient vertically"
+    );
+    // `ScreenZ` stands upright around world +Z, so its lower half dips below z=0 and clips.
+    let screen_z_upper = red_pixels(&screen_z_img, 4..30);
+    let screen_z_lower = red_pixels(&screen_z_img, 36..60);
+    assert!(
+        screen_z_upper > 100 && screen_z_lower < world_z_lower / 2,
+        "ScreenZ upright billboard should stand vertically above floor and clip below z=0: upper={screen_z_upper} lower={screen_z_lower} world_z_lower={world_z_lower}"
     );
 }

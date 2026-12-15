@@ -263,10 +263,12 @@ pub fn pick_mesh(
     built
 }
 
-/// Extract sprite texture path and draw blend mode from a particle renderer node.
-/// Refraction normal-map sprites (`m_bRefract`) are skipped because the color billboard
-/// pipeline does not perform screen-space refraction distortion.
-pub fn sprite_renderer_info(renderer: &gemdota2_particles::Renderer) -> Option<(&str, Blend)> {
+/// Extract sprite texture path, draw blend mode, and card orientation from a particle
+/// renderer node. Refraction normal-map sprites (`m_bRefract`) are skipped because the
+/// color billboard pipeline does not perform screen-space refraction distortion.
+pub fn sprite_renderer_info(
+    renderer: &gemdota2_particles::Renderer,
+) -> Option<(&str, Blend, gemdota2_draw::SpriteOrientation)> {
     let heatel::particle::Renderer::Sprites(sprite) = &renderer.class else {
         return None;
     };
@@ -278,7 +280,16 @@ pub fn sprite_renderer_info(renderer: &gemdota2_particles::Renderer) -> Option<(
         heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,
         _ => Blend::Alpha,
     };
-    Some((path, blend))
+    let orientation = match sprite.look.orientation {
+        heatel::particle::Orientation::ScreenZ => gemdota2_draw::SpriteOrientation::ScreenZ,
+        heatel::particle::Orientation::WorldZ => gemdota2_draw::SpriteOrientation::WorldZ,
+        heatel::particle::Orientation::ParticleNormal
+        | heatel::particle::Orientation::ScreenToNormal => {
+            gemdota2_draw::SpriteOrientation::ParticleNormal
+        }
+        _ => gemdota2_draw::SpriteOrientation::Screen,
+    };
+    Some((path, blend, orientation))
 }
 
 #[must_use]

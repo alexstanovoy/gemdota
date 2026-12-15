@@ -6,7 +6,7 @@ use crate::{
     gpu::*,
     pipeline, texture,
 };
-pub use gemdota2_draw::SpriteDraw;
+pub use gemdota2_draw::{SpriteDraw, SpriteOrientation};
 pub use gemdota2_particles::{
     Action as ParticleAction, ControlPoints as ParticleControlPoints, EffectId as ParticleEffectId,
     GameTime as ParticleGameTime, Start as ParticleStart,
@@ -56,11 +56,12 @@ pub struct LiveParticles<'a> {
     pub sprites: &'a [LiveSprite],
 }
 
-/// Pre-resolved sprite texture page, blend mode, and sheet UV for one preorder system node.
+/// Pre-resolved sprite texture page, blend mode, orientation, and sheet UV for one preorder system node.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveSystemSprite {
     pub page: PageId,
     pub blend: Blend,
+    pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
 }
 
@@ -248,6 +249,7 @@ impl LiveParticleEngine {
                     page: sprite.page,
                     count: span.count,
                     blend: sprite.blend,
+                    orientation: sprite.orientation,
                     uv: sprite.uv,
                 },
             });
@@ -274,9 +276,16 @@ impl LiveParticleEngine {
     }
 }
 
+fn sprite_style(draw: &SpriteDraw) -> GpuSpriteStyle {
+    GpuSpriteStyle {
+        rect: draw.uv,
+        flags: [draw.orientation as u32, 0, 0, 0],
+    }
+}
+
 struct PooledSpriteSlot {
-    rect: wgpu::Buffer,
-    last_uv: [f32; 4],
+    style: wgpu::Buffer,
+    last_style: GpuSpriteStyle,
     cached_page: Option<(PageId, wgpu::BindGroup)>,
 }
 
@@ -531,24 +540,28 @@ impl ParticlePipelines {
 
         if pool.slots.len() < draws.len() {
             for _ in pool.slots.len()..draws.len() {
-                let rect = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("offscreen sheet rect"),
-                    size: 16,
+                let style = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("offscreen sprite style"),
+                    size: size_of::<GpuSpriteStyle>() as u64,
                     mapped_at_creation: false,
                     usage: U::UNIFORM | U::COPY_DST,
                 });
                 pool.slots.push(PooledSpriteSlot {
-                    rect,
-                    last_uv: [f32::NAN; 4],
+                    style,
+                    last_style: GpuSpriteStyle {
+                        rect: [f32::NAN; 4],
+                        flags: [u32::MAX; 4],
+                    },
                     cached_page: None,
                 });
             }
         }
         for (draw, slot) in draws.iter().zip(&mut pool.slots) {
-            if slot.last_uv != draw.uv {
-                queue.write_buffer(&slot.rect, 0, bytemuck::bytes_of(&draw.uv));
-                slot.last_uv = draw.uv;
-                uploaded += 16;
+            let next_style = sprite_style(draw);
+            if slot.last_style != next_style {
+                queue.write_buffer(&slot.style, 0, bytemuck::bytes_of(&next_style));
+                slot.last_style = next_style;
+                uploaded += size_of::<GpuSpriteStyle>() as u64;
             }
             let page_matches = slot
                 .cached_page
@@ -557,7 +570,7 @@ impl ParticlePipelines {
             if !page_matches {
                 let bind = Sprite1 {
                     image: &page_views[draw.page.get() as usize],
-                    rect: &slot.rect,
+                    style: &slot.style,
                 }
                 .bind(device, &self.sheet_layout);
                 slot.cached_page = Some((draw.page, bind));
@@ -698,7 +711,8 @@ impl Renderer {
         )?;
         let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
         let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
-        let bytes = input_bytes + output_bytes + 16 * groups.len() as u64;
+        let bytes =
+            input_bytes + output_bytes + size_of::<GpuSpriteStyle>() as u64 * groups.len() as u64;
         let limits = Limits::portable();
         if count.div_ceil(64) > limits.max_workgroups_per_dim()
             || input_bytes > limits.storage_cap()
@@ -713,11 +727,12 @@ impl Renderer {
             groups
                 .iter()
                 .map(|&draw| {
+                    let style = sprite_style(&draw);
                     let bind = Sprite1 {
                         image: &self.resident.page_views[draw.page.get() as usize],
-                        rect: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("sheet rect"),
-                            contents: bytemuck::bytes_of(&draw.uv),
+                        style: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("sprite style"),
+                            contents: bytemuck::bytes_of(&style),
                             usage: U::UNIFORM,
                         }),
                     }

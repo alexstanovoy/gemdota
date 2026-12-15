@@ -50,7 +50,8 @@ pub use gemdota2_draw::{
     ModelId, NormalPacking, OffscreenPasses, OpacityMask, Overlay, OverlayBlend, OverlayFrame,
     OverlayImage, OverlayPageId, OverlayShadow, OwnedPage, PORTABLE_MAX_BUFFER_BYTES, Page,
     PageFormat, PageId, Part, ParticleDraw, ParticleFrame, ParticleRow, ParticleScenePass, Quad,
-    QuadIndex, RadialClip, ResidencyKey, Sample, Scene, ScenePanelPass, SpriteDraw, Style, Surface,
+    QuadIndex, RadialClip, ResidencyKey, Sample, Scene, ScenePanelPass, SpriteDraw,
+    SpriteOrientation, Style, Surface,
     Transform, Vertex, View, Water, overlay as panorama,
 };
 pub use material::texture_page;

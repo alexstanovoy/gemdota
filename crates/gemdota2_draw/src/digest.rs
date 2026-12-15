@@ -3,7 +3,7 @@
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
     Blend, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
-    ParticleRow, Quad, View,
+    ParticleRow, Quad, SpriteOrientation, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture, World};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -100,6 +100,7 @@ pub struct ParticleDraw {
     pub texture_key: ResidencyKey,
     pub count: u32,
     pub blend: Blend,
+    pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
 }
 
@@ -582,6 +583,7 @@ impl CanonicalHasher {
             self.residency_key(draw.texture_key);
             self.u32(draw.count);
             self.u8(draw.blend as u8);
+            self.u8(draw.orientation as u8);
             self.f32_slice("particle.draw.uv", &draw.uv)?;
         }
         self.residency_key(particles.live_effects_digest);

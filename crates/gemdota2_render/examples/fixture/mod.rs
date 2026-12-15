@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod cook;
 
 pub const EPOCH: Epoch = Epoch::new(7);
-const MAGIC: &[u8] = b"GD2FRAME\x04";
+const MAGIC: &[u8] = b"GD2FRAME\x05";
 pub const SIZE: [u32; 2] = [1920, 1080];
 
 #[derive(Serialize, Deserialize)]
