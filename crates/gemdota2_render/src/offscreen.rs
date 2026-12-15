@@ -140,6 +140,7 @@ pub(crate) struct Offscreen {
     blur_v_bind: BindGroup,
     portrait_frames: Vec<Buffer>,
     portrait_scenes: Vec<BindGroup>,
+    portrait_terrain_scenes: Vec<BindGroup>,
     portrait_visible: Buffer,
     portrait_hdr: TextureView,
     portrait_selection: TextureView,
@@ -170,6 +171,7 @@ pub(crate) struct ScenePanelContext<'a> {
     pub resident: &'a Resident,
     pub surface: &'a SurfacePass,
     pub offscreen_lighting: &'a BindGroup,
+    pub offscreen_terrain_lighting: &'a BindGroup,
     pub time_secs: f32,
 }
 
@@ -261,16 +263,18 @@ pub(crate) fn create_blur_pipeline(
 }
 
 impl Offscreen {
-    /// Rebind scene-panel `Surface0` groups after `Resident` grows `slots`, `bones`, or `parameters`.
+    /// Rebind scene-panel `Surface0`/`Terrain0` groups after `Resident` grows `slots`, `bones`, or `parameters`.
     pub fn rebind_scene(
         &mut self,
-        device: &Device,
+        rd: &RenderDevice,
         slots: &Buffer,
         bones: &Buffer,
         parameters: &Buffer,
         surface: &SurfacePass,
     ) {
+        let device = rd.device();
         self.portrait_scenes.clear();
+        self.portrait_terrain_scenes.clear();
         for frame_buf in &self.portrait_frames {
             self.portrait_scenes.push(
                 Surface0 {
@@ -278,9 +282,21 @@ impl Offscreen {
                     slots,
                     bones,
                     materials: parameters,
+                    point_lights: &rd.empty_point_lights,
                     repeat_sampler: &surface.repeat_sampler,
                 }
                 .bind(device, &surface.scene_layout),
+            );
+            self.portrait_terrain_scenes.push(
+                Terrain0 {
+                    frame: frame_buf,
+                    slots,
+                    bones,
+                    materials: parameters,
+                    point_lights: &rd.empty_point_lights,
+                    repeat_sampler: &surface.repeat_sampler,
+                }
+                .bind(device, &surface.terrain_scene_layout),
             );
         }
     }
@@ -334,6 +350,7 @@ impl Offscreen {
         let sampled = Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING;
         let mut portrait_frames = Vec::with_capacity(MAX_SCENE_PANELS);
         let mut portrait_scenes = Vec::with_capacity(MAX_SCENE_PANELS);
+        let mut portrait_terrain_scenes = Vec::with_capacity(MAX_SCENE_PANELS);
         for _ in 0..MAX_SCENE_PANELS {
             let frame_buf = uniform_buffer(device, "portrait-view", size_of::<GpuFrame>() as u64);
             let scene_bind = Surface0 {
@@ -341,11 +358,22 @@ impl Offscreen {
                 slots,
                 bones,
                 materials: parameters,
+                point_lights: &rd.empty_point_lights,
                 repeat_sampler: &surface.repeat_sampler,
             }
             .bind(device, &surface.scene_layout);
+            let terrain_bind = Terrain0 {
+                frame: &frame_buf,
+                slots,
+                bones,
+                materials: parameters,
+                point_lights: &rd.empty_point_lights,
+                repeat_sampler: &surface.repeat_sampler,
+            }
+            .bind(device, &surface.terrain_scene_layout);
             portrait_frames.push(frame_buf);
             portrait_scenes.push(scene_bind);
+            portrait_terrain_scenes.push(terrain_bind);
         }
         let portrait_visible = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("portrait-visible"),
@@ -438,6 +466,7 @@ impl Offscreen {
             blur_v_bind,
             portrait_frames,
             portrait_scenes,
+            portrait_terrain_scenes,
             portrait_visible,
             portrait_hdr,
             portrait_selection,
@@ -880,8 +909,7 @@ impl Offscreen {
                     pass.draw(0..3, 0..1);
                     calls += 1;
                 }
-                pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
-                pass.set_bind_group(2, ctx.offscreen_lighting, &[]);
+                let mut active_terrain: Option<bool> = None;
                 let mut active_chunk: Option<(VertexFamily, u16)> = None;
                 let mut active_pipe = None;
                 let mut active_mat = None;
@@ -889,6 +917,19 @@ impl Offscreen {
                     let entry = ctx.resident.entries[bucket_idx];
                     let bucket = ctx.resident.buckets[bucket_idx];
                     let draw = ctx.resident.draws[bucket_idx];
+                    let is_terrain = ctx.resident.materials.materials[bucket.material as usize]
+                        .surface
+                        == Surface::MultiBlend;
+                    if active_terrain != Some(is_terrain) {
+                        if is_terrain {
+                            pass.set_bind_group(0, &self.portrait_terrain_scenes[panel_idx], &[]);
+                            pass.set_bind_group(2, ctx.offscreen_terrain_lighting, &[]);
+                        } else {
+                            pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
+                            pass.set_bind_group(2, ctx.offscreen_lighting, &[]);
+                        }
+                        active_terrain = Some(is_terrain);
+                    }
                     let chunk_key = (entry.vertex_family, entry.chunk_index);
                     if active_chunk != Some(chunk_key) {
                         let (vb, ib) = ctx

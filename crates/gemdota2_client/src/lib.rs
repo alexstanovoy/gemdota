@@ -704,6 +704,19 @@ impl Client {
                 match TerrainGrid::from_heightfield(hf) {
                     Ok(grid) => {
                         self.terrain = grid;
+                        if let (Some(world), Some(frame)) = (
+                            hydrate::ready_world(pack, assets, desc),
+                            hydrate::ready_map_frame(pack, assets, desc),
+                        ) {
+                            self.fog.set_occluders(fog::FogOccluders::from_world(
+                                self.fog.dimensions()[0],
+                                frame.fog_bounds_f32(),
+                                &self.terrain,
+                                &world.trees,
+                                &world.fow_blockers,
+                                frame.sim_offset_f32(),
+                            ));
+                        }
                         self.hydrated.terrain_hydrated = true;
                     }
                     Err(_) => {
@@ -3202,14 +3215,16 @@ impl Client {
             sample,
             fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         );
-        if let Some(ref mut env) = render_view.environment
-            && let Some(world) = app
-                .pack()
-                .zip(app.assets())
-                .and_then(|(pack, assets)| hydrate::ready_world(pack, assets, app.descriptor()))
-        {
+        let ready_world = app
+            .pack()
+            .zip(app.assets())
+            .and_then(|(pack, assets)| hydrate::ready_world(pack, assets, app.descriptor()));
+        if let (Some(env), Some(world)) = (render_view.environment.as_mut(), ready_world) {
             env.water_z = world.water_z.unwrap_or(0.0);
         }
+        let point_lights = ready_world.map_or_else(Vec::new, |world| {
+            view::select_visible_point_lights(&camera, &world.point_lights, lighting_origin)
+        });
 
         let draw = DrawFrame {
             viewport: self.viewport,
@@ -3217,6 +3232,7 @@ impl Client {
             view: render_view,
             world_key,
             sim_offset_q16,
+            point_lights,
             actors,
             fog_size,
             fog_visibility,

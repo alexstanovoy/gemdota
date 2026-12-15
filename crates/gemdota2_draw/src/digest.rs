@@ -3,7 +3,7 @@
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
     Blend, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
-    ParticleRow, Quad, SpriteOrientation, View,
+    ParticleRow, PointLightDraw, Quad, SpriteOrientation, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture, World};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -220,6 +220,8 @@ pub struct DrawFrame {
     pub view: View,
     pub world_key: Option<ResidencyKey>,
     pub sim_offset_q16: [i32; 2],
+    /// Visible local deferred point lights sorted canonically by `PointLightDraw::id`.
+    pub point_lights: Vec<PointLightDraw>,
     /// Sorted strictly by `ActorDraw::draw_key`.
     pub actors: Vec<ActorDraw>,
     pub fog_size: [u32; 2],
@@ -349,7 +351,10 @@ impl CanonicalHasher {
         self.f32_slice("environment.specular", &env.specular)?;
         self.f32_slice("environment.specular_direction", &env.specular_direction)?;
         self.f32("environment.specular_power", env.specular_power)?;
-        self.f32("environment.ambient_shadow_amount", env.ambient_shadow_amount)?;
+        self.f32(
+            "environment.ambient_shadow_amount",
+            env.ambient_shadow_amount,
+        )?;
         self.f32_slice("environment.distance_fog", &env.distance_fog)?;
         self.f32("environment.fog_start", env.fog_start)?;
         self.f32("environment.fog_end", env.fog_end)?;
@@ -577,7 +582,7 @@ impl CanonicalHasher {
         self.view(&frame.view)
     }
 
-    fn world_section(&mut self, frame: &DrawFrame) {
+    fn world_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
         match frame.world_key {
             Some(key) => {
                 self.u8(1);
@@ -587,6 +592,14 @@ impl CanonicalHasher {
         }
         self.i32(frame.sim_offset_q16[0]);
         self.i32(frame.sim_offset_q16[1]);
+        self.u64(frame.point_lights.len() as u64);
+        for light in &frame.point_lights {
+            self.u32(light.id);
+            self.f32_slice("point_light.origin", &light.origin)?;
+            self.f32_slice("point_light.color", &light.color)?;
+            self.f32("point_light.radius", light.radius)?;
+        }
+        Ok(())
     }
 
     fn actors_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
@@ -780,7 +793,7 @@ impl DrawFrame {
     pub fn digest(&self) -> Result<FrameDigest, DrawError> {
         let mut h = CanonicalHasher::new();
         h.view_section(self)?;
-        h.world_section(self);
+        h.world_section(self)?;
         h.actors_section(self)?;
         h.fog_section(self);
         h.particles_section(self)?;
@@ -796,7 +809,7 @@ impl DrawFrame {
         hv.view_section(self)?;
 
         let mut hw = CanonicalHasher::new();
-        hw.world_section(self);
+        hw.world_section(self)?;
 
         let mut ha = CanonicalHasher::new();
         ha.actors_section(self)?;
@@ -872,6 +885,7 @@ mod tests {
             },
             world_key: Some(ResidencyKey::from_bytes(b"dota_world")),
             sim_offset_q16: [9216 << 16, 9216 << 16],
+            point_lights: Vec::new(),
             actors: vec![ActorDraw {
                 draw_key: DrawKey {
                     pass: DrawPass::Opaque,

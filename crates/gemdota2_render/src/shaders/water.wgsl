@@ -12,6 +12,7 @@
 @group(2) @binding(3) var reflection_map: texture_2d<f32>;
 @group(2) @binding(4) var clamp_sampler: sampler;
 @group(2) @binding(5) var compare: sampler_comparison;
+@group(2) @binding(6) var clouds: texture_2d_array<f32>;
 
 override fixed_skin: bool = false;
 
@@ -81,25 +82,34 @@ struct WaterInterpolants {
 }
 
 fn water_shadow_visibility(world: vec3f) -> f32 {
+    var vis = 1.0;
     let clip = frame.light_camera * vec4f(world, 1.0);
     let p = clip.xyz / clip.w;
     let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)) && p.z >= 0.0 && p.z <= 1.0;
-    if !inside {
-        return 1.0;
+    if inside {
+        let ref_z = max(p.z - 0.001, 0.0);
+        let step = 1.0 / vec2f(textureDimensions(shadow));
+        let corners = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, -step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, -step.y), ref_z);
+        let edges = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, 0.0), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, 0.0), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, -step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, step.y), ref_z);
+        let center = textureSampleCompareLevel(shadow, compare, uv, ref_z);
+        vis = corners * 0.07490636 + edges * 0.1235955 + center * 0.2059925;
     }
-    let ref_z = max(p.z - 0.001, 0.0);
-    let step = 1.0 / vec2f(textureDimensions(shadow));
-    let corners = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, step.y), ref_z)
-        + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, step.y), ref_z)
-        + textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, -step.y), ref_z)
-        + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, -step.y), ref_z);
-    let edges = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, 0.0), ref_z)
-        + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, 0.0), ref_z)
-        + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, -step.y), ref_z)
-        + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, step.y), ref_z);
-    let center = textureSampleCompareLevel(shadow, compare, uv, ref_z);
-    return corners * 0.07490636 + edges * 0.1235955 + center * 0.2059925;
+    let inv_s = frame.cloud_params.x;
+    if inv_s > 0.0 {
+        let uv1 = world.xy * inv_s + frame.cloud_dirs.xy * (frame.cloud_params.y * inv_s * frame.time.x);
+        let uv2 = world.xy * inv_s + frame.cloud_dirs.zw * (frame.cloud_params.z * inv_s * frame.time.x);
+        let c1 = textureSampleLevel(clouds, repeat_sampler, uv1, 0u, 0.0).r;
+        let c2 = textureSampleLevel(clouds, repeat_sampler, uv2, 0u, 0.0).g;
+        vis *= saturate(min(c1, c2));
+    }
+    return vis;
 }
 
 // Two half-cycles of authored world flow with uniform-control-flow gradients.

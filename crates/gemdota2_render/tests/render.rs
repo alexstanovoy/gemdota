@@ -2443,6 +2443,7 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
         tint: [1.0; 3],
         secondary: [0.0; 3],
         normal: None,
+        specular: None,
         offset: [0.0; 2],
         scroll: [0.0; 2],
     };
@@ -4645,7 +4646,10 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
     view.eye = [0, 0, 1200 * UNIT];
     view.environment = Some(base_env);
     renderer.draw(view, &target).unwrap();
-    let near_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0..3].to_vec();
+    let near_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0..3]
+        .to_vec();
     assert!(
         near_px[0] > 180 && near_px[2] == 0,
         "at stock 1200 camera distance ground must remain fog-free red: {near_px:?}"
@@ -4654,7 +4658,10 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
     // 2. Zoomed out to 2000 WITHOUT camera_distance offset -> heavy blue fog.
     view.eye = [0, 0, 2000 * UNIT];
     renderer.draw(view, &target).unwrap();
-    let unoffset_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0..3].to_vec();
+    let unoffset_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0..3]
+        .to_vec();
     assert!(
         unoffset_px[2] > 100 && unoffset_px[0] < near_px[0],
         "without camera_distance offset, distance=2000 must inject blue fog: {unoffset_px:?}"
@@ -4666,7 +4673,10 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
         ..base_env
     });
     renderer.draw(view, &target).unwrap();
-    let offset_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0..3].to_vec();
+    let offset_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0..3]
+        .to_vec();
     assert_eq!(
         offset_px, near_px,
         "camera_distance=2000 must offset fog range and preserve exact ground contrast"
@@ -4680,7 +4690,10 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
         ..base_env
     });
     renderer.draw(view, &target).unwrap();
-    let capped_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0..3].to_vec();
+    let capped_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0..3]
+        .to_vec();
     assert!(
         capped_px[0] > 120 && capped_px[2] > 60 && capped_px[2] < 200,
         "fog_max_density=0.25 must cap fog blend instead of reaching 100% blue: {capped_px:?}"
@@ -5085,9 +5098,7 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
         for x in 2..14 {
             let p = &neutral.color[4 * (y * 32 + x)..][..3];
             let score = i32::from(p[1]) - i32::from(p[0].max(p[2]));
-            if score > 40
-                && reflected_green_coords.is_none_or(|(_, _, _, best)| score > best)
-            {
+            if score > 40 && reflected_green_coords.is_none_or(|(_, _, _, best)| score > best) {
                 reflected_green_coords = Some((x, y, [p[0], p[1], p[2]], score));
             }
         }
@@ -5098,11 +5109,9 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
             }
         }
     }
-    let (gx, gy, g_px, _) = reflected_green_coords.expect(
-        "left river must reflect green overhanging canopy silhouette above water_z=0",
-    );
-    let (_sx, _sy, s_px) =
-        reflected_sky_coords.expect("right river must reflect blue sky cubemap");
+    let (gx, gy, g_px, _) = reflected_green_coords
+        .expect("left river must reflect green overhanging canopy silhouette above water_z=0");
+    let (_sx, _sy, s_px) = reflected_sky_coords.expect("right river must reflect blue sky cubemap");
     assert_eq!(
         g_px[0], 0,
         "submerged red riverbed (z=-60 < water_z) must be clipped out of reflection: {g_px:?}"
@@ -5121,10 +5130,7 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
     let dire_tinted = pollster::block_on(renderer.snapshot(&output)).unwrap();
     let g_dire = &dire_tinted.color[4 * (gy * 32 + gx)..][..3];
     assert!(
-        g_dire
-            .iter()
-            .zip(g_px)
-            .all(|(a, b)| a.abs_diff(b) <= 1),
+        g_dire.iter().zip(g_px).all(|(a, b)| a.abs_diff(b) <= 1),
         "mirrored scene reflection must not track Dire sky_tint (no bogus water*sky_tint): neutral={g_px:?} dire={g_dire:?}"
     );
 }
@@ -5152,8 +5158,8 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
         tint: [0.9, 0.9, 0.9, 1.0],
         ..unlit(0)
     };
-    let make_water_mat = |fresnel: bool, force_override: bool, override_val: f32, glint_power: f32| {
-        Material {
+    let make_water_mat =
+        |fresnel: bool, force_override: bool, override_val: f32, glint_power: f32| Material {
             surface: Surface::Water,
             blend: Blend::Opaque,
             casts_shadow: false,
@@ -5199,8 +5205,7 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
                 fog_override_max: override_val,
             }),
             ..unlit(0)
-        }
-    };
+        };
     let bed_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, -1.0);
     let water_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
     let indices = [0u32, 1, 2, 0, 2, 3];
@@ -5325,7 +5330,10 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
     )
     .unwrap();
     renderer.draw(view, &target).unwrap();
-    let shallow = pollster::block_on(renderer.snapshot(&output)).unwrap().color[center..center + 3].to_vec();
+    let shallow = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
 
     // 2. Shallow water WITH F_FORCE_FOG_OVERRIDE=0.6 (F_FRESNEL=0) -> darker body + 0.15 cyan reflection.
     apply(
@@ -5338,8 +5346,10 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
     )
     .unwrap();
     renderer.draw(view, &target).unwrap();
-    let override_no_fresnel =
-        pollster::block_on(renderer.snapshot(&output)).unwrap().color[center..center + 3].to_vec();
+    let override_no_fresnel = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
 
     // 3. Same WITH F_FRESNEL=1 -> stronger grazing cyan reflection (higher B/G, lower red body).
     apply(
@@ -5352,8 +5362,10 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
     )
     .unwrap();
     renderer.draw(view, &target).unwrap();
-    let override_fresnel =
-        pollster::block_on(renderer.snapshot(&output)).unwrap().color[center..center + 3].to_vec();
+    let override_fresnel = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
 
     assert!(
         shallow[0] > override_no_fresnel[0] + 40,
@@ -5363,5 +5375,758 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
         override_fresnel[2] > override_no_fresnel[2] + 10
             && override_fresnel[0] + 20 < override_no_fresnel[0],
         "F_FRESNEL=1 at grazing angle must boost cyan sky reflection and attenuate body vs F_FRESNEL=0: no_fresnel={override_no_fresnel:?} fresnel={override_fresnel:?}"
+    );
+}
+
+#[test]
+fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
+    use glam::Vec3;
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let dark_albedo = [60u8, 60, 60, 255];
+    let spec_zero = [0u8, 0, 0, 255];
+    let spec_full = [255u8, 0, 0, 255];
+    // 2x2 stripe texture: left half red, right half blue, to verify F_WORLDSPACE_UVS pivot shift.
+    let stripe_bytes = [
+        255u8, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255,
+    ];
+    let pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dark_albedo,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8Unorm,
+            data: &spec_zero,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8Unorm,
+            data: &spec_full,
+        },
+        Page {
+            size: [2, 2],
+            display: [2, 2],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &stripe_bytes,
+        },
+    ];
+    let make_layer = |color_page: u32, spec_page: Option<u32>, scale: f32| Layer {
+        color: Image {
+            page: PageId::new(color_page),
+            layer: 0,
+        },
+        ycocg: false,
+        scale,
+        rotation_degrees: 0.0,
+        tint: [1.0; 3],
+        secondary: [1.0; 3],
+        normal: None,
+        specular: spec_page.map(|p| Image {
+            page: PageId::new(p),
+            layer: 0,
+        }),
+        offset: [0.0; 2],
+        scroll: [0.0; 2],
+    };
+    let make_mb = |color_page: u32, spec_page: u32, worldspace_uvs: bool, scale: f32| Material {
+        surface: Surface::MultiBlend,
+        specular: [1.5, 1.5, 1.5],
+        exponent: 0.0, // falls back to Environment::specular_power (28.0)
+        worldspace_uvs,
+        terrain: Some([
+            make_layer(color_page, Some(spec_page), scale),
+            make_layer(color_page, Some(spec_page), scale),
+            make_layer(color_page, Some(spec_page), scale),
+            make_layer(color_page, Some(spec_page), scale),
+        ]),
+        ..Material::unlit(Image {
+            page: PageId::new(color_page),
+            layer: 0,
+        })
+    };
+    let make_v = |x: i32, y: i32, uv: [f32; 2]| Vertex {
+        position: [x * UNIT, y * UNIT, 0],
+        normal: [0.0, 0.0, 1.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv,
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [0.0, 0.0, 0.0, 0.0],
+        softness: [0.5; 4],
+        paint: [1.0; 4],
+    };
+    let make_quad = |x0: i32, x1: i32| -> [Vertex; 4] {
+        [
+            make_v(x0, -100, [0.4, 0.4]),
+            make_v(x1, -100, [0.4, 0.4]),
+            make_v(x1, 100, [0.4, 0.4]),
+            make_v(x0, 100, [0.4, 0.4]),
+        ]
+    };
+    let left_verts = make_quad(-100, 0);
+    let right_verts = make_quad(0, 100);
+    let indices = [0u32, 1, 2, 0, 2, 3];
+    let materials = [
+        make_mb(0, 1, false, 1.0), // 0: spec = 0
+        make_mb(0, 2, false, 1.0), // 1: spec = 1
+        make_mb(3, 1, false, 1.5), // 2: scaled around (0.5, 0.5) -> u=0.35 (red)
+        make_mb(3, 1, true, 1.5),  // 3: scaled around (0.0, 0.0) -> u=0.60 (blue)
+    ];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(0),
+                vertices: &left_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(1),
+                vertices: &right_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(2),
+                vertices: &left_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(3),
+                vertices: &right_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+    ];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &pages,
+        materials: &materials,
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mut view = camera();
+    view.view_projection =
+        (glam::camera::rh::proj::directx::orthographic(-100.0, 100.0, -100.0, 100.0, 1.0, 400.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, 0.0, 200.0),
+                Vec3::ZERO,
+                Vec3::Y,
+            ))
+        .to_cols_array_2d();
+    view.eye = [0, 0, 200 * UNIT];
+    view.light_direction = [0.0, 0.0, 1.0];
+    view.sun = [0.15, 0.15, 0.15];
+    view.ambient = [0.05, 0.05, 0.05];
+    view.environment = Some(Environment {
+        specular: [2.0, 2.0, 2.0],
+        specular_direction: [0.0, 0.0, 1.0],
+        specular_power: 28.0,
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    });
+    let mid = |m: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: 1,
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(mid(0), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(1), instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let snap = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let left_px = &snap[4 * (8 * 16 + 4)..][..3];
+    let right_px = &snap[4 * (8 * 16 + 12)..][..3];
+    assert!(
+        right_px[0] > left_px[0] + 80,
+        "multiblend g_tSpecular0 must produce bright specular lobe on right quad: left={left_px:?} right={right_px:?}"
+    );
+
+    // Swap to UV rotation pivot comparison: F_WORLDSPACE_UVS=0 vs F_WORLDSPACE_UVS=1 at uv=(0.25, 0.25), rot=90°.
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(mid(0)),
+            Delta::Despawn(mid(1)),
+            Delta::Spawn(mid(2), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(3), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    view.sun = [1.0, 1.0, 1.0];
+    renderer.draw(view, &target).unwrap();
+    let uv_snap = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let non_ws = &uv_snap[4 * (8 * 16 + 4)..][..3];
+    let ws = &uv_snap[4 * (8 * 16 + 12)..][..3];
+    assert_ne!(
+        non_ws, ws,
+        "F_WORLDSPACE_UVS=1 must pivot rotation around (0,0) instead of (0.5,0.5): non_ws={non_ws:?} ws={ws:?}"
+    );
+}
+
+#[test]
+fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministically() {
+    use glam::Vec3;
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([32, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let gray = [140u8, 140, 140, 255];
+    // 4x1 cloud shadow texture: first 2 texels dark (25), last 2 bright (255).
+    let cloud_bytes = [
+        25u8, 25, 25, 255, 25, 25, 25, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    ];
+    let pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &gray,
+        },
+        Page {
+            size: [4, 1],
+            display: [4, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8Unorm,
+            data: &cloud_bytes,
+        },
+    ];
+    let floor_mat = Material {
+        surface: Surface::GlobalLit,
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+    let make_v = |x: i32, y: i32, uv: [f32; 2]| Vertex {
+        position: [x * UNIT, y * UNIT, 0],
+        normal: [0.0, 0.0, 1.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv,
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [1.0, 0.0, 0.0, 0.0],
+        softness: [0.5; 4],
+        paint: [1.0; 4],
+    };
+    let verts = [
+        make_v(-200, -100, [0.0, 0.0]),
+        make_v(200, -100, [1.0, 0.0]),
+        make_v(200, 100, [1.0, 1.0]),
+        make_v(-200, 100, [0.0, 1.0]),
+    ];
+    let indices = [0u32, 1, 2, 0, 2, 3];
+    let models = [Model {
+        capacity: 1,
+        bones: 1,
+        parts: &[Part {
+            material: MaterialId::new(0),
+            vertices: &verts,
+            indices: &indices,
+            near: 0,
+            far: None,
+        }],
+    }];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &pages,
+        materials: &[floor_mat],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    renderer
+        .set_world_cloud_texture(Some(PageId::new(1)))
+        .unwrap();
+
+    let id = InstanceId {
+        model: ModelId::new(0),
+        slot: 0,
+        generation: 1,
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(id, instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+
+    let mut view = camera();
+    view.view_projection =
+        (glam::camera::rh::proj::directx::orthographic(-200.0, 200.0, -100.0, 100.0, 1.0, 400.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, 0.0, 200.0),
+                Vec3::ZERO,
+                Vec3::Y,
+            ))
+        .to_cols_array_2d();
+    view.eye = [0, 0, 200 * UNIT];
+    view.light_direction = [0.0, 0.0, 1.0];
+    view.sun = [1.6, 1.6, 1.6];
+    view.ambient = [0.02, 0.02, 0.02];
+    view.environment = Some(Environment {
+        cloud_scale: 400.0,
+        cloud1_dir_speed: [1.0, 0.0, 200.0],
+        cloud2_dir_speed: [1.0, 0.0, 200.0],
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    });
+
+    // Cloud shadow at t=0 vs t=1.0s (half period = 200u shift on 400u scale): dark/bright halves swap!
+    renderer.draw_at(view, GameMicros::new(0), &target).unwrap();
+    let t0 = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    renderer
+        .draw_at(view, GameMicros::new(1_000_000), &target)
+        .unwrap();
+    let t1 = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    renderer.draw_at(view, GameMicros::new(0), &target).unwrap();
+    let t0_repeat = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    assert_eq!(
+        t0, t0_repeat,
+        "cloud shadow animation must be bit-exact on repeat"
+    );
+    let px = |buf: &[u8], x: usize| buf[4 * (8 * 32 + x)];
+    assert!(
+        px(&t0, 8) > px(&t0, 24) + 60,
+        "cloud shadow band should darken right half at t=0: left={} right={}",
+        px(&t0, 8),
+        px(&t0, 24)
+    );
+    assert!(
+        px(&t1, 24) > px(&t1, 8) + 60,
+        "advancing GameMicros must scroll cloud shadow across world: left={} right={}",
+        px(&t1, 8),
+        px(&t1, 24)
+    );
+
+    // Local point light under dim night ambient: warm localized glow inside radius, zero outside.
+    view.sun = [0.02, 0.02, 0.02];
+    view.environment = Some(Environment {
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    });
+    renderer.set_point_lights(&[]).unwrap();
+    renderer.draw(view, &target).unwrap();
+    let no_pl = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+
+    renderer
+        .set_point_lights(&[PointLightDraw {
+            id: 42,
+            origin: [-100.0, 0.0, 24.0],
+            radius: 90.0,
+            color: [3.0, 0.35, 0.25],
+        }])
+        .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let with_pl = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+
+    let near_off = 4 * (8 * 32 + 8); // world x ≈ -100
+    let far_off = 4 * (8 * 32 + 28); // world x ≈ +150 (> radius 90)
+    assert!(
+        with_pl[near_off] > no_pl[near_off] + 60 && with_pl[near_off] > with_pl[near_off + 2] + 50,
+        "local point light must produce warm glow under brazier: before={:?} after={:?}",
+        &no_pl[near_off..near_off + 3],
+        &with_pl[near_off..near_off + 3]
+    );
+    assert_eq!(
+        &with_pl[far_off..far_off + 3],
+        &no_pl[far_off..far_off + 3],
+        "pixels outside point light radius must receive zero light"
+    );
+}
+
+#[test]
+fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match_7029() {
+    use glam::Vec3;
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let mid_gray = [128u8, 128, 128, 255];
+    let green_detail = [0u8, 255, 0, 255];
+    let alpha_quarter = [128u8, 128, 128, 64];
+    let pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &mid_gray,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &green_detail,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &alpha_quarter,
+        },
+    ];
+    let mut renderer = Renderer::new(
+        &device,
+        &queue,
+        config,
+        &Scene {
+            first_sequence: 0,
+            epoch: Epoch::new(10),
+            pages: &pages,
+            materials: &[],
+            models: &[],
+            fog_size: [1, 1],
+            overlay: None,
+        },
+    )
+    .unwrap();
+
+    // Admit two distinct cubemaps: exterior orange [255, 80, 0] and interior blue [0, 80, 255].
+    let ext_cube_bytes = [255u8, 80, 0, 255].repeat(6);
+    let int_cube_bytes = [0u8, 80, 255, 255].repeat(6);
+    let ext_cube = renderer
+        .admit_cube_page(
+            ResidencyKey::from_tagged(b"test.cube.ext", b"1"),
+            None,
+            &Page {
+                size: [1, 1],
+                display: [1, 1],
+                layers: 6,
+                mips: 1,
+                format: PageFormat::Rgba8UnormSrgb,
+                data: &ext_cube_bytes,
+            },
+        )
+        .unwrap();
+    let int_cube = renderer
+        .admit_cube_page(
+            ResidencyKey::from_tagged(b"test.cube.int", b"1"),
+            None,
+            &Page {
+                size: [1, 1],
+                display: [1, 1],
+                layers: 6,
+                mips: 1,
+                format: PageFormat::Rgba8UnormSrgb,
+                data: &int_cube_bytes,
+            },
+        )
+        .unwrap();
+
+    let make_v = |x: i32, y: i32, uv: [f32; 2]| Vertex {
+        position: [x * UNIT, y * UNIT, 0],
+        normal: [0.0, 0.0, 1.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv,
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [1.0, 0.0, 0.0, 0.0],
+        softness: [0.5; 4],
+        paint: [1.0; 4],
+    };
+    let quad = [
+        make_v(-100, -100, [0.0, 0.0]),
+        make_v(100, -100, [1.0, 0.0]),
+        make_v(100, 100, [1.0, 1.0]),
+        make_v(-100, 100, [0.0, 1.0]),
+    ];
+    let indices = [0u32, 1, 2, 0, 2, 3];
+    let page_mat = |p: u32| {
+        Material::unlit(Image {
+            page: PageId::new(p),
+            layer: 0,
+        })
+    };
+
+    // 1. Hero unscaled ambient_color1 rim tint + F_DETAIL + F_SPECULAR_CUBE_MAP.
+    let hero_rim = renderer
+        .admit_material(
+            ResidencyKey::from_tagged(b"test.mat", b"hero_rim"),
+            Material {
+                surface: Surface::Hero,
+                rim: [2.0, 2.0, 2.0],
+                rim_floor: 1.0,
+                specular_scale: 0.0,
+                ..page_mat(0)
+            },
+        )
+        .unwrap();
+    let hero_detail_cube = renderer
+        .admit_material(
+            ResidencyKey::from_tagged(b"test.mat", b"hero_dc"),
+            Material {
+                surface: Surface::Hero,
+                specular: [1.0, 1.0, 1.0],
+                specular_scale: 0.0,
+                detail: Some(Image {
+                    page: PageId::new(1),
+                    layer: 0,
+                }),
+                detail_params: [1.0, 1.0, 1.0, 1.0],
+                detail_offset_rot_mode: [0.0, 0.0, 0.0, 3.0], // blend mode
+                detail_tint: [1.0, 1.0, 1.0],
+                cube_map_exterior: Some(ext_cube),
+                env_params: [1.0, 1.0, 0.0, 0.0],
+                ..page_mat(0)
+            },
+        )
+        .unwrap();
+    // 2. GlobalLit F_MODULATE_SPECULAR_BY_ALPHA: off vs on.
+    let gl_spec_plain = renderer
+        .admit_material(
+            ResidencyKey::from_tagged(b"test.mat", b"gl_plain"),
+            Material {
+                surface: Surface::GlobalLit,
+                blend: Blend::Alpha,
+                specular: [2.0, 2.0, 2.0],
+                exponent: 0.0,
+                modulate_specular_by_alpha: false,
+                ..page_mat(2)
+            },
+        )
+        .unwrap();
+    let gl_spec_mod = renderer
+        .admit_material(
+            ResidencyKey::from_tagged(b"test.mat", b"gl_mod"),
+            Material {
+                surface: Surface::GlobalLit,
+                blend: Blend::Alpha,
+                specular: [2.0, 2.0, 2.0],
+                exponent: 0.0,
+                modulate_specular_by_alpha: true,
+                ..page_mat(2)
+            },
+        )
+        .unwrap();
+    // 3. Crystal with separate exterior (orange) & interior (blue) cubemaps.
+    let crystal_mat = renderer
+        .admit_material(
+            ResidencyKey::from_tagged(b"test.mat", b"crystal"),
+            Material {
+                surface: Surface::Crystal,
+                tint: [1.0, 1.0, 1.0, 0.66],
+                specular: [0.0, 0.0, 0.0],
+                cube_map_exterior: Some(ext_cube),
+                cube_map_interior: Some(int_cube),
+                env_params: [1.5, 1.5, 2.1, 0.0],
+                ..page_mat(0)
+            },
+        )
+        .unwrap();
+
+    let mut admit_quad_model = |tag: &[u8], mat: MaterialId| {
+        renderer
+            .admit_model(
+                ResidencyKey::from_tagged(b"test.mdl", tag),
+                &Model {
+                    capacity: 1,
+                    bones: 1,
+                    parts: &[Part {
+                        material: mat,
+                        vertices: &quad,
+                        indices: &indices,
+                        near: 0,
+                        far: None,
+                    }],
+                },
+            )
+            .unwrap()
+            .0
+    };
+    let m_hero_rim = admit_quad_model(b"hero_rim", hero_rim);
+    let m_hero_dc = admit_quad_model(b"hero_dc", hero_detail_cube);
+    let m_gl_plain = admit_quad_model(b"gl_plain", gl_spec_plain);
+    let m_gl_mod = admit_quad_model(b"gl_mod", gl_spec_mod);
+    let m_crystal = admit_quad_model(b"crystal", crystal_mat);
+    renderer.prepare().unwrap();
+
+    let grazing_vp =
+        (glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 5.0, 1000.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, -250.0, 45.0),
+                Vec3::ZERO,
+                Vec3::Z,
+            ))
+        .to_cols_array_2d();
+    let headon_vp =
+        (glam::camera::rh::proj::directx::orthographic(-100.0, 100.0, -100.0, 100.0, 1.0, 400.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, 0.0, 200.0),
+                Vec3::ZERO,
+                Vec3::Y,
+            ))
+        .to_cols_array_2d();
+
+    let mut seq = 0u64;
+    let center = 4 * (8 * 16 + 8);
+    let mut render_one = |model: ModelId, view: View| -> [u8; 3] {
+        let id = InstanceId {
+            model,
+            slot: 0,
+            generation: (seq + 1) as u32,
+        };
+        apply(
+            &mut renderer,
+            seq,
+            &[
+                Delta::Spawn(id, instance(0), &[Bone::IDENTITY]),
+                fog(&[255]),
+            ],
+        )
+        .unwrap();
+        seq += 1;
+        renderer.draw(view, &target).unwrap();
+        let px = pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .color;
+        apply(&mut renderer, seq, &[Delta::Despawn(id)]).unwrap();
+        seq += 1;
+        [px[center], px[center + 1], px[center + 2]]
+    };
+
+    // Hero unscaled ambient_color1 rim tint: blue unscaled ambient tints grazing rim blue.
+    let mut v_rim = camera();
+    v_rim.view_projection = grazing_vp;
+    v_rim.eye = [0, -250 * UNIT, 45 * UNIT];
+    v_rim.sun = [0.0, 0.0, 0.0];
+    v_rim.ambient = [0.0, 0.0, 0.0];
+    v_rim.environment = Some(Environment {
+        ambient_unscaled: [0.1, 0.3, 1.0],
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    });
+    let rim_px = render_one(m_hero_rim, v_rim);
+    assert!(
+        rim_px[2] > rim_px[0] + 60,
+        "hero rim light must be tinted by unscaled ambient_color1: rim_px={rim_px:?}"
+    );
+
+    // Hero F_DETAIL (green) + F_SPECULAR_CUBE_MAP (orange): green diffuse + orange env reflection.
+    let mut v_dc = camera();
+    v_dc.view_projection = headon_vp;
+    v_dc.eye = [0, 0, 200 * UNIT];
+    v_dc.light_direction = [0.0, 0.0, 1.0];
+    v_dc.sun = [1.0, 1.0, 1.0];
+    v_dc.ambient = [0.0, 0.0, 0.0];
+    let dc_px = render_one(m_hero_dc, v_dc);
+    assert!(
+        dc_px[1] > 140 && dc_px[0] > 100 && dc_px[2] < 40,
+        "hero F_DETAIL green + orange F_SPECULAR_CUBE_MAP must lift G and R while keeping B low: dc_px={dc_px:?}"
+    );
+
+    // GlobalLit F_MODULATE_SPECULAR_BY_ALPHA: alpha=0.25 reduces specular on gl_mod vs gl_plain.
+    let mut v_gl = v_dc;
+    v_gl.sun = [0.05, 0.05, 0.05];
+    v_gl.environment = Some(Environment {
+        specular: [2.0, 2.0, 2.0],
+        specular_direction: [0.0, 0.0, 1.0],
+        specular_power: 28.0,
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    });
+    let gl_plain_px = render_one(m_gl_plain, v_gl);
+    let gl_mod_px = render_one(m_gl_mod, v_gl);
+    assert!(
+        gl_plain_px[0] > gl_mod_px[0] + 20,
+        "F_MODULATE_SPECULAR_BY_ALPHA must attenuate specular by base alpha: plain={gl_plain_px:?} mod={gl_mod_px:?}"
+    );
+
+    // Crystal: head-on is interior-cubemap blue; grazing Fresnel shifts toward exterior orange!
+    let mut v_cryst_head = v_dc;
+    v_cryst_head.sun = [0.0, 0.0, 0.0];
+    let cryst_head = render_one(m_crystal, v_cryst_head);
+    let mut v_cryst_graze = v_rim;
+    v_cryst_graze.environment = Some(Environment {
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    });
+    let cryst_graze = render_one(m_crystal, v_cryst_graze);
+    assert!(
+        cryst_head[2] > cryst_head[0] + 50 && cryst_graze[0] > cryst_head[0] + 40,
+        "crystal must show blue interior head-on and Fresnel exterior orange at grazing angle: head={cryst_head:?} graze={cryst_graze:?}"
     );
 }

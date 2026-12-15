@@ -136,13 +136,18 @@ impl Targets {
 pub(crate) struct SurfacePass {
     pub scene: BindGroup,
     pub scene_reflect: BindGroup,
+    pub terrain_scene: BindGroup,
+    pub terrain_scene_reflect: BindGroup,
     pub water_scene: BindGroup,
     pub scene_layout: BindGroupLayout,
+    pub terrain_scene_layout: BindGroupLayout,
     water_scene_layout: BindGroupLayout,
     pub repeat_sampler: wgpu::Sampler,
     pub lighting: BindGroup,
+    pub terrain_lighting: BindGroup,
     pub water_lighting: BindGroup,
     light_layout: BindGroupLayout,
+    terrain_light_layout: BindGroupLayout,
     water_light_layout: BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
     compare_sampler: wgpu::Sampler,
@@ -158,8 +163,19 @@ pub(crate) struct Bindings<'a> {
     pub slots: &'a wgpu::Buffer,
     pub bones: &'a wgpu::Buffer,
     pub parameters: &'a wgpu::Buffer,
+    pub point_lights: &'a wgpu::Buffer,
     pub fog: &'a wgpu::Texture,
+    pub clouds: &'a TextureView,
     pub targets: &'a Targets,
+}
+
+pub(crate) struct SceneBuffers<'a> {
+    pub frame: &'a wgpu::Buffer,
+    pub reflect_frame: &'a wgpu::Buffer,
+    pub slots: &'a wgpu::Buffer,
+    pub bones: &'a wgpu::Buffer,
+    pub parameters: &'a wgpu::Buffer,
+    pub point_lights: &'a wgpu::Buffer,
 }
 
 impl SurfacePass {
@@ -172,8 +188,10 @@ impl SurfacePass {
     ) -> Self {
         let device = rd.device();
         let scene_layout = rd.surface_scene_layout.clone();
+        let terrain_scene_layout = rd.terrain_scene_layout.clone();
         let water_scene_layout = rd.water_scene_layout.clone();
         let light_layout = rd.surface_light_layout.clone();
+        let terrain_light_layout = rd.terrain_light_layout.clone();
         let water_light_layout = rd.water_light_layout.clone();
         let repeat_sampler = rd.repeat_sampler.clone();
         let scene = Surface0 {
@@ -181,6 +199,7 @@ impl SurfacePass {
             slots: inputs.slots,
             bones: inputs.bones,
             materials: inputs.parameters,
+            point_lights: inputs.point_lights,
             repeat_sampler: &repeat_sampler,
         }
         .bind(device, &scene_layout);
@@ -189,9 +208,28 @@ impl SurfacePass {
             slots: inputs.slots,
             bones: inputs.bones,
             materials: inputs.parameters,
+            point_lights: inputs.point_lights,
             repeat_sampler: &repeat_sampler,
         }
         .bind(device, &scene_layout);
+        let terrain_scene = Terrain0 {
+            frame: inputs.frame,
+            slots: inputs.slots,
+            bones: inputs.bones,
+            materials: inputs.parameters,
+            point_lights: inputs.point_lights,
+            repeat_sampler: &repeat_sampler,
+        }
+        .bind(device, &terrain_scene_layout);
+        let terrain_scene_reflect = Terrain0 {
+            frame: inputs.reflect_frame,
+            slots: inputs.slots,
+            bones: inputs.bones,
+            materials: inputs.parameters,
+            point_lights: inputs.point_lights,
+            repeat_sampler: &repeat_sampler,
+        }
+        .bind(device, &terrain_scene_layout);
         let water_scene = Water0 {
             frame: inputs.frame,
             slots: inputs.slots,
@@ -207,8 +245,15 @@ impl SurfacePass {
             clamp_sampler: &clamp_sampler,
             shadow: &inputs.targets.shadow,
             compare: &compare_sampler,
+            clouds: inputs.clouds,
         }
         .bind(device, &light_layout);
+        let terrain_lighting = Terrain2 {
+            shadow: &inputs.targets.shadow,
+            clouds: inputs.clouds,
+            compare: &compare_sampler,
+        }
+        .bind(device, &terrain_light_layout);
         let water_lighting = Water2 {
             shadow: &inputs.targets.shadow,
             background: &inputs.targets.background,
@@ -216,18 +261,24 @@ impl SurfacePass {
             reflection_map: &inputs.targets.reflection,
             clamp_sampler: &clamp_sampler,
             compare: &compare_sampler,
+            clouds: inputs.clouds,
         }
         .bind(device, &water_light_layout);
         let mut pass = Self {
             scene,
             scene_reflect,
+            terrain_scene,
+            terrain_scene_reflect,
             water_scene,
             scene_layout,
+            terrain_scene_layout,
             water_scene_layout,
             repeat_sampler,
             lighting,
+            terrain_lighting,
             water_lighting,
             light_layout,
+            terrain_light_layout,
             water_light_layout,
             clamp_sampler,
             compare_sampler,
@@ -240,9 +291,18 @@ impl SurfacePass {
         pass
     }
 
-    pub fn bind_material(rd: &RenderDevice, pages: &[TextureView], m: &Material) -> BindGroup {
+    pub fn bind_material(
+        rd: &RenderDevice,
+        pages: &[TextureView],
+        cubes: &[TextureView],
+        m: &Material,
+    ) -> BindGroup {
         let view =
             |image: Option<crate::Image>| &pages[image.unwrap_or(m.color).page.get() as usize];
+        let cube = |id: Option<crate::CubePageId>| -> &TextureView {
+            id.and_then(|c| cubes.get(c.get() as usize))
+                .unwrap_or(&rd.white_cube)
+        };
         if m.surface == Surface::Water {
             return Water1 {
                 flow_tex: view(Some(m.color)),
@@ -251,35 +311,56 @@ impl SurfacePass {
             }
             .bind(rd.device(), &rd.water_page_layout);
         }
-        let normal = |i: usize| m.terrain.and_then(|l| l[i].normal).map(|n| n.0);
+        if m.surface == Surface::MultiBlend {
+            let color = |i: usize| m.terrain.map(|l| l[i].color);
+            let normal = |i: usize| m.terrain.and_then(|l| l[i].normal).map(|n| n.0);
+            let spec = |i: usize| m.terrain.and_then(|l| l[i].specular);
+            return Terrain1 {
+                color0: view(Some(m.color)),
+                color1: view(color(1)),
+                color2: view(color(2)),
+                color3: view(color(3)),
+                normal0: view(normal(0)),
+                normal1: view(normal(1)),
+                normal2: view(normal(2)),
+                normal3: view(normal(3)),
+                spec0: view(spec(0)),
+                spec1: view(spec(1)),
+                spec2: view(spec(2)),
+                spec3: view(spec(3)),
+                tint_mask: view(m.masks[0]),
+            }
+            .bind(rd.device(), &rd.terrain_page_layout);
+        }
         Surface1 {
             colors: view(Some(m.color)),
-            layer_one: view(m.terrain.map(|l| l[1].color)),
-            layer_two: view(m.terrain.map(|l| l[2].color)),
-            layer_three: view(m.terrain.map(|l| l[3].color)),
-            normals: view(normal(0).or(m.normal.map(|n| n.0))),
+            normals: view(m.normal.map(|n| n.0)),
             mask_one: view(m.masks[0]),
-            mask_two: view(normal(1).or(m.masks[1])),
-            fresnel_warp: view(normal(2).or(m.fresnel).or(m.scroll_mask)),
-            diffuse_warp: view(normal(3).or(m.diffuse_warp)),
+            mask_two: view(m.masks[1]),
+            fresnel_warp: view(m.fresnel.or(m.scroll_mask)),
+            diffuse_warp: view(m.diffuse_warp),
+            detail_tex: view(m.detail),
+            cube_ext: cube(m.cube_map_exterior),
+            cube_int: cube(m.cube_map_interior),
         }
         .bind(rd.device(), &rd.surface_page_layout)
     }
 
-    pub fn rebind_scene(
-        &mut self,
-        device: &Device,
-        frame: &wgpu::Buffer,
-        reflect_frame: &wgpu::Buffer,
-        slots: &wgpu::Buffer,
-        bones: &wgpu::Buffer,
-        parameters: &wgpu::Buffer,
-    ) {
+    pub fn rebind_scene(&mut self, device: &Device, buffers: SceneBuffers<'_>) {
+        let SceneBuffers {
+            frame,
+            reflect_frame,
+            slots,
+            bones,
+            parameters,
+            point_lights,
+        } = buffers;
         self.scene = Surface0 {
             frame,
             slots,
             bones,
             materials: parameters,
+            point_lights,
             repeat_sampler: &self.repeat_sampler,
         }
         .bind(device, &self.scene_layout);
@@ -288,9 +369,28 @@ impl SurfacePass {
             slots,
             bones,
             materials: parameters,
+            point_lights,
             repeat_sampler: &self.repeat_sampler,
         }
         .bind(device, &self.scene_layout);
+        self.terrain_scene = Terrain0 {
+            frame,
+            slots,
+            bones,
+            materials: parameters,
+            point_lights,
+            repeat_sampler: &self.repeat_sampler,
+        }
+        .bind(device, &self.terrain_scene_layout);
+        self.terrain_scene_reflect = Terrain0 {
+            frame: reflect_frame,
+            slots,
+            bones,
+            materials: parameters,
+            point_lights,
+            repeat_sampler: &self.repeat_sampler,
+        }
+        .bind(device, &self.terrain_scene_layout);
         self.water_scene = Water0 {
             frame,
             slots,
@@ -317,9 +417,21 @@ impl SurfacePass {
             .map(|entry| {
                 let material = materials[entry.bucket.material as usize];
                 let shadow = entry.bucket.plane_base != 0;
-                let water = material.surface == Surface::Water;
+                let kind = match material.surface {
+                    Surface::Water => 1u8,
+                    Surface::MultiBlend => 2u8,
+                    _ => 0u8,
+                };
                 let family = entry.vertex_family;
-                let key = (shadow, water, material.blend, material.double_sided, family);
+                let overlay_bias = !shadow && material.overlay_bias;
+                let key = (
+                    shadow,
+                    kind,
+                    material.blend,
+                    material.double_sided,
+                    family,
+                    overlay_bias,
+                );
                 if let Some(index) = keys.iter().position(|&other| key == other) {
                     return index;
                 }
@@ -337,8 +449,14 @@ impl SurfacePass {
                 if shadow || material.surface == Surface::Water || material.blend != Blend::Opaque {
                     return None;
                 }
+                let is_terrain = material.surface == Surface::MultiBlend;
                 let family = entry.vertex_family;
-                let key = (material.double_sided, family);
+                let key = (
+                    is_terrain,
+                    material.double_sided,
+                    family,
+                    material.overlay_bias,
+                );
                 if let Some(index) = reflect_keys.iter().position(|&other| key == other) {
                     return Some(index);
                 }
@@ -350,14 +468,27 @@ impl SurfacePass {
             .collect();
     }
 
-    pub fn rebind_targets(&mut self, device: &Device, fog: &wgpu::Texture, targets: &Targets) {
+    pub fn rebind_targets(
+        &mut self,
+        device: &Device,
+        fog: &wgpu::Texture,
+        clouds: &TextureView,
+        targets: &Targets,
+    ) {
         self.lighting = Surface2 {
             sight: &fog.create_view(&Default::default()),
             clamp_sampler: &self.clamp_sampler,
             shadow: &targets.shadow,
             compare: &self.compare_sampler,
+            clouds,
         }
         .bind(device, &self.light_layout);
+        self.terrain_lighting = Terrain2 {
+            shadow: &targets.shadow,
+            clouds,
+            compare: &self.compare_sampler,
+        }
+        .bind(device, &self.terrain_light_layout);
         self.water_lighting = Water2 {
             shadow: &targets.shadow,
             background: &targets.background,
@@ -365,6 +496,7 @@ impl SurfacePass {
             reflection_map: &targets.reflection,
             clamp_sampler: &self.clamp_sampler,
             compare: &self.compare_sampler,
+            clouds,
         }
         .bind(device, &self.water_light_layout);
     }
@@ -478,7 +610,7 @@ pub(crate) fn create_surface_pipeline(
     let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
         VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
         VertexFamily::Static => (size_of::<GpuStaticVertex>() as u64, &STATIC_VERTEX),
-        VertexFamily::Terrain => (size_of::<GpuTerrainVertex>() as u64, &TERRAIN_VERTEX),
+        VertexFamily::Terrain => (size_of::<GpuTerrainVertex>() as u64, &STATIC_VERTEX),
     };
     let buffers = [
         Some(wgpu::VertexBufferLayout {
@@ -495,10 +627,8 @@ pub(crate) fn create_surface_pipeline(
     let entry_point = match (family, shadow) {
         (VertexFamily::Skinned, true) => "shadow_vertex",
         (VertexFamily::Skinned, false) => "world_vertex",
-        (VertexFamily::Static, true) => "shadow_static_vertex",
-        (VertexFamily::Static, false) => "world_static_vertex",
-        (VertexFamily::Terrain, true) => "shadow_terrain_vertex",
-        (VertexFamily::Terrain, false) => "world_terrain_vertex",
+        (VertexFamily::Static | VertexFamily::Terrain, true) => "shadow_static_vertex",
+        (VertexFamily::Static | VertexFamily::Terrain, false) => "world_static_vertex",
     };
     let skin_const = [("fixed_skin", f64::from(fixed))];
     let constants: &[(&str, f64)] = if family == VertexFamily::Skinned {
@@ -563,6 +693,129 @@ pub(crate) fn create_surface_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: Some(material.blend == Blend::Opaque),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: if shadow {
+                wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 4.5,
+                    clamp: 0.,
+                }
+            } else if material.overlay_bias {
+                wgpu::DepthBiasState {
+                    constant: -2,
+                    slope_scale: -1.0,
+                    clamp: 0.,
+                }
+            } else {
+                Default::default()
+            },
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) fn create_terrain_pipeline(
+    device: &Device,
+    module: &ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    spec: SurfacePipelineSpec,
+) -> RenderPipeline {
+    let SurfacePipelineSpec {
+        material,
+        shadow,
+        fixed,
+        family,
+        mirrored,
+    } = spec;
+    let mut skinned_attrs = VERTEX;
+    skinned_attrs[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
+    skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
+    let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
+        VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
+        VertexFamily::Static => (size_of::<GpuStaticVertex>() as u64, &STATIC_VERTEX),
+        VertexFamily::Terrain => (size_of::<GpuTerrainVertex>() as u64, &TERRAIN_VERTEX),
+    };
+    let buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: stride,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: attrs,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![7 => Uint32x2],
+        }),
+    ];
+    let entry_point = match (family, shadow) {
+        (VertexFamily::Skinned, true) => "terrain_shadow_vertex",
+        (VertexFamily::Skinned, false) => "terrain_vertex",
+        (VertexFamily::Static, true) => "terrain_shadow_static_vertex",
+        (VertexFamily::Static, false) => "terrain_static_vertex",
+        (VertexFamily::Terrain, true) => "terrain_shadow_terrain_vertex",
+        (VertexFamily::Terrain, false) => "terrain_terrain_vertex",
+    };
+    let skin_const = [("fixed_skin", f64::from(fixed))];
+    let constants: &[(&str, f64)] = if family == VertexFamily::Skinned {
+        &skin_const
+    } else {
+        &[]
+    };
+    let main_targets = [Some(color(HDR, Blend::Alpha)), Some(mask(true))];
+    let reflect_targets = [Some(color(HDR, Blend::Alpha))];
+    let frag_entry = if shadow {
+        "terrain_shadow_fragment"
+    } else if mirrored {
+        "terrain_reflect_fragment"
+    } else {
+        "terrain_fragment"
+    };
+    let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
+        &[]
+    } else if mirrored {
+        &reflect_targets
+    } else {
+        &main_targets
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if shadow {
+            "terrain-caster"
+        } else if mirrored {
+            "terrain-reflection"
+        } else {
+            "terrain"
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(entry_point),
+            buffers: &buffers,
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(frag_entry),
+            compilation_options: Default::default(),
+            targets: frag_targets,
+        }),
+        primitive: wgpu::PrimitiveState {
+            front_face: if mirrored {
+                wgpu::FrontFace::Cw
+            } else {
+                wgpu::FrontFace::Ccw
+            },
+            cull_mode: (!material.double_sided).then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
             bias: if shadow {
@@ -717,7 +970,12 @@ impl SkyPass {
         }
     }
 
-    pub fn rebind(&mut self, device: &Device, reflect_frame: &wgpu::Buffer, sky_cube: &TextureView) {
+    pub fn rebind(
+        &mut self,
+        device: &Device,
+        reflect_frame: &wgpu::Buffer,
+        sky_cube: &TextureView,
+    ) {
         self.bind = Sky0 {
             frame: reflect_frame,
             sky_cube,

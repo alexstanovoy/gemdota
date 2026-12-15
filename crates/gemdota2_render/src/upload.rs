@@ -112,6 +112,7 @@ impl<'a> Upload<'a> {
         let mut prop_mats = BTreeSet::<Link<asset::Material>>::new();
         let mut all_mats = BTreeSet::<Link<asset::Material>>::new();
         let mut page_map: Vec<crate::PageId> = Vec::new();
+        let mut cube_map: Vec<crate::CubePageId> = Vec::new();
 
         // 1. Admit non-instanced static / terrain / water WorldChunks directly.
         for &chunk_link in &world.chunks {
@@ -129,7 +130,8 @@ impl<'a> Upload<'a> {
                 stats.dropped_bind_error += 1;
                 continue;
             };
-            let mat_id = self.admit_bound_material(renderer, local_mat, &mut page_map)?;
+            let mat_id =
+                self.admit_bound_material(renderer, local_mat, &mut page_map, &mut cube_map)?;
             let casts_shadow = self.surfaces.material_at(local_mat).casts_shadow;
             let bucket_cost = 1 + usize::from(casts_shadow);
 
@@ -222,7 +224,8 @@ impl<'a> Upload<'a> {
                     ok = false;
                     break;
                 };
-                let mat_id = self.admit_bound_material(renderer, local_mat, &mut page_map)?;
+                let mat_id =
+                    self.admit_bound_material(renderer, local_mat, &mut page_map, &mut cube_map)?;
                 let casts_shadow = self.surfaces.material_at(local_mat).casts_shadow;
                 let converted: Vec<GpuStaticVertex> =
                     verts.iter().copied().map(GpuStaticVertex::from).collect();
@@ -309,7 +312,9 @@ impl<'a> Upload<'a> {
             let fow0 = admit_env_tex(lighting.height_fog_texture0)?;
             let fow1 = admit_env_tex(lighting.height_fog_texture1)?;
             let op = admit_env_tex(lighting.height_fog_opacity_map)?;
+            let cloud = admit_env_tex(lighting.cloud_texture)?;
             renderer.set_world_atmosphere_textures(fow0, fow1, op)?;
+            renderer.set_world_cloud_texture(cloud)?;
         }
         if !offscreen
             && let Some(sky_link) = world.sky
@@ -337,6 +342,7 @@ impl<'a> Upload<'a> {
         renderer: &mut crate::Renderer,
         local_mat: MaterialId,
         page_map: &mut Vec<crate::PageId>,
+        cube_map: &mut Vec<crate::CubePageId>,
     ) -> Result<MaterialId, Error> {
         let page_keys = self.surfaces.page_keys();
         if page_map.len() < page_keys.len() {
@@ -348,10 +354,19 @@ impl<'a> Upload<'a> {
                 page_map.push(id);
             }
         }
+        let cube_keys = self.surfaces.cube_keys();
+        if cube_map.len() < cube_keys.len() {
+            let start = cube_map.len();
+            for (idx, page) in self.surfaces.cube_pages().enumerate().skip(start) {
+                let key = cube_keys[idx];
+                let id = renderer.admit_cube_page(key, Some(key), &page)?;
+                cube_map.push(id);
+            }
+        }
         let mat_keys = self.surfaces.material_keys();
         let idx = local_mat.get() as usize;
         let mat = *self.surfaces.material_at(local_mat);
-        let remapped = crate::resident::remap_material_pages(mat, page_map);
+        let remapped = crate::resident::remap_material_pages(mat, page_map, cube_map);
         renderer.admit_material(mat_keys[idx], remapped)
     }
 
@@ -560,9 +575,16 @@ impl<'a> Upload<'a> {
             let id = renderer.admit_page(key, Some(key), &page)?;
             page_map.push(id);
         }
+        let cube_keys = self.surfaces.cube_keys();
+        let mut cube_map = Vec::with_capacity(cube_keys.len());
+        for (idx, page) in self.surfaces.cube_pages().enumerate() {
+            let key = cube_keys[idx];
+            let id = renderer.admit_cube_page(key, Some(key), &page)?;
+            cube_map.push(id);
+        }
         let mut mat_map = Vec::with_capacity(mat_keys.len());
         for (idx, material) in self.surfaces.materials().enumerate() {
-            let remapped = crate::resident::remap_material_pages(material, &page_map);
+            let remapped = crate::resident::remap_material_pages(material, &page_map, &cube_map);
             let id = renderer.admit_material(mat_keys[idx], remapped)?;
             mat_map.push(id);
         }

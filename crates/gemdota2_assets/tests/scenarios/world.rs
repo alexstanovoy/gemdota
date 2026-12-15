@@ -556,18 +556,24 @@ fn pack_v8_cooked_fields_roundtrip() {
                     && matches!(p.value, gemdota2_assets::material::Value::Int(1))
             });
             if force_override {
-                let min_v = mat.parameters.iter().find_map(|p| match (&*p.name, &p.value) {
-                    ("g_flForceFogOverrideMin", gemdota2_assets::material::Value::Float(v)) => {
-                        Some(*v)
-                    }
-                    _ => None,
-                });
-                let max_v = mat.parameters.iter().find_map(|p| match (&*p.name, &p.value) {
-                    ("g_flForceFogOverrideMax", gemdota2_assets::material::Value::Float(v)) => {
-                        Some(*v)
-                    }
-                    _ => None,
-                });
+                let min_v = mat
+                    .parameters
+                    .iter()
+                    .find_map(|p| match (&*p.name, &p.value) {
+                        ("g_flForceFogOverrideMin", gemdota2_assets::material::Value::Float(v)) => {
+                            Some(*v)
+                        }
+                        _ => None,
+                    });
+                let max_v = mat
+                    .parameters
+                    .iter()
+                    .find_map(|p| match (&*p.name, &p.value) {
+                        ("g_flForceFogOverrideMax", gemdota2_assets::material::Value::Float(v)) => {
+                            Some(*v)
+                        }
+                        _ => None,
+                    });
                 assert!(min_v.is_some_and(|v| (v - 0.275).abs() < 1e-4));
                 assert!(max_v.is_some_and(|v| (v - 0.30).abs() < 1e-4));
                 found_slope_water = true;
@@ -575,7 +581,10 @@ fn pack_v8_cooked_fields_roundtrip() {
         }
     }
     assert!(multiblend_total >= 11 && multiblend_with_spec == multiblend_total);
-    assert!(found_slope_water, "water_generic_000_slope fog override missing");
+    assert!(
+        found_slope_water,
+        "water_generic_000_slope fog override missing"
+    );
 
     std::fs::remove_dir_all(&dir).expect("cleanup temp pack dir");
 }

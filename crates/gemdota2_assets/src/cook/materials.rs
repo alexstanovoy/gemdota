@@ -40,14 +40,8 @@ pub(super) fn read(resource: &Resource<'_>, plan: &mut Plan, class: Class) -> Re
 // parameters are numeric data and must not receive an sRGB transfer.
 fn role(slot: &str) -> Role {
     match slot.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '_') {
-        "g_tColor"
-        | "g_tDetail"
-        | "g_tCubeMap"
-        | "g_tCubeMapExterior"
-        | "g_tCubeMapInterior"
-        | "g_tSkyTexture"
-        | "g_tAlbedo"
-        | "g_tSelfIllum" => Role::Colour,
+        "g_tColor" | "g_tDetail" | "g_tCubeMap" | "g_tCubeMapExterior" | "g_tCubeMapInterior"
+        | "g_tSkyTexture" | "g_tAlbedo" | "g_tSelfIllum" => Role::Colour,
         "g_tNormal" | "g_tDetailNormal" => Role::Normal,
         "g_tDiffuseWarp"
         | "g_tFresnelWarp"

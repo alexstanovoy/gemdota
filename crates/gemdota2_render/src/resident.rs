@@ -9,8 +9,8 @@
 //! canonical `ResidentDrawKey` so GPU command streams and pixels are invariant to
 //! asset/shard arrival order.
 use crate::{
-    Blend, Config, Error, Image, MAX_GEOMETRY_CHUNK_BYTES, Material, MaterialId, Model, ModelId,
-    Page, PageId, ResidencyKey, Surface, VertexFamily,
+    Blend, Config, CubePageId, Error, Image, MAX_GEOMETRY_CHUNK_BYTES, Material, MaterialId, Model,
+    ModelId, Page, PageId, ResidencyKey, Surface, VertexFamily,
     device::{Limits, RenderDevice},
     geometry::{
         GpuStaticVertex, GpuTerrainVertex, MAX_DRAWS, PageMeta, Pool, Stage, bounded,
@@ -294,6 +294,12 @@ pub(crate) struct MaterialTable {
     pub(crate) scrolling: bool,
 }
 
+pub(crate) struct MaterialPages<'a> {
+    pub(crate) metas: &'a [PageMeta],
+    pub(crate) views: &'a [TextureView],
+    pub(crate) cubes: &'a [TextureView],
+}
+
 impl MaterialTable {
     pub(crate) fn new(device: &Device, initial_cap: usize) -> Self {
         let capacity = initial_cap.max(16);
@@ -331,8 +337,7 @@ impl MaterialTable {
         rd: &RenderDevice,
         key: ResidencyKey,
         material: Material,
-        page_metas: &[PageMeta],
-        page_views: &[TextureView],
+        pages: MaterialPages<'_>,
         limits: &Limits,
     ) -> Result<(MaterialId, bool), Error> {
         if let Some(&id) = self.index.get(&key) {
@@ -343,8 +348,8 @@ impl MaterialTable {
             limits.storage_cap(),
             "material table",
         )?;
-        let gpu_mat = pack_material_meta(material, page_metas)?;
-        let bind_group = SurfacePass::bind_material(rd, page_views, &material);
+        let gpu_mat = pack_material_meta(material, pages.metas)?;
+        let bind_group = SurfacePass::bind_material(rd, pages.views, pages.cubes, &material);
         let id = MaterialId::new(self.materials.len() as u32);
         if material
             .terrain
@@ -407,6 +412,7 @@ pub(crate) struct ViewState {
     pub composite: Composite,
     pub has_water: bool,
     pub sky_cube: TextureView,
+    pub cloud_texture: TextureView,
     pub fow_clouds0: TextureView,
     pub fow_clouds1: TextureView,
     pub fog_opacity: TextureView,
@@ -426,6 +432,7 @@ impl ViewState {
         let targets = Targets::new(rd.device(), config, has_water);
         let sight = fog.create_view(&Default::default());
         let sky_cube = rd.white_cube.clone();
+        let cloud_texture = rd.white_2d_array.clone();
         let fow_clouds0 = rd.white_2d_array.clone();
         let fow_clouds1 = rd.white_2d_array.clone();
         let fog_opacity = rd.white_2d_array.clone();
@@ -452,6 +459,7 @@ impl ViewState {
             composite,
             has_water,
             sky_cube,
+            cloud_texture,
             fow_clouds0,
             fow_clouds1,
             fog_opacity,
@@ -531,6 +539,8 @@ pub(crate) struct Resident {
     page_index: BTreeMap<ResidencyKey, PageId>,
     pub(crate) page_views: Vec<TextureView>,
     pub(crate) page_metas: Vec<PageMeta>,
+    cube_index: BTreeMap<ResidencyKey, CubePageId>,
+    pub(crate) cube_views: Vec<TextureView>,
     pub(crate) page_bytes: u64,
     pub(crate) materials: MaterialTable,
     model_index: BTreeMap<ResidencyKey, ModelId>,
@@ -566,6 +576,8 @@ impl Resident {
             page_index: BTreeMap::new(),
             page_views: Vec::new(),
             page_metas: Vec::new(),
+            cube_index: BTreeMap::new(),
+            cube_views: Vec::new(),
             page_bytes: 0,
             materials: MaterialTable::new(device, 16),
             model_index: BTreeMap::new(),
@@ -603,6 +615,11 @@ impl Resident {
     #[must_use]
     pub fn page_id(&self, key: ResidencyKey) -> Option<PageId> {
         self.page_index.get(&key).copied()
+    }
+
+    #[must_use]
+    pub fn cube_page_id(&self, key: ResidencyKey) -> Option<CubePageId> {
+        self.cube_index.get(&key).copied()
     }
 
     #[must_use]
@@ -689,6 +706,26 @@ impl Resident {
         Ok(id)
     }
 
+    pub(crate) fn admit_cube_page(
+        &mut self,
+        rd: &RenderDevice,
+        key: ResidencyKey,
+        cache_key: Option<ResidencyKey>,
+        page: &Page<'_>,
+        limits: &Limits,
+    ) -> Result<CubePageId, Error> {
+        if let Some(&id) = self.cube_index.get(&key) {
+            return Ok(id);
+        }
+        texture::validate_cube_page(page, rd.device(), limits)?;
+        let id = CubePageId::new(self.cube_views.len() as u32);
+        let view = rd.upload_cached_cube_page(cache_key.or(Some(key)), page);
+        self.cube_index.insert(key, id);
+        self.cube_views.push(view);
+        self.page_bytes = self.page_bytes.saturating_add(page.data.len() as u64);
+        Ok(id)
+    }
+
     pub(crate) fn admit_material(
         &mut self,
         rd: &RenderDevice,
@@ -700,8 +737,11 @@ impl Resident {
             rd,
             key,
             material,
-            &self.page_metas,
-            &self.page_views,
+            MaterialPages {
+                metas: &self.page_metas,
+                views: &self.page_views,
+                cubes: &self.cube_views,
+            },
             limits,
         )
     }
@@ -1136,23 +1176,32 @@ impl Resident {
     }
 }
 
-/// Remap every local `PageId` inside `material` through `page_map` into resident `PageId`s.
+/// Remap every local `PageId` and `CubePageId` inside `material` into resident IDs.
 #[must_use]
-pub(crate) fn remap_material_pages(mut material: Material, page_map: &[PageId]) -> Material {
+pub(crate) fn remap_material_pages(
+    mut material: Material,
+    page_map: &[PageId],
+    cube_map: &[CubePageId],
+) -> Material {
     let map_img = |img: Image| Image {
         page: page_map[img.page.get() as usize],
         layer: img.layer,
     };
+    let map_cube = |id: CubePageId| cube_map[id.get() as usize];
     material.color = map_img(material.color);
     material.normal = material.normal.map(|(img, pack)| (map_img(img), pack));
     material.masks = material.masks.map(|m| m.map(map_img));
     material.scroll_mask = material.scroll_mask.map(map_img);
     material.fresnel = material.fresnel.map(map_img);
     material.diffuse_warp = material.diffuse_warp.map(map_img);
+    material.detail = material.detail.map(map_img);
+    material.cube_map_exterior = material.cube_map_exterior.map(map_cube);
+    material.cube_map_interior = material.cube_map_interior.map(map_cube);
     if let Some(ref mut layers) = material.terrain {
         for layer in layers.iter_mut() {
             layer.color = map_img(layer.color);
             layer.normal = layer.normal.map(|(img, pack)| (map_img(img), pack));
+            layer.specular = layer.specular.map(map_img);
         }
     }
     material

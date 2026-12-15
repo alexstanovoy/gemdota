@@ -27,6 +27,12 @@ struct GpuFrame {
     height_fog_scroll: vec4f,
     cloud_params: vec4f,
     cloud_dirs: vec4f,
+    counts: vec4u,
+}
+
+struct GpuPointLight {
+    origin_radius: vec4f,
+    color_pad: vec4f,
 }
 
 struct GpuSlot {
@@ -57,7 +63,14 @@ struct GpuMaterial {
     terrain_secondary:array<vec4f,4>,
     terrain_scroll:array<vec4f,4>,
     terrain_normal:array<vec4f,4>,
+    terrain_spec_uv:array<vec4f,4>,
+    terrain_spec_layers:vec4u,
     hero:vec4f,
+    detail_params:vec4f,
+    detail_uv:vec4f,
+    detail_tint_bump:vec4f,
+    env_params:vec4f,
+    uv_detail:vec4f,
     tint: vec4f,
     secondary_cutoff: vec4f,
     specular_exponent: vec4f,
@@ -71,6 +84,7 @@ struct GpuMaterial {
     lookups: vec4u,
     layers: vec4u,
     flags: vec4u,
+    extra_flags: vec4u,
 }
 
 struct GpuVertex {
@@ -274,4 +288,23 @@ fn srgb_to_linear_rgb(c: vec3f) -> vec3f {
         s / 12.92,
         s <= vec3f(0.04045),
     );
+}
+
+fn point_light_irradiance(world: vec3f, normal: vec3f, pl: GpuPointLight) -> vec3f {
+    let r = pl.origin_radius.w;
+    if r <= 0.0 {
+        return vec3f(0.0);
+    }
+    let delta = pl.origin_radius.xyz - world;
+    let dist_sq = dot(delta, delta);
+    let r_sq = r * r;
+    if dist_sq >= r_sq {
+        return vec3f(0.0);
+    }
+    let dist = sqrt(max(dist_sq, 1e-6));
+    let ndl = saturate(dot(normal, delta / dist));
+    let ratio = dist / r;
+    let win = max(1.0 - ratio * ratio, 0.0);
+    let atten = (win * win) / (1.0 + 4.0 * ratio * ratio);
+    return pl.color_pad.rgb * (ndl * atten);
 }

@@ -457,11 +457,7 @@ fn rgb_to_hsv([r, g, b]: [f64; 3]) -> [f64; 3] {
     } else {
         fmul(60.0, fadd(fdiv(fsub(r, g), d), 4.0))
     };
-    let s = if max_c <= 1e-9 {
-        0.0
-    } else {
-        fdiv(d, max_c)
-    };
+    let s = if max_c <= 1e-9 { 0.0 } else { fdiv(d, max_c) };
     [wrap_360(h), s.clamp(0.0, 1.0), max_c.clamp(0.0, 1.0)]
 }
 

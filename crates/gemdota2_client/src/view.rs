@@ -4,9 +4,9 @@
 use gemdota2_assets::{
     SceneCamera,
     appearance::{Light as PortraitLight, Portrait as CookedPortrait},
-    world::{LightZone, WorldLighting, ZoneShade},
+    world::{LightZone, PointLight, WorldLighting, ZoneShade},
 };
-use gemdota2_draw::{Environment, Sample, View};
+use gemdota2_draw::{Environment, MAX_VISIBLE_POINT_LIGHTS, PointLightDraw, Sample, View};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
 use gemdota2_ui::draw::ScenePanelAttrs;
 use glam::{Mat4, Vec3, Vec4};
@@ -500,6 +500,96 @@ pub fn night_blend(frame: Option<&WorldFrame<'_>>, turn_secs: f32) -> f32 {
     }
     let progress = (1.0 - secs_left / turn_secs).clamp(0.0, 1.0);
     if is_night { 1.0 - progress } else { progress }
+}
+
+/// Frustum-cull cooked `env_deferred_light_client_only` point lights against `camera`,
+/// shift from Source 2 centered map coordinates into active simulation coordinates via
+/// `sim_offset`, sort strictly by canonical `PointLight::id`, and cap at `MAX_VISIBLE_POINT_LIGHTS`.
+#[must_use]
+pub fn select_visible_point_lights(
+    camera: &Camera,
+    lights: &[PointLight],
+    sim_offset: [f32; 2],
+) -> Vec<PointLightDraw> {
+    if lights.is_empty() {
+        return Vec::new();
+    }
+    let vp = projection_matrix(camera).to_cols_array_2d();
+    let row = |r: usize| [vp[0][r], vp[1][r], vp[2][r], vp[3][r]];
+    let w = row(3);
+    let raw_planes = [
+        [
+            w[0] + row(0)[0],
+            w[1] + row(0)[1],
+            w[2] + row(0)[2],
+            w[3] + row(0)[3],
+        ],
+        [
+            w[0] - row(0)[0],
+            w[1] - row(0)[1],
+            w[2] - row(0)[2],
+            w[3] - row(0)[3],
+        ],
+        [
+            w[0] + row(1)[0],
+            w[1] + row(1)[1],
+            w[2] + row(1)[2],
+            w[3] + row(1)[3],
+        ],
+        [
+            w[0] - row(1)[0],
+            w[1] - row(1)[1],
+            w[2] - row(1)[2],
+            w[3] - row(1)[3],
+        ],
+        row(2),
+        [
+            w[0] - row(2)[0],
+            w[1] - row(2)[1],
+            w[2] - row(2)[2],
+            w[3] - row(2)[3],
+        ],
+    ];
+    let planes: [[f32; 4]; 6] = raw_planes.map(|p| {
+        let len = libm::sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if len > 1e-6 && len.is_finite() {
+            let inv = len.recip();
+            [p[0] * inv, p[1] * inv, p[2] * inv, p[3] * inv]
+        } else {
+            [0.0; 4]
+        }
+    });
+    let mut visible: Vec<PointLightDraw> = lights
+        .iter()
+        .filter_map(|light| {
+            if !(light.radius > 0.0 && light.radius.is_finite()) {
+                return None;
+            }
+            let origin = [
+                light.origin[0] + sim_offset[0],
+                light.origin[1] + sim_offset[1],
+                light.origin[2],
+            ];
+            if !origin.iter().all(|v| v.is_finite()) || !light.color.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            for p in &planes {
+                let d = p[0] * origin[0] + p[1] * origin[1] + p[2] * origin[2] + p[3];
+                if d < -light.radius {
+                    return None;
+                }
+            }
+            Some(PointLightDraw {
+                id: light.id,
+                origin,
+                color: light.color,
+                radius: light.radius,
+            })
+        })
+        .collect();
+    visible.sort_by_key(|l| l.id);
+    visible.truncate(MAX_VISIBLE_POINT_LIGHTS);
+    visible
 }
 
 /// Construct a complete `gemdota2_draw::View` aligned with `camera`, ground `focus`,
@@ -1295,5 +1385,48 @@ mod tests {
         let ndc = ground_clip.truncate() / ground_clip.w;
         assert!((-1.0..=1.0).contains(&ndc.x) && (-1.0..=1.0).contains(&ndc.y));
         assert!((0.0..=1.0).contains(&ndc.z));
+    }
+
+    #[test]
+    fn visible_point_lights_frustum_cull_and_stay_shuffle_invariant_in_canonical_id_order() {
+        let cam = Camera::new(
+            WorldPoint::at(Vec2::from_ints(0, -600), Fixed::from_int(1167)),
+            Angle { brads: 16384 },
+            Angle { brads: 54613 },
+            [1280, 720],
+            686,
+        )
+        .unwrap();
+        let forward = vec![
+            PointLight {
+                id: 10,
+                origin: [100.0, 0.0, 128.0],
+                color: [2.0, 0.5, 0.2],
+                radius: 400.0,
+            },
+            PointLight {
+                id: 2,
+                origin: [-100.0, 50.0, 128.0],
+                color: [1.0, 1.0, 0.5],
+                radius: 300.0,
+            },
+            PointLight {
+                id: 1,
+                origin: [9000.0, -9000.0, 128.0],
+                color: [5.0, 5.0, 5.0],
+                radius: 200.0,
+            },
+        ];
+        let mut reversed = forward.clone();
+        reversed.reverse();
+        let a = select_visible_point_lights(&cam, &forward, [0.0, 0.0]);
+        let b = select_visible_point_lights(&cam, &reversed, [0.0, 0.0]);
+        assert_eq!(
+            a, b,
+            "visible point lights must be strictly shuffle-invariant"
+        );
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].id, 2);
+        assert_eq!(a[1].id, 10);
     }
 }

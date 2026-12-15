@@ -1,6 +1,7 @@
 use crate::{
-    Batch, Batching, Config, Epoch, Error, FrameStats, Material, MaterialId, Model, ModelId,
-    Overlay, OverlayPageId, Page, PageId, ResidencyKey, Scene, Timing, VertexFamily, View, cull,
+    Batch, Batching, Config, CubePageId, Epoch, Error, FrameStats, MAX_VISIBLE_POINT_LIGHTS,
+    Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page, PageId, PointLightDraw,
+    ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
     device::{DeviceShared, Limits, RenderDevice},
     geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::*,
@@ -37,6 +38,8 @@ pub struct Renderer {
     offscreen_backgrounds: Vec<Option<OffscreenPortraitBg>>,
     offscreen_particles: Vec<OffscreenParticleBatch>,
     visibility: Visibility,
+    point_lights: Vec<GpuPointLight>,
+    point_lights_dirty: bool,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident_bytes: u64,
@@ -49,6 +52,7 @@ pub struct Renderer {
 pub(crate) struct Buffers {
     pub frame: Buffer,
     pub reflect_frame: Buffer,
+    pub point_lights: Buffer,
     pub slots: Buffer,
     pub slots_cap: u32,
     pub bones: Buffer,
@@ -140,6 +144,12 @@ impl Buffers {
                 "reflection view",
                 size_of::<GpuFrame>() as u64,
                 U::UNIFORM | U::COPY_DST,
+            ),
+            point_lights: storage(
+                device,
+                "point lights",
+                (MAX_VISIBLE_POINT_LIGHTS * size_of::<GpuPointLight>()) as u64,
+                U::STORAGE | U::COPY_DST,
             ),
             slots: table("instances", slots_cap, size_of::<GpuSlot>() as u64),
             slots_cap,
@@ -436,7 +446,9 @@ impl Renderer {
             slots: &buffers.slots,
             bones: &buffers.bones,
             parameters: &resident.materials.buffer,
+            point_lights: &buffers.point_lights,
             fog: &fog,
+            clouds: &view_state.cloud_texture,
             targets: &view_state.targets,
         };
         let surface = SurfacePass::new(
@@ -509,6 +521,8 @@ impl Renderer {
             offscreen_backgrounds: Vec::new(),
             offscreen_particles: Vec::new(),
             visibility,
+            point_lights: Vec::new(),
+            point_lights_dirty: false,
             previous: None,
             frame: 0,
             resident_bytes,
@@ -610,6 +624,28 @@ impl Renderer {
         let id = self
             .resident
             .admit_page(&self.render_device, key, cache_key, page, &limits)?;
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        Ok(id)
+    }
+
+    /// Incrementally admit a 6-face cubemap texture page by content-addressed `ResidencyKey`.
+    pub fn admit_cube_page(
+        &mut self,
+        key: ResidencyKey,
+        cache_key: Option<ResidencyKey>,
+        page: &Page<'_>,
+    ) -> Result<CubePageId, Error> {
+        if let Some(existing) = self.resident.cube_page_id(key) {
+            return Ok(existing);
+        }
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let bytes = page.data.len() as u64;
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let id =
+            self.resident
+                .admit_cube_page(&self.render_device, key, cache_key, page, &limits)?;
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(id)
     }
@@ -795,6 +831,7 @@ impl Renderer {
                 self.surface.rebind_targets(
                     &self.device,
                     &self.state.fog,
+                    &self.view_state.cloud_texture,
                     &self.view_state.targets,
                 );
             }
@@ -818,15 +855,18 @@ impl Renderer {
         if rebind_scene {
             self.surface.rebind_scene(
                 &self.device,
-                &self.buffers.frame,
-                &self.buffers.reflect_frame,
-                &self.buffers.slots,
-                &self.buffers.bones,
-                &self.resident.materials.buffer,
+                crate::pipeline::SceneBuffers {
+                    frame: &self.buffers.frame,
+                    reflect_frame: &self.buffers.reflect_frame,
+                    slots: &self.buffers.slots,
+                    bones: &self.buffers.bones,
+                    parameters: &self.resident.materials.buffer,
+                    point_lights: &self.buffers.point_lights,
+                },
             );
             if let Some(offscreen) = &mut self.offscreen {
                 offscreen.rebind_scene(
-                    &self.device,
+                    &self.render_device,
                     &self.buffers.slots,
                     &self.buffers.bones,
                     &self.resident.materials.buffer,
@@ -872,6 +912,56 @@ impl Renderer {
 
     pub fn set_offscreen_particles(&mut self, batches: Vec<OffscreenParticleBatch>) {
         self.offscreen_particles = batches;
+    }
+
+    /// Set the active visible local deferred point lights (up to `MAX_VISIBLE_POINT_LIGHTS` = 64,
+    /// canonical ascending ID order) for subsequent draws.
+    pub fn set_point_lights(&mut self, lights: &[PointLightDraw]) -> Result<(), Error> {
+        let mut next = Vec::with_capacity(lights.len().min(MAX_VISIBLE_POINT_LIGHTS));
+        for light in lights.iter().take(MAX_VISIBLE_POINT_LIGHTS) {
+            if !light.origin.iter().all(|v| v.is_finite())
+                || !light.color.iter().all(|v| v.is_finite())
+                || !(light.radius > 0.0 && light.radius.is_finite())
+            {
+                return Err(Error::Invalid("point light"));
+            }
+            next.push(GpuPointLight {
+                origin_radius: [
+                    light.origin[0],
+                    light.origin[1],
+                    light.origin[2],
+                    light.radius,
+                ],
+                color_pad: [light.color[0], light.color[1], light.color[2], 0.0],
+            });
+        }
+        if next != self.point_lights {
+            self.point_lights = next;
+            self.point_lights_dirty = true;
+            self.previous = None;
+        }
+        Ok(())
+    }
+
+    /// Bind cooked resident cloud-shadow texture (`light_clouds_00.vtex`) for sun shadow modulation.
+    pub fn set_world_cloud_texture(&mut self, cloud: Option<PageId>) -> Result<(), Error> {
+        self.view_state.cloud_texture = match cloud {
+            Some(id) => self
+                .resident
+                .page_views
+                .get(id.get() as usize)
+                .cloned()
+                .ok_or(Error::Invalid("cloud shadow texture page"))?,
+            None => self.render_device.white_2d_array.clone(),
+        };
+        self.surface.rebind_targets(
+            &self.device,
+            &self.state.fog,
+            &self.view_state.cloud_texture,
+            &self.view_state.targets,
+        );
+        self.previous = None;
+        Ok(())
     }
 
     /// Install a baked `16×16×16` RGBA8 3D color-correction LUT (`cc_global.vcc`) for post-processing.
@@ -952,6 +1042,8 @@ impl Renderer {
         self.offscreen_plan = OffscreenPlan::default();
         self.offscreen_backgrounds.clear();
         self.offscreen_particles.clear();
+        self.point_lights.clear();
+        self.point_lights_dirty = false;
         self.previous = None;
     }
 
@@ -979,6 +1071,8 @@ impl Renderer {
         self.offscreen_plan = OffscreenPlan::default();
         self.offscreen_backgrounds.clear();
         self.offscreen_particles.clear();
+        self.point_lights.clear();
+        self.point_lights_dirty = false;
         self.previous = None;
         self.frame = 0;
         for draw in &mut self.resident.draws {
@@ -990,6 +1084,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.buffers.bones, 0, None);
         encoder.clear_buffer(&self.buffers.visible, 0, None);
+        encoder.clear_buffer(&self.buffers.point_lights, 0, None);
         let removed_overlay_bytes = self.state.reset_for_capture(
             epoch,
             first_sequence,
@@ -1135,8 +1230,12 @@ impl Renderer {
             has_water,
         );
         if has_water {
-            self.surface
-                .rebind_targets(&self.device, &self.state.fog, &self.view_state.targets);
+            self.surface.rebind_targets(
+                &self.device,
+                &self.state.fog,
+                &self.view_state.cloud_texture,
+                &self.view_state.targets,
+            );
         }
         self.previous = None;
         Ok(())
@@ -1336,6 +1435,7 @@ impl Renderer {
         let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
         let mut frame = cull::view_uniform(view, self.config.size, encode)?;
         frame.light[3] = f32::from(self.view_state.has_fow_clouds);
+        frame.counts[0] = self.point_lights.len().min(MAX_VISIBLE_POINT_LIGHTS) as u32;
         let time_secs = wrapped_time_secs(time);
         if self.resident.water.is_some()
             || self.resident.materials.scrolling
@@ -1379,6 +1479,15 @@ impl Renderer {
         let mut uploaded_bytes =
             self.state
                 .flush(&self.queue, &self.buffers.slots, &self.buffers.bones);
+        if self.point_lights_dirty {
+            if !self.point_lights.is_empty() {
+                let bytes = bytemuck::cast_slice(&self.point_lights);
+                self.queue
+                    .write_buffer(&self.buffers.point_lights, 0, bytes);
+                uploaded_bytes += bytes.len() as u64;
+            }
+            self.point_lights_dirty = false;
+        }
         if changed {
             self.queue
                 .write_buffer(&self.buffers.frame, 0, bytemuck::bytes_of(&frame));
@@ -1500,6 +1609,7 @@ impl Renderer {
                     resident: &self.resident,
                     surface: &self.surface,
                     offscreen_lighting: &self.render_device.offscreen_lighting,
+                    offscreen_terrain_lighting: &self.render_device.offscreen_terrain_lighting,
                     time_secs: offscreen_time_secs,
                 };
                 let (d, b) = offscreen.execute_scene_panels(
@@ -1622,19 +1732,10 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        let group0 = if stage == GeometryPass::Water {
-            &self.surface.water_scene
-        } else {
-            &self.surface.scene
-        };
-        pass.set_bind_group(0, group0, &[]);
-        if !shadow {
-            let group2 = if stage == GeometryPass::Water {
-                &self.surface.water_lighting
-            } else {
-                &self.surface.lighting
-            };
-            pass.set_bind_group(2, group2, &[]);
+        let mut bound_terrain: Option<bool> = None;
+        if stage == GeometryPass::Water {
+            pass.set_bind_group(0, &self.surface.water_scene, &[]);
+            pass.set_bind_group(2, &self.surface.water_lighting, &[]);
         }
         let mut calls = 0;
         let mut bound_chunk: Option<(VertexFamily, u16)> = None;
@@ -1646,6 +1747,25 @@ impl Renderer {
             let draw = self.resident.draws[i];
             if self.config.batching == Batching::Direct && draw.instance_count == 0 {
                 continue;
+            }
+            if stage != GeometryPass::Water {
+                let is_terrain = self.resident.materials.materials[bucket.material as usize]
+                    .surface
+                    == Surface::MultiBlend;
+                if bound_terrain != Some(is_terrain) {
+                    if is_terrain {
+                        pass.set_bind_group(0, &self.surface.terrain_scene, &[]);
+                        if !shadow {
+                            pass.set_bind_group(2, &self.surface.terrain_lighting, &[]);
+                        }
+                    } else {
+                        pass.set_bind_group(0, &self.surface.scene, &[]);
+                        if !shadow {
+                            pass.set_bind_group(2, &self.surface.lighting, &[]);
+                        }
+                    }
+                    bound_terrain = Some(is_terrain);
+                }
             }
             let chunk_key = (entry.vertex_family, entry.chunk_index);
             if bound_chunk != Some(chunk_key) {
@@ -1713,8 +1833,7 @@ impl Renderer {
         pass.draw(0..3, 0..1);
         let mut calls = 1u32;
 
-        pass.set_bind_group(0, &self.surface.scene_reflect, &[]);
-        pass.set_bind_group(2, &self.surface.lighting, &[]);
+        let mut bound_terrain: Option<bool> = None;
         let mut bound_chunk: Option<(VertexFamily, u16)> = None;
         let mut pipeline = None;
         let mut material = None;
@@ -1727,6 +1846,18 @@ impl Renderer {
             let draw = self.resident.draws[i];
             if self.config.batching == Batching::Direct && draw.instance_count == 0 {
                 continue;
+            }
+            let is_terrain = self.resident.materials.materials[bucket.material as usize].surface
+                == Surface::MultiBlend;
+            if bound_terrain != Some(is_terrain) {
+                if is_terrain {
+                    pass.set_bind_group(0, &self.surface.terrain_scene_reflect, &[]);
+                    pass.set_bind_group(2, &self.surface.terrain_lighting, &[]);
+                } else {
+                    pass.set_bind_group(0, &self.surface.scene_reflect, &[]);
+                    pass.set_bind_group(2, &self.surface.lighting, &[]);
+                }
+                bound_terrain = Some(is_terrain);
             }
             let chunk_key = (entry.vertex_family, entry.chunk_index);
             if bound_chunk != Some(chunk_key) {
@@ -1867,7 +1998,13 @@ fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
     let bloom_area = u64::from(b[0]) * u64::from(b[1]);
     let r = crate::pipeline::reflection_size(size);
     let refl_area = u64::from(r[0]) * u64::from(r[1]);
-    area * 24 + bloom_area * 16 + if water { area * 12 + refl_area * 12 } else { 24 }
+    area * 24
+        + bloom_area * 16
+        + if water {
+            area * 12 + refl_area * 12
+        } else {
+            24
+        }
 }
 
 fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {

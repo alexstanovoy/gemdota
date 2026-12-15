@@ -217,6 +217,8 @@ pub(crate) fn pack_material_meta(
     let mut terrain_secondary = [[0.; 4]; 4];
     let mut terrain_scroll = [[0.; 4]; 4];
     let mut terrain_normal = [[0.; 4]; 4];
+    let mut terrain_spec_uv = [[0.; 4]; 4];
+    let mut terrain_spec_layers = [0u32; 4];
     if let Some(layers) = material.terrain {
         if material.surface != Surface::MultiBlend || layers[0].color != material.color {
             return Err(Error::Invalid("terrain family"));
@@ -263,8 +265,40 @@ pub(crate) fn pack_material_meta(
                     image.layer as f32,
                 ];
             }
+            if let Some(image) = layer.specular {
+                let spec = pages
+                    .get(image.page.get() as usize)
+                    .ok_or(Error::Invalid("terrain specular page"))?;
+                if spec.format.is_srgb() || image.layer >= spec.layers {
+                    return Err(Error::Invalid("terrain specular layer"));
+                }
+                terrain_spec_uv[i] = [
+                    spec.display[0] as f32 / spec.size[0] as f32,
+                    spec.display[1] as f32 / spec.size[1] as f32,
+                    1.0,
+                    0.0,
+                ];
+                terrain_spec_layers[i] = image.layer;
+            }
             indices[i] = layer.color.layer;
         }
+    }
+    let mut uv_detail = [1.0, 1.0, 0.0, 0.0];
+    let mut detail_layer = 0u32;
+    if let Some(image) = material.detail {
+        let page = pages
+            .get(image.page.get() as usize)
+            .ok_or(Error::Page(image.page, "missing detail page"))?;
+        if image.layer >= page.layers {
+            return Err(Error::Page(image.page, "detail layer range"));
+        }
+        uv_detail = [
+            page.display[0] as f32 / page.size[0] as f32,
+            page.display[1] as f32 / page.size[1] as f32,
+            0.0,
+            0.0,
+        ];
+        detail_layer = image.layer;
     }
     let mut water = [[0.; 4]; 8];
     let mut water_force_override = 0.0_f32;
@@ -324,15 +358,33 @@ pub(crate) fn pack_material_meta(
         .flatten()
         .chain(terrain_secondary.iter().flatten())
         .chain(&hero)
+        .chain(&material.detail_params)
+        .chain(&material.detail_offset_rot_mode)
+        .chain(&material.detail_tint)
+        .chain(&material.env_params)
+        .chain([&material.bump_strength])
         .any(|n| !n.is_finite())
+        || material.bump_strength < 0.0
     {
         return Err(Error::Invalid("material response"));
     }
+    let extra_bits = u32::from(material.worldspace_uvs)
+        | (u32::from(material.modulate_specular_by_alpha) << 1)
+        | (u32::from(material.detail.is_some()) << 2)
+        | (u32::from(material.cube_map_exterior.is_some()) << 3)
+        | (u32::from(material.cube_map_interior.is_some()) << 4);
     Ok(GpuMaterial {
         hero,
+        detail_params: material.detail_params,
+        detail_uv: material.detail_offset_rot_mode,
+        detail_tint_bump: with_w(material.detail_tint, material.bump_strength),
+        env_params: material.env_params,
+        uv_detail,
         terrain_secondary,
         terrain_scroll,
         terrain_normal,
+        terrain_spec_uv,
+        terrain_spec_layers,
         uv_transform,
         terrain_tint,
         indices,
@@ -369,5 +421,6 @@ pub(crate) fn pack_material_meta(
             u32::from(material.masks[0].is_some()),
             u32::from(material.masks[1].is_some()),
         ],
+        extra_flags: [extra_bits, detail_layer, 0, 0],
     })
 }

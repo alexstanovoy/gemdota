@@ -269,6 +269,7 @@ pub(crate) fn view_uniform(
             e.cloud2_dir_speed[0],
             e.cloud2_dir_speed[1],
         ],
+        counts: [0, 0, 0, 0],
         camera: view.view_projection,
         inv_camera: invert_mat4(view.view_projection),
         light_camera: view.light_projection,

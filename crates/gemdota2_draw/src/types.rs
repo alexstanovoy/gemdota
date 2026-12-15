@@ -24,6 +24,7 @@ macro_rules! id {
 id!(ModelId, u32);
 id!(MaterialId, u32);
 id!(PageId, u32);
+id!(CubePageId, u32);
 id!(OverlayPageId, u32);
 id!(Epoch, u64);
 id!(QuadIndex, u32);
@@ -509,6 +510,7 @@ pub enum Surface {
     /// Four consecutive layers of the colour page, weighted by vertex blends.
     MultiBlend,
     Water,
+    Crystal,
 }
 
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
@@ -531,6 +533,7 @@ pub struct Layer {
     pub offset: [f32; 2],
     pub scroll: [f32; 2],
     pub normal: Option<(Image, NormalPacking)>,
+    pub specular: Option<Image>,
     pub ycocg: bool,
 }
 
@@ -588,6 +591,29 @@ pub struct Material {
     pub scroll_mask: Option<Image>,
     /// `[dir_x * speed, dir_y * speed, scroll_mode, alpha_angle_power]` for `global_lit_simple`.
     pub scroll_uv: [f32; 4],
+    /// Normal-map bump scale (`g_flBumpStrength`, default `1.0`).
+    pub bump_strength: f32,
+    /// `multiblend` `F_WORLDSPACE_UVS`: rotate terrain UVs around `(0,0)` rather than `(0.5,0.5)`.
+    pub worldspace_uvs: bool,
+    /// `global_lit_simple` `F_MODULATE_SPECULAR_BY_ALPHA`: scale specular by base texture alpha.
+    pub modulate_specular_by_alpha: bool,
+    /// `global_lit_simple` `F_OVERLAY`: apply negative depth bias to prevent terrain z-fighting.
+    pub overlay_bias: bool,
+    /// `hero` `F_DETAIL` detail texture (`g_tDetail`).
+    pub detail: Option<Image>,
+    /// `hero` `[g_flDetailBlendFactor, g_flDetailBlendToFull, scale_x, scale_y]`.
+    pub detail_params: [f32; 4],
+    /// `hero` `[offset_x, offset_y, rotation_rad, F_DETAIL mode]`.
+    pub detail_offset_rot_mode: [f32; 4],
+    /// `hero` `g_vDetail1ColorTint` (linear RGB).
+    pub detail_tint: [f32; 3],
+    /// `hero` `g_tCubeMap` or `crystal` `g_tCubeMapExterior`.
+    pub cube_map_exterior: Option<CubePageId>,
+    /// `crystal` `g_tCubeMapInterior`.
+    pub cube_map_interior: Option<CubePageId>,
+    /// `hero`: `[cube_scalar, env_blend_to_full, mask_by_metalness, 0.0]`;
+    /// `crystal`: `[cube_scalar_ext, cube_scalar_int, fresnel_exp, fresnel_refl]`.
+    pub env_params: [f32; 4],
     pub tint: [f32; 4],
     pub secondary_tint: [f32; 3],
     pub specular: [f32; 3],
@@ -613,6 +639,17 @@ impl Material {
             masks: [None; 2],
             scroll_mask: None,
             scroll_uv: [0.; 4],
+            bump_strength: 1.0,
+            worldspace_uvs: false,
+            modulate_specular_by_alpha: false,
+            overlay_bias: false,
+            detail: None,
+            detail_params: [0.0, 0.0, 1.0, 1.0],
+            detail_offset_rot_mode: [0.0; 4],
+            detail_tint: [1.0; 3],
+            cube_map_exterior: None,
+            cube_map_interior: None,
+            env_params: [0.0; 4],
             fresnel: None,
             diffuse_warp: None,
             ambient_scale: 1.,
@@ -767,6 +804,20 @@ pub const STOCK_CAMERA_DISTANCE: f32 = 1200.0;
 
 /// Linear regional lighting and atmospheric input. Sight itself is always
 /// the independently projected Delta::Fog mask.
+/// Maximum frustum-culled local deferred point lights (`env_deferred_light_client_only`)
+/// uploaded per frame in canonical ascending light-ID order.
+pub const MAX_VISIBLE_POINT_LIGHTS: usize = 64;
+
+/// One visible local deferred point light in active render/simulation world space.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLightDraw {
+    pub id: u32,
+    pub origin: [f32; 3],
+    pub color: [f32; 3],
+    pub radius: f32,
+}
+
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {

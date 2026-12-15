@@ -44,16 +44,16 @@ pub use animation::WearableMerge;
 pub use device::RenderDevice;
 pub use gemdota2_anim::{Animator, gpu::MAX_BONES as MAX_ANIM_BONES};
 pub use gemdota2_draw::{
-    ActorDraw, Batch, Batching, Blend, BlurPass, Bone, ClipRegion, Config, Delta, DrawError,
-    DrawFrame, DrawKey, DrawPass, Environment, Epoch, Finish, FrameDigest, FrameStats, GameMicros,
-    Gradient, GradientStop, Image, Instance, InstanceId, Layer, MAX_GEOMETRY_CHUNK_BYTES,
-    MAX_OVERLAY_RUNS, MAX_PARTICLE_DRAWS, MAX_SURFACE_BUCKETS, Material, MaterialId, Model,
-    ModelId, NormalPacking, OffscreenPasses, OpacityMask, Overlay, OverlayBlend, OverlayFrame,
-    OverlayImage, OverlayPageId, OverlayShadow, OwnedPage, PORTABLE_MAX_BUFFER_BYTES, Page,
-    PageFormat, PageId, Part, ParticleDraw, ParticleFrame, ParticleRow, ParticleScenePass, Quad,
-    QuadIndex, RadialClip, ResidencyKey, Sample, Scene, ScenePanelPass, SpriteDraw,
-    SpriteOrientation, Style, Surface, Transform, Vertex, VertexFamily, View, Water,
-    overlay as panorama,
+    ActorDraw, Batch, Batching, Blend, BlurPass, Bone, ClipRegion, Config, CubePageId, Delta,
+    DrawError, DrawFrame, DrawKey, DrawPass, Environment, Epoch, Finish, FrameDigest, FrameStats,
+    GameMicros, Gradient, GradientStop, Image, Instance, InstanceId, Layer,
+    MAX_GEOMETRY_CHUNK_BYTES, MAX_OVERLAY_RUNS, MAX_PARTICLE_DRAWS, MAX_SURFACE_BUCKETS,
+    MAX_VISIBLE_POINT_LIGHTS, Material, MaterialId, Model, ModelId, NormalPacking, OffscreenPasses,
+    OpacityMask, Overlay, OverlayBlend, OverlayFrame, OverlayImage, OverlayPageId, OverlayShadow,
+    OwnedPage, PORTABLE_MAX_BUFFER_BYTES, Page, PageFormat, PageId, Part, ParticleDraw,
+    ParticleFrame, ParticleRow, ParticleScenePass, PointLightDraw, Quad, QuadIndex, RadialClip,
+    ResidencyKey, Sample, Scene, ScenePanelPass, SpriteDraw, SpriteOrientation, Style, Surface,
+    Transform, Vertex, VertexFamily, View, Water, overlay as panorama,
 };
 pub use material::texture_page;
 pub use offscreen::{

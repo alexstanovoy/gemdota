@@ -296,7 +296,9 @@ fn literal_scale(input: &heatel::particle::FloatInput, min: f32, max: f32) -> f3
     }
 }
 
-pub fn sprite_renderer_info(renderer: &gemdota2_particles::Renderer) -> Option<SpriteRendererInfo<'_>> {
+pub fn sprite_renderer_info(
+    renderer: &gemdota2_particles::Renderer,
+) -> Option<SpriteRendererInfo<'_>> {
     let heatel::particle::Renderer::Sprites(sprite) = &renderer.class else {
         return None;
     };

@@ -132,6 +132,7 @@ pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,
     pages: Vec<Input<'a>>,
+    cubes: Vec<(Link<Texture>, crate::OwnedPage)>,
     table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
     pub(crate) remaining: usize,
     flow: Option<Link<Texture>>,
@@ -145,6 +146,7 @@ impl<'a> Surfaces<'a> {
             assets,
             remaining: usize::try_from(pack.raw_bytes()).unwrap_or(usize::MAX),
             pages: Vec::new(),
+            cubes: Vec::new(),
             table: Vec::new(),
             flow: None,
         }
@@ -177,13 +179,47 @@ impl<'a> Surfaces<'a> {
         Ok(())
     }
 
-    pub(crate) fn checkpoint(&self) -> (usize, usize, usize) {
-        (self.pages.len(), self.table.len(), self.remaining)
+    pub(crate) fn checkpoint(&self) -> (usize, usize, usize, usize) {
+        (
+            self.pages.len(),
+            self.cubes.len(),
+            self.table.len(),
+            self.remaining,
+        )
     }
-    pub(crate) fn restore(&mut self, checkpoint: (usize, usize, usize)) {
+    pub(crate) fn restore(&mut self, checkpoint: (usize, usize, usize, usize)) {
         self.pages.truncate(checkpoint.0);
-        self.table.truncate(checkpoint.1);
-        self.remaining = checkpoint.2;
+        self.cubes.truncate(checkpoint.1);
+        self.table.truncate(checkpoint.2);
+        self.remaining = checkpoint.3;
+    }
+
+    pub fn cube_pages(&self) -> impl Iterator<Item = Page<'_>> {
+        self.cubes.iter().map(|(_, owned)| owned.as_page())
+    }
+
+    #[must_use]
+    pub fn cube_keys(&self) -> Vec<crate::ResidencyKey> {
+        let graph = self.pack.graph();
+        self.cubes
+            .iter()
+            .map(|(link, _)| {
+                let mut buf = [0u8; 48];
+                buf[..32].copy_from_slice(&graph);
+                buf[32..].copy_from_slice(&link.digest());
+                crate::ResidencyKey::from_tagged(b"render.pack_cube.", &buf)
+            })
+            .collect()
+    }
+
+    pub fn cube(&mut self, link: Link<Texture>) -> Result<crate::CubePageId, Error> {
+        if let Some(i) = self.cubes.iter().position(|(k, _)| *k == link) {
+            return Ok(crate::CubePageId::new(i as u32));
+        }
+        let owned = cube_texture_page(self.pack, self.assets, link)?;
+        self.charge(owned.data.len())?;
+        self.cubes.push((link, owned));
+        Ok(crate::CubePageId::new((self.cubes.len() - 1) as u32))
     }
 
     pub fn pages(&self) -> impl Iterator<Item = Page<'_>> {
@@ -330,6 +366,7 @@ impl<'a> Surfaces<'a> {
             "global_lit_simple" => Surface::GlobalLit,
             "multiblend" | "dota_terrain" => Surface::MultiBlend,
             "water_dota" => Surface::Water,
+            "crystal" => Surface::Crystal,
             _ => return Err(Error::Invalid("unsupported VMAT family")),
         };
         let base = match family {
@@ -401,6 +438,20 @@ impl<'a> Surfaces<'a> {
             m.casts_shadow = false;
         }
         m.normal = texture("g_tNormal")?.map(normal);
+        m.bump_strength = p.scalar("g_flBumpStrength", 1.0).max(0.0);
+        let int_param = |name: &str| {
+            source
+                .parameters
+                .iter()
+                .rev()
+                .find_map(|param| match param.value {
+                    Value::Int(n) if param.name == name => Some(n),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let mut pending_cube_ext: Option<Link<Texture>> = None;
+        let mut pending_cube_int: Option<Link<Texture>> = None;
         match family {
             Surface::Hero => {
                 m.masks = [
@@ -428,26 +479,45 @@ impl<'a> Surfaces<'a> {
                 m.warp_after_shadow = p.enabled("g_bDiffuseWarpApplyShadowsAfterWarp");
                 m.rim = scale("g_vRimLightColor", "g_flRimLightScale");
                 m.emission = scale("g_vSelfIllumTint", "g_flSelfIllumScale");
+                let detail_mode = int_param("F_DETAIL");
+                if detail_mode != 0 {
+                    m.detail = texture("g_tDetail")?.map(|v| v.0);
+                    let d_scale = p.rgb("g_vDetailTexCoordScale", [1.0, 1.0, 0.0]);
+                    let d_off = p.rgb("g_vDetailTexCoordOffset", [0.0, 0.0, 0.0]);
+                    let d_rot = p.scalar("g_flDetailTexCoordRotation", 0.0).to_radians();
+                    m.detail_params = [
+                        p.scalar("g_flDetailBlendFactor", 0.0).max(0.0),
+                        p.scalar("g_flDetailBlendToFull", 0.0).clamp(0.0, 1.0),
+                        d_scale[0],
+                        d_scale[1],
+                    ];
+                    m.detail_offset_rot_mode = [d_off[0], d_off[1], d_rot, detail_mode as f32];
+                    m.detail_tint = p.color("g_vDetail1ColorTint");
+                }
+                if p.enabled("F_SPECULAR_CUBE_MAP") {
+                    pending_cube_ext = source.texture("g_tCubeMap");
+                    m.env_params = [
+                        p.scalar("g_flCubeMapScalar", p.scalar("g_flEnvMapScalar", 1.0))
+                            .max(0.0),
+                        p.scalar("g_flEnvMapBlendToFull", 0.0).clamp(0.0, 1.0),
+                        f32::from(p.enabled("F_MASK_CUBE_MAP_BY_METALNESS")),
+                        0.0,
+                    ];
+                }
             }
             Surface::GlobalLit => {
                 m.tint[3] *= p.scalar("g_flOpacityScale", 1.0).max(0.0);
+                m.modulate_specular_by_alpha = p.enabled("F_MODULATE_SPECULAR_BY_ALPHA");
+                m.overlay_bias = p.enabled("F_OVERLAY");
                 if p.enabled("F_TINT_MASK") {
                     m.masks[0] = texture("g_tTintMask")?.map(|v| v.0);
                 }
                 if p.enabled("F_SPECULAR") {
                     m.masks[1] = texture("g_tSpecular")?.map(|v| v.0);
                     m.specular = [p.scalar("g_flSpecularIntensity", 1.); 3];
-                    m.exponent = p.scalar("g_flSpecularExponent", 32.);
+                    m.exponent = p.scalar("g_flSpecularExponent", 0.0);
                 }
-                let scroll_mode = source
-                    .parameters
-                    .iter()
-                    .rev()
-                    .find_map(|param| match param.value {
-                        Value::Int(n) if param.name == "F_SCROLL_UV" => Some(n),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
+                let scroll_mode = int_param("F_SCROLL_UV");
                 if scroll_mode != 0 {
                     m.scroll_mask = texture("g_tScrollSpeed")?.map(|v| v.0);
                     let dir = p.rgb("g_vScrollUvDirection", [0.; 3]);
@@ -461,6 +531,7 @@ impl<'a> Surfaces<'a> {
                 }
             }
             Surface::MultiBlend => {
+                m.worldspace_uvs = p.enabled("F_WORLDSPACE_UVS");
                 let layer = |i: usize, color, packing| Layer {
                     color,
                     ycocg: packing == Packing::YCoCg,
@@ -469,6 +540,7 @@ impl<'a> Surfaces<'a> {
                     tint: p.color(&format!("g_vColorTint{i}")),
                     secondary: p.color(&format!("g_vColorTintB{i}")),
                     normal: None,
+                    specular: None,
                     offset: p.rgb(&format!("g_vTexCoordOffset{i}"), [0.; 3])[..2]
                         .try_into()
                         .unwrap(),
@@ -487,10 +559,32 @@ impl<'a> Surfaces<'a> {
                         l.normal = texture(&format!("g_tNormal{i}"))?.map(normal);
                     }
                 }
+                if p.enabled("F_SPECULAR") {
+                    m.specular = [p.scalar("g_flSpecularIntensity", 1.0); 3];
+                    m.exponent = p.scalar("g_flSpecularExponent", 0.0);
+                    for (i, l) in layers.iter_mut().enumerate() {
+                        l.specular = texture(&format!("g_tSpecular{i}"))?.map(|v| v.0);
+                    }
+                }
                 if p.enabled("F_TINT_MASK") {
                     m.masks[0] = texture("g_tTintMasks")?.map(|v| v.0);
                 }
                 m.terrain = Some(layers);
+            }
+            Surface::Crystal => {
+                m.tint[3] *= p.scalar("g_flOpacityScale", 1.0).max(0.0);
+                m.specular = [p.scalar("g_flSpecularIntensity", 1.0); 3];
+                m.exponent = p.scalar("g_flSpecularExponent", 0.0);
+                pending_cube_ext = source
+                    .texture("g_tCubeMapExterior")
+                    .or_else(|| source.texture("g_tCubeMap"));
+                pending_cube_int = source.texture("g_tCubeMapInterior");
+                m.env_params = [
+                    p.scalar("g_flCubeMapScalarExterior", 1.0).max(0.0),
+                    p.scalar("g_flCubeMapScalarInterior", 1.0).max(0.0),
+                    p.scalar("g_flFresnelExponent", 2.0).max(0.1),
+                    p.scalar("g_flFresnelReflectance", 0.0).clamp(0.0, 1.0),
+                ];
             }
             Surface::Water => {
                 m.masks[0] = texture("g_tNoise")?.map(|v| v.0);
@@ -532,6 +626,13 @@ impl<'a> Surfaces<'a> {
                 });
             }
             Surface::Unlit => unreachable!(),
+        }
+        drop(texture);
+        if let Some(link) = pending_cube_ext {
+            m.cube_map_exterior = self.cube(link).ok();
+        }
+        if let Some(link) = pending_cube_int {
+            m.cube_map_interior = self.cube(link).ok();
         }
         if p.enabled("F_FULLBRIGHT") && matches!(family, Surface::GlobalLit | Surface::Hero) {
             m.surface = Surface::Unlit;

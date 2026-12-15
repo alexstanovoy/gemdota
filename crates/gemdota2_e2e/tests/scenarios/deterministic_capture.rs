@@ -1322,6 +1322,7 @@ fn panorama_motion_colors_shadows_keyframes() {
             actors: Vec::new(),
             fog_size: [1, 1],
             fog_visibility: vec![255],
+            point_lights: Vec::new(),
             particles: ParticleFrame::default(),
             overlay,
         };

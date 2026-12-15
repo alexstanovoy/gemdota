@@ -329,7 +329,9 @@ impl Plan {
             .map_or(0.0, |v| (v as f32).max(0.0));
         let height_fog_exclusion_height_bias = first_zone
             .and_then(|e| entity_f64(e, "height_fog_exclusion_height_bias"))
-            .or_else(|| global_light.and_then(|e| entity_f64(e, "height_fog_exclusion_height_bias")))
+            .or_else(|| {
+                global_light.and_then(|e| entity_f64(e, "height_fog_exclusion_height_bias"))
+            })
             .map_or(0.0, |v| v as f32);
         let height_fog_scale = [
             first_zone
@@ -624,7 +626,9 @@ fn read_bloom_scale(install: &Install) -> f32 {
             let scale = mat
                 .parameters()
                 .find_map(|(name, value)| match (name, value) {
-                    ("g_flBloomScale", MaterialParameter::Float(v)) if v.is_finite() && v >= 0.0 => {
+                    ("g_flBloomScale", MaterialParameter::Float(v))
+                        if v.is_finite() && v >= 0.0 =>
+                    {
                         Some(v)
                     }
                     _ => None,
@@ -929,8 +933,20 @@ mod tests {
         assert_eq!(amb[2], 0.0);
 
         let sun_from_same = to_light_direction(angles, [64.0, 180.0]);
-        assert!(libm::fabs(libm::fma(1.0, f64::from(amb[0]), f64::from(sun_from_same[0]))) < 1e-6);
-        assert!(libm::fabs(libm::fma(1.0, f64::from(amb[1]), f64::from(sun_from_same[1]))) < 1e-6);
+        assert!(
+            libm::fabs(libm::fma(
+                1.0,
+                f64::from(amb[0]),
+                f64::from(sun_from_same[0])
+            )) < 1e-6
+        );
+        assert!(
+            libm::fabs(libm::fma(
+                1.0,
+                f64::from(amb[1]),
+                f64::from(sun_from_same[1])
+            )) < 1e-6
+        );
 
         let fallback = to_ambient_direction(None, [64.0, 180.0]);
         assert_eq!(fallback, to_light_direction(None, [64.0, 180.0]));

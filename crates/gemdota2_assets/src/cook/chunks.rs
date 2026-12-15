@@ -789,7 +789,9 @@ fn classify_material(
             let class = match shader {
                 "multiblend" | "dota_terrain" => Some(MaterialClass::Terrain),
                 "water_dota" => Some(MaterialClass::Water),
-                "global_lit_simple" | "hero" | "hero_fluid" => Some(MaterialClass::Static),
+                "global_lit_simple" | "hero" | "hero_fluid" | "crystal" => {
+                    Some(MaterialClass::Static)
+                }
                 _ => None,
             };
             Ok(class)

@@ -3,9 +3,9 @@
 use crate::{
     Batching, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
     gpu::{
-        Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0,
-        Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2, Water0, Water1, Water2,
-        WearableMerge0,
+        Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuPointLight,
+        GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2,
+        Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
     },
     offscreen, overlay,
     particles::ParticlePipelines,
@@ -138,13 +138,13 @@ impl Limits {
 
     pub fn validate_pipelines(&self, batching: Batching) -> Result<(), Error> {
         if self.max_bind_groups < 3
-            || self.max_bindings_per_bind_group < 9
+            || self.max_bindings_per_bind_group < 13
             || self.max_vertex_buffers < 2
             || self.max_vertex_attributes < 10
             || (self.max_vertex_stride as usize) < size_of::<GpuVertex>()
-            || self.max_sampled_textures < 13
+            || self.max_sampled_textures < 15
             || self.max_samplers < 3
-            || self.max_storage_buffers < 2
+            || self.max_storage_buffers < 4
             || self.max_uniform_binding < size_of::<GpuFrame>() as u64
             || self.max_storage_binding < size_of::<GpuMaterial>() as u64
             || self.buffer_cap < size_of::<GpuFrame>() as u64
@@ -191,9 +191,21 @@ impl TextureCacheKey {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SurfacePipelineKey {
+    shadow: bool,
+    blend: u8,
+    double_sided: bool,
+    fixed_skin: bool,
+    family: u8,
+    mirrored: bool,
+    overlay_bias: bool,
+}
+
 #[derive(Default)]
 struct DeviceCaches {
-    surface: BTreeMap<(bool, u8, bool, bool, u8, bool), wgpu::RenderPipeline>,
+    surface: BTreeMap<SurfacePipelineKey, wgpu::RenderPipeline>,
+    terrain: BTreeMap<(bool, bool, bool, u8, bool), wgpu::RenderPipeline>,
     water: BTreeMap<(bool, bool, u8), wgpu::RenderPipeline>,
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
     overlay: BTreeMap<
@@ -249,6 +261,12 @@ pub struct RenderDevice {
     pub(crate) surface_light_layout: wgpu::BindGroupLayout,
     pub(crate) surface_main_layout: wgpu::PipelineLayout,
     pub(crate) surface_depth_layout: wgpu::PipelineLayout,
+    pub(crate) terrain_module: wgpu::ShaderModule,
+    pub(crate) terrain_scene_layout: wgpu::BindGroupLayout,
+    pub(crate) terrain_page_layout: wgpu::BindGroupLayout,
+    pub(crate) terrain_light_layout: wgpu::BindGroupLayout,
+    pub(crate) terrain_main_layout: wgpu::PipelineLayout,
+    pub(crate) terrain_depth_layout: wgpu::PipelineLayout,
     pub(crate) water_module: wgpu::ShaderModule,
     pub(crate) water_scene_layout: wgpu::BindGroupLayout,
     pub(crate) water_page_layout: wgpu::BindGroupLayout,
@@ -286,7 +304,9 @@ pub struct RenderDevice {
     pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
     pub(crate) portrait_bg_pipeline: wgpu::RenderPipeline,
     pub(crate) unfogged_sight: wgpu::TextureView,
+    pub(crate) empty_point_lights: wgpu::Buffer,
     pub(crate) offscreen_lighting: wgpu::BindGroup,
+    pub(crate) offscreen_terrain_lighting: wgpu::BindGroup,
     pub(crate) particle_pipelines: DeviceShared<ParticlePipelines>,
     caches: SharedCaches,
 }
@@ -315,6 +335,26 @@ impl RenderDevice {
             &device,
             &[Some(&surface_scene_layout), Some(&surface_page_layout)],
         );
+        let terrain_module = pipeline::shader(
+            &device,
+            "terrain",
+            include_str!(concat!(env!("OUT_DIR"), "/terrain.wgsl")),
+        );
+        let terrain_scene_layout = Terrain0::layout(&device);
+        let terrain_page_layout = Terrain1::layout(&device);
+        let terrain_light_layout = Terrain2::layout(&device);
+        let terrain_main_layout = pipeline::layout(
+            &device,
+            &[
+                Some(&terrain_scene_layout),
+                Some(&terrain_page_layout),
+                Some(&terrain_light_layout),
+            ],
+        );
+        let terrain_depth_layout = pipeline::layout(
+            &device,
+            &[Some(&terrain_scene_layout), Some(&terrain_page_layout)],
+        );
         let water_module = pipeline::shader(
             &device,
             "water",
@@ -338,7 +378,8 @@ impl RenderDevice {
         );
         let sky_layout = Sky0::layout(&device);
         let sky_pipeline_layout = pipeline::layout(&device, &[Some(&sky_layout)]);
-        let sky_pipeline = pipeline::create_sky_pipeline(&device, &sky_module, &sky_pipeline_layout);
+        let sky_pipeline =
+            pipeline::create_sky_pipeline(&device, &sky_module, &sky_pipeline_layout);
         let repeat_sampler = pipeline::sampler(&device, true, false);
         let clamp_sampler = pipeline::sampler(&device, false, false);
         let compare_sampler = pipeline::sampler(&device, false, true);
@@ -513,13 +554,26 @@ impl RenderDevice {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
+        let empty_point_lights = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offscreen-empty-point-lights"),
+            size: size_of::<GpuPointLight>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let offscreen_lighting = Surface2 {
             sight: &unfogged_sight,
             clamp_sampler: &clamp_sampler,
             shadow: &dummy_depth,
             compare: &compare_sampler,
+            clouds: &white_2d_array,
         }
         .bind(&device, &surface_light_layout);
+        let offscreen_terrain_lighting = Terrain2 {
+            shadow: &dummy_depth,
+            clouds: &white_2d_array,
+            compare: &compare_sampler,
+        }
+        .bind(&device, &terrain_light_layout);
         let particle_pipelines = DeviceShared::new(ParticlePipelines::new(&device));
 
         Self {
@@ -531,6 +585,12 @@ impl RenderDevice {
             surface_light_layout,
             surface_main_layout,
             surface_depth_layout,
+            terrain_module,
+            terrain_scene_layout,
+            terrain_page_layout,
+            terrain_light_layout,
+            terrain_main_layout,
+            terrain_depth_layout,
             water_module,
             water_scene_layout,
             water_page_layout,
@@ -568,7 +628,9 @@ impl RenderDevice {
             portrait_bg_layout,
             portrait_bg_pipeline,
             unfogged_sight,
+            empty_point_lights,
             offscreen_lighting,
+            offscreen_terrain_lighting,
             particle_pipelines,
             caches: SharedCaches::default(),
         }
@@ -611,14 +673,18 @@ impl RenderDevice {
         if material.surface == Surface::Water {
             return self.water_pipeline(material, fixed, family);
         }
-        let key = (
+        if material.surface == Surface::MultiBlend {
+            return self.terrain_pipeline(material, shadow, fixed, family, mirrored);
+        }
+        let key = SurfacePipelineKey {
             shadow,
-            material.blend as u8,
-            material.double_sided,
-            fixed && family == VertexFamily::Skinned,
-            family as u8,
+            blend: material.blend as u8,
+            double_sided: material.double_sided,
+            fixed_skin: fixed && family == VertexFamily::Skinned,
+            family: family as u8,
             mirrored,
-        );
+            overlay_bias: !shadow && material.overlay_bias,
+        };
         if let Some(p) = self
             .caches
             .with(|caches| caches.surface.get(&key).cloned())
@@ -646,6 +712,54 @@ impl RenderDevice {
         self.caches.with_mut(|caches| {
             caches
                 .surface
+                .entry(key)
+                .or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn terrain_pipeline(
+        &self,
+        material: Material,
+        shadow: bool,
+        fixed: bool,
+        family: VertexFamily,
+        mirrored: bool,
+    ) -> wgpu::RenderPipeline {
+        let key = (
+            shadow,
+            material.double_sided,
+            fixed && family == VertexFamily::Skinned,
+            family as u8,
+            mirrored,
+        );
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.terrain.get(&key).cloned())
+            .flatten()
+        {
+            return p;
+        }
+        let pipe_layout = if shadow {
+            &self.terrain_depth_layout
+        } else {
+            &self.terrain_main_layout
+        };
+        let compiled = pipeline::create_terrain_pipeline(
+            &self.device,
+            &self.terrain_module,
+            pipe_layout,
+            pipeline::SurfacePipelineSpec {
+                material,
+                shadow,
+                fixed,
+                family,
+                mirrored,
+            },
+        );
+        self.caches.with_mut(|caches| {
+            caches
+                .terrain
                 .entry(key)
                 .or_insert_with(|| compiled.clone());
         });
