@@ -3,8 +3,8 @@
 use crate::{
     Batching, Error, Material, Page, PageFormat, ResidencyKey, VertexFamily,
     gpu::{
-        Animation0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1,
-        PortraitBg0, Post0, Surface0, Surface1, Surface2, WearableMerge0,
+        Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0,
+        Overlay1, PortraitBg0, Post0, Surface0, Surface1, Surface2, WearableMerge0,
     },
     offscreen, overlay,
     particles::ParticlePipelines,
@@ -253,6 +253,14 @@ pub struct RenderDevice {
     pub(crate) post_module: wgpu::ShaderModule,
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
+    pub(crate) atmosphere_layout: wgpu::BindGroupLayout,
+    pub(crate) atmosphere_pipeline: wgpu::RenderPipeline,
+    pub(crate) bloom_layout: wgpu::BindGroupLayout,
+    pub(crate) bloom_extract_pipeline: wgpu::RenderPipeline,
+    pub(crate) bloom_blur_h_pipeline: wgpu::RenderPipeline,
+    pub(crate) bloom_blur_v_pipeline: wgpu::RenderPipeline,
+    pub(crate) white_2d_array: wgpu::TextureView,
+    pub(crate) identity_lut: wgpu::TextureView,
     pub(crate) cull_layout: wgpu::BindGroupLayout,
     pub(crate) animation_layout: wgpu::BindGroupLayout,
     pub(crate) wearable_merge_layout: wgpu::BindGroupLayout,
@@ -308,6 +316,76 @@ impl RenderDevice {
         );
         let post_layout = Post0::layout(&device);
         let post_pipeline_layout = pipeline::layout(&device, &[Some(&post_layout)]);
+
+        let atmosphere_module = pipeline::shader(
+            &device,
+            "atmosphere",
+            include_str!(concat!(env!("OUT_DIR"), "/atmosphere.wgsl")),
+        );
+        let atmosphere_layout = Atmosphere0::layout(&device);
+        let atmosphere_pipeline_layout = pipeline::layout(&device, &[Some(&atmosphere_layout)]);
+        let atmosphere_pipeline = pipeline::create_fullscreen_hdr_pipeline(
+            &device,
+            &atmosphere_module,
+            &atmosphere_pipeline_layout,
+            "atmosphere",
+            "atmosphere",
+        );
+
+        let bloom_module = pipeline::shader(
+            &device,
+            "bloom",
+            include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl")),
+        );
+        let bloom_layout = Bloom0::layout(&device);
+        let bloom_pipeline_layout = pipeline::layout(&device, &[Some(&bloom_layout)]);
+        let bloom_extract_pipeline = pipeline::create_fullscreen_hdr_pipeline(
+            &device,
+            &bloom_module,
+            &bloom_pipeline_layout,
+            "bloom-extract",
+            "extract",
+        );
+        let bloom_blur_h_pipeline = pipeline::create_fullscreen_hdr_pipeline(
+            &device,
+            &bloom_module,
+            &bloom_pipeline_layout,
+            "bloom-blur-h",
+            "blur_h",
+        );
+        let bloom_blur_v_pipeline = pipeline::create_fullscreen_hdr_pipeline(
+            &device,
+            &bloom_module,
+            &bloom_pipeline_layout,
+            "bloom-blur-v",
+            "blur_v",
+        );
+
+        let white_2d_array_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fallback-white-2d-array"),
+            size: texture::extent([1, 1], 1),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            white_2d_array_tex.as_image_copy(),
+            &[255u8; 4],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            texture::extent([1, 1], 1),
+        );
+        let white_2d_array = white_2d_array_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let identity_lut = upload_lut_3d(&device, &queue, &identity_lut_bytes());
 
         let cull_layout = Cull0::layout(&device);
         let animation_layout = Animation0::layout(&device);
@@ -411,6 +489,14 @@ impl RenderDevice {
             post_module,
             post_layout,
             post_pipeline_layout,
+            atmosphere_layout,
+            atmosphere_pipeline,
+            bloom_layout,
+            bloom_extract_pipeline,
+            bloom_blur_h_pipeline,
+            bloom_blur_v_pipeline,
+            white_2d_array,
+            identity_lut,
             cull_layout,
             animation_layout,
             wearable_merge_layout,
@@ -440,6 +526,13 @@ impl RenderDevice {
     #[must_use]
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    pub(crate) fn create_color_lut_3d(&self, bytes: &[u8]) -> Result<wgpu::TextureView, Error> {
+        if bytes.len() != gemdota2_assets::COLOR_LUT_BYTES {
+            return Err(Error::Invalid("color LUT byte length"));
+        }
+        Ok(upload_lut_3d(&self.device, &self.queue, bytes))
     }
 
     /// Release cached content-addressed texture views (e.g. between unrelated packs).
@@ -738,4 +831,53 @@ impl RenderDevice {
             .upload(&self.queue);
         }
     }
+}
+
+fn identity_lut_bytes() -> Vec<u8> {
+    let side = gemdota2_assets::COLOR_LUT_SIZE as usize;
+    let mut out = Vec::with_capacity(gemdota2_assets::COLOR_LUT_BYTES);
+    for b in 0..side {
+        for g in 0..side {
+            for r in 0..side {
+                out.push((r * 17) as u8);
+                out.push((g * 17) as u8);
+                out.push((b * 17) as u8);
+                out.push(255);
+            }
+        }
+    }
+    out
+}
+
+fn upload_lut_3d(device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> wgpu::TextureView {
+    let side = gemdota2_assets::COLOR_LUT_SIZE;
+    let size = wgpu::Extent3d {
+        width: side,
+        height: side,
+        depth_or_array_layers: side,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("color-correction-lut-3d"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        tex.as_image_copy(),
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(side * 4),
+            rows_per_image: Some(side),
+        },
+        size,
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D3),
+        ..Default::default()
+    })
 }

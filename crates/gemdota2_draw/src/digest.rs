@@ -102,6 +102,9 @@ pub struct ParticleDraw {
     pub blend: Blend,
     pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
+    pub overbright: f32,
+    pub radius_scale: f32,
+    pub alpha_scale: f32,
 }
 
 /// Complete particle frame emitted by the CPU particle stage.
@@ -340,15 +343,43 @@ impl CanonicalHasher {
     fn environment(&mut self, env: &Environment) -> Result<(), DrawError> {
         self.f32_slice("environment.sky_tint", &env.sky_tint)?;
         self.f32_slice("environment.ambient_direction", &env.ambient_direction)?;
+        self.f32_slice("environment.ambient_unscaled", &env.ambient_unscaled)?;
         self.f32_slice("environment.shade", &env.shade)?;
         self.f32_slice("environment.ground", &env.ground)?;
         self.f32_slice("environment.specular", &env.specular)?;
         self.f32_slice("environment.specular_direction", &env.specular_direction)?;
+        self.f32("environment.specular_power", env.specular_power)?;
+        self.f32("environment.ambient_shadow_amount", env.ambient_shadow_amount)?;
         self.f32_slice("environment.distance_fog", &env.distance_fog)?;
         self.f32("environment.fog_start", env.fog_start)?;
         self.f32("environment.fog_end", env.fog_end)?;
         self.f32("environment.fog_exponent", env.fog_exponent)?;
+        self.f32("environment.fog_max_density", env.fog_max_density)?;
+        self.f32("environment.camera_distance", env.camera_distance)?;
+        self.bool(env.no_reflection_fog);
         self.f32_slice("environment.veil_tint", &env.veil_tint)?;
+        self.f32("environment.bloom_scale", env.bloom_scale)?;
+        self.bool(env.color_lut_enabled);
+        self.f32("environment.water_z", env.water_z)?;
+        self.f32_slice("environment.height_fog_color", &env.height_fog_color)?;
+        self.f32("environment.height_fog_density", env.height_fog_density)?;
+        self.f32("environment.height_fog_max_z", env.height_fog_max_z)?;
+        self.f32("environment.height_fog_falloff", env.height_fog_falloff)?;
+        self.f32(
+            "environment.height_fog_exclusion_inner_radius",
+            env.height_fog_exclusion_inner_radius,
+        )?;
+        self.f32(
+            "environment.height_fog_exclusion_height_bias",
+            env.height_fog_exclusion_height_bias,
+        )?;
+        self.f32_slice("environment.height_fog_scale", &env.height_fog_scale)?;
+        self.f32_slice("environment.height_fog_rotation", &env.height_fog_rotation)?;
+        self.f32_slice("environment.height_fog_scroll0", &env.height_fog_scroll0)?;
+        self.f32_slice("environment.height_fog_scroll1", &env.height_fog_scroll1)?;
+        self.f32("environment.cloud_scale", env.cloud_scale)?;
+        self.f32_slice("environment.cloud1_dir_speed", &env.cloud1_dir_speed)?;
+        self.f32_slice("environment.cloud2_dir_speed", &env.cloud2_dir_speed)?;
         Ok(())
     }
 
@@ -585,6 +616,9 @@ impl CanonicalHasher {
             self.u8(draw.blend as u8);
             self.u8(draw.orientation as u8);
             self.f32_slice("particle.draw.uv", &draw.uv)?;
+            self.f32("particle.draw.overbright", draw.overbright)?;
+            self.f32("particle.draw.radius_scale", draw.radius_scale)?;
+            self.f32("particle.draw.alpha_scale", draw.alpha_scale)?;
         }
         self.residency_key(particles.live_effects_digest);
         Ok(())
@@ -813,6 +847,7 @@ mod tests {
                     fog_end: 4500.0,
                     fog_exponent: 2.0,
                     veil_tint: [0.01, 0.02, 0.03],
+                    ..Environment::default()
                 }),
                 sample: Sample::from_q16(0),
                 view_projection: [

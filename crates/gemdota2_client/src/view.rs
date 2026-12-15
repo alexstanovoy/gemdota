@@ -249,6 +249,7 @@ fn zone_weight(zone: &LightZone, focus_xy: [f32; 2]) -> f32 {
 fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> SampledLighting {
     let mut sun = Vec3::ZERO;
     let mut ambient = Vec3::ZERO;
+    let mut ambient_unscaled = Vec3::ZERO;
     let mut sun_dir = Vec3::ZERO;
     let mut spec_dir = Vec3::ZERO;
     let mut sky_dir = Vec3::ZERO;
@@ -257,9 +258,13 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
     let mut ground = Vec3::ZERO;
     let mut specular = Vec3::ZERO;
     let mut distance_fog = Vec3::ZERO;
+    let mut height_fog_color = Vec3::ZERO;
     let mut veil_tint = Vec3::ZERO;
     let mut fog_start = 0.0_f32;
     let mut fog_end = 0.0_f32;
+    let mut height_fog_density = 0.0_f32;
+    let mut height_fog_scroll0 = [0.0_f32; 2];
+    let mut height_fog_scroll1 = [0.0_f32; 2];
     let mut veil_darkness = 0.0_f32;
 
     for (zone, &w) in lighting.zones.iter().zip(weights) {
@@ -272,14 +277,21 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
         sky_dir += Vec3::from_array(z.ambient_direction) * w;
         sun += Vec3::from_array(z.sun) * w;
         ambient += Vec3::from_array(z.ambient) * w;
+        ambient_unscaled += Vec3::from_array(z.ambient_unscaled) * w;
         sky_tint += Vec3::from_array(z.sky_tint) * w;
         shade += Vec3::from_array(z.shade) * w;
         ground += Vec3::from_array(z.ground) * w;
         specular += Vec3::from_array(z.specular) * w;
         distance_fog += Vec3::from_array(z.fog) * w;
+        height_fog_color += Vec3::from_array(z.height_fog_color) * w;
         veil_tint += Vec3::from_array(z.veil_tint) * w;
         fog_start += z.fog_start * w;
         fog_end += z.fog_end * w;
+        height_fog_density += z.height_fog_density * w;
+        height_fog_scroll0[0] += z.height_fog_scroll0[0] * w;
+        height_fog_scroll0[1] += z.height_fog_scroll0[1] * w;
+        height_fog_scroll1[0] += z.height_fog_scroll1[0] * w;
+        height_fog_scroll1[1] += z.height_fog_scroll1[1] * w;
         veil_darkness += z.veil_darkness * w;
     }
 
@@ -297,15 +309,45 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
         environment: Environment {
             sky_tint: sky_tint.to_array(),
             ambient_direction: sky_dir.normalize_or(Vec3::Z).to_array(),
+            ambient_unscaled: ambient_unscaled.max(Vec3::ZERO).to_array(),
             shade: shade.to_array(),
             ground: ground.to_array(),
             specular: specular.to_array(),
             specular_direction: spec_dir.normalize_or(Vec3::Z).to_array(),
+            specular_power: lighting.specular_power,
+            ambient_shadow_amount: lighting.ambient_shadow_amount,
             distance_fog: distance_fog.to_array(),
             fog_start,
             fog_end,
             fog_exponent: lighting.fog_exponent,
+            fog_max_density: lighting.fog_max_density,
+            camera_distance: gemdota2_draw::STOCK_CAMERA_DISTANCE,
+            no_reflection_fog: lighting.no_reflection_fog,
             veil_tint: veil_tint.to_array(),
+            bloom_scale: lighting.bloom_scale,
+            color_lut_enabled: lighting.color_lut.is_some(),
+            water_z: 0.0,
+            height_fog_color: height_fog_color.max(Vec3::ZERO).to_array(),
+            height_fog_density: height_fog_density.max(0.0),
+            height_fog_max_z: lighting.height_fog_max_z,
+            height_fog_falloff: lighting.height_fog_falloff,
+            height_fog_exclusion_inner_radius: lighting.height_fog_exclusion_inner_radius,
+            height_fog_exclusion_height_bias: lighting.height_fog_exclusion_height_bias,
+            height_fog_scale: lighting.height_fog_scale,
+            height_fog_rotation: lighting.height_fog_rotation,
+            height_fog_scroll0,
+            height_fog_scroll1,
+            cloud_scale: lighting.cloud_scale,
+            cloud1_dir_speed: [
+                lighting.cloud1_dir[0],
+                lighting.cloud1_dir[1],
+                lighting.cloud1_speed,
+            ],
+            cloud2_dir_speed: [
+                lighting.cloud2_dir[0],
+                lighting.cloud2_dir[1],
+                lighting.cloud2_speed,
+            ],
         },
     }
 }
@@ -380,6 +422,11 @@ pub fn sample_lighting(
                 night.environment.ambient_direction,
                 t,
             ),
+            ambient_unscaled: lerp3(
+                day.environment.ambient_unscaled,
+                night.environment.ambient_unscaled,
+                t,
+            ),
             shade: lerp3(day.environment.shade, night.environment.shade, t),
             ground: lerp3(day.environment.ground, night.environment.ground, t),
             specular: lerp3(day.environment.specular, night.environment.specular, t),
@@ -399,6 +446,34 @@ pub fn sample_lighting(
                 + (night.environment.fog_end - day.environment.fog_end) * t,
             fog_exponent: lighting.fog_exponent,
             veil_tint: lerp3(day.environment.veil_tint, night.environment.veil_tint, t),
+            height_fog_color: lerp3(
+                day.environment.height_fog_color,
+                night.environment.height_fog_color,
+                t,
+            ),
+            height_fog_density: day.environment.height_fog_density
+                + (night.environment.height_fog_density - day.environment.height_fog_density) * t,
+            height_fog_scroll0: [
+                day.environment.height_fog_scroll0[0]
+                    + (night.environment.height_fog_scroll0[0]
+                        - day.environment.height_fog_scroll0[0])
+                        * t,
+                day.environment.height_fog_scroll0[1]
+                    + (night.environment.height_fog_scroll0[1]
+                        - day.environment.height_fog_scroll0[1])
+                        * t,
+            ],
+            height_fog_scroll1: [
+                day.environment.height_fog_scroll1[0]
+                    + (night.environment.height_fog_scroll1[0]
+                        - day.environment.height_fog_scroll1[0])
+                        * t,
+                day.environment.height_fog_scroll1[1]
+                    + (night.environment.height_fog_scroll1[1]
+                        - day.environment.height_fog_scroll1[1])
+                        * t,
+            ],
+            ..day.environment
         },
     }
 }
@@ -452,6 +527,12 @@ pub fn camera_view(
         focus_raw[1] as f32 * Q16_INV,
         focus_raw[2] as f32 * Q16_INV,
     );
+    let eye_vec = Vec3::new(
+        eye_raw[0] as f32 * Q16_INV,
+        eye_raw[1] as f32 * Q16_INV,
+        eye_raw[2] as f32 * Q16_INV,
+    );
+    let camera_distance = libm::sqrtf((eye_vec - focus_vec).length_squared());
 
     if let Some(lighting) = lighting.filter(|l| !l.zones.is_empty()) {
         let night_w = night_blend(frame, lighting.turn_secs);
@@ -459,7 +540,10 @@ pub fn camera_view(
             focus_vec.x - lighting_origin[0],
             focus_vec.y - lighting_origin[1],
         ];
-        let sampled = sample_lighting(lighting, source_xy, night_w);
+        let mut sampled = sample_lighting(lighting, source_xy, night_w);
+        if camera_distance.is_finite() && camera_distance > 0.0 {
+            sampled.environment.camera_distance = camera_distance;
+        }
         return View {
             environment: Some(sampled.environment),
             sample,
@@ -585,6 +669,7 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
         .shadow
         .map(|c| srgb_255_to_linear(c, light.shadow_scale));
     let specular = light.specular.map(|c| srgb_255_to_linear(c, 1.0));
+    let ambient_unscaled = light.ambient.map(|c| srgb_255_to_linear(c, 1.0));
     let ambient_direction = Vec3::from_array(light.ambient_direction)
         .normalize_or(Vec3::Z)
         .to_array();
@@ -592,6 +677,7 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
     let env = Environment {
         sky_tint: [1.0; 3],
         ambient_direction,
+        ambient_unscaled,
         shade,
         ground: shade,
         specular,
@@ -601,6 +687,7 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
         fog_end: 0.0,
         fog_exponent: 1.0,
         veil_tint: [0.0; 3],
+        ..Environment::default()
     };
     (light_direction, sun, ambient, env)
 }

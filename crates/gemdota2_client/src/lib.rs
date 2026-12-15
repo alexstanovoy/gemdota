@@ -3193,7 +3193,7 @@ impl Client {
             .map_err(|e| ClientError::Ui(format!("camera: {e:?}")))?;
         let lighting_origin =
             map_frame.map_or([0.0, 0.0], gemdota2_assets::MapFrame::sim_offset_f32);
-        let render_view = view::camera_view(
+        let mut render_view = view::camera_view(
             &camera,
             focus,
             snap.frame.as_ref(),
@@ -3202,6 +3202,14 @@ impl Client {
             sample,
             fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         );
+        if let Some(ref mut env) = render_view.environment
+            && let Some(world) = app
+                .pack()
+                .zip(app.assets())
+                .and_then(|(pack, assets)| hydrate::ready_world(pack, assets, app.descriptor()))
+        {
+            env.water_z = world.water_z.unwrap_or(0.0);
+        }
 
         let draw = DrawFrame {
             viewport: self.viewport,

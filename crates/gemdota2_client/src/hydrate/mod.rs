@@ -278,9 +278,25 @@ pub fn pick_mesh(
 /// Extract sprite texture path, draw blend mode, and card orientation from a particle
 /// renderer node. Refraction normal-map sprites (`m_bRefract`) are skipped because the
 /// color billboard pipeline does not perform screen-space refraction distortion.
-pub fn sprite_renderer_info(
-    renderer: &gemdota2_particles::Renderer,
-) -> Option<(&str, Blend, gemdota2_draw::SpriteOrientation)> {
+/// Resolved sprite renderer texture path, blend, orientation, and literal scale overrides.
+#[derive(Clone, Copy, Debug)]
+pub struct SpriteRendererInfo<'a> {
+    pub path: &'a str,
+    pub blend: Blend,
+    pub orientation: gemdota2_draw::SpriteOrientation,
+    pub overbright: f32,
+    pub radius_scale: f32,
+    pub alpha_scale: f32,
+}
+
+fn literal_scale(input: &heatel::particle::FloatInput, min: f32, max: f32) -> f32 {
+    match *input {
+        heatel::particle::FloatInput::Literal(v) if v.is_finite() => v.clamp(min, max),
+        _ => 1.0,
+    }
+}
+
+pub fn sprite_renderer_info(renderer: &gemdota2_particles::Renderer) -> Option<SpriteRendererInfo<'_>> {
     let heatel::particle::Renderer::Sprites(sprite) = &renderer.class else {
         return None;
     };
@@ -293,7 +309,14 @@ pub fn sprite_renderer_info(
         _ => Blend::Alpha,
     };
     let orientation = gemdota2_particles::sprite_orientation(sprite.look.orientation);
-    Some((path, blend, orientation))
+    Some(SpriteRendererInfo {
+        path,
+        blend,
+        orientation,
+        overbright: literal_scale(&sprite.look.overbright, 0.0, 64.0),
+        radius_scale: literal_scale(&sprite.look.radius_scale, 0.0, 64.0),
+        alpha_scale: literal_scale(&sprite.look.alpha_scale, 0.0, 16.0),
+    })
 }
 
 #[must_use]

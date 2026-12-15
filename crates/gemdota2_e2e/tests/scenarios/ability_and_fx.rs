@@ -333,6 +333,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
                     blend: gpu::Blend::Alpha,
                     orientation: gpu::SpriteOrientation::Screen,
                     uv: [0.0, 0.0, 1.0, 1.0],
+                    ..Default::default()
                 },
             });
         }

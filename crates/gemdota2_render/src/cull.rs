@@ -33,6 +33,64 @@ pub(crate) fn with_w<T>([x, y, z]: [T; 3], w: T) -> [T; 4] {
     [x, y, z, w]
 }
 
+const DEG_TO_RAD: f32 = std::f32::consts::PI / 180.0;
+
+/// Exact `f64` 4×4 column-major matrix inversion (returns identity if singular).
+pub(crate) fn invert_mat4(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut aug = [[0.0_f64; 8]; 4];
+    for c in 0..4 {
+        for r in 0..4 {
+            aug[r][c] = f64::from(m[c][r]);
+        }
+        aug[c][4 + c] = 1.0;
+    }
+    for col in 0..4 {
+        let mut pivot = col;
+        let mut best = aug[col][col].abs();
+        for (r, row) in aug.iter().enumerate().skip(col + 1) {
+            let v = row[col].abs();
+            if v > best {
+                best = v;
+                pivot = r;
+            }
+        }
+        if !best.is_finite() || best < 1e-18 {
+            return std::array::from_fn(|c| std::array::from_fn(|r| f32::from(c == r)));
+        }
+        if pivot != col {
+            aug.swap(col, pivot);
+        }
+        let inv_diag = 1.0 / aug[col][col];
+        for cell in &mut aug[col][col..8] {
+            *cell *= inv_diag;
+        }
+        for r in 0..4 {
+            if r == col {
+                continue;
+            }
+            let factor = aug[r][col];
+            if factor == 0.0 {
+                continue;
+            }
+            let pivot_row = aug[col];
+            for c in col..8 {
+                aug[r][c] -= factor * pivot_row[c];
+            }
+        }
+    }
+    let mut inv = [[0.0_f32; 4]; 4];
+    for c in 0..4 {
+        for r in 0..4 {
+            let v = aug[r][4 + c] as f32;
+            if !v.is_finite() {
+                return std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j)));
+            }
+            inv[c][r] = v;
+        }
+    }
+    inv
+}
+
 pub(crate) fn view_uniform(
     view: View,
     viewport: [u32; 2],
@@ -74,30 +132,102 @@ pub(crate) fn view_uniform(
     if view.environment.is_some()
         && ((!fog_disabled && e.fog_end <= e.fog_start)
             || e.fog_exponent <= 0.0
+            || !(0.0..=1.0).contains(&e.fog_max_density)
+            || e.specular_power <= 0.0
+            || !(0.0..=1.0).contains(&e.ambient_shadow_amount)
+            || e.bloom_scale < 0.0
+            || e.height_fog_density < 0.0
+            || e.height_fog_falloff < 0.0
+            || e.height_fog_exclusion_inner_radius < 0.0
+            || e.cloud_scale < 0.0
             || e.shade
                 .iter()
                 .chain(&e.ground)
                 .chain(&e.sky_tint)
                 .chain(&e.ambient_direction)
+                .chain(&e.ambient_unscaled)
                 .chain(&e.specular)
                 .chain(&e.specular_direction)
                 .chain(&e.distance_fog)
                 .chain(&e.veil_tint)
-                .chain([&e.fog_start, &e.fog_end, &e.fog_exponent])
+                .chain(&e.height_fog_color)
+                .chain(&e.height_fog_scale)
+                .chain(&e.height_fog_rotation)
+                .chain(&e.height_fog_scroll0)
+                .chain(&e.height_fog_scroll1)
+                .chain(&e.cloud1_dir_speed)
+                .chain(&e.cloud2_dir_speed)
+                .chain([
+                    &e.fog_start,
+                    &e.fog_end,
+                    &e.fog_exponent,
+                    &e.fog_max_density,
+                    &e.camera_distance,
+                    &e.specular_power,
+                    &e.ambient_shadow_amount,
+                    &e.bloom_scale,
+                    &e.water_z,
+                    &e.height_fog_density,
+                    &e.height_fog_max_z,
+                    &e.height_fog_falloff,
+                    &e.height_fog_exclusion_inner_radius,
+                    &e.height_fog_exclusion_height_bias,
+                    &e.cloud_scale,
+                ])
                 .any(|x| !x.is_finite()))
     {
         return Err(Error::Invalid("environment"));
     }
+    let camera_fog_offset = (e.camera_distance - gemdota2_draw::STOCK_CAMERA_DISTANCE).max(0.0);
+    let inv_cloud_scale = if e.cloud_scale > 0.0 {
+        1.0 / e.cloud_scale
+    } else {
+        0.0
+    };
+    let lut_enabled = f32::from(view.environment.is_some() && e.color_lut_enabled);
     Ok(GpuFrame {
-        sky: with_w(e.sky_tint, 0.),
-        ambient_direction: with_w(e.ambient_direction, 0.),
+        sky: with_w(e.sky_tint, e.fog_max_density),
+        ambient_direction: with_w(e.ambient_direction, e.ambient_shadow_amount),
         shade: with_w(e.shade, f32::from(view.environment.is_some())),
-        ground: with_w(e.ground, 0.),
-        specular: with_w(e.specular, 0.),
+        ground: with_w(e.ground, camera_fog_offset),
+        specular: with_w(e.specular, e.specular_power),
         specular_direction: with_w(e.specular_direction, e.fog_exponent),
         fog: with_w(e.distance_fog, e.fog_start),
         veil: with_w(e.veil_tint, e.fog_end),
+        ambient_unscaled: with_w(e.ambient_unscaled, e.bloom_scale),
+        height_fog_color: with_w(e.height_fog_color, e.height_fog_density),
+        height_fog_params: [
+            e.height_fog_max_z,
+            e.height_fog_falloff,
+            e.height_fog_exclusion_inner_radius,
+            e.height_fog_exclusion_height_bias,
+        ],
+        height_fog_layers: [
+            e.height_fog_scale[0],
+            e.height_fog_scale[1],
+            e.height_fog_rotation[0] * DEG_TO_RAD,
+            e.height_fog_rotation[1] * DEG_TO_RAD,
+        ],
+        height_fog_scroll: [
+            e.height_fog_scroll0[0],
+            e.height_fog_scroll0[1],
+            e.height_fog_scroll1[0],
+            e.height_fog_scroll1[1],
+        ],
+        cloud_params: [
+            inv_cloud_scale,
+            e.cloud1_dir_speed[2],
+            e.cloud2_dir_speed[2],
+            f32::from(e.no_reflection_fog),
+        ],
+        cloud_dirs: [
+            e.cloud1_dir_speed[0],
+            e.cloud1_dir_speed[1],
+            e.cloud2_dir_speed[0],
+            e.cloud2_dir_speed[1],
+        ],
         camera: view.view_projection,
+        inv_camera: invert_mat4(view.view_projection),
         light_camera: view.light_projection,
         eye: with_w(view.eye, 0),
         light: with_w(view.light_direction.map(|n| n / norm), 0.),
@@ -107,7 +237,7 @@ pub(crate) fn view_uniform(
         planes: frusta,
         fraction: view.sample.raw(),
         encode_srgb: u32::from(encode_srgb),
-        time: [0.; 4],
+        time: [0.0, e.water_z, 0.0, lut_enabled],
         viewport: viewport.map(|n| n as f32),
     })
 }

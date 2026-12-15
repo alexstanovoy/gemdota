@@ -1,5 +1,6 @@
 struct GpuFrame {
     camera: mat4x4f,
+    inv_camera: mat4x4f,
     light_camera: mat4x4f,
     eye: vec4i,
     light: vec4f,
@@ -11,14 +12,21 @@ struct GpuFrame {
     encode_srgb: u32,
     viewport: vec2f,
     time: vec4f,
-    sky:vec4f,
-    ambient_direction:vec4f,
-    shade:vec4f,
-    ground:vec4f,
-    specular:vec4f,
-    specular_direction:vec4f,
-    fog:vec4f,
-    veil:vec4f,
+    sky: vec4f,
+    ambient_direction: vec4f,
+    shade: vec4f,
+    ground: vec4f,
+    specular: vec4f,
+    specular_direction: vec4f,
+    fog: vec4f,
+    veil: vec4f,
+    ambient_unscaled: vec4f,
+    height_fog_color: vec4f,
+    height_fog_params: vec4f,
+    height_fog_layers: vec4f,
+    height_fog_scroll: vec4f,
+    cloud_params: vec4f,
+    cloud_dirs: vec4f,
 }
 
 struct GpuSlot {
@@ -169,6 +177,24 @@ fn dota_filmic(color: vec3f) -> vec3f {
     return clamp(mapped, vec3f(0.0), vec3f(1.0));
 }
 
+fn distance_fog_factor(
+    eye: vec3f,
+    world: vec3f,
+    fog_start: f32,
+    fog_end: f32,
+    fog_offset: f32,
+    fog_exponent: f32,
+    fog_max_density: f32,
+) -> f32 {
+    if fog_end <= fog_start || fog_max_density <= 0.0 {
+        return 0.0;
+    }
+    let d = distance(eye, world);
+    let t = saturate((d - (fog_start + fog_offset)) / (fog_end - fog_start));
+    let factor = select(0.0, pow(max(t, 1e-6), fog_exponent), t > 0.0);
+    return min(fog_max_density, factor);
+}
+
 fn display(linear: vec3f, encode_srgb: u32) -> vec3f {
     if encode_srgb == 0u { return linear; }
     let c = max(linear, vec3f(0.0));
@@ -193,6 +219,7 @@ struct GpuSprite {
 
 struct GpuSpriteStyle {
     rect: vec4f,
+    scales: vec4f,
     flags: vec4u,
 }
 

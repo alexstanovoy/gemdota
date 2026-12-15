@@ -757,22 +757,88 @@ pub struct Style {
     pub outline: [f32; 4],
 }
 
+/// Verified Dota 2 `7.42a` (`build 7029`, `libclient.so`) stock camera distance baseline
+/// used to offset distance fog (`max(camera_distance - STOCK_CAMERA_DISTANCE, 0.0)`).
+pub const STOCK_CAMERA_DISTANCE: f32 = 1200.0;
+
 /// Linear regional lighting and atmospheric input. Sight itself is always
 /// the independently projected Delta::Fog mask.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
     pub sky_tint: [f32; 3],
     pub ambient_direction: [f32; 3],
+    pub ambient_unscaled: [f32; 3],
     pub shade: [f32; 3],
     pub ground: [f32; 3],
     pub specular: [f32; 3],
     pub specular_direction: [f32; 3],
+    pub specular_power: f32,
+    pub ambient_shadow_amount: f32,
     pub distance_fog: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
     pub fog_exponent: f32,
+    pub fog_max_density: f32,
+    pub camera_distance: f32,
+    pub no_reflection_fog: bool,
     pub veil_tint: [f32; 3],
+    pub bloom_scale: f32,
+    pub color_lut_enabled: bool,
+    pub water_z: f32,
+    pub height_fog_color: [f32; 3],
+    pub height_fog_density: f32,
+    pub height_fog_max_z: f32,
+    pub height_fog_falloff: f32,
+    pub height_fog_exclusion_inner_radius: f32,
+    pub height_fog_exclusion_height_bias: f32,
+    pub height_fog_scale: [f32; 2],
+    pub height_fog_rotation: [f32; 2],
+    pub height_fog_scroll0: [f32; 2],
+    pub height_fog_scroll1: [f32; 2],
+    pub cloud_scale: f32,
+    pub cloud1_dir_speed: [f32; 3],
+    pub cloud2_dir_speed: [f32; 3],
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Self {
+            sky_tint: [0.0; 3],
+            ambient_direction: [0.0; 3],
+            ambient_unscaled: [0.0; 3],
+            shade: [0.0; 3],
+            ground: [0.0; 3],
+            specular: [0.0; 3],
+            specular_direction: [0.0; 3],
+            specular_power: 32.0,
+            ambient_shadow_amount: 0.0,
+            distance_fog: [0.0; 3],
+            fog_start: 0.0,
+            fog_end: 0.0,
+            fog_exponent: 1.0,
+            fog_max_density: 1.0,
+            camera_distance: STOCK_CAMERA_DISTANCE,
+            no_reflection_fog: true,
+            veil_tint: [0.0; 3],
+            bloom_scale: 0.0,
+            color_lut_enabled: false,
+            water_z: 0.0,
+            height_fog_color: [0.0; 3],
+            height_fog_density: 0.0,
+            height_fog_max_z: 0.0,
+            height_fog_falloff: 0.0,
+            height_fog_exclusion_inner_radius: 0.0,
+            height_fog_exclusion_height_bias: 0.0,
+            height_fog_scale: [1024.0; 2],
+            height_fog_rotation: [0.0; 2],
+            height_fog_scroll0: [0.0; 2],
+            height_fog_scroll1: [0.0; 2],
+            cloud_scale: 0.0,
+            cloud1_dir_speed: [1.0, 0.0, 0.0],
+            cloud2_dir_speed: [0.0, 1.0, 0.0],
+        }
+    }
 }
 
 pub use gemdota2_gpu_types::effects::SpriteOrientation;
@@ -786,6 +852,24 @@ pub struct SpriteDraw {
     pub blend: Blend,
     pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
+    pub overbright: f32,
+    pub radius_scale: f32,
+    pub alpha_scale: f32,
+}
+
+impl Default for SpriteDraw {
+    fn default() -> Self {
+        Self {
+            page: PageId::new(0),
+            count: 0,
+            blend: Blend::Alpha,
+            orientation: SpriteOrientation::Screen,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            overbright: 1.0,
+            radius_scale: 1.0,
+            alpha_scale: 1.0,
+        }
+    }
 }
 
 /// Pure CPU→GPU particle row matching `gemdota2_particles::gpu::Particle` field-for-field.

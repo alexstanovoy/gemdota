@@ -415,7 +415,13 @@ impl Renderer {
             &resident.draws,
             &limits,
         )?;
-        let view_state = ViewState::new(rd, &buffers.frame, config, resident.water.is_some());
+        let view_state = ViewState::new(
+            rd,
+            &buffers.frame,
+            &fog,
+            config,
+            resident.water.is_some(),
+        );
         let inputs = Bindings {
             frame: &buffers.frame,
             slots: &buffers.slots,
@@ -770,8 +776,12 @@ impl Renderer {
                 let extra = viewport_bytes(self.config.size, true)
                     .saturating_sub(viewport_bytes(self.config.size, false));
                 self.resident_bytes = self.resident_bytes.saturating_add(extra);
-                self.view_state
-                    .enable_water(&self.device, &self.buffers.frame, self.config);
+                self.view_state.enable_water(
+                    &self.device,
+                    &self.buffers.frame,
+                    &self.state.fog,
+                    self.config,
+                );
                 self.surface.rebind_targets(
                     &self.device,
                     &self.state.fog,
@@ -851,6 +861,45 @@ impl Renderer {
 
     pub fn set_offscreen_particles(&mut self, batches: Vec<OffscreenParticleBatch>) {
         self.offscreen_particles = batches;
+    }
+
+    /// Install a baked `16×16×16` RGBA8 3D color-correction LUT (`cc_global.vcc`) for post-processing.
+    pub fn set_world_color_lut(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let view = self.render_device.create_color_lut_3d(bytes)?;
+        self.view_state.color_lut = view;
+        self.view_state
+            .rebind_passes(&self.device, &self.buffers.frame, &self.state.fog);
+        self.previous = None;
+        Ok(())
+    }
+
+    /// Bind cooked resident atmosphere mask textures (`fow_clouds_01`, `fog_opacity_map`) for the
+    /// fullscreen post-water atmosphere pass.
+    pub fn set_world_atmosphere_textures(
+        &mut self,
+        fow_clouds0: Option<PageId>,
+        fow_clouds1: Option<PageId>,
+        fog_opacity: Option<PageId>,
+    ) -> Result<(), Error> {
+        let resolve = |opt: Option<PageId>| -> Result<wgpu::TextureView, Error> {
+            match opt {
+                Some(id) => self
+                    .resident
+                    .page_views
+                    .get(id.get() as usize)
+                    .cloned()
+                    .ok_or(Error::Invalid("atmosphere texture page")),
+                None => Ok(self.render_device.white_2d_array.clone()),
+            }
+        };
+        self.view_state.fow_clouds0 = resolve(fow_clouds0)?;
+        self.view_state.fow_clouds1 = resolve(fow_clouds1)?;
+        self.view_state.fog_opacity = resolve(fog_opacity)?;
+        self.view_state.has_fow_clouds = fow_clouds0.is_some() || fow_clouds1.is_some();
+        self.view_state
+            .rebind_passes(&self.device, &self.buffers.frame, &self.state.fog);
+        self.previous = None;
+        Ok(())
     }
 
     /// Re-anchor epoch/sequence and clear instances, particles, animations, and fog in place
@@ -1038,8 +1087,13 @@ impl Renderer {
         }
         self.config.size = size;
         self.resident_bytes = next_resident;
-        self.view_state
-            .resize(&self.device, &self.buffers.frame, self.config, has_water);
+        self.view_state.resize(
+            &self.device,
+            &self.buffers.frame,
+            &self.state.fog,
+            self.config,
+            has_water,
+        );
         if has_water {
             self.surface
                 .rebind_targets(&self.device, &self.state.fog, &self.view_state.targets);
@@ -1241,8 +1295,14 @@ impl Renderer {
         }
         let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
         let mut frame = cull::view_uniform(view, self.config.size, encode)?;
+        frame.light[3] = f32::from(self.view_state.has_fow_clouds);
         let time_secs = wrapped_time_secs(time);
-        if self.resident.water.is_some() || self.resident.materials.scrolling {
+        if self.resident.water.is_some()
+            || self.resident.materials.scrolling
+            || frame.height_fog_color[3] > 0.0
+            || self.view_state.has_fow_clouds
+            || frame.cloud_params[0] > 0.0
+        {
             frame.time[0] = time_secs;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1323,10 +1383,13 @@ impl Renderer {
                 self.timer.as_ref().map(|t| t.compute(2)),
             )
         });
-        let shadows = self.geometry(&mut encoder, true, false, 0..self.resident.shadows);
-        let split = self.resident.water.unwrap_or(self.resident.buckets.len());
-        let mut main = self.geometry(&mut encoder, false, false, self.resident.shadows..split);
-        if let Some(water) = self.resident.water {
+        let shadows = self.geometry(&mut encoder, GeometryPass::Shadow, 0..self.resident.shadows);
+        let mut main = self.geometry(
+            &mut encoder,
+            GeometryPass::Opaque,
+            self.resident.shadows..self.resident.opaque_end,
+        );
+        if self.resident.opaque_end < self.resident.transparent_start {
             for (source, destination) in [
                 (
                     &self.view_state.targets.hdr,
@@ -1345,10 +1408,29 @@ impl Renderer {
             }
             main += self.geometry(
                 &mut encoder,
-                false,
-                true,
-                water..self.resident.buckets.len(),
+                GeometryPass::Water,
+                self.resident.opaque_end..self.resident.transparent_start,
             );
+        }
+        if !self.resident.buckets.is_empty() {
+            main += self.atmosphere(&mut encoder);
+        } else {
+            encoder.copy_texture_to_texture(
+                self.view_state.targets.hdr.texture().as_image_copy(),
+                self.view_state.targets.hdr_atmo.texture().as_image_copy(),
+                texture::extent(self.config.size, 1),
+            );
+        }
+        if self.resident.transparent_start < self.resident.buckets.len() || self.particles.is_some()
+        {
+            main += self.geometry(
+                &mut encoder,
+                GeometryPass::Transparent,
+                self.resident.transparent_start..self.resident.buckets.len(),
+            );
+        }
+        if frame.ambient_unscaled[3] > 0.0 {
+            main += self.bloom(&mut encoder);
         }
         let mut offscreen_draws = 0u32;
         let mut offscreen_dispatches = 0u32;
@@ -1432,12 +1514,18 @@ impl Renderer {
     fn geometry(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        shadow: bool,
-        resume: bool,
+        stage: GeometryPass,
         range: std::ops::Range<usize>,
     ) -> u32 {
+        let shadow = stage == GeometryPass::Shadow;
+        let resume = matches!(stage, GeometryPass::Water | GeometryPass::Transparent);
+        let color_view = if stage == GeometryPass::Transparent {
+            &self.view_state.targets.hdr_atmo
+        } else {
+            &self.view_state.targets.hdr
+        };
         let mut targets = [
-            Some(color_attachment(&self.view_state.targets.hdr)),
+            Some(color_attachment(color_view)),
             Some(color_attachment(&self.view_state.targets.selection)),
         ];
         if resume {
@@ -1446,7 +1534,12 @@ impl Renderer {
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(if shadow { "shadow" } else { "world" }),
+            label: Some(match stage {
+                GeometryPass::Shadow => "shadow",
+                GeometryPass::Opaque => "world",
+                GeometryPass::Water => "water",
+                GeometryPass::Transparent => "transparent",
+            }),
             color_attachments: if shadow { &[] } else { &targets },
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: if shadow {
@@ -1460,12 +1553,7 @@ impl Renderer {
                     } else {
                         wgpu::LoadOp::Clear(1.)
                     },
-                    store: if shadow || self.resident.water.is_some() || cfg!(feature = "snapshot")
-                    {
-                        wgpu::StoreOp::Store
-                    } else {
-                        wgpu::StoreOp::Discard
-                    },
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -1534,13 +1622,64 @@ impl Renderer {
             }
             calls += 1;
         }
-        if !shadow
-            && (resume || self.resident.water.is_none())
+        if stage == GeometryPass::Transparent
             && let Some(particles) = &self.particles
         {
             calls += particles.draw(&self.particle_pipelines, &mut pass);
         }
         calls
+    }
+
+    fn atmosphere(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("atmosphere"),
+            color_attachments: &[Some(color_attachment(&self.view_state.targets.hdr_atmo))],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.view_state.atmosphere.pipeline);
+        pass.set_bind_group(0, &self.view_state.atmosphere.bind, &[]);
+        pass.draw(0..3, 0..1);
+        1
+    }
+
+    fn bloom(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let run = |encoder: &mut wgpu::CommandEncoder,
+                   label: &'static str,
+                   target: &TextureView,
+                   pipeline: &wgpu::RenderPipeline,
+                   bind: &wgpu::BindGroup| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(color_attachment(target))],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        let b = &self.view_state.bloom;
+        run(
+            encoder,
+            "bloom-extract",
+            &self.view_state.targets.bloom_a,
+            &b.extract,
+            &b.bind_extract,
+        );
+        run(
+            encoder,
+            "bloom-blur-h",
+            &self.view_state.targets.bloom_b,
+            &b.blur_h,
+            &b.bind_blur_h,
+        );
+        run(
+            encoder,
+            "bloom-blur-v",
+            &self.view_state.targets.bloom_a,
+            &b.blur_v,
+            &b.bind_blur_v,
+        );
+        3
     }
 
     fn composite(&self, encoder: &mut wgpu::CommandEncoder, output: &TextureView) -> u32 {
@@ -1558,6 +1697,14 @@ impl Renderer {
         };
         1 + paint.draw(&mut pass)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeometryPass {
+    Shadow,
+    Opaque,
+    Water,
+    Transparent,
 }
 
 fn wrapped_time_secs(time: crate::GameMicros) -> f32 {
@@ -1579,7 +1726,9 @@ fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
 
 fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
     let area = u64::from(size[0]) * u64::from(size[1]);
-    area * 16 + if water { area * 12 } else { 12 }
+    let b = crate::pipeline::bloom_size(size);
+    let bloom_area = u64::from(b[0]) * u64::from(b[1]);
+    area * 24 + bloom_area * 16 + if water { area * 12 } else { 12 }
 }
 
 fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {

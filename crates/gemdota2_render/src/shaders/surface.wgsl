@@ -521,7 +521,7 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         color=mix(lit,s.emission,s.self_illum);
     }
     if base.a < m.secondary_cutoff.w { discard; }
-    let is_opaque = m.lookups.w == 1u;
+    let is_opaque = m.lookups.w == 1u || m.flags.x == 4u;
     let is_additive = m.lookups.w == 2u;
     // Cutout rejects a sample. Every surviving opaque sample fully covers it.
     var alpha = select(base.a, 1.0, is_opaque);
@@ -531,11 +531,23 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let owner=slots[i.owner];
     let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
     if pixel.a <= 0.0 {discard;}
+    // Opaque & water surfaces write un-fogged, un-FoW'd linear HDR so the single post-water
+    // `atmosphere` pass applies Height Fog, FoW, and Distance Fog exactly once (zero double-FoW).
+    if is_opaque {
+        return Pixel(pixel,owner.outline);
+    }
+    let cam_eye=vec3f(frame.eye.xyz)/65536.;
     var fog_f=0.0;
-    if frame.shade.w>0. && frame.veil.w>frame.fog.w {
-        let d=distance(vec3f(frame.eye.xyz)/65536.,i.world);
-        let t=saturate((d-frame.fog.w)/(frame.veil.w-frame.fog.w));
-        fog_f=select(0.0,pow(max(t,1e-6),frame.specular_direction.w),t>0.0);
+    if frame.shade.w>0. {
+        fog_f=distance_fog_factor(
+            cam_eye,
+            i.world,
+            frame.fog.w,
+            frame.veil.w,
+            frame.ground.w,
+            frame.specular_direction.w,
+            frame.sky.w,
+        );
     }
     if is_additive {
         let lit=pixel.rgb*visibility*(1.0-fog_f);

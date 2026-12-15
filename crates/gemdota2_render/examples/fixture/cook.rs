@@ -774,6 +774,7 @@ fn assemble(
             uv,
             blend: run.blend,
             orientation: run.orientation,
+            ..Default::default()
         });
         rows.extend_from_slice(bytemuck::cast_slice(&run.data));
     }

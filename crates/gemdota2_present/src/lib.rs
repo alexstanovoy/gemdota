@@ -1426,6 +1426,9 @@ impl Presenter {
                             blend: draw.blend,
                             orientation: draw.orientation,
                             uv: draw.uv,
+                            overbright: draw.overbright,
+                            radius_scale: draw.radius_scale,
+                            alpha_scale: draw.alpha_scale,
                         });
                     }
                     cursor = end;
@@ -1467,6 +1470,9 @@ impl Presenter {
                                     blend: spec.blend,
                                     orientation: spec.orientation,
                                     uv: spec.uv,
+                                    overbright: spec.overbright,
+                                    radius_scale: spec.radius_scale,
+                                    alpha_scale: spec.alpha_scale,
                                 })
                         })
                     })

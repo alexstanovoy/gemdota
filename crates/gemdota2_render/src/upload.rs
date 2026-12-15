@@ -5,7 +5,7 @@ use crate::{
     Vertex, VertexFamily,
     geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::{GpuBone, GpuMaterial, GpuSlot, GpuVertex},
-    material::Surfaces,
+    material::{Surfaces, texture_page},
     resident::WorldPartInput,
 };
 use gemdota2_assets::{
@@ -285,6 +285,31 @@ impl<'a> Upload<'a> {
                 all_mats.insert(group_mats[i]);
                 prop_mats.insert(group_mats[i]);
             }
+        }
+
+        if !offscreen && let Some(lighting) = &world.lighting {
+            if let Some(lut) = &lighting.color_lut {
+                renderer.set_world_color_lut(lut)?;
+            }
+            let mut admit_env_tex =
+                |link: Option<Link<asset::Texture>>| -> Result<Option<crate::PageId>, Error> {
+                    let Some(link) = link else {
+                        return Ok(None);
+                    };
+                    let Ok(owned) = texture_page(pack, assets, link) else {
+                        return Ok(None);
+                    };
+                    let mut buf = [0u8; 48];
+                    buf[..32].copy_from_slice(&graph);
+                    buf[32..].copy_from_slice(&link.digest());
+                    let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
+                    let id = renderer.admit_page(key, Some(key), &owned.as_page())?;
+                    Ok(Some(id))
+                };
+            let fow0 = admit_env_tex(lighting.height_fog_texture0)?;
+            let fow1 = admit_env_tex(lighting.height_fog_texture1)?;
+            let op = admit_env_tex(lighting.height_fog_opacity_map)?;
+            renderer.set_world_atmosphere_textures(fow0, fow1, op)?;
         }
 
         stats.uploaded_materials = all_mats.len();

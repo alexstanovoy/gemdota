@@ -17,7 +17,7 @@ use crate::{
         pack_material_meta, pack_vertex,
     },
     gpu::*,
-    pipeline::{Composite, SurfacePass, Targets},
+    pipeline::{AtmospherePass, BloomPass, Composite, SurfacePass, Targets},
     texture,
 };
 use std::{collections::BTreeMap, ops::Range};
@@ -397,38 +397,107 @@ impl MaterialTable {
     }
 }
 
-/// Resize-only viewport targets (`hdr`, `depth`, `selection`, `background`, `floor`, `shadow`)
-/// and composite pass, decoupled from `RenderDevice` and `Resident`.
+/// Resize-only viewport targets (`hdr`, `hdr_atmo`, `bloom_a`, `bloom_b`, `depth`,
+/// `selection`, `background`, `floor`, `shadow`), atmosphere/bloom/composite passes,
+/// and world-scoped LUT/cloud views decoupled from `RenderDevice` and `Resident`.
 pub(crate) struct ViewState {
     pub targets: Targets,
+    pub atmosphere: AtmospherePass,
+    pub bloom: BloomPass,
     pub composite: Composite,
     pub has_water: bool,
+    pub fow_clouds0: TextureView,
+    pub fow_clouds1: TextureView,
+    pub fog_opacity: TextureView,
+    pub has_fow_clouds: bool,
+    pub color_lut: TextureView,
 }
 
 impl ViewState {
-    pub fn new(rd: &RenderDevice, frame: &Buffer, config: Config, has_water: bool) -> Self {
+    pub fn new(
+        rd: &RenderDevice,
+        frame: &Buffer,
+        fog: &wgpu::Texture,
+        config: Config,
+        has_water: bool,
+    ) -> Self {
         let targets = Targets::new(rd.device(), config, has_water);
-        let composite = Composite::new(rd, frame, &targets, config);
+        let sight = fog.create_view(&Default::default());
+        let fow_clouds0 = rd.white_2d_array.clone();
+        let fow_clouds1 = rd.white_2d_array.clone();
+        let fog_opacity = rd.white_2d_array.clone();
+        let color_lut = rd.identity_lut.clone();
+        let atmosphere = AtmospherePass::new(
+            rd,
+            frame,
+            &targets,
+            crate::pipeline::AtmosphereTextures {
+                sight: &sight,
+                fow_clouds0: &fow_clouds0,
+                fow_clouds1: &fow_clouds1,
+                fog_opacity: &fog_opacity,
+            },
+        );
+        let bloom = BloomPass::new(rd, frame, &targets);
+        let composite = Composite::new(rd, frame, &targets, &color_lut, config);
         Self {
             targets,
+            atmosphere,
+            bloom,
             composite,
             has_water,
+            fow_clouds0,
+            fow_clouds1,
+            fog_opacity,
+            has_fow_clouds: false,
+            color_lut,
         }
     }
 
-    pub fn resize(&mut self, device: &Device, frame: &Buffer, config: Config, has_water: bool) {
-        self.has_water = has_water;
-        self.targets.resize(device, config, has_water);
-        self.composite.rebind_targets(device, frame, &self.targets);
+    pub fn rebind_passes(&mut self, device: &Device, frame: &Buffer, fog: &wgpu::Texture) {
+        let sight = fog.create_view(&Default::default());
+        self.atmosphere.rebind(
+            device,
+            frame,
+            &self.targets,
+            crate::pipeline::AtmosphereTextures {
+                sight: &sight,
+                fow_clouds0: &self.fow_clouds0,
+                fow_clouds1: &self.fow_clouds1,
+                fog_opacity: &self.fog_opacity,
+            },
+        );
+        self.bloom.rebind(device, frame, &self.targets);
+        self.composite
+            .rebind_targets(device, frame, &self.targets, &self.color_lut);
     }
 
-    pub fn enable_water(&mut self, device: &Device, frame: &Buffer, config: Config) {
+    pub fn resize(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        fog: &wgpu::Texture,
+        config: Config,
+        has_water: bool,
+    ) {
+        self.has_water = has_water;
+        self.targets.resize(device, config, has_water);
+        self.rebind_passes(device, frame, fog);
+    }
+
+    pub fn enable_water(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        fog: &wgpu::Texture,
+        config: Config,
+    ) {
         if self.has_water {
             return;
         }
         self.has_water = true;
         self.targets.resize(device, config, true);
-        self.composite.rebind_targets(device, frame, &self.targets);
+        self.rebind_passes(device, frame, fog);
     }
 }
 
@@ -462,6 +531,8 @@ pub(crate) struct Resident {
     pub(crate) draws: Vec<GpuDraw>,
     pub(crate) visible_count: u32,
     pub(crate) shadows: usize,
+    pub(crate) opaque_end: usize,
+    pub(crate) transparent_start: usize,
     pub(crate) water: Option<usize>,
     pub(crate) draws_dirty: bool,
 }
@@ -507,6 +578,8 @@ impl Resident {
             draws: Vec::new(),
             visible_count: 0,
             shadows: 0,
+            opaque_end: 0,
+            transparent_start: 0,
             water: None,
             draws_dirty: false,
         }
@@ -994,15 +1067,25 @@ impl Resident {
         self.buckets.reserve(self.entries.len());
         self.draws.reserve(self.entries.len());
         self.shadows = 0;
+        self.opaque_end = 0;
+        self.transparent_start = 0;
         self.water = None;
         let mut visible = 0u32;
         let storage = limits.storage_cap();
         for entry in &self.entries {
+            let idx = self.buckets.len();
             if entry.key.stage == Stage::Shadow as u8 {
-                self.shadows += 1;
-            }
-            if entry.key.stage == Stage::Water as u8 && self.water.is_none() {
-                self.water = Some(self.buckets.len());
+                self.shadows = idx + 1;
+                self.opaque_end = idx + 1;
+                self.transparent_start = idx + 1;
+            } else if entry.key.stage == Stage::Opaque as u8 {
+                self.opaque_end = idx + 1;
+                self.transparent_start = idx + 1;
+            } else if entry.key.stage == Stage::Water as u8 {
+                if self.water.is_none() {
+                    self.water = Some(idx);
+                }
+                self.transparent_start = idx + 1;
             }
             let mut bucket = entry.bucket;
             bucket.output = visible;

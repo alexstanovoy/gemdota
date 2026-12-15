@@ -36,7 +36,7 @@ fn capture(
     let sample = Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap();
     let frame = view(1, sample);
     let stats = renderer.draw(frame, &target).unwrap();
-    assert_eq!(stats.draws, 11);
+    assert_eq!(stats.draws, 12);
     let snapshot = pollster::block_on(renderer.snapshot(&output)).unwrap();
     let counts = [2242, 4788, 3796, 3478, 3090];
     for (i, draw) in snapshot.draws.iter().enumerate() {

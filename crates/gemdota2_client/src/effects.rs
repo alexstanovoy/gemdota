@@ -34,6 +34,9 @@ pub struct SystemSpriteSpec {
     pub blend: Blend,
     pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
+    pub overbright: f32,
+    pub radius_scale: f32,
+    pub alpha_scale: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -729,15 +732,18 @@ fn collect_system_sprites(
 ) {
     let mut found = None;
     for stage in &def.renderers {
-        if let Some((path, blend, orientation)) = hydrate::sprite_renderer_info(&stage.function)
-            && let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
+        if let Some(info) = hydrate::sprite_renderer_info(&stage.function)
+            && let Ok(link) = Link::<Texture>::texture(info.path, Class::Hero, Role::Colour)
         {
             let uv = texture_sheet_uv(pack, assets, link);
             found = Some(SystemSpriteSpec {
                 texture: link,
-                blend,
-                orientation,
+                blend: info.blend,
+                orientation: info.orientation,
                 uv,
+                overbright: info.overbright,
+                radius_scale: info.radius_scale,
+                alpha_scale: info.alpha_scale,
             });
             break;
         }
@@ -829,10 +835,10 @@ pub(crate) fn render_sim_into(
             }
             return;
         }
-        let Some((path, blend, orientation)) = hydrate::sprite_renderer_info(batch.renderer) else {
+        let Some(info) = hydrate::sprite_renderer_info(batch.renderer) else {
             return;
         };
-        let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour) else {
+        let Ok(link) = Link::<Texture>::texture(info.path, Class::Hero, Role::Colour) else {
             return;
         };
         if !tracked_textures.contains(&link) {
@@ -883,9 +889,12 @@ pub(crate) fn render_sim_into(
                 texture: link,
                 texture_key: ResidencyKey::from_link(link),
                 count: added,
-                blend,
-                orientation,
+                blend: info.blend,
+                orientation: info.orientation,
                 uv,
+                overbright: 1.0,
+                radius_scale: 1.0,
+                alpha_scale: 1.0,
             });
         }
     });

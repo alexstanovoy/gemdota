@@ -56,13 +56,16 @@ pub struct LiveParticles<'a> {
     pub sprites: &'a [LiveSprite],
 }
 
-/// Pre-resolved sprite texture page, blend mode, orientation, and sheet UV for one preorder system node.
+/// Pre-resolved sprite texture page, blend mode, orientation, sheet UV, and literal scale overrides.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveSystemSprite {
     pub page: PageId,
     pub blend: Blend,
     pub orientation: SpriteOrientation,
     pub uv: [f32; 4],
+    pub overbright: f32,
+    pub radius_scale: f32,
+    pub alpha_scale: f32,
 }
 
 /// Host description of one active live GPU particle effect synchronized each frame.
@@ -293,6 +296,9 @@ impl LiveParticleEngine {
                     blend: sprite.blend,
                     orientation: sprite.orientation,
                     uv: sprite.uv,
+                    overbright: sprite.overbright,
+                    radius_scale: sprite.radius_scale,
+                    alpha_scale: sprite.alpha_scale,
                 },
             });
         }
@@ -321,7 +327,13 @@ impl LiveParticleEngine {
 fn sprite_style(draw: &SpriteDraw) -> GpuSpriteStyle {
     GpuSpriteStyle {
         rect: draw.uv,
-        flags: [draw.orientation as u32, 0, 0, 0],
+        scales: [draw.overbright, draw.radius_scale, draw.alpha_scale, 0.0],
+        flags: [
+            draw.orientation as u32,
+            u32::from(draw.blend == Blend::Additive),
+            0,
+            0,
+        ],
     }
 }
 
@@ -622,6 +634,7 @@ impl ParticlePipelines {
                     style,
                     last_style: GpuSpriteStyle {
                         rect: [f32::NAN; 4],
+                        scales: [f32::NAN; 4],
                         flags: [u32::MAX; 4],
                     },
                     cached_page: None,
@@ -715,6 +728,12 @@ fn validate_sprite_groups(
             || g.blend == Blend::Opaque
             || g.page.get() as usize >= page_count
             || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
+            || !g.overbright.is_finite()
+            || g.overbright < 0.0
+            || !g.radius_scale.is_finite()
+            || g.radius_scale < 0.0
+            || !g.alpha_scale.is_finite()
+            || g.alpha_scale < 0.0
         {
             return Err(Error::Invalid("sprite group"));
         }

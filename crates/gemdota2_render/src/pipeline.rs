@@ -26,9 +26,16 @@ pub(crate) fn shader(device: &Device, label: &'static str, source: &'static str)
     })
 }
 
+pub(crate) fn bloom_size(size: [u32; 2]) -> [u32; 2] {
+    [(size[0] / 4).max(1), (size[1] / 4).max(1)]
+}
+
 pub(crate) struct Targets {
     pub depth: TextureView,
     pub hdr: TextureView,
+    pub hdr_atmo: TextureView,
+    pub bloom_a: TextureView,
+    pub bloom_b: TextureView,
     pub shadow: TextureView,
     pub selection: TextureView,
     pub background: TextureView,
@@ -43,17 +50,26 @@ impl Targets {
             texture::texture(device, name, size, format, usage).create_view(&Default::default())
         };
         let depth_usage = if water || cfg!(feature = "snapshot") {
-            attachment | Usage::COPY_SRC
+            sampled | Usage::COPY_SRC
         } else {
-            attachment
+            sampled
         };
         let extent = if water { config.size } else { [1, 1] };
         let copy = Usage::TEXTURE_BINDING | Usage::COPY_DST;
+        let bloom_ext = bloom_size(config.size);
         Self {
             background: view("refraction", extent, HDR, copy),
             floor: view("bed", extent, DEPTH, copy),
             depth: view("depth", config.size, DEPTH, depth_usage),
             hdr: view("scene color", config.size, HDR, sampled | Usage::COPY_SRC),
+            hdr_atmo: view(
+                "atmosphere color",
+                config.size,
+                HDR,
+                sampled | Usage::COPY_DST,
+            ),
+            bloom_a: view("bloom a", bloom_ext, HDR, sampled),
+            bloom_b: view("bloom b", bloom_ext, HDR, sampled),
             selection: view(
                 "selected silhouette",
                 config.size,
@@ -72,17 +88,26 @@ impl Targets {
             texture::texture(device, name, size, format, usage).create_view(&Default::default())
         };
         let depth_usage = if water || cfg!(feature = "snapshot") {
-            attachment | Usage::COPY_SRC
+            sampled | Usage::COPY_SRC
         } else {
-            attachment
+            sampled
         };
         if water {
             let copy = Usage::TEXTURE_BINDING | Usage::COPY_DST;
             self.background = view("refraction", config.size, HDR, copy);
             self.floor = view("bed", config.size, DEPTH, copy);
         }
+        let bloom_ext = bloom_size(config.size);
         self.depth = view("depth", config.size, DEPTH, depth_usage);
         self.hdr = view("scene color", config.size, HDR, sampled | Usage::COPY_SRC);
+        self.hdr_atmo = view(
+            "atmosphere color",
+            config.size,
+            HDR,
+            sampled | Usage::COPY_DST,
+        );
+        self.bloom_a = view("bloom a", bloom_ext, HDR, sampled);
+        self.bloom_b = view("bloom b", bloom_ext, HDR, sampled);
         self.selection = view(
             "selected silhouette",
             config.size,
@@ -417,10 +442,159 @@ pub(crate) fn create_surface_pipeline(
     })
 }
 
+pub(crate) fn create_fullscreen_hdr_pipeline(
+    device: &Device,
+    module: &ShaderModule,
+    pipe_layout: &wgpu::PipelineLayout,
+    label: &'static str,
+    fragment_entry: &'static str,
+) -> RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        layout: Some(pipe_layout),
+        label: Some(label),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("fullscreen"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(color(HDR, Blend::Opaque))],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) struct AtmosphereTextures<'a> {
+    pub sight: &'a TextureView,
+    pub fow_clouds0: &'a TextureView,
+    pub fow_clouds1: &'a TextureView,
+    pub fog_opacity: &'a TextureView,
+}
+
+pub(crate) struct AtmospherePass {
+    pub pipeline: RenderPipeline,
+    pub bind: BindGroup,
+    group_layout: BindGroupLayout,
+    clamp_sampler: wgpu::Sampler,
+    repeat_sampler: wgpu::Sampler,
+}
+
+impl AtmospherePass {
+    pub fn new(
+        rd: &RenderDevice,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+        textures: AtmosphereTextures<'_>,
+    ) -> Self {
+        let group_layout = rd.atmosphere_layout.clone();
+        let clamp_sampler = rd.clamp_sampler.clone();
+        let repeat_sampler = rd.repeat_sampler.clone();
+        let bind = Atmosphere0 {
+            frame,
+            hdr: &targets.hdr,
+            depth_tex: &targets.depth,
+            sight: textures.sight,
+            fow_clouds0: textures.fow_clouds0,
+            fow_clouds1: textures.fow_clouds1,
+            fog_opacity: textures.fog_opacity,
+            clamp_sampler: &clamp_sampler,
+            repeat_sampler: &repeat_sampler,
+        }
+        .bind(rd.device(), &group_layout);
+        Self {
+            pipeline: rd.atmosphere_pipeline.clone(),
+            bind,
+            group_layout,
+            clamp_sampler,
+            repeat_sampler,
+        }
+    }
+
+    pub fn rebind(
+        &mut self,
+        device: &Device,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+        textures: AtmosphereTextures<'_>,
+    ) {
+        self.bind = Atmosphere0 {
+            frame,
+            hdr: &targets.hdr,
+            depth_tex: &targets.depth,
+            sight: textures.sight,
+            fow_clouds0: textures.fow_clouds0,
+            fow_clouds1: textures.fow_clouds1,
+            fog_opacity: textures.fog_opacity,
+            clamp_sampler: &self.clamp_sampler,
+            repeat_sampler: &self.repeat_sampler,
+        }
+        .bind(device, &self.group_layout);
+    }
+}
+
+pub(crate) struct BloomPass {
+    pub extract: RenderPipeline,
+    pub blur_h: RenderPipeline,
+    pub blur_v: RenderPipeline,
+    pub bind_extract: BindGroup,
+    pub bind_blur_h: BindGroup,
+    pub bind_blur_v: BindGroup,
+    group_layout: BindGroupLayout,
+    clamp_sampler: wgpu::Sampler,
+}
+
+impl BloomPass {
+    pub fn new(rd: &RenderDevice, frame: &wgpu::Buffer, targets: &Targets) -> Self {
+        let group_layout = rd.bloom_layout.clone();
+        let clamp_sampler = rd.clamp_sampler.clone();
+        let make = |source| {
+            Bloom0 {
+                frame,
+                source,
+                clamp_sampler: &clamp_sampler,
+            }
+            .bind(rd.device(), &group_layout)
+        };
+        Self {
+            extract: rd.bloom_extract_pipeline.clone(),
+            blur_h: rd.bloom_blur_h_pipeline.clone(),
+            blur_v: rd.bloom_blur_v_pipeline.clone(),
+            bind_extract: make(&targets.hdr_atmo),
+            bind_blur_h: make(&targets.bloom_a),
+            bind_blur_v: make(&targets.bloom_b),
+            group_layout,
+            clamp_sampler,
+        }
+    }
+
+    pub fn rebind(&mut self, device: &Device, frame: &wgpu::Buffer, targets: &Targets) {
+        let make = |source| {
+            Bloom0 {
+                frame,
+                source,
+                clamp_sampler: &self.clamp_sampler,
+            }
+            .bind(device, &self.group_layout)
+        };
+        self.bind_extract = make(&targets.hdr_atmo);
+        self.bind_blur_h = make(&targets.bloom_a);
+        self.bind_blur_v = make(&targets.bloom_b);
+    }
+}
+
 pub(crate) struct Composite {
     pub pipeline: RenderPipeline,
     pub bind: BindGroup,
     group_layout: BindGroupLayout,
+    clamp_sampler: wgpu::Sampler,
 }
 
 pub(crate) fn create_composite_pipeline(
@@ -453,13 +627,23 @@ pub(crate) fn create_composite_pipeline(
 }
 
 impl Composite {
-    pub fn new(rd: &RenderDevice, frame: &wgpu::Buffer, targets: &Targets, config: Config) -> Self {
+    pub fn new(
+        rd: &RenderDevice,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+        color_lut: &TextureView,
+        config: Config,
+    ) -> Self {
         let device = rd.device();
         let group = rd.post_layout.clone();
+        let clamp_sampler = rd.clamp_sampler.clone();
         let bind = Post0 {
             frame,
-            hdr: &targets.hdr,
+            hdr: &targets.hdr_atmo,
             selection: &targets.selection,
+            bloom: &targets.bloom_a,
+            color_lut,
+            clamp_sampler: &clamp_sampler,
         }
         .bind(device, &group);
         let pipeline = rd.composite_pipeline(config.format);
@@ -467,14 +651,24 @@ impl Composite {
             pipeline,
             bind,
             group_layout: group,
+            clamp_sampler,
         }
     }
 
-    pub fn rebind_targets(&mut self, device: &Device, frame: &wgpu::Buffer, targets: &Targets) {
+    pub fn rebind_targets(
+        &mut self,
+        device: &Device,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+        color_lut: &TextureView,
+    ) {
         self.bind = Post0 {
             frame,
-            hdr: &targets.hdr,
+            hdr: &targets.hdr_atmo,
             selection: &targets.selection,
+            bloom: &targets.bloom_a,
+            color_lut,
+            clamp_sampler: &self.clamp_sampler,
         }
         .bind(device, &self.group_layout);
     }

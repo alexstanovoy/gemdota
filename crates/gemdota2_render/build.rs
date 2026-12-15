@@ -13,6 +13,8 @@ fn main() {
     for name in [
         "Cull",
         "Surface",
+        "Atmosphere",
+        "Bloom",
         "Post",
         "Overlay",
         "Probe",
@@ -154,8 +156,18 @@ fn records(code: &mut String, module: &Module) {
 
 fn resource(space: AddressSpace, ty: &TypeInner) -> (&'static str, String) {
     match ty {
-        TypeInner::Image { arrayed, class, .. } => {
-            let dim = if *arrayed { "D2Array" } else { "D2" };
+        TypeInner::Image {
+            dim,
+            arrayed,
+            class,
+        } => {
+            let view_dim = match (dim, *arrayed) {
+                (naga::ImageDimension::D2, false) => "D2",
+                (naga::ImageDimension::D2, true) => "D2Array",
+                (naga::ImageDimension::D3, false) => "D3",
+                (naga::ImageDimension::Cube, false) => "Cube",
+                _ => panic!("unsupported texture dimension ({dim:?}, arrayed={arrayed})"),
+            };
             let sample = match class {
                 ImageClass::Depth { .. } => "Depth",
                 ImageClass::Sampled {
@@ -167,7 +179,7 @@ fn resource(space: AddressSpace, ty: &TypeInner) -> (&'static str, String) {
             (
                 "TextureView",
                 format!(
-                    "Texture {{ sample_type: wgpu::TextureSampleType::{sample}, view_dimension: wgpu::TextureViewDimension::{dim}, multisampled: false }}"
+                    "Texture {{ sample_type: wgpu::TextureSampleType::{sample}, view_dimension: wgpu::TextureViewDimension::{view_dim}, multisampled: false }}"
                 ),
             )
         }
