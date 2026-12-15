@@ -1113,10 +1113,12 @@ impl Resident {
                     self.static_geom
                         .append_part(device, part.static_verts, part.indices, limits)?
                 }
-                VertexFamily::Terrain => {
-                    self.terrain_geom
-                        .append_part(device, part.terrain_verts, part.indices, limits)?
-                }
+                VertexFamily::Terrain => self.terrain_geom.append_part(
+                    device,
+                    part.terrain_verts,
+                    part.indices,
+                    limits,
+                )?,
                 VertexFamily::Skinned => unreachable!(),
             };
             let bucket = GpuBucket {

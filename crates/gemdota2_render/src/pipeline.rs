@@ -206,15 +206,14 @@ impl SurfacePass {
 
     fn build_light_groups(
         device: &Device,
-        light_layout: &BindGroupLayout,
-        terrain_layout: &BindGroupLayout,
-        water_layout: &BindGroupLayout,
-        clamp_sampler: &wgpu::Sampler,
-        compare_sampler: &wgpu::Sampler,
+        layouts: [&BindGroupLayout; 3],
+        samplers: [&wgpu::Sampler; 2],
         fog: &wgpu::Texture,
         clouds: &TextureView,
         targets: &Targets,
     ) -> (BindGroup, BindGroup, BindGroup) {
+        let [light_layout, terrain_layout, water_layout] = layouts;
+        let [clamp_sampler, compare_sampler] = samplers;
         let lighting = Surface2 {
             sight: &fog.create_view(&Default::default()),
             clamp_sampler,
@@ -265,11 +264,12 @@ impl SurfacePass {
             );
         let (lighting, terrain_lighting, water_lighting) = Self::build_light_groups(
             device,
-            &rd.surface_light_layout,
-            &rd.terrain_light_layout,
-            &rd.water_light_layout,
-            &rd.clamp_sampler,
-            &rd.compare_sampler,
+            [
+                &rd.surface_light_layout,
+                &rd.terrain_light_layout,
+                &rd.water_light_layout,
+            ],
+            [&rd.clamp_sampler, &rd.compare_sampler],
             inputs.fog,
             inputs.clouds,
             inputs.targets,
@@ -449,11 +449,12 @@ impl SurfacePass {
     ) {
         let (lighting, terrain_lighting, water_lighting) = Self::build_light_groups(
             device,
-            &self.light_layout,
-            &self.terrain_light_layout,
-            &self.water_light_layout,
-            &self.clamp_sampler,
-            &self.compare_sampler,
+            [
+                &self.light_layout,
+                &self.terrain_light_layout,
+                &self.water_light_layout,
+            ],
+            [&self.clamp_sampler, &self.compare_sampler],
             fog,
             clouds,
             targets,
@@ -698,7 +699,11 @@ pub(crate) fn create_geometry_pipeline(
             write_mask: wgpu::ColorWrites::empty(),
         }
     };
-    let main_targets = [Some(color(HDR, blend)), Some(mask(true)), Some(bloom_target)];
+    let main_targets = [
+        Some(color(HDR, blend)),
+        Some(mask(true)),
+        Some(bloom_target),
+    ];
     let reflect_targets = [Some(color(HDR, blend))];
     let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
         &[]

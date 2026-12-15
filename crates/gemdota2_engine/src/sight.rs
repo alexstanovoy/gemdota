@@ -39,8 +39,10 @@ impl SightEvaluator {
         let terrain = terrain_of(map);
         let tier_at = |p: Vec2| terrain.tier(p);
 
-        if self.map_id != Some(map_id) || self.terrain_block.is_none() || self.forest_block.is_none()
-        {
+        let needs_rebuild = self.map_id != Some(map_id)
+            || self.terrain_block.is_none()
+            || self.forest_block.is_none();
+        if needs_rebuild {
             let base = SightBlock::of_terrain(&tier_at, &terrain.fow_walls());
             let all_trees = terrain.tree_positions();
             let forest = base.with_trees(
@@ -54,7 +56,10 @@ impl SightEvaluator {
             self.all_trees = all_trees;
             self.last_felled = felled.to_vec();
             self.last_planted = planted.to_vec();
-        } else if felled != self.last_felled.as_slice() || planted != self.last_planted.as_slice() {
+        } else if (felled != self.last_felled.as_slice() || planted != self.last_planted.as_slice())
+            && let (Some(base), Some(forest)) =
+                (self.terrain_block.as_ref(), self.forest_block.as_mut())
+        {
             let mut changed_rooted = Vec::new();
             for &idx in &self.last_felled {
                 if !felled.contains(&idx)
@@ -81,8 +86,6 @@ impl SightEvaluator {
                     changed_planted.push(pos);
                 }
             }
-            let base = self.terrain_block.as_ref().expect("terrain sight block");
-            let forest = self.forest_block.as_mut().expect("forest sight block");
             forest.relay_trees(
                 base,
                 &tier_at,

@@ -1140,17 +1140,15 @@ impl MatchHud {
                 const GRID: u8 = 16;
                 let mut alpha = alloc::vec![135u8; usize::from(GRID) * usize::from(GRID)];
                 let sources = crate::api::collect_team_sight(frame, viewer);
-                let (terrain, pits, forest) = self.sight.sync(
-                    frame.map_id(),
-                    frame.felled_trees(),
-                    frame.planted_trees(),
-                );
+                let (terrain, pits, forest) =
+                    self.sight
+                        .sync(frame.map_id(), frame.felled_trees(), frame.planted_trees());
                 for row in 0..i64::from(GRID) {
                     let cy = i64::from(min_y) + span_y_i64
                         - ((row * 2 + 1) * span_y_i64) / (2 * i64::from(GRID));
                     for col in 0..i64::from(GRID) {
-                        let cx = i64::from(min_x)
-                            + ((col * 2 + 1) * span_x_i64) / (2 * i64::from(GRID));
+                        let cx =
+                            i64::from(min_x) + ((col * 2 + 1) * span_x_i64) / (2 * i64::from(GRID));
                         let at = Vec2::from_ints(cx as i32, cy as i32);
                         if crate::sight::spot_visible(terrain, pits, forest, &sources, at) {
                             alpha[(row * i64::from(GRID) + col) as usize] = 0;

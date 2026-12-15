@@ -1054,7 +1054,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Install a baked `16×16×16` RGBA8 3D color-correction LUT (`cc_global.vcc`) for post-processing.
+    /// Install a baked `16×16×16` RGBA8 3D color-correction LUT for post-processing.
     pub fn set_world_color_lut(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let next_bytes = bytes.len() as u64;
         let base = self.resident_bytes.saturating_sub(self.world_lut_bytes);
@@ -1846,7 +1846,11 @@ impl Renderer {
         }
         let final_draws = self.composite(&mut encoder, output);
         let slot = self.timer.as_mut().and_then(|timer| {
-            timer.resolve(&mut encoder, self.frame, [animated, compute, motion, water_visible])
+            timer.resolve(
+                &mut encoder,
+                self.frame,
+                [animated, compute, motion, water_visible],
+            )
         });
         self.queue.submit([encoder.finish()]);
         if let (Some(timer), Some(index)) = (&self.timer, slot) {
@@ -1952,7 +1956,9 @@ impl Renderer {
                 visible_offset: self.resident.buckets[i].output,
                 mode: match self.config.batching {
                     Batching::Indirect => BucketDrawMode::Indirect(&self.buffers.draws),
-                    Batching::Direct => BucketDrawMode::Direct(self.resident.draws[i].instance_count),
+                    Batching::Direct => {
+                        BucketDrawMode::Direct(self.resident.draws[i].instance_count)
+                    }
                 },
             }),
         );
@@ -2126,8 +2132,8 @@ pub(crate) fn draw_bucket_list<'a>(
         let bucket = resident.buckets[i];
         let draw = resident.draws[i];
         if let Some(g) = groups {
-            let is_terrain =
-                resident.materials.materials[bucket.material as usize].surface == Surface::MultiBlend;
+            let is_terrain = resident.materials.materials[bucket.material as usize].surface
+                == Surface::MultiBlend;
             if bound_terrain != Some(is_terrain) {
                 if is_terrain {
                     pass.set_bind_group(0, g.terrain_scene, &[]);
@@ -2163,7 +2169,10 @@ pub(crate) fn draw_bucket_list<'a>(
             material = Some(bucket.material);
         }
         // Portable bucket base. A nonzero first_instance requires an optional WebGPU feature.
-        pass.set_vertex_buffer(1, visible_buffer.slice(u64::from(call.visible_offset) * 8..));
+        pass.set_vertex_buffer(
+            1,
+            visible_buffer.slice(u64::from(call.visible_offset) * 8..),
+        );
         match call.mode {
             BucketDrawMode::Indirect(draws_buf) => {
                 pass.draw_indexed_indirect(draws_buf, (i * size_of::<GpuDraw>()) as u64);

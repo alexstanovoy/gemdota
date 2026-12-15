@@ -259,12 +259,7 @@ pub(crate) fn view_uniform(
         veil: with_w(e.veil_tint, e.fog_end),
         ambient_unscaled: with_w(e.ambient_unscaled, e.bloom_scale),
         shade_unscaled: with_w(e.shade_unscaled, e.sun_scale),
-        spec_sky: [
-            e.specular_independence,
-            e.sky_yaw_rad,
-            e.veil_darkness,
-            0.0,
-        ],
+        spec_sky: [e.specular_independence, e.sky_yaw_rad, e.veil_darkness, 0.0],
         camera_forward: with_w(cam_fwd, 0.0),
         height_fog_color: with_w(e.height_fog_color, e.height_fog_density),
         height_fog_params: [

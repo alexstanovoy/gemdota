@@ -154,8 +154,8 @@ impl FogGrid {
         for row in 0..grid {
             let wy = my as f32 + mh as f32 * (1.0 - (row as f32 + 0.5) / grid as f32);
             let fy_norm = (wy - fy) * inv_fh;
-            let ty = (libm::floorf(fy_norm * side as f32) as isize).clamp(0, side as isize - 1)
-                as usize;
+            let ty =
+                (libm::floorf(fy_norm * side as f32) as isize).clamp(0, side as isize - 1) as usize;
             for col in 0..grid {
                 let wx = mx as f32 + mw as f32 * ((col as f32 + 0.5) / grid as f32);
                 let fx_norm = (wx - fx) * inv_fw;
@@ -259,12 +259,12 @@ pub fn rasterize_sight_block(
 
         let col0 = (libm::floorf((sx - r - min_x) * inv_cell_x) as isize)
             .clamp(0, side as isize - 1) as usize;
-        let col1 = (libm::ceilf((sx + r - min_x) * inv_cell_x) as isize)
-            .clamp(0, side as isize - 1) as usize;
+        let col1 = (libm::ceilf((sx + r - min_x) * inv_cell_x) as isize).clamp(0, side as isize - 1)
+            as usize;
         let row0 = (libm::floorf((sy - r - min_y) * inv_cell_y) as isize)
             .clamp(0, side as isize - 1) as usize;
-        let row1 = (libm::ceilf((sy + r - min_y) * inv_cell_y) as isize)
-            .clamp(0, side as isize - 1) as usize;
+        let row1 = (libm::ceilf((sy + r - min_y) * inv_cell_y) as isize).clamp(0, side as isize - 1)
+            as usize;
 
         for row in row0..=row1 {
             let wy = min_y + (row as f32 + 0.5) * cell_y;
@@ -321,10 +321,10 @@ mod tests {
     fn sample_world(buf: &[u8], size: u32, bounds: [f32; 4], at: Vec2) -> u8 {
         let wx = at.x.raw as f32 * Q16_INV;
         let wy = at.y.raw as f32 * Q16_INV;
-        let col = (((wx - bounds[0]) / bounds[2]) * size as f32)
-            .clamp(0.0, (size - 1) as f32) as usize;
-        let row = (((wy - bounds[1]) / bounds[3]) * size as f32)
-            .clamp(0.0, (size - 1) as f32) as usize;
+        let col =
+            (((wx - bounds[0]) / bounds[2]) * size as f32).clamp(0.0, (size - 1) as f32) as usize;
+        let row =
+            (((wy - bounds[1]) / bounds[3]) * size as f32).clamp(0.0, (size - 1) as f32) as usize;
         buf[row * size as usize + col]
     }
 
@@ -354,7 +354,10 @@ mod tests {
             forest,
             &mut ground_buf,
         );
-        assert_eq!(sample_world(&ground_buf, FOG_GRID_SIZE, DOTA_BOUNDS, low), 255);
+        assert_eq!(
+            sample_world(&ground_buf, FOG_GRID_SIZE, DOTA_BOUNDS, low),
+            255
+        );
         assert_eq!(
             sample_world(&ground_buf, FOG_GRID_SIZE, DOTA_BOUNDS, high),
             0,
@@ -419,7 +422,15 @@ mod tests {
         }];
         let mut standing_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
         let (t, p, f_stand) = eval.sync(MapId::DOTA, &[], &[]);
-        rasterize_sight_block(FOG_GRID_SIZE, DOTA_BOUNDS, &src, t, p, f_stand, &mut standing_buf);
+        rasterize_sight_block(
+            FOG_GRID_SIZE,
+            DOTA_BOUNDS,
+            &src,
+            t,
+            p,
+            f_stand,
+            &mut standing_buf,
+        );
         assert_eq!(
             sample_world(&standing_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
             0,
@@ -428,7 +439,15 @@ mod tests {
 
         let mut felled_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
         let (t, p, f_felled) = eval.sync(MapId::DOTA, &[tree_idx], &[]);
-        rasterize_sight_block(FOG_GRID_SIZE, DOTA_BOUNDS, &src, t, p, f_felled, &mut felled_buf);
+        rasterize_sight_block(
+            FOG_GRID_SIZE,
+            DOTA_BOUNDS,
+            &src,
+            t,
+            p,
+            f_felled,
+            &mut felled_buf,
+        );
         assert_eq!(
             sample_world(&felled_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
             255,

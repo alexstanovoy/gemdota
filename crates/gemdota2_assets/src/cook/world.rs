@@ -32,7 +32,6 @@ const SIM_ORIGIN_SHIFT: i32 = dotaoss_core::rules::MAP_SIZE >> 1;
 
 const DEG_TO_RAD: f64 = 0.017_453_292_519_943_295;
 const DEFAULT_ZONE_PREFIX: &str = "[PR#]default_";
-const CC_GLOBAL_PATH: &str = "materials/correction/cc_global.vcc";
 const BLOOM_MATERIAL_PATH: &str = "materials/dev/bloom.vmat";
 const FOW_CLOUDS_PATH: &str = "materials/dev/fow_clouds_01.vtex";
 const DEFAULT_CLOUD_TEXTURE_PATH: &str = "materials/effects/light_clouds_00.vtex";
@@ -91,6 +90,8 @@ const EXTRA_ENTITY_KEYS: &[&str] = &[
     "radius",
     "start_falloff",
     "enabled",
+    "StartDisabled",
+    "filename",
     "skyname",
     "angles",
 ];
@@ -288,7 +289,7 @@ impl Plan {
         }
         let exposure = read_exposure(lumps);
         let bloom_scale = read_bloom_scale(install);
-        let (color_lut, dropped_unknown_lut_ops) = read_color_lut(install)?;
+        let (color_lut, dropped_unknown_lut_ops) = read_color_lut(install, lumps)?;
 
         let fog_ctrl = find_entity(lumps, "env_fog_controller");
         let fog_max_density = fog_ctrl
@@ -601,14 +602,15 @@ fn read_material_texture_param(install: &Install, mat_path: &str, param: &str) -
 }
 
 /// Cook a Source 2 6-face reflection skybox (`dota_reflection_skybox`, e.g.
-/// `materials/skybox/sky_tintable_01{rt,lf,up,dn,ft,bk}.vmat`) into one 6-face
-/// sRGB cubemap `Texture` ordered `(+X=rt, -X=lf, +Y=up, -Y=dn, +Z=ft, -Z=bk)`.
+/// `materials/skybox/sky_tintable_01{ft,bk,up,dn,lf,rt}.vmat`) into one 6-face
+/// sRGB cubemap `Texture` ordered `(+X=ft, -X=bk, +Y=up, -Y=dn, +Z=lf, -Z=rt)`
+/// to match Source 2 Z-up sampling (`vec3f(rot.x, rot.z, rot.y)`).
 fn cook_reflection_skybox(
     install: &Install,
     prefix: &str,
     tier: crate::Tier,
 ) -> Result<Option<Texture>> {
-    const SUFFIXES: [&str; 6] = ["rt", "lf", "up", "dn", "ft", "bk"];
+    const SUFFIXES: [&str; 6] = ["ft", "bk", "up", "dn", "lf", "rt"];
     enum FaceSource {
         Pixels(Vec<u8>),
         Solid([u8; 4]),
@@ -733,11 +735,21 @@ fn read_bloom_scale(install: &Install) -> f32 {
         .unwrap_or(0.0)
 }
 
-fn read_color_lut(install: &Install) -> Result<(Option<Vec<u8>>, u32)> {
-    if !install.contains(CC_GLOBAL_PATH) {
+fn read_color_lut(install: &Install, lumps: &[EntityLump]) -> Result<(Option<Vec<u8>>, u32)> {
+    let Some(filename) = lumps
+        .iter()
+        .flat_map(|l| &l.entities)
+        .filter(|e| entity_str(e, "classname") == Some("color_correction"))
+        .filter(|e| entity_bool(e, "StartDisabled") != Some(true))
+        .find_map(|e| entity_str(e, "filename").filter(|s| !s.is_empty()))
+    else {
+        return Ok((None, 0));
+    };
+    let path = filename.replace('\\', "/");
+    if !install.contains(&path) {
         return Ok((None, 0));
     }
-    let bytes = install.read(CC_GLOBAL_PATH)?;
+    let bytes = install.read(&path)?;
     let (lut, unknown_ops) = bake_vcc_lut_counted(&bytes)?;
     Ok((Some(lut), unknown_ops))
 }
@@ -951,8 +963,7 @@ fn convert_shade(
         f64_zone_or_global("height_fog_rotation0").map_or(0.0, |v| v as f32),
         f64_zone_or_global("height_fog_rotation1").map_or(0.0, |v| v as f32),
     ];
-    let height_fog_type =
-        u8::from(f64_zone_or_global("height_fog_type").is_some_and(|v| v >= 0.5));
+    let height_fog_type = u8::from(f64_zone_or_global("height_fog_type").is_some_and(|v| v >= 0.5));
     let scroll = |axis: &str| {
         raw.and_then(|e| entity_f64(e, &format!("height_fog_scroll{axis}_{time}")))
             .map_or(0.0, |v| v as f32)

@@ -7,7 +7,7 @@ use crate::{
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
-/// Dimension per axis of the cooked `cc_global.vcc` 3D color-correction LUT (`16x16x16`).
+/// Dimension per axis of a cooked `.vcc` 3D color-correction LUT (`16x16x16`).
 pub const COLOR_LUT_SIZE: u32 = 16;
 /// Byte length of the cooked `16x16x16` RGBA8 3D color-correction LUT.
 pub const COLOR_LUT_BYTES: usize =
@@ -515,7 +515,7 @@ pub struct WorldLighting {
     pub specular_power: f32,
     /// Quarter-resolution HDR bloom scale from `materials/dev/bloom.vmat_c` (`g_flBloomScale`).
     pub bloom_scale: f32,
-    /// Baked `16x16x16` RGBA8 3D color-correction LUT from `materials/correction/cc_global.vcc`.
+    /// Baked `16x16x16` RGBA8 3D color-correction LUT from an enabled map `color_correction` entity, if present.
     pub color_lut: Option<Vec<u8>>,
     /// Scrolling cloud-shadow mask texture (`env_global_light.texturename`).
     pub cloud_texture: Option<Link<Texture>>,

@@ -245,8 +245,8 @@ impl<'a> Upload<'a> {
                 }
                 needed_buckets = needed_buckets.saturating_add(group_buckets);
                 needed_slots = needed_slots.saturating_add(inst_count);
-                needed_visible =
-                    needed_visible.saturating_add((group_buckets as u64).saturating_mul(inst_count));
+                needed_visible = needed_visible
+                    .saturating_add((group_buckets as u64).saturating_mul(inst_count));
                 needed_payload = needed_payload
                     .saturating_add(inst_count.saturating_mul(size_of::<GpuSlot>() as u64));
             }
@@ -298,7 +298,8 @@ impl<'a> Upload<'a> {
                 buf[32..].copy_from_slice(&link.digest());
                 let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
                 if !renderer.has_page(key) {
-                    needed_payload = needed_payload.saturating_add(owned.as_page().data.len() as u64);
+                    needed_payload =
+                        needed_payload.saturating_add(owned.as_page().data.len() as u64);
                 }
                 Some((key, owned))
             };
@@ -498,7 +499,9 @@ impl<'a> Upload<'a> {
                              opt: Option<(ResidencyKey, crate::OwnedPage)>|
              -> Result<Option<crate::PageId>, Error> {
                 match opt {
-                    Some((key, owned)) => Ok(Some(r.admit_page(key, Some(key), &owned.as_page())?)),
+                    Some((key, owned)) => {
+                        Ok(Some(r.admit_page(key, Some(key), &owned.as_page())?))
+                    }
                     None => Ok(None),
                 }
             };

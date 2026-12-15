@@ -750,4 +750,33 @@ mod tests {
         assert_eq!(lut.len(), COLOR_LUT_BYTES);
         assert_eq!(dropped, 1);
     }
+
+    #[test]
+    fn real_stock_vcc_bakes_cleanly_with_zero_unknown_ops() {
+        let Some(root) = std::env::var_os("DOTA_DIR").filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let install = crate::cook::Install::open(root).expect("open install");
+        let bytes = install
+            .read("materials/correction/cc_global.vcc")
+            .expect("read cc_global.vcc");
+        let (lut, dropped) = bake_vcc_lut_counted(&bytes).expect("bake cc_global.vcc");
+        assert_eq!(lut.len(), COLOR_LUT_BYTES);
+        assert_eq!(dropped, 0);
+        let mut non_identity = 0usize;
+        for b in 0..16usize {
+            for g in 0..16usize {
+                for r in 0..16usize {
+                    let idx = ((b * 16 + g) * 16 + r) * 4;
+                    if lut[idx] != (r * 17) as u8
+                        || lut[idx + 1] != (g * 17) as u8
+                        || lut[idx + 2] != (b * 17) as u8
+                    {
+                        non_identity += 1;
+                    }
+                }
+            }
+        }
+        assert!(non_identity > 1000, "changed={non_identity}");
+    }
 }

@@ -2,8 +2,7 @@
 //! `OverlayPageId` slots (`BLUR`, `SCENE_PORTRAIT`, `SCENE_PARTICLE`) before
 //! final Panorama overlay compositing.
 use crate::{
-    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, Surface, View,
-    cull,
+    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, Surface, View, cull,
     device::RenderDevice,
     gpu::*,
     overlay::Paint,
@@ -942,14 +941,14 @@ impl Offscreen {
                         terrain_lighting: Some(ctx.offscreen_terrain_lighting),
                     }),
                     &self.portrait_visible,
-                    self.draws_scratch[draw_range.clone()]
-                        .iter()
-                        .map(|&(bucket_idx, vis_off, inst_count)| crate::renderer::BucketCall {
+                    self.draws_scratch[draw_range.clone()].iter().map(
+                        |&(bucket_idx, vis_off, inst_count)| crate::renderer::BucketCall {
                             bucket_idx,
                             variant: ctx.surface.per_draw[bucket_idx],
                             visible_offset: vis_off,
                             mode: crate::renderer::BucketDrawMode::Direct(inst_count),
-                        }),
+                        },
+                    ),
                 );
             }
             calls += self.blit_region_slot(

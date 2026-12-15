@@ -474,28 +474,10 @@ fn pack_v8_cooked_fields_roundtrip() {
             );
         }
     }
-    let lut = lighting
-        .color_lut
-        .as_ref()
-        .expect("cc_global.vcc 16^3 LUT cooked");
-    assert_eq!(lut.len(), gemdota2_assets::COLOR_LUT_BYTES);
-    let mut non_identity = 0usize;
-    for b in 0..16usize {
-        for g in 0..16usize {
-            for r in 0..16usize {
-                let idx = ((b * 16 + g) * 16 + r) * 4;
-                if lut[idx] != (r * 17) as u8
-                    || lut[idx + 1] != (g * 17) as u8
-                    || lut[idx + 2] != (b * 17) as u8
-                {
-                    non_identity += 1;
-                }
-            }
-        }
-    }
+    // maps/dota has zero `color_correction` entities, matching stock Dota 2 build 7029.
     assert!(
-        non_identity > 1000,
-        "cc_global.vcc LUT must be meaningfully non-identity, changed={non_identity}"
+        lighting.color_lut.is_none(),
+        "maps/dota authors no color_correction entity and must not force a global LUT"
     );
     for link in [
         lighting.cloud_texture.expect("light_clouds_00.vtex"),
