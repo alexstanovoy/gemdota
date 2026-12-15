@@ -375,6 +375,38 @@ pub fn sprite_renderer_info(
     })
 }
 
+/// Extract closed-loop ribbon parameters for `C_OP_RenderRopes` systems (such as `selected_ring.vpcf`
+/// core and shadow rings).
+pub fn rope_loop_renderer_info(
+    renderer: &gemdota2_particles::Renderer,
+) -> Option<SpriteRendererInfo<'_>> {
+    let heatel::particle::Renderer::Ropes(rope) = &renderer.class else {
+        return None;
+    };
+    if rope.look.refract {
+        return None;
+    }
+    let path = rope.look.texture.as_deref()?;
+    let blend = match rope.look.blend {
+        heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,
+        _ => Blend::Alpha,
+    };
+    let orientation = match rope.look.orientation {
+        heatel::particle::Orientation::ParticleNormal | heatel::particle::Orientation::WorldZ => {
+            gemdota2_draw::SpriteOrientation::RopeNormalLoop
+        }
+        _ => gemdota2_draw::SpriteOrientation::RopeCameraLoop,
+    };
+    Some(SpriteRendererInfo {
+        path,
+        blend,
+        orientation,
+        overbright: literal_scale(&rope.look.overbright),
+        radius_scale: literal_scale(&rope.look.radius_scale),
+        alpha_scale: literal_scale(&rope.look.alpha_scale),
+    })
+}
+
 #[must_use]
 pub fn active_map_assets(
     descriptor: Option<&Descriptor>,

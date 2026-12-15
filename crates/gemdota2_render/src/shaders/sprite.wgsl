@@ -23,6 +23,83 @@ struct SpriteOut {
     let c = cos(particle.angles.x);
     let offset = mat2x2f(c, s, -s, c) * corner;
     let orientation = style.flags.x;
+    if orientation == 5u || orientation == 6u {
+        // Closed-loop ribbon (`C_OP_RenderRopes` on ring loops): connect particle `i` to `next_i`
+        // within `[span_start .. span_start + span_count)`, interpolating color & alpha along the loop.
+        let span_start = style.flags.z;
+        let span_count = max(style.flags.w, 1u);
+        let local = i - span_start;
+        let prev_i = span_start + ((local + span_count - 1u) % span_count);
+        let next_i = span_start + ((local + 1u) % span_count);
+        let next2_i = span_start + ((local + 2u) % span_count);
+
+        let p_prev = vec4f(sampled[prev_i].center_radius) / 65536.0;
+        let p0 = p;
+        let p1 = vec4f(sampled[next_i].center_radius) / 65536.0;
+        let p_next2 = vec4f(sampled[next2_i].center_radius) / 65536.0;
+
+        let r0 = p0.w * style.scales.y;
+        let r1 = p1.w * style.scales.y;
+
+        let t0_raw = p1.xyz - p_prev.xyz;
+        let t0_len = length(t0_raw);
+        let t0 = select(vec3f(1.0, 0.0, 0.0), t0_raw / t0_len, t0_len > 1e-5);
+        let t1_raw = p_next2.xyz - p0.xyz;
+        let t1_len = length(t1_raw);
+        let t1 = select(t0, t1_raw / t1_len, t1_len > 1e-5);
+
+        let next_row = rows[next_i];
+        var n0 = vec3f(0.0, 0.0, 1.0);
+        var n1 = vec3f(0.0, 0.0, 1.0);
+        if orientation == 5u {
+            let rn0 = particle.normal_alpha2.xyz;
+            let ln0 = length(rn0);
+            n0 = select(vec3f(0.0, 0.0, 1.0), rn0 / ln0, ln0 > 1e-5);
+            let rn1 = next_row.normal_alpha2.xyz;
+            let ln1 = length(rn1);
+            n1 = select(vec3f(0.0, 0.0, 1.0), rn1 / ln1, ln1 > 1e-5);
+        } else {
+            let eye = vec3f(frame.eye.xyz) / 65536.0;
+            let e0 = eye - p0.xyz;
+            let le0 = length(e0);
+            n0 = select(vec3f(0.0, 0.0, 1.0), e0 / le0, le0 > 1e-5);
+            let e1 = eye - p1.xyz;
+            let le1 = length(e1);
+            n1 = select(vec3f(0.0, 0.0, 1.0), e1 / le1, le1 > 1e-5);
+        }
+        let s0_raw = cross(t0, n0);
+        let s0_len = length(s0_raw);
+        let side0 = select(vec3f(0.0, 1.0, 0.0), s0_raw / s0_len, s0_len > 1e-5);
+        let s1_raw = cross(t1, n1);
+        let s1_len = length(s1_raw);
+        let side1 = select(side0, s1_raw / s1_len, s1_len > 1e-5);
+
+        let is_end = corner.y > 0.0;
+        let base = select(p0.xyz, p1.xyz, is_end);
+        let side = select(side0, side1, is_end);
+        let rad = select(r0, r1, is_end);
+        let ep_color = select(particle.color_alpha, next_row.color_alpha, is_end);
+        let ep_alpha2 = select(particle.normal_alpha2.w, next_row.normal_alpha2.w, is_end);
+
+        let rope_world = base + side * (corner.x * rad);
+        let rope_clip = frame.camera * vec4f(rope_world, 1.0);
+        let rope_uv = mix(
+            style.rect.xy,
+            style.rect.zw,
+            vec2f(corner.x * 0.5 + 0.5, select(0.0, 1.0, is_end)),
+        );
+        let rope_tint = vec4f(
+            ep_color.rgb * style.scales.x,
+            ep_color.a * ep_alpha2 * style.scales.z,
+        );
+        return SpriteOut(
+            rope_clip,
+            rope_uv,
+            rope_tint,
+            (rope_world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw,
+            rope_world,
+        );
+    }
     var clip: vec4f;
     var world_pos = p.xyz;
     if orientation == 2u {

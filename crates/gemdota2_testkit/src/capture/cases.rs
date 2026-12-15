@@ -4569,9 +4569,9 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
             cap.world.units.len()
         ));
     }
-    if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count == 0 {
+    if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count < 144 {
         errs.push(format!(
-            "expected stock Dota 7029 selection ring particle active on Shadow Fiend (selection_effects={}, particles={})",
+            "expected steady selected_ring.vpcf (144 rope vertices) active on Shadow Fiend (selection_effects={}, particles={})",
             cap.gpu.active_selection_effects, cap.gpu.particle_count
         ));
     }
@@ -4733,9 +4733,9 @@ fn verify_selection_rings_and_bars(cap: &FrameCapture) -> Vec<String> {
     if drawn_creeps < 2 {
         errs.push(format!("expected >= 2 drawn creeps, got {drawn_creeps}"));
     }
-    if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count == 0 {
+    if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count < 144 {
         errs.push(format!(
-            "expected live stock selection ring .vpcf particles (selection_effects={}, particles={})",
+            "expected live steady selected_ring.vpcf (>= 144 rope vertices) particles (selection_effects={}, particles={})",
             cap.gpu.active_selection_effects, cap.gpu.particle_count
         ));
     }

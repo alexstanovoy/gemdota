@@ -860,9 +860,9 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         })
     });
     expect(
-        (cooked_meta_ok, desc.selection_particles.len() == 6),
+        (cooked_meta_ok, desc.selection_particles.len() == 2),
         Expected::contract(
-            "Descriptor v12 cooks projectile_set, RingRadius, model attachments/bounds, and all 6 selection .vpcf particles",
+            "Descriptor cooks projectile_set, RingRadius, model attachments/bounds, and both stock selection .vpcf particles (selected_ring + select_unit)",
             (true, true),
         ),
     );
@@ -884,18 +884,35 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     }
     client.hydrate_pack(t0);
 
-    // Prove Dota 7029 stock selection & hover `.vpcf`s (`select_hero_active.vpcf`, `select_unit.vpcf`,
-    // `unit_highlight.vpcf`) compile cleanly, orient flat onto ground (`normal.z > 0.9`), resolve
-    // their stock `.vmat`/`.vtex` textures, and emit live ring samples.
+    // Prove Dota 7029 stock steady ring (`selected_ring.vpcf`) stays alive at t=0.1s, 1.0s, AND 5.0s
+    // with 144 rope vertices (72 core + 72 shadow), fading far side for heroes (`CP2.z = 0.0`) and
+    // keeping a full ring for non-heroes (`CP2.z = 1.0`), and `select_unit.vpcf` emits a click flash.
     {
         use gemdota2_assets::dota_7029_constants::{
-            SELECTION_HERO_ACTIVE_PARTICLE, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_FLAG,
-            SELECTION_RING_FRIENDLY_CP1, SELECTION_UNIT_HIGHLIGHT_PARTICLE,
+            SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
+            SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_SELECTED_RING_PARTICLE,
             SELECTION_UNIT_PARTICLE,
         };
         use gemdota2_particles::{
             ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, Start, Vec3,
+            geometry::{Terrain as FxTerrain, Trace as FxTrace},
         };
+        #[derive(Debug)]
+        struct FlatGround;
+        impl FxTerrain for FlatGround {
+            fn trace(&self, start: Vec3, end: Vec3) -> FxTrace {
+                let z = 128.0_f32;
+                let t = (start.z - z) / (start.z - end.z);
+                if (0.0..=1.0).contains(&t) {
+                    FxTrace::Hit {
+                        position: start + (end - start) * t,
+                        normal: Vec3::Z,
+                    }
+                } else {
+                    FxTrace::Miss
+                }
+            }
+        }
         let app = client.session().app();
         let pack_ref = app.pack().unwrap();
         let assets_ref = app.assets().unwrap();
@@ -909,31 +926,35 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
             &mut compiled,
             &mut tex,
         );
-        for (key, step_us, check_projected) in [
-            (SELECTION_HERO_ACTIVE_PARTICLE, 5_000_000_i64, true),
-            (SELECTION_UNIT_PARTICLE, 100_000_i64, false),
-            (SELECTION_UNIT_HIGHLIGHT_PARTICLE, 100_000_i64, false),
+        let ring_def = compiled
+            .get(SELECTION_SELECTED_RING_PARTICLE)
+            .expect("compiled selected_ring.vpcf");
+        for (flag, expect_faded_arc) in [
+            (SELECTION_RING_CP2_HERO_FLAG, true),
+            (SELECTION_RING_CP2_NON_HERO_FLAG, false),
         ] {
-            let def = compiled.get(key).expect("compiled selection particle");
             let mut pts = ControlPoints::default();
-            pts.set(
-                CpIndex::ORIGIN,
-                ControlPoint {
-                    pos: Vec3::new(0.0, 0.0, 128.0),
-                    ..Default::default()
-                },
-            );
+            pts.set_terrain(std::sync::Arc::new(FlatGround));
+            for cp_i in [0_usize, 4, 5] {
+                pts.set(
+                    CpIndex::new(cp_i).unwrap(),
+                    ControlPoint {
+                        pos: Vec3::new(0.0, 0.0, 128.0),
+                        ..Default::default()
+                    },
+                );
+            }
             pts.set(
                 CpIndex::new(1).unwrap(),
                 ControlPoint {
-                    pos: Vec3::from_array(SELECTION_RING_FRIENDLY_CP1),
+                    pos: Vec3::from_array(SELECTION_RING_ACTIVE_CP1),
                     ..Default::default()
                 },
             );
             pts.set(
                 CpIndex::new(2).unwrap(),
                 ControlPoint {
-                    pos: Vec3::new(70.0, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_FLAG),
+                    pos: Vec3::new(70.0, SELECTION_RING_CP2_ALPHA, flag),
                     ..Default::default()
                 },
             );
@@ -943,39 +964,81 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 variation: 1,
                 held: true,
             };
-            let mut sim = CpuParticleSim::new(std::sync::Arc::clone(def), start, &pts);
-            sim.advance(GameTime::from_micros(step_us), &pts)
-                .expect("advance selection particle");
-            let mut samples = 0usize;
-            let mut all_ground_flat = true;
-            let mut resolved_renderer = false;
-            sim.root().render(|batch| {
-                if check_projected {
-                    resolved_renderer |= gemdota2_client::hydrate::projected_renderer_spec(
-                        batch.renderer,
-                        pack_ref,
-                        assets_ref,
-                    )
-                    .is_some();
-                } else {
-                    resolved_renderer |=
-                        gemdota2_client::hydrate::sprite_renderer_info(batch.renderer).is_some();
-                }
-                for s in batch.samples() {
-                    samples += 1;
-                    if s.normal.z < 0.9 {
-                        all_ground_flat = false;
+            let mut sim = CpuParticleSim::new(std::sync::Arc::clone(ring_def), start, &pts);
+            for step_us in [100_000_i64, 1_000_000, 5_000_000] {
+                sim.advance(GameTime::from_micros(step_us), &pts)
+                    .expect("advance selected_ring");
+                let mut samples = 0usize;
+                let mut alpha_min = f32::MAX;
+                let mut alpha_max = 0.0_f32;
+                let mut resolved_rope = false;
+                sim.root().render(|batch| {
+                    resolved_rope |=
+                        gemdota2_client::hydrate::rope_loop_renderer_info(batch.renderer).is_some();
+                    for s in batch.samples() {
+                        samples += 1;
+                        alpha_min = alpha_min.min(s.alpha);
+                        alpha_max = alpha_max.max(s.alpha);
                     }
-                }
-            });
-            expect(
-                samples > 0 && all_ground_flat && resolved_renderer,
-                Expected::contract(
-                    "stock Dota 7029 selection/hover .vpcf emits flat ground-aligned ring samples with resolved renderer",
-                    true,
-                ),
-            );
+                });
+                let arc_ok = if expect_faded_arc {
+                    alpha_min < 0.05 && alpha_max >= 0.6
+                } else {
+                    alpha_min >= 0.25 && alpha_max >= 0.6
+                };
+                expect(
+                    (samples, resolved_rope, arc_ok),
+                    Expected::contract(
+                        "selected_ring.vpcf persists with 144 rope vertices at 0.1s/1.0s/5.0s with resolved rope renderer and hero-arc/full-ring alpha profile",
+                        (144, true, true),
+                    ),
+                );
+            }
         }
+        let flash_def = compiled
+            .get(SELECTION_UNIT_PARTICLE)
+            .expect("compiled select_unit.vpcf");
+        let mut pts = ControlPoints::default();
+        pts.set_terrain(std::sync::Arc::new(FlatGround));
+        pts.set(
+            CpIndex::ORIGIN,
+            ControlPoint {
+                pos: Vec3::new(0.0, 0.0, 128.0),
+                ..Default::default()
+            },
+        );
+        pts.set(
+            CpIndex::new(2).unwrap(),
+            ControlPoint {
+                pos: Vec3::new(
+                    70.0,
+                    SELECTION_RING_CP2_ALPHA,
+                    SELECTION_RING_CP2_NON_HERO_FLAG,
+                ),
+                ..Default::default()
+            },
+        );
+        let mut flash = CpuParticleSim::new(
+            std::sync::Arc::clone(flash_def),
+            Start {
+                at: GameTime::from_micros(0),
+                id: EffectId::new(2).unwrap(),
+                variation: 2,
+                held: false,
+            },
+            &pts,
+        );
+        flash
+            .advance(GameTime::from_micros(50_000), &pts)
+            .expect("advance select_unit flash");
+        let mut flash_samples = 0usize;
+        flash
+            .root()
+            .render(|b| flash_samples += b.samples().count());
+        expect(
+            flash_samples > 0,
+            Expected::contract("select_unit.vpcf emits one-shot click flash samples", true),
+        );
     }
 
     // Spawn an enemy right within SF's 500 attack range and order SF to attack it!

@@ -2253,10 +2253,79 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
             );
         }
     }
+    // Mandatory temporal ring persistence test: verify steady `selected_ring.vpcf` keeps >= 144
+    // live rope vertices AND visible pale ground ring pixels at t = 0.1 s, 1.0 s, AND 5.0 s!
+    let demo_tc = cases::demo_hero_sf_spawn_case();
+    for (label, steps) in [("0p1s", 3_u32), ("1p0s", 30_u32), ("5p0s", 150_u32)] {
+        let mut spec = demo_tc.build_spec(&fx.replay_path, pack_playable);
+        spec.id = format!("demo_hero_sf_ring_{label}");
+        spec.scene = gemdota2_present::capture::CaptureScene::HeroDemo {
+            hero_id: dotaoss_proto::HeroId::SHADOW_FIEND.0,
+            steps,
+        };
+        let cap = native
+            .capture(&spec)
+            .unwrap_or_else(|e| panic!("{} failed: {e}", spec.id));
+        if let Some(out) = capture_out_dir()
+            && steps == 150
+        {
+            save_capture_pair(&out.join("single"), "demo_hero_sf_ring_5p0s", &cap)
+                .expect("save 5s ring capture");
+        }
+        // Sample background ground median to the left of SF and count bright pale ring pixels in
+        // the ground annulus around SF's feet (center of 1280x720 viewport).
+        let [w, _h] = cap.meta.viewport;
+        let px_luma = |x: u32, y: u32| -> f32 {
+            let idx = ((y * w + x) * 4) as usize;
+            let [r, g, b] = [cap.rgba8[idx], cap.rgba8[idx + 1], cap.rgba8[idx + 2]];
+            0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)
+        };
+        let mut bg_lumas = Vec::new();
+        for y in 360..410 {
+            for x in 490..540 {
+                bg_lumas.push(px_luma(x, y));
+            }
+        }
+        bg_lumas.sort_by(f32::total_cmp);
+        let bg_median = bg_lumas[bg_lumas.len() / 2];
+        let mut bright_ring_px = 0usize;
+        for y in 340..420 {
+            for x in 590..690 {
+                let idx = ((y * w + x) * 4) as usize;
+                let [r, g, b] = [cap.rgba8[idx], cap.rgba8[idx + 1], cap.rgba8[idx + 2]];
+                let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+                // Selected steady ring is pale white/neutral (all RGB channels lifted above ground).
+                let neutral = r.abs_diff(g) <= 45 && g.abs_diff(b) <= 45;
+                if luma > bg_median + 25.0 && neutral {
+                    bright_ring_px += 1;
+                }
+            }
+        }
+        eprintln!(
+            "RING_PERSIST {}: steps={} particles={} sel_fx={} bg_median={:.1} bright_ring_px={}",
+            label,
+            steps,
+            cap.gpu.particle_count,
+            cap.gpu.active_selection_effects,
+            bg_median,
+            bright_ring_px
+        );
+        if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count < 144 {
+            failures.push(format!(
+                "ring persistence {label}: expected >= 144 steady rope particles, got sel_fx={} particles={}",
+                cap.gpu.active_selection_effects, cap.gpu.particle_count
+            ));
+        }
+        if bright_ring_px < 20 {
+            failures.push(format!(
+                "ring persistence {label}: expected >= 20 visible pale ground ring pixels around SF's feet (bg_median={bg_median:.1}), got {bright_ring_px}"
+            ));
+        }
+    }
     expect(
         failures,
         Expected::contract(
-            "demo_hero_sf_spawn, selection_rings_and_bars, auto_attack_projectiles_live, and half-tick interpolation pass all structural, visual, and bitwise repeat-determinism checks",
+            "demo_hero_sf_spawn, selection_rings_and_bars, auto_attack_projectiles_live, half-tick interpolation, and 0.1s/1.0s/5.0s steady ring persistence pass all checks",
             Vec::new(),
         ),
     );

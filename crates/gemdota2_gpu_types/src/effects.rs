@@ -57,4 +57,8 @@ pub enum SpriteOrientation {
     ParticleNormal = 3,
     /// Facing the camera, rotated around each particle's authored normal vector.
     ScreenToNormal = 4,
+    /// Closed-loop ribbon connecting consecutive particles in a span, aligned to each particle's normal.
+    RopeNormalLoop = 5,
+    /// Closed-loop ribbon connecting consecutive particles in a span, facing the camera.
+    RopeCameraLoop = 6,
 }

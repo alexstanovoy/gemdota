@@ -2034,6 +2034,15 @@ impl Client {
     }
 
     pub fn input(&mut self, at: Instant, input: Input) -> Result<(), ClientError> {
+        match &input {
+            Input::Select(_, id) => self.effects.queue_selection_flash(*id),
+            Input::SelectGroup(_, ids) => {
+                for &id in ids {
+                    self.effects.queue_selection_flash(id);
+                }
+            }
+            _ => {}
+        }
         self.audio.seat = self.session.app().authority().seat;
         let audio = &mut self.audio;
         let effects = &mut self.effects;
@@ -3633,6 +3642,7 @@ impl Client {
             selection: effects::SelectionRingInputs {
                 seat: snap.authority.seat,
                 viewer_team,
+                primary_unit: snap.selected_unit,
                 selected_units: snap.selected_units,
                 hovered_unit: self.hovered_unit,
                 combat_meta: &self.unit_combat_meta,

@@ -324,15 +324,15 @@ impl LiveParticleEngine {
     }
 }
 
-fn sprite_style(draw: &SpriteDraw) -> GpuSpriteStyle {
+fn sprite_style(draw: &SpriteDraw, first: u32) -> GpuSpriteStyle {
     GpuSpriteStyle {
         rect: draw.uv,
         scales: [draw.overbright, draw.radius_scale, draw.alpha_scale, 0.0],
         flags: [
             draw.orientation as u32,
             u32::from(draw.blend == Blend::Additive),
-            0,
-            0,
+            first,
+            draw.count,
         ],
     }
 }
@@ -646,8 +646,10 @@ impl ParticlePipelines {
                 });
             }
         }
+        let mut first = 0u32;
         for (draw, slot) in draws.iter().zip(&mut pool.slots) {
-            let next_style = sprite_style(draw);
+            let next_style = sprite_style(draw, first);
+            first += draw.count;
             if slot.last_style != next_style {
                 queue.write_buffer(&slot.style, 0, bytemuck::bytes_of(&next_style));
                 slot.last_style = next_style;
@@ -830,10 +832,12 @@ impl Renderer {
         let device = &self.device;
         let pipelines = &self.particle_pipelines;
         let build_groups = |groups: &[SpriteDraw]| -> Vec<(SpriteDraw, wgpu::BindGroup)> {
+            let mut first = 0u32;
             groups
                 .iter()
                 .map(|&draw| {
-                    let style = sprite_style(&draw);
+                    let style = sprite_style(&draw, first);
+                    first += draw.count;
                     let bind = Sprite1 {
                         image: &self.resident.page_views[draw.page.get() as usize],
                         style: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
