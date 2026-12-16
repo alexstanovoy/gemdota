@@ -669,6 +669,11 @@ class Gates(unittest.TestCase):
             "fn bar_bg() -> [u8; 4] { [10, 20, 30, 255] }",
             "fn bar_tint() -> [f32; 3] { [0.2, 0.8, 0.3] }",
             "let tick = [0, 0, 0, 210];",
+            "let hex_bytes = [0xE1, 0x38, 0x00, 0xFF];",
+            "fn var_alpha(a: u8) -> [u8; 4] { [225, 56, 0, a] }",
+            "const GROUPED_HEX: u32 = 0xE1_38_00_FF;",
+            "#[cfg(test)]\nuse std::collections::BTreeSet as _T;\n\nconst AFTER_CFG_TEST: [u8; 4] = [225, 56, 0, 255];",
+            "#[cfg(test)]\nmod early_tests { const OK: [u8; 4] = [1, 2, 3, 4]; }\n\nconst PROD_AFTER_MOD: [u8; 4] = [225, 56, 0, 255];",
             "let c = Color::rgba(1.0, 0.0, 0.0, 1.0);",
         ):
             for crate, path in (
@@ -702,26 +707,48 @@ class Gates(unittest.TestCase):
             rel: ("a { color: red; }\n" * count)
             for rel, count in gates.ALLOWED_CUSTOM_CSS_RULE_COUNTS.items()
         }
-        gates.custom_ui_assets(allowed, css_ok)
+        xml_ok = {
+            "crates/gemdota2_ui/assets/hud/world_bars.xml": '<root><Panel class="WorldOverlayRoot" /></root>',
+            "crates/gemdota2_ui/assets/menu/queue.xml": '<root><Label text="#DOTA_FindMatch" /><Label text="--" /></root>',
+        }
+        gates.custom_ui_assets(allowed, css_ok, xml_ok)
         self.assertIn("TEMPORARY", gates.ALLOWED_CUSTOM_UI_ASSETS["crates/gemdota2_ui/assets/menu/heroes.xml"])
         with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
             gates.custom_ui_assets(allowed + ["crates/gemdota2_ui/assets/hud/custom_bars.xml"])
+        # n07: custom CSS file anywhere outside crates/gemdota2_ui/assets/ fails G41.
+        with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
+            gates.custom_ui_assets(allowed + ["crates/gemdota2_client/assets/bars.css"])
         with self.assertRaisesRegex(SystemExit, "G41.*stale"):
             gates.custom_ui_assets(allowed[:-1])
         # Probe 13: adding a new CSS rule to hud.css fails G41.
         css_extra = dict(css_ok)
         css_extra["crates/gemdota2_ui/assets/hud/hud.css"] += "\n#SneakyRule { width: 100px; }\n"
         with self.assertRaisesRegex(SystemExit, "G41.*rule count"):
-            gates.custom_ui_assets(allowed, css_extra)
+            gates.custom_ui_assets(allowed, css_extra, xml_ok)
+        # n04: inline style= in custom Panorama XML fails G41.
+        xml_inline = dict(xml_ok)
+        xml_inline["crates/gemdota2_ui/assets/hud/world_bars.xml"] = (
+            '<root><Panel style="width: 40px; background-color: #ff00ff;" /></root>'
+        )
+        with self.assertRaisesRegex(SystemExit, "G41.*inline style"):
+            gates.custom_ui_assets(allowed, css_ok, xml_inline)
+        # n05: raw hardcoded English text= in custom Panorama XML fails G41.
+        xml_text = dict(xml_ok)
+        xml_text["crates/gemdota2_ui/assets/menu/queue.xml"] = (
+            '<root><Label text="Smuggled English text" /></root>'
+        )
+        with self.assertRaisesRegex(SystemExit, "G41.*hardcoded English text"):
+            gates.custom_ui_assets(allowed, css_ok, xml_text)
 
     def test_g42_forbids_per_entity_literals_and_validates_constants_citations(self):
         good = (
             "let aegis = ItemId::AEGIS;\n"
             "let tp = ItemId::TOWN_PORTAL_SCROLL;\n"
-            "let h = hud::HeroId::new(1);\n"
+            "let h = hud::HeroId::new(raw_id);\n"
             "let zero = HeroId(0);\n"
             'let probe = PlayerText::new("X");\n'
             'let tok = LocaleKey::new("#DOTA_HealthBar_Status_Stunned");\n'
+            "#[cfg(test)]\nuse std::collections::BTreeSet as _T;\n"
             "#[cfg(test)]\nmod tests { const X: &str = \"npc_dota_hero_nevermore\"; }"
         )
         gates.no_per_entity_literals("engine", "crates/gemdota2_engine/src/ui.rs", good)
@@ -736,12 +763,17 @@ class Gates(unittest.TestCase):
             'let it = "item_blink";',
             "let h = HeroId::SHADOW_FIEND;",
             "let h = HeroId(11);",
+            "let h = HeroId::new(11);",
             "let a = AbilityId::SHADOWRAZE1;",
             "let a = AbilityId(5061);",
+            "let a = AbilityId::new(5061);",
             "let e = EffectId::STUNNED;",
             "let e = EffectId(7);",
+            "let e = EffectId::new(7);",
             "let i = ItemId::BLINK;",
             "let i = ItemId(1);",
+            "let i = ItemId::new(1);",
+            "#[cfg(test)]\nuse std::collections::BTreeSet as _T;\nfn is_sf(h: HeroId) -> bool { h == HeroId::new(11) }",
             'let t = PlayerText::new("Stunned");',
             'ui.set_text(panel, "Paused");',
             'let bad_tok = LocaleKey::new("Game Paused");',
@@ -812,6 +844,24 @@ class Gates(unittest.TestCase):
                     constants_text=(
                         "/// Fake symbol. [source: binary:C_DOTA_BaseNPC::UpdateSelectionRing]\n"
                         "pub const FAKE_SYM: f32 = 1.0;\n"
+                    ),
+                )
+            # n23: nonexistent kv: VPK path or key fails install provenance verification.
+            with self.assertRaisesRegex(SystemExit, "provenance:.*nonexistent KV"):
+                gates.verify_provenance_against_install(
+                    dota_install,
+                    constants_text=(
+                        "/// Missing KV. [source: kv:scripts/no_such_file.txt=ring_width]\n"
+                        "pub const FAKE_KV: f32 = 7.0;\n"
+                    ),
+                )
+            # n24: nonexistent shader: tag in dota_7029_constants.rs fails install provenance verification.
+            with self.assertRaisesRegex(SystemExit, "provenance:.*nonexistent shader"):
+                gates.verify_provenance_against_install(
+                    dota_install,
+                    constants_text=(
+                        "/// Missing shader. [source: shader:no_such_shader.vcs]\n"
+                        "pub const FAKE_SHADER: f32 = 7.0;\n"
                     ),
                 )
 

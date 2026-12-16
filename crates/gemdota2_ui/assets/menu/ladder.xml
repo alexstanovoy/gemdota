@@ -26,18 +26,18 @@
         <Label id="LadderNotice" class="Hint Spaced" />
         <Panel id="LadderTable" class="Table Spaced">
             <Panel class="TableHeader">
-                <Label class="RankCell" text="Rank" />
-                <Label class="Grow" text="Player" />
-                <Label class="RatingCell" text="Rating" />
-                <Label class="ConfidenceCell" text="Confidence" />
-                <Label class="GamesCell" text="Games" />
-                <Label class="RecordCell" text="W-L" />
+                <Label class="RankCell" text="#DotaOSS_Ladder_Col_Rank" />
+                <Label class="Grow" text="#DotaOSS_Ladder_Col_Player" />
+                <Label class="RatingCell" text="#DotaOSS_Ladder_Col_Rating" />
+                <Label class="ConfidenceCell" text="#DotaOSS_Ladder_Col_Confidence" />
+                <Label class="GamesCell" text="#DotaOSS_Ladder_Col_Games" />
+                <Label class="RecordCell" text="#DotaOSS_Ladder_Col_Record" />
             </Panel>
             <Panel id="LadderRows" class="Column TableBody" />
             <Panel id="LadderPager" class="Row Spaced">
-                <TextButton id="LadderPrevious" class="ButtonBevel FormAction Compact" text="Previous" />
+                <TextButton id="LadderPrevious" class="ButtonBevel FormAction Compact" text="#DotaOSS_Ladder_Previous" />
                 <Label id="LadderPageNumber" class="Meta Inset" />
-                <TextButton id="LadderNext" class="ButtonBevel FormAction Compact Inset" text="Next" />
+                <TextButton id="LadderNext" class="ButtonBevel FormAction Compact Inset" text="#DotaOSS_Ladder_Next" />
             </Panel>
         </Panel>
     </Panel>

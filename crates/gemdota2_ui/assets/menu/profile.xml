@@ -29,15 +29,15 @@
                     <Panel id="HistoryToolbar" class="Row Toolbar">
                         <Label class="SectionTitle" text="#DotaOSS_Profile_RecentMatches" />
                         <Panel class="Grow" />
-                        <TextButton id="RefreshHistory" class="ButtonBevel FormAction Compact" text="Refresh" />
+                        <TextButton id="RefreshHistory" class="ButtonBevel FormAction Compact" text="#DotaOSS_Profile_Refresh" />
                     </Panel>
                     <Label id="HistoryNotice" class="Hint" />
                     <Panel id="HistoryTable" class="Table">
                         <Panel class="TableHeader">
-                            <Label class="MatchCell" text="Match / File" />
-                            <Label class="Grow" text="Mode" />
-                            <Label class="ResultCell" text="Players" />
-                            <Label class="ReplayCell" text="Replay" />
+                            <Label class="MatchCell" text="#DotaOSS_Profile_Col_Match" />
+                            <Label class="Grow" text="#DotaOSS_Profile_Col_Mode" />
+                            <Label class="ResultCell" text="#DotaOSS_Profile_Col_Players" />
+                            <Label class="ReplayCell" text="#DotaOSS_Profile_Col_Replay" />
                         </Panel>
                         <Panel id="HistoryRows" class="Column TableBody" />
                     </Panel>
@@ -48,39 +48,39 @@
                         <Panel class="Divider FormLabel" />
                         <Label class="Caption" text="#DotaOSS_Mode_SoloMid" />
                         <Label id="RatingSoloValue" class="RatingValue" text="--" />
-                        <Label id="RatingSoloDetails" class="Meta" text="Unrated" />
+                        <Label id="RatingSoloDetails" class="Meta" text="#DotaOSS_Profile_Unrated" />
                     </Panel>
                     <Panel class="Column Spaced">
                         <Panel class="Divider FormLabel" />
                         <Label class="Caption" text="#DotaOSS_Mode_AllPick" />
                         <Label id="RatingAllPickValue" class="RatingValue" text="--" />
-                        <Label id="RatingAllPickDetails" class="Meta" text="Unrated" />
+                        <Label id="RatingAllPickDetails" class="Meta" text="#DotaOSS_Profile_Unrated" />
                     </Panel>
                 </Panel>
             </Panel>
         </Panel>
         <Panel id="ProfileServices" class="Row Spaced">
             <Panel class="Column Grow DashboardCard">
-                <Label class="SectionTitle" text="Matchmaking Services" />
-                <Label id="NoServices" class="Hint Spaced" text="Configure a server address in Lobbies -> Direct Join or via --local-server." />
+                <Label class="SectionTitle" text="#DotaOSS_Profile_Services_Title" />
+                <Label id="NoServices" class="Hint Spaced" text="#DotaOSS_Profile_Services_Hint" />
             </Panel>
             <Panel class="Column DashboardCard ServiceDetails Gutter">
-                <Label class="SectionTitle FormLabel" text="Active Target" />
+                <Label class="SectionTitle FormLabel" text="#DotaOSS_Profile_ActiveTarget" />
                 <Label id="ActiveService" class="AccountName" />
                 <Label id="ActiveURL" class="Meta" />
                 <Panel class="Divider Spaced" />
                 <Panel class="Row Spaced">
-                    <Label class="Caption Grow" text="Connection" />
+                    <Label class="Caption Grow" text="#DotaOSS_Profile_Connection" />
                     <Label id="Connection" class="Meta" />
                 </Panel>
             </Panel>
         </Panel>
         <Panel id="ProfileAccount" class="Row Spaced">
             <Panel class="Column AuthForm DashboardCard">
-                <Label class="SectionTitle" text="Local Identity" />
-                <Label class="Caption FormLabel Spaced" text="Nickname" />
+                <Label class="SectionTitle" text="#DotaOSS_Profile_LocalIdentity" />
+                <Label class="Caption FormLabel Spaced" text="#DotaOSS_Profile_Nickname" />
                 <Label id="AccountNickname" class="AccountName" />
-                <Label class="Hint Spaced" text="Accounts and Glicko-2 ratings sync automatically when connected to a matchmaking service." />
+                <Label class="Hint Spaced" text="#DotaOSS_Profile_AccountHint" />
             </Panel>
         </Panel>
     </Panel>

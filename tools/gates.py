@@ -574,9 +574,93 @@ def no_runtime_world_placements(name, path, text):
         )
 
 
+def _skip_rust_string(text, i):
+    """Advance past a Rust normal or raw string literal starting at `i`, returning index after closing quote."""
+    n = len(text)
+    if text[i] == '"':
+        i += 1
+        while i < n:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                return i + 1
+            i += 1
+        return n
+    if text[i] == "r":
+        j = i + 1
+        hashes = 0
+        while j < n and text[j] == "#":
+            hashes += 1
+            j += 1
+        if j < n and text[j] == '"':
+            end_seq = '"' + ("#" * hashes)
+            pos = text.find(end_seq, j + 1)
+            return n if pos == -1 else pos + len(end_seq)
+    return None
+
+
 def strip_cfg_test(text):
-    """Return only non-test production source preceding an inline `#[cfg(test)]` module."""
-    return re.split(r"(?m)^\s*#\[cfg\(test\)\]", text, maxsplit=1)[0]
+    """Mask only items attributed with `#[cfg(test)]` (preserving line numbers and any production code after them)."""
+    chars = list(text)
+    n = len(text)
+    for m in re.finditer(r"(?m)^[ \t]*#\[cfg\(test\)\]", text):
+        i = m.end()
+        # Skip whitespace and any chained attributes (`#[...]`) on the same item.
+        while i < n:
+            while i < n and text[i] in " \t\r\n":
+                i += 1
+            if i + 1 < n and text[i : i + 2] == "#[":
+                depth = 1
+                i += 2
+                while i < n and depth > 0:
+                    if text[i] == "[":
+                        depth += 1
+                    elif text[i] == "]":
+                        depth -= 1
+                    elif text[i] == '"':
+                        i = _skip_rust_string(text, i)
+                        continue
+                    i += 1
+                continue
+            break
+        # Advance across the single attributed item (balanced `{ ... }` or terminating `;`).
+        depth = 0
+        saw_brace = False
+        while i < n:
+            ch = text[i]
+            if ch == '"':
+                i = _skip_rust_string(text, i)
+                continue
+            if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                end_raw = _skip_rust_string(text, i)
+                if end_raw is not None:
+                    i = end_raw
+                    continue
+            if ch == "'" and i + 2 < n:
+                if text[i + 1] == "\\" and i + 3 < n and text[i + 3] == "'":
+                    i += 4
+                    continue
+                if text[i + 2] == "'":
+                    i += 3
+                    continue
+            if ch == "{":
+                depth += 1
+                saw_brace = True
+            elif ch == "}":
+                depth = max(0, depth - 1)
+                if saw_brace and depth == 0:
+                    i += 1
+                    break
+            elif ch == ";" and depth == 0:
+                i += 1
+                break
+            i += 1
+        for k in range(m.start(), i):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
 
 
 def strip_fn_body(text, fn_name):
@@ -661,7 +745,7 @@ def no_raw_ui_painters(name, path, text):
             path,
             prod,
             "G40 raw u32 hex color literal outside dota_7029_constants.rs",
-            r"\b0x[0-9A-Fa-f_]{6,8}(?:u32)?\b",
+            r"\b0x(?:_?[0-9A-Fa-f]){6,8}(?:_?u32)?\b",
         )
         forbid(
             path,
@@ -670,22 +754,28 @@ def no_raw_ui_painters(name, path, text):
             r"\bfn\s+\w+[^{]*->\s*\[f32\s*;\s*[34]\]\s*\{[^}]*\[\s*-?\d+\.\d+",
         )
 
-    # Scan for non-identity [u8; 3] / [u8; 4] literals (catches unnamed color constants,
-    # struct fields, inline expressions, and helper functions returning `[u8; 4]`).
+    # Scan for non-identity [u8; 3] / [u8; 4] literals (decimal or hex bytes, including
+    # 3 fixed RGB bytes paired with a variable alpha expression).
     scan = prod
     if path == "crates/gemdota2_ui/src/style.rs":
         scan = strip_fn_body(scan, "color_base")
     elif path == "crates/gemdota2_ui/src/motion.rs":
         scan = strip_fn_body(scan, "parse")
+    byte_lit = r"(?:0[xX][0-9A-Fa-f]{1,2}|\d{1,3})"
     for match in re.finditer(
-        r"\[\s*(\d{1,3})\s*(?:u8)?\s*,\s*(\d{1,3})\s*(?:u8)?\s*,\s*(\d{1,3})\s*(?:u8)?"
-        r"(?:\s*,\s*(\d{1,3})\s*(?:u8)?)?\s*\]",
+        rf"\[\s*({byte_lit})\s*(?:_?u8)?\s*,\s*({byte_lit})\s*(?:_?u8)?\s*,\s*({byte_lit})\s*(?:_?u8)?"
+        rf"(?:\s*,\s*(?:({byte_lit})\s*(?:_?u8)?|([A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[\d+\])?)))?\s*\]",
         scan,
     ):
-        vals = tuple(int(g) for g in match.groups() if g is not None)
-        if any(v > 255 for v in vals):
+        rgb = tuple(int(g, 0) for g in match.groups()[:3])
+        if any(v > 255 for v in rgb):
             continue
-        if (len(vals) == 4 and vals in _IDENTITY_U8_4) or (len(vals) == 3 and vals in _IDENTITY_U8_3):
+        fourth_lit, fourth_var = match.group(4), match.group(5)
+        if fourth_lit is not None:
+            a = int(fourth_lit, 0)
+            if a > 255 or (*rgb, a) in _IDENTITY_U8_4:
+                continue
+        elif rgb in _IDENTITY_U8_3:
             continue
         line = scan.count("\n", 0, match.start()) + 1
         raise SystemExit(
@@ -699,8 +789,8 @@ def count_css_rules(css_text):
     return cleaned.count("{")
 
 
-def custom_ui_assets(asset_files, css_contents=None):
-    """G41: every custom asset under crates/gemdota2_ui/assets/ must be in ALLOWED_CUSTOM_UI_ASSETS and match reviewed CSS rule counts."""
+def custom_ui_assets(asset_files, css_contents=None, xml_contents=None):
+    """G41: every custom asset under crates/gemdota2_ui/assets/ (and workspace .css/.xml) must be reviewed, match CSS rule counts, and contain zero inline styles or raw English text."""
     actual = set(asset_files)
     allowed = set(ALLOWED_CUSTOM_UI_ASSETS)
     extra = sorted(actual - allowed)
@@ -719,6 +809,17 @@ def custom_ui_assets(asset_files, css_contents=None):
                 raise SystemExit(
                     f"{rel}: G41 custom CSS rule count changed ({actual_rules} != reviewed {expected})"
                 )
+    if xml_contents is not None:
+        for rel, text in sorted(xml_contents.items()):
+            cleaned = re.sub(r"<!--.*?-->", lambda m: re.sub(r"[^\n]", " ", m[0]), text, flags=re.S)
+            forbid(rel, cleaned, "G41 inline style= in custom Panorama XML", r"\bstyle\s*=")
+            for match in re.finditer(r'\btext\s*=\s*"([^"]*)"', cleaned):
+                val = match.group(1).strip()
+                if val and not val.startswith(("#", "{")) and re.search(r"[A-Za-z]{2,}", val):
+                    line = cleaned.count("\n", 0, match.start()) + 1
+                    raise SystemExit(
+                        f"{rel}:{line}: G41 hardcoded English text in custom Panorama XML (use #DOTA_* or #DotaOSS_* token): {match[0]}"
+                    )
 
 
 def no_per_entity_literals(name, path, text):
@@ -741,7 +842,8 @@ def no_per_entity_literals(name, path, text):
         "G42 per-entity literal in production code",
         r'"(?:npc_dota_hero_[^"]*|modifier_[^"]*|particles/units/heroes/[^"]*)"'
         r'|\b(?:HeroId|AbilityId|EffectId)\s*::\s*[A-Z]\w*'
-        r'|\b(?:HeroId|AbilityId|ItemId|EffectId)\s*\(\s*[1-9]\d*\b',
+        r'|\b(?:HeroId|AbilityId|ItemId|EffectId)\s*\(\s*[1-9]\d*\b'
+        r'|\b(?:HeroId|AbilityId|ItemId|EffectId)\s*::\s*new\s*\(\s*[1-9]\d*\b',
     )
     for match in re.finditer(r"\bItemId\s*::\s*([A-Z]\w*)", prod):
         if match.group(1) not in ALLOWED_ITEM_ID_RULES:
@@ -845,6 +947,17 @@ def _check_constant_value_matches_source(line_no, name, ty, val, source_kind, so
         if ty == "&str" and val.strip().strip('"') != needle.strip():
             raise SystemExit(
                 f"{CONSTANTS_PATH}:{line_no}: G42 {name} literal {val} does not match vpk_payload symbol {needle!r}"
+            )
+    elif source_kind == "shader":
+        if not source_spec.endswith(".vcs"):
+            raise SystemExit(
+                f"{CONSTANTS_PATH}:{line_no}: G42 shader tag for {name} must name a `.vcs` shader: {source_spec!r}"
+            )
+    elif source_kind == "kv":
+        asset_rel = source_spec.split("=", 1)[0].strip()
+        if not asset_rel or "/" not in asset_rel:
+            raise SystemExit(
+                f"{CONSTANTS_PATH}:{line_no}: G42 kv tag for {name} must specify a VPK path (`<path>[=<key>]`): {source_spec!r}"
             )
 
 
@@ -1155,6 +1268,26 @@ def verify_provenance_against_install(dota_dir, constants_text=None, shaders_map
                     f"provenance: G42 {name} cites {needle!r} inside {asset_rel}, not found on disk"
                 )
             vpk_checked += 1
+        elif kind == "kv":
+            asset_rel, sep, key = spec.partition("=")
+            asset_rel, key = asset_rel.strip(), key.strip()
+            payload = None
+            for cand in (asset_rel, f"{asset_rel}_c"):
+                payload = _vpk_read_payload(dota_game / "pak01_dir.vpk", cand)
+                if payload is None:
+                    payload = _vpk_read_payload(core_game / "pak01_dir.vpk", cand)
+                if payload is not None:
+                    break
+            if payload is None or (sep == "=" and (not key or key.encode("utf-8") not in payload)):
+                raise SystemExit(
+                    f"provenance: G42 {name} cites nonexistent KV asset/key {spec!r}"
+                )
+            vpk_checked += 1
+        elif kind == "shader":
+            full = spec if spec.startswith("shaders/") else f"shaders/vfx/{spec}"
+            if full not in shader_vpk_entries:
+                raise SystemExit(f"provenance: G42 {name} cites nonexistent shader {full}")
+            cited_shaders.add(full)
         elif kind == "binary":
             binary_strings.add(spec)
         elif kind == "convar":
@@ -1275,13 +1408,22 @@ def sources():
 
     shader_provenance([p.relative_to(ROOT).as_posix() for p in sorted(CRATES.rglob("*.wgsl"))])
     ui_assets_dir = ROOT / "crates/gemdota2_ui/assets"
-    ui_asset_paths = [p.relative_to(ROOT).as_posix() for p in sorted(ui_assets_dir.rglob("*")) if p.is_file()]
+    ui_asset_paths = sorted(
+        {p.relative_to(ROOT).as_posix() for p in ui_assets_dir.rglob("*") if p.is_file()}
+        | {p.relative_to(ROOT).as_posix() for p in CRATES.rglob("*.css")}
+        | {p.relative_to(ROOT).as_posix() for p in CRATES.rglob("*.xml")}
+    )
     css_contents = {
         rel: (ROOT / rel).read_text()
         for rel in ui_asset_paths
         if rel.endswith(".css")
     }
-    custom_ui_assets(ui_asset_paths, css_contents)
+    xml_contents = {
+        rel: (ROOT / rel).read_text()
+        for rel in ui_asset_paths
+        if rel.endswith(".xml")
+    }
+    custom_ui_assets(ui_asset_paths, css_contents, xml_contents)
     parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text())
 
     actual = collections.Counter()

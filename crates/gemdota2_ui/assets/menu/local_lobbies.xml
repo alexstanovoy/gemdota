@@ -39,9 +39,9 @@
         </Panel>
         <Panel id="DirectJoinPane" class="Column DashboardCard DirectJoin Spaced">
             <Label class="SectionTitle" text="#DotaOSS_Lobbies_Direct" />
-            <Label class="Caption FormLabel Spaced" text="Server Address" />
+            <Label class="Caption FormLabel Spaced" text="#DotaOSS_Lobbies_ServerAddress" />
             <TextEntry id="ServerAddress" class="Field" placeholder="127.0.0.1:7420" />
-            <Label class="Caption FormLabel Spaced" text="Invite Key" />
+            <Label class="Caption FormLabel Spaced" text="#DotaOSS_Lobbies_InviteKey" />
             <TextEntry id="JoinKey" class="Field" placeholder="Optional invite key" />
             <Label id="DirectJoinStatus" class="Hint Spaced" />
             <Panel class="Row Spaced">
