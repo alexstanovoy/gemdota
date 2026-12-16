@@ -531,7 +531,9 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         child_center_px(ui, ui.root(), &format!("Product{bottle_idx}"))
     };
     let t_hb = clock.now().expect("t_hb");
-    let _ = client.on_pointer(t_hb, Pointer::Mouse, Gesture::Move, bottle_px, false);
+    client
+        .on_pointer(t_hb, Pointer::Mouse, Gesture::Move, bottle_px, false)
+        .expect("hover bottle");
     clock.port_mut().nanos += 400_000_000;
     let t_hb2 = clock.now().expect("t_hb2");
     let _ = client
@@ -1166,7 +1168,7 @@ fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
         let debuff_panel = ui
             .descendants(debuffs)
             .expect("debuffs descendants")
-            .into_iter()
+            .iter()
             .find(|p| {
                 p.kind == "DOTABuff" && p.geometry.visible && p.geometry.bounds().size[0].raw() > 0
             })
@@ -1187,7 +1189,7 @@ fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
         let ui = client.hud_ui().expect("HUD UI after debuff hover");
         ui.descendants(ui.root())
             .expect("descendants")
-            .into_iter()
+            .iter()
             .filter(|d| d.geometry.visible && d.geometry.bounds().size[1].raw() > 0)
             .filter(|d| {
                 d.name

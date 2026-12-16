@@ -928,9 +928,11 @@ impl Client {
                 .world_overlay
                 .mount(
                     built.bars,
-                    built.hero_icons,
-                    built.tick_sheet,
-                    built.tower_sprites,
+                    world_overlay::WorldOverlayArt {
+                        hero_icons: built.hero_icons,
+                        tick_sheet: built.tick_sheet,
+                        tower_sprites: built.tower_sprites,
+                    },
                     built.texture_links,
                     texture_regions,
                     regions,

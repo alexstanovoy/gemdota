@@ -726,9 +726,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
     overlay_stage
         .mount(
             bars,
-            BTreeMap::new(),
-            None,
-            None,
+            gemdota2_client::world_overlay::WorldOverlayArt::default(),
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
@@ -1324,9 +1322,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     rosh_stage
         .mount(
             gemdota2_ui::hud::WorldBars::mount(stock_rosh).expect("mount WorldBars"),
-            BTreeMap::new(),
-            None,
-            None,
+            gemdota2_client::world_overlay::WorldOverlayArt::default(),
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),

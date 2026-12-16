@@ -5028,6 +5028,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
                 overbright: 1.0,
                 radius_scale: 1.0,
                 alpha_scale: 1.0,
+                ignore_fow: false,
             }],
         )
         .unwrap();
@@ -5047,6 +5048,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
                 overbright: 4.0,
                 radius_scale: 2.0,
                 alpha_scale: 2.0,
+                ignore_fow: false,
             }],
         )
         .unwrap();

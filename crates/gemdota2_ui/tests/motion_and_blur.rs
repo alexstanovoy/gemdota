@@ -314,7 +314,8 @@ fn per_panel_layer_blur_isolates_subtrees_and_skips_empty_panels() {
         })
         .collect();
     assert_eq!(layer_quads.len(), 2);
-    assert_eq!(layer_quads[0].tint, [255, 170, 0, 128]);
+    // Linear-light wash_tint encodes `170/255` through sRGB (`SRGB_FROM_LINEAR[170] == 213`).
+    assert_eq!(layer_quads[0].tint, [255, 213, 0, 128]);
     assert_eq!(layer_quads[1].tint, [255, 255, 255, 255]);
     // Padded bounds for l0 must strictly enclose the 100..160 child quad by >= ceil(3*sqrt(2)*4)=17px on X.
     assert!(l0.bounds_q6[0] <= (100 - 17) * 64);

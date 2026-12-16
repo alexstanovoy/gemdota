@@ -419,10 +419,8 @@ impl EffectStage {
                 .or_insert_with(|| {
                     let mut sprites = Vec::new();
                     collect_system_sprites(def, pack, assets, &mut sprites);
-                    for opt in &mut sprites {
-                        if let Some(spec) = opt {
-                            spec.ignore_fow = true;
-                        }
+                    for spec in sprites.iter_mut().flatten() {
+                        spec.ignore_fow = true;
                     }
                     sprites
                 });

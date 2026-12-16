@@ -2390,7 +2390,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
             .observation()
             .pos;
         p.focus_point(t_find, dire_tower);
-        let _ = p.on_event(
+        p.on_event(
             t_find,
             gemdota2_client::HostEvent::Pointer {
                 source: gemdota2_ui::Pointer::Mouse,
@@ -2398,7 +2398,8 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
                 pixel: [40, 360],
                 shift: false,
             },
-        );
+        )
+        .expect("park pointer");
         let base_px = step_render(&mut p, &mut clock, 10);
         let fx_before = p.active_selection_effect_count();
         let t_proj = clock.now().expect("t_proj");
@@ -2425,7 +2426,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
                 .expect("project dire tower");
             [(sx / 64) as u32, (sy / 64) as u32]
         };
-        let _ = p.on_event(
+        p.on_event(
             t_proj,
             gemdota2_client::HostEvent::Pointer {
                 source: gemdota2_ui::Pointer::Mouse,
@@ -2433,7 +2434,8 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
                 pixel: hover_px,
                 shift: false,
             },
-        );
+        )
+        .expect("hover dire tower");
         let hov_px = step_render(&mut p, &mut clock, 12);
         let fx_after = p.active_selection_effect_count();
         let mut red_ring_px = 0usize;

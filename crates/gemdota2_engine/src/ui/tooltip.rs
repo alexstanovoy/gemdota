@@ -868,9 +868,9 @@ fn format_dec(dec: Dec) -> String {
     let sign = if neg && mag > 0 { "-" } else { "" };
     if frac == 0 {
         format!("{sign}{whole}")
-    } else if frac % 100 == 0 {
+    } else if frac.is_multiple_of(100) {
         format!("{sign}{whole}.{}", frac / 100)
-    } else if frac % 10 == 0 {
+    } else if frac.is_multiple_of(10) {
         format!("{sign}{whole}.{:02}", frac / 10)
     } else {
         format!("{sign}{whole}.{frac:03}")
@@ -885,7 +885,7 @@ fn format_hundredths(hundredths: i64) -> String {
     let sign = if neg && mag > 0 { "-" } else { "" };
     if frac == 0 {
         format!("{sign}{whole}")
-    } else if frac % 10 == 0 {
+    } else if frac.is_multiple_of(10) {
         format!("{sign}{whole}.{}", frac / 10)
     } else {
         format!("{sign}{whole}.{frac:02}")

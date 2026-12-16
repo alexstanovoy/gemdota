@@ -18,13 +18,19 @@ use gemdota2_ui::{
 };
 use std::collections::BTreeMap;
 
+/// Resident stock art bound into `WorldOverlayStage` (hero mini-icons, HP ticks, tower sheet).
+#[derive(Default)]
+pub struct WorldOverlayArt {
+    pub hero_icons: BTreeMap<HeroId, UiImage>,
+    pub tick_sheet: Option<HealthTickSheet>,
+    pub tower_sprites: Option<TowerBarSprites>,
+}
+
 /// Dedicated Panorama underlay stage for world-space overhead healthbars & RTS marquee.
 #[derive(Default)]
 pub struct WorldOverlayStage {
     surface: Option<(WorldBars, hud::UiSurface)>,
-    hero_icons: BTreeMap<HeroId, UiImage>,
-    tick_sheet: Option<HealthTickSheet>,
-    tower_sprites: Option<TowerBarSprites>,
+    art: WorldOverlayArt,
 }
 
 /// Frame inputs for updating the world-space Panorama underlay.
@@ -45,9 +51,7 @@ impl WorldOverlayStage {
     pub fn mount(
         &mut self,
         bars: WorldBars,
-        hero_icons: BTreeMap<HeroId, UiImage>,
-        tick_sheet: Option<HealthTickSheet>,
-        tower_sprites: Option<TowerBarSprites>,
+        art: WorldOverlayArt,
         texture_links: Vec<Link<Texture>>,
         texture_regions: Vec<Option<PaintRegion>>,
         regions: BTreeMap<String, PaintRegion>,
@@ -55,23 +59,19 @@ impl WorldOverlayStage {
         let mut surface = hud::UiSurface::new(bars.ui(), Vec::new(), regions)?;
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
-        self.hero_icons = hero_icons;
-        self.tick_sheet = tick_sheet;
-        self.tower_sprites = tower_sprites;
+        self.art = art;
         self.surface = Some((bars, surface));
         Ok(())
     }
 
     pub fn clear(&mut self) {
         self.surface = None;
-        self.hero_icons.clear();
-        self.tick_sheet = None;
-        self.tower_sprites = None;
+        self.art = WorldOverlayArt::default();
     }
 
     #[must_use]
     pub fn tower_sprites(&self) -> Option<&TowerBarSprites> {
-        self.tower_sprites.as_ref()
+        self.art.tower_sprites.as_ref()
     }
 
     #[must_use]
@@ -123,7 +123,12 @@ impl WorldOverlayStage {
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
         bars.present(ui_time)?;
 
-        let plates = build_world_plates(ctx, bars.ui().locale(), &self.hero_icons, self.tick_sheet);
+        let plates = build_world_plates(
+            ctx,
+            bars.ui().locale(),
+            &self.art.hero_icons,
+            self.art.tick_sheet,
+        );
         let marquee_q6 = ctx.marquee.and_then(|[p0, p1]| {
             let x0 = (p0[0].min(p1[0]) as i32).saturating_mul(64);
             let y0 = (p0[1].min(p1[1]) as i32).saturating_mul(64);
@@ -134,7 +139,7 @@ impl WorldOverlayStage {
         let view = WorldOverlayView {
             plates: &plates,
             marquee_q6,
-            tower_sprites: self.tower_sprites.as_ref(),
+            tower_sprites: self.art.tower_sprites.as_ref(),
         };
         bars.bind(&view)?;
         let _ = surface.refresh_with_offscreen(bars.ui(), hud::OffscreenAvailability::default())?;
