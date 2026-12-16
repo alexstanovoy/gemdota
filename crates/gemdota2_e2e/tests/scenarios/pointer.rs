@@ -121,7 +121,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
                     seq,
                     unit: None,
                     queue: false,
-                    seen: Some(seen),
+                    seen: Some(dotaoss_proto::Tick::new(seen)),
                     order,
                 },
             ),

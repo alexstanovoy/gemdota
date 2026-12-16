@@ -946,14 +946,8 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
         .find(|u| u.team == Team::Dire && u.kind == UnitKind::Courier)
         .unwrap()
         .id;
-    let illusion_id = EntityId {
-        idx: 9001,
-        generation: 1,
-    };
-    let roshan_id = EntityId {
-        idx: 9002,
-        generation: 1,
-    };
+    let illusion_id = EntityId::new(9001, 1);
+    let roshan_id = EntityId::new(9002, 1);
     let mut template_view = base_view;
     let mut illusion = template_view
         .units
@@ -975,7 +969,7 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
 
     let view_at = |tick: u32, viewer: Option<Team>| {
         let mut v = template_view.clone();
-        v.tick = tick;
+        v.tick = dotaoss_proto::Tick::new(tick);
         v.viewer = viewer;
         v
     };

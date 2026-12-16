@@ -3,11 +3,11 @@
 //! Pure integer timing driven strictly by `EngineInstant` (zero wall clock, zero floats).
 use crate::{MatchError, Session};
 use dotaoss_proto::{
-    ClientMsg, HeroId, Line, MapId, OutgoingOrder, Pick, PlayerId, Role, RulePreset, SeatKey,
-    ServerMsg, SlotId, Team, TickMode, TickRate,
+    ClientMsg, HeroId, Line, MapId, MatchAction, OutgoingOrder, Pick, PlayerId, Role, RulePreset,
+    SeatKey, ServerMsg, SideRecord, SlotId, Team, Tick, TickMode, TickRate,
 };
 use dotaoss_world::{
-    MatchAction, MatchCommand, MatchConfig,
+    MatchConfig, Side,
     local::{LocalError, LocalMatch, MAX_LINES_PER_TICK},
 };
 use gemdota2_engine::api::{ClientApp, Duration, Input, Instant, TickContext};
@@ -181,15 +181,15 @@ impl LocalSession {
                             seq: *seq,
                             unit: *unit,
                             order: *order,
-                            seen: seen.unwrap_or(0),
+                            seen: seen.unwrap_or(Tick::ZERO),
                             queue: *queue,
                         });
                     }
                     ClientMsg::Say(line) if self.pending_lines.len() < MAX_LINES_PER_TICK => {
                         self.pending_lines.push(line.clone());
                     }
-                    ClientMsg::Pause => pause_req = Some(true),
-                    ClientMsg::Unpause => pause_req = Some(false),
+                    ClientMsg::Match(MatchAction::Pause) => pause_req = Some(true),
+                    ClientMsg::Match(MatchAction::Unpause) => pause_req = Some(false),
                     _ => {}
                 }
                 Ok::<(), ()>(())
@@ -202,25 +202,19 @@ impl LocalSession {
         if let Some(want_pause) = pause_req {
             if want_pause {
                 if self.local.machine().pause().is_none()
-                    && self
-                        .local
-                        .machine_mut()
-                        .submit(
-                            SlotId(0),
-                            0,
-                            None,
-                            MatchCommand::Match(MatchAction::DebugPause),
-                        )
-                        .is_ok()
-                    && let Some(pause) = self.local.machine().pause()
+                    && self.local.machine_mut().debug_pause(SlotId(0)).is_ok()
+                    && self.local.machine().pause().is_some()
                 {
-                    app.push_server(
-                        at,
-                        ServerMsg::PauseChanged {
-                            tick: self.local.tick(),
-                            pause,
-                        },
-                    )?;
+                    let (side_rec, _, _) =
+                        self.local.machine_mut().project_side(Side::Radiant, false);
+                    let pause_record = SideRecord::new(
+                        side_rec.tick,
+                        Team::Radiant,
+                        side_rec.view.clone(),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                    app.push_server(at, ServerMsg::Tick(pause_record))?;
                     app.advance_to(at, &mut *on_tick)?;
                 }
             } else if self.local.machine().pause().is_some() {

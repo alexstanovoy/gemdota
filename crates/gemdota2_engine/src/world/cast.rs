@@ -23,11 +23,11 @@ impl WorldFrame<'_> {
         let cast = unit.cast?;
         let beats_per_second =
             u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(self.rate.per_second());
-        let micros = u64::from(phase.elapsed) * 1_000_000 / beats_per_second;
+        let micros = u64::from(phase.elapsed.count()) * 1_000_000 / beats_per_second;
         Some(Windup {
             ability: cast.ability?,
             age: Age::from_micros(micros)?,
-            remaining_ticks: cast.goes_off_in,
+            remaining_ticks: cast.goes_off_in.count(),
         })
     }
 }

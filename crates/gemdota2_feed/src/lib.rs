@@ -15,8 +15,7 @@ use dotaoss_core::admission::{Verdict, scan_legality};
 use dotaoss_proto::{
     ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, PREAMBLE_LEN, PreambleError,
     REPLAY_PREAMBLE_MAGIC, RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId,
-    WIRE_PREAMBLE_MAGIC, WorkshopCastabilityView, check_preamble, decode_payload,
-    encode_frame_to_vec, encode_preamble,
+    WIRE_PREAMBLE_MAGIC, check_preamble, decode_payload, encode_frame_to_vec, encode_preamble,
 };
 use gemdota2_engine::api::{
     AppError, AssetEvent, Authority, ClientApp, Control, Input, Instant, LobbyView, MatchSnapshot,
@@ -139,12 +138,6 @@ pub struct Session {
     lobby: Lobby,
     seat: Option<Seat>,
     rejoin: Option<SeatKey>,
-    pending: Option<Box<Pending>>,
-}
-
-struct Pending {
-    view: dotaoss_proto::WorldView,
-    workshops: Vec<WorkshopCastabilityView>,
 }
 
 impl Default for Session {
@@ -162,7 +155,6 @@ impl Session {
             lobby: Lobby::default(),
             seat: None,
             rejoin: None,
-            pending: None,
         }
     }
 
@@ -178,7 +170,6 @@ impl Session {
             lobby: Lobby::default(),
             seat: Some(Seat::watching(SessionOptions::default())),
             rejoin: None,
-            pending: None,
         }
     }
 
@@ -256,61 +247,6 @@ impl Session {
             }
         }
         self.lobby.slots.sort_by_key(|row| row.slot);
-    }
-
-    // Hold the incomplete suffix outside Seat. Order checks and ledger writes
-    // continue against the previous complete record even during a long stall.
-    fn stage(&mut self, message: ServerMsg) -> Result<Option<ServerMsg>, Fault> {
-        let strict = self.seat.as_ref().and_then(Seat::seated).is_some();
-        match message {
-            ServerMsg::Snapshot { view } => {
-                if self.pending.is_some() || self.seat.as_ref().and_then(Seat::session).is_none() {
-                    return Err(Fault::IncompleteTick);
-                }
-                self.pending = Some(Box::new(Pending {
-                    view,
-                    workshops: Vec::new(),
-                }));
-                Ok(None)
-            }
-            ServerMsg::WorkshopCastability(extra) => {
-                if let Some(pending) = self.pending.as_mut() {
-                    if strict && !pending.workshops.is_empty() {
-                        return Err(Fault::IncompleteTick);
-                    }
-                    pending.workshops.push(extra);
-                    Ok(None)
-                } else if strict {
-                    Err(Fault::IncompleteTick)
-                } else {
-                    Ok(Some(ServerMsg::WorkshopCastability(extra)))
-                }
-            }
-            ServerMsg::Events { tick, .. } => {
-                let pending = self.pending.take().ok_or(Fault::IncompleteTick)?;
-                if pending.view.tick != tick {
-                    return Err(Fault::IncompleteTick);
-                }
-                let seat = self.seat.as_mut().ok_or(Fault::NotSeated)?;
-                seat.ingest(ServerMsg::Snapshot { view: pending.view }, &mut ())
-                    .map_err(|e| Fault::Session(e.into()))?;
-                for extra in pending.workshops {
-                    seat.ingest(ServerMsg::WorkshopCastability(extra), &mut ())
-                        .map_err(|e| Fault::Session(e.into()))?;
-                }
-                Ok(Some(message))
-            }
-            ServerMsg::MatchOver { .. } | ServerMsg::MatchAborted { .. }
-                if self.pending.is_some() =>
-            {
-                Err(Fault::IncompleteTick)
-            }
-            ServerMsg::Welcome { .. } => {
-                self.pending = None;
-                Ok(Some(message))
-            }
-            other => Ok(Some(other)),
-        }
     }
 
     fn welcome(&mut self, message: &ServerMsg) -> Result<(), Fault> {
@@ -395,27 +331,23 @@ impl SessionPort for Session {
     }
 
     fn ingest(&mut self, message: ServerMsg) -> Result<Update, Fault> {
+        if matches!(message, ServerMsg::Ping) {
+            return Ok(Update::Ping);
+        }
         if self.seat.is_none() {
             self.welcome(&message)?;
         }
-        let Some(message) = self.stage(message)? else {
-            return Ok(Update::Other);
-        };
         let start = if let ServerMsg::MatchStart { info } = &message {
             Some((
                 info.tick_rate().map_err(|e| Fault::Timing(e.into()))?,
                 info.map,
                 info.rules.objectives,
-                info.rules.pregame_ticks,
+                info.rules.pregame_ticks.count(),
                 info.match_id,
                 info.picks.clone(),
             ))
         } else {
             None
-        };
-        let events = match &message {
-            ServerMsg::Events { events, .. } => events.clone(),
-            _ => Vec::new(),
         };
         let seat = self.seat.as_mut().ok_or(Fault::NotSeated)?;
         let result = seat
@@ -443,10 +375,9 @@ impl SessionPort for Session {
                 }
                 ServerMsg::OrderReceived { seq, tick, .. } if has_session => Update::Receipt {
                     seq,
-                    earliest: Tick::new(tick),
+                    earliest: tick,
                 },
                 ServerMsg::Heard(heard) => Update::Heard(heard),
-                ServerMsg::PauseChanged { tick, .. } => Update::Paused(Tick::new(tick)),
                 ServerMsg::Ping => Update::Ping,
                 _ => Update::Other,
             },
@@ -472,23 +403,24 @@ impl SessionPort for Session {
                     timeline,
                 })
             }
-            Ingested::Snapshot { .. } => return Err(Fault::IncompleteTick),
-            Ingested::TickComplete { .. } => {
+            Ingested::Tick { .. } => {
                 let session = seat.session().ok_or(Fault::IncompleteTick)?;
-                let view = session.current_arc().ok_or(Fault::IncompleteTick)?;
-                let scan = view
+                let record = session.current_arc().ok_or(Fault::IncompleteTick)?;
+                let scan = record
+                    .view
                     .viewer
-                    .and_then(|team| session.scan_state(team))
+                    .and_then(|team| session.scan(team))
                     .map(|side| gemdota2_engine::api::ScanState {
-                        charges: side.ledger.charges,
+                        charges: side.charges,
                         available: matches!(scan_legality(Some(side)), Verdict::Legal),
                     });
                 Update::Complete {
                     scan,
-                    view: Arc::clone(view),
-                    events,
+                    view: Arc::new(record.view.clone()),
+                    events: record.events.clone(),
                 }
             }
+            Ingested::Paused { tick, .. } => Update::Paused(tick),
             Ingested::Rejected { seq, reason } => Update::Rejected { seq, reason },
             Ingested::Over { winner, .. } => Update::End(Outcome::Finished(winner)),
             Ingested::Aborted { reason, .. } => Update::End(Outcome::Aborted(reason)),
@@ -572,7 +504,7 @@ impl SessionPort for Session {
         self.seat.as_ref()?.session()?.pause()
     }
 
-    fn end_turn(&mut self) -> Option<u32> {
+    fn end_turn(&mut self) -> Option<Tick> {
         self.seat.as_mut()?.session_mut()?.end_turn()
     }
 
@@ -581,7 +513,6 @@ impl SessionPort for Session {
             return Err(Fault::NotSeated);
         }
         self.seat = Some(Seat::watching(SessionOptions::default()));
-        self.pending = None;
         Ok(())
     }
 }

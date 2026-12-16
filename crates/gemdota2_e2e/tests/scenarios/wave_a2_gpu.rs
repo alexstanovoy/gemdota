@@ -472,7 +472,12 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
             continue;
         }
         let mut msg: ServerMsg = dotaoss_proto::decode_payload(&frame[4..]).unwrap();
-        if let ServerMsg::Snapshot { view } = &mut msg
+        let view_opt = match &mut msg {
+            ServerMsg::Tick(rec) => Some(&mut rec.view),
+            ServerMsg::Spectate(rec) => Some(&mut rec.view),
+            _ => None,
+        };
+        if let Some(view) = view_opt
             && let Some(base_hero) = view
                 .units
                 .iter()
@@ -481,18 +486,15 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         {
             for extra in 0..10_u32 {
                 let mut clone = base_hero.clone();
-                clone.id = EntityId {
-                    idx: 1000 + extra,
-                    generation: 1,
-                };
+                clone.id = EntityId::new(1000 + extra, 1);
                 clone.is_illusion = true;
                 clone.effects.push(dotaoss_proto::EffectView {
                     id: dotaoss_proto::EffectId::ILLUSION,
-                    ticks_left: Some(600),
+                    ticks_left: Some(dotaoss_proto::Ticks::new(600)),
                     stacks: None,
                     caster: Some(base_hero.id),
                     inflictor: None,
-                    ticks_total: Some(600),
+                    ticks_total: Some(dotaoss_proto::Ticks::new(600)),
                     effective_controls: 0,
                 });
                 clone.pos = Vec2::from_ints(7000 + (extra as i32) * 120, 7000);

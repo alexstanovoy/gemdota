@@ -131,7 +131,7 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
                 seq: 2,
                 unit: None,
                 queue: false,
-                seen: Some(seen),
+                seen: Some(dotaoss_proto::Tick::new(seen)),
                 order: Order::ToggleAuto {
                     slot: AbilitySlot(0),
                 },
@@ -177,7 +177,7 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
         Expected::contract("arm a unit-targeted spell", true),
     );
     let actor = frame.hero(SlotId(0)).unwrap().observation().id;
-    view.tick += 1;
+    view.tick = view.tick.next().unwrap();
     view.units
         .iter_mut()
         .find(|u| u.id == actor)
@@ -238,7 +238,7 @@ fn an_armed_slot_cannot_be_retargeted_to_a_different_spell_even_if_a_revision_is
         Expected::contract("arm the first displayed W", true),
     );
     let actor = frame.hero(SlotId(0)).unwrap().observation().id;
-    view.tick += 1;
+    view.tick = view.tick.next().unwrap();
     let slot = &mut view
         .units
         .iter_mut()

@@ -94,7 +94,7 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
                 seq: 3,
                 unit: None,
                 order: Order::Buyback,
-                seen: Some(seen),
+                seen: Some(dotaoss_proto::Tick::new(seen)),
                 queue: false,
             },
         ),
@@ -125,7 +125,7 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
         after.snapshot().player(SlotId(0)).unwrap().bought_back_at,
         Expected::contract(
             "take_order calls buy_back before the increment in tick_world",
-            Some(6),
+            Some(dotaoss_proto::Tick::new(6)),
         ),
     );
     let later = local.now();
@@ -154,14 +154,15 @@ fn the_same_hero_cannot_reuse_an_old_price_for_a_later_buyback() {
         let mut app = start_live_seat(local.app().rate().unwrap(), Team::Radiant, 1, at);
         ingest_tick(&mut app, at, base.clone(), vec![], |_| {}).unwrap();
         let stamp = app.sample(at).unwrap().presented();
-        view.tick += 1;
+        view.tick = view.tick.next().unwrap();
         let me = view
             .players
             .iter_mut()
             .find(|p| p.slot == SlotId(0))
             .unwrap();
         if death_changed {
-            me.kit.as_mut().unwrap().recap.as_mut().unwrap().fell_at += 1;
+            let recap = me.kit.as_mut().unwrap().recap.as_mut().unwrap();
+            recap.fell_at = recap.fell_at.next().unwrap();
         } else {
             me.buyback.as_mut().unwrap().cost += 1;
         }

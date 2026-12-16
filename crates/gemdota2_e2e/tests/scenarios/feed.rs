@@ -111,10 +111,11 @@ fn invalid_opening_never_publishes_a_match() {
     let at = Clock::new(Manual::default()).now().unwrap();
     app.push_server(
         at,
-        ServerMsg::Events {
-            tick: 1,
-            events: vec![],
-        },
+        ServerMsg::Spectate(dotaoss_proto::FullRecord::new(
+            dotaoss_proto::Tick::new(1),
+            dotaoss_proto::WorldView::default(),
+            vec![],
+        )),
     )
     .unwrap();
     expect(
@@ -580,7 +581,10 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     seated.advance_to(at, |_| {}).unwrap();
     expect(
         seated.pop_outgoing().map(|t| t.message().clone()),
-        Expected::contract("seated pause emits request", Some(ClientMsg::Pause)),
+        Expected::contract(
+            "seated pause emits request",
+            Some(ClientMsg::Match(dotaoss_proto::MatchAction::Pause)),
+        ),
     );
     seated
         .push_input(at, Input::Transport(Control::Resume))
@@ -588,7 +592,10 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     seated.advance_to(at, |_| {}).unwrap();
     expect(
         seated.pop_outgoing().map(|t| t.message().clone()),
-        Expected::contract("seated resume emits request", Some(ClientMsg::Unpause)),
+        Expected::contract(
+            "seated resume emits request",
+            Some(ClientMsg::Match(dotaoss_proto::MatchAction::Unpause)),
+        ),
     );
     // Rate, Seek, Perspective -> Unauthorized
     for denied in [
@@ -651,7 +658,10 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                 Some(ClientMsg::Order { unit: None, .. })
             ),
             matches!(seated_msgs.get(2), Some(ClientMsg::Order { unit: Some(u), .. }) if *u == courier_id),
-            matches!(seated_msgs.get(3), Some(ClientMsg::Ack { tick: 1 })),
+            matches!(
+                seated_msgs.get(3),
+                Some(ClientMsg::Ack { tick }) if tick.index() == 1
+            ),
         ),
         Expected::contract(
             "seated Play, Buy, Courier, EndTurn each emit their wire message",
@@ -671,7 +681,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
             ready: false,
         }],
         vec![HeroId::AXE, HeroId::PUDGE],
-        PickPhase::Selecting { left_ms: 30_000 },
+        PickPhase::Selecting {
+            left: dotaoss_proto::GameSpan::from_millis(30_000),
+        },
     );
     let mut seated_draft = ClientApp::new(draft_session);
     seated_draft
@@ -687,7 +699,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                     ready: false,
                 }],
                 same_heroes: true,
-                pick: PickPhase::Selecting { left_ms: 30_000 },
+                pick: PickPhase::Selecting {
+                    left: dotaoss_proto::GameSpan::from_millis(30_000),
+                },
                 heroes: vec![HeroId::AXE, HeroId::PUDGE],
             },
         )
@@ -711,11 +725,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Expected::contract(
             "seated Draft actions emit SetCaptain, CmBan, CmPick",
             vec![
-                ClientMsg::SetCaptain { slot: SlotId(0) },
-                ClientMsg::CmBan {
-                    hero: HeroId::PUDGE,
-                },
-                ClientMsg::CmPick { hero: HeroId::AXE },
+                ClientMsg::Draft(dotaoss_proto::DraftAction::SetCaptain(SlotId(0))),
+                ClientMsg::Draft(dotaoss_proto::DraftAction::Ban(HeroId::PUDGE)),
+                ClientMsg::Draft(dotaoss_proto::DraftAction::Draft(HeroId::AXE)),
             ],
         ),
     );
@@ -824,7 +836,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
             ServerMsg::LobbyState {
                 slots: vec![],
                 same_heroes: true,
-                pick: PickPhase::Selecting { left_ms: 30_000 },
+                pick: PickPhase::Selecting {
+                    left: dotaoss_proto::GameSpan::from_millis(30_000),
+                },
                 heroes: vec![HeroId::AXE],
             },
         )

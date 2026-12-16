@@ -758,7 +758,7 @@ impl MatchHud {
                 .map(|g| hud::TeamAbility {
                     action: None,
                     charges: g.charges.map(u16::from),
-                    active: g.active_for > 0,
+                    active: !g.active_for.is_zero(),
                     recharging: None,
                 });
             let scan = frame.scan().map(|s| hud::TeamAbility {
@@ -816,7 +816,7 @@ impl MatchHud {
                 surplus: bb.surplus,
                 cooldown_seconds: bb.cooldown_seconds,
                 can_buyback: bb.ready,
-                unit_dead: p.respawn_left > 0,
+                unit_dead: !p.respawn_left.is_zero(),
             })
         });
         let unit_name = hero_def
@@ -892,7 +892,7 @@ impl MatchHud {
             hero: match (unit_player, unit) {
                 (Some(p), Some(actor)) if p.unit == Some(actor.id) => Some(stats(actor, p)),
                 (_, Some(actor)) => Some(unit_stats(actor)),
-                (Some(p), None) if p.respawn_left > 0 => Some(dead_stats(p)),
+                (Some(p), None) if !p.respawn_left.is_zero() => Some(dead_stats(p)),
                 _ => None,
             },
             portrait,
@@ -1212,7 +1212,7 @@ impl MatchHud {
             let duration = effect
                 .ticks_left
                 .zip(effect.ticks_total)
-                .and_then(|(left, total)| Ratio::fraction(left, total));
+                .and_then(|(left, total)| Ratio::fraction(left.count(), total.count()));
             self.buffs.push(hud::BuffSlot {
                 icon,
                 harmful: def.harmful,
@@ -1470,7 +1470,9 @@ impl MatchHud {
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
             let binding = if can_command && let Some(unit) = actor {
-                visible.and_then(|(slot, _)| Binding::at(unit, seat, AbilitySlot(slot as u8)))
+                visible.and_then(|(slot, _)| {
+                    Binding::at(frame.shop_view(), unit, seat, AbilitySlot(slot as u8))
+                })
             } else {
                 None
             };
@@ -1522,8 +1524,8 @@ impl MatchHud {
                     mana_cost: displayed_cost
                         .try_into()
                         .map_err(|_| Error::Limit("ability mana cost"))?,
-                    cooldown: cooldown(a.cooldown_left, frame.rate())?,
-                    charges: (a.charges > 0 || a.charge_restore_left > 0)
+                    cooldown: cooldown(a.cooldown_left.count(), frame.rate())?,
+                    charges: (a.charges > 0 || !a.charge_restore_left.is_zero())
                         .then_some(u16::from(a.charges)),
                     icon: self.ability_icons.get(&a.id).cloned(),
                     action: (can_command && actor.is_some())
@@ -1909,7 +1911,7 @@ fn inventory(
         Ok(hud::ItemSlot {
             content: hud::ItemId::new(u32::from(value.id.0) + 1),
             icon: icons.get(&value.id).cloned(),
-            cooldown: cooldown(value.cooldown_left, rate)?,
+            cooldown: cooldown(value.cooldown_left.count(), rate)?,
             charges: value.charges.map(u16::from),
             passive: value.aim.is_none(),
             mana_cost: value
@@ -1932,7 +1934,7 @@ fn inventory(
     if let Some(neutral) = neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
         slots.neutral.icon = icons.get(&neutral.artifact).cloned();
-        slots.neutral.cooldown = cooldown(neutral.cooldown_left, rate)?;
+        slots.neutral.cooldown = cooldown(neutral.cooldown_left.count(), rate)?;
     }
     Ok(slots)
 }
@@ -1959,9 +1961,11 @@ pub(crate) struct BuybackState {
 pub(crate) fn buyback_state(player: &PlayerView, tick: u32, hz: u32) -> Option<BuybackState> {
     let bb = player.buyback?;
     let gold = player.gold?;
-    let refusal = dotaoss_core::buyback_refusal(true, gold, bb.cost, tick, bb.ready_at, false);
+    let refusal =
+        dotaoss_core::buyback_refusal(true, gold, bb.cost, tick, bb.ready_at.index(), false);
     let cooldown_seconds = bb
         .ready_at
+        .index()
         .saturating_sub(tick)
         .div_ceil(hz.max(1))
         .min(u32::from(u16::MAX)) as u16;
@@ -2099,7 +2103,7 @@ fn ult_status(abilities: &[dotaoss_proto::AbilityView], mana: Option<i32>) -> hu
     if ult.level.unwrap_or(0) == 0 {
         return hud::UltStatus::Unlearned;
     }
-    if ult.cooldown_left > 0 {
+    if !ult.cooldown_left.is_zero() {
         return hud::UltStatus::OnCooldown;
     }
     if let Some(m) = mana
@@ -2146,8 +2150,8 @@ pub(crate) fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
         let enemy = viewer.is_some_and(|vt| vt != player.team);
         slot.hero = Some(crate::selection::hero_key(player.hero));
         slot.enemy = enemy;
-        if player.respawn_left > 0 {
-            let seconds = player.respawn_left.div_ceil(hz);
+        if !player.respawn_left.is_zero() {
+            let seconds = player.respawn_left.count().div_ceil(hz);
             slot.respawn_seconds = Some(seconds.try_into().map_err(|_| Error::Limit("respawn"))?);
         }
         if !enemy {
@@ -2225,8 +2229,13 @@ fn score_rows(
             } else {
                 None
             };
-            row.respawn_seconds = (player.respawn_left > 0)
-                .then(|| player.respawn_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16);
+            row.respawn_seconds = (!player.respawn_left.is_zero()).then(|| {
+                player
+                    .respawn_left
+                    .count()
+                    .div_ceil(hz)
+                    .min(u32::from(u16::MAX)) as u16
+            });
             // Ultimate status & buyback readiness are strictly FoW-private (own team or Spectator only).
             row.ultimate_seconds = if disclosed {
                 frame
@@ -2235,7 +2244,12 @@ fn score_rows(
                     .or_else(|| player.kit.as_ref().map(|k| k.abilities.as_slice()))
                     .and_then(ultimate)
                     .filter(|ult| ult.level.unwrap_or(0) > 0)
-                    .map(|ult| ult.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16)
+                    .map(|ult| {
+                        ult.cooldown_left
+                            .count()
+                            .div_ceil(hz)
+                            .min(u32::from(u16::MAX)) as u16
+                    })
             } else {
                 None
             };

@@ -278,10 +278,7 @@ fn bounded_effect_stream() {
 
     let rate = TickRate::new(30).unwrap();
     let mut world = start_live_seat(rate, Team::Radiant, 0, at(0));
-    let actor = EntityId {
-        idx: 7,
-        generation: 1,
-    };
+    let actor = EntityId::new(7, 1);
     let mut effects = EffectStream::default();
     let mut started = 0usize;
     let mut peak_active = 0usize;
@@ -304,7 +301,7 @@ fn bounded_effect_stream() {
             Vec::new()
         };
         let view = WorldView {
-            tick,
+            tick: dotaoss_proto::Tick::new(tick),
             viewer: Some(Team::Radiant),
             ..Default::default()
         };
@@ -329,7 +326,7 @@ fn bounded_effect_stream() {
     let end_tick = 3800_u32;
     let end_now = at(u64::from(end_tick) * 33_333_333);
     let end_view = WorldView {
-        tick: end_tick,
+        tick: dotaoss_proto::Tick::new(end_tick),
         viewer: Some(Team::Radiant),
         ..Default::default()
     };

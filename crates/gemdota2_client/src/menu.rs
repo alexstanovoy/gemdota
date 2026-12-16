@@ -2232,6 +2232,7 @@ fn dashboard_effective_revision(
         dotaoss_proto::PickPhase::CaptainsMode(_) => 2,
         dotaoss_proto::PickPhase::Tactical { .. } => 3,
         dotaoss_proto::PickPhase::Late { .. } => 4,
+        dotaoss_proto::PickPhase::AbilityDraft(_) => 5,
     };
     mix(&[pick_tag]);
     hash.max(1)

@@ -14,10 +14,7 @@ pub(super) mod device;
 fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
     let now = Clock::new(Manual::default()).now().unwrap();
     let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 3, now);
-    let actor = EntityId {
-        idx: 12,
-        generation: 4,
-    };
+    let actor = EntityId::new(12, 4);
     let events = vec![
         EventKind::LevelUp {
             unit: actor,
@@ -36,7 +33,7 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
     let mut effects = EffectStream::default();
     let mut release = None;
     let view = WorldView {
-        tick: 1,
+        tick: dotaoss_proto::Tick::new(1),
         viewer: Some(Team::Radiant),
         ..Default::default()
     };
@@ -189,7 +186,7 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
             .after(Duration::from_nanos(u64::from(tick) * tick_ns))
             .unwrap();
         let view = WorldView {
-            tick,
+            tick: dotaoss_proto::Tick::new(tick),
             viewer: Some(Team::Radiant),
             units: vec![actor_unit.clone()],
             ..Default::default()

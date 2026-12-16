@@ -11,8 +11,8 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
     let mut source = client.frame().snapshot().clone();
     let own = source.player(SlotId(0)).unwrap().unit.unwrap();
     let key = InstanceKey {
-        slot: own.idx,
-        generation: own.generation,
+        slot: own.index(),
+        generation: own.generation(),
     };
     source.units.retain(|unit| unit.id == own);
     let zero = Clock::new(Manual::default()).now().unwrap();
@@ -22,13 +22,13 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
     let mut stamps = Vec::new();
     let mut starts = Vec::new();
     let mut stops = Vec::new();
-    for tick in 1..=5 {
+    for tick in 1_u32..=5 {
         let mut view = source.clone();
-        view.tick = tick;
+        view.tick = dotaoss_proto::Tick::new(tick);
         let unit = &mut view.units[0];
         unit.pos = Vec2::from_ints(tick as i32, 2);
         if tick >= 4 {
-            unit.id.generation += 1;
+            unit.id = dotaoss_proto::EntityId::new(unit.id.index(), unit.id.generation() + 1);
         }
         if tick == 3 {
             view.units.clear();
@@ -126,7 +126,7 @@ fn fallen_behind_reader_gets_an_atomic_baseline_then_contiguous_cuts() {
         .now()
         .unwrap();
         let view = WorldView {
-            tick,
+            tick: dotaoss_proto::Tick::new(tick),
             viewer: Some(Team::Radiant),
             ..WorldView::default()
         };

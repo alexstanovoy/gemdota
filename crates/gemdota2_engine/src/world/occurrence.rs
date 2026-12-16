@@ -37,7 +37,7 @@ impl Occurrence {
             match_id: anim::MatchId(self.scope.match_id),
             perspective: anim::Perspective(viewer),
             instance: anim::InstanceId(
-                (u64::from(subject.generation) << 32) | u64::from(subject.idx),
+                (u64::from(subject.generation()) << 32) | u64::from(subject.index()),
             ),
             occurrence: anim::OccurrenceId(self.id),
             role,

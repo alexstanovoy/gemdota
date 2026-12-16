@@ -77,10 +77,10 @@ impl SceneReader {
             cut: FrameHeader {
                 epoch: world.scope.epoch,
                 sequence: current.sequence,
-                tick: current.view.tick,
+                tick: current.view.tick.index(),
                 fraction: 0,
             },
-            game_tick: i64::from(current.view.game_tick()) - i64::from(world.pregame),
+            game_tick: i64::from(current.view.game_tick().index()) - i64::from(world.pregame),
             changes: &self.changes,
         })
     }
@@ -88,8 +88,8 @@ impl SceneReader {
 
 pub(super) fn key(id: EntityId) -> InstanceKey {
     InstanceKey {
-        slot: id.idx,
-        generation: id.generation,
+        slot: id.index(),
+        generation: id.generation(),
     }
 }
 

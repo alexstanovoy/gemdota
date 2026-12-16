@@ -1,9 +1,9 @@
 //! `.drp` replay reader driving `ClientApp<Session>` via integer `ReplayPlayer::read_through(u32)`.
 //! Zero floating-point arithmetic, zero clocks, and full message fidelity (`MatchOver`, `MatchAborted`,
-//! `Heard`, `SeatIdentity`, `PauseChanged`, `WorkshopCastability`, and `ScanState`).
+//! `Heard`, `SeatIdentity`, `WorkshopCastability`, and `ScanView`).
 use crate::{MatchError, Session};
 use dotaoss_core::projection::SideProjector;
-use dotaoss_proto::{EventKind, ReplayRecord, ServerMsg, WorkshopCastabilityView, WorldView};
+use dotaoss_proto::{ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::{ReplayPlayer, ReplayStatus, scan_keyframes};
 use gemdota2_engine::api::{
     ClientApp, Instant, Perspective, Reposition, Tick, TickContext, Timeline,
@@ -13,17 +13,9 @@ use std::{io::Cursor, sync::Arc};
 const MAX_POLLS_PER_ADVANCE: usize = 8192;
 const LOOKAHEAD_TICKS: u32 = 2;
 
-struct PendingTick {
-    view: WorldView,
-    workshops: Vec<WorkshopCastabilityView>,
-    events: Vec<EventKind>,
-    trailing: Vec<ServerMsg>,
-}
-
 struct StreamState {
     player: ReplayPlayer,
     projector: Option<SideProjector>,
-    pending: Option<PendingTick>,
     deferred_end: Option<(u32, ServerMsg)>,
     last_tick: u32,
     eof_reached: bool,
@@ -47,33 +39,10 @@ impl StreamState {
         Ok(Self {
             player,
             projector,
-            pending: None,
             deferred_end: None,
             last_tick: 0,
             eof_reached: false,
         })
-    }
-
-    fn flush_pending(
-        &mut self,
-        emit: &mut impl FnMut(ServerMsg) -> Result<(), MatchError>,
-    ) -> Result<(), MatchError> {
-        let Some(tick) = self.pending.take() else {
-            return Ok(());
-        };
-        let tick_index = tick.view.tick;
-        emit(ServerMsg::Snapshot { view: tick.view })?;
-        for obs in tick.workshops {
-            emit(ServerMsg::WorkshopCastability(obs))?;
-        }
-        emit(ServerMsg::Events {
-            tick: tick_index,
-            events: tick.events,
-        })?;
-        for msg in tick.trailing {
-            emit(msg)?;
-        }
-        Ok(())
     }
 
     fn handle_message(
@@ -82,64 +51,30 @@ impl StreamState {
         emit: &mut impl FnMut(ServerMsg) -> Result<(), MatchError>,
     ) -> Result<(), MatchError> {
         match msg {
-            ServerMsg::MatchStart { .. } => {
-                self.flush_pending(emit)?;
-                emit(msg)?;
-            }
-            ServerMsg::SeatIdentity(_) => {
-                // Deliver seat identities ahead of queued chat so roster names resolve immediately.
-                emit(msg)?;
-            }
-            ServerMsg::Snapshot { mut view } => {
+            ServerMsg::Spectate(mut rec) => {
                 if self.projector.is_none() {
-                    view.viewer = None;
+                    rec.view.viewer = None;
                 }
-                if view.tick > self.last_tick {
-                    self.last_tick = view.tick;
-                }
-                self.flush_pending(emit)?;
-                self.pending = Some(PendingTick {
-                    view,
-                    workshops: Vec::new(),
-                    events: Vec::new(),
-                    trailing: Vec::new(),
-                });
+                self.last_tick = self.last_tick.max(rec.tick.index());
+                emit(ServerMsg::Spectate(rec))?;
             }
-            ServerMsg::WorkshopCastability(obs) => {
-                if let Some(pending) = &mut self.pending {
-                    if obs.tick == pending.view.tick {
-                        pending.workshops.push(obs);
-                    }
-                } else {
-                    emit(ServerMsg::WorkshopCastability(obs))?;
-                }
-            }
-            ServerMsg::Events { tick, events } => {
-                if let Some(pending) = &mut self.pending
-                    && pending.view.tick == tick
-                {
-                    pending.events.extend(events);
-                }
+            ServerMsg::Tick(rec) => {
+                self.last_tick = self.last_tick.max(rec.tick.index());
+                emit(ServerMsg::Tick(rec))?;
             }
             ServerMsg::MatchOver { ref stats, .. } => {
-                let end_tick = stats.duration.max(self.last_tick);
-                self.flush_pending(emit)?;
+                let end_tick = stats.duration.count().max(self.last_tick);
                 self.deferred_end = Some((end_tick, msg));
             }
             ServerMsg::MatchAborted { ref stats, .. } => {
                 let end_tick = stats
                     .as_ref()
-                    .map_or(self.last_tick, |s| s.duration)
+                    .map_or(self.last_tick, |s| s.duration.count())
                     .max(self.last_tick);
-                self.flush_pending(emit)?;
                 self.deferred_end = Some((end_tick, msg));
             }
             other => {
-                if let Some(pending) = &mut self.pending {
-                    pending.trailing.push(other);
-                } else {
-                    emit(other)?;
-                }
+                emit(other)?;
             }
         }
         Ok(())
@@ -185,7 +120,6 @@ impl StreamState {
                             self.handle_message(msg, &mut emit)?;
                         }
                     }
-                    self.flush_pending(&mut emit)?;
                     self.eof_reached = true;
                     break;
                 }
@@ -193,7 +127,6 @@ impl StreamState {
                     break;
                 }
             }
-            self.flush_pending(&mut emit)?;
         }
         if let Some((end_tick, _)) = &self.deferred_end
             && (horizon_tick >= *end_tick || (self.eof_reached && horizon_tick >= self.last_tick))
@@ -318,11 +251,17 @@ fn probe_first_tick(bytes: &Arc<[u8]>) -> Result<u32, MatchError> {
         for record in records {
             match record {
                 ReplayRecord::Msg(ServerMsg::MatchStart { .. }) => saw_start = true,
-                ReplayRecord::Msg(ServerMsg::Snapshot { view }) => {
+                ReplayRecord::Msg(ServerMsg::Spectate(rec)) => {
                     if !saw_start {
                         return Err(MatchError::NoMatchStart);
                     }
-                    return Ok(view.tick);
+                    return Ok(rec.tick.index());
+                }
+                ReplayRecord::Msg(ServerMsg::Tick(rec)) => {
+                    if !saw_start {
+                        return Err(MatchError::NoMatchStart);
+                    }
+                    return Ok(rec.tick.index());
                 }
                 _ => {}
             }

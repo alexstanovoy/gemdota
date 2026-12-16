@@ -403,7 +403,9 @@ fn menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing() {
             hero: Some(HeroId::PUDGE),
         },
     ];
-    let pick = PickPhase::Selecting { left_ms: 25_000 };
+    let pick = PickPhase::Selecting {
+        left: dotaoss_proto::GameSpan::from_millis(25_000),
+    };
     let lobby = LobbyView {
         slot: Some(SlotId(1)),
         connection: None,

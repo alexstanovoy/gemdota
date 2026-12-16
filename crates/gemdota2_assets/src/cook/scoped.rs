@@ -12,7 +12,7 @@ use crate::{
     SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, Texture, Tier,
     texture::{Class, Role},
 };
-use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
+use dotaoss_proto::{AbilityId, FullRecord, MapId, ReplayRecord, ServerMsg, SideRecord};
 use dotaoss_replay::reader::ReplayPlayer;
 use heatel::{
     Budget, Resource,
@@ -160,8 +160,9 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                         }
                     }
                 }
-                ServerMsg::Snapshot { view } => {
-                    ticks = ticks.max(view.tick);
+                ServerMsg::Spectate(FullRecord { view, .. })
+                | ServerMsg::Tick(SideRecord { view, .. }) => {
+                    ticks = ticks.max(view.tick.index());
                     for unit in &view.units {
                         if let Some(key) = unit.template.and_then(|t| t.key()) {
                             templates.insert(key.to_owned());

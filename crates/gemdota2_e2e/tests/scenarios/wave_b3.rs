@@ -1090,9 +1090,9 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         bans: Vec::new(),
         radiant_picks: Vec::new(),
         dire_picks: Vec::new(),
-        phase_left_ms: 20_000,
-        radiant_reserve_ms: 130_000,
-        dire_reserve_ms: 130_000,
+        phase_left: dotaoss_proto::GameSpan::from_millis(20_000),
+        radiant_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
+        dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
     });
     let lobby_cap = LobbyView {
         same_heroes: false,
@@ -1134,9 +1134,9 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         bans: Vec::new(),
         radiant_picks: Vec::new(),
         dire_picks: Vec::new(),
-        phase_left_ms: 25_000,
-        radiant_reserve_ms: 130_000,
-        dire_reserve_ms: 130_000,
+        phase_left: dotaoss_proto::GameSpan::from_millis(25_000),
+        radiant_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
+        dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
     });
     let lobby_ban = LobbyView {
         same_heroes: false,
@@ -1183,9 +1183,9 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         bans: vec![HeroId::AXE],
         radiant_picks: Vec::new(),
         dire_picks: Vec::new(),
-        phase_left_ms: 25_000,
-        radiant_reserve_ms: 120_000,
-        dire_reserve_ms: 130_000,
+        phase_left: dotaoss_proto::GameSpan::from_millis(25_000),
+        radiant_reserve: dotaoss_proto::GameSpan::from_millis(120_000),
+        dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
     });
     let lobby_pick = LobbyView {
         same_heroes: false,
@@ -1229,9 +1229,9 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         bans: vec![HeroId::AXE],
         radiant_picks: vec![HeroId::PUDGE],
         dire_picks: vec![HeroId::LINA],
-        phase_left_ms: 15_000,
-        radiant_reserve_ms: 110_000,
-        dire_reserve_ms: 130_000,
+        phase_left: dotaoss_proto::GameSpan::from_millis(15_000),
+        radiant_reserve: dotaoss_proto::GameSpan::from_millis(110_000),
+        dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
     });
     let lobby_assign = LobbyView {
         same_heroes: false,

@@ -84,7 +84,6 @@ impl LiveRig {
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let mut clock = Clock::new(Manual::default());
         let t0 = clock.now().unwrap();
-        let mut link = server.connect_wire();
         let mut presenter = Presenter::new(Match::network(), t0, viewport);
         mount_pack_any(presenter.client_mut(), t0, &fx.pack_dir).expect("mount pack");
         presenter
@@ -96,6 +95,7 @@ impl LiveRig {
                 Batching::Indirect,
             )
             .expect("attach headless GPU");
+        let mut link = server.connect_wire();
         presenter
             .input(
                 t0,
@@ -172,15 +172,10 @@ impl LiveRig {
     }
 
     fn step(&mut self, ticks: u32) {
-        let tick_of = |c: &gemdota2_client::Client, clk: &mut Clock<Manual>| {
-            c.match_snapshot(clk.now().unwrap())
-                .frame
-                .as_ref()
-                .map(|f| f.header().tick)
-        };
+        let tick_of = |c: &gemdota2_client::Client| c.session().app().latest_tick();
         for _ in 0..ticks {
-            let rs = tick_of(self.presenter.client(), &mut self.clock);
-            let ds = tick_of(&self.dire, &mut self.clock);
+            let rs = tick_of(self.presenter.client());
+            let ds = tick_of(&self.dire);
             let at = self.clock.now().unwrap();
             self.presenter
                 .input(at, Input::EndTurn)
@@ -188,22 +183,24 @@ impl LiveRig {
             self.dire.input(at, Input::EndTurn).expect("dire end turn");
             send_outbound(self.presenter.client_mut(), &mut self.link);
             send_outbound(&mut self.dire, &mut self.dire_link);
+            self.clock.port_mut().nanos += 33_333_333;
             pump_until(
                 self.presenter.client_mut(),
                 &mut self.link,
                 &mut self.clock,
                 "radiant advanced tick",
-                |c, clk| tick_of(c, clk) != rs,
+                |c, _| tick_of(c) != rs,
             );
             pump_until(
                 &mut self.dire,
                 &mut self.dire_link,
                 &mut self.clock,
                 "dire advanced tick",
-                |c, clk| tick_of(c, clk) != ds,
+                |c, _| tick_of(c) != ds,
             );
-            self.clock.port_mut().nanos += 33_333_333;
         }
+        // Advance manual clock past the 1-tick playout anchor so match_snapshot() exposes the stepped tick.
+        self.clock.port_mut().nanos += 35_000_000;
     }
 
     fn rad_presented(&mut self) -> Presented {
@@ -513,7 +510,7 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
     }
     for _ in 0..90 {
         rig.step(1);
-        if rig.rad_player().is_some_and(|p| p.respawn_left > 0) {
+        if rig.rad_player().is_some_and(|p| !p.respawn_left.is_zero()) {
             break;
         }
     }
@@ -556,7 +553,7 @@ fn live_match_shop_search_rmb_purchase_chat_and_death_buyback() {
     rig.click(bb_px);
     rig.step(6);
     expect(
-        rig.rad_player().is_some_and(|p| p.respawn_left == 0),
+        rig.rad_player().is_some_and(|p| p.respawn_left.is_zero()),
         Expected::contract("clicking #BuybackButton revives local dead hero", true),
     );
 

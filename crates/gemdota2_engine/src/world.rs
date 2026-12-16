@@ -427,7 +427,7 @@ impl World {
             }
         }
         self.validate_bounds_and_order(&view, events)?;
-        let tick = Tick::new(view.tick);
+        let tick = view.tick;
         let (reset, mapping) = match &mut self.playout {
             Playout::Arrival(live) => {
                 let reset = live.arrive(at, tick).map_err(WorldError::Timing)?;
@@ -454,22 +454,22 @@ impl World {
         mut on_tick: impl FnMut(TickContext<'_>),
     ) {
         for skipped in &view.skipped_ticks {
-            let skipped_game_tick = skipped.tick.min(view.game_tick());
+            let skipped_game_tick = skipped.tick.index().min(view.game_tick().index());
             self.bosses.record(skipped_game_tick, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
                 scope: self.scope,
                 game_tick: None,
-                tick: Tick::new(skipped.tick),
+                tick: skipped.tick,
                 view: None,
                 events: &skipped.events,
             });
         }
-        self.bosses.record(view.game_tick(), events);
+        self.bosses.record(view.game_tick().index(), events);
         on_tick(TickContext {
             rate: self.rate,
             scope: self.scope,
-            game_tick: Some(i64::from(view.game_tick()) - i64::from(self.pregame)),
+            game_tick: Some(i64::from(view.game_tick().index()) - i64::from(self.pregame)),
             tick,
             view: Some(&view),
             events,
@@ -478,7 +478,9 @@ impl World {
         // Revoke immediately. A reappearing handle cannot resurrect a hidden sample.
         self.visible_since.retain(|id, _| view.unit(*id).is_some());
         for unit in &view.units {
-            self.visible_since.entry(unit.id).or_insert(view.tick);
+            self.visible_since
+                .entry(unit.id)
+                .or_insert(view.tick.index());
         }
         let jumps = events
             .iter()
@@ -488,14 +490,8 @@ impl World {
             })
             .collect();
         let mut radars = Vec::new();
-        for event in events {
-            if let EventKind::Scan {
-                radars: scan_radars,
-                ..
-            } = event
-            {
-                radars.extend_from_slice(scan_radars);
-            }
+        for scan_view in &view.scans {
+            radars.extend_from_slice(&scan_view.radars);
         }
         let sequence = self.records.back().map_or(0, |r| r.sequence + 1);
         if self.records.len() == self.records.capacity() {
@@ -541,7 +537,7 @@ impl World {
         };
         let index = self
             .records
-            .partition_point(|record| record.view.tick <= time.tick().index())
+            .partition_point(|record| record.view.tick <= time.tick())
             .min(available)
             .saturating_sub(1);
         let earlier = self
@@ -551,20 +547,20 @@ impl World {
         let view = &earlier.view;
         let next = self.records.get(index + 1).filter(|next| {
             index < last
-                && view.tick == time.tick().index()
-                && view.tick.checked_add(1) == Some(next.view.tick)
-                && view.game_tick().checked_add(1) == Some(next.view.game_tick())
+                && view.tick == time.tick()
+                && view.tick.next() == Some(next.view.tick)
+                && view.game_tick().next() == Some(next.view.game_tick())
                 && view.pause.is_none()
         });
         let fraction = if next.is_some() { time.fraction() } else { 0 };
-        let game_ticks = i64::from(view.game_tick()) - i64::from(self.pregame);
+        let game_ticks = i64::from(view.game_tick().index()) - i64::from(self.pregame);
         let phase = if next.is_some() { time.phase() } else { 0 };
         let micros = (game_ticks * 1_000_000_000 + phase)
             .div_euclid(i64::from(self.rate.per_second()) * 1000);
         let header = FrameHeader {
             epoch: self.scope.epoch,
             sequence: earlier.sequence,
-            tick: view.tick,
+            tick: view.tick.index(),
             fraction,
         };
         Ok(WorldFrame {
@@ -619,10 +615,10 @@ impl<'a> WorldFrame<'a> {
         self.bosses
     }
     pub fn raw_game_tick(&self) -> u32 {
-        self.earlier.game_tick()
+        self.earlier.game_tick().index()
     }
     pub fn day_tick(&self) -> u32 {
-        self.earlier.day_tick()
+        self.earlier.day_tick().index()
     }
     pub(crate) fn shop_view(&self) -> &WorldView {
         self.earlier
@@ -661,7 +657,7 @@ impl<'a> WorldFrame<'a> {
             Some(dotaoss_proto::TimeOfDayOverride::Day) => (false, None),
             None => {
                 let tod = dotaoss_core::time_of_day(
-                    self.earlier.day_tick(),
+                    self.earlier.day_tick().index(),
                     dotaoss_core::rules::Schedule::of(self.pregame),
                 );
                 (tod.night, Some(tod.ticks_left))
@@ -693,7 +689,7 @@ impl<'a> WorldFrame<'a> {
     /// projectile `id`, deriving velocity solely from the tick bracket (frame-cadence independent).
     pub fn projectile_next(&self, id: EntityId) -> Option<(dotaoss_proto::Vec2, u32)> {
         let next = self.next?;
-        let dt_ticks = next.view.tick.checked_sub(self.earlier.tick)?;
+        let dt_ticks = next.view.tick.since(self.earlier.tick)?.count();
         if dt_ticks == 0 {
             return None;
         }
@@ -716,7 +712,7 @@ impl<'a> WorldFrame<'a> {
         self.header
     }
     pub fn game_tick(&self) -> i64 {
-        i64::from(self.earlier.game_tick()) - i64::from(self.pregame)
+        i64::from(self.earlier.game_tick().index()) - i64::from(self.pregame)
     }
     pub fn game_time(&self) -> GameTime {
         self.game_time
@@ -811,9 +807,7 @@ impl World {
             .filter(|s| s.connection == connection)
     }
     pub fn latest_tick(&self) -> Option<Tick> {
-        self.records
-            .back()
-            .map(|record| Tick::new(record.view.tick))
+        self.records.back().map(|record| record.view.tick)
     }
 
     fn displayed(&self, stamp: Presented) -> Result<usize, InputError> {
@@ -829,7 +823,7 @@ impl World {
             || self
                 .records
                 .get(index)
-                .is_none_or(|r| r.view.tick != stamp.tick)
+                .is_none_or(|r| r.view.tick.index() != stamp.tick)
         {
             return Err(InputError::StaleFrame);
         }
@@ -991,7 +985,7 @@ impl World {
         };
         if let Some(index) = ability {
             let binding =
-                |view: &WorldView| crate::input::Binding::at(view.unit(actor)?, slot, index);
+                |view: &WorldView| crate::input::Binding::at(view, view.unit(actor)?, slot, index);
             let displayed = binding(observed).ok_or(InputError::InvalidSlot)?;
             if binding(latest) != Some(displayed) {
                 return Err(InputError::ChangedBinding);
@@ -1109,7 +1103,7 @@ mod tests {
         let mut world = World::start(&start, at_ms(0));
         let allowed = Perspectives::RADIANT;
         let v5 = WorldView {
-            tick: 5,
+            tick: Tick::new(5),
             viewer: Some(Team::Radiant),
             ..WorldView::default()
         };
@@ -1117,7 +1111,7 @@ mod tests {
             .ingest(at_ms(0), Arc::new(v5), &[], None, allowed, |_| {})
             .unwrap();
         let v6_spec = WorldView {
-            tick: 6,
+            tick: Tick::new(6),
             viewer: None,
             ..WorldView::default()
         };
@@ -1126,12 +1120,12 @@ mod tests {
             Err(WorldError::WrongViewer)
         );
         let mut v7_bad = WorldView {
-            tick: 7,
+            tick: Tick::new(7),
             viewer: Some(Team::Radiant),
             ..WorldView::default()
         };
         v7_bad.skipped_ticks.push(SkippedTick {
-            tick: 5,
+            tick: Tick::new(5),
             events: vec![],
         });
         assert_eq!(
@@ -1154,7 +1148,7 @@ mod tests {
         };
         let mut world = World::start(&start, at_ms(0));
         let v1 = WorldView {
-            tick: 1,
+            tick: Tick::new(1),
             viewer: None,
             ..WorldView::default()
         };
@@ -1164,7 +1158,7 @@ mod tests {
         assert_eq!(world.perspective(), Perspective::Spectator);
         assert_eq!(world.epoch(), 0);
         let v2 = WorldView {
-            tick: 2,
+            tick: Tick::new(2),
             viewer: Some(Team::Dire),
             ..WorldView::default()
         };
@@ -1186,12 +1180,9 @@ mod tests {
     #[test]
     fn courier_lookup_works_in_spectator_and_team_perspectives() {
         use dotaoss_proto::{HeroId, UnitKind};
-        let courier_id = EntityId {
-            idx: 42,
-            generation: 1,
-        };
+        let courier_id = EntityId::new(42, 1);
         let make_view = |viewer: Option<Team>| WorldView {
-            tick: 10,
+            tick: Tick::new(10),
             viewer,
             players: vec![test_player(SlotId(0), Team::Radiant, HeroId(0), None)],
             units: vec![test_unit(
@@ -1262,7 +1253,7 @@ mod tests {
         let push = |world: &mut World, tick: u32, events: &[EventKind]| {
             let ms = u64::from(tick) * 1000 / u64::from(hz);
             let view = WorldView {
-                tick,
+                tick: Tick::new(tick),
                 viewer: None,
                 ..WorldView::default()
             };
@@ -1365,15 +1356,15 @@ mod tests {
             kills: 1,
             deaths: 0,
             assists: 0,
-            respawn_left: 0,
+            respawn_left: dotaoss_proto::Ticks::ZERO,
             creep_score: None,
             seen_at: None,
             backpack: None,
             bought_back_at: None,
             buyback: Some(dotaoss_proto::BuybackView {
                 cost: 500,
-                ready_at: 0,
-                respawn_penalty: 0,
+                ready_at: Tick::ZERO,
+                respawn_penalty: dotaoss_proto::Ticks::ZERO,
             }),
             upgrades: None,
             scepter_active: None,
@@ -1382,8 +1373,8 @@ mod tests {
             courier_respawn_left: None,
             reliable_gold: None,
             abandoned: false,
-            death_cost: None,
             death_time: None,
+            neutral_offer: None,
         }
     }
 
@@ -1410,8 +1401,8 @@ mod tests {
             move_speed: Fixed::ZERO,
             attack_damage: 60,
             attack_range: Fixed::ZERO,
-            attack_time: 0,
-            attack_point: 0,
+            attack_time: dotaoss_proto::GameSpan::ZERO,
+            attack_point: dotaoss_proto::GameSpan::ZERO,
             attack_speed: 100,
             armor: Fixed::ZERO,
             magic_resist: Fixed::ZERO,
@@ -1470,7 +1461,7 @@ mod tests {
             id,
             level: Some(level),
             max_level: 3,
-            cooldown_left: 0,
+            cooldown_left: dotaoss_proto::Ticks::ZERO,
             mana_cost: Some(100),
             range: Some(400),
             aim: dotaoss_proto::Aim::Own,
@@ -1478,11 +1469,9 @@ mod tests {
             on: false,
             learnable: Some(false),
             charges: 0,
-            charge_restore_left: 0,
+            charge_restore_left: dotaoss_proto::Ticks::ZERO,
             visible: true,
             enabled: Some(true),
-            alternate_action: None,
-            courier_role: None,
         }
     }
 
@@ -1507,7 +1496,7 @@ mod tests {
         let mut push = |tick: u32, units: Vec<dotaoss_proto::UnitView>| {
             let ms = u64::from(tick) * 1000 / u64::from(hz);
             let view = WorldView {
-                tick,
+                tick: Tick::new(tick),
                 viewer: None,
                 units,
                 ..WorldView::default()
@@ -1546,8 +1535,8 @@ mod tests {
         let aegis = ItemView {
             id: ItemId::AEGIS,
             charges: None,
-            cooldown_left: 0,
-            mute_left: 0,
+            cooldown_left: dotaoss_proto::Ticks::ZERO,
+            mute_left: dotaoss_proto::Ticks::ZERO,
             mode: None,
             mana_cost: 0,
             range: 0,
@@ -1558,16 +1547,12 @@ mod tests {
             locked: None,
             disassembly: None,
             rune: None,
-            expires_in: Some(300 * hz),
+            expires_in: Some(dotaoss_proto::Ticks::new(300 * hz)),
             level: 1,
-            alternate_action: None,
             sell_price: None,
         };
         let carrier = test_unit(
-            EntityId {
-                idx: 1,
-                generation: 1,
-            },
+            EntityId::new(1, 1),
             dotaoss_proto::UnitKind::Hero,
             Team::Radiant,
             Some(holder_def.id),
@@ -1596,16 +1581,10 @@ mod tests {
         let (rad_def, rad_ult) = with_ult.next().expect("first hero with ultimate");
         let (dire_def, dire_ult) = with_ult.next().expect("second hero with ultimate");
 
-        let rad_id = EntityId {
-            idx: 1,
-            generation: 1,
-        };
-        let dire_id = EntityId {
-            idx: 2,
-            generation: 1,
-        };
+        let rad_id = EntityId::new(1, 1);
+        let dire_id = EntityId::new(2, 1);
         let make_view = |viewer: Option<Team>| WorldView {
-            tick: 120,
+            tick: Tick::new(120),
             viewer,
             players: vec![
                 test_player(SlotId(0), Team::Radiant, rad_def.id, Some(rad_id)),

@@ -1,7 +1,8 @@
 //! Test-only synthetic session port compiled strictly under `feature = "snapshot"`.
 //! Drives `ClientApp` with synthetic `WorldView` sequences without constructing `World` directly.
 use dotaoss_proto::{
-    EventKind, LobbySlot, OutgoingOrder, PickPhase, Role, ServerMsg, SlotId, Team, WorldView,
+    EventKind, FullRecord, LobbySlot, OutgoingOrder, PickPhase, Role, ServerMsg, SlotId, Team,
+    WorldView,
 };
 use gemdota2_engine::api::{
     AppError, Authority, ClientApp, Instant, LobbyView, Outcome, PauseRight, Perspective,
@@ -24,8 +25,8 @@ pub struct SyntheticSession {
     pick: PickPhase,
     same_heroes: bool,
     started: bool,
-    pending_view: Option<WorldView>,
-    last_tick: u32,
+    has_tick: bool,
+    last_tick: Tick,
     next_seq: u32,
     pause: Option<dotaoss_proto::PauseView>,
 }
@@ -40,8 +41,8 @@ impl SyntheticSession {
             pick: PickPhase::Waiting,
             same_heroes: true,
             started: false,
-            pending_view: None,
-            last_tick: 0,
+            has_tick: false,
+            last_tick: Tick::ZERO,
             next_seq: 1,
             pause: None,
         }
@@ -156,8 +157,7 @@ pub fn ingest_tick(
     on_tick: impl FnMut(TickContext<'_>),
 ) -> Result<(), AppError<SyntheticFault>> {
     let tick = view.tick;
-    app.push_server(at, ServerMsg::Snapshot { view })?;
-    app.push_server(at, ServerMsg::Events { tick, events })?;
+    app.push_server(at, ServerMsg::Spectate(FullRecord::new(tick, view, events)))?;
     app.advance_to(at, on_tick)
 }
 
@@ -201,7 +201,6 @@ impl SessionPort for SyntheticSession {
         match message {
             ServerMsg::Welcome { .. } => {
                 if self.started {
-                    self.pending_view = None;
                     Ok(Update::Resume)
                 } else {
                     Ok(Update::Lobby)
@@ -242,30 +241,9 @@ impl SessionPort for SyntheticSession {
                 self.started = true;
                 Ok(Update::Start(self.start))
             }
-            ServerMsg::Snapshot { view } => {
-                self.pending_view = Some(view);
-                Ok(Update::Other)
-            }
-            ServerMsg::Events { tick, events } => {
-                let view = self
-                    .pending_view
-                    .take()
-                    .ok_or(SyntheticFault::IncompleteTick)?;
-                if view.tick != tick {
-                    return Err(SyntheticFault::IncompleteTick);
-                }
-                self.last_tick = tick;
-                Ok(Update::Complete {
-                    scan: None,
-                    view: Arc::new(view),
-                    events,
-                })
-            }
+            ServerMsg::Tick(rec) => self.fold_record(rec.tick, rec.view, rec.events),
+            ServerMsg::Spectate(rec) => self.fold_record(rec.tick, rec.view, rec.events),
             ServerMsg::Heard(heard) => Ok(Update::Heard(heard)),
-            ServerMsg::PauseChanged { tick, pause } => {
-                self.pause = Some(pause);
-                Ok(Update::Paused(Tick::new(tick)))
-            }
             ServerMsg::MatchOver { winner, .. } => Ok(Update::End(Outcome::Finished(winner))),
             ServerMsg::MatchAborted { reason, .. } => Ok(Update::End(Outcome::Aborted(reason))),
             ServerMsg::Ping => Ok(Update::Ping),
@@ -308,7 +286,7 @@ impl SessionPort for SyntheticSession {
             seq,
             unit: order.unit(),
             order: order.order(),
-            seen: order.seen(),
+            seen: Tick::new(order.seen()),
             queue: order.queued(),
         };
         if let Err(err) = enqueue(outgoing) {
@@ -318,7 +296,7 @@ impl SessionPort for SyntheticSession {
         Ok(Ok(()))
     }
 
-    fn end_turn(&mut self) -> Option<u32> {
+    fn end_turn(&mut self) -> Option<Tick> {
         self.authority.seat.map(|_| self.last_tick)
     }
 
@@ -327,7 +305,35 @@ impl SessionPort for SyntheticSession {
     }
 
     fn reset_watching(&mut self) -> Result<(), Self::Error> {
-        self.pending_view = None;
         Ok(())
+    }
+}
+
+impl SyntheticSession {
+    fn fold_record(
+        &mut self,
+        tick: Tick,
+        view: WorldView,
+        events: Vec<EventKind>,
+    ) -> Result<Update, SyntheticFault> {
+        if view.tick != tick {
+            return Err(SyntheticFault::IncompleteTick);
+        }
+        if self.has_tick
+            && tick == self.last_tick
+            && events.is_empty()
+            && (view.pause.is_some() || self.pause.is_some())
+        {
+            self.pause = view.pause;
+            return Ok(Update::Paused(tick));
+        }
+        self.has_tick = true;
+        self.last_tick = tick;
+        self.pause = view.pause;
+        Ok(Update::Complete {
+            scan: None,
+            view: Arc::new(view),
+            events,
+        })
     }
 }

@@ -1,5 +1,5 @@
 use dotaoss_proto::{
-    AbilitySlot, ClientMsg, CourierAbilityRole, HeroId, Order, SlotId, Target, Team, UnitKind,
+    AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target, Team, UnitKind,
 };
 use gemdota2_engine::api::{AppError, CourierCommand, Input, InputError};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
@@ -20,7 +20,7 @@ fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
     let slot = raw
         .abilities
         .iter()
-        .position(|ability| ability.courier_role == Some(CourierAbilityRole::Deliver))
+        .position(|ability| ability.id == AbilityId::DELIVER)
         .unwrap();
     let shown = frame.presented();
     expect(
@@ -39,7 +39,7 @@ fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
             &ClientMsg::Order {
                 unit: Some(id),
                 seq: 1,
-                seen: Some(1),
+                seen: Some(dotaoss_proto::Tick::new(1)),
                 queue: false,
                 order: Order::Cast {
                     slot: AbilitySlot(slot as u8),
@@ -73,10 +73,10 @@ fn a_missing_or_rebound_role_never_falls_back_to_a_courier_ability_id() {
     let index = courier
         .abilities
         .iter()
-        .position(|a| a.courier_role == Some(CourierAbilityRole::Deliver))
+        .position(|a| a.id == AbilityId::DELIVER)
         .unwrap();
-    courier.abilities[index].courier_role = None;
-    view.tick += 1;
+    courier.abilities[index].id = AbilityId::BERSERKERS_CALL;
+    view.tick = view.tick.next().unwrap();
     ingest_tick(&mut app, at, view.clone(), vec![], |_| {}).unwrap();
     app.push_input(at, Input::Courier(stamp, CourierCommand::Deliver))
         .unwrap();

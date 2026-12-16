@@ -329,7 +329,7 @@ pub trait SessionPort {
         order: RoutedOrder,
         enqueue: impl FnOnce(OutgoingOrder) -> Result<(), E>,
     ) -> Result<Result<(), E>, Self::Error>;
-    fn end_turn(&mut self) -> Option<u32>;
+    fn end_turn(&mut self) -> Option<Tick>;
     fn pause(&self) -> Option<dotaoss_proto::PauseView>;
     fn reset_watching(&mut self) -> Result<(), Self::Error>;
 }
@@ -961,9 +961,15 @@ impl<S: SessionPort> ClientApp<S> {
                     return Err(InputError::Unauthorized.into());
                 }
                 let msg = match action {
-                    DraftAction::SetCaptain(slot) => ClientMsg::SetCaptain { slot },
-                    DraftAction::CmBan(hero) => ClientMsg::CmBan { hero },
-                    DraftAction::CmPick(hero) => ClientMsg::CmPick { hero },
+                    DraftAction::SetCaptain(slot) => {
+                        ClientMsg::Draft(dotaoss_proto::DraftAction::SetCaptain(slot))
+                    }
+                    DraftAction::CmBan(hero) => {
+                        ClientMsg::Draft(dotaoss_proto::DraftAction::Ban(hero))
+                    }
+                    DraftAction::CmPick(hero) => {
+                        ClientMsg::Draft(dotaoss_proto::DraftAction::Draft(hero))
+                    }
                 };
                 Egress::Send(msg)
             }
@@ -977,8 +983,11 @@ impl<S: SessionPort> ClientApp<S> {
                 if self.outbox.len() + 2 > OUTBOX {
                     return Err(AppError::Backpressure);
                 }
-                self.enqueue(at, ClientMsg::PickHero { hero })?;
-                Egress::Send(ClientMsg::SetReady(true))
+                self.enqueue(
+                    at,
+                    ClientMsg::Draft(dotaoss_proto::DraftAction::PickHero(hero)),
+                )?;
+                Egress::Send(ClientMsg::Draft(dotaoss_proto::DraftAction::SetReady(true)))
             }
             Input::Select(stamp, id) if playing => {
                 self.world
@@ -1203,7 +1212,7 @@ impl<S: SessionPort> ClientApp<S> {
                 if auth.seat.is_none() {
                     return Err(InputError::Unauthorized.into());
                 }
-                Egress::Send(ClientMsg::LeaveGame)
+                Egress::Send(ClientMsg::Match(dotaoss_proto::MatchAction::Leave))
             }
             _ => return Err(InputError::WrongPhase.into()),
         };
@@ -1225,9 +1234,9 @@ impl<S: SessionPort> ClientApp<S> {
                         return Err(InputError::WrongPhase.into());
                     }
                     let msg = if matches!(control, Control::Pause) {
-                        ClientMsg::Pause
+                        ClientMsg::Match(dotaoss_proto::MatchAction::Pause)
                     } else {
-                        ClientMsg::Unpause
+                        ClientMsg::Match(dotaoss_proto::MatchAction::Unpause)
                     };
                     self.emit(at, Egress::Send(msg))
                 }

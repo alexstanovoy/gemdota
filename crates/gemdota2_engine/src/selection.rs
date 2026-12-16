@@ -248,10 +248,10 @@ impl SelectionScreen {
     pub fn bind(&mut self, at: Instant, lobby: LobbyView<'_>) -> Result<Work, Error> {
         let local_team = lobby.local_team();
         let (left, selecting, stage, captains_timers) = match lobby.pick {
-            PickPhase::Selecting { left_ms } | PickPhase::Late { left_ms } => {
-                (*left_ms, true, menu::DraftStage::AllPick, None)
+            PickPhase::Selecting { left } | PickPhase::Late { left } => {
+                (left.millis(), true, menu::DraftStage::AllPick, None)
             }
-            PickPhase::Tactical { left_ms } => (*left_ms, false, menu::DraftStage::AllPick, None),
+            PickPhase::Tactical { left } => (left.millis(), false, menu::DraftStage::AllPick, None),
             PickPhase::CaptainsMode(cm) => {
                 let team_captain = match local_team {
                     Some(Team::Radiant) => cm.radiant_captain,
@@ -281,14 +281,17 @@ impl SelectionScreen {
                         | CaptainsModePhase::HeroAssign
                 );
                 (
-                    cm.phase_left_ms,
+                    cm.phase_left.millis(),
                     active_select,
                     stage,
                     Some((
-                        cm.radiant_reserve_ms.div_ceil(1000),
-                        cm.dire_reserve_ms.div_ceil(1000),
+                        cm.radiant_reserve.millis().div_ceil(1000),
+                        cm.dire_reserve.millis().div_ceil(1000),
                     )),
                 )
+            }
+            PickPhase::AbilityDraft(ad) => {
+                (ad.left.millis(), false, menu::DraftStage::AllPick, None)
             }
             PickPhase::Waiting => (0, false, menu::DraftStage::AllPick, None),
         };

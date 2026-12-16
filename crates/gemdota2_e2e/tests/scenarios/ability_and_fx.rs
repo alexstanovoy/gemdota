@@ -391,8 +391,8 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
     let template_view = player.frame().snapshot().clone();
     let enemy = template_view.player(SlotId(1)).unwrap().unit.unwrap();
     let enemy_key = gemdota2_engine::api::InstanceKey {
-        slot: enemy.idx,
-        generation: enemy.generation,
+        slot: enemy.index(),
+        generation: enemy.generation(),
     };
 
     let at = |ms: u64| {
@@ -428,7 +428,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
 
     // Tick 1: enemy visible at (1000, 2000).
     let mut v1 = template_view.clone();
-    v1.tick = 1;
+    v1.tick = dotaoss_proto::Tick::new(1);
     v1.viewer = Some(Team::Radiant);
     v1.units.retain(|u| u.id == enemy);
     v1.units[0].pos = Vec2::from_ints(1000, 2000);
@@ -470,7 +470,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
 
     // Tick 2: enemy disappears into fog of war.
     let mut v2 = template_view.clone();
-    v2.tick = 2;
+    v2.tick = dotaoss_proto::Tick::new(2);
     v2.viewer = Some(Team::Radiant);
     v2.units.clear();
     let hidden_cast = dotaoss_proto::EventKind::AbilityCast {
@@ -524,7 +524,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
 
     // Tick 3: enemy re-emerges at (3000, 4000). Must spawn with new GPU generation and no old pos leak.
     let mut v3 = template_view.clone();
-    v3.tick = 3;
+    v3.tick = dotaoss_proto::Tick::new(3);
     v3.viewer = Some(Team::Radiant);
     v3.units.retain(|u| u.id == enemy);
     v3.units[0].pos = Vec2::from_ints(3000, 4000);
@@ -594,14 +594,8 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
     };
     let rate = TickRate::new(20).unwrap();
     let mut world = start_live_seat(rate, Team::Radiant, 1, at(0));
-    let caster_a = EntityId {
-        idx: 10,
-        generation: 1,
-    };
-    let caster_b = EntityId {
-        idx: 11,
-        generation: 2,
-    };
+    let caster_a = EntityId::new(10, 1);
+    let caster_b = EntityId::new(11, 2);
 
     let (mut track, _catalog, media, follow_a, _name) = local_call(caster_a, rate);
     let follow_b = gemdota2_engine::api::Soundtrack::emitter(caster_b, 0);
@@ -643,7 +637,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         &mut world,
         at(0),
         WorldView {
-            tick: 2,
+            tick: dotaoss_proto::Tick::new(2),
             viewer: Some(Team::Radiant),
             ..Default::default()
         },
@@ -677,7 +671,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         &mut world,
         at(50),
         WorldView {
-            tick: 3,
+            tick: dotaoss_proto::Tick::new(3),
             viewer: Some(Team::Radiant),
             ..Default::default()
         },

@@ -27,7 +27,7 @@ fn play(client: &mut Client, seq: u32, action: Action, expected: Order) {
                 seq,
                 unit: None,
                 order: expected,
-                seen: Some(seen),
+                seen: Some(dotaoss_proto::Tick::new(seen)),
                 queue: false,
             },
         ),
@@ -265,10 +265,9 @@ fn an_input_between_snapshot_and_events_uses_the_last_complete_record() {
     let previous = player.frame().header();
     player.act(Input::EndTurn);
     opponent.act(Input::EndTurn);
-    player.until_snapshot();
     expect(
         player.frame().header(),
-        Expected::contract("pending snapshot cannot advance the rendered cut", previous),
+        Expected::contract("unreceived tick cannot advance the rendered cut", previous),
     );
     let target = Vec2::from_ints(7370, 10600);
     play(
@@ -334,7 +333,14 @@ fn refusal_receipt_and_settlement_are_three_distinct_boundaries() {
     let settlement = player.app().settlement().unwrap();
     expect(
         (settlement.sequence, settlement.seen, settlement.tick),
-        Expected::contract("tick of first effects or refusal", (1, Some(1), 2)),
+        Expected::contract(
+            "tick of first effects or refusal",
+            (
+                1,
+                Some(dotaoss_proto::Tick::new(1)),
+                dotaoss_proto::Tick::new(2),
+            ),
+        ),
     );
     expect(
         player.app().rejection(),

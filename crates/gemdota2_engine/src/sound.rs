@@ -85,8 +85,8 @@ impl Soundtrack {
     pub fn emitter(id: EntityId, attachment: u16) -> audio::Follow {
         audio::Follow {
             subject: audio::Subject {
-                name: u64::from(id.idx),
-                generation: id.generation,
+                name: u64::from(id.index()),
+                generation: id.generation(),
             },
             attachment,
         }

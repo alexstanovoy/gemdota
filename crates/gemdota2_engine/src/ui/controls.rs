@@ -71,6 +71,7 @@ impl Controls {
         };
         let cooldown_seconds = ability
             .cooldown_left
+            .count()
             .div_ceil(hz)
             .try_into()
             .map_err(|_| Error::Limit("courier cooldown"))?;
@@ -91,7 +92,7 @@ impl Controls {
 
     pub fn glyph(&mut self, frame: &WorldFrame<'_>) -> Result<Option<hud::TeamAbility>, Error> {
         let glyph = frame.glyph();
-        let action = if glyph.is_some_and(|v| v.ready_after == Some(0)) {
+        let action = if glyph.is_some_and(|v| v.ready_after.is_some_and(|t| t.is_zero())) {
             Some(self.bind(5, Command::Glyph)?)
         } else {
             self.controls[5].command = None;
@@ -100,7 +101,7 @@ impl Controls {
         Ok(glyph.map(|v| hud::TeamAbility {
             action,
             charges: v.charges.map(u16::from),
-            active: v.active_for > 0,
+            active: !v.active_for.is_zero(),
             recharging: None,
         }))
     }
@@ -130,7 +131,7 @@ impl Controls {
         player: &PlayerView,
         can_command: bool,
     ) -> Result<Option<hud::Death>, Error> {
-        if player.respawn_left == 0 {
+        if player.respawn_left.is_zero() {
             self.controls[4].command = None;
             return Ok(None);
         }
@@ -163,7 +164,7 @@ impl Controls {
             self.controls[4].command = None;
         }
         Ok(Some(hud::Death {
-            respawn_seconds: seconds(player.respawn_left)?,
+            respawn_seconds: seconds(player.respawn_left.count())?,
             buyback,
         }))
     }
@@ -199,7 +200,8 @@ impl Controls {
                 .map_or(0, |bag| bag.iter().flatten().count() as u16);
             return Ok(Some(hud::Courier {
                 respawn_seconds: Some(
-                    left.div_ceil(hz)
+                    left.count()
+                        .div_ceil(hz)
                         .try_into()
                         .map_err(|_| Error::Limit("courier respawn"))?,
                 ),
@@ -235,14 +237,22 @@ impl Controls {
                     .button(body)
                     .map(|(_, ab)| hud::CourierAbility {
                         action: None,
-                        cooldown_seconds: ab.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX))
+                        cooldown_seconds: ab
+                            .cooldown_left
+                            .count()
+                            .div_ceil(hz)
+                            .min(u32::from(u16::MAX))
                             as u16,
                     });
             let shield = CourierCommand::Shield
                 .button(body)
                 .map(|(_, ab)| hud::CourierAbility {
                     action: None,
-                    cooldown_seconds: ab.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16,
+                    cooldown_seconds: ab
+                        .cooldown_left
+                        .count()
+                        .div_ceil(hz)
+                        .min(u32::from(u16::MAX)) as u16,
                 });
             return Ok(Some(hud::Courier {
                 select: None,
@@ -446,7 +456,7 @@ fn infer_courier_state(
             } if player.unit == Some(*id) => return hud::CourierState::DeliveringToHero,
             dotaoss_proto::Order::Cast { slot, .. } => {
                 if let Some(ab) = courier.abilities.get(usize::from(slot.0)) {
-                    match ab.courier_role {
+                    match dotaoss_core::courier_ability_role(ab.id) {
                         Some(
                             dotaoss_proto::CourierAbilityRole::Deliver
                             | dotaoss_proto::CourierAbilityRole::RetrieveAndDeliver,

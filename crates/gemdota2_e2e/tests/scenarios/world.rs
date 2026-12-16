@@ -12,7 +12,7 @@ fn at(ms: u64) -> Instant {
 }
 fn view(tick: u32) -> WorldView {
     WorldView {
-        tick,
+        tick: dotaoss_proto::Tick::new(tick),
         viewer: Some(Team::Radiant),
         ..WorldView::default()
     }
@@ -26,15 +26,12 @@ fn skipped_events_are_delivered_once_without_borrowing_a_future_view() {
     let mut world = world();
     ingest_tick(&mut world, at(0), view(99), vec![], |_| {}).unwrap();
     let level = EventKind::LevelUp {
-        unit: EntityId {
-            idx: 7,
-            generation: 0,
-        },
+        unit: EntityId::new(7, 0),
         level: 2,
     };
     let mut next = view(101);
     next.skipped_ticks.push(SkippedTick {
-        tick: 100,
+        tick: dotaoss_proto::Tick::new(100),
         events: vec![level.clone()],
     });
     let mut received = Vec::new();
@@ -85,7 +82,10 @@ fn skipped_events_are_delivered_once_without_borrowing_a_future_view() {
         received,
         Expected::contract(
             "review §7, event-only prefix",
-            vec![(None, 100, 0, level.clone()), (Some(101), 101, 0, level)],
+            vec![
+                (None, 100, 0, level.clone()),
+                (Some(dotaoss_proto::Tick::new(101)), 101, 0, level),
+            ],
         ),
     );
 }
@@ -152,7 +152,7 @@ fn wrong_viewer_and_malformed_skip_are_rejected_before_publication() {
     ingest_tick(&mut malformed_skip, at(0), view(5), vec![], |_| {}).unwrap();
     let mut bad = view(7);
     bad.skipped_ticks.push(SkippedTick {
-        tick: 5,
+        tick: dotaoss_proto::Tick::new(5),
         events: vec![],
     });
     expect(

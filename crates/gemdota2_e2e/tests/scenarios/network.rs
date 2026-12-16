@@ -58,11 +58,12 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
     for (at, frame) in packets {
         let is_preamble = frame.len() == dotaoss_proto::PREAMBLE_LEN
             && frame.starts_with(&dotaoss_proto::WIRE_PREAMBLE_MAGIC);
-        if !is_preamble
-            && let ServerMsg::Snapshot { view } =
-                dotaoss_proto::decode_payload(&frame[4..]).unwrap()
-        {
-            snapshots.push(view);
+        if !is_preamble {
+            match dotaoss_proto::decode_payload::<ServerMsg>(&frame[4..]).unwrap() {
+                ServerMsg::Tick(rec) => snapshots.push(rec.view),
+                ServerMsg::Spectate(rec) => snapshots.push(rec.view),
+                _ => {}
+            }
         }
         clock.port_mut().nanos = at.nanos();
         let now = clock.now().unwrap();
@@ -112,7 +113,11 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
             (batch.cut().tick, batch.cut().sequence, batch.baseline()),
             Expected::contract(
                 "unbroken ordered cuts after a short stall",
-                (view.tick, u64::from(view.tick - 1), view.tick == 1),
+                (
+                    view.tick.index(),
+                    u64::from(view.tick.index() - 1),
+                    view.tick.index() == 1,
+                ),
             ),
         );
         for change in batch.changes() {
@@ -131,8 +136,8 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
             .map(|unit| {
                 (
                     InstanceKey {
-                        slot: unit.id.idx,
-                        generation: unit.id.generation,
+                        slot: unit.id.index(),
+                        generation: unit.id.generation(),
                     },
                     Transform {
                         xy: [unit.pos.x.raw, unit.pos.y.raw],

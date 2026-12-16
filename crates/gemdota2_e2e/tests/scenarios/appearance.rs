@@ -286,7 +286,7 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
                     slot,
                     target: Target::Unit(id),
                 },
-                seen: Some(seen),
+                seen: Some(dotaoss_proto::Tick::new(seen)),
                 queue: false,
             },
         ),
@@ -403,7 +403,7 @@ fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() 
                 &ClientMsg::Order {
                     unit: None,
                     seq: i as u32 + 1,
-                    seen: Some(1),
+                    seen: Some(dotaoss_proto::Tick::new(1)),
                     queue: false,
                     order,
                 },

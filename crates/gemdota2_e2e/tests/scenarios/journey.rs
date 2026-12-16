@@ -99,7 +99,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
                 order: Order::Move {
                     target: Target::Pos(Vec2::from_ints(7120, 10560)),
                 },
-                seen: Some(1),
+                seen: Some(dotaoss_proto::Tick::new(1)),
                 queue: false,
             },
         ),
@@ -139,7 +139,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
                 order: Order::Attack {
                     target: Target::Unit(id),
                 },
-                seen: Some(1),
+                seen: Some(dotaoss_proto::Tick::new(1)),
                 queue: false,
             },
         ),
@@ -189,7 +189,7 @@ fn click_ability(player: &mut Client) {
                     slot: AbilitySlot(0),
                     target: Target::None,
                 },
-                seen: Some(seen),
+                seen: Some(dotaoss_proto::Tick::new(seen)),
                 queue: false,
             },
         ),

@@ -29,7 +29,12 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
-    pub fn at(actor: &UnitView, seat: SlotId, slot: AbilitySlot) -> Option<Self> {
+    pub fn at(
+        view: &dotaoss_proto::WorldView,
+        actor: &UnitView,
+        seat: SlotId,
+        slot: AbilitySlot,
+    ) -> Option<Self> {
         let ability = actor
             .abilities
             .get(usize::from(slot.0))
@@ -39,7 +44,7 @@ impl Binding {
             actor: actor.id,
             slot,
             aim: ability.aim,
-            alternate: ability.alternate_action,
+            alternate: dotaoss_core::unit_ability_alternate_action(view, actor, ability),
             ability: ability.id,
             layout: actor.ability_layout_epoch,
         })
@@ -158,14 +163,14 @@ impl BuybackQuote {
     pub fn read(player: &dotaoss_proto::PlayerView) -> Option<Self> {
         let kit = player.kit.as_ref()?;
         let terms = player.buyback?;
-        if player.respawn_left == 0 || kit.reincarnating {
+        if player.respawn_left.is_zero() || kit.reincarnating {
             return None;
         }
         Some(Self {
             hero: player.unit?,
-            fell_at: kit.recap.as_ref()?.fell_at,
+            fell_at: kit.recap.as_ref()?.fell_at.index(),
             cost: terms.cost,
-            ready_at: terms.ready_at,
+            ready_at: terms.ready_at.index(),
         })
     }
 }

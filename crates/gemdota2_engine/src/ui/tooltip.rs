@@ -171,8 +171,8 @@ pub(super) fn resolve(
             let reliable = p.reliable_gold.unwrap_or(0).clamp(0, total.max(0));
             let unreliable = total.saturating_sub(reliable);
             let buyback_cost = p.buyback.map_or(0, |b| b.cost);
-            let death_cost = p.death_cost.unwrap_or(0);
-            let death_seconds = p.death_time.map_or(0, |t| ticks_to_secs(t, rate));
+            let death_cost = dotaoss_core::player_death_cost(p).unwrap_or(0);
+            let death_seconds = p.death_time.map_or(0, |t| ticks_to_secs(t.count(), rate));
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
@@ -199,7 +199,9 @@ pub(super) fn resolve(
                 side: edge(ui, cursor, cursor, fallback),
                 body: hud::TooltipBody::Glyph {
                     charges: glyph.charges.map_or(0, u16::from),
-                    cooldown_seconds: glyph.ready_after.map_or(0, |t| ticks_to_secs(t, rate)),
+                    cooldown_seconds: glyph
+                        .ready_after
+                        .map_or(0, |t| ticks_to_secs(t.count(), rate)),
                     use_cooldown_seconds: span_to_secs(rules::GLYPH_USE_COOLDOWN),
                     base_cooldown_seconds: span_to_secs(rules::GLYPH_RECHARGE),
                 },
@@ -397,7 +399,7 @@ fn unit_damage_armor(unit: &UnitView, rate: TickRate) -> hud::UnitDamageArmor {
     let status_resist_pct = ((i64::from(unit.status_resist.raw) * 100 + 32768) >> 16) as i32;
     let evasion_pct = ((i64::from(unit.evasion.raw) * 100 + 32768) >> 16) as i32;
     let seconds_per_attack_hundredths =
-        ((u64::from(unit.attack_time) + 5) / 10).min(u64::from(i32::MAX as u32)) as i32;
+        ((u64::from(unit.attack_time.millis()) + 5) / 10).min(u64::from(i32::MAX as u32)) as i32;
 
     let is_hero = unit.hero.is_some();
     let primary = unit
@@ -784,7 +786,7 @@ fn buff_tooltip(
     if let Some(raw_desc) = ui.locale().get(&description) {
         synthesize_modifier_properties(raw_desc, q.unit, caster, effect, level, &mut specials);
     }
-    let seconds = effect.ticks_left.map(|t| ticks_to_secs(t, rate));
+    let seconds = effect.ticks_left.map(|t| ticks_to_secs(t.count(), rate));
     Some(hud::Tooltip {
         target: target(ui, q.panel)?,
         side: edge(ui, q.panel, q.panel, hud::Edge::Above),
@@ -990,9 +992,9 @@ fn build_effect_laying(
             .with_caster_level(i32::from(c.level));
     }
     if let (Some(left), Some(total)) = (effect.ticks_left, effect.ticks_total)
-        && total > 0
+        && !total.is_zero()
     {
-        laying = laying.with_age(total.saturating_sub(left), total);
+        laying = laying.with_age(total.saturating_sub(left).count(), total.count());
     }
     match effect_source(effect.id) {
         Some(EffectSource::Item(item_id)) => {
@@ -1458,16 +1460,13 @@ fn visible_effects(unit: &UnitView, harmful: bool) -> impl Iterator<Item = &Effe
 mod tests {
     use super::*;
     use dotaoss_proto::{
-        AbilityView, ActivityView, Angle, Attributes, EffectId, EntityId, SlotId, StatusFlags,
-        Team, UnitKind, Vec2,
+        AbilityView, ActivityView, Angle, Attributes, EffectId, EntityId, GameSpan, SlotId,
+        StatusFlags, Team, Ticks, UnitKind, Vec2,
     };
 
     fn test_unit(id: u32, abilities: Vec<AbilityView>) -> UnitView {
         UnitView {
-            id: EntityId {
-                idx: id,
-                generation: 0,
-            },
+            id: EntityId::new(id, 0),
             kind: UnitKind::Hero,
             team: Team::Radiant,
             pos: Vec2::ZERO,
@@ -1479,8 +1478,8 @@ mod tests {
             move_speed: Fixed::from_int(300),
             attack_damage: 60,
             attack_range: Fixed::from_int(150),
-            attack_time: 0,
-            attack_point: 0,
+            attack_time: GameSpan::ZERO,
+            attack_point: GameSpan::ZERO,
             attack_speed: 100,
             armor: Fixed::from_int(7),
             magic_resist: Fixed::ZERO,
@@ -1632,7 +1631,7 @@ mod tests {
                     id: ab_id,
                     level: Some(3),
                     max_level: 4,
-                    cooldown_left: 0,
+                    cooldown_left: Ticks::ZERO,
                     mana_cost: Some(0),
                     range: Some(800),
                     aim: Aim::Unit,
@@ -1640,11 +1639,9 @@ mod tests {
                     on: false,
                     learnable: Some(false),
                     charges: 0,
-                    charge_restore_left: 0,
+                    charge_restore_left: Ticks::ZERO,
                     visible: true,
                     enabled: Some(true),
-                    alternate_action: None,
-                    courier_role: None,
                 };
                 let caster = test_unit(2, alloc::vec![caster_ab]);
                 let wearer = test_unit(3, Vec::new());

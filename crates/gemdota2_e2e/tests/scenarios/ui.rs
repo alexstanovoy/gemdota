@@ -108,7 +108,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
                     slot: AbilitySlot(0),
                     target: Target::None,
                 },
-                seen: Some(seen),
+                seen: Some(dotaoss_proto::Tick::new(seen)),
                 queue: false,
             },
         ),
@@ -412,7 +412,10 @@ pub(super) fn inspect_and_lock(left: &mut Client, hero: HeroId) {
         out.iter().map(|p| p.message().clone()).collect::<Vec<_>>(),
         Expected::contract(
             "one atomic lobby choice",
-            vec![ClientMsg::PickHero { hero }, ClientMsg::SetReady(true)],
+            vec![
+                ClientMsg::Draft(dotaoss_proto::DraftAction::PickHero(hero)),
+                ClientMsg::Draft(dotaoss_proto::DraftAction::SetReady(true)),
+            ],
         ),
     );
 }

@@ -10,10 +10,7 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
     let bytes = install.read("models/heroes/axe/axe.vmdl_c").unwrap();
     let graph = SequenceGraph::read(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
     let activity = graph.activity("ACT_DOTA_ATTACK").unwrap();
-    let attacker = EntityId {
-        idx: 9,
-        generation: 0,
-    };
+    let attacker = EntityId::new(9, 0);
     let release = EventKind::AttackLaunched {
         attacker,
         target: None,
@@ -21,10 +18,10 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
     let now = Clock::new(Manual::default()).now().unwrap();
     let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 100, now);
     let view = WorldView {
-        tick: 50,
+        tick: dotaoss_proto::Tick::new(50),
         viewer: Some(Team::Radiant),
         skipped_ticks: vec![SkippedTick {
-            tick: 49,
+            tick: dotaoss_proto::Tick::new(49),
             events: vec![release.clone()],
         }],
         ..WorldView::default()
@@ -71,18 +68,15 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
 #[test]
 fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
     use gemdota2_engine::api::EffectStream;
-    let unit = EntityId {
-        idx: 12,
-        generation: 0,
-    };
+    let unit = EntityId::new(12, 0);
     let level = EventKind::LevelUp { unit, level: 2 };
     let now = Clock::new(Manual::default()).now().unwrap();
     let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 2, now);
     let view = WorldView {
-        tick: 1,
+        tick: dotaoss_proto::Tick::new(1),
         viewer: Some(Team::Radiant),
         skipped_ticks: vec![SkippedTick {
-            tick: 0,
+            tick: dotaoss_proto::Tick::ZERO,
             events: vec![level.clone()],
         }],
         ..WorldView::default()
@@ -194,11 +188,11 @@ fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commi
         let unit = source.units.iter_mut().find(|u| u.id == hero).unwrap();
         unit.cast = Some(CastView {
             ability: disclosed.then_some(AbilityId::BERSERKERS_CALL),
-            goes_off_in: 4,
+            goes_off_in: dotaoss_proto::Ticks::new(4),
         });
         unit.action_phase = Some(ActionPhaseView {
             phase,
-            elapsed: 1250,
+            elapsed: dotaoss_proto::Ticks::new(1250),
         });
         let mut world = start_live_seat(TickRate::new(hz).unwrap(), Team::Radiant, 1, now);
         ingest_tick(&mut world, now, source.clone(), vec![], |context| {

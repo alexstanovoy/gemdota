@@ -335,7 +335,8 @@ impl InputRouter {
             }
             Hotkey::Cast(position) | Hotkey::Quick(position) | Hotkey::Alternate(position) => {
                 let slot = position.resolve(actor)?;
-                let binding = Binding::at(actor, seat, slot).ok_or(InputError::InvalidSlot)?;
+                let binding = Binding::at(frame.shop_view(), actor, seat, slot)
+                    .ok_or(InputError::InvalidSlot)?;
                 if matches!(key, Hotkey::Alternate(_)) {
                     self.learn = false;
                     let action = match binding.alternate {
@@ -460,7 +461,9 @@ impl InputRouter {
                 None => Target::Pos(ground()?),
             }),
             Intent::Spell(binding) => {
-                if Binding::at(actor, pending.seat, binding.slot) != Some(binding) {
+                if Binding::at(frame.shop_view(), actor, pending.seat, binding.slot)
+                    != Some(binding)
+                {
                     return Err(InputError::ChangedBinding);
                 }
                 let aim = match (binding.aim, target) {

@@ -30,7 +30,10 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
             frame.scan().unwrap().charges,
             frame.glyph().unwrap().ready_after,
         ),
-        Expected::contract("refresh restores one scan and enables glyph", (1, Some(0))),
+        Expected::contract(
+            "refresh restores one scan and enables glyph",
+            (1, Some(dotaoss_proto::Ticks::ZERO)),
+        ),
     );
     let mut bar = super::ui::bar(
         frame
@@ -82,7 +85,7 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
                 &ClientMsg::Order {
                     unit: None,
                     seq,
-                    seen: Some(seen),
+                    seen: Some(dotaoss_proto::Tick::new(seen)),
                     order,
                     queue: false,
                 },
@@ -112,7 +115,7 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
     expect(
         (
             current.scan().unwrap().charges,
-            current.glyph().unwrap().active_for > 0,
+            !current.glyph().unwrap().active_for.is_zero(),
         ),
         Expected::contract(
             "display advances to the disclosed spend and invulnerability",

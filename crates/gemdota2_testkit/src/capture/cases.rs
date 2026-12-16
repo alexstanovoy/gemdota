@@ -2934,7 +2934,7 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
                     .frame()
                     .players()
                     .iter()
-                    .any(|p| p.team == Team::Dire && p.respawn_left > 0)
+                    .any(|p| p.team == Team::Dire && !p.respawn_left.is_zero())
                 {
                     pudge_died = true;
                     break;
@@ -2955,7 +2955,7 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
                     .frame()
                     .players()
                     .iter()
-                    .any(|p| p.team == Team::Dire && p.respawn_left > 0),
+                    .any(|p| p.team == Team::Dire && !p.respawn_left.is_zero()),
                 "Dire Pudge must still be dead at rich_hud_replay capture_tick={capture_tick}"
             );
             for _ in 0..15 {

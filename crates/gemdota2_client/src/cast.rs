@@ -248,7 +248,9 @@ impl ActorAnim {
         AnimDrawKey {
             match_id: MatchId(0),
             perspective: Perspective(0),
-            instance: InstanceId((u64::from(entity.generation) << 32) | u64::from(entity.idx)),
+            instance: InstanceId(
+                (u64::from(entity.generation()) << 32) | u64::from(entity.index()),
+            ),
             occurrence: OccurrenceId(self.occurrence_seq),
             role,
             path: 0,
@@ -519,7 +521,7 @@ impl ActorAnim {
             self.stop_active_action(at, pose_errors);
             return false;
         };
-        let elapsed_micros = u64::from(ch.elapsed) * 1_000_000 / beats_per_second;
+        let elapsed_micros = u64::from(ch.elapsed.count()) * 1_000_000 / beats_per_second;
         let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
         let timing = Timing { at, age, rate };
         match self.action {
@@ -584,8 +586,13 @@ impl ActorAnim {
             .attack_binding
             .as_ref()
             .and_then(AttackBinding::point)
-            .filter(|p| p.0 > 0 && obs.attack_point > 0)
-            .and_then(|authored| Rate::fit(authored, Span(obs.attack_point.saturating_mul(1_000))))
+            .filter(|p| p.0 > 0 && !obs.attack_point.is_zero())
+            .and_then(|authored| {
+                Rate::fit(
+                    authored,
+                    Span(obs.attack_point.millis().saturating_mul(1_000)),
+                )
+            })
             .unwrap_or(rate);
         let windup_clip_age = Timing {
             at: GameTime(0),
@@ -824,7 +831,7 @@ impl ActorAnim {
         let map_id = frame.map_id();
         let phase_view = obs.action_phase;
         let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
-        let elapsed_beats = phase_view.map_or(0, |p| p.elapsed);
+        let elapsed_beats = phase_view.map_or(0, |p| p.elapsed.count());
 
         let action_owns_base = match phase {
             UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => self.drive_cast_phase(
@@ -915,7 +922,10 @@ fn attack_backswing_span(
     let raw_ms = dotaoss_core::unit_definition_of_view(dotaoss_core::map_of(map_id), obs)
         .map(|def| dotaoss_core::attack_duration(def.attack_backswing, exact_as))
         .unwrap_or(0);
-    let remaining_ms = obs.attack_time.saturating_sub(obs.attack_point);
+    let remaining_ms = obs
+        .attack_time
+        .millis()
+        .saturating_sub(obs.attack_point.millis());
     let ms = match (raw_ms, remaining_ms) {
         (0, 0) => return None,
         (0, rem) => rem,

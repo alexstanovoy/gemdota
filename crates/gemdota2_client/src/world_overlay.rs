@@ -341,7 +341,10 @@ fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
         let key = locale.token(token_name).ok()?;
         let total = def.map_or(0, |d| d.duration);
         let progress = if total > 0 {
-            ratio_from_fraction(total.saturating_sub(ch.elapsed) as i32, total as i32)
+            ratio_from_fraction(
+                total.saturating_sub(ch.elapsed.count()) as i32,
+                total as i32,
+            )
         } else {
             Ratio::ONE
         };
@@ -363,10 +366,10 @@ fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
                 continue;
             }
             if let (Some(left), Some(total)) = (eff.ticks_left, eff.ticks_total)
-                && total > 0
-                && best.is_none_or(|(b_left, _)| left > b_left)
+                && !total.is_zero()
+                && best.is_none_or(|(b_left, _)| left.count() > b_left)
             {
-                best = Some((left, total));
+                best = Some((left.count(), total.count()));
             }
         }
         let progress = match best {

@@ -25,7 +25,7 @@ impl CourierCommand {
             .abilities
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.courier_role == Some(self.role()));
+            .filter(|(_, a)| dotaoss_core::courier_ability_role(a.id) == Some(self.role()));
         let (index, button) = matches.next()?;
         if matches.next().is_some() || button.level.unwrap_or(0) == 0 {
             return None;

@@ -376,8 +376,8 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
                         continue;
                     }
                     let key = InstanceKey {
-                        slot: unit.id.idx,
-                        generation: unit.id.generation,
+                        slot: unit.id.index(),
+                        generation: unit.id.generation(),
                     };
                     if let Some(hid) = unit.hero
                         && presenter

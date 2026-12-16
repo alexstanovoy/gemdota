@@ -338,7 +338,7 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
         0,
     );
     audio.bind_casts(&bindings, &[AbilityId::RUPTURE]).unwrap();
-    let id = |idx| EntityId { idx, generation: 0 };
+    let id = |idx| EntityId::new(idx, 0);
     let target = Soundtrack::emitter(id(3), 0);
     let mut view = View::default();
     view.emitters.insert(
@@ -352,7 +352,7 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
     let at = Clock::new(Manual::default()).now().unwrap();
     let mut world = start_live_seat(rate, Team::Radiant, 1, at);
     let frame = WorldView {
-        tick: 1,
+        tick: dotaoss_proto::Tick::new(1),
         viewer: Some(Team::Radiant),
         ..WorldView::default()
     };
@@ -546,7 +546,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
                     order,
                     unit: None,
                     queue: false,
-                    seen: Some(seen),
+                    seen: Some(dotaoss_proto::Tick::new(seen)),
                 },
             ),
         );

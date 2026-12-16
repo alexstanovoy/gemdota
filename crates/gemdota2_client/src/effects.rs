@@ -693,7 +693,8 @@ impl EffectStage {
                     let start = FxStart {
                         at: GameTime::from_micros(game_micros),
                         id,
-                        variation: (u64::from(proj.id.generation) << 32) | u64::from(proj.id.idx),
+                        variation: (u64::from(proj.id.generation()) << 32)
+                            | u64::from(proj.id.index()),
                         held: true,
                     };
                     let mut points = ControlPoints::default();
@@ -821,7 +822,7 @@ impl EffectStage {
                         let start = FxStart {
                             at: GameTime::from_micros(game_micros),
                             id,
-                            variation: (u64::from(uid.generation) << 32) | u64::from(uid.idx),
+                            variation: (u64::from(uid.generation()) << 32) | u64::from(uid.index()),
                             held: true,
                         };
                         let mut points = ControlPoints::default();
@@ -881,8 +882,8 @@ impl EffectStage {
                             at: GameTime::from_micros(game_micros),
                             id,
                             variation: (1_u64 << 63)
-                                | (u64::from(uid.generation) << 32)
-                                | u64::from(uid.idx),
+                                | (u64::from(uid.generation()) << 32)
+                                | u64::from(uid.index()),
                             held: false,
                         };
                         let mut points = ControlPoints::default();

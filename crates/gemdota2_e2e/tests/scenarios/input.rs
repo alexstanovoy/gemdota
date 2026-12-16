@@ -8,7 +8,7 @@ fn a_new_feed_invalidates_presented_input_even_at_the_same_tick() {
     let at = Clock::new(Manual::default()).now().unwrap();
     let mut app = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 0, at);
     let view = WorldView {
-        tick: 5,
+        tick: dotaoss_proto::Tick::new(5),
         viewer: Some(Team::Radiant),
         ..WorldView::default()
     };
@@ -65,7 +65,7 @@ fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
     let own = view.player(SlotId(0)).unwrap().unit.unwrap();
     let unit = view.units.iter_mut().find(|u| u.id == own).unwrap();
     unit.ability_layout_epoch += 2;
-    view.tick += 1;
+    view.tick = view.tick.next().unwrap();
     ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
     app.push_input(
         at,
@@ -139,7 +139,7 @@ fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders(
                     seq,
                     unit: None,
                     order,
-                    seen: Some(1),
+                    seen: Some(dotaoss_proto::Tick::new(1)),
                     queue,
                 },
             ),

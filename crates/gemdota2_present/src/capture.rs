@@ -1432,12 +1432,14 @@ fn prepare_capture_scene_cpu(
                     bans: Vec::new(),
                     radiant_picks: Vec::new(),
                     dire_picks: Vec::new(),
-                    phase_left_ms: 30_000,
-                    radiant_reserve_ms: 130_000,
-                    dire_reserve_ms: 130_000,
+                    phase_left: dotaoss_proto::GameSpan::from_millis(30_000),
+                    radiant_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
+                    dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
                 })
             } else {
-                PickPhase::Selecting { left_ms: 28_000 }
+                PickPhase::Selecting {
+                    left: dotaoss_proto::GameSpan::from_millis(28_000),
+                }
             };
             let t2 = advance_ns(t1, STEP_GAP_NANOS)?;
             presenter.on_server_msg(
@@ -1877,7 +1879,7 @@ fn snapshot_world(
         player_gold.insert(p.slot, p.gold);
     }
     let mut sorted_units: Vec<&UnitView> = view.units.iter().collect();
-    sorted_units.sort_by_key(|u| (u.id.idx, u.id.generation));
+    sorted_units.sort_by_key(|u| (u.id.index(), u.id.generation()));
     let units = sorted_units
         .into_iter()
         .map(|u| {
@@ -1891,7 +1893,7 @@ fn snapshot_world(
                     id: a.id.0,
                     key: dotaoss_core::ability_def(a.id).map(|d| d.key.to_owned()),
                     level: a.level,
-                    cooldown_left: a.cooldown_left,
+                    cooldown_left: a.cooldown_left.count(),
                     visible: a.visible,
                     passive: a.passive,
                 })
@@ -1904,7 +1906,7 @@ fn snapshot_world(
                         id: it.id.0,
                         key: dotaoss_core::item_def(it.id).map(|d| d.key.to_owned()),
                         charges: it.charges,
-                        cooldown_left: it.cooldown_left,
+                        cooldown_left: it.cooldown_left.count(),
                     });
                 }
             }
@@ -1914,7 +1916,7 @@ fn snapshot_world(
                     id: tp.id.0,
                     key: dotaoss_core::item_def(tp.id).map(|d| d.key.to_owned()),
                     charges: tp.charges,
-                    cooldown_left: tp.cooldown_left,
+                    cooldown_left: tp.cooldown_left.count(),
                 });
             }
             if let Some(neutral) = &u.neutral {
@@ -1923,7 +1925,7 @@ fn snapshot_world(
                     id: neutral.artifact.0,
                     key: dotaoss_core::item_def(neutral.artifact).map(|d| d.key.to_owned()),
                     charges: None,
-                    cooldown_left: neutral.cooldown_left,
+                    cooldown_left: neutral.cooldown_left.count(),
                 });
             }
             let buffs = u
@@ -1933,12 +1935,12 @@ fn snapshot_world(
                     id: e.id.0,
                     key: dotaoss_core::effect_def(e.id).map(|d| d.key.to_owned()),
                     stacks: e.stacks,
-                    ticks_left: e.ticks_left,
+                    ticks_left: e.ticks_left.map(dotaoss_proto::Ticks::count),
                 })
                 .collect();
             UnitSnapshot {
-                id: u.id.idx,
-                generation: u.id.generation,
+                id: u.id.index(),
+                generation: u.id.generation(),
                 kind: format!("{:?}", u.kind),
                 template: u.template.and_then(|t| t.key()).map(str::to_owned),
                 team: format!("{:?}", u.team),
@@ -1953,14 +1955,14 @@ fn snapshot_world(
                 items,
                 buffs,
                 drawn: is_drawn(gemdota2_engine::api::InstanceKey {
-                    slot: u.id.idx,
-                    generation: u.id.generation,
+                    slot: u.id.index(),
+                    generation: u.id.generation(),
                 }),
             }
         })
         .collect();
     WorldSnapshot {
-        tick: view.tick,
+        tick: view.tick.index(),
         viewer: view.viewer.map(|t| format!("{t:?}")),
         units,
         auto_attack_projectile_sources,

@@ -9,7 +9,7 @@ use dotaoss_server::{
     chat::ChatOpts,
     game_loop::{self, MatchEnd, ServerOpts},
     net::DEFAULT_MESSAGES_PER_SEC,
-    outside::{LimitClock, ManualClock, Outside, StopRequest},
+    outside::{Clock as ServerClock, Outside, StopRequest, VirtualClock},
     spectators::Spectators,
 };
 use gemdota2_engine::api::{
@@ -154,7 +154,7 @@ impl Server {
         let outside = Outside::on_clock(
             None,
             StopRequest::on(stop.clone()),
-            LimitClock::Manual(ManualClock::new()),
+            ServerClock::Virtual(VirtualClock::new()),
         );
         let task = thread::Builder::new()
             .name("scenario-server".into())
@@ -288,6 +288,7 @@ fn solo_options() -> ServerOpts {
         heroes: None,
         abandon_unjoined: false,
         empty_after: None,
+        ability_draft: false,
     }
 }
 
@@ -437,24 +438,19 @@ impl Client {
     }
 
     pub fn until(&mut self, goal: &str, predicate: impl Fn(&ClientApp<Session>) -> bool) {
-        self.receive_until(goal, |app, _| predicate(app), |_| {});
-    }
-
-    pub fn until_snapshot(&mut self) {
-        self.receive_until("snapshot before its events", |_, snapshot| snapshot, |_| {});
+        self.receive_until(goal, predicate, |_| {});
     }
 
     fn receive_until(
         &mut self,
         goal: &str,
-        predicate: impl Fn(&ClientApp<Session>, bool) -> bool,
+        predicate: impl Fn(&ClientApp<Session>) -> bool,
         mut observe: impl FnMut(&TickContext<'_>),
     ) {
-        let mut snapshot = false;
         let mut pings = 0;
         let mut last = None;
         for _ in 0..128 {
-            if predicate(&self.app, snapshot) {
+            if predicate(&self.app) {
                 return;
             }
             let message = self.receive();
@@ -464,7 +460,6 @@ impl Client {
                     break;
                 }
             }
-            snapshot = matches!(message, ServerMsg::Snapshot { .. });
             last = Some(std::mem::discriminant(&message));
             // Distinct causal receipts get one ns in the script. Complete ticks
             // are anchored by index, independent of TCP fragmentation and pings.
@@ -473,9 +468,15 @@ impl Client {
                     self.match_start = self.clock.port_mut().nanos + 1;
                     self.match_start
                 }
-                ServerMsg::Events { tick, .. } => {
+                ServerMsg::Tick(rec) => {
                     let nominal = self.match_start
-                        + (u64::from(*tick) * 1_000_000_000)
+                        + (u64::from(rec.tick.index()) * 1_000_000_000)
+                            .div_ceil(u64::from(self.app.rate().unwrap().per_second()));
+                    nominal.max(self.clock.port_mut().nanos + 1)
+                }
+                ServerMsg::Spectate(rec) => {
+                    let nominal = self.match_start
+                        + (u64::from(rec.tick.index()) * 1_000_000_000)
                             .div_ceil(u64::from(self.app.rate().unwrap().per_second()));
                     nominal.max(self.clock.port_mut().nanos + 1)
                 }
@@ -518,7 +519,7 @@ impl Client {
         b.act(Input::EndTurn);
         a.receive_until(
             "next complete tick",
-            |app, _| app.latest_tick() == Some(next),
+            |app| app.latest_tick() == Some(next),
             observe,
         );
         b.until("next complete tick", |app| app.latest_tick() == Some(next));
