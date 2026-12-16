@@ -930,6 +930,7 @@ impl Client {
                     built.bars,
                     built.hero_icons,
                     built.tick_sheet,
+                    built.tower_sprites,
                     built.texture_links,
                     texture_regions,
                     regions,
@@ -1314,6 +1315,11 @@ impl Client {
     #[must_use]
     pub fn has_world_overlay(&self) -> bool {
         self.world_overlay.is_mounted()
+    }
+
+    #[must_use]
+    pub fn world_overlay(&self) -> &world_overlay::WorldOverlayStage {
+        &self.world_overlay
     }
 
     #[must_use]

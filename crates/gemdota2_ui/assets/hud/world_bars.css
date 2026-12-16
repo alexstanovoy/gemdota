@@ -120,7 +120,14 @@
 #HPTicks {
     width: 100%;
     height: 100%;
-    color: #000000d2;
+    color: #000000e1;
+    visibility: collapse;
+}
+
+#TowerEmpty,
+#TowerFrame {
+    width: 100%;
+    height: 100%;
     visibility: collapse;
 }
 
@@ -152,7 +159,7 @@
     font-family: Radiance, "Radiance", sans-serif;
     font-size: 13px;
     font-weight: bold;
-    color: #d6f5a3;
+    color: #ffffff;
     text-shadow: 0px 1px 2px 1.2 #000000;
 }
 
@@ -258,10 +265,6 @@
     background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
 }
 
-.PlateEnemyHero #LevelLabel {
-    color: #ffcac2;
-}
-
 /* --- Creeps: stock 84x14 notched SVG art (79x7 frame, 5px fill), no mana/ticks --- */
 .PlateCreepAlly #HealthBarFG,
 .PlateCreepEnemy #HealthBarFG,
@@ -290,19 +293,19 @@
 }
 
 .PlateCreepAlly #HPBar .ProgressBarLeft {
-    wash-color: #8fff67;
+    wash-color: #1f6b10;
 }
 
 .PlateCreepEnemy #HPBar .ProgressBarLeft,
 .PlateCreepNeutral #HPBar .ProgressBarLeft {
-    wash-color: #e67f5f;
+    wash-color: #781c10;
 }
 
-/* --- Towers / Structures: 102x10 bar, zero tick marks --- */
+/* --- Towers / Structures: stock healthbar_sheet.vtex notched silhouette (106x15), zero ticks --- */
 .PlateTowerAlly #HealthBarFG,
 .PlateTowerEnemy #HealthBarFG {
-    width: 102px;
-    height: 10px;
+    width: 106px;
+    height: 15px;
     border: 1.5px solid #000000;
 }
 
@@ -312,6 +315,34 @@
 
 .PlateTowerEnemy #HPBar .ProgressBarLeft {
     background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+}
+
+.HasTowerSheet #HealthBarFG {
+    border-width: 0px;
+    background-color: #00000000;
+}
+
+.HasTowerSheet #TowerEmpty,
+.HasTowerSheet #TowerFrame {
+    visibility: visible;
+}
+
+.HasTowerSheet #TowerEmpty,
+.HasTowerSheet #HPBar {
+    margin: 1px 2px 1px 2px;
+}
+
+.HasTowerSheet #HPBar .ProgressBarLeft,
+.HasTowerSheet #HPBar .ProgressBarRight {
+    background-color: #00000000;
+}
+
+.PlateTowerAlly.HasTowerSheet #HPBar .ProgressBarLeft {
+    wash-color: #1cdc07;
+}
+
+.PlateTowerEnemy.HasTowerSheet #HPBar .ProgressBarLeft {
+    wash-color: #f60d00;
 }
 
 /* --- Roshan: 120x12 bar with 250/1000 HP ticks --- */

@@ -36,7 +36,8 @@ pub struct Details {
     pub immunity: Option<LocKey>,
     pub dispel: Option<LocKey>,
     pub mana: Vec<u16>,
-    pub cooldown: Vec<u16>,
+    /// Cooldown values per level in tenths of a second (`5` -> `"0.5"`, `150` -> `"15"`).
+    pub cooldown_tenths: Vec<u32>,
     pub cost: Option<i32>,
     pub available_main_shop: bool,
     pub available_secret_shop: bool,
@@ -480,7 +481,7 @@ impl Tooltips {
                 || d.dispel.is_some());
         ui.toggle(id, "TargetHasContent", has_target)?;
         ui.toggle(window, "ShowItemCost", item && d.cost.is_some())?;
-        ui.toggle(window, "HasCooldown", item && !d.cooldown.is_empty())?;
+        ui.toggle(window, "HasCooldown", item && !d.cooldown_tenths.is_empty())?;
         ui.toggle(window, "HasManaCost", item && !d.mana.is_empty())?;
         ui.toggle(id, "AvailableAtMainShop", item && d.available_main_shop)?;
         ui.toggle(id, "AvailableAtSecretShop", item && d.available_secret_shop)?;
@@ -583,20 +584,29 @@ impl Tooltips {
             ui.set_visible(panel, token.is_some())?;
             ui.optional(panel, field, token.clone().map(UiText::Token))?;
         }
-        for (label, field, values) in [
-            ("AbilityManaCost", "manacost", &d.mana),
-            ("AbilityCooldown", "cooldown", &d.cooldown),
-        ] {
-            let panel = ui.resolve(id, label)?;
-            ui.set_visible(panel, !values.is_empty())?;
-            if !values.is_empty() {
-                ui.string(panel, field, UiText::Levels(values.clone().into()))?;
-            }
+        let mana_panel = ui.resolve(id, "AbilityManaCost")?;
+        ui.set_visible(mana_panel, !d.mana.is_empty())?;
+        if !d.mana.is_empty() {
+            ui.string(
+                mana_panel,
+                "manacost",
+                UiText::Levels(d.mana.clone().into()),
+            )?;
+        }
+        let cd_panel = ui.resolve(id, "AbilityCooldown")?;
+        ui.set_visible(cd_panel, !d.cooldown_tenths.is_empty())?;
+        if !d.cooldown_tenths.is_empty() {
+            ui.string(
+                cd_panel,
+                "cooldown",
+                UiText::TenthsLevels(d.cooldown_tenths.clone().into()),
+            )?;
         }
         ui.optional(
             id,
             "current_cooldown",
-            (item && !d.cooldown.is_empty()).then(|| UiText::Levels(d.cooldown.clone().into())),
+            (item && !d.cooldown_tenths.is_empty())
+                .then(|| UiText::TenthsLevels(d.cooldown_tenths.clone().into())),
         )?;
         ui.optional(
             id,
@@ -1293,5 +1303,37 @@ mod tests {
         assert!(extras.contains("DURATION: "));
         assert!(extras.contains("<span class=\"GameplayValues GameplayVariable\">4</span>"));
         assert!(!attrs.contains("50") && !extras.contains("50"));
+    }
+
+    #[test]
+    fn tenths_levels_formats_fractional_and_whole_cooldowns() {
+        let layout = Layout {
+            root: Some(heatel::panorama::Panel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![label("Cd", "{s:cd}")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut ui = Ui::new(
+            DocumentId::new(9).unwrap(),
+            Viewport::new(640, 480).unwrap(),
+            layout,
+            |_| None,
+        )
+        .unwrap();
+        let cd = ui.named("Cd").unwrap();
+        for (vals, want) in [
+            (&[5u32][..], "0.5"),
+            (&[150u32][..], "15"),
+            (&[900u32][..], "90"),
+            (&[15u32, 125, 100][..], "1.5 / 12.5 / 10"),
+        ] {
+            ui.string(cd, "cd", crate::UiText::TenthsLevels(vals.into()))
+                .unwrap();
+            ui.flush();
+            assert_eq!(ui.panel(cd).unwrap().text.as_deref(), Some(want));
+        }
     }
 }

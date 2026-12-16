@@ -109,6 +109,8 @@ pub enum UiText {
     Number(i32),
     Unsigned(u32),
     Levels(Arc<[u16]>),
+    /// Per-level values in tenths of a unit (e.g. `5` -> `"0.5"`, `150` -> `"15"`).
+    TenthsLevels(Arc<[u32]>),
     Percentage(i32),
     Fixed {
         millis: i32,
@@ -812,6 +814,23 @@ impl UiText {
                         out.push_str(" / ");
                     }
                     write!(out, "{n}").ok()?;
+                    if out.len() > MAX_TEXT_BYTES {
+                        return None;
+                    }
+                }
+            }
+            Self::TenthsLevels(values) => {
+                for (i, &t) in values.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" / ");
+                    }
+                    let whole = t / 10;
+                    let frac = t % 10;
+                    if frac == 0 {
+                        write!(out, "{whole}").ok()?;
+                    } else {
+                        write!(out, "{whole}.{frac}").ok()?;
+                    }
                     if out.len() > MAX_TEXT_BYTES {
                         return None;
                     }

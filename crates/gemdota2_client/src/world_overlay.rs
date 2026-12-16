@@ -14,7 +14,7 @@ use gemdota2_draw::{OverlayFrame, ResidencyKey};
 use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, UnitSample, WorldFrame};
 use gemdota2_ui::{
     HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime, Viewport,
-    hud::{MAX_WORLD_PLATES, PlateKind, WorldBars, WorldOverlayView, WorldPlate},
+    hud::{MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView, WorldPlate},
 };
 use std::collections::BTreeMap;
 
@@ -24,6 +24,7 @@ pub struct WorldOverlayStage {
     surface: Option<(WorldBars, hud::UiSurface)>,
     hero_icons: BTreeMap<HeroId, UiImage>,
     tick_sheet: Option<HealthTickSheet>,
+    tower_sprites: Option<TowerBarSprites>,
 }
 
 /// Frame inputs for updating the world-space Panorama underlay.
@@ -46,6 +47,7 @@ impl WorldOverlayStage {
         bars: WorldBars,
         hero_icons: BTreeMap<HeroId, UiImage>,
         tick_sheet: Option<HealthTickSheet>,
+        tower_sprites: Option<TowerBarSprites>,
         texture_links: Vec<Link<Texture>>,
         texture_regions: Vec<Option<PaintRegion>>,
         regions: BTreeMap<String, PaintRegion>,
@@ -55,6 +57,7 @@ impl WorldOverlayStage {
         surface.texture_regions = texture_regions;
         self.hero_icons = hero_icons;
         self.tick_sheet = tick_sheet;
+        self.tower_sprites = tower_sprites;
         self.surface = Some((bars, surface));
         Ok(())
     }
@@ -63,6 +66,12 @@ impl WorldOverlayStage {
         self.surface = None;
         self.hero_icons.clear();
         self.tick_sheet = None;
+        self.tower_sprites = None;
+    }
+
+    #[must_use]
+    pub fn tower_sprites(&self) -> Option<&TowerBarSprites> {
+        self.tower_sprites.as_ref()
     }
 
     #[must_use]
@@ -125,6 +134,7 @@ impl WorldOverlayStage {
         let view = WorldOverlayView {
             plates: &plates,
             marquee_q6,
+            tower_sprites: self.tower_sprites.as_ref(),
         };
         bars.bind(&view)?;
         let _ = surface.refresh_with_offscreen(bars.ui(), hud::OffscreenAvailability::default())?;

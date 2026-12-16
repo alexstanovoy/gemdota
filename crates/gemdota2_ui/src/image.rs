@@ -82,6 +82,7 @@ pub enum ImageSource {
 pub struct Image {
     source: ImageSource,
     natural: Option<[u16; 2]>,
+    uv_q16: Option<[u32; 4]>,
 }
 
 impl Image {
@@ -89,6 +90,16 @@ impl Image {
         (!display.contains(&0)).then_some(Self {
             source: ImageSource::Texture(id),
             natural: Some(display),
+            uv_q16: None,
+        })
+    }
+
+    /// Sub-rectangle of a resident sprite sheet texture (`uv_q16 = [u0, v0, u1, v1]` in `0..=65536`).
+    pub fn loaded_region(id: TextureId, display: [u16; 2], uv_q16: [u32; 4]) -> Option<Self> {
+        (!display.contains(&0) && uv_q16[2] > uv_q16[0] && uv_q16[3] > uv_q16[1]).then_some(Self {
+            source: ImageSource::Texture(id),
+            natural: Some(display),
+            uv_q16: Some(uv_q16),
         })
     }
 
@@ -97,6 +108,28 @@ impl Image {
     }
     pub fn dimensions(&self) -> Option<[u16; 2]> {
         self.natural
+    }
+    pub fn uv_q16(&self) -> Option<[u32; 4]> {
+        self.uv_q16
+    }
+
+    /// Crop the right edge of the image's UV sub-rectangle proportionally to `ratio` (`0..=1`)
+    /// so horizontal progress bars reveal a sprite sheet region left-to-right without squashing.
+    #[must_use]
+    pub fn with_cropped_width(&self, ratio: Ratio) -> Option<Self> {
+        let clamped = ratio.raw().clamp(0, 65536);
+        if clamped <= 0 {
+            return None;
+        }
+        let base = self.uv_q16.unwrap_or([0, 0, 65536, 65536]);
+        let span = i64::from(base[2]) - i64::from(base[0]);
+        let right = (i64::from(base[0]) + (span * i64::from(clamped) + 32768) / 65536)
+            .clamp(i64::from(base[0]) + 1, i64::from(base[2])) as u32;
+        Some(Self {
+            source: self.source.clone(),
+            natural: self.natural,
+            uv_q16: Some([base[0], base[1], right, base[3]]),
+        })
     }
 
     pub(crate) fn stock_with_size(
@@ -110,6 +143,7 @@ impl Image {
         Some(Self {
             source: ImageSource::Stock(path.into()),
             natural,
+            uv_q16: None,
         })
     }
 

@@ -72,6 +72,11 @@ impl PlateKind {
     }
 
     #[must_use]
+    pub const fn is_tower(self) -> bool {
+        matches!(self, Self::TowerAlly | Self::TowerEnemy)
+    }
+
+    #[must_use]
     pub const fn is_enemy(self) -> bool {
         matches!(
             self,
@@ -102,12 +107,25 @@ pub struct WorldPlate {
     pub ticks: Option<HealthTicks>,
 }
 
+/// Stock `healthbar_sheet.vtex` sprite regions for notched Dota 7029 tower/fort healthbars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TowerBarSprites {
+    /// Outer notched frame (`hbuv_healthbar_fort_bg`).
+    pub frame: Image,
+    /// Empty notched track (`tintable_large_empty`).
+    pub empty: Image,
+    /// Tintable notched HP fill (`tintable_large_full`).
+    pub fill: Image,
+}
+
 /// World-space underlay state for one frame: back-to-front sorted plates + optional marquee box.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldOverlayView<'a> {
     pub plates: &'a [WorldPlate],
     /// Marquee drag rectangle `[min_x_q6, min_y_q6, max_x_q6, max_y_q6]` in physical Q26.6 pixels.
     pub marquee_q6: Option<[i32; 4]>,
+    /// Stock `healthbar_sheet.vtex` tower/fort sprites (`hbuv_healthbar_fort_bg` / `tintable_large_*`).
+    pub tower_sprites: Option<&'a TowerBarSprites>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -124,8 +142,11 @@ struct PlateSlot {
     status_label: PanelId,
     status_progress: PanelId,
     hero_icon: PanelId,
+    tower_empty: PanelId,
     hp_bar: PanelId,
+    hp_bar_left: PanelId,
     ticks: PanelId,
+    tower_frame: PanelId,
     mana_bar: PanelId,
     level_label: PanelId,
     active_kind: Option<PlateKind>,
@@ -178,8 +199,11 @@ impl WorldBars {
             let status_label = ui.resolve(root_id, "StatusLabel")?;
             let status_progress = ui.resolve(root_id, "StatusProgress")?;
             let hero_icon = ui.resolve(root_id, "HeroIcon")?;
+            let tower_empty = ui.resolve(root_id, "TowerEmpty")?;
             let hp_bar = ui.resolve(root_id, "HPBar")?;
+            let hp_bar_left = ui.resolve(hp_bar, "HPBar_Left")?;
             let ticks = ui.resolve(root_id, "HPTicks")?;
+            let tower_frame = ui.resolve(root_id, "TowerFrame")?;
             let mana_bar = ui.resolve(root_id, "ManaBar")?;
             let level_label = ui.resolve(root_id, "LevelLabel")?;
             ui.set_synth_native_text(name_label, None)?;
@@ -191,8 +215,11 @@ impl WorldBars {
                 status_label,
                 status_progress,
                 hero_icon,
+                tower_empty,
                 hp_bar,
+                hp_bar_left,
                 ticks,
+                tower_frame,
                 mana_bar,
                 level_label,
                 active_kind: None,
@@ -365,6 +392,28 @@ impl WorldBars {
             self.ui.set_progress(slot.hp_bar, Some(plate.hp_ratio))?;
             self.ui.set_health_ticks(slot.ticks, plate.ticks)?;
 
+            let tower_sheet = plate
+                .kind
+                .is_tower()
+                .then_some(view.tower_sprites)
+                .flatten();
+            self.ui
+                .toggle(slot.root, "HasTowerSheet", tower_sheet.is_some())?;
+            if let Some(sprites) = tower_sheet {
+                self.ui
+                    .bind_image(slot.tower_empty, Some(sprites.empty.clone()))?;
+                self.ui
+                    .bind_image(slot.tower_frame, Some(sprites.frame.clone()))?;
+                self.ui.bind_image(
+                    slot.hp_bar_left,
+                    sprites.fill.with_cropped_width(plate.hp_ratio),
+                )?;
+            } else {
+                self.ui.bind_image(slot.tower_empty, None)?;
+                self.ui.bind_image(slot.tower_frame, None)?;
+                self.ui.bind_image(slot.hp_bar_left, None)?;
+            }
+
             if let Some(ratio) = plate.mana_ratio {
                 self.ui.set_visible(slot.mana_bar, true)?;
                 self.ui.set_progress(slot.mana_bar, Some(ratio))?;
@@ -421,13 +470,25 @@ fn plate_xml(idx: usize) -> Xml {
         name: "scaling".into(),
         value: "stretch-to-fit-preserve-aspect".into(),
     });
+    let mut tower_empty = node("Image", "TowerEmpty", &[], Vec::new());
+    tower_empty.attributes.push(Attribute {
+        name: "scaling".into(),
+        value: "stretch".into(),
+    });
+    let mut tower_frame = node("Image", "TowerFrame", &[], Vec::new());
+    tower_frame.attributes.push(Attribute {
+        name: "scaling".into(),
+        value: "stretch".into(),
+    });
     let hp_container = node(
         "Panel",
         "HPBarContainer",
         &[],
         vec![
+            tower_empty,
             node("ProgressBar", "HPBar", &[], Vec::new()),
             node("DOTAHeroHealthBarTicks", "HPTicks", &[], Vec::new()),
+            tower_frame,
         ],
     );
     let fg = node(

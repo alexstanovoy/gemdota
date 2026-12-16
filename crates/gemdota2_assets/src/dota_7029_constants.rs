@@ -104,6 +104,15 @@ pub const CREEP_HEALTHBAR_FG_PATH: &str =
 /// Named sequence inside `healthbar_sheet.vtex_c` used for opaque vertical HP ticks. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=hbuv_black]
 pub const WORLD_HEALTHBAR_TICK_SEQUENCE: &str = "hbuv_black";
 
+/// Named sequence inside `healthbar_sheet.vtex_c` for the notched tower/fort outer frame. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=hbuv_healthbar_fort_bg]
+pub const WORLD_HEALTHBAR_FORT_BG_SEQUENCE: &str = "hbuv_healthbar_fort_bg";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` for the notched tower/fort empty track. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_large_empty]
+pub const WORLD_HEALTHBAR_LARGE_EMPTY_SEQUENCE: &str = "tintable_large_empty";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` for the notched tower/fort HP fill. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_large_full]
+pub const WORLD_HEALTHBAR_LARGE_FULL_SEQUENCE: &str = "tintable_large_full";
+
 // --- Stock HUD Buff & Innate Icons (`pak01_dir.vpk`, Dota 2 7.42a build 7029) ---
 
 /// Fountain rejuvenation aura buff icon. [source: vpk:panorama/images/spellicons/fountain_heal_png.vtex_c]

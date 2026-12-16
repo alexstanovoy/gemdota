@@ -1673,7 +1673,7 @@ fn framed_ability_tooltip_uses_the_captured_anchor_and_dismisses_on_a_slot_rebin
             level: Some(0),
             cast_type: Some(loc.token("DOTA_ToolTip_Ability_NoTarget").unwrap()),
             mana: vec![90, 100, 110, 120],
-            cooldown: vec![18, 16, 14, 12],
+            cooldown_tenths: vec![180, 160, 140, 120],
             ..Details::default()
         }),
     };

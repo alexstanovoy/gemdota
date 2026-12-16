@@ -134,7 +134,7 @@ ALLOWED_CUSTOM_UI_ASSETS = {
 # existing allowlisted files (such as hud.css).
 ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
     "crates/gemdota2_ui/assets/hud/hud.css": 31,
-    "crates/gemdota2_ui/assets/hud/world_bars.css": 58,
+    "crates/gemdota2_ui/assets/hud/world_bars.css": 64,
     "crates/gemdota2_ui/assets/menu/dock.css": 15,
     "crates/gemdota2_ui/assets/menu/pages.css": 67,
     "crates/gemdota2_ui/assets/menu/pregame.css": 3,

@@ -728,6 +728,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
             bars,
             BTreeMap::new(),
             None,
+            None,
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
@@ -1325,6 +1326,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
             gemdota2_ui::hud::WorldBars::mount(stock_rosh).expect("mount WorldBars"),
             BTreeMap::new(),
             None,
+            None,
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
@@ -1376,7 +1378,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     use gemdota2_client::world_overlay::build_world_plates;
     use gemdota2_ui::{
         HealthTicks, Image, Ratio, TextureId, UiText,
-        hud::{PlateKind, WorldOverlayView, WorldPlate},
+        hud::{PlateKind, TowerBarSprites, WorldOverlayView, WorldPlate},
     };
 
     // 1. Mount WorldBars at 1920x1080 (1:1 design pixels) and assert exact measured 1080p
@@ -1499,9 +1501,19 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             ticks: None,
         },
     ];
+    let sheet_tex = TextureId::new(2).expect("sheet tex id");
+    let tower_sprites = TowerBarSprites {
+        frame: Image::loaded_region(sheet_tex, [1289, 63], [21168, 8208, 62416, 10224])
+            .expect("fort bg region"),
+        empty: Image::loaded_region(sheet_tex, [635, 24], [16624, 22672, 36944, 23440])
+            .expect("large empty region"),
+        fill: Image::loaded_region(sheet_tex, [635, 24], [37616, 22672, 57936, 23440])
+            .expect("large fill region"),
+    };
     bars.bind(&WorldOverlayView {
         plates: &plates,
         marquee_q6: None,
+        tower_sprites: Some(&tower_sprites),
     })
     .expect("bind native plates");
 
@@ -1588,6 +1600,21 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     );
     expect(
         (
+            panel_of(0, "LevelLabel").style.text.color,
+            panel_of(1, "LevelLabel").style.text.color,
+            panel_of(2, "LevelLabel").style.text.color,
+        ),
+        Expected::contract(
+            "overhead hero level digits are pure white (#ffffff) for own, ally, and enemy heroes",
+            (
+                [255, 255, 255, 255],
+                [255, 255, 255, 255],
+                [255, 255, 255, 255],
+            ),
+        ),
+    );
+    expect(
+        (
             px_size(3, "HealthBarFG"),
             px_size(3, "ManaBar")[1] == 0.0,
             px_size(3, "HeroIcon")[0] == 0.0,
@@ -1595,21 +1622,87 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             px_size(4, "HealthBarFG"),
             px_size(4, "HPTicks")[1] == 0.0,
             panel_of(4, "HPTicks").health_ticks.is_none(),
+            panel_of(4, "TowerFrame").image.as_ref() == Some(&tower_sprites.frame),
             px_size(5, "HealthBarFG"),
             px_size(5, "ManaBar")[1] == 0.0,
         ),
         Expected::contract(
-            "creep (84x14 SVG), tower (102x10, zero ticks), and courier (27.5x6) bars match Dota 7029 measurements",
+            "creep (84x14 SVG), tower (106x15 notched hbuv_healthbar_fort_bg sheet, zero ticks), and courier (27.5x6) bars match Dota 7029 measurements",
             (
                 [84.0, 14.0],
                 true,
                 true,
                 true,
-                [102.0, 10.0],
+                [106.0, 15.0],
+                true,
                 true,
                 true,
                 [27.5, 6.0],
                 true,
+            ),
+        ),
+    );
+
+    // 1b. Verify 720p (1280x720) tick dividers: Lina (1280 HP -> 5 ticks: 250/500/750/1000/1250)
+    //     and Shadow Fiend (940 HP -> 3 ticks: 250/500/750) must emit ALL tick quads at full bar
+    //     height and >= 1 physical pixel width (major alpha 225, minor alpha 94) with zero drops.
+    bars.resize(Viewport::new(1280, 720).expect("720p viewport"));
+    let mut plates_720 = plates[..2].to_vec();
+    plates_720[0].kind = PlateKind::EnemyHero;
+    plates_720[0].ticks = Some(HealthTicks {
+        max_hp: 1280,
+        minor_step: 250,
+        major_step: 1000,
+        pip_sheet: None,
+    });
+    plates_720[1].kind = PlateKind::OwnHero;
+    plates_720[1].ticks = Some(HealthTicks {
+        max_hp: 940,
+        minor_step: 250,
+        major_step: 1000,
+        pip_sheet: None,
+    });
+    bars.bind(&WorldOverlayView {
+        plates: &plates_720,
+        marquee_q6: None,
+        tower_sprites: Some(&tower_sprites),
+    })
+    .expect("bind 720p tick plates");
+    let list_720 = bars.ui().draw_list();
+    let collect_ticks = |idx: usize| -> (Vec<u8>, bool, bool) {
+        let root = bars.plate_root(idx).expect("plate root");
+        let ticks_id = bars.ui().resolve(root, "HPTicks").expect("HPTicks");
+        let bar_h_q6 = bars
+            .ui()
+            .panel(ticks_id)
+            .expect("ticks panel")
+            .geometry
+            .rect
+            .size[1]
+            .raw();
+        let expected_h_q6 = (i64::from(bar_h_q6) * 720 + 540) / 1080;
+        let mut alphas = Vec::new();
+        let mut xs = Vec::new();
+        let mut all_full_and_wide = true;
+        for q in list_720.quads().iter().filter(|q| q.panel == ticks_id) {
+            let w_q6 = q.corners[1][0] - q.corners[0][0];
+            let h_q6 = q.corners[2][1] - q.corners[0][1];
+            if w_q6 < 64 || (i64::from(h_q6) - expected_h_q6).abs() > 4 {
+                all_full_and_wide = false;
+            }
+            xs.push(q.corners[0][0]);
+            alphas.push(q.tint[3]);
+        }
+        let strictly_increasing = xs.windows(2).all(|w| w[1] > w[0]);
+        (alphas, all_full_and_wide, strictly_increasing)
+    };
+    expect(
+        (collect_ticks(0), collect_ticks(1)),
+        Expected::contract(
+            "at 720p, Lina 1280 HP emits all 5 full-height >=1px ticks (4 minor=94, 1 major=225) and SF 940 HP emits all 3 full-height >=1px ticks",
+            (
+                (vec![94, 94, 94, 225, 94], true, true),
+                (vec![94, 94, 94], true, true),
             ),
         ),
     );

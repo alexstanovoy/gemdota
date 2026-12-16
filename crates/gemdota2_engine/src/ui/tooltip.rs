@@ -504,6 +504,27 @@ fn ticks_to_secs(ticks: u32, rate: TickRate) -> u16 {
         .min(u32::from(u16::MAX)) as u16
 }
 
+fn ticks_to_tenths(ticks: u32, rate: TickRate) -> u32 {
+    let hz = u64::from(rate.per_second());
+    ((u64::from(ticks) * 10 + hz / 2) / hz)
+        .max(1)
+        .min(u64::from(u32::MAX)) as u32
+}
+
+fn ms_to_tenths(ms: u32) -> u32 {
+    (ms.saturating_add(50) / 100).max(1)
+}
+
+fn format_tenths(tenths: u32) -> String {
+    let whole = tenths / 10;
+    let frac = tenths % 10;
+    if frac == 0 {
+        format!("{whole}")
+    } else {
+        format!("{whole}.{frac}")
+    }
+}
+
 fn opt_token(ui: &Ui, key: &str) -> Option<LocKey> {
     ui.token(key).ok()
 }
@@ -524,7 +545,7 @@ fn cooked_specials(
     table: &BTreeMap<String, Vec<SpecialValue>>,
     key: &str,
     mana: &[u16],
-    cooldown: &[u16],
+    cooldown_tenths: &[u32],
 ) -> Vec<SpecialValue> {
     let mut out = table.get(key).cloned().unwrap_or_default();
     if !mana.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitymanacost") {
@@ -533,10 +554,13 @@ fn cooked_specials(
             levels: mana.iter().map(|v| Arc::from(v.to_string())).collect(),
         });
     }
-    if !cooldown.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitycooldown") {
+    if !cooldown_tenths.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitycooldown") {
         out.push(SpecialValue {
             name: Arc::from("abilitycooldown"),
-            levels: cooldown.iter().map(|v| Arc::from(v.to_string())).collect(),
+            levels: cooldown_tenths
+                .iter()
+                .map(|&v| Arc::from(format_tenths(v)))
+                .collect(),
         });
     }
     out
@@ -591,21 +615,21 @@ fn ability_details(
     {
         mana.push(cost.min(i32::from(u16::MAX)) as u16);
     }
-    let cooldown: Vec<u16> = if !def.cooldown_ms.is_empty() {
+    let cooldown_tenths: Vec<u32> = if !def.cooldown_ms.is_empty() {
         def.cooldown_ms
             .iter()
             .filter(|ms| ms.0 > 0)
-            .map(|ms| ms.0.div_ceil(1000).min(u32::from(u16::MAX)) as u16)
+            .map(|ms| ms_to_tenths(ms.0))
             .collect()
     } else {
         def.cooldown
             .iter()
             .copied()
             .filter(|&t| t > 0)
-            .map(|t| ticks_to_secs(t, rate))
+            .map(|t| ticks_to_tenths(t, rate))
             .collect()
     };
-    let specials = cooked_specials(ability_specials, def.key, &mana, &cooldown);
+    let specials = cooked_specials(ability_specials, def.key, &mana, &cooldown_tenths);
     Some(hud::Details {
         name: Some(name),
         level: q.level.filter(|&n| n > 0),
@@ -617,7 +641,7 @@ fn ability_details(
         immunity: immunity_key.and_then(|k| opt_token(ui, k)),
         dispel: dispel_key.and_then(|k| opt_token(ui, k)),
         mana,
-        cooldown,
+        cooldown_tenths,
         cost: None,
         available_main_shop: false,
         available_secret_shop: false,
@@ -671,11 +695,11 @@ fn item_details(
     if cost_mana > 0 {
         mana.push(cost_mana.min(i32::from(u16::MAX)) as u16);
     }
-    let mut cooldown = Vec::new();
+    let mut cooldown_tenths = Vec::new();
     if def.cooldown > 0 {
-        cooldown.push(ticks_to_secs(def.cooldown, rate));
+        cooldown_tenths.push(ticks_to_tenths(def.cooldown, rate));
     }
-    let specials = cooked_specials(art.ability_specials, def.key, &mana, &cooldown);
+    let specials = cooked_specials(art.ability_specials, def.key, &mana, &cooldown_tenths);
     let cost = (def.cost > 0).then_some(def.cost);
     let gold_deficit = if q.from_shop {
         cost.zip(q.player_gold)
@@ -694,7 +718,7 @@ fn item_details(
         immunity: None,
         dispel: None,
         mana,
-        cooldown,
+        cooldown_tenths,
         cost,
         available_main_shop: q.from_shop && cost.is_some() && !def.secret_shop,
         available_secret_shop: q.from_shop && cost.is_some() && def.secret_shop,
@@ -1639,5 +1663,18 @@ mod tests {
             checked_caster_level >= 16,
             "expected >= 16 caster!=wearer ability-level lookups checked, got {checked_caster_level}"
         );
+    }
+
+    #[test]
+    fn fractional_cooldown_formats_tenths_and_whole_seconds() {
+        let rate = TickRate::new(30).expect("30 Hz tick rate");
+        assert_eq!(ms_to_tenths(500), 5);
+        assert_eq!(format_tenths(ms_to_tenths(500)), "0.5");
+        assert_eq!(format_tenths(ms_to_tenths(2_500)), "2.5");
+        assert_eq!(format_tenths(ms_to_tenths(15_000)), "15");
+        assert_eq!(format_tenths(ms_to_tenths(90_000)), "90");
+        assert_eq!(format_tenths(ticks_to_tenths(15, rate)), "0.5");
+        assert_eq!(format_tenths(ticks_to_tenths(450, rate)), "15");
+        assert_eq!(format_tenths(ticks_to_tenths(2_700, rate)), "90");
     }
 }

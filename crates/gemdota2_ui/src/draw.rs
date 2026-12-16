@@ -1061,6 +1061,19 @@ fn resolve_bg_offset(box_size: U, draw_size: U, pos: BackgroundPos) -> U {
     }
 }
 
+fn remap_uv_q16(sub: [u32; 4], fit: [u32; 4]) -> [u32; 4] {
+    let lerp = |a: u32, b: u32, t: u32| -> u32 {
+        let span = i64::from(b) - i64::from(a);
+        (i64::from(a) + i64::from(div_round(span * i64::from(t), 65536))).clamp(0, 65536) as u32
+    };
+    [
+        lerp(sub[0], sub[2], fit[0]),
+        lerp(sub[1], sub[3], fit[1]),
+        lerp(sub[0], sub[2], fit[2]),
+        lerp(sub[1], sub[3], fit[3]),
+    ]
+}
+
 fn fit_image_scaling(
     bounds: Rect,
     nat: Option<[U; 2]>,
@@ -1343,7 +1356,11 @@ fn emit(
                     None
                 }
             });
-            if let Some((draw_rect, uv_q16)) = fit_image_scaling(g.content_box, nat, scaling) {
+            if let Some((draw_rect, fit_uv)) = fit_image_scaling(g.content_box, nat, scaling) {
+                let uv_q16 = match image.uv_q16() {
+                    Some(sub) => remap_uv_q16(sub, fit_uv),
+                    None => fit_uv,
+                };
                 if let Some(sh) = style.img_shadow {
                     w.emit_img_shadow(
                         draw_rect,
@@ -1414,7 +1431,9 @@ fn emit(
         }
 
         // 5. Native `DOTAHeroHealthBarTicks` vertical HP-segment dividers (driven by CSS color +
-        //    optional stock `healthbar_sheet.vtex` `hbuv_black` UV swatch).
+        //    optional stock `healthbar_sheet.vtex` `hbuv_black` UV swatch). Every tick is 2 virtual
+        //    px wide and full bar height so 720p/1080p scaling never drops sub-pixel dividers; major
+        //    ticks use the full CSS alpha (225) and minor ticks use 5/12 alpha (94).
         if let Some(ticks) = panel.health_ticks
             && ticks.minor_step > 0
             && ticks.max_hp > ticks.minor_step
@@ -1422,22 +1441,19 @@ fn emit(
             && g.content_box.size[1] > U::ZERO
         {
             let box_rect = g.content_box;
-            let tick_color = style.text.color;
+            let major_color = style.text.color;
+            let minor_alpha = div_round(i64::from(major_color[3]) * 5, 12).clamp(1, 255) as u8;
+            let minor_color = [major_color[0], major_color[1], major_color[2], minor_alpha];
             let mut mark = ticks.minor_step;
             let mut drawn = 0u32;
             while mark < ticks.max_hp && drawn < 40 {
                 let major = ticks.major_step > 0 && mark % ticks.major_step == 0;
                 let tx =
                     box_rect.origin[0] + box_rect.size[0].scaled(mark as i32, ticks.max_hp as i32);
-                let tw = if major { U::px(2) } else { U::px(1) };
-                let th = if major {
-                    box_rect.size[1]
-                } else {
-                    box_rect.size[1].scaled(3, 5)
-                };
+                let tick_color = if major { major_color } else { minor_color };
                 let tick_rect = Rect {
                     origin: [tx, box_rect.origin[1]],
-                    size: [tw, th],
+                    size: [U::px(2), box_rect.size[1]],
                 };
                 if let Some(sheet) = ticks.pip_sheet {
                     w.emit_rect(

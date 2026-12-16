@@ -1152,6 +1152,7 @@ pub struct BuiltWorldBars {
     pub bars: gemdota2_ui::hud::WorldBars,
     pub hero_icons: BTreeMap<HeroId, UiImage>,
     pub tick_sheet: Option<gemdota2_ui::HealthTickSheet>,
+    pub tower_sprites: Option<gemdota2_ui::hud::TowerBarSprites>,
     pub texture_links: Vec<Link<Texture>>,
     pub image_links: BTreeMap<String, Link<Texture>>,
 }
@@ -1188,6 +1189,7 @@ pub fn build_world_bars_with_shared(
     }
 
     let mut tick_sheet = None;
+    let mut tower_sprites = None;
     if let Ok(sheet_link) = Link::<Texture>::interface_texture(
         gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
     ) && let Some(sheet_key) = pack.key(sheet_link)
@@ -1197,25 +1199,61 @@ pub fn build_world_bars_with_shared(
             AssetState::Ready(tex) => {
                 if let Some(img) = register_texture(sheet_link).ok()?
                     && let gemdota2_ui::ImageSource::Texture(tex_id) = *img.source()
-                    && let Some(seq) = tex.sequences().iter().find(|s| {
-                        s.name
-                            == gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_TICK_SEQUENCE
-                    })
-                    && let Some(frame) = seq.frames.first()
-                    && let Some(sub) = frame.images.first()
                 {
-                    // Sample the interior midpoint of `hbuv_black` so bilinear filtering never
-                    // bleeds neighboring sprites on the 2048x2048 healthbar sheet.
-                    let mid_u = ((sub.cropped[0] + sub.cropped[2]) * 0.5).clamp(0.0, 1.0);
-                    let mid_v = ((sub.cropped[1] + sub.cropped[3]) * 0.5).clamp(0.0, 1.0);
-                    let u_q16 = (mid_u * 65536.0 + 0.5) as u32;
-                    let v_q16 = (mid_v * 65536.0 + 0.5) as u32;
-                    let uv = [u_q16, v_q16, u_q16, v_q16];
-                    tick_sheet = Some(gemdota2_ui::HealthTickSheet {
-                        texture: tex_id,
-                        minor_uv_q16: uv,
-                        major_uv_q16: uv,
-                    });
+                    let seq_cropped = |name: &str| {
+                        tex.sequences()
+                            .iter()
+                            .find(|s| s.name == name)
+                            .and_then(|s| s.frames.first())
+                            .and_then(|f| f.images.first())
+                            .map(|sub| sub.cropped)
+                    };
+                    if let Some(c) = seq_cropped(
+                        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_TICK_SEQUENCE,
+                    ) {
+                        // Sample the interior midpoint of `hbuv_black` so bilinear filtering never
+                        // bleeds neighboring sprites on the 2048x2048 healthbar sheet.
+                        let mid_u = ((c[0] + c[2]) * 0.5).clamp(0.0, 1.0);
+                        let mid_v = ((c[1] + c[3]) * 0.5).clamp(0.0, 1.0);
+                        let u_q16 = (mid_u * 65536.0 + 0.5) as u32;
+                        let v_q16 = (mid_v * 65536.0 + 0.5) as u32;
+                        let uv = [u_q16, v_q16, u_q16, v_q16];
+                        tick_sheet = Some(gemdota2_ui::HealthTickSheet {
+                            texture: tex_id,
+                            minor_uv_q16: uv,
+                            major_uv_q16: uv,
+                        });
+                    }
+                    let [sheet_w, sheet_h] = tex.display();
+                    let seq_image = |name: &str| {
+                        let c = seq_cropped(name)?;
+                        let u0 = (c[0].clamp(0.0, 1.0) * 65536.0 + 0.5) as u32;
+                        let v0 = (c[1].clamp(0.0, 1.0) * 65536.0 + 0.5) as u32;
+                        let u1 = (c[2].clamp(0.0, 1.0) * 65536.0 + 0.5) as u32;
+                        let v1 = (c[3].clamp(0.0, 1.0) * 65536.0 + 0.5) as u32;
+                        let w =
+                            (((c[2] - c[0]).clamp(0.0, 1.0) * sheet_w as f32 + 0.5) as u16).max(1);
+                        let h =
+                            (((c[3] - c[1]).clamp(0.0, 1.0) * sheet_h as f32 + 0.5) as u16).max(1);
+                        UiImage::loaded_region(tex_id, [w, h], [u0, v0, u1, v1])
+                    };
+                    if let (Some(frame), Some(empty), Some(fill)) = (
+                        seq_image(
+                            gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_FORT_BG_SEQUENCE,
+                        ),
+                        seq_image(
+                            gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_LARGE_EMPTY_SEQUENCE,
+                        ),
+                        seq_image(
+                            gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_LARGE_FULL_SEQUENCE,
+                        ),
+                    ) {
+                        tower_sprites = Some(gemdota2_ui::hud::TowerBarSprites {
+                            frame,
+                            empty,
+                            fill,
+                        });
+                    }
                 }
             }
             AssetState::Missing(_) => {}
@@ -1262,6 +1300,7 @@ pub fn build_world_bars_with_shared(
         bars,
         hero_icons,
         tick_sheet,
+        tower_sprites,
         texture_links,
         image_links,
     }))

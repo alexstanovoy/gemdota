@@ -477,6 +477,99 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     let _ = client
         .prepare_frame(t_learned)
         .expect("prepare learned Q frame");
+    // Verify real cooked `healthbar_sheet.vtex_c` hydrated `hbuv_healthbar_fort_bg` tower sprites.
+    let tower_sheet_ok = client.world_overlay().tower_sprites().is_some_and(|s| {
+        s.frame.uv_q16().is_some()
+            && s.empty.uv_q16().is_some()
+            && s.fill.uv_q16().is_some()
+            && s.frame.dimensions().is_some_and(|[w, h]| w > 500 && h > 20)
+    });
+    expect(
+        tower_sheet_ok,
+        Expected::contract(
+            "real cooked Dota 7029 healthbar_sheet.vtex_c hydrates stock hbuv_healthbar_fort_bg and tintable_large_* tower sprites",
+            true,
+        ),
+    );
+    // Open Shop Basics tab and hover Bottle to verify fractional cooldown formatting ("0.5", NOT "1").
+    let shop_btn_px = {
+        let ui = client.hud_ui().expect("HUD UI for ShopButton");
+        let qb = ui.resolve(ui.root(), "quickbuy").expect("quickbuy");
+        child_center_px(ui, qb, "ShopButton")
+    };
+    click_px(&mut client, &mut clock, shop_btn_px);
+    clock.port_mut().nanos += 300_000_000;
+    let t_shop = clock.now().expect("t_shop");
+    let _ = client.prepare_frame(t_shop).expect("prepare shop frame");
+    let bottle_px = {
+        let ui = client.hud_ui().expect("HUD UI for Bottle");
+        let bottle_idx = ui
+            .panels()
+            .iter()
+            .filter(|p| {
+                p.text
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("Bottle"))
+            })
+            .find_map(|p| {
+                let mut cur = p.parent;
+                while let Some(pid) = cur {
+                    let parent = ui.panel(pid).ok()?;
+                    if let Some(idx) = parent
+                        .name
+                        .as_deref()
+                        .and_then(|n| n.strip_prefix("Result"))
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        return Some(idx);
+                    }
+                    cur = parent.parent;
+                }
+                None
+            })
+            .expect("Bottle entry in mounted shop");
+        child_center_px(ui, ui.root(), &format!("Product{bottle_idx}"))
+    };
+    let t_hb = clock.now().expect("t_hb");
+    let _ = client.on_pointer(t_hb, Pointer::Mouse, Gesture::Move, bottle_px, false);
+    clock.port_mut().nanos += 400_000_000;
+    let t_hb2 = clock.now().expect("t_hb2");
+    let _ = client
+        .prepare_frame(t_hb2)
+        .expect("prepare bottle tooltip frame");
+    let (bottle_name, bottle_cd_text) = {
+        let ui = client.hud_ui().expect("HUD UI bottle tooltip");
+        let win = ui
+            .resolve(ui.root(), "DOTATooltipAbilityWindow")
+            .expect("DOTATooltipAbilityWindow");
+        let name = ui
+            .resolve(win, "AbilityName")
+            .ok()
+            .and_then(|id| ui.panel(id).ok())
+            .and_then(|p| p.text.clone());
+        let cd = ui
+            .resolve(win, "AbilityCooldown")
+            .ok()
+            .and_then(|id| ui.panel(id).ok())
+            .and_then(|p| p.text.clone());
+        (name, cd)
+    };
+    expect(
+        (
+            bottle_name.as_deref().map(str::trim),
+            bottle_cd_text.as_deref().map(str::trim),
+        ),
+        Expected::contract(
+            "Bottle shop tooltip displays 'BOTTLE' with exact fractional cooldown '0.5' (not rounded '1')",
+            (Some("BOTTLE"), Some("0.5")),
+        ),
+    );
+    // Close shop so subsequent assertions operate on clean HUD.
+    click_px(&mut client, &mut clock, shop_btn_px);
+    clock.port_mut().nanos += 300_000_000;
+    let _ = client
+        .prepare_frame(clock.now().expect("t_shop_close"))
+        .expect("close shop");
     let (q_learned_level, q_hotkey_text, q_shows_mana) = {
         let snap = client.session().snapshot(t_learned);
         let lvl = snap

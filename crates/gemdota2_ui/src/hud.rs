@@ -29,7 +29,9 @@ pub use crate::SpecialValue;
 use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root};
 use heatel::panorama::StyleInclude;
 use slots::Slots;
-pub use world_bars::{MAX_WORLD_PLATES, PlateKind, WorldBars, WorldOverlayView, WorldPlate};
+pub use world_bars::{
+    MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView, WorldPlate,
+};
 
 const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
 pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css";
