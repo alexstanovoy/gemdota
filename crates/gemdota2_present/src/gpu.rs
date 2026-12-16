@@ -54,11 +54,7 @@ async fn request_adapter_inner(
     instance: &wgpu::Instance,
     compatible_surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<wgpu::Adapter, GpuError> {
-    let attempts = if cfg!(target_arch = "wasm32") && compatible_surface.is_none() {
-        6
-    } else {
-        1
-    };
+    let attempts = if cfg!(target_arch = "wasm32") { 6 } else { 1 };
     let mut last_err = String::new();
     for _ in 0..attempts {
         match instance
