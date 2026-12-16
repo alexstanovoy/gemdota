@@ -92,16 +92,18 @@ async function boot(eventMs) {
     const perspective = params.get("perspective") ?? "spectator";
 
     syncCanvasSize();
+    let next;
     if (replayUrl) {
         const resp = await fetch(replayUrl, { cache: "no-store" });
         if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${replayUrl}`);
         const bytes = new Uint8Array(await resp.arrayBuffer());
-        client = WebClient.open_recording(bytes, stamp(eventMs), perspective);
+        next = WebClient.open_recording(bytes, stamp(eventMs), perspective);
     } else {
-        client = WebClient.open_menu(stamp(eventMs));
+        next = WebClient.open_menu(stamp(eventMs));
     }
 
-    await client.attach_canvas(canvas);
+    await next.attach_canvas(canvas);
+    client = next;
     syncCanvasSize();
     client.resize(canvas.width, canvas.height);
     host = bindWebClient({ client, canvas });
