@@ -105,6 +105,9 @@ pub struct ParticleDraw {
     pub overbright: f32,
     pub radius_scale: f32,
     pub alpha_scale: f32,
+    /// True for UI mouseaction overlays (e.g. selection/hover rings on fogged structures)
+    /// that must remain visible even when `sight` fog-of-war is 0.
+    pub ignore_fow: bool,
 }
 
 /// Complete particle frame emitted by the CPU particle stage.
@@ -689,6 +692,7 @@ impl CanonicalHasher {
             self.f32("particle.draw.overbright", draw.overbright)?;
             self.f32("particle.draw.radius_scale", draw.radius_scale)?;
             self.f32("particle.draw.alpha_scale", draw.alpha_scale)?;
+            self.u8(u8::from(draw.ignore_fow));
         }
         self.residency_key(particles.live_effects_digest);
         Ok(())

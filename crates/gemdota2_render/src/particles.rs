@@ -66,6 +66,7 @@ pub struct LiveSystemSprite {
     pub overbright: f32,
     pub radius_scale: f32,
     pub alpha_scale: f32,
+    pub ignore_fow: bool,
 }
 
 /// Host description of one active live GPU particle effect synchronized each frame.
@@ -299,6 +300,7 @@ impl LiveParticleEngine {
                     overbright: sprite.overbright,
                     radius_scale: sprite.radius_scale,
                     alpha_scale: sprite.alpha_scale,
+                    ignore_fow: sprite.ignore_fow,
                 },
             });
         }
@@ -330,7 +332,7 @@ fn sprite_style(draw: &SpriteDraw, first: u32) -> GpuSpriteStyle {
         scales: [draw.overbright, draw.radius_scale, draw.alpha_scale, 0.0],
         flags: [
             draw.orientation as u32,
-            u32::from(draw.blend == Blend::Additive),
+            u32::from(draw.blend == Blend::Additive) | (u32::from(draw.ignore_fow) << 1),
             first,
             draw.count,
         ],

@@ -49,6 +49,7 @@ pub struct SystemSpriteSpec {
     pub overbright: f32,
     pub radius_scale: f32,
     pub alpha_scale: f32,
+    pub ignore_fow: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -418,6 +419,11 @@ impl EffectStage {
                 .or_insert_with(|| {
                     let mut sprites = Vec::new();
                     collect_system_sprites(def, pack, assets, &mut sprites);
+                    for opt in &mut sprites {
+                        if let Some(spec) = opt {
+                            spec.ignore_fow = true;
+                        }
+                    }
                     sprites
                 });
         }
@@ -1369,6 +1375,7 @@ fn collect_system_sprites(
                 overbright: info.overbright,
                 radius_scale: info.radius_scale,
                 alpha_scale: info.alpha_scale,
+                ignore_fow: false,
             });
             break;
         }
@@ -1385,6 +1392,7 @@ fn collect_system_sprites(
                 overbright: proj.overbright,
                 radius_scale: proj.radius_scale,
                 alpha_scale: proj.alpha_scale,
+                ignore_fow: false,
             });
             break;
         }
@@ -1546,6 +1554,7 @@ pub(crate) fn render_sim_into(
                 overbright: 1.0,
                 radius_scale: 1.0,
                 alpha_scale: 1.0,
+                ignore_fow: false,
             });
         }
     });

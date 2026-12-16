@@ -188,7 +188,9 @@ impl<T: Clone + Eq> Cell<T> {
         ui.toggle(id, "is_passive", value.passive)?;
         ui.toggle(id, "could_level_up", show_level_up)?;
         ui.toggle(id, "show_level_up_tab", show_level_up)?;
-        ui.toggle(id, "show_level_up_frame", show_level_up)?;
+        // In Dota 2, `show_level_up_frame` is reserved for Hero Guide recommendations; unlearned
+        // skills stay desaturated greyscale beneath the golden `+` `#LevelUpTab`.
+        ui.toggle(id, "show_level_up_frame", false)?;
         if let Some(tab) = self.level_up_tab {
             ui.set_visible(tab, show_level_up)?;
             ui.bind_action(tab, value.learn_action.filter(|_| show_level_up))?;
@@ -346,6 +348,12 @@ impl Slots {
         for (cell, fact) in self.abilities.iter_mut().zip(abilities) {
             cell.bind(ui, fact)?;
         }
+        // Stock Dota 2 class on `#HUDElements` shifts `#buffs`/`#debuffs` above the `+` tabs.
+        ui.toggle(
+            self.hud_elements,
+            "HasAbilityToSpend",
+            abilities.iter().any(|a| a.can_level_up),
+        )?;
         for (cell, fact) in self.items.iter_mut().zip(
             inventory
                 .items

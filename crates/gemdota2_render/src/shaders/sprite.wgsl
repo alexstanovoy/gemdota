@@ -151,11 +151,13 @@ struct SpriteOut {
 }
 
 @fragment fn paint(i: SpriteOut) -> @location(0) vec4f {
-    let visibility = textureSample(sight, clamp_sampler, i.fog_uv).r;
+    let additive = (style.flags.y & 1u) != 0u;
+    let ignore_fow = (style.flags.y & 2u) != 0u;
+    let visibility = select(textureSample(sight, clamp_sampler, i.fog_uv).r, 1.0, ignore_fow);
     let texel = textureSample(image, clamp_sampler, i.uv, 0);
     var out = i.tint * texel;
     var fog_f = 0.0;
-    if frame.shade.w > 0.0 {
+    if frame.shade.w > 0.0 && !ignore_fow {
         let eye = vec3f(frame.eye.xyz) / 65536.0;
         fog_f = distance_fog_factor(
             eye,
@@ -167,11 +169,11 @@ struct SpriteOut {
             frame.sky.w,
         );
     }
-    if style.flags.y != 0u {
+    if additive {
         // Additive particles fade toward black under fog & FoW (never injecting fog color).
         out = vec4f(out.rgb * (1.0 - fog_f), out.a * visibility);
     } else {
-        let rgb = select(out.rgb, mix(out.rgb, frame.fog.rgb, fog_f), frame.shade.w > 0.0);
+        let rgb = select(out.rgb, mix(out.rgb, frame.fog.rgb, fog_f), frame.shade.w > 0.0 && !ignore_fow);
         out = vec4f(rgb, out.a * visibility);
     }
     return out;

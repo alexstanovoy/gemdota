@@ -1303,24 +1303,25 @@ impl Dashboard {
         )?;
 
         // 3. Home page queue cards, options popover & status notice.
+        let match_locked = state.active_match != ActiveMatchDock::Idle;
         let find_tok = self.ui.token("DOTA_FindMatch")?;
         let cancel_tok = self.ui.token("DOTA_Cancel")?;
         for card in QueueCard::ALL {
             let idx = card.index();
-            let is_searching_this = state.searching.is_some_and(|(q, _)| q == card);
+            let is_searching_this =
+                !match_locked && state.searching.is_some_and(|(q, _)| q == card);
             let is_searching_other = state.searching.is_some_and(|(q, _)| q != card);
+            let disabled = match_locked || is_searching_other;
             self.ui
                 .toggle(self.queue_cards[idx], "QueueSearching", is_searching_this)?;
             self.ui
-                .toggle(self.queue_cards[idx], "QueueDisabled", is_searching_other)?;
+                .toggle(self.queue_cards[idx], "QueueDisabled", disabled)?;
             self.ui
                 .toggle(self.queue_actions[idx], "Green", !is_searching_this)?;
             self.ui
                 .toggle(self.queue_actions[idx], "Red", is_searching_this)?;
-            self.ui
-                .set_enabled(self.queue_actions[idx], !is_searching_other)?;
-            self.ui
-                .set_enabled(self.queue_options[idx], !is_searching_other)?;
+            self.ui.set_enabled(self.queue_actions[idx], !disabled)?;
+            self.ui.set_enabled(self.queue_options[idx], !disabled)?;
             self.ui.set_token(
                 self.queue_action_labels[idx],
                 Some(if is_searching_this {
@@ -1332,6 +1333,15 @@ impl Dashboard {
             if !is_searching_this {
                 self.ui.native_text(self.queue_elapsed[idx], None)?;
             }
+        }
+        if let Ok(demo_btn) = self.ui.named("DemoHeroButton") {
+            self.ui.set_enabled(demo_btn, !match_locked)?;
+        }
+        if let Ok(join_btn) = self.ui.named("JoinLobby") {
+            self.ui.set_enabled(join_btn, !match_locked)?;
+        }
+        if let Ok(create_btn) = self.ui.named("CreateLobbyButton") {
+            self.ui.set_enabled(create_btn, !match_locked)?;
         }
         if let Some(opt_card) = state.options_popover {
             self.ui.set_visible(self.queue_popover, true)?;
@@ -1442,7 +1452,7 @@ impl Dashboard {
         }
         if let Ok(launch_btn) = self.ui.named("LaunchLocalButton") {
             self.ui
-                .set_enabled(launch_btn, state.local_server.is_some())?;
+                .set_enabled(launch_btn, !match_locked && state.local_server.is_some())?;
         }
         if let Ok(status) = self.ui.named("LocalLobbyStatus") {
             let show = state.page == MenuPage::Lobbies && state.lobbies_tab == LobbiesTab::Local;

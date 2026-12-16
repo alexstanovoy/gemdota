@@ -2333,10 +2333,133 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
             ));
         }
     }
+
+    // Also verify hovering a Dire tower (even under Radiant FoW) draws visible red ring pixels!
+    {
+        let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
+        clock.port_mut().nanos = 1_000_000_000;
+        let t0 = clock.now().expect("t0");
+        let size = cases::DEFAULT_VIEWPORT;
+        let mut p = gemdota2_present::Presenter::new(gemdota2_feed::Match::network(), t0, size);
+        gemdota2_testkit::capture::native::mount_pack_any(p.client_mut(), t0, pack_playable)
+            .expect("mount pack");
+        p.attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            size,
+            gemdota2_render::Batching::Indirect,
+        )
+        .expect("attach gpu");
+        p.launch_demo(t0, HeroId::SHADOW_FIEND)
+            .expect("launch demo");
+        p.hydrate_pack(t0);
+        let step_render = |p: &mut gemdota2_present::Presenter,
+                           clock: &mut gemdota2_engine::api::Clock<gemdota2_testkit::Manual>,
+                           n: usize|
+         -> Vec<u8> {
+            let mut last = Vec::new();
+            for _ in 0..n {
+                clock.port_mut().nanos += 33_333_334;
+                let t = clock.now().expect("t");
+                last = gemdota2_testkit::capture::render_and_readback(
+                    native.device(),
+                    native.queue(),
+                    p,
+                    t,
+                    size,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                )
+                .expect("render");
+            }
+            last
+        };
+        let _ = step_render(&mut p, &mut clock, 10);
+        let t_find = clock.now().expect("t_find");
+        let dire_tower = p
+            .match_snapshot(t_find)
+            .frame
+            .as_ref()
+            .expect("frame")
+            .units()
+            .find(|u| {
+                let o = u.observation();
+                o.kind == UnitKind::Tower && o.team == Team::Dire
+            })
+            .expect("Dire tower in demo")
+            .observation()
+            .pos;
+        p.focus_point(t_find, dire_tower);
+        let _ = p.on_event(
+            t_find,
+            gemdota2_client::HostEvent::Pointer {
+                source: gemdota2_ui::Pointer::Mouse,
+                gesture: gemdota2_engine::api::Gesture::Move,
+                pixel: [40, 360],
+                shift: false,
+            },
+        );
+        let base_px = step_render(&mut p, &mut clock, 10);
+        let fx_before = p.active_selection_effect_count();
+        let t_proj = clock.now().expect("t_proj");
+        let hover_px = {
+            let c = p.client();
+            let hero = c
+                .session()
+                .snapshot(t_proj)
+                .frame
+                .as_ref()
+                .and_then(|f| f.hero(dotaoss_proto::SlotId(0)))
+                .map(|h| h.observation().pos);
+            let cam = c
+                .camera()
+                .camera(t_proj, size, c.terrain(), hero)
+                .expect("cam");
+            let z = c.terrain().height_at(dire_tower);
+            let ([sx, sy], _) = cam
+                .project_screen_q6([
+                    i64::from(dire_tower.x.raw),
+                    i64::from(dire_tower.y.raw),
+                    i64::from(z.raw) + (120_i64 << 16),
+                ])
+                .expect("project dire tower");
+            [(sx / 64) as u32, (sy / 64) as u32]
+        };
+        let _ = p.on_event(
+            t_proj,
+            gemdota2_client::HostEvent::Pointer {
+                source: gemdota2_ui::Pointer::Mouse,
+                gesture: gemdota2_engine::api::Gesture::Move,
+                pixel: hover_px,
+                shift: false,
+            },
+        );
+        let hov_px = step_render(&mut p, &mut clock, 12);
+        let fx_after = p.active_selection_effect_count();
+        let mut red_ring_px = 0usize;
+        for i in (0..hov_px.len()).step_by(4) {
+            let diff: i32 = (0..3)
+                .map(|k| (i32::from(hov_px[i + k]) - i32::from(base_px[i + k])).abs())
+                .sum();
+            let r = i32::from(hov_px[i]);
+            let g = i32::from(hov_px[i + 1]);
+            let b = i32::from(hov_px[i + 2]);
+            if diff > 80 && r - g.max(b) > 70 {
+                red_ring_px += 1;
+            }
+        }
+        eprintln!("DIRE_TOWER_HOVER: sel_fx={fx_before}->{fx_after} red_ring_px={red_ring_px}");
+        if fx_after <= fx_before || red_ring_px < 40 {
+            failures.push(format!(
+                "dire tower hover ring under FoW: expected sel_fx increase and >= 40 red ring pixels, got sel_fx={fx_before}->{fx_after} red_ring_px={red_ring_px}"
+            ));
+        }
+    }
+
     expect(
         failures,
         Expected::contract(
-            "demo_hero_sf_spawn, selection_rings_and_bars, auto_attack_projectiles_live, half-tick interpolation, and 0.1s/1.0s/5.0s steady ring persistence pass all checks",
+            "demo_hero_sf_spawn, selection_rings_and_bars, auto_attack_projectiles_live, half-tick interpolation, 0.1s/1.0s/5.0s steady ring persistence, and Dire tower hover ring pass all checks",
             Vec::new(),
         ),
     );

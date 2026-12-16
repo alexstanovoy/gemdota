@@ -935,6 +935,8 @@ pub struct SpriteDraw {
     pub overbright: f32,
     pub radius_scale: f32,
     pub alpha_scale: f32,
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub ignore_fow: bool,
 }
 
 impl Default for SpriteDraw {
@@ -948,6 +950,7 @@ impl Default for SpriteDraw {
             overbright: 1.0,
             radius_scale: 1.0,
             alpha_scale: 1.0,
+            ignore_fow: false,
         }
     }
 }

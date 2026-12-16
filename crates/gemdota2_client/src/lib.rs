@@ -268,6 +268,7 @@ pub struct Client {
     ui_particle_sims: BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
     viewport: [u32; 2],
     cursor: [u32; 2],
+    pointer_in_world: bool,
     hovered_unit: Option<EntityId>,
     marquee: Option<MarqueeDrag>,
     last_select_key_tap: Option<(EntityId, Instant)>,
@@ -318,6 +319,7 @@ impl Client {
             ui_particle_sims: BTreeMap::new(),
             viewport: clamped,
             cursor: [clamped[0] / 2, clamped[1] / 2],
+            pointer_in_world: false,
             hovered_unit: None,
             marquee: None,
             last_select_key_tap: None,
@@ -397,6 +399,7 @@ impl Client {
         self.modal_surface = None;
         self.last_active_surface = ActiveSurface::None;
         self.settings_requested = false;
+        self.pointer_in_world = false;
         self.hovered_unit = None;
         self.marquee = None;
         self.last_select_key_tap = None;
@@ -1544,6 +1547,12 @@ impl Client {
         }
     }
 
+    /// Currently hovered world unit (updated on pointer events and re-picked each presented frame).
+    #[must_use]
+    pub fn hovered_unit(&self) -> Option<EntityId> {
+        self.hovered_unit
+    }
+
     /// Whether the in-match Dashboard overlay (`RETURN TO GAME` / `DISCONNECT`) is currently open
     /// over a live match (`Phase::Starting | Phase::Playing`).
     #[must_use]
@@ -2208,6 +2217,7 @@ impl Client {
     pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), ClientError> {
         self.flush_pending_scrub_seek(at)?;
         self.camera.clear_edge_pan(at);
+        self.pointer_in_world = false;
         self.hovered_unit = None;
         self.marquee = None;
         if let Some((hud, _)) = &mut self.hud.hud {
@@ -2661,24 +2671,26 @@ impl Client {
             if self.menu.settings_open() {
                 self.settings_requested = true;
             }
+            let match_locked = self.menu.dashboard_over_match()
+                && matches!(self.phase(), Phase::Starting | Phase::Playing);
             match outcome {
                 menu::DashboardOutcome::None => {}
                 menu::DashboardOutcome::ReturnToGame => {
                     self.menu.set_dashboard_over_match(false);
                 }
-                menu::DashboardOutcome::ResetOffline => {
+                menu::DashboardOutcome::ResetOffline if !match_locked => {
                     self.reset_network(at);
                 }
-                menu::DashboardOutcome::ResetAndConnect { name, role } => {
+                menu::DashboardOutcome::ResetAndConnect { name, role } if !match_locked => {
                     if self.phase() != Phase::Offline {
                         self.reset_network(at);
                     }
                     self.input(at, Input::Connect { name, role })?;
                 }
-                menu::DashboardOutcome::LaunchDemo { hero } => {
+                menu::DashboardOutcome::LaunchDemo { hero } if !match_locked => {
                     self.launch_demo(at, hero)?;
                 }
-                menu::DashboardOutcome::LaunchPractice { hero } => {
+                menu::DashboardOutcome::LaunchPractice { hero } if !match_locked => {
                     self.launch_practice(at, hero)?;
                 }
                 menu::DashboardOutcome::LeaveAndDisconnect => {
@@ -2688,6 +2700,10 @@ impl Client {
                         self.input(at, Input::Leave)?;
                     }
                 }
+                menu::DashboardOutcome::ResetOffline
+                | menu::DashboardOutcome::ResetAndConnect { .. }
+                | menu::DashboardOutcome::LaunchDemo { .. }
+                | menu::DashboardOutcome::LaunchPractice { .. } => {}
             }
             return Ok(None);
         }
@@ -2811,6 +2827,7 @@ impl Client {
 
             match raw_outcome {
                 Some((hover, mut route)) => {
+                    self.pointer_in_world = matches!(hover, Some(Hover::Unit(_) | Hover::Ground));
                     self.hovered_unit = match hover {
                         Some(Hover::Unit(id)) => Some(id),
                         _ => None,
@@ -3673,6 +3690,24 @@ impl Client {
             Some(frame) => self.cast.stage_actors(frame, &self.terrain),
             None => Vec::new(),
         };
+        if target_surface == ActiveSurface::Hud
+            && self.pointer_in_world
+            && self.marquee.is_none()
+            && let Some(frame) = snap.frame.as_ref()
+            && let Ok(depth) = self.terrain.ray_depth(&camera, self.cursor)
+            && let Ok(mut picker) = frame.picker(&camera, self.cursor, depth)
+        {
+            picker.set_active_unit(snap.selected_unit);
+            self.cast.consider_posed_units(
+                &mut picker,
+                frame,
+                &self.terrain,
+                &self.unit_combat_meta,
+            );
+            self.hovered_unit = picker.hit().map(|h| h.id());
+        } else if target_surface != ActiveSurface::Hud {
+            self.hovered_unit = None;
+        }
         let (world_overlay_ready, world_overlay) = if matches!(
             target_surface,
             ActiveSurface::Hud | ActiveSurface::ModalOverHud

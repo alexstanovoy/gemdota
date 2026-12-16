@@ -3,10 +3,10 @@
 //! - All 6 Shadow Fiend abilities (and 7+ ability heroes via 8-slot MatchHud capacity) hydrate cleanly
 //! - Right-click ground move order executes through the exact same `Client -> Match -> Session -> ClientApp` pipeline
 //! - `WebClient::open_menu` + `launch_demo` works identically on the same single path
-use dotaoss_proto::{HeroId, MapId, SlotId};
+use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, MapId, SlotId, Vec2};
 use gemdota2_assets::cook::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_client::{Client, HostEvent, Modifiers, resolve_hero_name};
-use gemdota2_engine::api::{AllyClick, Clock, Gesture, Input, MatchHud, Phase};
+use gemdota2_engine::api::{Action, AllyClick, Clock, Gesture, Input, MatchHud, Phase};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Expected, Manual, expect, panorama};
 use gemdota2_ui::{DocumentId, Pointer, Ui, UiTime, Viewport, hud::Hud};
@@ -427,15 +427,17 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
             && slot_sizes.iter().all(|&s| s == slot_sizes[0])
             && slot_design_widths.iter().all(|&w| (57..=59).contains(&w));
         let q_slot = ui.resolve(ui.root(), "Ability0").expect("Ability0");
+        let q_classes = &ui.panel(q_slot).expect("Ability0").classes;
         let q_has_level_up_tab = has_nonzero_rect(q_slot, "LevelUpTab")
-            && ui
-                .panel(q_slot)
-                .expect("Ability0")
-                .classes
-                .iter()
-                .any(|c| c == "show_level_up_tab");
+            && q_classes.iter().any(|c| c == "show_level_up_tab");
+        let q_no_level_up_frame = !q_classes.iter().any(|c| c == "show_level_up_frame");
+        let hud_has_spend = ui
+            .resolve(ui.root(), "HUDElements")
+            .ok()
+            .and_then(|id| ui.panel(id).ok())
+            .is_some_and(|p| p.classes.iter().any(|c| c == "HasAbilityToSpend"));
         expect(
-            (
+            [
                 has_nonzero_rect(menu_bar, "DashboardButton"),
                 has_nonzero_rect(menu_bar, "SettingsButton"),
                 has_nonzero_rect(menu_bar, "ToggleScoreboardButton"),
@@ -446,14 +448,14 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
                 uniform_58px_slots,
                 unlearned_hides_hotkey_and_mana,
                 q_has_level_up_tab,
+                q_no_level_up_frame,
+                hud_has_spend,
                 unit_name_ok,
                 quick_stats_ok,
-            ),
+            ],
             Expected::contract(
-                "SF Demo HUD shows MenuButtons, Roshan+Tormentor, SixAbilities on #HUDElements (58px cells), hides [U] & unlearned hotkey/mana, shows + LevelUpTab, UnitNameLabel, and QuickStats",
-                (
-                    true, true, true, true, true, true, true, true, true, true, true, true,
-                ),
+                "SF Demo HUD shows MenuButtons, Roshan+Tormentor, SixAbilities & HasAbilityToSpend on #HUDElements (58px cells), hides [U], show_level_up_frame, & unlearned hotkey/mana, shows + LevelUpTab, UnitNameLabel, and QuickStats",
+                [true; 14],
             ),
         );
         (
@@ -555,18 +557,50 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     let _ = client
         .prepare_frame(t_ov)
         .expect("prepare in-match dashboard overlay");
-    let (return_px, disconnect_px) = {
+    let (return_px, disconnect_px, find_match_px, find_match_disabled) = {
         let ui = client.active_ui().expect("in-match dashboard overlay UI");
+        let action0 = ui.resolve(ui.root(), "QueueAction0").expect("QueueAction0");
+        let disabled = ui
+            .panel(action0)
+            .expect("QueueAction0 panel")
+            .state
+            .disabled;
         (
             child_center_px(ui, ui.root(), "ReturnToGameButton"),
             child_center_px(ui, ui.root(), "DisconnectButton"),
+            child_center_px(ui, ui.root(), "QueueAction0"),
+            disabled,
         )
     };
     expect(
-        (client.phase(), client.is_dashboard_over_match()),
+        (
+            client.phase(),
+            client.is_dashboard_over_match(),
+            find_match_disabled,
+        ),
         Expected::contract(
-            "One click on #DashboardButton opens in-match Dashboard overlay without leaving match",
-            (Phase::Playing, true),
+            "One click on #DashboardButton opens in-match Dashboard overlay with FIND MATCH disabled and without leaving match",
+            (Phase::Playing, true, true),
+        ),
+    );
+    // Clicking FIND MATCH while Dashboard overlays a live match must be blocked (never abandons!).
+    click_px(&mut client, &mut clock, find_match_px);
+    let t_after_find = clock.now().expect("t_after_find");
+    let hero_still_in_frame = client
+        .session()
+        .snapshot(t_after_find)
+        .frame
+        .as_ref()
+        .is_some_and(|f| f.hero(SlotId(0)).is_some());
+    expect(
+        (
+            client.phase(),
+            client.is_dashboard_over_match(),
+            hero_still_in_frame,
+        ),
+        Expected::contract(
+            "Clicking FIND MATCH while Dashboard overlays a live match keeps Playing, overlay open, and hero in frame",
+            (Phase::Playing, true, true),
         ),
     );
     click_px(&mut client, &mut clock, return_px);
@@ -870,6 +904,292 @@ fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas()
         Expected::contract(
             "Spectator Fog: Both Teams unions Radiant U Dire vision, keeps unseen map corners fogged, and clears only on explicit all_vision",
             (true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
+    let dota_dir = gemdota2_testkit::resolve_dota_dir();
+    let mut opts = CookOptions::for_map(
+        dota_dir,
+        MapChoice::Demo,
+        HeroSelection::List(vec!["npc_dota_hero_nevermore".to_owned()]),
+    );
+    opts.include_world = false;
+    opts.include_particles = false;
+    opts.include_audio = false;
+    opts.include_all_units = false;
+    opts.skip_mips = 1;
+    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&opts);
+
+    let mut clock = Clock::new(Manual::default());
+    clock.port_mut().nanos = 1_000_000_000;
+    let t0 = clock.now().expect("t0");
+    let viewport = [1920, 1080];
+    let mut client = Client::new(Match::network(), t0, viewport);
+    client
+        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .expect("mount HUD pack");
+    for req in client.desired_shard_requests() {
+        if let Ok(completion) = cache.load(&pack, req) {
+            client.on_pack_ready(t0, completion).expect("shard ready");
+        }
+    }
+    client.hydrate_pack(t0);
+
+    client
+        .launch_demo(t0, HeroId::AXE)
+        .expect("launch Axe demo");
+    client.advance_frame(t0).expect("advance Axe demo");
+    client.hydrate_pack(t0);
+    let step = |client: &mut Client, clock: &mut Clock<Manual>, count: usize| {
+        for _ in 0..count {
+            clock.port_mut().nanos += 33_333_334;
+            let t = clock.now().expect("tick");
+            client.advance_frame(t).expect("advance");
+            let _ = client.prepare_frame(t).expect("prepare");
+        }
+    };
+    step(&mut client, &mut clock, 12);
+
+    // Level Axe to 6 and learn Battle Hunger 3 times.
+    let issue = |client: &mut Client, clock: &mut Clock<Manual>, action: Action| {
+        clock.port_mut().nanos += 8_000_000;
+        let t = clock.now().expect("issue");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("frame")
+            .presented();
+        client
+            .input(t, Input::Play(stamp, action))
+            .expect("play order");
+    };
+    issue(
+        &mut client,
+        &mut clock,
+        Action::Setup(Cheat::Levels { count: 5 }),
+    );
+    step(&mut client, &mut clock, 3);
+    for _ in 0..3 {
+        issue(&mut client, &mut clock, Action::Learn(AbilitySlot(1)));
+        step(&mut client, &mut clock, 2);
+    }
+
+    // Spawn enemy Lina nearby and cast level-3 Battle Hunger on her.
+    let axe_pos = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("axe")
+            .observation()
+            .pos
+    };
+    let lina_spawn = Vec2 {
+        x: Fixed {
+            raw: axe_pos.x.raw - (330 << 16),
+        },
+        y: Fixed {
+            raw: axe_pos.y.raw - (120 << 16),
+        },
+    };
+    issue(
+        &mut client,
+        &mut clock,
+        Action::Setup(Cheat::CreateHero {
+            hero: HeroId::LINA,
+            enemy: true,
+            at: lina_spawn,
+        }),
+    );
+    step(&mut client, &mut clock, 12);
+    let lina_id = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("frame")
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::LINA))
+            .expect("enemy Lina")
+            .observation()
+            .id
+    };
+    issue(
+        &mut client,
+        &mut clock,
+        Action::Cast(AbilitySlot(1), dotaoss_proto::Target::Unit(lina_id)),
+    );
+    step(&mut client, &mut clock, 15);
+
+    // Select Lina (she is level 1 with unspent skill point -> + tabs visible!).
+    {
+        clock.port_mut().nanos += 8_000_000;
+        let t = clock.now().expect("t");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("frame")
+            .presented();
+        client
+            .input(t, Input::Select(stamp, lina_id))
+            .expect("select Lina");
+    }
+    step(&mut client, &mut clock, 10);
+
+    // Verify HasAbilityToSpend lifted #debuffs strictly above #LevelUpTab and hovering the debuff
+    // shows Battle Hunger's real non-zero numbers (20 dps, 22% slow), NOT Lina's ability tooltip.
+    let (has_spend, debuff_above_tab, debuff_px) = {
+        let ui = client.hud_ui().expect("HUD UI");
+        let elems = ui.resolve(ui.root(), "HUDElements").expect("HUDElements");
+        let has_spend = ui
+            .panel(elems)
+            .expect("HUDElements")
+            .classes
+            .iter()
+            .any(|c| c == "HasAbilityToSpend");
+        let tab = ui
+            .resolve(
+                ui.resolve(ui.root(), "Ability0").expect("Ability0"),
+                "LevelUpTab",
+            )
+            .expect("LevelUpTab");
+        let tab_top = ui
+            .viewport()
+            .physical(ui.panel(tab).expect("tab").geometry.bounds())[1]
+            .raw();
+        let debuffs = ui.resolve(ui.root(), "debuffs").expect("debuffs");
+        let debuff_panel = ui
+            .descendants(debuffs)
+            .expect("debuffs descendants")
+            .into_iter()
+            .find(|p| {
+                p.kind == "DOTABuff" && p.geometry.visible && p.geometry.bounds().size[0].raw() > 0
+            })
+            .expect("visible Battle Hunger debuff panel");
+        let dq = ui.viewport().physical(debuff_panel.geometry.bounds());
+        let debuff_bottom = dq[1].raw() + dq[3].raw();
+        let cx = ((i64::from(dq[0].raw()) + i64::from(dq[2].raw()) / 2) / 64) as u32;
+        let cy = ((i64::from(dq[1].raw()) + i64::from(dq[3].raw()) / 2) / 64) as u32;
+        (has_spend, debuff_bottom <= tab_top + 64, [cx, cy])
+    };
+    clock.port_mut().nanos += 8_000_000;
+    let t_hov = clock.now().expect("t_hov");
+    client
+        .on_pointer(t_hov, Pointer::Mouse, Gesture::Move, debuff_px, false)
+        .expect("hover Battle Hunger debuff");
+    step(&mut client, &mut clock, 15);
+    let tooltip_texts: Vec<String> = {
+        let ui = client.hud_ui().expect("HUD UI after debuff hover");
+        ui.descendants(ui.root())
+            .expect("descendants")
+            .into_iter()
+            .filter(|d| d.geometry.visible && d.geometry.bounds().size[1].raw() > 0)
+            .filter(|d| {
+                d.name
+                    .as_deref()
+                    .is_some_and(|n| n.contains("BuffName") || n.contains("BuffDescription"))
+            })
+            .filter_map(|d| d.text.clone())
+            .collect()
+    };
+    let joined = tooltip_texts.join(" | ");
+    expect(
+        (
+            has_spend,
+            debuff_above_tab,
+            joined.contains("Battle Hunger"),
+            joined.contains("20") && joined.contains("22%"),
+            !joined.contains("Dealing 0") && !joined.contains("by 0%"),
+        ),
+        Expected::contract(
+            "HasAbilityToSpend lifts #debuffs above + tabs and hovering Battle Hunger shows authoritative non-zero DPS (20) & slow (22%)",
+            (true, true, true, true, true),
+        ),
+    );
+
+    // Now test stale hover clearing: re-select Axe, hover Axe, then move Axe 500 units away
+    // WITHOUT moving the cursor -> hovered_unit must clear cleanly once Axe leaves the ray!
+    let axe_id = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("axe")
+            .observation()
+            .id
+    };
+    {
+        clock.port_mut().nanos += 8_000_000;
+        let t = clock.now().expect("t");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("frame")
+            .presented();
+        client
+            .input(t, Input::Select(stamp, axe_id))
+            .expect("select Axe");
+    }
+    step(&mut client, &mut clock, 4);
+    let axe_screen_px = {
+        let t = clock.now().expect("t");
+        let snap = client.session().snapshot(t);
+        let f = snap.frame.as_ref().expect("frame");
+        let pos = f.unit(axe_id).expect("axe").observation().pos;
+        let cam = client
+            .camera()
+            .camera(t, viewport, client.terrain(), Some(pos))
+            .expect("cam");
+        let z = client.terrain().height_at(pos);
+        let ([sx, sy], _) = cam
+            .project_screen_q6([
+                i64::from(pos.x.raw),
+                i64::from(pos.y.raw),
+                i64::from(z.raw) + (80_i64 << 16),
+            ])
+            .expect("project Axe");
+        [(sx / 64) as u32, (sy / 64) as u32]
+    };
+    clock.port_mut().nanos += 8_000_000;
+    let t_m = clock.now().expect("t_m");
+    client
+        .on_pointer(t_m, Pointer::Mouse, Gesture::Move, axe_screen_px, false)
+        .expect("hover Axe");
+    step(&mut client, &mut clock, 2);
+    let hovered_before = client.hovered_unit();
+
+    // Walk Axe 500 units away while cursor stays completely stationary.
+    let far = Vec2 {
+        x: Fixed {
+            raw: axe_pos.x.raw + (500 << 16),
+        },
+        y: axe_pos.y,
+    };
+    issue(&mut client, &mut clock, Action::Move(far));
+    step(&mut client, &mut clock, 60);
+    let hovered_after = client.hovered_unit();
+    expect(
+        (hovered_before, hovered_after),
+        Expected::contract(
+            "hovering Axe sets hovered_unit=Some(axe), and walking Axe away under a stationary cursor clears stale hovered_unit=None",
+            (Some(axe_id), None),
         ),
     );
 }

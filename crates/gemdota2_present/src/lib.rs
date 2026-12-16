@@ -1545,6 +1545,7 @@ impl Presenter {
                             overbright: draw.overbright,
                             radius_scale: draw.radius_scale,
                             alpha_scale: draw.alpha_scale,
+                            ignore_fow: draw.ignore_fow,
                         });
                     }
                     cursor = end;
@@ -1589,6 +1590,7 @@ impl Presenter {
                                     overbright: spec.overbright,
                                     radius_scale: spec.radius_scale,
                                     alpha_scale: spec.alpha_scale,
+                                    ignore_fow: spec.ignore_fow,
                                 })
                         })
                     })

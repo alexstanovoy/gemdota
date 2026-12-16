@@ -1837,6 +1837,24 @@ impl MenuStage {
         let Some(action) = result.activate.and_then(|t| dash.action(t)) else {
             return Ok(DashboardOutcome::None);
         };
+        let match_locked = (self.dashboard_over_match
+            && matches!(phase, Phase::Starting | Phase::Playing))
+            || phase == Phase::Disconnected;
+        if match_locked
+            && matches!(
+                action,
+                MenuAction::FindOrCancel(_)
+                    | MenuAction::ToggleQueueOptions(_)
+                    | MenuAction::DemoHero
+                    | MenuAction::LaunchLocal
+                    | MenuAction::DirectJoin
+                    | MenuAction::CreateLobby
+                    | MenuAction::WatchRecording(_)
+                    | MenuAction::JoinLobbyRow(_)
+            )
+        {
+            return Ok(DashboardOutcome::None);
+        }
         match action {
             MenuAction::OpenPage(MenuPage::Home) => self.set_dashboard_view(DashboardView::Home),
             MenuAction::OpenPage(MenuPage::Heroes) => {
