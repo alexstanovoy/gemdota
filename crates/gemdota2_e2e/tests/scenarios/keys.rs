@@ -4,7 +4,7 @@ use gemdota2_testkit::{Expected, Install, expect};
 #[test]
 fn the_installed_template_and_modifier_dependencies_define_each_chord() {
     let list = Install::open().read("cfg/dotakeys.lst").unwrap();
-    let cooked = gemdota2_assets::cook::cook_keymap(&list).unwrap();
+    let cooked = gemdota2_cooker::cook_keymap(&list).unwrap();
     let arrow = Keys::from_keymap(&cooked, Some("ARROW")).unwrap();
     let wasd = Keys::from_keymap(&cooked, Some("WASD")).unwrap();
     for (map, key, action) in [
@@ -38,7 +38,7 @@ fn rebinding_an_ability_moves_its_derived_chord_and_rejects_ambiguous_input() {
         "Templates"{"LOCAL"{"Keys"{"AbilityPrimary1"{"Key" "G"}"HeroStop"{"Key" "V"}}}}
         "Commands"{"Abilities"{"AbilityPrimary1AutoCast"{"Dependency" "AbilityPrimary1" "DependencyModifier" "ALT"}}}
     }"#;
-    let cooked = gemdota2_assets::cook::cook_keymap(data).unwrap();
+    let cooked = gemdota2_cooker::cook_keymap(data).unwrap();
     let map = Keys::from_keymap(&cooked, Some("LOCAL")).unwrap();
     expect(
         map.lookup("Alt+G".parse().unwrap()),
@@ -61,7 +61,7 @@ fn rebinding_an_ability_moves_its_derived_chord_and_rejects_ambiguous_input() {
         );
     }
     let conflict = br#""DOTAKeys"{"Templates"{"LOCAL"{"Keys"{"HeroMove" "K" "HeroAttack" "K"}}}}"#;
-    let cooked_conflict = gemdota2_assets::cook::cook_keymap(conflict).unwrap();
+    let cooked_conflict = gemdota2_cooker::cook_keymap(conflict).unwrap();
     expect(
         Keys::from_keymap(&cooked_conflict, Some("LOCAL")).err(),
         Expected::contract(
@@ -79,7 +79,7 @@ fn a_literal_backslash_key_does_not_consume_the_next_binding() {
         }
         "HeroStop" { "Key" "S" }
     } } } }"#;
-    let cooked = gemdota2_assets::cook::cook_keymap(bytes).unwrap();
+    let cooked = gemdota2_cooker::cook_keymap(bytes).unwrap();
     let keys = Keys::from_keymap(&cooked, Some("TEST")).unwrap();
     expect(
         keys.lookup("\\".parse().unwrap()),

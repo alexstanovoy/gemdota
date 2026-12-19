@@ -58,7 +58,7 @@ pub struct ShopCatalog {
 wire!(ShopCatalog { categories });
 
 impl ShopCatalog {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.categories.len() > MAX_SHOP_CATEGORIES {
             return Err(Error::Limit("shop categories"));
         }
@@ -146,7 +146,7 @@ wire!(HudArt {
 });
 
 impl HudArt {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.heroes.len() > MAX_ART_ENTRIES
             || self.abilities.len() > MAX_ART_ENTRIES
             || self.items.len() > MAX_ART_ENTRIES
@@ -199,7 +199,7 @@ impl DefaultKeymap {
         self.templates.iter().find(|t| t.name == name)
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.templates.len() > MAX_KEYMAP_TEMPLATES {
             return Err(Error::Limit("keymap templates"));
         }
@@ -271,7 +271,7 @@ impl AbilitySpecials {
         Some(&values[idx].levels)
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.entries.len() > MAX_ABILITY_SPECIALS {
             return Err(Error::Limit("ability specials"));
         }

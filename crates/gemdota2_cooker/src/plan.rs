@@ -1,0 +1,512 @@
+//! Cook policy. Roots and discovered dependencies share one ordered work list.
+//! Importers enqueue children in lower graph strata, so each runs exactly once.
+use std::collections::BTreeMap;
+
+use super::{Install, install::compiled, textures::texture_with_svg_size};
+use crate::{COOKER, Error, Result};
+use gemdota2_assets::{
+    Appearance, Asset, Encoded, Id, Identity, Kind, Link, Material, Model, ParticleSet, SoundBank,
+    SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
+    Tier, World, WorldChunk, Writer,
+    descriptor::logical_link,
+    texture::{Class, Role},
+};
+use gemdota2_wire::Wire;
+
+pub struct Plan {
+    tier: Tier,
+    skip: u8,
+    pending: BTreeMap<Id, Job>,
+    ready: BTreeMap<Id, (Link<Appearance>, Appearance)>,
+    overviews: BTreeMap<String, Vec<u8>>,
+    svg_sizes: BTreeMap<Id, [u32; 2]>,
+}
+
+struct Job {
+    path: String,
+    task: Task,
+}
+
+enum Task {
+    Map(Link<SourceMap>),
+    World(Link<World>),
+    WorldChunk(Link<WorldChunk>, Box<WorldChunk>),
+    Model {
+        key: Link<Model>,
+        class: Class,
+        keep_source: bool,
+    },
+    Original(Link<SourceModel>),
+    Addon(Link<SourceSound>, SourceSound),
+    SoundBank(Link<SoundBank>, SoundBank),
+    Particle(Link<SourceParticle>),
+    Snapshot(Link<SourceSnapshot>),
+    Tree(Link<ParticleSet>, Class),
+    Sound(Link<SourceSound>),
+    Panorama(Link<SourcePanorama>),
+    PanoramaBytes(Link<SourcePanorama>, SourcePanorama),
+    Texture(Link<Texture>, Class, Role),
+    TextureBytes(Link<Texture>, Box<Texture>),
+    Material(Link<Material>, Class),
+}
+
+pub struct Cooked {
+    pub identity: Identity,
+    pub bytes: Encoded,
+    /// Explicit absent entries, retained for the asset coverage report.
+    pub missing: Vec<String>,
+}
+
+impl Plan {
+    pub fn new(tier: Tier, skip_top_mips: u8) -> Self {
+        Self {
+            tier,
+            skip: skip_top_mips,
+            pending: BTreeMap::new(),
+            ready: BTreeMap::new(),
+            overviews: BTreeMap::new(),
+            svg_sizes: BTreeMap::new(),
+        }
+    }
+
+    /// Supply loose overview metadata (`resource/overviews/<map>.txt`) for an addon map
+    /// whose overview file lives outside the VPK archive.
+    pub fn set_overview(&mut self, world_path: &str, bytes: Vec<u8>) {
+        self.overviews.insert(compiled(world_path), bytes);
+    }
+
+    pub(super) fn overview_for(&self, world_path: &str) -> Option<&[u8]> {
+        self.overviews.get(&compiled(world_path)).map(Vec::as_slice)
+    }
+
+    pub(super) fn pending_path(&self, id: Id) -> Option<&str> {
+        self.pending.get(&id).map(|job| job.path.as_str())
+    }
+
+    /// Bind an already resolved appearance to this plan. Its identity includes
+    /// the selected gear, form, placement and every active modifier.
+    pub fn appearance(&mut self, manifest: Appearance) -> Result<Link<Appearance>> {
+        manifest.inspect(self.tier)?;
+        let mut bytes = Vec::new();
+        manifest.write(&mut bytes);
+        let key = Link::from_digest(
+            *blake3::hash(&bytes)
+                .as_bytes()
+                .first_chunk()
+                .expect("128 bits"),
+        );
+        if self.ready.len() >= 1 << 18 {
+            return Err(Error::Limit("appearances"));
+        }
+        self.ready.entry(key.id()).or_insert((key, manifest));
+        Ok(key)
+    }
+
+    pub fn world(&mut self, path: &str) -> Result<Link<World>> {
+        self.schedule(path, &[], Task::World)
+    }
+    pub(super) fn tier(&self) -> Tier {
+        self.tier
+    }
+
+    pub(super) fn cooked_texture(&mut self, path: &str, texture: Texture) -> Result<Link<Texture>> {
+        texture.inspect(self.tier)?;
+        let mut bytes = Vec::new();
+        texture.write(&mut bytes);
+        let digest = blake3::hash(&bytes);
+        self.exact(path, digest.as_bytes(), |link| {
+            Task::TextureBytes(link, Box::new(texture))
+        })
+    }
+
+    pub(super) fn world_chunk(&mut self, chunk: WorldChunk) -> Result<Link<WorldChunk>> {
+        chunk.inspect(self.tier)?;
+        let mut bytes = Vec::new();
+        chunk.write(&mut bytes);
+        let digest = blake3::hash(&bytes);
+        self.exact("world/chunk.gd2wc", digest.as_bytes(), |link| {
+            Task::WorldChunk(link, Box::new(chunk))
+        })
+    }
+    pub(super) fn map_data(&mut self, path: &str) -> Result<Link<SourceMap>> {
+        self.exact(path, &[], Task::Map)
+    }
+    pub fn panorama_file(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
+        self.exact(path, &[], Task::Panorama)
+    }
+    pub fn panorama_bytes(&mut self, path: &str, bytes: Vec<u8>) -> Result<Link<SourcePanorama>> {
+        self.exact(path, &[], |link| {
+            Task::PanoramaBytes(link, SourcePanorama { bytes })
+        })
+    }
+    pub fn sound_file(&mut self, path: &str) -> Result<Link<SourceSound>> {
+        self.exact(path, &[], Task::Sound)
+    }
+    /// Store a pre-cooked binary `SoundBank` blob directly in the pack, keyed by its content hash.
+    pub fn sound_bank(&mut self, bytes: Vec<u8>) -> Result<Link<SoundBank>> {
+        let digest = blake3::hash(&bytes);
+        self.exact("sound/bank.gd2snd", digest.as_bytes(), |link| {
+            Task::SoundBank(link, SoundBank { bytes })
+        })
+    }
+    pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
+        self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
+    }
+    pub fn source_snapshot(&mut self, path: &str) -> Result<Link<SourceSnapshot>> {
+        self.schedule(path, &[], Task::Snapshot)
+    }
+    pub fn source_particle(&mut self, path: &str) -> Result<Link<SourceParticle>> {
+        self.schedule(path, &[], Task::Particle)
+    }
+    pub(super) fn addon_clip(
+        &mut self,
+        path: &str,
+        bank: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Link<SourceSound>> {
+        let mut variant = bank.as_bytes().to_vec();
+        variant.extend(blake3::hash(&bytes).as_bytes());
+        self.exact(path, &variant, |link| {
+            Task::Addon(link, SourceSound { bytes })
+        })
+    }
+
+    pub fn source_sound(&mut self, path: &str) -> Result<Link<SourceSound>> {
+        self.schedule(path, &[], Task::Sound)
+    }
+    pub fn source_panorama(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
+        self.schedule(path, &[], Task::Panorama)
+    }
+
+    /// Schedule an actor/animated model whose `SourceModel` bytes are retained for
+    /// runtime `SequenceGraph` / hitbox hydration.
+    pub fn model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
+        self.schedule_model(path, class, true)
+    }
+
+    /// Schedule a static model (world prop, wearable, or particle mesh) without packing
+    /// dead `SourceModel` bytes. Upgrading to `keep_source = true` if also scheduled by
+    /// `Plan::model` is order-independent.
+    pub fn static_model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
+        self.schedule_model(path, class, false)
+    }
+
+    fn schedule_model(
+        &mut self,
+        path: &str,
+        class: Class,
+        keep_source: bool,
+    ) -> Result<Link<Model>> {
+        let compiled_path = compiled(path);
+        let (normalized, key) = logical_link::<Model>(&compiled_path, &[class as u8])?;
+        if self.pending.len() >= 1 << 18 && !self.pending.contains_key(&key.id()) {
+            return Err(Error::Limit("cook queue"));
+        }
+        self.pending
+            .entry(key.id())
+            .and_modify(|job| {
+                if keep_source
+                    && let Task::Model {
+                        keep_source: ref mut flag,
+                        ..
+                    } = job.task
+                {
+                    *flag = true;
+                }
+            })
+            .or_insert_with(|| Job {
+                path: normalized,
+                task: Task::Model {
+                    key,
+                    class,
+                    keep_source,
+                },
+            });
+        Ok(key)
+    }
+    pub fn source_model(&mut self, path: &str) -> Result<Link<SourceModel>> {
+        self.schedule(path, &[], Task::Original)
+    }
+
+    pub fn texture(&mut self, path: &str, class: Class, role: Role) -> Result<Link<Texture>> {
+        if path.ends_with(".png") {
+            return self.exact(path, &[class as u8, role as u8], |key| {
+                Task::Texture(key, class, role)
+            });
+        }
+        self.schedule(path, &[class as u8, role as u8], |key| {
+            Task::Texture(key, class, role)
+        })
+    }
+
+    /// Schedule a texture with an explicit minimum SVG rasterization target extent
+    /// (accumulating the maximum requested width and height across all XML references).
+    pub fn texture_sized(
+        &mut self,
+        path: &str,
+        class: Class,
+        role: Role,
+        svg_size: Option<[u32; 2]>,
+    ) -> Result<Link<Texture>> {
+        let link = self.texture(path, class, role)?;
+        if let Some([w, h]) = svg_size
+            && w > 0
+            && h > 0
+        {
+            let clamped = [w.min(2048), h.min(2048)];
+            self.svg_sizes
+                .entry(link.id())
+                .and_modify(|cur| {
+                    cur[0] = cur[0].max(clamped[0]);
+                    cur[1] = cur[1].max(clamped[1]);
+                })
+                .or_insert(clamped);
+        }
+        Ok(link)
+    }
+
+    pub fn material(&mut self, path: &str, class: Class) -> Result<Link<Material>> {
+        self.schedule(path, &[class as u8], |key| Task::Material(key, class))
+    }
+
+    fn schedule<T: Asset>(
+        &mut self,
+        path: &str,
+        variant: &[u8],
+        task: impl FnOnce(Link<T>) -> Task,
+    ) -> Result<Link<T>> {
+        self.exact(&compiled(path), variant, task)
+    }
+
+    fn exact<T: Asset>(
+        &mut self,
+        path: &str,
+        variant: &[u8],
+        task: impl FnOnce(Link<T>) -> Task,
+    ) -> Result<Link<T>> {
+        let (path, key) = logical_link(path, variant)?;
+        if self.pending.len() >= 1 << 18 {
+            return Err(Error::Limit("cook queue"));
+        }
+        self.pending.entry(key.id()).or_insert_with(|| Job {
+            path,
+            task: task(key),
+        });
+        Ok(key)
+    }
+
+    pub fn identity(&self, install: &Install, digest: [u8; 32]) -> Identity {
+        let mut bytes = vec![self.skip];
+        let archives = install
+            .packages()
+            .map(|p| p.dir_path().to_owned())
+            .collect::<Vec<_>>();
+        archives.write(&mut bytes);
+        install.shared().is_some().write(&mut bytes);
+        for id in self.pending.keys().chain(self.ready.keys()) {
+            id.write(&mut bytes);
+        }
+        for (id, dims) in &self.svg_sizes {
+            id.write(&mut bytes);
+            dims[0].write(&mut bytes);
+            dims[1].write(&mut bytes);
+        }
+        Identity::new(COOKER, digest, *blake3::hash(&bytes).as_bytes(), self.tier)
+    }
+
+    pub fn cook(mut self, install: &Install, digest: [u8; 32]) -> Result<Cooked> {
+        let identity = self.identity(install, digest);
+        let mut writer = Writer::new(identity, 8 << 20)?;
+        let mut missing = Vec::new();
+        for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
+            writer.insert(key, &appearance)?;
+        }
+        while let Some((id, job)) = self.pending.pop_last() {
+            if !matches!(
+                job.task,
+                Task::Addon(..)
+                    | Task::PanoramaBytes(..)
+                    | Task::SoundBank(..)
+                    | Task::WorldChunk(..)
+                    | Task::TextureBytes(..)
+            ) && !install.contains(&job.path)
+            {
+                if matches!(
+                    job.task,
+                    Task::Panorama(_) | Task::Texture(_, Class::Interface, _)
+                ) {
+                    return Err(Error::MissingPanorama {
+                        path: job.path,
+                        origin: "cook plan".into(),
+                    });
+                }
+                writer.absent(id)?;
+                missing.push(job.path);
+                continue;
+            }
+            self.import(install, &job, &mut writer)
+                .map_err(|source| Error::Import {
+                    path: job.path,
+                    source: Box::new(source),
+                })?;
+        }
+        Ok(Cooked {
+            identity,
+            bytes: writer.finish()?,
+            missing,
+        })
+    }
+
+    /// Run the real importers and typed validation without retaining a full
+    /// installation in memory. Include failures from transitive dependencies.
+    pub fn audit(mut self, install: &Install) -> Audit {
+        let mut results = BTreeMap::new();
+        for (id, (_, manifest)) in std::mem::take(&mut self.ready) {
+            results.insert(
+                id,
+                (
+                    String::new(),
+                    manifest.inspect(self.tier).map_err(Error::from),
+                ),
+            );
+        }
+        while let Some((id, job)) = self.pending.pop_last() {
+            let mut target = Inspect {
+                tier: self.tier,
+                refs: Vec::new(),
+            };
+            let result = self
+                .import(install, &job, &mut target)
+                .map(|()| target.refs);
+            results.insert(id, (job.path, result));
+        }
+        let mut audit = Audit::default();
+        for (id, (path, result)) in results {
+            let problem = match result {
+                Err(e) => Some(e.to_string()),
+                Ok(refs) => refs
+                    .into_iter()
+                    .find_map(|child| match audit.rows.get(&child) {
+                        Some((name, Some(_))) => Some(format!("dependency {name}")),
+                        Some((_, None)) => None,
+                        None => Some("undeclared dependency".to_owned()),
+                    }),
+            };
+            audit.rows.insert(id, (path, problem));
+        }
+        audit
+    }
+
+    fn import(&mut self, install: &Install, job: &Job, writer: &mut impl Sink) -> Result<()> {
+        match job.task {
+            Task::Map(key) => writer.insert(
+                key,
+                &SourceMap {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::World(key) => writer.insert(key, &self.place_world(install, &job.path)?),
+            Task::WorldChunk(key, ref chunk) => writer.insert(key, chunk.as_ref()),
+            Task::Tree(key, class) => writer.insert(
+                key,
+                &super::particle::read(install, self, &job.path, class)?,
+            ),
+            Task::Snapshot(key) => writer.insert(
+                key,
+                &SourceSnapshot {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Addon(key, ref clip) => writer.insert(key, clip),
+            Task::SoundBank(key, ref bank) => writer.insert(key, bank),
+            Task::Sound(key) => writer.insert(
+                key,
+                &SourceSound {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Particle(key) => writer.insert(
+                key,
+                &SourceParticle {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Panorama(key) => writer.insert(
+                key,
+                &SourcePanorama {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::PanoramaBytes(key, ref payload) => writer.insert(key, payload),
+            Task::Original(key) => writer.insert(
+                key,
+                &SourceModel {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Model {
+                key,
+                class,
+                keep_source,
+            } => {
+                let source = if keep_source {
+                    Some(self.source_model(&job.path)?)
+                } else {
+                    None
+                };
+                let model = install.resource(&job.path, |r| {
+                    super::models::read(install, r, source, class, self)
+                })?;
+                writer.insert(key, &model)
+            }
+            Task::Texture(key, class, role) => {
+                let source = install.read(&job.path)?;
+                let svg_size = self.svg_sizes.get(&key.id()).copied();
+                writer.insert(
+                    key,
+                    &texture_with_svg_size(&source, self.tier, class, role, self.skip, svg_size)?,
+                )
+            }
+            Task::TextureBytes(key, ref texture) => writer.insert(key, texture.as_ref()),
+            Task::Material(key, class) => {
+                let material =
+                    install.resource(&job.path, |r| super::materials::read(r, self, class))?;
+                writer.insert(key, &material)
+            }
+        }
+    }
+}
+
+trait Sink {
+    fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()>;
+}
+impl Sink for Writer {
+    fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()> {
+        Ok(Writer::insert(self, key, value)?)
+    }
+}
+struct Inspect {
+    tier: Tier,
+    refs: Vec<Id>,
+}
+impl Sink for Inspect {
+    fn insert<T: Asset>(&mut self, _: Link<T>, value: &T) -> Result<()> {
+        self.refs = value.inspect(self.tier)?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Audit {
+    rows: BTreeMap<Id, (String, Option<String>)>,
+}
+impl Audit {
+    pub fn issue<T: Asset>(&self, key: Link<T>) -> Result<Option<String>> {
+        Ok(self.rows.get(&key.id()).ok_or(Error::Dependency)?.1.clone())
+    }
+    pub fn rows(&self) -> impl Iterator<Item = (Kind, &str, Option<&str>)> {
+        self.rows
+            .iter()
+            .map(|(id, (path, issue))| (id.kind(), path.as_str(), issue.as_deref()))
+    }
+}

@@ -24,7 +24,7 @@ impl Drop for Scratch {
 fn cache_cannot_publish_partial_or_mixed_data_and_repairs_a_corrupt_shard() {
     let root = Scratch::new("cache");
     let cache = Cache::new(&root.0);
-    let id = Identity::new([1; 32], [2; 32], Tier::Bc);
+    let id = Identity::new([9; 32], [1; 32], [2; 32], Tier::Bc);
     assert!(cache.open(id).unwrap().is_none());
     let mut writer = Writer::new(id, 8).unwrap();
     let a = Link::from_digest([1; 16]);
@@ -56,7 +56,7 @@ fn cache_cannot_publish_partial_or_mixed_data_and_repairs_a_corrupt_shard() {
     let pack = cache.store(id, &bytes).unwrap();
     assert!(
         cache
-            .open(Identity::new([1; 32], [2; 32], Tier::Astc))
+            .open(Identity::new([9; 32], [1; 32], [2; 32], Tier::Astc))
             .unwrap()
             .is_none()
     );
@@ -85,7 +85,7 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
     use gemdota2_assets::{AbilitySpecials, DefaultKeymap, Descriptor, HudArt, ShopCatalog};
     let root = Scratch::new("descriptor");
     let cache = Cache::new(&root.0);
-    let id = Identity::new([5; 32], [6; 32], Tier::Bc);
+    let id = Identity::new([9; 32], [5; 32], [6; 32], Tier::Bc);
     let mut writer = Writer::new(id, 64).unwrap();
     let link = Link::from_digest([9; 16]);
     writer
@@ -143,21 +143,4 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
     stale.graph[0] ^= 0xff;
     cache.store_descriptor(&stale).unwrap();
     assert!(matches!(cache.open_descriptor(), Err(Error::Stale)));
-}
-
-#[cfg(feature = "cook")]
-#[test]
-fn full_digest_covers_nested_payloads_and_is_independent_of_install_location() {
-    use gemdota2_assets::cook::install_digest;
-    let a = Scratch::new("a");
-    let b = Scratch::new("b");
-    for root in [&a.0, &b.0] {
-        fs::write(root.join("steam.inf"), "ClientVersion=6997").unwrap();
-        fs::create_dir(root.join("maps")).unwrap();
-        fs::write(root.join("maps/test.vpk"), [1, 2, 3]).unwrap();
-    }
-    let expected = install_digest(&a.0).unwrap();
-    assert_eq!(expected, install_digest(&b.0).unwrap());
-    fs::write(b.0.join("maps/test.vpk"), [1, 2, 4]).unwrap();
-    assert_ne!(expected, install_digest(&b.0).unwrap());
 }

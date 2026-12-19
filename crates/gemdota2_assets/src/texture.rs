@@ -34,23 +34,39 @@ impl Format {
             _ => Tier::Bc,
         }
     }
-    pub(crate) fn storage(self, extent: [u32; 2]) -> [u32; 2] {
+    #[must_use]
+    pub fn storage(self, extent: [u32; 2]) -> [u32; 2] {
         extent.map(|v| v.next_multiple_of(self.block()))
     }
 }
 
+/// Validated constructor arguments for [`Texture::new`].
+#[derive(Debug)]
+pub struct TextureParts {
+    pub format: Format,
+    pub packing: Packing,
+    pub srgb: bool,
+    pub extent: [u32; 2],
+    pub display: [u32; 2],
+    pub layers: u16,
+    pub cube: bool,
+    pub volume: bool,
+    pub levels: Vec<Vec<u8>>,
+    pub sequences: Vec<Sequence>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Texture {
-    pub(crate) format: Format,
-    pub(crate) packing: Packing,
-    pub(crate) srgb: bool,
-    pub(crate) extent: [u32; 2],
-    pub(crate) display: [u32; 2],
-    pub(crate) layers: u16,
-    pub(crate) cube: bool,
-    pub(crate) volume: bool,
-    pub(crate) levels: Vec<Vec<u8>>,
-    pub(crate) sequences: Vec<Sequence>,
+    format: Format,
+    packing: Packing,
+    srgb: bool,
+    extent: [u32; 2],
+    display: [u32; 2],
+    layers: u16,
+    cube: bool,
+    volume: bool,
+    levels: Vec<Vec<u8>>,
+    sequences: Vec<Sequence>,
 }
 wire!(Texture {
     format,
@@ -66,6 +82,25 @@ wire!(Texture {
 });
 
 impl Texture {
+    /// Construct a validated GPU texture, checking tier/transfer rules, dimensions,
+    /// mip lengths, and sprite sheet bounds at creation time.
+    pub fn new(parts: TextureParts) -> Result<Self> {
+        let texture = Self {
+            format: parts.format,
+            packing: parts.packing,
+            srgb: parts.srgb,
+            extent: parts.extent,
+            display: parts.display,
+            layers: parts.layers,
+            cube: parts.cube,
+            volume: parts.volume,
+            levels: parts.levels,
+            sequences: parts.sequences,
+        };
+        texture.validate(texture.format.tier())?;
+        Ok(texture)
+    }
+
     pub fn format(&self) -> Format {
         self.format
     }

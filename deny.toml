@@ -1,0 +1,44 @@
+# cargo deny check: known vulnerabilities, licenses and where crates come from.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # Transitive build-time proc macro (paste) via texture2ddecoder (cooker-only) and heatel:
+    # runs only at build time on the crate's own source; never sees untrusted input.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained build-time proc macro (paste) of texture2ddecoder; no input reaches it" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+# The workspace's own crates depend on each other by path.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

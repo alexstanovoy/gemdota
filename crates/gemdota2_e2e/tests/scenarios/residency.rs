@@ -5,10 +5,8 @@
 //! long-lived UI particle simulation, and full-map bucket budgets.
 
 use dotaoss_proto::{AbilitySlot, HeroId, Team, Vec2};
-use gemdota2_assets::{
-    Cache,
-    cook::{inspect_replay, options_from_replay},
-};
+use gemdota2_assets::Cache;
+use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_draw::{
     Delta, Gradient, GradientStop, Overlay, OverlayPageId, Page, PageFormat, Quad, QuadIndex,
     Sample,

@@ -1,0 +1,977 @@
+//! Automatic transitive Panorama closure walker spanning all mounted VPK layers
+//! (`overlay -> dota -> core`). Replaces manual layout/stylesheet lists with
+//! checked-in dynamic-root and tag-classification tables where every unclassified
+//! tag and every missing layout, stylesheet, or image is a hard cook error.
+use super::{Install, Plan, install::compiled};
+use crate::{Error, Result};
+use gemdota2_assets::NamedPath;
+use heatel::{
+    Budget, Resource,
+    panorama::{Layout, Panel, SourceKind, layout_from_resource, read_style, source_from_resource},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_CLOSURE_LAYOUTS: usize = 4096;
+const MAX_CLOSURE_STYLESHEETS: usize = 8192;
+const MAX_SVG_DIM: u32 = 2048;
+
+/// Minimal static screen roots; everything referenced inside them (including
+/// `<DOTAHudPreGame>` inside `<DOTAHud>`) is discovered transitively.
+pub const STATIC_ROOTS: &[&str] = &["DOTAHud", "PopupSettingsReborn", "DOTADashboard"];
+
+/// Core engine and path-addressed dynamic roots whose layouts live in `core` or
+/// cannot be reached solely by walking custom child tags from `STATIC_ROOTS`.
+pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
+    (
+        "panorama/layout/tooltips/tooltip_base.vxml_c",
+        "core tooltip frame",
+    ),
+    (
+        "panorama/layout/tooltips/tooltip_text.vxml_c",
+        "core UIShowTextTooltip body",
+    ),
+    (
+        "panorama/layout/tooltips/tooltip_title_text.vxml_c",
+        "core UIShowTitleTextTooltip body",
+    ),
+    (
+        "panorama/layout/tooltips/tooltip_title_image_text.vxml_c",
+        "core UIShowTitleImageTextTooltip body",
+    ),
+    (
+        "panorama/layout/popups/popup_manager.vxml_c",
+        "core PopupManager",
+    ),
+    (
+        "panorama/layout/context_menus/context_menu_base.vxml_c",
+        "core ContextMenuBase",
+    ),
+    (
+        "panorama/layout/hud/dota_hud_stat_branch.vxml_c",
+        "HUD StatBranchDrawer child",
+    ),
+    (
+        "panorama/layout/selection_box.vxml_c",
+        "RTS drag-selection marquee box",
+    ),
+    (
+        "panorama/layout/dashboard_background_default.vxml_c",
+        "Dashboard default background",
+    ),
+];
+
+/// Dynamically spawned C++ roots (C++-populated container rows, tooltips,
+/// context menus, toasts, and dashboard pages) not directly referenced as XML
+/// child tags inside `STATIC_ROOTS`.
+pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
+    // C++-filled HUD & Draft containers
+    ("DOTATopBarPlayer", "C++ child of DOTATopBar"),
+    (
+        "DOTAAbilityPanel",
+        "C++ child of DOTAAbilityList & DOTAInventory",
+    ),
+    ("DOTABuff", "C++ child of DOTABuffList"),
+    ("DOTAShopItem", "C++ child of DOTAHUDShop / DOTAQuickBuy"),
+    ("DOTAShopItemCombines", "C++ child of DOTAHUDShop"),
+    ("DOTAScoreboardPlayer", "C++ child of DOTAScoreboard"),
+    ("DOTACombatEventRow", "C++ child of DOTACombatEvents"),
+    ("DOTAGameEnd", "C++ child of GameEndContainer"),
+    ("DOTAHeroGridNew", "PreGame & Dashboard hero grid"),
+    ("DOTAHeroInspect", "PreGame & Dashboard hero inspect"),
+    ("DOTASimpleHeroDescription", "PreGame hero description"),
+    (
+        "DOTAHudHeroPickingPlayer",
+        "C++ child of PreGame team headers",
+    ),
+    (
+        "DOTAHeroPickingCaptainsModePicksBans",
+        "PreGame Captains Mode draft panel",
+    ),
+    ("DOTAHeroPickingMinimap", "PreGame lane minimap"),
+    ("DOTAHeroPickingTeamComposition", "PreGame team composition"),
+    // C++-spawned HUD tooltips
+    ("DOTATooltipAbility", "ability & item hover tooltip"),
+    (
+        "DOTAAbilityDetails",
+        "child details inside DOTATooltipAbility",
+    ),
+    ("DOTATooltipBuff", "buff/debuff hover tooltip"),
+    ("DOTATooltipGold", "gold & buyback hover tooltip"),
+    ("DOTATooltipGlyph", "glyph hover tooltip"),
+    ("DOTATooltipRadar", "scan/radar hover tooltip"),
+    ("DOTATooltipUnitDamageArmor", "portrait/stats hover tooltip"),
+    (
+        "DOTATooltipAghsStatus",
+        "Aghanim scepter/shard hover tooltip",
+    ),
+    ("DOTATooltipInnate", "innate ability hover tooltip"),
+    ("DOTATooltipStatBranch", "talent branch hover tooltip"),
+    ("DOTATooltipRoshanTimer", "Roshan timer hover tooltip"),
+    ("DOTATooltipTormentorTimer", "Tormentor timer hover tooltip"),
+    (
+        "DOTATooltipTopBarUltimate",
+        "top bar ultimate hover tooltip",
+    ),
+    ("DOTATooltipRune", "rune hover tooltip"),
+    ("DOTATooltipHeroAttribute", "hero attribute hover tooltip"),
+    (
+        "DOTATooltipHeroAllAttributes",
+        "universal attribute hover tooltip",
+    ),
+    ("DOTATooltipUnitBounty", "unit bounty hover tooltip"),
+    ("DOTATooltipHeroXPRange", "hero XP hover tooltip"),
+    ("DOTATooltipNeutralItem", "neutral item hover tooltip"),
+    // C++-spawned context menus & toasts
+    ("DOTACourierContextMenu", "courier right-click context menu"),
+    (
+        "DOTAContextMenuInventoryItem",
+        "inventory item right-click context menu",
+    ),
+    (
+        "DOTAContextMenuShopItem",
+        "shop item right-click context menu",
+    ),
+    (
+        "DOTACourierLeftFountainToast",
+        "courier left fountain toast",
+    ),
+    (
+        "DOTASpecCourierKilledToast",
+        "spectator courier killed toast",
+    ),
+    // Dashboard & Lobby dynamic pages/rows
+    (
+        "DOTAProfileBattleStatsPage",
+        "Dashboard profile dock source",
+    ),
+    ("DOTAAvatarImage", "Dashboard & lobby avatar image"),
+    ("DOTALobbyBrowser", "Lobbies browser page"),
+    ("DOTALobbyBrowserInstance", "Lobbies browser row"),
+    ("DOTALobby", "Lobby room page"),
+    ("DOTALobbyPlayerRow", "Lobby room player row"),
+];
+
+/// Checked-in tag -> layout path aliases for tags whose compiled layout has a
+/// different root element name, styles-only layout, or runtime-chosen variants.
+pub const ALIAS_TAGS: &[(&str, &str)] = &[
+    (
+        "DOTAChatWheel",
+        "panorama/layout/hud/dota_hud_chat_wheel.vxml_c",
+    ),
+    (
+        "DOTAHudVersusScene",
+        "panorama/layout/hud/versus/dota_hud_versus_scene_default.vxml_c",
+    ),
+    (
+        "DOTAPurchaseButton",
+        "panorama/layout/controls/control_purchase_button.vxml_c",
+    ),
+    ("DOTAScenePanel", "panorama/layout/scene_panel.vxml_c"),
+    (
+        "DOTATooltipNeutralItem",
+        "panorama/layout/tooltips/tooltip_neutral_item.vxml_c",
+    ),
+    (
+        "DOTAWagering",
+        "panorama/layout/battle_pass/international2022/dota_hud_wagering.vxml_c",
+    ),
+];
+
+/// Core Panorama engine panel types (built into Panorama, no standalone layout
+/// required when referenced as a child tag). Keep sorted alphabetically.
+pub const CORE_TAGS: &[&str] = &[
+    "AsyncDataPanel",
+    "Button",
+    "Carousel",
+    "CircularProgressBar",
+    "Countdown",
+    "DelayLoadList",
+    "DropDown",
+    "DropDownMenu",
+    "EdgeScroller",
+    "HorizontalScrollBar",
+    "Image",
+    "Label",
+    "MovieCaptions",
+    "MoviePanel",
+    "PageManager",
+    "Panel",
+    "ProgressBar",
+    "ProgressBarWithMiddle",
+    "RadioButton",
+    "RangeSlider",
+    "Slider",
+    "SlottedSlider",
+    "SplitLabel",
+    "TabButton",
+    "TabContents",
+    "TextButton",
+    "TextEntry",
+    "TextRun",
+    "ToastManager",
+    "ToggleButton",
+    "TooltipContents",
+    "UICanvas",
+    "VerticalScrollBar",
+];
+
+/// Native C++ client widgets that have no standalone `.vxml_c` panel template
+/// (each verified as a registered class name in Dota 7.42a build 7029 `libclient.so`).
+/// Keep sorted alphabetically.
+pub const NATIVE_TAGS: &[&str] = &[
+    "DOTAAbilityButton",
+    "DOTAAbilityDetailsV2",
+    "DOTAAbilityImage",
+    "DOTABattleReportWidgetSmall",
+    "DOTAChatLinesContainer",
+    "DOTACoachRatingBadge",
+    "DOTACoachRatingIcon",
+    "DOTACoachRatingProgress",
+    "DOTAContextMenuManager",
+    "DOTACustomUIRoot",
+    "DOTADashboardPopupManager",
+    "DOTAEmoticon",
+    "DOTAEventCrestImage",
+    "DOTAFeedTimestamp",
+    "DOTAGridlines",
+    "DOTAGuildImage",
+    "DOTAHUDHeroHealthBars",
+    "DOTAHUDHeroIndicators",
+    "DOTAHUDShopTextEntry",
+    "DOTAHealthManaTicks",
+    "DOTAHeroCardList",
+    "DOTAHeroHealthBarTicks",
+    "DOTAHeroImage",
+    "DOTAHeroMovie",
+    "DOTAHeroPickingCaptainsModeHeroPickOption",
+    "DOTAHeroPickingCaptainsModeHeroSlot",
+    "DOTAHeroPortrait",
+    "DOTAHotkey",
+    "DOTAItemImage",
+    "DOTALeagueImage",
+    "DOTAMinimap",
+    "DOTAMultiUnitCanvas",
+    "DOTAParticleScenePanel",
+    "DOTAPlayerImage",
+    "DOTAPortraitStatsClickRegion",
+    "DOTAPreGameInventoryItem",
+    "DOTAPreGameTeamItem",
+    "DOTAQueryUnitGuts",
+    "DOTAQueryUnitPortraitContainer",
+    "DOTAScenePanel",
+    "DOTASettingsCheckbox",
+    "DOTASettingsEnumDropDown",
+    "DOTASharedContentItem",
+    "DOTASpectatorGameStatsPlayerRow",
+    "DOTATeamCheersButton",
+    "DOTATeamImage",
+    "DOTATooltipManager",
+    "DOTATrophyImage",
+    "DOTAUGCImage",
+    "DOTAUnitHeroBadge",
+    "DOTAUserName",
+    "DOTAUserRichPresence",
+    "DOTAViolator",
+    "DOTAVoiceChatCaption",
+    "DOTAVoiceChatPlayer",
+    "EconItemImage",
+    "PopupSettingsRebornNavigationContainer",
+    "PopupSettingsRebornSettingsBody",
+];
+
+/// Stock Dota images referenced exclusively by gemdota's custom dashboard menu
+/// pages (`crates/gemdota2_ui/assets/menu/*`), not by stock Dota layouts.
+pub const CUSTOM_MENU_IMAGE_PATHS: &[&str] = &[
+    "panorama/images/textures/playtabbg_bots_psd.vtex_c",
+    "panorama/images/textures/playtabbg_normal_psd.vtex_c",
+    "panorama/images/textures/playtabbg_1v1_psd.vtex_c",
+    "panorama/images/textures/playtabbg_ranked_psd.vtex_c",
+    "panorama/images/backgrounds/background_play_button_2x_png.vtex_c",
+    "panorama/images/control_icons/24px/caret_down.vsvg_c",
+    "panorama/images/control_icons/x_close_grey_psd.vtex_c",
+    "panorama/images/masks/softedge_box_png.vtex_c",
+    "panorama/images/textures/miniprofile_rock_psd.vtex_c",
+    "panorama/images/textures/miniprofile_rock_darker_psd.vtex_c",
+    "panorama/images/custom_game/empty_slot_avatar_png.vtex_c",
+];
+
+/// Stock Dota 7029 world-space overhead healthbar art used natively by
+/// `CDotaHealthBarsLayerRenderer` (`healthbar_sheet.vtex_c` + notched creep SVGs).
+pub const WORLD_HEALTHBAR_IMAGE_PATHS: &[(&str, Option<[u32; 2]>)] = &[
+    (
+        gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH,
+        Some([84, 14]),
+    ),
+    (
+        gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH,
+        Some([84, 14]),
+    ),
+    (
+        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
+        None,
+    ),
+];
+
+/// Stock Dota 7029 HUD buff & innate spellicon paths (`pak01_dir.vpk`) used for map-rule buffs
+/// (fountain aura, tower protection, backdoor protection, Glyph, outpost guard) and innate fallback.
+pub const HUD_BUFF_ICON_PATHS: &[&str] = &[
+    gemdota2_assets::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH,
+    gemdota2_assets::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
+    gemdota2_assets::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH,
+    gemdota2_assets::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH,
+    gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH,
+    gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagClass<'a> {
+    Layout(&'a str),
+    Native,
+    Core,
+}
+
+/// Complete, verified Panorama dependency closure cooked from `STATIC_ROOTS` +
+/// `DYNAMIC_ROOT_PATHS` + `DYNAMIC_ROOT_TAGS`.
+#[derive(Clone, Debug)]
+pub struct PanoramaClosure {
+    pub layouts: Vec<String>,
+    pub manifest: Vec<NamedPath>,
+    pub stylesheets: Vec<String>,
+    /// Normalized compiled image path -> max XML SVG rasterization size (if any).
+    pub images: BTreeMap<String, Option<[u32; 2]>>,
+    pub observed_tags: BTreeSet<String>,
+    pub font_defines: BTreeMap<String, String>,
+}
+
+struct ParsedLayout {
+    layout: Layout,
+    images: Vec<heatel::panorama::ImageRef>,
+}
+
+impl PanoramaClosure {
+    /// Walk every Panorama layout, stylesheet, compiled image table, XML image
+    /// `src`, and child custom tag transitively across `overlay -> dota -> core`.
+    pub fn walk(install: &Install) -> Result<Self> {
+        let mut by_root: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut parsed: BTreeMap<String, ParsedLayout> = BTreeMap::new();
+
+        for entry in install.all_entries() {
+            if entry.ext() != "vxml_c" || !entry.dir().starts_with("panorama/layout") {
+                continue;
+            }
+            let path = entry.path();
+            let bytes = install.read(&path)?;
+            let resource = Resource::parse(&bytes)?;
+            let mut layout_budget = Budget::new(64 << 20);
+            let layout = layout_from_resource(&resource, &mut layout_budget)?;
+            let mut source_budget = Budget::new(64 << 20);
+            let images = source_from_resource(&resource, SourceKind::Layout, &mut source_budget)
+                .map(|src| src.images)
+                .unwrap_or_default();
+            if let Some(root) = &layout.root {
+                by_root
+                    .entry(root.kind.clone())
+                    .or_default()
+                    .push(path.clone());
+            }
+            parsed.insert(path, ParsedLayout { layout, images });
+        }
+
+        let mut alias_map: BTreeMap<&str, &str> = BTreeMap::new();
+        for &(tag, path) in ALIAS_TAGS {
+            alias_map.insert(tag, path);
+        }
+
+        let resolve_auto = |tag: &str| -> Option<String> {
+            // Core generic containers (`Panel`, `TooltipContents`) appear as root
+            // of many unrelated files; never auto-map them by root element.
+            if matches!(tag, "Panel" | "TooltipContents") {
+                return None;
+            }
+            let paths = by_root.get(tag)?;
+            if paths.len() == 1 {
+                return Some(paths[0].clone());
+            }
+            let mut preferred: Vec<&String> = paths
+                .iter()
+                .filter(|path| {
+                    let file = path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end_matches(".vxml_c");
+                    let key = file.replace('_', "");
+                    key.eq_ignore_ascii_case(tag)
+                        || key.eq_ignore_ascii_case(tag.strip_prefix("DOTA").unwrap_or(tag))
+                })
+                .collect();
+            (preferred.len() == 1).then(|| preferred.pop().expect("single match").clone())
+        };
+
+        let classify_tag = |tag: &str| -> Option<Result<Option<String>>> {
+            if let Some(&alias_path) = alias_map.get(tag) {
+                return Some(Ok(Some(alias_path.to_owned())));
+            }
+            // Core Panorama engine tags never auto-resolve to arbitrary `.vxml_c` files
+            // that happen to use a core tag (like `<Panel>` or `<Button>`) as their root.
+            if CORE_TAGS.binary_search(&tag).is_ok() {
+                return Some(Ok(None));
+            }
+            if let Some(path) = resolve_auto(tag) {
+                return Some(Ok(Some(path)));
+            }
+            if NATIVE_TAGS.binary_search(&tag).is_ok() {
+                return Some(Ok(None));
+            }
+            None
+        };
+
+        let mut layout_queue: Vec<(String, String)> = Vec::new();
+        let mut manifest_map: BTreeMap<String, String> = BTreeMap::new();
+
+        for &root_tag in STATIC_ROOTS {
+            let path = match classify_tag(root_tag) {
+                Some(Ok(Some(path))) => path,
+                _ => {
+                    return Err(Error::MissingPanorama {
+                        path: root_tag.to_owned(),
+                        origin: "STATIC_ROOTS".into(),
+                    });
+                }
+            };
+            manifest_map.insert(root_tag.to_owned(), path.clone());
+            layout_queue.push((path, "STATIC_ROOTS".into()));
+        }
+
+        for &(path, reason) in DYNAMIC_ROOT_PATHS {
+            if !parsed.contains_key(path) {
+                return Err(Error::MissingPanorama {
+                    path: path.to_owned(),
+                    origin: format!("DYNAMIC_ROOT_PATHS ({reason})"),
+                });
+            }
+            layout_queue.push((path.to_owned(), format!("DYNAMIC_ROOT_PATHS ({reason})")));
+        }
+
+        for &(tag, reason) in DYNAMIC_ROOT_TAGS {
+            let path = match classify_tag(tag) {
+                Some(Ok(Some(path))) => path,
+                _ => {
+                    return Err(Error::MissingPanorama {
+                        path: tag.to_owned(),
+                        origin: format!("DYNAMIC_ROOT_TAGS ({reason})"),
+                    });
+                }
+            };
+            manifest_map.insert(tag.to_owned(), path.clone());
+            layout_queue.push((path, format!("DYNAMIC_ROOT_TAGS ({reason})")));
+        }
+
+        let mut visited_layouts = BTreeSet::new();
+        let mut style_queue: BTreeMap<String, String> = BTreeMap::new();
+        let mut image_origins: BTreeMap<String, String> = BTreeMap::new();
+        let mut svg_sizes: BTreeMap<String, [u32; 2]> = BTreeMap::new();
+        let mut observed_tags = BTreeSet::new();
+
+        while let Some((path, origin)) = layout_queue.pop() {
+            if !visited_layouts.insert(path.clone()) {
+                continue;
+            }
+            if visited_layouts.len() > MAX_CLOSURE_LAYOUTS {
+                return Err(Error::Limit("Panorama layout closure"));
+            }
+            let Some(entry) = parsed.get(&path) else {
+                return Err(Error::MissingPanorama { path, origin });
+            };
+            if let Some(root) = &entry.layout.root
+                && CORE_TAGS.binary_search(&root.kind.as_str()).is_err()
+            {
+                manifest_map
+                    .entry(root.kind.clone())
+                    .or_insert_with(|| path.clone());
+            }
+            for include in &entry.layout.styles {
+                let st_path = normalize_stylesheet_path(&include.path);
+                style_queue.entry(st_path).or_insert_with(|| path.clone());
+            }
+            for image in &entry.images {
+                if let Some(norm) = normalize_image_path(&image.path) {
+                    image_origins
+                        .entry(norm.clone())
+                        .or_insert_with(|| path.clone());
+                    if norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0 {
+                        record_svg_size(
+                            &mut svg_sizes,
+                            &norm,
+                            [u32::from(image.width), u32::from(image.height)],
+                        );
+                    }
+                }
+            }
+
+            let mut panels: Vec<&Panel> = entry
+                .layout
+                .root
+                .iter()
+                .chain(entry.layout.snippets.iter().map(|s| &s.panel))
+                .collect();
+            while let Some(panel) = panels.pop() {
+                observed_tags.insert(panel.kind.clone());
+                if let Some(raw_src) = panel.attr("src")
+                    && !raw_src.is_empty()
+                    && !raw_src.contains('{')
+                    && let Some(norm) = normalize_image_path(raw_src)
+                {
+                    image_origins
+                        .entry(norm.clone())
+                        .or_insert_with(|| path.clone());
+                    if norm.ends_with(".vsvg_c")
+                        && let Some(dims) = parse_xml_svg_size(
+                            panel.attr("texturewidth"),
+                            panel.attr("textureheight"),
+                        )
+                    {
+                        record_svg_size(&mut svg_sizes, &norm, dims);
+                    }
+                }
+                match classify_tag(&panel.kind) {
+                    Some(Ok(Some(child_layout))) => {
+                        manifest_map
+                            .entry(panel.kind.clone())
+                            .or_insert_with(|| child_layout.clone());
+                        if !visited_layouts.contains(&child_layout) {
+                            layout_queue.push((child_layout, path.clone()));
+                        }
+                    }
+                    Some(Ok(None)) => {}
+                    Some(Err(err)) => return Err(err),
+                    None => {
+                        return Err(Error::UnclassifiedTag {
+                            tag: panel.kind.clone(),
+                            origin: path.clone(),
+                        });
+                    }
+                }
+                panels.extend(&panel.children);
+            }
+        }
+
+        // Walk stylesheets transitively (`@import` + CSS image table + font @defines).
+        let mut visited_styles = BTreeSet::new();
+        let mut font_defines = BTreeMap::new();
+        while let Some((st_path, origin)) = style_queue.pop_first() {
+            if !visited_styles.insert(st_path.clone()) {
+                continue;
+            }
+            if visited_styles.len() > MAX_CLOSURE_STYLESHEETS {
+                return Err(Error::Limit("Panorama stylesheet closure"));
+            }
+            if !install.contains(&st_path) {
+                return Err(Error::MissingPanorama {
+                    path: st_path,
+                    origin,
+                });
+            }
+            let bytes = install.read(&st_path)?;
+            let css = read_style(&bytes)?;
+            for imp in &css.imports {
+                let target = normalize_stylesheet_path(imp);
+                if !visited_styles.contains(&target) {
+                    style_queue.entry(target).or_insert_with(|| st_path.clone());
+                }
+            }
+            for def in &css.defines {
+                if def.name.to_ascii_lowercase().contains("font") {
+                    font_defines.insert(def.name.clone(), def.value.clone());
+                }
+            }
+            for image in &css.images {
+                if let Some(norm) = normalize_image_path(&image.path) {
+                    image_origins
+                        .entry(norm.clone())
+                        .or_insert_with(|| st_path.clone());
+                    if norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0 {
+                        record_svg_size(
+                            &mut svg_sizes,
+                            &norm,
+                            [u32::from(image.width), u32::from(image.height)],
+                        );
+                    }
+                }
+            }
+        }
+
+        // Include custom gemdota menu images and native world healthbar art, failing loudly on ANY missing image.
+        for &path in CUSTOM_MENU_IMAGE_PATHS {
+            image_origins
+                .entry(path.to_owned())
+                .or_insert_with(|| "CUSTOM_MENU_IMAGE_PATHS".into());
+        }
+        for &(path, svg_dims) in WORLD_HEALTHBAR_IMAGE_PATHS {
+            image_origins
+                .entry(path.to_owned())
+                .or_insert_with(|| "WORLD_HEALTHBAR_IMAGE_PATHS".into());
+            if let Some(dims) = svg_dims {
+                record_svg_size(&mut svg_sizes, path, dims);
+            }
+        }
+        for &path in HUD_BUFF_ICON_PATHS {
+            image_origins
+                .entry(path.to_owned())
+                .or_insert_with(|| "HUD_BUFF_ICON_PATHS".into());
+        }
+
+        let mut images = BTreeMap::new();
+        for (img_path, origin) in image_origins {
+            if !install.contains(&img_path) {
+                return Err(Error::MissingPanorama {
+                    path: img_path,
+                    origin,
+                });
+            }
+            let size = svg_sizes.get(&img_path).copied();
+            images.insert(img_path, size);
+        }
+
+        let manifest = manifest_map
+            .into_iter()
+            .map(|(name, path)| NamedPath { name, path })
+            .collect();
+
+        Ok(Self {
+            layouts: visited_layouts.into_iter().collect(),
+            manifest,
+            stylesheets: visited_styles.into_iter().collect(),
+            images,
+            observed_tags,
+            font_defines,
+        })
+    }
+
+    /// Schedule every layout, stylesheet, and image (with SVG target sizing) onto `plan`.
+    pub fn schedule(&self, plan: &mut Plan) -> Result<()> {
+        for path in &self.layouts {
+            plan.source_panorama(path)?;
+        }
+        for path in &self.stylesheets {
+            plan.source_panorama(path)?;
+        }
+        for (path, &svg_size) in &self.images {
+            plan.image_sized(path, svg_size)?;
+        }
+        Ok(())
+    }
+}
+
+fn record_svg_size(map: &mut BTreeMap<String, [u32; 2]>, path: &str, dims: [u32; 2]) {
+    let clamped = [dims[0].min(MAX_SVG_DIM), dims[1].min(MAX_SVG_DIM)];
+    if clamped[0] == 0 || clamped[1] == 0 {
+        return;
+    }
+    map.entry(path.to_owned())
+        .and_modify(|cur| {
+            cur[0] = cur[0].max(clamped[0]);
+            cur[1] = cur[1].max(clamped[1]);
+        })
+        .or_insert(clamped);
+}
+
+fn parse_xml_svg_size(w: Option<&str>, h: Option<&str>) -> Option<[u32; 2]> {
+    let parse_dim = |s: &str| {
+        s.trim()
+            .strip_suffix("px")
+            .unwrap_or(s.trim())
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| v > 0 && v <= MAX_SVG_DIM)
+    };
+    match (w.and_then(parse_dim), h.and_then(parse_dim)) {
+        (Some(w), Some(h)) => Some([w, h]),
+        (Some(w), None) => Some([w, w]),
+        (None, Some(h)) => Some([h, h]),
+        (None, None) => None,
+    }
+}
+
+fn normalize_stylesheet_path(uri: &str) -> String {
+    let path = uri
+        .trim()
+        .strip_prefix("s2r://")
+        .or_else(|| uri.trim().strip_prefix("file://"))
+        .unwrap_or(uri.trim())
+        .replacen("{styles}/", "panorama/styles/", 1)
+        .replacen("{resources}/", "panorama/", 1)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if let Some(base) = path.strip_suffix(".css") {
+        format!("{base}.vcss_c")
+    } else {
+        compiled(&path)
+    }
+}
+
+fn normalize_image_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("panel://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        return None;
+    }
+    let path = trimmed
+        .strip_prefix("s2r://")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed)
+        .replacen("{images}/", "panorama/images/", 1)
+        .replacen("{resources}/", "panorama/", 1)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let stem = path.strip_suffix("_c").unwrap_or(&path);
+    let converted = match stem.rsplit_once('.') {
+        Some((base, ext @ ("png" | "psd" | "tga" | "jpg"))) => format!("{base}_{ext}.vtex"),
+        _ => stem.to_owned(),
+    };
+    if converted.ends_with(".vtex") || converted.ends_with(".vsvg") || converted.ends_with(".vmat")
+    {
+        Some(format!("{converted}_c"))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn open_full_install() -> (PathBuf, Install) {
+        let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR"));
+        let core_dir = dota_dir.parent().expect("dota parent").join("core");
+        let install = Install::open(&dota_dir)
+            .expect("open dota VPK")
+            .with_core(&core_dir)
+            .expect("open core VPK")
+            .overlay("maps/dota.vpk")
+            .expect("overlay dota map VPK");
+        (dota_dir, install)
+    }
+
+    #[test]
+    fn tag_tables_are_sorted_and_disjoint() {
+        assert!(
+            CORE_TAGS.windows(2).all(|w| w[0] < w[1]),
+            "CORE_TAGS sorted"
+        );
+        assert!(
+            NATIVE_TAGS.windows(2).all(|w| w[0] < w[1]),
+            "NATIVE_TAGS sorted"
+        );
+        for &tag in CORE_TAGS {
+            assert!(
+                NATIVE_TAGS.binary_search(&tag).is_err(),
+                "{tag} appears in both CORE_TAGS and NATIVE_TAGS"
+            );
+        }
+    }
+
+    #[test]
+    fn closure_classifies_all_tags_has_zero_missing_and_sizes_courier_svgs() {
+        let (_, install) = open_full_install();
+        let closure = PanoramaClosure::walk(&install).expect("full Panorama closure");
+        assert!(
+            closure.layouts.len() >= 250,
+            "expected full transitive closure (>=250 layouts), got {}",
+            closure.layouts.len()
+        );
+        assert!(
+            closure.stylesheets.len() >= 250,
+            "expected full stylesheet closure, got {}",
+            closure.stylesheets.len()
+        );
+        assert!(
+            closure.images.len() >= 1400,
+            "expected full image closure, got {}",
+            closure.images.len()
+        );
+        // Core VPK layouts must be present without any manual EXTRA_LAYOUT_PATHS.
+        for required in [
+            "panorama/layout/tooltips/tooltip_base.vxml_c",
+            "panorama/layout/tooltips/tooltip_text.vxml_c",
+            "panorama/layout/hud/tooltip_unit_damage_armor.vxml_c",
+            "panorama/layout/hud/context_menu_courier.vxml_c",
+            "panorama/layout/hud/dota_hud_str_agi_int.vxml_c",
+            "panorama/layout/hud/dota_hud_pregame.vxml_c",
+            "panorama/layout/popups/popup_settings_reborn.vxml_c",
+        ] {
+            assert!(
+                closure.layouts.iter().any(|p| p == required),
+                "missing expected closure layout {required}"
+            );
+        }
+        // Courier 48px SVG icons must capture XML texturewidth/textureheight.
+        for icon in [
+            "panorama/images/control_icons/24px/couriers.vsvg_c",
+            "panorama/images/control_icons/24px/speed_boost.vsvg_c",
+            "panorama/images/control_icons/24px/armor.vsvg_c",
+            "panorama/images/control_icons/24px/arrow_alt_right.vsvg_c",
+            "panorama/images/hud/reborn/courier_spinner.vsvg_c",
+        ] {
+            assert_eq!(
+                closure.images.get(icon).copied().flatten(),
+                Some([48, 48]),
+                "expected 48x48 SVG target size for {icon}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_declared_native_tag_exists_in_libclient_so() {
+        let (dota_dir, _) = open_full_install();
+        let libclient = dota_dir.join("bin/linuxsteamrt64/libclient.so");
+        if !libclient.is_file() {
+            return;
+        }
+        let bytes = std::fs::read(&libclient).expect("read libclient.so");
+        let mut missing = Vec::new();
+        for &tag in NATIVE_TAGS {
+            let mut needle = Vec::with_capacity(tag.len() + 2);
+            needle.push(0);
+            needle.extend_from_slice(tag.as_bytes());
+            needle.push(0);
+            if !bytes.windows(needle.len()).any(|w| w == needle.as_slice()) {
+                missing.push(tag);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "NATIVE_TAGS entries absent from 7029 libclient.so: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn all_css_define_primary_font_families_resolve_to_cooked_fonts() {
+        let (dota_dir, install) = open_full_install();
+        let closure = PanoramaClosure::walk(&install).expect("closure");
+        // Check every @define font family primary name against cooked font files
+        // in dota/panorama/fonts (*.otf/*.ttf) + core vgui/fonts (*.ttf).
+        let mut cooked_names = BTreeSet::new();
+        for entry in std::fs::read_dir(dota_dir.join("panorama/fonts")).expect("read fonts dir") {
+            let path = entry.expect("font dir entry").path();
+            if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("otf" | "ttf")
+            ) && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                let prefix = stem.split('-').next().unwrap_or(stem).to_ascii_lowercase();
+                cooked_names.insert(prefix);
+            }
+        }
+        if let Some(shared) = install.shared() {
+            for entry in shared.entries() {
+                if entry.dir() == "vgui/fonts" && entry.ext() == "ttf" {
+                    let name = entry.name().to_ascii_lowercase();
+                    cooked_names.insert(name.clone());
+                    if name == "cour" {
+                        cooked_names.insert("courier new".into());
+                    }
+                }
+            }
+        }
+        let mut unresolved = Vec::new();
+        for (define_name, value) in &closure.font_defines {
+            if define_name.to_ascii_lowercase().contains("size") {
+                continue;
+            }
+            let primary = value
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['\'', '"'])
+                .to_ascii_lowercase();
+            if primary.is_empty() {
+                continue;
+            }
+            if !cooked_names.contains(&primary) {
+                unresolved.push((define_name.clone(), primary));
+            }
+        }
+        assert!(
+            unresolved.is_empty(),
+            "CSS @define primary font families unresolved in cooked fonts: {unresolved:?}"
+        );
+    }
+
+    #[test]
+    fn hud_only_cook_has_zero_missing_and_valid_manifest() {
+        let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR"));
+        let mut opts = super::super::CookOptions::for_map(
+            dota_dir,
+            super::super::MapChoice::Dota,
+            super::super::HeroSelection::List(Vec::new()),
+        );
+        opts.include_all_units = false;
+        opts.include_world = false;
+        opts.include_particles = false;
+        opts.include_audio = false;
+        let report = super::super::cook_pack(&opts).expect("cook HUD closure pack");
+        assert!(
+            report.cooked.missing.is_empty(),
+            "HUD cook reported missing entries: {:?}",
+            report.cooked.missing
+        );
+        assert!(
+            report.descriptor.hud_layout_manifest.len() >= 250,
+            "expected full manifest, got {}",
+            report.descriptor.hud_layout_manifest.len()
+        );
+        assert!(
+            report
+                .descriptor
+                .fonts
+                .iter()
+                .any(|f| f.contains("radiancem-regular")),
+            "RadianceM monospaceNumbersFont missing from cooked fonts"
+        );
+        // Verify courier .vsvg icon cooked at 48x48 display/extent.
+        let pack = gemdota2_assets::Pack::open(&report.cooked.bytes.index, report.cooked.identity)
+            .expect("open cooked HUD pack");
+        let courier_link = gemdota2_assets::Link::<gemdota2_assets::Texture>::interface_texture(
+            "panorama/images/control_icons/24px/couriers.vsvg_c",
+        )
+        .expect("courier icon link");
+        let key = pack.key(courier_link).expect("courier icon key in pack");
+        let mut assets = gemdota2_assets::Assets::new(&pack, gemdota2_assets::Epoch::new(1));
+        let req = pack
+            .request(key, assets.epoch())
+            .expect("request courier icon");
+        let comp = pack
+            .decode(req, &report.cooked.bytes.shards[req.ordinal()])
+            .expect("decode courier icon");
+        assets.publish(comp).expect("publish courier icon");
+        let gemdota2_assets::AssetState::Ready(tex) = assets.get(key) else {
+            panic!("courier icon not ready");
+        };
+        assert_eq!(tex.extent(), [48, 48]);
+        assert_eq!(tex.display(), [48, 48]);
+        let stored_bytes: usize = report.cooked.bytes.index.len()
+            + report
+                .cooked
+                .bytes
+                .shards
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>();
+        tracing::info!(
+            entries = report.total_entries,
+            layouts = report.hud_layout_count,
+            manifest = report.descriptor.hud_layout_manifest.len(),
+            fonts = report.font_count,
+            shards = report.shard_count,
+            stored_kib = stored_bytes / 1024,
+            raw_kib = report.raw_bytes / 1024,
+            "HUD closure pack cooked"
+        );
+    }
+}

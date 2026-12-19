@@ -6,7 +6,7 @@ use crate::{
     wire::{Reader, Wire, wire},
 };
 
-pub(crate) const MAX_GROUPS: usize = 4096;
+pub const MAX_GROUPS: usize = 4096;
 
 #[derive(Debug)]
 pub struct Model {

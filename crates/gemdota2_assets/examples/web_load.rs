@@ -48,7 +48,10 @@ impl Loader {
             "etc2" => Tier::Etc2,
             _ => return Err(JsError::new("unknown tier")),
         };
-        let (install, rest) = pins
+        let (cooker, rest) = pins
+            .split_first_chunk()
+            .ok_or_else(|| JsError::new("missing cooker digest"))?;
+        let (install, rest) = rest
             .split_first_chunk()
             .ok_or_else(|| JsError::new("missing install digest"))?;
         let (recipe, bytes) = rest
@@ -56,7 +59,7 @@ impl Loader {
             .ok_or_else(|| JsError::new("missing recipe digest"))?;
         let manifest = Manifest::decode(
             bytes,
-            Identity::new(*install, *recipe, tier),
+            Identity::new(*cooker, *install, *recipe, tier),
             if boot {
                 Budget::FIRST_FRAME
             } else {

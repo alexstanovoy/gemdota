@@ -7,10 +7,8 @@
 //! and published atomically under a per-key cross-process `flock` via a same-filesystem
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.
-use gemdota2_assets::{
-    Cache, Descriptor, Pack,
-    cook::{CookOptions, cook_cache_key_hex, cook_pack},
-};
+use gemdota2_assets::{Cache, Descriptor, Pack};
+use gemdota2_cooker::{CookOptions, cook_cache_key_hex, cook_pack};
 use std::{
     collections::BTreeMap,
     env,
@@ -334,10 +332,8 @@ fn ensure_entry_in(
 
 #[test]
 fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker() {
-    use gemdota2_assets::{
-        COOK_FINGERPRINT, DESCRIPTOR_VERSION, PACK_VERSION, Tier,
-        cook::{HeroSelection, MapChoice, cook_cache_key_with},
-    };
+    use gemdota2_assets::{DESCRIPTOR_VERSION, PACK_VERSION, Tier};
+    use gemdota2_cooker::{COOK_FINGERPRINT, HeroSelection, MapChoice, cook_cache_key_with};
     use gemdota2_testkit::{Expected, expect};
 
     let tmp = env::temp_dir().join(format!(

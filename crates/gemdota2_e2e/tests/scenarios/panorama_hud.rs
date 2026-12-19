@@ -3,7 +3,7 @@
 //! hero portrait, minimap hero markers, pointer hit-testing without 3D click-through,
 //! and real stock Panorama tooltips (Ability, Passive, Item, Buff, Gold, Glyph).
 use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemId, SlotId, Target, Vec2};
-use gemdota2_assets::cook::{inspect_replay, options_from_replay};
+use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{
     Action, Clock, Control, Gesture, Hover, Input, InputRouter, Instant, Perspective, Phase,
     PointerInput, Tick,

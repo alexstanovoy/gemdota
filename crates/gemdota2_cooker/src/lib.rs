@@ -1,0 +1,82 @@
+#![cfg(not(target_arch = "wasm32"))]
+#![deny(clippy::float_arithmetic)]
+#![forbid(unsafe_code)]
+//! Native, offline transformations of installed Dota 2 data into runtime packs.
+
+mod buffers;
+mod cache;
+mod catalog;
+mod cc;
+mod chunks;
+pub mod closure;
+mod cosmetics;
+mod coverage;
+mod deform;
+mod fields;
+mod heightfield;
+mod hud;
+mod install;
+mod materials;
+mod math;
+mod mesh;
+mod models;
+mod panorama;
+mod particle;
+mod plan;
+mod scoped;
+mod sound;
+mod textures;
+mod vertex;
+mod world;
+
+pub use cache::{cook_cache_key, cook_cache_key_hex, cook_cache_key_with};
+pub use catalog::{Catalog, UnitTemplate};
+pub use closure::PanoramaClosure;
+pub use cosmetics::Cosmetics;
+pub use coverage::Coverage;
+pub use hud::{
+    cook_ability_specials, cook_ability_specials_and_fx, cook_keymap, cook_shop_catalog,
+};
+pub use install::{Install, install_digest, mount_digest};
+pub use models::model;
+pub use plan::{Audit, Cooked, Plan};
+pub use scoped::{
+    CookOptions, CookReport, HeroKit, HeroSelection, MapChoice, ReplaySummary,
+    ability_specific_words, all_hero_kits, cook_pack, count_appearances, inspect_replay,
+    options_from_replay,
+};
+pub use textures::texture;
+
+/// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
+pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
+/// Canonical alias for the cooker source/toolchain BLAKE3 fingerprint used in pack cache keys.
+pub const COOK_FINGERPRINT: [u8; 32] = COOKER;
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error(transparent)]
+    Assets(#[from] gemdota2_assets::Error),
+    #[error("asset I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("installed resource: {0}")]
+    Source(#[from] heatel::Error),
+    #[error("import of {path} failed: {source}")]
+    Import { path: String, source: Box<Error> },
+    #[error("unclassified Panorama tag {tag:?} in {origin}")]
+    UnclassifiedTag { tag: String, origin: String },
+    #[error("missing required Panorama asset {path:?} referenced by {origin}")]
+    MissingPanorama { path: String, origin: String },
+    #[error("replay stream: {0}")]
+    Replay(String),
+    #[error("duplicate asset or completion")]
+    Duplicate,
+    #[error("unresolved dependency")]
+    Dependency,
+    #[error("invalid {0}")]
+    Invalid(&'static str),
+    #[error("exceeded {0} limit")]
+    Limit(&'static str),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

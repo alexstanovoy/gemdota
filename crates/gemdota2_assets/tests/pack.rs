@@ -3,7 +3,7 @@ use gemdota2_assets::{
 };
 
 fn identity() -> Identity {
-    Identity::new([1; 32], [2; 32], Tier::Bc)
+    Identity::new([9; 32], [1; 32], [2; 32], Tier::Bc)
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn order_independent_shards_require_the_matching_epoch_and_identity() {
     };
     let bytes = cook([a, b]);
     assert_eq!(bytes, cook([b, a]));
-    let stale = Identity::new([5; 32], [2; 32], Tier::Bc);
+    let stale = Identity::new([9; 32], [5; 32], [2; 32], Tier::Bc);
     let error = Pack::open(&bytes.index, stale).err().unwrap();
     assert!(matches!(error, Error::Identity { .. }));
     assert!(error.to_string().contains(&identity().to_string()));
@@ -81,11 +81,11 @@ fn truncation_corruption_and_unknown_version_are_refused() {
     ));
 }
 
-#[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-mod scenarios;
-
 #[path = "scenarios/cache.rs"]
 mod cache;
+
+#[path = "scenarios/material.rs"]
+mod material;
 
 #[path = "scenarios/web.rs"]
 mod web;

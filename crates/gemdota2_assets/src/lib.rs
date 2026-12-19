@@ -1,13 +1,11 @@
 #![deny(clippy::float_arithmetic)]
 //! Immutable, typed assets for the native and browser clients.
-//! Only the native `cook` feature reads the player's mounted installation.
+//! Offline cooking of installed game data lives in `gemdota2_cooker`.
 #![forbid(unsafe_code)]
 pub mod appearance;
 mod assets;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 mod cache;
-#[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-pub mod cook;
 pub mod deform;
 pub mod descriptor;
 pub mod dota_7029_constants;
@@ -44,21 +42,16 @@ pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, VERSION as PACK_VERSION, Writer};
 pub use particle::ParticleSet;
 pub use schema::{
-    Asset, Compression, Kind, Link, SoundBank, SourceMap, SourceModel, SourcePanorama,
+    Asset, Compression, Id, Kind, Link, SoundBank, SourceMap, SourceModel, SourcePanorama,
     SourceParticle, SourceSnapshot, SourceSound, Target, Tier,
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
-pub use texture::Texture;
+pub use texture::{Texture, TextureParts};
 pub use world::{
     COLOR_LUT_BYTES, COLOR_LUT_SIZE, FowBlocker, HeightField, LightZone, MAX_WORLD_CHUNK_BYTES,
     MapFrame, PointLight, StaticPropGroup, StaticPropInstance, StaticVertex, TerrainVertex,
     WorldChunk, WorldChunkVertices, WorldCookStats, WorldLighting, ZoneShade,
 };
-
-/// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
-pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
-/// Canonical alias for the cooker source/toolchain BLAKE3 fingerprint used in pack cache keys.
-pub const COOK_FINGERPRINT: [u8; 32] = COOKER;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -83,17 +76,6 @@ pub enum Error {
     Dependency,
     #[error("asset I/O: {0}")]
     Io(#[from] std::io::Error),
-    #[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-    #[error("installed resource: {0}")]
-    Source(#[from] heatel::Error),
-    #[error("import of {path} failed: {source}")]
-    Import { path: String, source: Box<Error> },
-    #[error("unclassified Panorama tag {tag:?} in {origin}")]
-    UnclassifiedTag { tag: String, origin: String },
-    #[error("missing required Panorama asset {path:?} referenced by {origin}")]
-    MissingPanorama { path: String, origin: String },
-    #[error("replay stream: {0}")]
-    Replay(String),
     #[error("invalid {0}")]
     Invalid(&'static str),
     #[error("exceeded {0} limit")]

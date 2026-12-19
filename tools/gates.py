@@ -34,12 +34,42 @@ PRODUCT_DENY = {
     "dotaoss_server",
     "tokio",
     "heatel_dota",
+    "gemdota2_cooker",
     "gemdota2_testkit",
     "gemdota2_e2e",
     "png",
     "texture2ddecoder",
     "meshoptimizer-rs",
     "serde_json",
+}
+COOKER_ISOLATION_DENY = {
+    "gemdota2_cooker",
+    "heatel_dota",
+    "resvg",
+    "png",
+    "zune-jpeg",
+    "texture2ddecoder",
+    "cc",
+}
+COOKER_ISOLATION_PREFIXES = ("ctt-",)
+ASSETS_FORBIDDEN_FEATURES = {"cook", "match-data"}
+ASSETS_FORBIDDEN_DEPS = {
+    "gemdota2_cooker",
+    "heatel",
+    "heatel_dota",
+    "png",
+    "texture2ddecoder",
+    "zune-jpeg",
+    "resvg",
+    "ruzstd",
+    "dotaoss_core",
+    "dotaoss_proto",
+    "dotaoss_replay",
+    "gemdota2_audio",
+    "serde_json",
+    "dotadem",
+    "gemdota2_particles",
+    "cc",
 }
 PORTABLE_MATH_METHODS = (
     "powf",
@@ -303,7 +333,15 @@ def no_device_limits(name, path, text):
 def single_pack_residency(name, path, text):
     if name not in ("engine", "assets"):
         forbid(path, text, "G24 single pack residency", r"\bMountedPack\b")
-        if not (name == "render" and "/src/" not in path):
+        if name == "cooker":
+            if "/src/" in path:
+                forbid(
+                    path,
+                    strip_cfg_test(text),
+                    "G24 single pack residency",
+                    r"\bAssets\s*::\s*new\b",
+                )
+        elif not (name == "render" and "/src/" not in path):
             forbid(path, text, "G24 single pack residency", r"\bAssets\s*::\s*new\b")
 
 
@@ -825,9 +863,8 @@ def custom_ui_assets(asset_files, css_contents=None, xml_contents=None):
 def no_per_entity_literals(name, path, text):
     """G42: forbid per-entity literals, numeric IDs, live ability/item keys, and hardcoded English HUD text."""
     if (
-        name in ("testkit", "e2e")
+        name in ("testkit", "e2e", "cooker")
         or "/src/" not in path
-        or path.startswith("crates/gemdota2_assets/src/cook/")
         or path.endswith("/tests.rs")
         or "/tests/" in path
     ):
@@ -1373,6 +1410,25 @@ def direct_layer_deps(name, package):
                 raise SystemExit(f"G30 {name} directly depends on {dep}")
 
 
+def cooker_isolation_manifest(package, has_build_rs=False):
+    """G43: statically assert gemdota2_assets/Cargo.toml has zero cooker features, deps, or build.rs."""
+    features = set(package.get("features", {}).keys())
+    bad_features = sorted(features & ASSETS_FORBIDDEN_FEATURES)
+    if bad_features:
+        raise SystemExit(
+            f"G43 gemdota2_assets/Cargo.toml forbids cooker feature(s): {bad_features}"
+        )
+    for section in [package, *package.get("target", {}).values()]:
+        for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for dep in section.get(group, {}):
+                if dep in ASSETS_FORBIDDEN_DEPS or dep.startswith(COOKER_ISOLATION_PREFIXES):
+                    raise SystemExit(
+                        f"G43 gemdota2_assets/Cargo.toml forbids cooker dependency in {group}: {dep}"
+                    )
+    if has_build_rs:
+        raise SystemExit("G43 gemdota2_assets must not own a build.rs script")
+
+
 def runtime_keys(path, text):
     # Two fields name transitions in the replay evidence schema. They never
     # name a concrete modifier. Keep registration and lookup sites covered.
@@ -1434,6 +1490,10 @@ def sources():
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota2_")
         direct_layer_deps(name, package)
+        if name == "assets":
+            cooker_isolation_manifest(
+                package, has_build_rs=(manifest.parent / "build.rs").exists()
+            )
         if name in ("draw", "engine", "client", "present", "native", "web"):
             entry = "main.rs" if name == "native" else "lib.rs"
             if 'include!("../../../tools/product_guard.rs");' not in (manifest.parent / "src" / entry).read_text():
@@ -1506,6 +1566,7 @@ DIRECT_LAYER_RULES = {
         "gemdota2_client",
         "gemdota2_render",
         "gemdota2_present",
+        "gemdota2_cooker",
         "heatel",
         "heatel_dota",
     },
@@ -1517,6 +1578,7 @@ DIRECT_LAYER_RULES = {
         "cpal",
         "gemdota2_render",
         "gemdota2_present",
+        "gemdota2_cooker",
         "dotaoss_server",
         "tokio",
         "heatel_dota",
@@ -1526,20 +1588,22 @@ DIRECT_LAYER_RULES = {
         "heatel_dota",
         "gemdota2_anim",
         "gemdota2_particles",
+        "gemdota2_cooker",
     },
-    "render": {"gemdota2_client", "heatel", "heatel_dota"},
+    "render": {"gemdota2_client", "gemdota2_cooker", "heatel", "heatel_dota"},
     "ui": {
         "wgpu",
         "gemdota2_render",
         "gemdota2_draw",
         "gemdota2_client",
         "gemdota2_engine",
+        "gemdota2_cooker",
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
     },
-    "feed": {"gemdota2_client", "gemdota2_ui", "heatel", "heatel_dota"},
-    "engine": {"gemdota2_client", "heatel", "heatel_dota"},
+    "feed": {"gemdota2_client", "gemdota2_ui", "gemdota2_cooker", "heatel", "heatel_dota"},
+    "engine": {"gemdota2_client", "gemdota2_cooker", "heatel", "heatel_dota"},
 }
 
 LAYER_RULES = {
@@ -1550,6 +1614,7 @@ LAYER_RULES = {
         "gemdota2_client",
         "gemdota2_render",
         "gemdota2_present",
+        "gemdota2_cooker",
         "heatel",
         "heatel_dota",
     },
@@ -1561,6 +1626,7 @@ LAYER_RULES = {
         "cpal",
         "gemdota2_render",
         "gemdota2_present",
+        "gemdota2_cooker",
         "dotaoss_server",
         "tokio",
         "heatel_dota",
@@ -1570,6 +1636,7 @@ LAYER_RULES = {
         "gemdota2_engine",
         "gemdota2_feed",
         "gemdota2_ui",
+        "gemdota2_cooker",
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
@@ -1580,6 +1647,7 @@ LAYER_RULES = {
         "gemdota2_draw",
         "gemdota2_client",
         "gemdota2_engine",
+        "gemdota2_cooker",
         "dotaoss_proto",
         "dotaoss_core",
         "heatel_dota",
@@ -1589,6 +1657,7 @@ LAYER_RULES = {
         "gemdota2_client",
         "gemdota2_render",
         "gemdota2_particles",
+        "gemdota2_cooker",
         "tokio",
         "socket2",
         "getrandom",
@@ -1612,9 +1681,19 @@ LAYER_RULES = {
         "gemdota2_render",
         "gemdota2_particles",
         "gemdota2_feed",
+        "gemdota2_cooker",
         "heatel_dota",
     },
 }
+
+
+def cooker_isolation():
+    """G43: neither native nor web (native or wasm32) reaches any offline cooker dependency."""
+    for host, target in [("native", None), ("web", None), ("web", WASM)]:
+        for name, _ in tree(host, target):
+            if name in COOKER_ISOLATION_DENY or name.startswith(COOKER_ISOLATION_PREFIXES):
+                label = target or "native"
+                raise SystemExit(f"G43 {host} ({label}) reaches cooker dependency {name}")
 
 
 def graphs():
@@ -1627,6 +1706,7 @@ def graphs():
                 for name, _ in tree(crate, target):
                     if name in excluded:
                         raise SystemExit(f"G30 {crate} reaches {name} for {host}")
+    cooker_isolation()
 
 
 def _parse_dota_dir_arg(argv):

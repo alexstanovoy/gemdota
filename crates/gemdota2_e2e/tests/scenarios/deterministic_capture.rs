@@ -5,7 +5,7 @@
 //! structural invariants, repeat determinism, and cross-backend parity while optionally
 //! exporting review artifacts when `GEMDOTA_CAPTURE_OUT` is set.
 use dotaoss_proto::{AbilitySlot, Audience, Cheat, HeroId, ItemId, Target, Team, UnitKind, Vec2};
-use gemdota2_assets::cook::{inspect_replay, options_from_replay};
+use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_testkit::{
     Client, Expected, Server,

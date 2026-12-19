@@ -45,19 +45,22 @@ wire!(Identity {
 
 impl Identity {
     /// Recipe covers the requested roots, quality settings and any extra inputs.
-    pub const fn new(install: [u8; 32], recipe: [u8; 32], tier: Tier) -> Self {
+    pub const fn new(cooker: [u8; 32], install: [u8; 32], recipe: [u8; 32], tier: Tier) -> Self {
         Self {
-            cooker: crate::COOKER,
+            cooker,
             install,
             recipe,
             tier,
         }
     }
 
-    pub fn install_digest(self) -> [u8; 32] {
+    pub const fn cooker_digest(self) -> [u8; 32] {
+        self.cooker
+    }
+    pub const fn install_digest(self) -> [u8; 32] {
         self.install
     }
-    pub fn recipe_digest(self) -> [u8; 32] {
+    pub const fn recipe_digest(self) -> [u8; 32] {
         self.recipe
     }
 
@@ -286,7 +289,7 @@ impl Pack {
     pub fn graph(&self) -> [u8; 32] {
         self.graph
     }
-    pub(crate) fn slots(&self) -> impl Iterator<Item = (crate::Kind, bool)> {
+    pub fn slots(&self) -> impl Iterator<Item = (crate::Kind, bool)> {
         self.entries
             .iter()
             .map(|entry| (entry.id.kind, entry.location.is_some()))

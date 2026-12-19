@@ -4,7 +4,7 @@
 //! - Shop search, Recipe Component Tree, Quick-Buy queue (shrinking on purchase), Sticky Slot, and zero-alloc `Buyer::for_view` quotes
 //! - Talent Tree (`StatBranchDrawer`, `%var%`, `Order::LearnTalent`), Courier mode-blind state, Chat live input + `SeatIdentity` + `UiTime` expiry, Kill Feed from `TickContext`, Minimap frustum + pings + click-pan
 use dotaoss_proto::{Audience, Cheat, HeroId, ItemId, SlotId, TalentSlot, Target, Team, Vec2};
-use gemdota2_assets::cook::{cook_ability_specials, cook_shop_catalog};
+use gemdota2_cooker::{cook_ability_specials, cook_shop_catalog};
 use gemdota2_engine::api::{
     Action, Clock, Control, Duration, HudPress, Input, Instant, MatchHud, PauseRight, Perspective,
     Phase, Speed, Tick,

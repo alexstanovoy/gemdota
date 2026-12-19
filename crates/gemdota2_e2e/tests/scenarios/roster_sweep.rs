@@ -7,10 +7,8 @@ use gemdota2_anim::{
     Perspective as AnimPerspective, Phase as AnimPhase, PoseSampler, Rate as AnimRate, Selection,
     SequenceGraph, Slot as AnimSlot, Timing as AnimTiming, gpu as anim_gpu,
 };
-use gemdota2_assets::{
-    AssetState,
-    cook::{CookOptions, HeroSelection, MapChoice},
-};
+use gemdota2_assets::AssetState;
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_draw::{Bone, PORTABLE_MAX_BUFFER_BYTES};
 use gemdota2_engine::api::{
     Clock, Control, Duration, Input, InstanceKey, Perspective, PickMesh, Tick,

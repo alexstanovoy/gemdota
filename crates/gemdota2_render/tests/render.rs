@@ -1070,11 +1070,9 @@ fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
 
 #[test]
 fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
-    use a::{
-        cook::{Install, Plan},
-        texture::Class,
-    };
+    use a::texture::Class;
     use gemdota2_assets as a;
+    use gemdota2_cooker::{Install, Plan};
     let install = Install::open(std::env::var_os("DOTA_DIR").unwrap())
         .unwrap()
         .overlay("maps/dota.vpk")
@@ -2901,7 +2899,7 @@ fn global_lit_additive_and_forward_translucent_honor_allow_lighting_and_opacity_
         }
     };
 
-    let identity = a::Identity::new([0; 32], [0; 32], a::Tier::Bc);
+    let identity = a::Identity::new([0; 32], [0; 32], [0; 32], a::Tier::Bc);
     let mut writer = a::Writer::new(identity, 4096).unwrap();
     let cases = [
         (

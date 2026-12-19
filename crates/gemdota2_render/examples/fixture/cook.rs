@@ -6,9 +6,9 @@ mod hud;
 pub mod sweep;
 use gemdota2_assets::{
     self as a, Link,
-    cook::{Install, Plan},
     texture::{Class, Role},
 };
+use gemdota2_cooker::{Install, Plan};
 use gemdota2_particles as fx;
 use glam::{
     Mat3, Mat4, Vec3,
@@ -323,7 +323,8 @@ fn map_geometry(install: &Install, world: &WorldDescriptors, views: &[View]) -> 
         // detailed geometry and the original draw order for placement indices.
         let resource = Resource::parse(&bytes).unwrap();
         let selected = group.iter().any(|p| body(p).is_some());
-        let selectors = selected.then(|| a::cook::model(install, path, Class::World).unwrap());
+        let selectors =
+            selected.then(|| gemdota2_cooker::model(install, path, Class::World).unwrap());
         let model = if selected {
             heatel::Model::read_all_bodygroups(&resource)
         } else {

@@ -6,11 +6,11 @@
 //! - Ground-conforming 3D rings, Dota 7029 `HealthBarOffset` + `ProjectileModel` KV cook, overhead HP/MP bars
 //! - Auto-attack `.vpcf` projectile emission (`proj.inflictor == None`) for ranged hero, ranged creep, and tower
 use dotaoss_proto::{Cheat, HeroId, SlotId, UnitKind, Vec2};
-use gemdota2_assets::cook::{Catalog, CookOptions, HeroSelection, Install, MapChoice};
 use gemdota2_client::{
     Client, HostEvent, Modifiers,
     world_overlay::{WorldOverlayContext, WorldOverlayStage, unit_ring_radius},
 };
+use gemdota2_cooker::{Catalog, CookOptions, HeroSelection, Install, MapChoice};
 use gemdota2_engine::api::{Action, AllyClick, Clock, Control, Gesture, Hover, Input, MatchHud};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Expected, Manual, expect, panorama};

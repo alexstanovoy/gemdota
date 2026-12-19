@@ -2,10 +2,8 @@
 //! upload coverage (including bodygroup-selected trees), real Fog of War perspective
 //! isolation, and day/night Vulkan rendering verification over cooked `maps/dota.vpk`.
 use dotaoss_proto::{AbilitySlot, Fixed, HeroId, Target, Team, Vec2};
-use gemdota2_assets::{
-    AssetState,
-    cook::{inspect_replay, options_from_replay},
-};
+use gemdota2_assets::AssetState;
+use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{
     Action, CameraRig, Clock, Control, Input, Instant, Perspective, Phase, TerrainGrid, Tick,
 };

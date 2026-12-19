@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 #[test]
 fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
-    let identity = Identity::new([1; 32], [2; 32], Tier::Bc);
+    let identity = Identity::new([9; 32], [1; 32], [2; 32], Tier::Bc);
     let link = Link::<SourceModel>::from_digest([4; 16]);
     let mut writer = Writer::new(identity, 4096).unwrap();
     writer
@@ -77,7 +77,7 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
 #[test]
 fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
     use gemdota2_assets::web::{Budget, Manifest};
-    let identity = Identity::new([3; 32], [7; 32], Tier::Bc);
+    let identity = Identity::new([9; 32], [3; 32], [7; 32], Tier::Bc);
     let link = Link::<SourceModel>::from_digest([9; 16]);
     let mut writer = Writer::new(identity, 4096).unwrap();
     writer

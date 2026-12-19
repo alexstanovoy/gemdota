@@ -10,7 +10,7 @@ use crate::{Error, PanelId, Ui};
 
 /// Checked-in tag -> layout path aliases for tags whose compiled layout has a
 /// different root element name, styles-only layout, or runtime-chosen variants.
-/// Verified equal to `gemdota2_assets::cook::closure::ALIAS_TAGS` in E2E tests.
+/// Verified equal to `gemdota2_cooker::closure::ALIAS_TAGS` in E2E tests.
 pub const ALIAS_TAGS: &[(&str, &str)] = &[
     (
         "DOTAChatWheel",

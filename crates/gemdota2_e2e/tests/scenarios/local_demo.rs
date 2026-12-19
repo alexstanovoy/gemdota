@@ -4,8 +4,8 @@
 //! - Right-click ground move order executes through the exact same `Client -> Match -> Session -> ClientApp` pipeline
 //! - `WebClient::open_menu` + `launch_demo` works identically on the same single path
 use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, MapId, SlotId, Vec2};
-use gemdota2_assets::cook::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_client::{Client, HostEvent, Modifiers, resolve_hero_name};
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, AllyClick, Clock, Gesture, Input, MatchHud, Phase};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Expected, Manual, expect, panorama};

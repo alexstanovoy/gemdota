@@ -85,7 +85,8 @@ impl<T> Link<T> {
     }
 }
 impl<T: Asset> Link<T> {
-    pub(crate) fn id(self) -> Id {
+    #[must_use]
+    pub const fn id(self) -> Id {
         Id {
             kind: T::KIND,
             name: self.0,
@@ -107,6 +108,13 @@ pub struct Id {
     name: [u8; 16],
 }
 wire!(Id { kind, name });
+
+impl Id {
+    #[must_use]
+    pub const fn kind(self) -> Kind {
+        self.kind
+    }
+}
 
 pub trait Asset: Wire + Send + Sync + 'static {
     const KIND: Kind;

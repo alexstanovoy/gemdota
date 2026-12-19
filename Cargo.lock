@@ -962,28 +962,11 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "bytemuck",
- "ctt-astcenc",
- "ctt-etcpak",
- "dotadem",
- "dotaoss_core",
- "dotaoss_proto",
- "dotaoss_replay",
- "gemdota2_audio",
- "gemdota2_particles",
  "gemdota2_wire",
- "heatel",
- "heatel_dota",
  "libm",
  "miniz_oxide 0.9.1",
- "png",
- "resvg",
- "ruzstd",
- "serde_json",
- "texture2ddecoder",
  "thiserror 2.0.21",
- "tracing",
  "wasm-bindgen",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -1020,6 +1003,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota2_cooker"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "ctt-astcenc",
+ "ctt-etcpak",
+ "dotadem",
+ "dotaoss_core",
+ "dotaoss_proto",
+ "dotaoss_replay",
+ "gemdota2_assets",
+ "gemdota2_audio",
+ "gemdota2_particles",
+ "gemdota2_wire",
+ "heatel",
+ "heatel_dota",
+ "libm",
+ "png",
+ "resvg",
+ "ruzstd",
+ "serde_json",
+ "texture2ddecoder",
+ "thiserror 2.0.21",
+ "tracing",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "gemdota2_draw"
 version = "0.1.0"
 dependencies = [
@@ -1041,6 +1052,7 @@ dependencies = [
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_client",
+ "gemdota2_cooker",
  "gemdota2_draw",
  "gemdota2_engine",
  "gemdota2_feed",
@@ -1150,6 +1162,7 @@ dependencies = [
  "futures-channel",
  "gemdota2_anim",
  "gemdota2_assets",
+ "gemdota2_cooker",
  "gemdota2_draw",
  "gemdota2_gpu_types",
  "gemdota2_particles",
@@ -1183,6 +1196,7 @@ dependencies = [
  "dotaoss_server",
  "gemdota2_assets",
  "gemdota2_audio",
+ "gemdota2_cooker",
  "gemdota2_engine",
  "gemdota2_feed",
  "gemdota2_particles",

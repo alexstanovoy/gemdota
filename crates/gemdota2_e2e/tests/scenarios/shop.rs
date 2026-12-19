@@ -14,7 +14,7 @@ fn mount() -> MatchHud {
         Viewport::new(1920, 1080).unwrap(),
         UiTime::ZERO,
     );
-    let catalog = gemdota2_assets::cook::cook_shop_catalog(
+    let catalog = gemdota2_cooker::cook_shop_catalog(
         &fixture.read("scripts/shops.txt").unwrap(),
         &fixture.read("scripts/npc/items.txt").unwrap(),
         &fixture.read("scripts/npc/neutral_items.txt").unwrap(),

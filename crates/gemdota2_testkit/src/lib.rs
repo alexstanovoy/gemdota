@@ -55,7 +55,7 @@ mod network;
 pub use network::ScriptedNetwork;
 
 #[cfg(any(feature = "cook", feature = "capture"))]
-pub use gemdota2_assets::cook::{HeroKit, all_hero_kits};
+pub use gemdota2_cooker::{HeroKit, all_hero_kits};
 
 mod server;
 pub use server::{Client, RawWire, Server, all_hero_ids};

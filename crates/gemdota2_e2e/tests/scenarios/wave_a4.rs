@@ -3,11 +3,9 @@
 //! pure-CPU `gemdota2_client::Client` instances with a full cooked Descriptor + Pack produce
 //! bit-exact `DrawFrame` and `FrameDigest`, and verifies shard-order determinism and parse errors.
 use dotaoss_proto::{AbilitySlot, HeroId, Role, SlotId, Target, Team, Vec2};
-use gemdota2_assets::{
-    Cache, Descriptor, Pack, Tier,
-    cook::{inspect_replay, options_from_replay},
-};
+use gemdota2_assets::{Cache, Descriptor, Pack, Tier};
 use gemdota2_client::{Client as PureCpuClient, feed_all_shards};
+use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{
     Action, Clock, Control, Duration, Input, Instant, Perspective, Phase, Tick,
 };

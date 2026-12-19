@@ -491,7 +491,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
 
 #[test]
 fn all_cooked_ability_specials_expand_percent_tokens() {
-    use gemdota2_assets::cook::cook_ability_specials;
+    use gemdota2_cooker::cook_ability_specials;
     use gemdota2_ui::{DocumentId, Locale, SpecialValue, Ui, Viewport};
     use heatel::panorama::{Attribute, Layout, Panel};
     use std::sync::Arc;
@@ -664,7 +664,7 @@ fn all_cooked_ability_specials_expand_percent_tokens() {
 #[cfg(feature = "cook")]
 #[test]
 fn panorama_closure_and_ui_native_tag_tables_match_exactly() {
-    use gemdota2_assets::cook::closure;
+    use gemdota2_cooker::closure;
     use gemdota2_ui::native;
     expect(
         (

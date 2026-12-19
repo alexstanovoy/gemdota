@@ -21,7 +21,7 @@ HEAVY_VRAM_EST=1G "$HEAVY" cargo test --locked --profile test-release -p gemdota
 
 | Command | Purpose |
 |---|---|
-| `cargo run --release --locked -p gemdota2_assets --features cook --bin gemdota2_cook -- --dota-dir "$DOTA_DIR" --replay FILE.drp --out PACK_DIR --web-out WEB_PACK_DIR` | Cook a scoped native cache + HTTP 206 web pack directly from a `.drp` replay (or pass `--map dota\|demo --heroes all\|axe,pudge`). |
+| `cargo run --release --locked -p gemdota2_cooker --bin gemdota2_cooker -- --dota-dir "$DOTA_DIR" --replay FILE.drp --out PACK_DIR --web-out WEB_PACK_DIR` | Cook a scoped native cache + HTTP 206 web pack directly from a `.drp` replay (or pass `--map dota\|demo --heroes all\|axe,pudge`). |
 | `tools/product native` | Guarded native release (`ADDRESS NAME [--pack DIR] [--keys FILE TEMPLATE]`, `--probe ADDRESS NAME`, or `--replay FILE [--pack DIR] [--perspective radiant\|dire\|spectator]`). Controls: `Space` pause/resume, `[`/`]` speed, `Left`/`Right` seek, `F1`/`F2`/`F3` perspective, `Home` center hero, `WASD`/wheel camera. |
 | `tools/product web` | Guarded wasm32 release (`WebClient` + `client.js` + `index.html` WebGPU standalone replay viewer with HTTP 206 `gemdota2_assets::web` pack streaming). Serve locally via `python3 tools/serve_web.py --pkg PKG_DIR --replay FILE.drp --pack WEB_PACK_DIR`. |
 | `HEAVY_MEMORY_EST=12G HEAVY_VRAM_EST=1G tools/precheck` | Final acceptance with the install, Vulkan, ALSA null plugin and wasm32 target. The script enters the resource wrapper itself. |

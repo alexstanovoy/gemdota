@@ -47,10 +47,19 @@ impl TemplateId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scale {
-    pub(crate) q16: i32,
+    q16: i32,
 }
 wire!(Scale { q16 });
 impl Scale {
+    pub const ONE: Self = Self { q16: 1 << 16 };
+
+    pub fn from_q16(q16: i32) -> Result<Self> {
+        if q16 <= 0 {
+            return Err(Error::Invalid("model scale"));
+        }
+        Ok(Self { q16 })
+    }
+
     pub const fn q16(self) -> i32 {
         self.q16
     }

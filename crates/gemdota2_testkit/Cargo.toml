@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 default = []
-cook = ["dep:gemdota2_assets", "gemdota2_assets/cook"]
+cook = ["dep:gemdota2_cooker"]
 capture = [
     "cook",
     "gemdota2_engine/snapshot",
@@ -45,6 +45,7 @@ dotaoss_proto.workspace = true
 dotaoss_core.workspace = true
 dotaoss_server.workspace = true
 gemdota2_assets = { workspace = true, optional = true }
+gemdota2_cooker = { workspace = true, optional = true }
 gemdota2_present = { workspace = true, optional = true }
 gemdota2_render = { workspace = true, optional = true }
 wgpu = { workspace = true, features = ["std"], optional = true }

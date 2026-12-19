@@ -35,7 +35,7 @@ wgpu = { workspace = true, features = ["std", "wgsl"] }
 wgpu = { workspace = true, features = ["vulkan", "dx12", "metal"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-gemdota2_assets = { workspace = true, features = ["cook"] }
+gemdota2_cooker.workspace = true
 gemdota2_ui.workspace = true
 resvg.workspace = true
 serde_json = { workspace = true, features = ["std"] }

@@ -2,7 +2,7 @@ use super::*;
 use crate::{AssetState, Assets, MissingReason, SourceSound};
 
 fn identity() -> Identity {
-    Identity::new([3; 32], [4; 32], Tier::Bc)
+    Identity::new([9; 32], [3; 32], [4; 32], Tier::Bc)
 }
 
 fn index(entries: Vec<Entry>, shards: Vec<Shard>) -> Vec<u8> {

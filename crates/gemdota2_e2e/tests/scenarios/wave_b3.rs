@@ -368,8 +368,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let keymap_bytes = gemdota2_testkit::Install::open()
         .read("cfg/dotakeys.lst")
         .expect("cfg/dotakeys.lst");
-    let cooked_keymap =
-        gemdota2_assets::cook::cook_keymap(&keymap_bytes).expect("cook DefaultKeymap");
+    let cooked_keymap = gemdota2_cooker::cook_keymap(&keymap_bytes).expect("cook DefaultKeymap");
     let mut keys = Keys::from_keymap(&cooked_keymap, None)
         .expect("load default keymap")
         .with_playback_defaults();
@@ -983,7 +982,7 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
         std::process::id()
     ));
     std::fs::write(&tmp_bad, wrong_head).expect("write temp mismatch recording");
-    let replay_err = gemdota2_assets::cook::inspect_replay(&tmp_bad)
+    let replay_err = gemdota2_cooker::inspect_replay(&tmp_bad)
         .expect_err("wrong BUILD_ID replay must fail inspect_replay");
     std::fs::remove_file(&tmp_bad).expect("remove temp mismatch recording");
     expect(

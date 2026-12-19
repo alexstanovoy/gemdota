@@ -1,8 +1,6 @@
 use dotaoss_proto::{HeroId, SlotId};
-use gemdota2_assets::{
-    Pack, Tier,
-    cook::{Catalog, Cosmetics, Install, Plan},
-};
+use gemdota2_assets::{Pack, Tier};
+use gemdota2_cooker::{Catalog, Cosmetics, Install, Plan};
 use gemdota2_engine::api::{AppError, AssetError, AssetEvent, ClientApp, Clock, Duration};
 use gemdota2_feed::Session;
 use gemdota2_testkit::{Expected, Manual, Server, expect};

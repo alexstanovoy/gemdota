@@ -399,7 +399,7 @@ fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
-    use gemdota2_assets::cook::{inspect_replay, options_from_replay};
+    use gemdota2_cooker::{inspect_replay, options_from_replay};
     use gemdota2_present::{Presenter, feed_all_shards};
     use gemdota2_render::Batching;
     use gemdota2_testkit::capture::render_and_readback;
