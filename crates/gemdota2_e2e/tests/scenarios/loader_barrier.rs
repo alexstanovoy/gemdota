@@ -502,33 +502,19 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
     pump_client_needed(&mut client, &cache, &pack, at(2_000_000));
 
     // P0-1 + N3: Boot MUST NOT hang forever in ScreenReadiness::Loading when the Dashboard shard was
-    // permanently rejected — once desired_shard_requests() drains, screen_ready() must reach Ready,
-    // surface an explicit boot_error() with a neutral (non-"Disconnected:") prefix, and Web's
-    // index.html must never hide #notice while pack_status().error is set.
+    // permanently rejected — once desired_shard_requests() drains, screen_ready() must reach Ready
+    // and surface an explicit boot_error() with a neutral (non-"Disconnected:") prefix.
     let pending_after = client.desired_shard_requests().len();
     let ready_after = client.screen_ready();
     let surfaced_error = client.boot_error().is_some();
     let neutral_prefix = client
         .menu_status_message()
         .is_some_and(|m| !m.starts_with("Disconnected:"));
-    let index_html = include_str!("../../../gemdota2_web/index.html");
-    let web_keeps_error_notice = index_html.contains("fatalAssetError")
-        && index_html.contains("status.boot_error")
-        && !index_html.contains("if (status.error)")
-        && !index_html.contains(
-            "if (host.present(event.timeStamp) && notice.classList.contains(\"visible\"))",
-        );
     expect(
-        (
-            pending_after,
-            ready_after,
-            surfaced_error,
-            neutral_prefix,
-            web_keeps_error_notice,
-        ),
+        (pending_after, ready_after, surfaced_error, neutral_prefix),
         Expected::contract(
-            "rejected Dashboard SourcePanorama shard reaches terminal Ready, surfaces neutral boot_error, and Web latches #notice strictly on fatal status.boot_error",
-            (0usize, ScreenReadiness::Ready, true, true, true),
+            "rejected Dashboard SourcePanorama shard reaches terminal Ready and surfaces neutral boot_error",
+            (0usize, ScreenReadiness::Ready, true, true),
         ),
     );
 }
@@ -1746,7 +1732,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
     for _ in 0..=gemdota2_assets::MAX_TRANSIENT_RETRIES {
         let mut jobs = Vec::new();
         prefetch_attempts += loader.poll_jobs(&mut jobs);
-        let _ = loader.complete(jobs[0].id, JobOutcome::Failed { rejected: false });
+        let _ = loader.complete(jobs[0].id, 0, JobOutcome::Failed { rejected: false });
     }
     client.on_pack_failed(at(3_000_000), sf_req, false).unwrap();
 
@@ -1773,7 +1759,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
             let comp = pack
                 .decode(job.request, &encoded.bundles[ord].bytes)
                 .unwrap();
-            let _ = loader.complete(job.id, JobOutcome::Ready);
+            let _ = loader.complete(job.id, 5_000_000, JobOutcome::Ready);
             client.on_pack_ready(at(5_000_000), comp).unwrap();
         }
         client.hydrate_pack(at(6_000_000));
@@ -1845,20 +1831,15 @@ fn n_p0_1_cold_boot_rejected_menu_bucket_surfaces_boot_error_not_hang() {
         .unwrap();
     client.hydrate_pack(at(2_000_000));
 
-    let index_html = include_str!("../../../gemdota2_web/index.html");
-    let web_renders_recoverable_error =
-        index_html.contains("error-banner") && index_html.contains("status.error");
-
     expect(
         (
             client.boot_error().is_some(),
             client.screen_ready(),
             client.desired_shard_requests().is_empty(),
-            web_renders_recoverable_error,
         ),
         Expected::contract(
-            "N-P0-1 permanently rejected Menu bucket on cold boot surfaces boot_error, reaches terminal Ready without hanging, and Web index.html renders both boot_error and status.error",
-            (true, ScreenReadiness::Ready, true, true),
+            "N-P0-1 permanently rejected Menu bucket on cold boot surfaces boot_error and reaches terminal Ready without hanging",
+            (true, ScreenReadiness::Ready, true),
         ),
     );
 }
@@ -1886,10 +1867,10 @@ fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_back
         for job in jobs {
             if job.request.ordinal() == 1 {
                 let comp = pack.decode(job.request, &encoded.bundles[1].bytes).unwrap();
-                let _ = loader.complete(job.id, JobOutcome::Ready);
+                let _ = loader.complete(job.id, 0, JobOutcome::Ready);
                 client.on_pack_ready(at(1_000_000), comp).unwrap();
             } else if let Some(CompleteOutcome::Failed { request, rejected }) =
-                loader.complete(job.id, JobOutcome::Failed { rejected: false })
+                loader.complete(job.id, 0, JobOutcome::Failed { rejected: false })
             {
                 boot_exhausted = !rejected;
                 client
@@ -1922,7 +1903,7 @@ fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_back
     let mut boot_error_cleared_on_recovery = false;
     if let Some(job) = recovered_jobs.into_iter().next() {
         let comp = pack.decode(job.request, &encoded.bundles[0].bytes).unwrap();
-        let _ = loader.complete(job.id, JobOutcome::Ready);
+        let _ = loader.complete(job.id, retry_now, JobOutcome::Ready);
         client.on_pack_ready(at(retry_now), comp).unwrap();
         boot_error_cleared_on_recovery = client.boot_error().is_none();
         client.hydrate_pack(at(retry_now));
@@ -1961,6 +1942,144 @@ fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_back
 }
 
 #[test]
+fn r3_1_prefetch_pack_ready_never_wipes_permanent_hydration_boot_error_or_abort_error() {
+    use gemdota2_assets::BucketId;
+
+    let (pack, encoded, _) = make_synthetic_multi_screen_pack();
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client.mount_pack(at(0), Arc::clone(&pack)).unwrap();
+
+    // 1. Deliver ALL blocking Menu buckets (0 = boot, 1 = menu) cleanly without any loader error.
+    //    Synthetic BootDescriptor has no stock Panorama shared XML, so hydrate_pack latches a
+    //    permanent PanoramaShared hydration boot_error (and dashboard_hydrated = true).
+    for ord in [0_usize, 1] {
+        let req = pack
+            .request_for_bucket(BucketId(ord as u16), epoch)
+            .unwrap();
+        let comp = pack.decode(req, &encoded.bundles[ord].bytes).unwrap();
+        client.on_pack_ready(at(1_000_000), comp).unwrap();
+    }
+    client.hydrate_pack(at(2_000_000));
+    let had_hydration_boot_error = client.boot_error().is_some();
+
+    // 2. Deliver an unrelated prefetch bucket (2 = settings) that bumps residency_version:
+    //    on_pack_ready MUST NOT wipe the permanent hydration boot_error!
+    let res_before = client.session().app().residency_version();
+    let prefetch_req = pack.request_for_bucket(BucketId(2), epoch).unwrap();
+    let prefetch_comp = pack
+        .decode(prefetch_req, &encoded.bundles[2].bytes)
+        .unwrap();
+    client.on_pack_ready(at(3_000_000), prefetch_comp).unwrap();
+    let res_bumped_1 = client.session().app().residency_version() > res_before;
+    let boot_error_preserved = client.boot_error().is_some();
+
+    // 3. Also verify "match launch aborted" last_load_error survives an unrelated on_pack_ready!
+    let lina_req = pack.request_for_bucket(BucketId(6), epoch).unwrap();
+    client
+        .on_pack_failed(at(4_000_000), lina_req, true)
+        .unwrap();
+    client.launch_demo(at(5_000_000), HeroId::LINA).unwrap();
+    client.hydrate_pack(at(5_000_000));
+    let had_abort_error = client
+        .last_load_error()
+        .is_some_and(|m| m.contains("aborted"));
+
+    let res_before_2 = client.session().app().residency_version();
+    let sf_req = pack.request_for_bucket(BucketId(5), epoch).unwrap();
+    let sf_comp = pack.decode(sf_req, &encoded.bundles[5].bytes).unwrap();
+    client.on_pack_ready(at(6_000_000), sf_comp).unwrap();
+    let res_bumped_2 = client.session().app().residency_version() > res_before_2;
+    let abort_error_preserved = client
+        .last_load_error()
+        .is_some_and(|m| m.contains("aborted"));
+
+    expect(
+        (
+            had_hydration_boot_error,
+            res_bumped_1,
+            boot_error_preserved,
+            had_abort_error,
+            res_bumped_2,
+            abort_error_preserved,
+        ),
+        Expected::contract(
+            "R3-1 unrelated prefetch on_pack_ready never wipes permanent PanoramaShared hydration boot_error or match-launch-aborted last_load_error",
+            (true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error() {
+    use gemdota2_assets::BucketRole;
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open playable pack"));
+
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack");
+
+    // 1. Complete clean cold boot so the stock Dashboard is mounted and interactive.
+    pump_client_needed(&mut client, &cache, &pack, at(1_000_000));
+    client.hydrate_pack(at(2_000_000));
+    let booted_cleanly =
+        client.boot_error().is_none() && client.screen_ready() == ScreenReadiness::Ready;
+
+    // 2. Post-boot, open Settings and permanently reject the Settings bucket:
+    //    Dashboard must remain usable (boot_error = None, ScreenReadiness::Ready), while
+    //    non-blocking last_load_error records the missing Settings shard.
+    let settings_ordinals: BTreeSet<usize> = pack
+        .buckets()
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.role == BucketRole::Settings)
+        .map(|(idx, _)| idx)
+        .collect();
+    client.open_settings(true);
+    let settings_req = client
+        .desired_shard_requests()
+        .into_iter()
+        .find(|r| settings_ordinals.contains(&r.ordinal()))
+        .or_else(|| {
+            settings_ordinals.iter().next().and_then(|&ord| {
+                pack.request_for_bucket(gemdota2_assets::BucketId(ord as u16), epoch)
+            })
+        })
+        .expect("playable pack must have a Settings bucket");
+    let settings_was_requested = client
+        .desired_shard_requests()
+        .iter()
+        .any(|r| r.ordinal() == settings_req.ordinal());
+
+    client
+        .on_pack_failed(at(3_000_000), settings_req, true)
+        .expect("reject settings bucket");
+    // Load any remaining healthy Settings dependencies (e.g. hud_icons) while the rejected
+    // Settings bucket stays missing; this also verifies on_pack_ready for healthy siblings
+    // never wipes last_load_error while settings_req remains failed (R3-1 + R3-2).
+    pump_client_needed(&mut client, &cache, &pack, at(3_500_000));
+    client.hydrate_pack(at(4_000_000));
+
+    expect(
+        (
+            booted_cleanly,
+            settings_was_requested,
+            client.boot_error().is_none(),
+            client.last_load_error().is_some(),
+            client.screen_ready(),
+        ),
+        Expected::contract(
+            "R3-2 post-boot Settings bucket rejection keeps boot_error=None and ScreenReadiness::Ready while surfacing non-blocking last_load_error",
+            (true, true, true, true, ScreenReadiness::Ready),
+        ),
+    );
+}
+
+#[test]
 fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
@@ -1972,14 +2091,15 @@ fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_v
             report.cold_boot_404_notice.is_some(),
             report.cold_boot_503_exhaust_notice.is_some(),
             report.cold_boot_503_recovered_hidden,
+            report.cold_boot_503_hits >= 13,
             report.broken_worker_notice.is_some(),
             (4..=12).contains(&report.broken_worker_hits),
             report.broken_worker_hits_stable_after_pause,
             report.cross_origin_notice.is_some(),
         ),
         Expected::contract(
-            "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, no respawn storm), and cross-origin ?pack=",
-            (true, true, true, true, true, true, true),
+            "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (>=13 hits, then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, stable across >=500ms wall-clock pause), and cross-origin ?pack=",
+            (true, true, true, true, true, true, true, true),
         ),
     );
 }

@@ -37,10 +37,11 @@ const ALL_PICK_ROSTER: [&str; 10] = [
     "lion",
 ];
 
-// Pinned Wave P3 Native Vulkan regression ceilings (uniform ~+25% above 3-run median
-// isolated-subprocess P3 baseline, including synchronous launch_*;
-// Wave P4 tightens all 3 transitions strictly to < 1,000 ms).
-const P3_BUDGET_BOOT_TO_MENU_MS: f64 = 310.0;
+// Pinned Wave P3 Native Vulkan regression ceilings:
+// - The 3 primary scenarios sit at >= 1.25x (+25%..+29%) above the 3-run median isolated-subprocess
+//   P3 baseline (including synchronous launch_*); Wave P4 tightens all 3 strictly to < 1,000 ms.
+// - Settings open and Return to Menu use fixed sub-150ms UX ceilings.
+const P3_BUDGET_BOOT_TO_MENU_MS: f64 = 300.0;
 const P3_BUDGET_MENU_TO_DEMO_MS: f64 = 2_150.0;
 const P3_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 3_000.0;
 const P3_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
@@ -470,91 +471,53 @@ fn main() -> ExitCode {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut boot_opt: Option<BootMetrics> = None;
-    let mut demo_opt: Option<TransitionMetrics> = None;
-    let mut all_pick_opt: Option<TransitionMetrics> = None;
+    let run_demo = || {
+        let (mut presenter, mut loader, mut sim, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
+        let demo = measure_transition(
+            &ctx.device,
+            &view,
+            &mut presenter,
+            &mut loader,
+            &mut sim,
+            1,
+            |p, at| {
+                p.launch_demo(at, HeroId::SHADOW_FIEND)
+                    .expect("launch demo")
+            },
+        );
+        (boot, demo)
+    };
+    let run_all_pick = || {
+        let (mut presenter, mut loader, mut sim, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
+        measure_transition(
+            &ctx.device,
+            &view,
+            &mut presenter,
+            &mut loader,
+            &mut sim,
+            10,
+            |p, at| {
+                p.launch_all_pick_5v5(at, all_pick_heroes)
+                    .expect("launch 5v5 all pick")
+            },
+        )
+    };
 
-    match scenario {
+    let (boot_opt, demo_opt, all_pick_opt) = match scenario {
         BenchScenario::BootToMenu => {
-            let (p, l, _, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
-            drop(p);
-            drop(l);
-            boot_opt = Some(boot);
+            let (_, _, _, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
+            (Some(boot), None, None)
         }
         BenchScenario::MenuToDemo => {
-            let (mut p_demo, mut l_demo, mut s_demo, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
-            let demo = measure_transition(
-                &ctx.device,
-                &view,
-                &mut p_demo,
-                &mut l_demo,
-                &mut s_demo,
-                1,
-                |p, at| {
-                    p.launch_demo(at, HeroId::SHADOW_FIEND)
-                        .expect("launch demo")
-                },
-            );
-            drop(p_demo);
-            drop(l_demo);
-            demo_opt = Some(demo);
+            let (_, demo) = run_demo();
+            (None, Some(demo), None)
         }
-        BenchScenario::MenuToAllPick => {
-            let (mut p_ap, mut l_ap, mut s_ap, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
-            let all_pick = measure_transition(
-                &ctx.device,
-                &view,
-                &mut p_ap,
-                &mut l_ap,
-                &mut s_ap,
-                10,
-                |p, at| {
-                    p.launch_all_pick_5v5(at, all_pick_heroes)
-                        .expect("launch 5v5 all pick")
-                },
-            );
-            drop(p_ap);
-            drop(l_ap);
-            all_pick_opt = Some(all_pick);
-        }
+        BenchScenario::MenuToAllPick => (None, None, Some(run_all_pick())),
         BenchScenario::All => {
-            let (mut p_demo, mut l_demo, mut s_demo, boot) =
-                boot_fresh_menu(&pack_dir, &ctx, &view);
-            let demo = measure_transition(
-                &ctx.device,
-                &view,
-                &mut p_demo,
-                &mut l_demo,
-                &mut s_demo,
-                1,
-                |p, at| {
-                    p.launch_demo(at, HeroId::SHADOW_FIEND)
-                        .expect("launch demo")
-                },
-            );
-            drop(p_demo);
-            drop(l_demo);
-
-            let (mut p_ap, mut l_ap, mut s_ap, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
-            let all_pick = measure_transition(
-                &ctx.device,
-                &view,
-                &mut p_ap,
-                &mut l_ap,
-                &mut s_ap,
-                10,
-                |p, at| {
-                    p.launch_all_pick_5v5(at, all_pick_heroes)
-                        .expect("launch 5v5 all pick")
-                },
-            );
-            drop(p_ap);
-            drop(l_ap);
-            boot_opt = Some(boot);
-            demo_opt = Some(demo);
-            all_pick_opt = Some(all_pick);
+            let (boot, demo) = run_demo();
+            (Some(boot), Some(demo), Some(run_all_pick()))
         }
-    }
+    };
 
     if json_mode {
         let pack_escaped = pack_dir

@@ -1266,10 +1266,12 @@ fn find_chromium() -> Result<PathBuf, CaptureError> {
 pub struct EndUserWebBootReport {
     /// Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket surfaces visible error notice (no hang).
     pub cold_boot_404_notice: Option<String>,
-    /// Case 2a (N-P0-1): Cold boot with 12x HTTP 503 menu failures surfaces visible failure notice.
+    /// Case 2a (N-P0-1): Cold boot with HTTP 503 menu failures surfaces visible failure notice.
     pub cold_boot_503_exhaust_notice: Option<String>,
     /// Case 2b (N-P0-1): After host-time backoff & HTTP 200 recovery, Dashboard mounts and hides `#notice`.
     pub cold_boot_503_recovered_hidden: bool,
+    /// Case 2c (Nit 2): Total `/pack/blobs/<menu>` HTTP requests observed across exhaustion + recovery (`>= 13`).
+    pub cold_boot_503_hits: u64,
     /// Case 3a (N-P1-1): Broken 404 `pack_worker.js` surfaces visible worker-pool fatal notice.
     pub broken_worker_notice: Option<String>,
     /// Case 3b (N-P1-1): Total `/pack_worker.js` 404 requests stay strictly bounded (`<= 12`, no storm).
@@ -1322,24 +1324,6 @@ struct EndUserServerState {
     worker_404_hits: AtomicU64,
     events: Mutex<Vec<(bool, String)>>,
     cv: Condvar,
-}
-
-fn resolve_any_web_pkg() -> Result<PathBuf, CaptureError> {
-    let target_dir = env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .nth(2)
-                .expect("workspace root")
-                .join("target")
-        });
-    let prod_pkg = target_dir.join("web-pkg");
-    if prod_pkg.join("gemdota2_web.js").is_file() && prod_pkg.join("gemdota2_web_bg.wasm").is_file()
-    {
-        return Ok(prod_pkg);
-    }
-    resolve_web_pkg()
 }
 
 fn handle_end_user_conn(
@@ -1491,8 +1475,8 @@ fn handle_end_user_conn(
                         continue;
                     }
                     EndUserFaultMode::Menu503ExhaustThenRecover => {
-                        // Exhaust all 4 Loader attempts x 3 worker fetch attempts = 12 HTTP 503s,
-                        // then return HTTP 200 on attempt 13 (after host-time backoff!).
+                        // Nit 2: Exhaustion takes 3 Loader attempts x 3 worker fetch attempts = 9 HTTP 503s,
+                        // hits 10..=12 fail the first post-backoff retry attempt, and hit 13 returns HTTP 200.
                         let hit = state.menu_503_hits.fetch_add(1, Ordering::Relaxed) + 1;
                         if hit <= 12 {
                             send_simple(
@@ -1550,13 +1534,19 @@ struct EndUserCaseCtx<'a> {
     menu_blob_rel: &'a str,
 }
 
+struct EndUserCaseResult {
+    events: Vec<(bool, String)>,
+    worker_hits: u64,
+    menu_503_hits: u64,
+}
+
 fn run_one_end_user_case(
     ctx: &EndUserCaseCtx<'_>,
     mode: EndUserFaultMode,
     query: &str,
     timeout: Duration,
-    mut done: impl FnMut(&[(bool, String)], &EndUserServerState) -> bool,
-) -> Result<(Vec<(bool, String)>, u64), CaptureError> {
+    mut done: impl FnMut(&[(bool, String)], &EndUserServerState, u64) -> bool,
+) -> Result<EndUserCaseResult, CaptureError> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
@@ -1598,6 +1588,20 @@ fn run_one_end_user_case(
         }
     });
 
+    // P2-b: Measure real wall-clock elapsed time on a dedicated 50ms ticker thread so frequent
+    // `/e2e_notice` wakeups never accelerate timeouts or the post-fatal stability pause.
+    let elapsed_ms = Arc::new(AtomicU64::new(0));
+    let tick_elapsed = Arc::clone(&elapsed_ms);
+    let tick_state = Arc::clone(&state);
+    let tick_stop = Arc::clone(&stop);
+    let ticker_handle = thread::spawn(move || {
+        while !tick_stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(50));
+            tick_elapsed.fetch_add(50, Ordering::Relaxed);
+            tick_state.cv.notify_all();
+        }
+    });
+
     let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let profile = env::temp_dir().join(format!(
         "gemdota2-end-user-web-{}-{seq}",
@@ -1608,32 +1612,38 @@ fn run_one_end_user_case(
 
     let url = format!("http://127.0.0.1:{port}/index.html{query}");
     let mut child = ChildGuard::spawn(ctx.chromium, &profile, &url)?;
-    let mut elapsed = Duration::ZERO;
-    let step = Duration::from_millis(50);
+    let timeout_ms = timeout.as_millis() as u64;
     let events_out = loop {
+        let now_ms = elapsed_ms.load(Ordering::Relaxed);
         let guard = state
             .events
             .lock()
             .map_err(|_| CaptureError::Web("end-user event mutex poisoned".into()))?;
-        if done(&guard, &state) || elapsed >= timeout {
+        if done(&guard, &state, now_ms) || now_ms >= timeout_ms {
             break guard.clone();
         }
-        drop(state.cv.wait_timeout(guard, step));
-        elapsed += step;
+        drop(state.cv.wait_timeout(guard, Duration::from_millis(50)));
     };
-    let hits = state.worker_404_hits.load(Ordering::Relaxed);
+    let worker_hits = state.worker_404_hits.load(Ordering::Relaxed);
+    let menu_503_hits = state.menu_503_hits.load(Ordering::Relaxed);
     let _ = child.stop_and_read_stderr();
     stop.store(true, Ordering::Relaxed);
+    drop(ticker_handle.join());
     drop(server_handle.join());
     drop(fs::remove_dir_all(&profile));
-    Ok((events_out, hits))
+    Ok(EndUserCaseResult {
+        events: events_out,
+        worker_hits,
+        menu_503_hits,
+    })
 }
 
 /// Run real end-user headless Chromium failure & recovery E2E scenarios against the real
-/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + `gemdota2_web` WASM.
+/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + fresh `gemdota2_web` WASM.
 pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootReport, CaptureError> {
     let chromium = find_chromium()?;
-    let pkg_dir = resolve_any_web_pkg()?;
+    // P2-a: Always use mtime-checked `resolve_web_pkg()` instead of a potentially stale `web-pkg`.
+    let pkg_dir = resolve_web_pkg()?;
     let cache = gemdota2_assets::Cache::new(pack_dir);
     let pack = cache
         .open_current()
@@ -1652,88 +1662,91 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
     };
 
     // Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
-    let (ev_404, _) = run_one_end_user_case(
+    let case_404 = run_one_end_user_case(
         &ctx,
         EndUserFaultMode::Menu404,
         "?pack=/pack",
         Duration::from_secs(20),
-        |evs, _| {
+        |evs, _, _| {
             evs.iter()
                 .any(|(vis, txt)| *vis && txt.contains("Asset load error"))
         },
     )?;
-    let cold_boot_404_notice = ev_404
+    let cold_boot_404_notice = case_404
+        .events
         .iter()
         .rev()
         .find(|(vis, txt)| *vis && txt.contains("Asset load error"))
         .map(|(_, txt)| txt.clone());
 
-    // Case 2 (N-P0-1): Cold boot with 12x HTTP 503 exhaustion MUST surface error notice, then
-    // automatically recover via host-time backoff on attempt 13 and hide `#notice`!
-    let (ev_503, _) = run_one_end_user_case(
+    // Case 2 (N-P0-1): Cold boot with HTTP 503 exhaustion (9 hits) + 1st backoff retry fail (10..=12)
+    // MUST surface error notice, then recover cleanly on hit 13 and hide `#notice`!
+    let case_503 = run_one_end_user_case(
         &ctx,
         EndUserFaultMode::Menu503ExhaustThenRecover,
         "?pack=/pack",
         Duration::from_secs(30),
-        |evs, _| {
+        |evs, _, _| {
             let saw_err_idx = evs
                 .iter()
                 .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
             saw_err_idx.is_some_and(|idx| evs[idx + 1..].iter().any(|(vis, _)| !*vis))
         },
     )?;
-    let err_pos = ev_503
+    let err_pos = case_503
+        .events
         .iter()
         .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
-    let cold_boot_503_exhaust_notice = err_pos.map(|idx| ev_503[idx].1.clone());
+    let cold_boot_503_exhaust_notice = err_pos.map(|idx| case_503.events[idx].1.clone());
     let cold_boot_503_recovered_hidden =
-        err_pos.is_some_and(|idx| ev_503[idx + 1..].iter().any(|(vis, _)| !*vis));
+        err_pos.is_some_and(|idx| case_503.events[idx + 1..].iter().any(|(vis, _)| !*vis));
+    let cold_boot_503_hits = case_503.menu_503_hits;
 
     // Case 3 (N-P1-1): Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
     // and surface visible fatal error in `#notice` (zero unbounded respawn storm!).
-    let mut observed_fatal_hits: Option<u64> = None;
-    let mut post_pause_ticks = 0u32;
-    let (ev_worker, broken_worker_hits) = run_one_end_user_case(
+    let mut observed_fatal: Option<(u64, u64)> = None;
+    let case_worker = run_one_end_user_case(
         &ctx,
         EndUserFaultMode::BrokenWorker404,
         "?pack=/pack",
         Duration::from_secs(20),
-        |evs, st| {
+        |evs, st, now_ms| {
             let has_fatal = evs
                 .iter()
                 .any(|(vis, txt)| *vis && txt.contains("3 consecutive failures"));
             if has_fatal {
-                if observed_fatal_hits.is_none() {
-                    observed_fatal_hits = Some(st.worker_404_hits.load(Ordering::Relaxed));
-                }
-                post_pause_ticks += 1;
-                // Wait 500ms (10 x 50ms) after fatal notice to verify zero further worker spawns!
-                post_pause_ticks >= 10
+                let (fatal_ms, _) = *observed_fatal
+                    .get_or_insert_with(|| (now_ms, st.worker_404_hits.load(Ordering::Relaxed)));
+                // Wait >= 500ms of true wall-clock time after the fatal notice to prove zero further spawns.
+                now_ms.saturating_sub(fatal_ms) >= 550
             } else {
                 false
             }
         },
     )?;
-    let broken_worker_notice = ev_worker
+    let broken_worker_hits = case_worker.worker_hits;
+    let broken_worker_notice = case_worker
+        .events
         .iter()
         .rev()
         .find(|(vis, txt)| *vis && txt.contains("3 consecutive failures"))
         .map(|(_, txt)| txt.clone());
     let broken_worker_hits_stable_after_pause =
-        observed_fatal_hits.is_some_and(|at_fatal| broken_worker_hits == at_fatal);
+        observed_fatal.is_some_and(|(_, at_fatal)| broken_worker_hits == at_fatal);
 
     // Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
-    let (ev_xorig, _) = run_one_end_user_case(
+    let case_xorig = run_one_end_user_case(
         &ctx,
         EndUserFaultMode::CrossOriginReject,
         "?pack=https://evil.example/pack",
         Duration::from_secs(15),
-        |evs, _| {
+        |evs, _, _| {
             evs.iter()
                 .any(|(vis, txt)| *vis && txt.contains("cross-origin"))
         },
     )?;
-    let cross_origin_notice = ev_xorig
+    let cross_origin_notice = case_xorig
+        .events
         .iter()
         .rev()
         .find(|(vis, txt)| *vis && txt.contains("cross-origin"))
@@ -1743,6 +1756,7 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
         cold_boot_404_notice,
         cold_boot_503_exhaust_notice,
         cold_boot_503_recovered_hidden,
+        cold_boot_503_hits,
         broken_worker_notice,
         broken_worker_hits,
         broken_worker_hits_stable_after_pause,

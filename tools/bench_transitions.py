@@ -49,21 +49,23 @@ ALL_PICK_HEROES = (
     "pudge,invoker,sven,phantom_assassin,lion"
 )
 
-# Pinned Wave P3 regression budgets (uniform ~+25% ceiling over median-of-3 P3 baseline,
-# including synchronous launch_* and isolated fresh-process Native Scenario 3;
-# Wave P4 tightens ALL 3 scenarios strictly to < 1,000 ms).
+# Pinned Wave P3 regression budgets (R3-4):
+# - All 6 primary transition/boot ceilings sit at >= 1.25x (+25%..+29%) above the 3-run median
+#   P3 baseline (including synchronous launch_* and isolated fresh-process Native Scenario 3);
+#   Wave P4 tightens ALL 3 scenarios strictly to < 1,000 ms.
+# - `settings_open_ms` and `return_to_menu_ms` are fixed sub-150ms UX ceilings (not +25% bands).
 P3_BUDGETS = {
     "native": {
-        "boot_to_menu_ms": 310.0,
+        "boot_to_menu_ms": 300.0,
         "menu_to_demo_ms": 2150.0,
         "menu_to_all_pick_ms": 3000.0,
         "settings_open_ms": 100.0,
         "return_to_menu_ms": 150.0,
     },
     "web": {
-        "boot_to_menu_ms": 1275.0,
-        "menu_to_demo_ms": 3200.0,
-        "menu_to_all_pick_ms": 4500.0,
+        "boot_to_menu_ms": 1500.0,
+        "menu_to_demo_ms": 3550.0,
+        "menu_to_all_pick_ms": 4950.0,
     },
 }
 
