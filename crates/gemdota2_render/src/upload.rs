@@ -267,6 +267,37 @@ impl<'a> Upload<'a> {
             self.stage_world_slice(renderer, world, spec, cursor, budget);
         cursor.last_step_bytes = step_bytes;
 
+        // Atomic step budget check BEFORE admitting any pages/cubes/materials so an oversized
+        // world never leaks partial world textures into `renderer` on `Error::Limit("GPU payload")`.
+        let mut step_total_bytes = self.surfaces.pending_page_bytes(renderer)?;
+        for (idx, page) in self.surfaces.cube_pages().enumerate() {
+            let key = self.surfaces.cube_keys()[idx];
+            if !renderer.has_cube_page(key) {
+                step_total_bytes = step_total_bytes.saturating_add(page.data.len() as u64);
+            }
+        }
+        for key in self.surfaces.material_keys() {
+            if !renderer.has_material(key) {
+                step_total_bytes = step_total_bytes.saturating_add(size_of::<GpuMaterial>() as u64);
+            }
+        }
+        for item in &slice_chunks {
+            step_total_bytes = step_total_bytes
+                .saturating_add(item.chunk.byte_len() as u64)
+                .saturating_add(size_of::<GpuSlot>() as u64);
+        }
+        for item in &slice_groups {
+            for &(chunk, _, _) in &item.parts {
+                step_total_bytes = step_total_bytes.saturating_add(chunk.byte_len() as u64);
+            }
+            step_total_bytes = step_total_bytes.saturating_add(
+                (item.instances.len() as u64).saturating_mul(size_of::<GpuSlot>() as u64),
+            );
+        }
+        if step_total_bytes > renderer.available_budget().remaining_payload_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+
         let page_map = self.surfaces.admit_pages(renderer)?;
         let cube_keys = self.surfaces.cube_keys();
         let mut cube_map = Vec::with_capacity(cube_keys.len());
@@ -827,6 +858,43 @@ fn precheck_remaining_world_budget(
                 needed_visible.saturating_add((group_buckets as u64).saturating_mul(inst_count));
             needed_payload = needed_payload
                 .saturating_add(inst_count.saturating_mul(size_of::<GpuSlot>() as u64));
+        }
+    }
+
+    if !spec.offscreen {
+        let mut account_env_tex = |link: Option<Link<asset::Texture>>| {
+            if let Some(tlink) = link
+                && let Some(tk) = pack.key(tlink)
+                && let AssetState::Ready(tex) = assets.get(tk)
+            {
+                let mut buf = [0u8; 48];
+                buf[..32].copy_from_slice(&graph);
+                buf[32..].copy_from_slice(&tlink.digest());
+                let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
+                if !renderer.has_page(key) {
+                    needed_payload = needed_payload.saturating_add(tex.data().len() as u64);
+                }
+            }
+        };
+        if let Some(lighting) = &world.lighting {
+            account_env_tex(lighting.height_fog_texture0);
+            account_env_tex(lighting.height_fog_texture1);
+            account_env_tex(lighting.height_fog_opacity_map);
+            account_env_tex(lighting.height_fog_flow_map);
+            account_env_tex(lighting.fow_clouds_texture);
+            account_env_tex(lighting.cloud_texture);
+        }
+        if let Some(sky_link) = world.sky
+            && let Some(sk) = pack.key(sky_link)
+            && let AssetState::Ready(tex) = assets.get(sk)
+        {
+            let mut buf = [0u8; 48];
+            buf[..32].copy_from_slice(&graph);
+            buf[32..].copy_from_slice(&sky_link.digest());
+            let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
+            if !renderer.has_cube_page(key) {
+                needed_payload = needed_payload.saturating_add(tex.data().len() as u64);
+            }
         }
     }
 

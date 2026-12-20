@@ -41,12 +41,21 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
     ) else {
         panic!("missing model source");
     };
-    assert_eq!(
-        source.bytes.as_slice(),
-        install.read(&format!("{path}_c")).unwrap().as_slice()
+    let raw_bytes = install.read(&format!("{path}_c")).unwrap();
+    // Wave P4 Content Diet strips duplicate GPU mesh/editor blocks from cooked `SourceModel`
+    // while keeping rig/animation/morph blocks intact and valid for `Resource::parse` + `ModelRig`.
+    assert!(
+        source.bytes.len() < raw_bytes.len(),
+        "P4 SourceModel stripping must shrink cooked .vmdl_c ({} vs raw {})",
+        source.bytes.len(),
+        raw_bytes.len()
     );
-    let resource = Resource::parse(&source.bytes).unwrap();
-    let rig = ModelRig::read(&resource).unwrap();
+    let stripped_resource = Resource::parse(&source.bytes).unwrap();
+    let raw_resource = Resource::parse(&raw_bytes).unwrap();
+    let rig = ModelRig::read(&stripped_resource).unwrap();
+    let raw_rig = ModelRig::read(&raw_resource).unwrap();
+    assert_eq!(rig.bones.len(), raw_rig.bones.len());
+    assert_eq!(rig.attachments.len(), raw_rig.attachments.len());
     assert_eq!(model.bones.len(), rig.bones.len());
     assert_eq!(model.attachments.len(), rig.attachments.len());
     for (attachment, authored) in model.attachments.iter().zip(&rig.attachments) {
@@ -58,7 +67,7 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
             assert_eq!(a.rotation, b.rotation);
         }
     }
-    let reference = Model::read(&resource).unwrap();
+    let reference = Model::read(&raw_resource).unwrap();
     let first = model.levels().next().unwrap();
     let mut active = model.visible(first, model.default_mask);
     for native in &reference.meshes {

@@ -282,6 +282,7 @@ impl Presenter {
         let clamped = [size[0].max(1), size[1].max(1)];
         let page_format = from_wgpu_format(format)?;
         self.client.resize(clamped);
+        let replacing_gpu = self.gpu.is_some();
         self.gpu = Some(GpuTarget {
             render_device,
             format: page_format,
@@ -289,6 +290,11 @@ impl Presenter {
             batching,
         });
         self.scene = None;
+        self.match_steady_frames = 0;
+        if replacing_gpu {
+            let at = self.client.last_instant();
+            let _ = self.client.evict_blob_released_match_buckets(at);
+        }
         Ok(())
     }
 
@@ -2062,10 +2068,10 @@ impl Presenter {
         } else {
             self.match_steady_frames = 0;
         }
-        // Defer bulk blob release past the transition commit frame (`match_steady_frames >= 2`)
-        // so first-frame commit latency stays flat while steady CPU RAM still drops immediately
-        // after match entry.
-        let release_candidates: Vec<gemdota2_assets::BucketId> = if self.match_steady_frames >= 2 {
+        // Defer bulk blob release past the transition commit frame (`match_steady_frames >= 4`,
+        // ~66 ms into steady gameplay) so commit latency stays flat and immediate re-admission
+        // keeps warm CPU blobs while steady match CPU RAM still drops immediately afterward.
+        let release_candidates: Vec<gemdota2_assets::BucketId> = if self.match_steady_frames >= 4 {
             let app = self.client.session().app();
             if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
                 pack.buckets()
@@ -2630,10 +2636,25 @@ impl GpuScene {
         let app = client.session().app();
         let (pack_opt, assets_opt) = (app.pack(), app.assets());
 
-        // 2. Sync overlay page generation; individual static overlay pages upload sparsely on
-        // demand right before `draw()` for the exact quads rendered on each frame.
+        // 2. Sync overlay page generation; upload any manually added `OverlayPageSource::Owned`
+        // pages eagerly while keeping `OverlayPageSource::Pack` stock images sparse on-demand.
         if self.has_overlay {
             self.sync_overlay_generation(client);
+            let base = OVERLAY_STATIC_PAGE_BASE as usize;
+            let owned_slots: Vec<usize> = client
+                .overlay_page_entries()
+                .iter()
+                .enumerate()
+                .skip(base)
+                .filter(|(idx, entry)| {
+                    matches!(entry, OverlayPageSource::Owned(_))
+                        && !self.uploaded_overlay_slots.contains(idx)
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            if !owned_slots.is_empty() {
+                self.upload_overlay_slots(client, pack_opt, assets_opt, &owned_slots, counters)?;
+            }
         }
 
         let (Some(pack), Some(assets)) = (pack_opt, assets_opt) else {
@@ -2653,6 +2674,7 @@ impl GpuScene {
             && self.world_upload_cursor.is_none()
             && !needs_main_world
             && !client.holding_live_match_surface()
+            && !self.renderer.needs_prepare()
             && self.pack_graph == Some(graph)
             && self.last_synced_revision == revision
             && self.last_synced_assets == assets_resolved
@@ -2869,48 +2891,20 @@ impl GpuScene {
         self.pack_graph = Some(graph);
         let desc = app.boot_descriptor();
 
-        // 1. Bounded chunked world admission FIRST, reserving headroom for ready actors so
-        //    world staging never starves hero/unit models onto a single giant WebGPU IPC burst
-        //    on the commit frame.
-        let has_ready_actors = client.cast().ordered_rigs().any(|(_, rig)| {
-            !self.actor_models.contains_key(&(rig.model, rig.skin))
-                && !self.failed_actors.contains(&(rig.model, rig.skin))
-        });
-        let was_world_admitted = self.world_admitted;
-        let world_cap = if has_ready_actors {
-            budget.remaining_bytes.min(64 << 20)
-        } else {
-            budget.remaining_bytes
-        };
-        let mut world_step_budget = TransitionBudget {
-            remaining_bytes: world_cap,
-            remaining_items: budget.remaining_items,
-        };
-        let (world_done, world_mutated) = self.admit_target_world(
-            pack,
-            assets,
-            desc,
-            Some(target_map),
-            &mut world_step_budget,
-            counters,
-        )?;
-        let world_used_bytes = world_cap.saturating_sub(world_step_budget.remaining_bytes);
-        let world_used_items = budget
-            .remaining_items
-            .saturating_sub(world_step_budget.remaining_items);
-        budget.charge(world_used_bytes, world_used_items);
-        mutated_3d |= world_mutated;
-        if !was_world_admitted && self.world_admitted {
-            self.renderer.flush_completed_world();
-        }
-
-        // 2. Pre-admit planned actor & wearable models while Waiting (P1-4).
+        // 1. Pre-admit planned actor & wearable models FIRST (bounded to <= 32 MiB so world
+        //    staging is never starved, while keeping actor slots below tail-allocated world slots
+        //    so `release_main_world()` reclaims 100% of world slot ranges with zero slot holes).
         let mut actors_done = true;
-        for (_tpl, rig) in client.cast().ordered_rigs() {
+        let actor_cap = budget.remaining_bytes.min(32 << 20);
+        let mut actor_used_bytes = 0_u64;
+        for (tpl, rig) in client.cast().ordered_rigs() {
+            if !client.is_template_planned_for_pending(tpl) {
+                continue;
+            }
             let needs_base = !self.actor_models.contains_key(&(rig.model, rig.skin))
                 && !self.failed_actors.contains(&(rig.model, rig.skin));
             if needs_base {
-                if budget.exhausted() {
+                if budget.exhausted() || actor_used_bytes >= actor_cap {
                     actors_done = false;
                     break;
                 }
@@ -2924,8 +2918,13 @@ impl GpuScene {
                     counters.residency_failures,
                 )? {
                     mutated_3d = true;
-                    let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
-                    budget.charge(delta.max(1), 1);
+                    let delta = self
+                        .renderer
+                        .resident_bytes()
+                        .saturating_sub(before_bytes)
+                        .max(1);
+                    actor_used_bytes = actor_used_bytes.saturating_add(delta);
+                    budget.charge(delta, 1);
                 } else if !self.failed_actors.contains(&(rig.model, rig.skin)) {
                     actors_done = false;
                 }
@@ -2937,7 +2936,7 @@ impl GpuScene {
                     if !needs_w {
                         continue;
                     }
-                    if budget.exhausted() {
+                    if budget.exhausted() || actor_used_bytes >= actor_cap {
                         actors_done = false;
                         break;
                     }
@@ -2951,13 +2950,28 @@ impl GpuScene {
                         counters.residency_failures,
                     )? {
                         mutated_3d = true;
-                        let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
-                        budget.charge(delta.max(1), 1);
+                        let delta = self
+                            .renderer
+                            .resident_bytes()
+                            .saturating_sub(before_bytes)
+                            .max(1);
+                        actor_used_bytes = actor_used_bytes.saturating_add(delta);
+                        budget.charge(delta, 1);
                     } else if !self.failed_actors.contains(&(w.model, w.skin)) {
                         actors_done = false;
                     }
                 }
             }
+        }
+
+        // 2. Bounded chunked world admission SECOND (at the tail of `slots`) + one-shot
+        //    geometry flush when the full world completes.
+        let was_world_admitted = self.world_admitted;
+        let (world_done, world_mutated) =
+            self.admit_target_world(pack, assets, desc, Some(target_map), budget, counters)?;
+        mutated_3d |= world_mutated;
+        if !was_world_admitted && self.world_admitted {
+            self.renderer.flush_completed_world();
         }
 
         // 3. Bounded particle sprite texture admission within the same frame budget.
@@ -2989,6 +3003,13 @@ impl GpuScene {
 
         let all_done =
             overlays_done && actors_done && world_done && particles_done && !self.failed_world;
+        if mutated_3d {
+            if all_done {
+                self.renderer.prepare()?;
+            } else {
+                self.renderer.sync_slots()?;
+            }
+        }
         Ok((all_done, overlay_enabled, mutated_3d))
     }
 

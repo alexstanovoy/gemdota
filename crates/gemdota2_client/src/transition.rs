@@ -93,7 +93,7 @@ impl Client {
             return Err(ClientError::MissingMap(map));
         }
         let Some(pack) = self.session.app().pack() else {
-            return self.commit_local_match(at, cfg, None);
+            return self.commit_local_match(at, at, cfg, None);
         };
         let boot_desc = self.session.app().boot_descriptor();
         let (planned_templates, all_planned_templates) =
@@ -250,13 +250,14 @@ impl Client {
                 self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
             }
         }
-        self.commit_local_match(at, pending.cfg, pending.prepared_local)?;
+        self.commit_local_match(at, pending.since, pending.cfg, pending.prepared_local)?;
         Ok(true)
     }
 
     pub(crate) fn commit_local_match(
         &mut self,
         at: Instant,
+        seed_at: Instant,
         cfg: gemdota2_feed::LocalConfig,
         prepared: Option<gemdota2_feed::PreparedLocalMatch>,
     ) -> Result<(), ClientError> {
@@ -266,15 +267,13 @@ impl Client {
             let audio = &mut self.audio;
             let effects = &mut self.effects;
             let terrain = &self.terrain;
-            if let Some(prepared) = prepared {
-                self.session.start_local_prepared(prepared, at, |ctx| {
-                    observe_tick(audio, effects, terrain, &ctx);
-                })?;
-            } else {
-                self.session.start_local(cfg, at, |ctx| {
-                    observe_tick(audio, effects, terrain, &ctx);
-                })?;
-            }
+            let prepared = match prepared {
+                Some(p) => p,
+                None => gemdota2_feed::PreparedLocalMatch::build(cfg, seed_at)?,
+            };
+            self.session.start_local_prepared(prepared, at, |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })?;
         }
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
@@ -301,6 +300,17 @@ impl Client {
         self.update_audio_listener(at);
         self.bump_scene_revision();
         Ok(())
+    }
+
+    /// Whether `template` belongs to the currently pending local-match transition's planned set
+    /// (prevents stale rigs from a previous/aborted transition from blocking GPU commit).
+    #[must_use]
+    pub fn is_template_planned_for_pending(&self, template: dotaoss_proto::UnitTemplateId) -> bool {
+        self.pending_transition.as_ref().is_some_and(|p| {
+            p.planned_templates
+                .iter()
+                .any(|name| dotaoss_proto::UnitTemplateId::of_key(name) == Some(template))
+        })
     }
 
     pub(crate) fn pending_progress_with_gpu(&self) -> Option<(Instant, u32, u32)> {

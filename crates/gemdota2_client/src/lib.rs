@@ -575,6 +575,11 @@ impl Client {
 
     /// Current asset residency summary for the mounted pack.
     #[must_use]
+    pub fn last_instant(&self) -> Instant {
+        self.last_at
+    }
+
+    #[must_use]
     pub fn pack_census(&self) -> Option<Census> {
         self.session
             .app()
@@ -679,6 +684,20 @@ impl Client {
             self.pending_evictions.extend(evicted.iter().copied());
             self.pending_cache_drops.extend(evicted.iter().copied());
             if self.session.app().residency_version() != before {
+                if let (Some(pack), Some(assets)) =
+                    (self.session.app().pack(), self.session.app().assets())
+                {
+                    let before_ptex = self.hydrated.particle_textures.len();
+                    self.hydrated.particle_textures.retain(|&link| {
+                        pack.key(link).is_some_and(|k| {
+                            !matches!(assets.get(k), gemdota2_assets::AssetState::Pending)
+                        })
+                    });
+                    if self.hydrated.particle_textures.len() != before_ptex {
+                        self.hydrated.compiled_fx_rev = 0;
+                        self.hydrated.particles_hydrated = false;
+                    }
+                }
                 self.invalidate_shard_plan_cache();
                 self.bump_scene_revision();
             }
@@ -1136,24 +1155,11 @@ impl Client {
             self.reset_map_bound_hydration();
         }
 
-        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live
-        // AND Settings buckets have already arrived (prevents speculative Settings hydration from
-        // promoting pending textures into Blocking and tripping post-boot pop_in!).
-        let settings_buckets_ready = self
-            .session
-            .app()
-            .pack()
-            .zip(self.session.app().assets())
-            .is_some_and(|(pack, assets)| {
-                pack.plan_buckets(gemdota2_assets::Screen::Settings)
-                    .iter()
-                    .all(|&b| assets.is_bucket_ready(b))
-            });
+        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live (P1-8).
         let idle_premount_settings = self.menu_idle_frames >= 3
             && self.menu.has_dashboard()
             && self.pending_transition.is_none()
-            && blocking_shards_resolved
-            && settings_buckets_ready;
+            && blocking_shards_resolved;
         let want_settings = self.settings_requested
             || self.menu.settings_open()
             || self.menu.settings_needs_remount()

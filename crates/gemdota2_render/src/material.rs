@@ -329,8 +329,37 @@ impl<'a> Surfaces<'a> {
             .sum()
     }
 
-    /// Admit all newly staged pages into `renderer` while directly reusing already-resident IDs.
+    /// Total GPU byte cost of all un-resident staged pages in `self`.
+    pub(crate) fn pending_page_bytes(&self, renderer: &crate::Renderer) -> Result<u64, Error> {
+        let mut needed_bytes = 0_u64;
+        for input in &self.pages {
+            match input {
+                Input::Resident(_, _, _) => {}
+                Input::Solid(rgba) => {
+                    let key = ResidencyKey::from_tagged(b"render.solid.", rgba);
+                    if !renderer.has_page(key) {
+                        needed_bytes = needed_bytes.saturating_add(4);
+                    }
+                }
+                Input::Texture(key, t) => {
+                    if t.is_blob_released() {
+                        return Err(Error::Invalid("texture blob released"));
+                    }
+                    if !renderer.has_page(*key) {
+                        needed_bytes = needed_bytes.saturating_add(t.data().len() as u64);
+                    }
+                }
+            }
+        }
+        Ok(needed_bytes)
+    }
+
+    /// Admit all newly staged pages into `renderer` atomically while reusing already-resident IDs.
     pub(crate) fn admit_pages(&self, renderer: &mut crate::Renderer) -> Result<Vec<PageId>, Error> {
+        let needed_bytes = self.pending_page_bytes(renderer)?;
+        if needed_bytes > renderer.available_budget().remaining_payload_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
         let mut page_map = Vec::with_capacity(self.pages.len());
         for input in &self.pages {
             match input {

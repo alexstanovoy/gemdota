@@ -967,11 +967,6 @@ impl Ui {
         self.dirty_text.dedup();
         for n in 0..self.dirty_text.len() {
             let i = self.dirty_text[n];
-            if let Some(collapsed_anc) = self.collapsed_ancestor(i) {
-                self.nodes[collapsed_anc].children_deferred = true;
-                self.nodes[i].text_deferred = true;
-                continue;
-            }
             self.nodes[i].text_deferred = false;
             let (text, runs) = self
                 .format_label(i)

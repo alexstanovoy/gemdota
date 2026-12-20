@@ -903,6 +903,10 @@ impl Renderer {
         self.resident.page_id(key).is_some()
     }
 
+    pub(crate) fn has_cube_page(&self, key: ResidencyKey) -> bool {
+        self.resident.cube_page_id(key).is_some()
+    }
+
     pub(crate) fn has_material(&self, key: ResidencyKey) -> bool {
         self.resident.materials.contains(key)
     }
@@ -938,6 +942,62 @@ impl Renderer {
             remaining_buckets: self.resident.remaining_buckets(),
             remaining_payload_bytes: rem_payload,
         }
+    }
+
+    /// Whether newly admitted geometry/materials still need `prepare()` before drawing.
+    #[must_use]
+    pub fn needs_prepare(&self) -> bool {
+        self.resident.draws_dirty
+    }
+
+    /// Sync `self.buffers.slots` on GPU with any newly admitted CPU static slots without
+    /// flushing incomplete geometry arenas or rebuilding draw buckets (keeps `snapshot()`
+    /// instance-table readback 100% coherent during held-Dashboard transition wait frames).
+    pub fn sync_slots(&mut self) -> Result<(), Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let slots_grew =
+            self.buffers
+                .grow_slots(&self.device, self.resident.slots_count, &limits)?;
+        if slots_grew {
+            if !self.state.slots.is_empty() {
+                self.queue.write_buffer(
+                    &self.buffers.slots,
+                    0,
+                    bytemuck::cast_slice(&self.state.slots),
+                );
+            }
+            self.surface.rebind_scene(
+                &self.device,
+                crate::pipeline::SceneBuffers {
+                    frame: &self.buffers.frame,
+                    reflect_frame: &self.buffers.reflect_frame,
+                    slots: &self.buffers.slots,
+                    bones: &self.buffers.bones,
+                    parameters: &self.resident.materials.buffer,
+                    point_lights: &self.buffers.point_lights,
+                },
+            );
+            if let Some(offscreen) = &mut self.offscreen {
+                offscreen.rebind_scene(
+                    &self.render_device,
+                    &self.buffers.slots,
+                    &self.buffers.bones,
+                    &self.resident.materials.buffer,
+                    &self.surface,
+                );
+            }
+            self.visibility = Visibility::new(
+                &self.render_device,
+                self.config.batching,
+                &self.buffers,
+                &self.resident.buckets,
+                &self.resident.draws,
+                self.resident.visible_count,
+            );
+        }
+        self.state
+            .flush_static_slots(&self.queue, &self.buffers.slots);
+        Ok(())
     }
 
     /// Flush completed main-world static & terrain vertex/index buffers and initialize water

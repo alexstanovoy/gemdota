@@ -554,20 +554,21 @@ fn retarget_mid_world_upload_releases_partial_world() {
         .expect("start practice");
     pump_client_needed(retargeted.client_mut(), &cache, &pack, at(48_000_000));
     let mut t_ns = 48_000_000_u64;
-    for _ in 0..3 {
-        let _ = retargeted
-            .present(at(t_ns), &view)
-            .expect("partial practice upload");
-        t_ns += 16_000_000;
-    }
+    // Step 1 partial transition upload frame so Practice has admitted a partial world slice
+    // while still strictly in `TransitionState::Waiting` under P4's 64 MiB / 1024-item step.
+    let _ = retargeted
+        .present(at(t_ns), &view)
+        .expect("partial practice upload");
+    t_ns += 16_000_000;
     let still_waiting_practice = matches!(
         retargeted.transition_state(),
         TransitionState::Waiting { .. }
     );
 
     // Retarget mid-upload to Demo (Shadow Fiend) and finish.
+    let demo_launch_ns = t_ns;
     retargeted
-        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .launch_demo(at(demo_launch_ns), HeroId::SHADOW_FIEND)
         .expect("retarget demo");
     t_ns += 16_000_000;
     let mut commit_ns = t_ns;
@@ -604,9 +605,9 @@ fn retarget_mid_world_upload_releases_partial_world() {
         .present(at(16_000_000), &fresh_view)
         .expect("fresh menu");
     fresh
-        .launch_demo(at(32_000_000), HeroId::SHADOW_FIEND)
+        .launch_demo(at(demo_launch_ns), HeroId::SHADOW_FIEND)
         .expect("fresh launch demo");
-    pump_client_needed(fresh.client_mut(), &cache, &pack, at(32_000_000));
+    pump_client_needed(fresh.client_mut(), &cache, &pack, at(demo_launch_ns));
     fresh.client_mut().set_gpu_upload_barrier(false);
     // Commit at the exact same `commit_ns` timestamp and present.
     fresh
@@ -1748,6 +1749,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
 
     // Loader promotes failed bucket 5 back to Queued and completes all Demo buckets cleanly.
     loader.sync_wants(4_000_000, &blocking, &prefetch);
+    let mut rec_ns = 5_000_000_u64;
     for _ in 0..16 {
         let mut jobs = Vec::new();
         loader.poll_jobs(&mut jobs);
@@ -1759,12 +1761,14 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
             let comp = pack
                 .decode(job.request, &encoded.bundles[ord].bytes)
                 .unwrap();
-            let _ = loader.complete(job.id, 5_000_000, JobOutcome::Ready);
-            client.on_pack_ready(at(5_000_000), comp).unwrap();
+            let _ = loader.complete(job.id, rec_ns, JobOutcome::Ready);
+            client.on_pack_ready(at(rec_ns), comp).unwrap();
         }
-        client.hydrate_pack(at(6_000_000));
+        rec_ns += 50_000;
+        client.hydrate_pack(at(rec_ns));
         let (b, p) = client.desired_shard_requests_prioritized();
-        loader.sync_wants(6_000_000, &b, &p);
+        loader.sync_wants(rec_ns, &b, &p);
+        rec_ns += 50_000;
     }
     let phase_after_recovery = client.phase();
     let sf_key = pack.key(sf_snd).unwrap();
