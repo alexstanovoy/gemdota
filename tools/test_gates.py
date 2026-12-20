@@ -880,7 +880,7 @@ class Gates(unittest.TestCase):
         # cooker features, and zero build scripts (including [package] build and target sections).
         clean_manifest = {
             "package": {"name": "gemdota2_assets"},
-            "features": {"default": [], "cache": [], "web-probe": []},
+            "features": {"default": [], "cache": []},
             "dependencies": {
                 "blake3": {"workspace": True},
                 "bytemuck": {"workspace": True},
