@@ -621,7 +621,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
             presenter.gpu_vertex_used_bytes() < (10 << 20),
             // Under P4 Content Diet all 19 live actors fit in 113.5 MiB (135 actor texture pages),
             // while the oversized Dota map (~700+ world pages) is rejected atomically (0 groups).
-            presenter.world_group_count() == 0 && presenter.world_page_count() < 200,
+            presenter.world_group_count() == 0 && presenter.world_page_count() < 160,
             presenter.scene_rebuild_count(),
             non_uniform,
         ),

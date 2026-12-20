@@ -264,8 +264,13 @@ impl Texture {
             && !self.cube
             && !self.volume
             && self.sequences.is_empty();
+        // Bound collapsed-solid display extents safely so a 64-byte texture cannot claim huge UI
+        // dimensions (every real collapsed Dota 7029 texture fits well within 4096x4096).
+        const MAX_COLLAPSED_DISPLAY: u32 = 4096;
         let display_ok = if is_collapsed_solid {
-            self.display.iter().all(|v| (1..=16384).contains(v))
+            self.display
+                .iter()
+                .all(|v| (1..=MAX_COLLAPSED_DISPLAY).contains(v))
         } else {
             self.display
                 .into_iter()

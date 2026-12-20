@@ -63,6 +63,7 @@ impl PoseValue {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Parameter {
     pub name: String,
     pub start: PoseValue,
@@ -117,6 +118,7 @@ impl PoseInputs {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Axis {
     pub parameter: ParameterId,
     pub keys: Box<[PoseValue]>,
@@ -213,6 +215,7 @@ impl Axis {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct BlendGrid {
     pub dimensions: BlendDimensions,
     pub axes: [Option<Axis>; 2],

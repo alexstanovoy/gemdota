@@ -568,18 +568,32 @@ fn retarget_mid_world_upload_releases_partial_world() {
     let _ = retargeted
         .present(at(16_000_000), &view)
         .expect("retarget menu");
+    let menu_world_groups = retargeted.world_group_count();
 
     retargeted
         .launch_practice(at(32_000_000), HeroId::LINA)
         .expect("start practice");
     pump_client_needed(retargeted.client_mut(), &cache, &pack, at(48_000_000));
     let mut t_ns = 48_000_000_u64;
-    // Step 1 partial transition upload frame so Practice has admitted a partial world slice
-    // while still strictly in `TransitionState::Waiting` under P4's 64 MiB / 1024-item step.
-    let _ = retargeted
-        .present(at(t_ns), &view)
-        .expect("partial practice upload");
-    t_ns += 16_000_000;
+    // Step partial transition upload frames until Practice admits a non-empty partial world
+    // slice while still strictly in `TransitionState::Waiting` (so retargeting cannot pass
+    // vacuously with 0 partial world chunks admitted).
+    let mut partial_world_admitted = false;
+    for _ in 0..8 {
+        let _ = retargeted
+            .present(at(t_ns), &view)
+            .expect("partial practice upload");
+        t_ns += 16_000_000;
+        if retargeted.world_group_count() > menu_world_groups
+            && matches!(
+                retargeted.transition_state(),
+                TransitionState::Waiting { .. }
+            )
+        {
+            partial_world_admitted = true;
+            break;
+        }
+    }
     let still_waiting_practice = matches!(
         retargeted.transition_state(),
         TransitionState::Waiting { .. }
@@ -664,6 +678,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
     let fresh_non_actor_slots = fresh.gpu_slot_count() - fresh.gpu_actor_slot_count();
     expect(
         (
+            partial_world_admitted,
             still_waiting_practice,
             retargeted.scene_rebuild_count(),
             retargeted.world_group_count() == fresh.world_group_count(),
@@ -676,8 +691,10 @@ fn retarget_mid_world_upload_releases_partial_world() {
             retarget_non_actor_slots == fresh_non_actor_slots,
         ),
         Expected::contract(
-            "retargeting Practice -> Demo mid-world-upload releases partial Practice world with zero GpuScene rebuild and matches fresh Demo groups, world/non-actor vertex+index bytes, non-actor slots, visible draws, depth, and pixels",
-            (true, 1_u64, true, true, true, true, true, true, true, true),
+            "retargeting Practice -> Demo mid-world-upload admits a non-empty partial Practice world, releases it with zero GpuScene rebuild, and matches fresh Demo groups, world/non-actor vertex+index bytes, non-actor slots, visible draws, depth, and pixels",
+            (
+                true, true, 1_u64, true, true, true, true, true, true, true, true,
+            ),
         ),
     );
 }

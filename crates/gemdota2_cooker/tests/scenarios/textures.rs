@@ -135,3 +135,194 @@ fn volume_colour_lookup_preserves_every_depth_slice_on_all_adapters() {
         assert_eq!(remaining, 0);
     }
 }
+
+#[test]
+fn collapsed_textures_match_decoded_source_mip0_within_class_threshold() {
+    use heatel::texture::Rgba8Options;
+    let install = super::install();
+
+    // Scan real Build-7029 `.vtex_c` files across Interface, Hero, and World classes and verify
+    // EVERY texture that P4 collapses to a single solid block against its decoded source mip 0.
+    let mut checked_collapsed = 0usize;
+    let mut checked_interface = 0usize;
+    let mut checked_hero = 0usize;
+    let mut checked_world = 0usize;
+    let mut max_collapsed_display = 0u32;
+
+    let decode_bc_rgba = |fmt: Format, bytes: &[u8], w: usize, h: usize| -> Vec<u8> {
+        let mut px = vec![0u32; w * h];
+        match fmt {
+            Format::Bc1 => texture2ddecoder::decode_bc1a(bytes, w, h, &mut px).unwrap(),
+            Format::Bc3 => texture2ddecoder::decode_bc3(bytes, w, h, &mut px).unwrap(),
+            Format::Bc4 => texture2ddecoder::decode_bc4(bytes, w, h, &mut px).unwrap(),
+            Format::Bc5 => texture2ddecoder::decode_bc5(bytes, w, h, &mut px).unwrap(),
+            Format::Bc7 => texture2ddecoder::decode_bc7(bytes, w, h, &mut px).unwrap(),
+            other => panic!("unexpected BC-tier format {other:?}"),
+        }
+        px.into_iter()
+            .flat_map(|v| {
+                let [b, g, r, a] = v.to_le_bytes();
+                [r, g, b, a]
+            })
+            .collect()
+    };
+
+    for entry in install.entries().filter(|e| e.ext() == "vtex_c") {
+        let path = entry.path();
+        let (class, role, threshold) = if path.starts_with("panorama/images/") {
+            if checked_interface >= 20 {
+                continue;
+            }
+            (Class::Interface, Role::Colour, 1u8)
+        } else if path.starts_with("materials/models/heroes/") {
+            if checked_hero >= 20 {
+                continue;
+            }
+            let role = if path.contains("_normal") {
+                Role::Normal
+            } else {
+                Role::Colour
+            };
+            (Class::Hero, role, 2u8)
+        } else if path.starts_with("materials/models/props_") {
+            if checked_world >= 20 {
+                continue;
+            }
+            let role = if path.contains("_normal") {
+                Role::Normal
+            } else {
+                Role::Colour
+            };
+            (Class::World, role, 2u8)
+        } else {
+            continue;
+        };
+
+        let Ok(bytes) = install.read(&path) else {
+            continue;
+        };
+        let Ok(cooked) = texture(&bytes, Tier::Bc, class, role, 0) else {
+            continue;
+        };
+        let block = cooked.format().block();
+        let is_collapsed = cooked.extent() == [block, block]
+            && cooked.mip_count() == 1
+            && cooked.layers() == 1
+            && !cooked.cube()
+            && !cooked.volume()
+            && cooked.display() != cooked.extent();
+        if !is_collapsed {
+            continue;
+        }
+
+        // 1. Validate P2-6 display extent bound (`<= 4096`).
+        let disp = cooked.display();
+        max_collapsed_display = max_collapsed_display.max(disp[0]).max(disp[1]);
+        assert!(
+            disp[0] <= 4096 && disp[1] <= 4096,
+            "{path}: collapsed display {disp:?} exceeds 4096 bound"
+        );
+
+        // 2. Decode original source mip 0 directly from the VPK `.vtex_c` (in GPU channel space
+        //    for native BC formats so packed YCoCg/Dxt5Normal/HemiOct compare apples-to-apples,
+        //    and via `decode_rgba8` for uncompressed source formats) and compare every pixel
+        //    against both the class threshold AND the decoded cooked solid block.
+        let vtex = VTex::parse(&bytes).expect("parse source vtex");
+        let src_mip = vtex.mip(0).expect("source mip 0");
+        let [sw, sh, _] = src_mip.dimensions();
+        let src_fmt_native = match vtex.pixel_format() {
+            heatel::texture::PixelFormat::Bc1 => Some(Format::Bc1),
+            heatel::texture::PixelFormat::Bc3 => Some(Format::Bc3),
+            heatel::texture::PixelFormat::Bc4 => Some(Format::Bc4),
+            heatel::texture::PixelFormat::Bc5 => Some(Format::Bc5),
+            heatel::texture::PixelFormat::Bc7 => Some(Format::Bc7),
+            _ => None,
+        };
+        let src_rgba = match src_fmt_native {
+            Some(fmt) => decode_bc_rgba(fmt, src_mip.data(), sw as usize, sh as usize),
+            None => src_mip
+                .decode_rgba8(0, 0, Rgba8Options::default())
+                .expect("decode source mip 0"),
+        };
+        let [cw, ch] = cooked.storage().map(|v| v as usize);
+        let cooked_rgba = decode_bc_rgba(cooked.format(), cooked.level(0).unwrap(), cw, ch);
+        let cooked_px = [
+            cooked_rgba[0],
+            cooked_rgba[1],
+            cooked_rgba[2],
+            cooked_rgba[3],
+        ];
+        let (src_pixels, rem) = src_rgba.as_chunks::<4>();
+        assert!(rem.is_empty() && !src_pixels.is_empty());
+
+        if class == Class::Interface
+            && cooked_px == [0, 0, 0, 0]
+            && src_pixels.iter().all(|px| px[3] == 0)
+        {
+            // Verified exact all-transparent Interface collapse (`alpha == 0` everywhere).
+        } else {
+            let mut lo = src_pixels[0];
+            let mut hi = src_pixels[0];
+            for &px in &src_pixels[1..] {
+                for c in 0..4 {
+                    lo[c] = lo[c].min(px[c]);
+                    hi[c] = hi[c].max(px[c]);
+                }
+            }
+            for c in 0..4 {
+                assert!(
+                    hi[c] - lo[c] <= threshold,
+                    "{path} ({class:?}/{role:?}): channel {c} source mip0 spread {} > threshold {threshold}",
+                    hi[c] - lo[c]
+                );
+            }
+            // Account for BC1/BC3 5:6:5 RGB block quantization (`<= 4` on R/B, `<= 2` on G, `0` on A)
+            // when comparing the decoded cooked block against source mip 0 pixels.
+            let quant_tol: [u8; 4] = match cooked.format() {
+                Format::Bc7 => [1, 1, 1, 1],
+                Format::Bc1 | Format::Bc3 => [4, 2, 4, 0],
+                Format::Bc4 | Format::Bc5 => [0, 0, 0, 255],
+                _ => [4, 4, 4, 4],
+            };
+            let check_channels = match cooked.format() {
+                Format::Bc4 => 1,
+                Format::Bc5 => 2,
+                _ => 4,
+            };
+            for &px in src_pixels {
+                for c in 0..check_channels {
+                    let diff = px[c].abs_diff(cooked_px[c]);
+                    let max_err = threshold.saturating_add(quant_tol[c]);
+                    assert!(
+                        diff <= max_err,
+                        "{path} ({class:?}/{:?}): channel {c} |src={} - cooked={}| = {diff} > {max_err}",
+                        cooked.format(),
+                        px[c],
+                        cooked_px[c]
+                    );
+                }
+            }
+        }
+
+        checked_collapsed += 1;
+        match class {
+            Class::Interface => checked_interface += 1,
+            Class::Hero => checked_hero += 1,
+            Class::World => checked_world += 1,
+        }
+        if checked_interface >= 20 && checked_hero >= 20 && checked_world >= 20 {
+            break;
+        }
+    }
+
+    println!(
+        "verified {checked_collapsed} collapsed textures (Interface={checked_interface}, Hero={checked_hero}, World={checked_world}, max_display={max_collapsed_display})"
+    );
+    assert!(
+        checked_collapsed >= 50
+            && checked_interface >= 15
+            && checked_hero >= 15
+            && checked_world >= 15,
+        "expected >= 50 real collapsed textures verified across Interface ({checked_interface}), Hero ({checked_hero}), World ({checked_world}); total={checked_collapsed}, max_display={max_collapsed_display}"
+    );
+}

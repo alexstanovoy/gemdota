@@ -465,10 +465,35 @@ fn g45_real_install_pack_budgets() {
         raw(BucketRole::Boot)
     );
     assert!(
-        stored(BucketRole::Menu) <= 25 * MIB && raw(BucketRole::Menu) <= 72 * MIB,
+        stored(BucketRole::Menu) <= 24 * MIB && raw(BucketRole::Menu) <= 72 * MIB,
         "G45 menu budget exceeded: stored={} raw={}",
         stored(BucketRole::Menu),
         raw(BucketRole::Menu)
+    );
+    // Hard budget on the full `Screen::Menu` critical-path plan (Boot + Menu + dashboard-reachable
+    // Scene buckets) so critical-path Boot -> Menu growth cannot hide inside `BucketRole::Scene`.
+    let menu_plan_buckets: BTreeSet<gemdota2_assets::BucketId> = pack
+        .plan_buckets(gemdota2_assets::Screen::Menu)
+        .iter()
+        .copied()
+        .collect();
+    let menu_plan_stored: u64 = menu_plan_buckets
+        .iter()
+        .map(|bid| u64::from(pack.buckets()[bid.index()].stored_len))
+        .sum();
+    let menu_plan_raw: u64 = menu_plan_buckets
+        .iter()
+        .map(|bid| u64::from(pack.buckets()[bid.index()].raw_len))
+        .sum();
+    println!(
+        "  Screen::Menu critical-path plan ({} buckets): stored={:.2} MiB, raw={:.2} MiB",
+        menu_plan_buckets.len(),
+        menu_plan_stored as f64 / MIB as f64,
+        menu_plan_raw as f64 / MIB as f64,
+    );
+    assert!(
+        menu_plan_stored <= 38 * MIB && menu_plan_raw <= 120 * MIB,
+        "G45 Screen::Menu critical-path plan budget exceeded: stored={menu_plan_stored} raw={menu_plan_raw}"
     );
     // Stock `PopupSettingsReborn` includes one unmodified 3839x1441 BC3 hotkey background image
     // (`settings_ability_bar_background_png.vtex_c`: 5.29 MiB raw, ~4.5 MiB zstd); Settings is

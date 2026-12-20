@@ -1179,11 +1179,16 @@ class Gates(unittest.TestCase):
         ):
             for bad in (
                 'use heatel_dota::tooltips::TooltipData;\n',
+                'use heatel_dota::{shops, tooltips};\n',
                 'let parsed = TooltipData::read(&[], &[], scripts);\n',
                 'pub struct AbilitySpecials {}\n',
                 'pub struct AbilityFxParams {}\n',
                 'let v = node.get("AbilityValues");\n',
+                'let v = node.get("abilityvalues");\n',
                 'let v = node.get("AbilitySpecial");\n',
+                'let v = node.get("AbilityCooldown");\n',
+                'let v = node.get("AbilityManaCost");\n',
+                'let v = node.get("abilitymanacost");\n',
                 'let dmg = node.trimmed("AttackDamageMin");\n',
                 'let armor = node.trimmed("ArmorPhysical");\n',
                 'let hp = node.trimmed("StatusHealth");\n',

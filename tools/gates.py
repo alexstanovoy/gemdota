@@ -1573,8 +1573,8 @@ def no_cooker_gameplay_stats(name, path, text):
         path,
         prod,
         "G48 cooker/assets must not parse gameplay stats or AbilityValues (use dotaoss_core)",
-        r'(?:heatel_dota\s*::\s*tooltips|\bTooltipData\b|\bAbilitySpecials\b|\bAbilityFxParams\b'
-        r'|"(?:AbilityValues|AbilitySpecial|AttackDamageMin|AttackDamageMax|ArmorPhysical'
+        r'(?:heatel_dota\s*::\s*(?:tooltips|\{[^}]*\btooltips\b)|\bTooltipData\b|\bAbilitySpecials\b|\bAbilityFxParams\b'
+        r'|"(?i:AbilityValues|AbilitySpecial|AbilityCooldown|AbilityManaCost|AttackDamageMin|AttackDamageMax|ArmorPhysical'
         r'|StatusHealth|StatusMana|MovementSpeed|AttributeBaseStrength|AttributeStrengthGain'
         r'|AttributeBaseAgility|AttributeAgilityGain|AttributeBaseIntelligence'
         r'|AttributeIntelligenceGain|MagicalResistance|AttackRate)")',

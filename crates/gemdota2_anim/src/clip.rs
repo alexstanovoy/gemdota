@@ -8,6 +8,8 @@ const SCALE: i32 = 1 << 16;
 
 /// Per-graph budget for expanded key data, separate from the reader's per-clip limits.
 pub(crate) const MAX_TRACK_BYTES: usize = 256 * 1024 * 1024;
+/// Deterministic per-clip budget used by lazy decoding so clip validity never depends on play order.
+pub(crate) const MAX_CLIP_TRACK_BYTES: usize = 32 * 1024 * 1024;
 
 fn lerp(a: i32, b: i32, weight: Weight) -> i32 {
     let delta = i64::from(b) - i64::from(a);
@@ -143,17 +145,20 @@ impl BonePose {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Speed(pub u32);
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Key<T> {
     pub at: Span,
     pub value: T,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct BoneTrack {
     pub position: Box<[Key<[i64; 3]>]>,
     pub rotation: Box<[Key<Rotation>]>,
     pub scale: Box<[Key<i32>]>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct MorphTrack {
     pub name: String,
     pub keys: Box<[Key<i32>]>,

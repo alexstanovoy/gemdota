@@ -1015,6 +1015,7 @@ dependencies = [
  "dotaoss_core",
  "dotaoss_proto",
  "dotaoss_replay",
+ "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_particles",

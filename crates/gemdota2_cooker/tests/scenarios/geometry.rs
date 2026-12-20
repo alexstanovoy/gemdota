@@ -1,9 +1,75 @@
+use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{AssetState, Assets, Epoch, Pack, Tier, texture::Class};
 use gemdota2_cooker::Plan;
 use heatel::{
     Resource,
     model::{Model, ModelRig},
 };
+
+fn assert_sequence_graphs_equal(label: &str, stripped: &Resource, raw: &Resource) {
+    let rig_stripped = ModelRig::read(stripped).expect("stripped ModelRig");
+    let rig_raw = ModelRig::read(raw).expect("raw ModelRig");
+    assert_eq!(
+        rig_stripped, rig_raw,
+        "{label}: stripped SourceModel ModelRig (bones, parents, bind poses, attachments, submodels) must equal raw"
+    );
+
+    let g_stripped = SequenceGraph::read(stripped).expect("stripped SequenceGraph");
+    let g_raw = SequenceGraph::read(raw).expect("raw SequenceGraph");
+    assert_eq!(
+        g_stripped.sequence_count(),
+        g_raw.sequence_count(),
+        "{label} sequence_count"
+    );
+    assert_eq!(
+        g_stripped.clip_count(),
+        g_raw.clip_count(),
+        "{label} clip_count"
+    );
+    assert_eq!(
+        g_stripped.mask_count(),
+        g_raw.mask_count(),
+        "{label} mask_count"
+    );
+    assert_eq!(
+        g_stripped.parameters(),
+        g_raw.parameters(),
+        "{label} parameters"
+    );
+    for (id, seq) in g_stripped.sequences() {
+        assert_eq!(
+            Some(seq),
+            g_raw.sequence(id),
+            "{label}: sequence {} differs after SourceModel stripping",
+            seq.name
+        );
+    }
+    assert_eq!(g_stripped.masks(), g_raw.masks(), "{label} masks");
+    for (id, clip) in g_stripped.clips() {
+        assert_eq!(
+            Some(clip),
+            g_raw.clip(id),
+            "{label}: clip {} differs after SourceModel stripping",
+            clip.name
+        );
+    }
+    // Also verify lazy decoding on the stripped SourceModel succeeds with 0 decode errors and
+    // equals eager decoding for every clip.
+    let g_lazy = SequenceGraph::read_lazy(stripped).expect("stripped lazy SequenceGraph");
+    for (id, raw_clip) in g_raw.clips() {
+        assert_eq!(
+            g_lazy.clip(id),
+            Some(raw_clip),
+            "{label}: lazy clip {} differs from raw",
+            raw_clip.name
+        );
+    }
+    assert_eq!(
+        g_lazy.lazy_decode_errors(),
+        0,
+        "{label}: lazy decode on stripped SourceModel had errors"
+    );
+}
 
 #[test]
 fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
@@ -52,10 +118,8 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
     );
     let stripped_resource = Resource::parse(&source.bytes).unwrap();
     let raw_resource = Resource::parse(&raw_bytes).unwrap();
+    assert_sequence_graphs_equal(path, &stripped_resource, &raw_resource);
     let rig = ModelRig::read(&stripped_resource).unwrap();
-    let raw_rig = ModelRig::read(&raw_resource).unwrap();
-    assert_eq!(rig.bones.len(), raw_rig.bones.len());
-    assert_eq!(rig.attachments.len(), raw_rig.attachments.len());
     assert_eq!(model.bones.len(), rig.bones.len());
     assert_eq!(model.attachments.len(), rig.attachments.len());
     for (attachment, authored) in model.attachments.iter().zip(&rig.attachments) {
@@ -232,5 +296,75 @@ fn off_map_effect_models_retain_the_full_mesh_before_world_scaling() {
             .unwrap();
         assert_eq!(z, max_z, "{path}");
         assert_eq!(stream.position_q16(i), None);
+    }
+}
+
+#[test]
+fn stripped_source_models_preserve_full_rig_and_sequence_graph_across_heroes() {
+    use heatel::keyvalues::{parse_ordered, text};
+    let install = super::install();
+    let mut hero_models: Vec<String> = Vec::new();
+    for entry in install
+        .entries()
+        .filter(|entry| entry.dir() == "scripts/npc/heroes" && entry.ext() == "txt")
+    {
+        let bytes = install.read(&entry.path()).unwrap();
+        let script = parse_ordered(text(&bytes).unwrap()).unwrap();
+        for (_, hero) in script.children_of("DOTAHeroes") {
+            if !hero.flag("Enabled") {
+                continue;
+            }
+            if let Some(path) = hero.nonempty("Model") {
+                hero_models.push(path.to_owned());
+            }
+        }
+    }
+    hero_models.sort();
+    hero_models.dedup();
+    // Deterministically sample 10 diverse heroes spanning the sorted 128-hero roster.
+    assert!(hero_models.len() >= 100);
+    let step = hero_models.len() / 10;
+    let sampled: Vec<&str> = (0..10).map(|i| hero_models[i * step].as_str()).collect();
+
+    let mut plan = Plan::new(Tier::Bc, 0);
+    let mut links = Vec::new();
+    for &path in &sampled {
+        links.push((path, plan.model(path, Class::Hero).unwrap()));
+    }
+    let cooked = plan.cook(install, [0; 32]).unwrap();
+    assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(11));
+    for &(path, link) in &links {
+        let key = pack.key(link).unwrap();
+        for request in pack.closure(key, assets.epoch()).unwrap() {
+            if !assets.is_bucket_ready(request.bucket()) {
+                assets
+                    .publish(
+                        pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)
+                            .unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
+        let AssetState::Ready(model) = assets.get(key) else {
+            panic!("missing cooked hero model {path}");
+        };
+        let AssetState::Ready(source) = assets.get(
+            pack.key(model.source.expect("hero model keeps SourceModel"))
+                .unwrap(),
+        ) else {
+            panic!("missing cooked SourceModel for {path}");
+        };
+        let raw_bytes = install.read(&format!("{path}_c")).unwrap();
+        assert!(
+            source.bytes.len() < raw_bytes.len(),
+            "{path}: SourceModel stripping must shrink .vmdl_c ({} vs raw {})",
+            source.bytes.len(),
+            raw_bytes.len()
+        );
+        let stripped_res = Resource::parse(&source.bytes).unwrap();
+        let raw_res = Resource::parse(&raw_bytes).unwrap();
+        assert_sequence_graphs_equal(path, &stripped_res, &raw_res);
     }
 }

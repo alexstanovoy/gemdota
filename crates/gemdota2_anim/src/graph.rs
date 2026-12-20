@@ -7,7 +7,10 @@ use heatel::{
     anim::{self, AnimationSet, SequenceFlags},
     model::ModelRig,
 };
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicU32, Ordering},
+};
 
 macro_rules! model_id {
     ($name:ident) => {
@@ -34,6 +37,7 @@ pub enum Source {
     Clip(ClipId),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct BoneMask {
     pub name: String,
     pub weights: Box<[Weight]>,
@@ -41,6 +45,7 @@ pub struct BoneMask {
     pub default_morph: Weight,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Layer {
     pub target: Source,
     pub parameter: Option<ParameterId>,
@@ -49,6 +54,7 @@ pub struct Layer {
     pub post: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Sequence {
     pub name: String,
     pub flags: SequenceFlags,
@@ -61,6 +67,7 @@ pub struct Sequence {
 }
 
 /// Times are quantized once from frame numbers. Payload includes spans, stop flags and tags.
+#[derive(Debug, PartialEq)]
 pub struct Marker {
     pub at: Span,
     pub end: Option<Span>,
@@ -68,6 +75,7 @@ pub struct Marker {
     pub suppress_constant: Option<bool>,
 }
 
+#[derive(Debug, PartialEq)]
 pub struct Clip {
     pub name: String,
     pub frames: u32,
@@ -84,11 +92,6 @@ enum ClipSlot {
     Lazy(OnceLock<Option<Clip>>),
 }
 
-struct LazyClips {
-    set: AnimationSet,
-    budget: usize,
-}
-
 pub struct SequenceGraph {
     pub(crate) activities: Activities,
     pub(crate) rig: ModelRig,
@@ -96,7 +99,8 @@ pub struct SequenceGraph {
     pub(crate) cloth: Option<crate::Cloth>,
     sequences: Vec<Sequence>,
     clips: Vec<ClipSlot>,
-    lazy: Option<Mutex<LazyClips>>,
+    lazy: Option<Mutex<AnimationSet>>,
+    lazy_decode_errors: AtomicU32,
     masks: Vec<BoneMask>,
     parameters: Vec<Parameter>,
     pub(crate) depth: usize,
@@ -176,10 +180,7 @@ impl SequenceGraph {
                 set.bone_masks.shrink_to_fit();
                 set.bone_scale_sets.clear();
                 set.bone_scale_sets.shrink_to_fit();
-                Some(Mutex::new(LazyClips {
-                    set,
-                    budget: crate::clip::MAX_TRACK_BYTES,
-                }))
+                Some(Mutex::new(set))
             };
             (slots, lazy)
         } else {
@@ -207,6 +208,7 @@ impl SequenceGraph {
             sequences,
             clips,
             lazy,
+            lazy_decode_errors: AtomicU32::new(0),
             masks,
             parameters,
             depth,
@@ -214,10 +216,33 @@ impl SequenceGraph {
     }
 
     fn decode_lazy_clip(&self, index: usize) -> Option<Clip> {
-        let mut state = self.lazy.as_ref()?.lock().ok()?;
-        let tracks = state.set.decode_clip(index).ok()?;
-        let LazyClips { set, budget } = &mut *state;
-        Clip::decode(&mut set.clips[index], tracks, budget).ok()
+        let Some(mutex) = self.lazy.as_ref() else {
+            self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let Ok(mut set) = mutex.lock() else {
+            self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let Ok(tracks) = set.decode_clip(index) else {
+            self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        // Use a deterministic per-clip budget so clip validity never depends on play order.
+        let mut clip_budget = crate::clip::MAX_CLIP_TRACK_BYTES;
+        match Clip::decode(&mut set.clips[index], tracks, &mut clip_budget) {
+            Ok(clip) => Some(clip),
+            Err(_) => {
+                self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+
+    /// Count of lazy clip decodes that failed (corrupt clip, budget overflow, or poisoned lock).
+    #[must_use]
+    pub fn lazy_decode_errors(&self) -> u32 {
+        self.lazy_decode_errors.load(Ordering::Relaxed)
     }
 
     pub fn sequence_count(&self) -> usize {
@@ -252,6 +277,9 @@ impl SequenceGraph {
     }
     pub fn mask(&self, id: MaskId) -> Option<&BoneMask> {
         self.masks.get(id.0)
+    }
+    pub fn masks(&self) -> &[BoneMask] {
+        &self.masks
     }
     pub fn parameters(&self) -> &[Parameter] {
         &self.parameters
