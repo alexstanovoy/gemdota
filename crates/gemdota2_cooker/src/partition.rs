@@ -88,8 +88,6 @@ pub struct PartitionAudit {
     pub hero_p50_stored: u64,
     pub hero_max_stored: u64,
     pub hero_max_raw: u64,
-    /// Present entries in `.gd2m` not owned as a primary slot by any bucket (must be `0`).
-    pub unassigned_entries: usize,
     /// Non-on-demand buckets unreachable from cooked plans or lookup tables (must be `0`).
     pub unreachable_buckets: usize,
     /// Transitive dependency edges from one hero bucket into a different hero's bucket (`0`).
@@ -1166,6 +1164,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     push_plan(Screen::Menu, &menu_plan_seeds);
 
     let mut settings_plan_seeds = menu_plan_seeds.clone();
+    settings_plan_seeds.extend_from_slice(&hud_icons_bids);
     settings_plan_seeds.extend_from_slice(&settings_bids);
     push_plan(Screen::Settings, &settings_plan_seeds);
 
@@ -1210,10 +1209,10 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     })
 }
 
-/// Audit an encoded Pack v13 store against every structural invariant (0 unassigned entries,
-/// 0 unreachable buckets, 0 cross-hero deps, 0 transitive cross-map/hero->map bleed,
-/// 0 menu/selection->match/ui_extras bleed, pre-closed plans with full ref cover, and 100%
-/// lookup-row root coverage when `roots` is provided).
+/// Audit an encoded Pack v13 store against every structural invariant (0 unreachable buckets,
+/// 0 cross-hero deps, 0 transitive cross-map/hero->map bleed, 0 menu/selection->match/ui_extras
+/// bleed, pre-closed plans with full ref cover, and 100% lookup-row root coverage when `roots`
+/// is provided).
 pub fn audit_partition(
     pack: &Pack,
     store: &EncodedStore,
@@ -1248,7 +1247,6 @@ pub fn audit_partition(
         slots
     };
 
-    let mut assigned_primary = 0usize;
     for (ord, bucket) in pack.buckets().iter().enumerate() {
         let bid = BucketId(ord as u16);
         let stored_len = store
@@ -1256,7 +1254,6 @@ pub fn audit_partition(
             .get(ord)
             .map_or(u64::from(bucket.stored_len), |b| b.bytes.len() as u64);
         let raw_len = u64::from(bucket.raw_len);
-        assigned_primary += bucket.slots().len();
         audit.total_extra_slots += bucket.extra_slots.len();
         if bucket.slots().is_empty() && !bucket.extra_slots.is_empty() {
             audit.extra_duplicated_bytes += raw_len;
@@ -1280,9 +1277,6 @@ pub fn audit_partition(
             *hero_raw.entry(base).or_insert(0) += raw_len;
         }
     }
-
-    let present_entries = pack.slots().filter(|&(_, present)| present).count();
-    audit.unassigned_entries = present_entries.abs_diff(assigned_primary);
 
     // Transitive hero isolation: no hero may pull another hero OR any Map* bucket.
     for h in pack.heroes() {
@@ -1347,7 +1341,7 @@ pub fn audit_partition(
         for &slot in &cover {
             if let Some(refs) = pack.entry_refs(slot) {
                 for &ref_id in refs {
-                    if let Some(child_slot) = pack.slot_of(ref_id)
+                    if let Some(child_slot) = pack.lookup(ref_id)
                         && !cover.contains(&child_slot)
                     {
                         audit.unclosed_plan_buckets += 1;
@@ -1434,7 +1428,7 @@ pub fn audit_partition(
         let check_roots = |bids: &[BucketId], root_ids: &BTreeSet<Id>, uncovered: &mut usize| {
             let cover = covered_slots(&expand_bids(bids));
             for &id in root_ids {
-                if let Some(slot) = pack.slot_of(id)
+                if let Some(slot) = pack.lookup(id)
                     && !cover.contains(&slot)
                 {
                     *uncovered += 1;

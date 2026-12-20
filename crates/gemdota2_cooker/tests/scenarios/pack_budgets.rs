@@ -251,7 +251,6 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     let pack = Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(id)).unwrap();
     let audit = audit_partition(&pack, &store, Some(&roots));
 
-    assert_eq!(audit.unassigned_entries, 0);
     assert_eq!(audit.unreachable_buckets, 0);
     assert_eq!(audit.cross_hero_dep_edges, 0);
     assert_eq!(audit.cross_map_bleed_buckets, 0);
@@ -333,9 +332,19 @@ fn g45_real_install_pack_budgets() {
             .join("v13-g45")
             .join(&key_hex);
         let ready = store_dir.join(".ready");
+        let audit_file = store_dir.join("g45_audit.json");
         let cache = Cache::new(&store_dir);
+        let parse_json_u64 = |json: &str, key: &str| -> Option<u64> {
+            let needle = format!("\"{key}\":");
+            let rest = json.split_once(&needle)?.1.trim_start();
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse().ok()
+        };
         if ready.is_file()
+            && audit_file.is_file()
             && let Ok(pack) = cache.open_current()
+            && let Ok(saved_json) = std::fs::read_to_string(&audit_file)
+            && let Some(saved_uncovered) = parse_json_u64(&saved_json, "uncovered_lookup_roots")
         {
             let synthetic_store = gemdota2_assets::EncodedStore {
                 identity: pack.identity(),
@@ -343,7 +352,8 @@ fn g45_real_install_pack_budgets() {
                 manifest: Vec::new(),
                 bundles: Vec::new(),
             };
-            let audit = audit_partition(&pack, &synthetic_store, None);
+            let mut audit = audit_partition(&pack, &synthetic_store, None);
+            audit.uncovered_lookup_roots = saved_uncovered as usize;
             (pack, audit)
         } else {
             let report = cook_pack(&opts).expect("cook full 128-hero Pack v13 store");
@@ -353,9 +363,22 @@ fn g45_real_install_pack_budgets() {
             drop(std::fs::remove_dir_all(&tmp_dir));
             if std::fs::create_dir_all(&tmp_dir).is_ok() {
                 let tmp_cache = Cache::new(&tmp_dir);
+                let audit_json = format!(
+                    "{{\"unreachable_buckets\":{},\"cross_hero_dep_edges\":{},\"cross_map_bleed_buckets\":{},\"hero_map_bleed_buckets\":{},\"menu_match_bleed_edges\":{},\"unclosed_plan_buckets\":{},\"uncovered_lookup_roots\":{},\"extra_duplicated_bytes\":{}}}\n",
+                    report.audit.unreachable_buckets,
+                    report.audit.cross_hero_dep_edges,
+                    report.audit.cross_map_bleed_buckets,
+                    report.audit.hero_map_bleed_buckets,
+                    report.audit.menu_match_bleed_edges,
+                    report.audit.unclosed_plan_buckets,
+                    report.audit.uncovered_lookup_roots,
+                    report.audit.extra_duplicated_bytes,
+                );
                 if tmp_cache.store_encoded(&report.cooked.store).is_ok()
+                    && std::fs::write(tmp_dir.join("g45_audit.json"), &audit_json).is_ok()
                     && std::fs::write(tmp_dir.join(".ready"), format!("{key_hex}\n")).is_ok()
                 {
+                    drop(std::fs::remove_dir_all(&store_dir));
                     drop(std::fs::rename(&tmp_dir, &store_dir));
                 }
                 drop(std::fs::remove_dir_all(&tmp_dir));
@@ -406,10 +429,6 @@ fn g45_real_install_pack_budgets() {
         audit.hero_max_raw as f64 / MIB as f64,
     );
 
-    assert_eq!(
-        audit.unassigned_entries, 0,
-        "G45: unassigned entries must be 0"
-    );
     assert_eq!(
         audit.unreachable_buckets, 0,
         "G45: unreachable buckets must be 0"

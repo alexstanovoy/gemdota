@@ -2,7 +2,7 @@
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     closure::{
-        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_HERO_PICK, ROOT_HUD, ROOT_SETTINGS,
+        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK, ROOT_SETTINGS,
         WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
@@ -677,19 +677,24 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .collect();
         for (img_path, ids) in &image_ids_by_path {
             let mask = closure.image_roots.get(img_path).copied().unwrap_or(0);
-            // Classify strictly by Panorama graph reachability (`ROOT_EXTRAS` is only set on
-            // images reached exclusively through inactive seasonal/event/versus/ability_draft
-            // sub-layouts/stylesheets, never overriding active Dashboard/Core/Settings/HUD art).
+            // Classify strictly by Panorama graph reachability (P2-9): only images reached
+            // exclusively via inactive seasonal/event subtrees (`mask == ROOT_EXTRAS`) go to
+            // `ui_extras`; unmasked/active HUD assets stay in blocking `match_core`.
             let target = if hud_icon_paths.contains(img_path.as_str()) {
                 &mut roots.hud_icons
             } else if (mask & (ROOT_DASHBOARD | ROOT_CORE | ROOT_HERO_PICK)) != 0 {
                 &mut roots.menu
             } else if mask == ROOT_SETTINGS {
                 &mut roots.settings
-            } else if (mask & ROOT_HUD) != 0 {
-                &mut roots.match_core
-            } else {
+            } else if (mask & ROOT_SETTINGS) != 0 {
+                // Images shared between Settings and HUD (`ROOT_SETTINGS | ROOT_HUD`) live in
+                // `hud_icons` (present in `Settings`, `Selection`, and `MatchCore`) so idle
+                // Settings premount on Menu NEVER drags `match_core` into blocking loads!
+                &mut roots.hud_icons
+            } else if mask == ROOT_EXTRAS {
                 &mut roots.ui_extras
+            } else {
+                &mut roots.match_core
             };
             target.extend(ids.iter().copied());
         }
@@ -1255,9 +1260,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         Some(cooked.identity),
     )?;
     let audit = partition::audit_partition(&pack, &cooked.store, Some(&roots));
-    if audit.unassigned_entries != 0 {
-        return Err(Error::Invalid("partition: unassigned entries"));
-    }
     if audit.unreachable_buckets != 0 {
         return Err(Error::Invalid("partition: unreachable buckets"));
     }

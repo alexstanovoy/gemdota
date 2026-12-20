@@ -27,7 +27,9 @@ mod cli {
             store: PathBuf,
             root: Option<[u8; 32]>,
         },
-        Abi,
+        Abi {
+            shape_only: bool,
+        },
         Gc {
             store: PathBuf,
             keep: Vec<[u8; 32]>,
@@ -53,7 +55,7 @@ mod cli {
          [--tier bc|astc|etc2] [--skip-mips N] [--all-units]\n  \
          gemdota2_cooker inspect <STORE_DIR> [--root <B3_HEX>]\n  \
          gemdota2_cooker verify <STORE_DIR> [--root <B3_HEX>]\n  \
-         gemdota2_cooker abi\n  \
+         gemdota2_cooker abi [--shape]\n  \
          gemdota2_cooker gc --store DIR [--keep <B3_HEX>...]"
     }
 
@@ -75,7 +77,11 @@ mod cli {
             args.remove(0)
         };
         match sub.as_str() {
-            "abi" => Ok(Command::Abi),
+            "abi" => match args.as_slice() {
+                [] => Ok(Command::Abi { shape_only: false }),
+                [flag] if flag == "--shape" => Ok(Command::Abi { shape_only: true }),
+                _ => Err(format!("unexpected arguments to abi\n{}", usage())),
+            },
             "cook" => parse_cook(args),
             "inspect" => {
                 parse_store_root(args).map(|(store, root)| Command::Inspect { store, root })
@@ -237,8 +243,12 @@ mod cli {
 
     fn run(cmd: Command) -> Result<()> {
         match cmd {
-            Command::Abi => {
-                println!("{}", cook_abi_hex());
+            Command::Abi { shape_only } => {
+                if shape_only {
+                    println!("{}", blake3::Hash::from(gemdota2_assets::SCHEMA_SHAPE));
+                } else {
+                    println!("{}", cook_abi_hex());
+                }
                 Ok(())
             }
             Command::Cook(cli) => run_cook(cli),
@@ -347,8 +357,7 @@ mod cli {
             report.sound_count
         );
         println!(
-            "partition audit: unassigned={} unreachable={} cross_hero={} cross_map={} hero_map={} menu_bleed={} unclosed_plans={} uncovered_roots={} extra_kib={} hero_p50={} KiB hero_max={} KiB",
-            report.audit.unassigned_entries,
+            "partition audit: unreachable={} cross_hero={} cross_map={} hero_map={} menu_bleed={} unclosed_plans={} uncovered_roots={} extra_kib={} hero_p50={} KiB hero_max={} KiB",
             report.audit.unreachable_buckets,
             report.audit.cross_hero_dep_edges,
             report.audit.cross_map_bleed_buckets,

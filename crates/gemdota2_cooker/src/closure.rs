@@ -338,16 +338,6 @@ pub const ROOT_HERO_PICK: u8 = 1 << 4;
 /// Inactive seasonal/event/battlepass/compendium/versus/ability_draft sub-layouts and styles.
 pub const ROOT_EXTRAS: u8 = 1 << 5;
 
-fn is_extras_css_image(path: &str) -> bool {
-    path.contains("/events/")
-        || path.contains("/battlepass/")
-        || path.contains("/battle_pass/")
-        || path.contains("/compendium/")
-        || path.contains("/arcana/")
-        || path.contains("/ability_draft/")
-        || path.contains("/versus/")
-}
-
 fn is_extras_subtree(path: &str) -> bool {
     path.contains("/events/")
         || path.contains("/battlepass/")
@@ -366,6 +356,9 @@ fn is_extras_subtree(path: &str) -> bool {
         || path.contains("dashboard_page_event")
         || path.contains("dashboard_page_versus")
         || path.contains("hud_versus")
+        // Unmounted Dashboard subtrees dropped by `gemdota2_ui/src/menu/dashboard.rs` (G34).
+        || path == "panorama/layout/play.vxml_c"
+        || path == "panorama/styles/play.vcss_c"
 }
 
 fn static_root_mask(tag: &str) -> u8 {
@@ -736,15 +729,12 @@ impl PanoramaClosure {
             }
             for image in &css.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
-                    let eff_delta = if is_extras_css_image(&norm) {
-                        ROOT_EXTRAS
-                    } else {
-                        css_img_delta
-                    };
+                    // P2-9: Preserve stylesheet reachability mask verbatim; never demote images
+                    // referenced by active HUD/Dashboard/Core stylesheets into `ROOT_EXTRAS`.
                     image_origins
                         .entry(norm.clone())
-                        .and_modify(|(m, _)| *m |= eff_delta)
-                        .or_insert_with(|| (eff_delta, st_path.clone()));
+                        .and_modify(|(m, _)| *m |= css_img_delta)
+                        .or_insert_with(|| (css_img_delta, st_path.clone()));
                     if prev == 0 && norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0
                     {
                         record_svg_size(
