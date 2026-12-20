@@ -6,8 +6,8 @@
 //!   blobs/<b3>.gd2b       # immutable logical bundles (Cache-Control: public, max-age=31536000, immutable)
 //! ```
 use crate::{
-    Abi, CLIENT_ABI, Completion, EncodedStore, Epoch, Error, Pack, Request, Result, Tier,
-    pack::MAX_MANIFEST,
+    CLIENT_ABI, Completion, Compression, CurrentIndex, EncodedStore, Epoch, Error, Pack, Request,
+    Result, Tier, format_hex32, pack::MAX_MANIFEST, parse_hex32,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,13 +18,6 @@ use std::{
 
 const MAX_CURRENT_JSON: usize = 64 << 10;
 
-/// Parsed contents of `store/current.json` (zero `serde_json` dependency).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CurrentIndex {
-    pub abi: Abi,
-    pub roots: BTreeMap<Tier, [u8; 32]>,
-}
-
 /// Garbage-collection summary returned by [`Cache::gc`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GcStats {
@@ -33,118 +26,6 @@ pub struct GcStats {
     pub kept_blobs: usize,
     pub removed_blobs: usize,
     pub freed_bytes: u64,
-}
-
-impl CurrentIndex {
-    /// Encode `current.json` canonically (sorted keys, stable formatting).
-    #[must_use]
-    pub fn to_json(&self) -> String {
-        let shape_hex = blake3::Hash::from(self.abi.shape).to_hex();
-        let mut out = format!(
-            "{{\n  \"format\": {},\n  \"schema\": {},\n  \"shape\": \"{}\",\n  \"roots\": {{",
-            self.abi.format, self.abi.schema, shape_hex
-        );
-        for (idx, (&tier, &root)) in self.roots.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push_str(&format!(
-                "\n    \"{}\": \"{}\"",
-                tier.as_str(),
-                blake3::Hash::from(root).to_hex()
-            ));
-        }
-        if !self.roots.is_empty() {
-            out.push_str("\n  ");
-        }
-        out.push_str("}\n}\n");
-        out
-    }
-
-    /// Parse `current.json` without `serde_json`, enforcing strict ABI compatibility immediately.
-    pub fn from_json(text: &str) -> Result<Self> {
-        let mut p = JsonCursor::new(text);
-        p.expect_byte(b'{')?;
-        let mut format: Option<u16> = None;
-        let mut schema: Option<u32> = None;
-        let mut shape: Option<[u8; 32]> = None;
-        let mut roots: Option<BTreeMap<Tier, [u8; 32]>> = None;
-        loop {
-            p.skip_ws();
-            if p.eat_byte(b'}') {
-                break;
-            }
-            let key = p.read_string()?;
-            p.expect_byte(b':')?;
-            match key.as_str() {
-                "format" => {
-                    let v = p.read_u64()?;
-                    format =
-                        Some(u16::try_from(v).map_err(|_| Error::Invalid("current.json format"))?);
-                }
-                "schema" => {
-                    let v = p.read_u64()?;
-                    schema =
-                        Some(u32::try_from(v).map_err(|_| Error::Invalid("current.json schema"))?);
-                }
-                "shape" => {
-                    let hex = p.read_string()?;
-                    shape = Some(parse_hex32(&hex)?);
-                }
-                "roots" => {
-                    p.expect_byte(b'{')?;
-                    let mut map = BTreeMap::new();
-                    loop {
-                        p.skip_ws();
-                        if p.eat_byte(b'}') {
-                            break;
-                        }
-                        let tier_str = p.read_string()?;
-                        p.expect_byte(b':')?;
-                        let hash_str = p.read_string()?;
-                        let tier = Tier::parse(&tier_str)?;
-                        let hash = parse_hex32(&hash_str)?;
-                        if map.insert(tier, hash).is_some() {
-                            return Err(Error::Invalid("duplicate tier in current.json"));
-                        }
-                        p.skip_ws();
-                        if p.eat_byte(b',') {
-                            continue;
-                        }
-                        p.expect_byte(b'}')?;
-                        break;
-                    }
-                    roots = Some(map);
-                }
-                _ => return Err(Error::Invalid("unknown field in current.json")),
-            }
-            p.skip_ws();
-            if p.eat_byte(b',') {
-                continue;
-            }
-            p.expect_byte(b'}')?;
-            break;
-        }
-        p.skip_ws();
-        if !p.is_eof() {
-            return Err(Error::Invalid("trailing bytes in current.json"));
-        }
-        let abi = Abi {
-            format: format.ok_or(Error::Invalid("current.json missing format"))?,
-            schema: schema.ok_or(Error::Invalid("current.json missing schema"))?,
-            shape: shape.ok_or(Error::Invalid("current.json missing shape"))?,
-        };
-        if abi != CLIENT_ABI {
-            return Err(Error::Incompatible {
-                found: abi,
-                expected: CLIENT_ABI,
-            });
-        }
-        Ok(Self {
-            abi,
-            roots: roots.ok_or(Error::Invalid("current.json missing roots"))?,
-        })
-    }
 }
 
 /// Host-owned Pack v13 CAS store directory (`current.json`, `roots/`, `blobs/`).
@@ -173,14 +54,14 @@ impl Cache {
     pub fn manifest_path(&self, root_b3: [u8; 32]) -> PathBuf {
         self.root
             .join("roots")
-            .join(format!("{}.gd2m", blake3::Hash::from(root_b3).to_hex()))
+            .join(format!("{}.gd2m", format_hex32(&root_b3)))
     }
 
     #[must_use]
     pub fn blob_path(&self, bundle_b3: [u8; 32]) -> PathBuf {
         self.root
             .join("blobs")
-            .join(format!("{}.gd2b", blake3::Hash::from(bundle_b3).to_hex()))
+            .join(format!("{}.gd2b", format_hex32(&bundle_b3)))
     }
 
     #[must_use]
@@ -208,6 +89,18 @@ impl Cache {
             .roots
             .get(&tier)
             .ok_or(Error::Invalid("requested tier missing from current.json"))?;
+        let pack = self.open_root(root_b3)?;
+        if pack.identity().tier != tier {
+            return Err(Error::Invalid("current.json tier mismatch"));
+        }
+        Ok(pack)
+    }
+
+    /// Open the best active pack from `current.json` matching the GPU adapter's
+    /// supported texture compression (`Bc` -> `Astc` -> `Etc2`).
+    pub fn open_for_compression(&self, compression: Compression) -> Result<Pack> {
+        let current = self.read_current()?;
+        let (tier, root_b3) = current.select_root(compression)?;
         let pack = self.open_root(root_b3)?;
         if pack.identity().tier != tier {
             return Err(Error::Invalid("current.json tier mismatch"));
@@ -293,156 +186,60 @@ impl Cache {
             }
         }
         let mut stats = GcStats::default();
-        let roots_dir = self.root.join("roots");
-        if roots_dir.is_dir() {
-            for entry in fs::read_dir(&roots_dir)? {
+        let sweep_dir = |dir: &Path,
+                         ext: &str,
+                         live: &BTreeSet<[u8; 32]>,
+                         kept: &mut usize,
+                         removed: &mut usize,
+                         freed: &mut u64|
+         -> Result<()> {
+            if !dir.is_dir() {
+                return Ok(());
+            }
+            for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let path = entry.path();
                 if !path.is_file() {
                     continue;
                 }
-                let keep = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|s| s.strip_suffix(".gd2m"))
-                    .and_then(|hex| parse_hex32(hex).ok())
-                    .is_some_and(|h| live_roots.contains(&h));
-                if keep {
-                    stats.kept_roots += 1;
-                } else {
-                    stats.freed_bytes += entry.metadata().map_or(0, |m| m.len());
-                    fs::remove_file(&path)?;
-                    stats.removed_roots += 1;
-                }
-            }
-        }
-        let blobs_dir = self.root.join("blobs");
-        if blobs_dir.is_dir() {
-            for entry in fs::read_dir(&blobs_dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if !path.is_file() {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                // Never delete in-progress `.tmp` staging files from concurrent writers;
+                // `replace()` cleans up its own staging file on error and renames on commit.
+                if name.ends_with(".tmp") {
                     continue;
                 }
-                let keep = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|s| s.strip_suffix(".gd2b"))
-                    .and_then(|hex| parse_hex32(hex).ok())
-                    .is_some_and(|h| live_blobs.contains(&h));
-                if keep {
-                    stats.kept_blobs += 1;
+                let Some(hex) = name.strip_suffix(ext) else {
+                    continue;
+                };
+                if parse_hex32(hex).is_ok_and(|h| live.contains(&h)) {
+                    *kept += 1;
                 } else {
-                    stats.freed_bytes += entry.metadata().map_or(0, |m| m.len());
+                    *freed += entry.metadata().map_or(0, |m| m.len());
                     fs::remove_file(&path)?;
-                    stats.removed_blobs += 1;
+                    *removed += 1;
                 }
             }
-        }
-        Ok(stats)
-    }
-}
-
-/// Parse a lowercase 64-character hex BLAKE3 digest.
-pub fn parse_hex32(hex: &str) -> Result<[u8; 32]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != 64 {
-        return Err(Error::Invalid("hex digest length"));
-    }
-    let mut out = [0_u8; 32];
-    for i in 0..32 {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
-    }
-    Ok(out)
-}
-
-fn hex_nibble(b: u8) -> Result<u8> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(Error::Invalid("hex digest character")),
-    }
-}
-
-struct JsonCursor<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonCursor<'a> {
-    fn new(s: &'a str) -> Self {
-        Self {
-            bytes: s.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn skip_ws(&mut self) {
-        while self
-            .bytes
-            .get(self.pos)
-            .is_some_and(|b| b.is_ascii_whitespace())
-        {
-            self.pos += 1;
-        }
-    }
-
-    fn is_eof(&self) -> bool {
-        self.pos >= self.bytes.len()
-    }
-
-    fn eat_byte(&mut self, expected: u8) -> bool {
-        self.skip_ws();
-        if self.bytes.get(self.pos) == Some(&expected) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect_byte(&mut self, expected: u8) -> Result<()> {
-        if self.eat_byte(expected) {
             Ok(())
-        } else {
-            Err(Error::Invalid("current.json syntax"))
-        }
-    }
-
-    fn read_u64(&mut self) -> Result<u64> {
-        self.skip_ws();
-        let start = self.pos;
-        while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
-            self.pos += 1;
-        }
-        if self.pos == start {
-            return Err(Error::Invalid("current.json integer"));
-        }
-        std::str::from_utf8(&self.bytes[start..self.pos])
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or(Error::Invalid("current.json integer"))
-    }
-
-    fn read_string(&mut self) -> Result<String> {
-        self.expect_byte(b'"')?;
-        let start = self.pos;
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if b == b'"' {
-                let s = std::str::from_utf8(&self.bytes[start..self.pos])
-                    .map_err(|_| Error::Invalid("current.json string"))?;
-                self.pos += 1;
-                return Ok(s.to_owned());
-            }
-            if b == b'\\' || b < 0x20 {
-                return Err(Error::Invalid("current.json string control char"));
-            }
-            self.pos += 1;
-        }
-        Err(Error::Invalid("unterminated current.json string"))
+        };
+        sweep_dir(
+            &self.root.join("roots"),
+            ".gd2m",
+            &live_roots,
+            &mut stats.kept_roots,
+            &mut stats.removed_roots,
+            &mut stats.freed_bytes,
+        )?;
+        sweep_dir(
+            &self.root.join("blobs"),
+            ".gd2b",
+            &live_blobs,
+            &mut stats.kept_blobs,
+            &mut stats.removed_blobs,
+            &mut stats.freed_bytes,
+        )?;
+        Ok(stats)
     }
 }
 
@@ -485,6 +282,11 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
                 return Err(cleanup_err.into());
             }
             return Err(e.into());
+        }
+        if let Some(parent) = path.parent()
+            && let Ok(dir) = File::open(parent)
+        {
+            drop(dir.sync_all());
         }
         return Ok(());
     }

@@ -5,9 +5,9 @@
 //! to a whole compression block.
 use crate::{
     Error, Result, Tier,
-    aligned::{AlignedBuf, BulkBuilder, BulkBytes},
+    aligned::{BulkBytes, bundle_wire},
     schema::Id,
-    wire::{Reader, Shape, Wire, shape_struct, tags, wire},
+    wire::{tags, wire},
 };
 
 tags! {pub enum Class { Interface = 1, Hero = 2, World = 3 }}
@@ -59,7 +59,7 @@ pub struct TextureParts {
     pub sequences: Vec<Sequence>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Texture {
     format: Format,
     packing: Packing,
@@ -74,7 +74,7 @@ pub struct Texture {
     data: BulkBytes,
     sequences: Vec<Sequence>,
 }
-wire!(Texture {
+bundle_wire!(Texture {
     format,
     packing,
     srgb,
@@ -84,7 +84,7 @@ wire!(Texture {
     cube,
     volume,
     mip_count,
-    data,
+    @bulk data,
     sequences
 });
 
@@ -123,37 +123,6 @@ impl Texture {
             }
         }
         Ok(texture)
-    }
-
-    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        self.format.write(meta);
-        self.packing.write(meta);
-        self.srgb.write(meta);
-        self.extent.write(meta);
-        self.display.write(meta);
-        self.layers.write(meta);
-        self.cube.write(meta);
-        self.volume.write(meta);
-        self.mip_count.write(meta);
-        self.data.write_bundle(meta, bulk)?;
-        self.sequences.write(meta);
-        Ok(())
-    }
-
-    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        Ok(Self {
-            format: Wire::read(meta)?,
-            packing: Wire::read(meta)?,
-            srgb: Wire::read(meta)?,
-            extent: Wire::read(meta)?,
-            display: Wire::read(meta)?,
-            layers: Wire::read(meta)?,
-            cube: Wire::read(meta)?,
-            volume: Wire::read(meta)?,
-            mip_count: Wire::read(meta)?,
-            data: BulkBytes::read_bundle(meta, bulk)?,
-            sequences: Wire::read(meta)?,
-        })
     }
 
     pub fn format(&self) -> Format {
@@ -257,15 +226,6 @@ impl Texture {
         {
             return Err(Error::Invalid("texture tier or transfer"));
         }
-        let max_mips = self.extent[0]
-            .max(self.extent[1])
-            .max(if self.volume {
-                u32::from(self.layers)
-            } else {
-                1
-            })
-            .ilog2() as usize
-            + 1;
         if self.layers == 0
             || self.layers > 2048
             || self.volume && self.cube
@@ -277,8 +237,19 @@ impl Texture {
                 .zip(self.extent)
                 .any(|(d, s)| d == 0 || d > s)
             || self.mip_count == 0
-            || self.mip_count() > max_mips
         {
+            return Err(Error::Invalid("texture dimensions"));
+        }
+        let max_dim = self.extent[0].max(self.extent[1]).max(if self.volume {
+            u32::from(self.layers)
+        } else {
+            1
+        });
+        let max_mips = max_dim
+            .checked_ilog2()
+            .ok_or(Error::Invalid("texture dimensions"))? as usize
+            + 1;
+        if self.mip_count() > max_mips {
             return Err(Error::Invalid("texture dimensions"));
         }
         let mut total = 0usize;
@@ -366,7 +337,7 @@ impl<'a> Upload<'a> {
 }
 
 /// All sheet animations and images in file order, including repeated frames.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sequence {
     pub id: u32,
     pub name: String,
@@ -390,14 +361,14 @@ wire!(Sequence {
     frames
 });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Parameter {
     pub name: String,
     pub value: f32,
 }
 wire!(Parameter { name, value });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     /// Authored display share, unsigned fixed point with 32 fractional bits.
     pub display_q32: u64,
@@ -408,37 +379,24 @@ wire!(Frame {
     images
 });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub cropped: [f32; 4],
     pub uncropped: [f32; 4],
 }
 wire!(Image { cropped, uncropped });
 
-pub(crate) const TEXTURE_FAMILY_SHAPE: [u8; 32] = crate::wire::shape_combine(
-    "gemdota2.texture.v13",
-    &[
-        Class::SHAPE,
-        Role::SHAPE,
-        Format::SHAPE,
-        Packing::SHAPE,
-        Texture::SHAPE,
-        Sequence::SHAPE,
-        Parameter::SHAPE,
-        Frame::SHAPE,
-        Image::SHAPE,
-        shape_struct("TextureBundle", &["mip_count", "contiguous_bulk_span"]),
-    ],
-);
-
 fn validate_sheet(sequences: &[Sequence]) -> Result<()> {
     if sequences.len() > 1024 {
         return Err(Error::Limit("sprite sequences"));
     }
-    let (mut frames, mut images, mut params) = (0, 0, 0);
+    let (mut frames, mut images, mut params) = (0usize, 0usize, 0usize);
     for sequence in sequences {
-        frames += sequence.frames.len();
-        params += sequence.parameters.len();
+        frames = frames.saturating_add(sequence.frames.len());
+        params = params.saturating_add(sequence.parameters.len());
+        if frames > 16384 || params > 16384 {
+            return Err(Error::Limit("sprite sheet"));
+        }
         if sequence
             .parameters
             .iter()
@@ -447,7 +405,10 @@ fn validate_sheet(sequences: &[Sequence]) -> Result<()> {
             return Err(Error::Invalid("sprite parameter"));
         }
         for frame in &sequence.frames {
-            images += frame.images.len();
+            images = images.saturating_add(frame.images.len());
+            if images > 65536 {
+                return Err(Error::Limit("sprite sheet"));
+            }
             if frame.images.iter().any(|image| {
                 image
                     .cropped
@@ -458,9 +419,6 @@ fn validate_sheet(sequences: &[Sequence]) -> Result<()> {
                 return Err(Error::Invalid("sprite rectangle"));
             }
         }
-    }
-    if frames > 16384 || images > 65536 || params > 16384 {
-        return Err(Error::Limit("sprite sheet"));
     }
     Ok(())
 }

@@ -3,8 +3,8 @@ use std::marker::PhantomData;
 use crate::{
     Appearance, BootDescriptor, Error, MatchDescriptor, Material, Model, ParticleSet, Result,
     Texture, World, WorldChunk,
-    aligned::{AlignedBuf, BulkBuilder, BulkBytes, ByteSpan},
-    wire::{Reader, Shape, Wire, shape_combine, shape_struct, tags, wire},
+    aligned::{AlignedBuf, BulkBuilder, BulkBytes, BundleWire, ByteSpan, bundle_wire},
+    wire::{Reader, Shape, ShapeHasher, Wire, shape_combine, tags, wire},
 };
 
 tags! {pub enum Tier { Bc = 1, Astc = 2, Etc2 = 3 }}
@@ -115,7 +115,14 @@ impl<T: Asset> Link<T> {
         }
     }
 }
-impl<T> Wire for Link<T> {
+impl<T: Asset> Shape for Link<T> {
+    const SHAPE: [u8; 32] = ShapeHasher::new()
+        .update_str("Link")
+        .update_u64(T::KIND as u64)
+        .update_digest(&<[u8; 16] as Shape>::SHAPE)
+        .finalize();
+}
+impl<T: Asset> Wire for Link<T> {
     fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
         Ok(Self::from_digest(Wire::read(input)?))
     }
@@ -148,17 +155,16 @@ impl Id {
     }
 }
 
-pub trait Asset: Wire + Shape + Send + Sync + 'static {
+pub trait Asset: Shape + Clone + Send + Sync + 'static {
     const KIND: Kind;
     /// Validate invariants for `tier` and return sorted, deduplicated dependency IDs.
     fn inspect(&self, tier: Tier) -> Result<Vec<Id>>;
-    fn write_to_bundle(&self, meta: &mut Vec<u8>, _bulk: &mut BulkBuilder) -> Result<()> {
-        self.write(meta);
-        Ok(())
-    }
-    fn read_from_bundle(meta: &mut Reader<'_>, _bulk: &AlignedBuf) -> Result<Self> {
-        Ok(Self::read(meta)?)
-    }
+    fn write_to_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()>;
+    fn read_from_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self>
+    where
+        Self: Sized;
+    #[doc(hidden)]
+    fn to_page(&self) -> Page;
     #[doc(hidden)]
     fn borrow(page: &Page) -> Option<&Self>;
 }
@@ -176,15 +182,26 @@ macro_rules! assets {
                 links.dedup();
                 Ok(links)
             }
-            $(
-                assets!(@bundle $custom);
-            )?
+            assets!(@codec $($custom)?);
+            fn to_page(&self) -> Page {
+                Page::$name(Box::new(self.clone()))
+            }
             fn borrow(page: &Page) -> Option<&Self> {
                 if let Page::$name(value) = page { Some(value) } else { None }
             }
         })+
 
         impl Page {
+            pub(crate) fn write_to_bundle(
+                &self,
+                meta: &mut Vec<u8>,
+                bulk: &mut BulkBuilder,
+            ) -> Result<()> {
+                match self {
+                    $(Self::$name(value) => <$name as Asset>::write_to_bundle(value, meta, bulk)),+
+                }
+            }
+
             pub(crate) fn decode_from_bundle(
                 kind: Kind,
                 tier: Tier,
@@ -207,12 +224,21 @@ macro_rules! assets {
             }
         }
     };
-    (@bundle bulk) => {
+    (@codec bulk) => {
         fn write_to_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-            self.write_bundle(meta, bulk)
+            BundleWire::write_bundle(self, meta, bulk)
         }
         fn read_from_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-            Self::read_bundle(meta, bulk)
+            BundleWire::read_bundle(meta, bulk)
+        }
+    };
+    (@codec) => {
+        fn write_to_bundle(&self, meta: &mut Vec<u8>, _bulk: &mut BulkBuilder) -> Result<()> {
+            Wire::write(self, meta);
+            Ok(())
+        }
+        fn read_from_bundle(meta: &mut Reader<'_>, _bulk: &AlignedBuf) -> Result<Self> {
+            Ok(Wire::read(meta)?)
         }
     };
 }
@@ -222,14 +248,8 @@ macro_rules! sources {
     ($($ty:ident),+) => {
         $(#[derive(Clone, Debug, PartialEq, Eq)]
         pub struct $ty { pub bytes: BulkBytes }
-        wire!($ty { bytes });
+        bundle_wire!($ty { @bulk bytes });
         impl $ty {
-            pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-                self.bytes.write_bundle(meta, bulk)
-            }
-            pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-                Ok(Self { bytes: BulkBytes::read_bundle(meta, bulk)? })
-            }
             fn validate(&self, _: Tier) -> Result<Vec<Id>> {
                 if self.bytes.is_empty() { return Err(Error::Invalid(stringify!($ty))); }
                 Ok(Vec::new())
@@ -266,10 +286,10 @@ assets! {
     MatchDescriptor = 16,
 }
 
-/// Compile-time structural wire ABI shape across every serialized asset, descriptor,
-/// manifest, and bundle payload type. Any field addition/reordering/renaming or enum
-/// discriminant drift mutates `SCHEMA_SHAPE` and fails the `G47` golden ABI test unless
-/// `SCHEMA_VERSION` is bumped intentionally.
+/// Compile-time recursive structural wire ABI shape across every serialized asset,
+/// descriptor, manifest, and bundle payload type. Any field type/order/name change,
+/// Pod vertex layout drift, or enum discriminant change mutates `SCHEMA_SHAPE` and
+/// fails `G47` unless `SCHEMA_VERSION` is bumped intentionally.
 pub const SCHEMA_SHAPE: [u8; 32] = shape_combine(
     "gemdota2.schema.v13",
     &[
@@ -281,54 +301,18 @@ pub const SCHEMA_SHAPE: [u8; 32] = shape_combine(
         SourceParticle::SHAPE,
         SourceSound::SHAPE,
         SourcePanorama::SHAPE,
+        Texture::SHAPE,
+        Material::SHAPE,
+        Model::SHAPE,
         SourceSnapshot::SHAPE,
-        SourceMap::SHAPE,
-        SoundBank::SHAPE,
-        crate::texture::TEXTURE_FAMILY_SHAPE,
-        crate::material::Material::SHAPE,
-        crate::material::Parameter::SHAPE,
-        crate::model::MODEL_FAMILY_SHAPE,
-        crate::deform::Cloth::SHAPE,
-        crate::deform::Face::SHAPE,
-        crate::deform::Controller::SHAPE,
-        crate::deform::Target::SHAPE,
-        crate::deform::Delta::SHAPE,
-        crate::deform::Rule::SHAPE,
         ParticleSet::SHAPE,
         Appearance::SHAPE,
-        crate::appearance::StyleId::SHAPE,
-        crate::appearance::Selection::SHAPE,
-        crate::appearance::ModifierTier::SHAPE,
-        crate::appearance::AttackAnimData::SHAPE,
-        crate::appearance::CastAnimData::SHAPE,
-        crate::appearance::AnimBindings::SHAPE,
-        crate::appearance::Equipment::SHAPE,
-        crate::appearance::Part::SHAPE,
-        crate::appearance::Choice::SHAPE,
-        crate::appearance::Visual::SHAPE,
-        crate::appearance::Field::SHAPE,
-        crate::appearance::Portrait::SHAPE,
-        crate::appearance::Light::SHAPE,
-        crate::appearance::Background::SHAPE,
-        crate::template::TemplateId::SHAPE,
-        crate::template::Scale::SHAPE,
-        crate::template::Placement::SHAPE,
-        crate::world::WORLD_FAMILY_SHAPE,
-        crate::hud::ShopTab::SHAPE,
-        crate::hud::ShopItem::SHAPE,
-        crate::hud::ShopCategory::SHAPE,
-        crate::hud::ShopCatalog::SHAPE,
-        crate::hud::HeroArt::SHAPE,
-        crate::hud::IconArt::SHAPE,
-        crate::hud::MinimapArt::SHAPE,
-        crate::hud::KeyBinding::SHAPE,
-        crate::hud::KeymapTemplate::SHAPE,
-        crate::hud::DefaultKeymap::SHAPE,
-        crate::hud::SpecialValue::SHAPE,
-        crate::hud::AbilitySpecialEntry::SHAPE,
-        crate::hud::AbilitySpecials::SHAPE,
-        crate::descriptor::DESCRIPTOR_FAMILY_SHAPE,
+        SourceMap::SHAPE,
+        WorldChunk::SHAPE,
+        World::SHAPE,
+        SoundBank::SHAPE,
+        BootDescriptor::SHAPE,
+        MatchDescriptor::SHAPE,
         crate::pack::PACK_CONTAINER_SHAPE,
-        shape_struct("SourceBundle", &["bulk_bytes_span"]),
     ],
 );

@@ -7,7 +7,7 @@ use crate::{
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
-    wire::{Shape, shape_combine, wire},
+    wire::wire,
 };
 
 const MAX_TABLE: usize = 32_768;
@@ -462,6 +462,53 @@ impl BootDescriptor {
         self.maps.iter().any(|m| m.map_id == map_id)
     }
 
+    /// Every `Link<T>` referenced by this descriptor, used at cook time to reject dangling links.
+    #[must_use]
+    pub fn referenced_links(&self) -> Vec<Id> {
+        let mut out = Vec::new();
+        for m in &self.maps {
+            out.push(m.world.id());
+            if let Some(wf) = m.water_flow {
+                out.push(wf.id());
+            }
+            if let Some(mm) = m.minimap {
+                out.push(mm.id());
+            }
+        }
+        if let Some(sb) = self.sound_bank {
+            out.push(sb.id());
+        }
+        for ha in &self.hero_art {
+            if let Some(p) = ha.portrait {
+                out.push(p.id());
+            }
+            if let Some(sp) = ha.selection_portrait {
+                out.push(sp.id());
+            }
+            if let Some(mi) = ha.minimap_icon {
+                out.push(mi.id());
+            }
+        }
+        for app in &self.appearances {
+            out.push(app.appearance.id());
+        }
+        if let Some(portrait) = &self.default_portrait
+            && let Some(bg) = &portrait.background
+        {
+            out.push(bg.material.id());
+        }
+        for sw in &self.scene_worlds {
+            out.push(sw.world.id());
+            for em in &sw.particles {
+                out.push(em.set.id());
+            }
+        }
+        for p in &self.ui_particles {
+            out.push(p.set.id());
+        }
+        out
+    }
+
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         let counts = [
             self.hud_layouts.len(),
@@ -590,6 +637,49 @@ wire!(MatchDescriptor {
 });
 
 impl MatchDescriptor {
+    /// Every `Link<T>` referenced by this descriptor, used at cook time to reject dangling links.
+    #[must_use]
+    pub fn referenced_links(&self) -> Vec<Id> {
+        let mut out = Vec::new();
+        if let Some(mm) = self.minimap {
+            out.push(mm.id());
+        }
+        for opt in [
+            self.minimap_art.tower,
+            self.minimap_art.barracks,
+            self.minimap_art.ancient,
+            self.minimap_art.building,
+            self.minimap_art.ward_obs,
+            self.minimap_art.ward_sentry,
+            self.minimap_art.courier,
+            self.minimap_art.rune,
+            self.minimap_art.ping,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            out.push(opt.id());
+        }
+        for icon in &self.ability_icons {
+            out.push(icon.texture.id());
+        }
+        for icon in &self.item_icons {
+            out.push(icon.texture.id());
+        }
+        for p in &self.ability_particles {
+            out.push(p.set.id());
+        }
+        for meta in &self.unit_combat_meta {
+            if let Some(set) = meta.projectile_set {
+                out.push(set.id());
+            }
+        }
+        for p in &self.selection_particles {
+            out.push(p.set.id());
+        }
+        out
+    }
+
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         let counts = [
             self.ability_icons.len(),
@@ -646,22 +736,3 @@ impl MatchDescriptor {
         Ok(Vec::new())
     }
 }
-
-pub(crate) const DESCRIPTOR_FAMILY_SHAPE: [u8; 32] = shape_combine(
-    "gemdota2.descriptor.v13",
-    &[
-        NamedPath::SHAPE,
-        HeroScriptMeta::SHAPE,
-        ParticleBinding::SHAPE,
-        AbilityFxParams::SHAPE,
-        AppearanceBinding::SHAPE,
-        UnitCombatMeta::SHAPE,
-        SceneCamera::SHAPE,
-        SceneParticleEmitter::SHAPE,
-        SceneWorldEntry::SHAPE,
-        NamedParticle::SHAPE,
-        MapAssets::SHAPE,
-        BootDescriptor::SHAPE,
-        MatchDescriptor::SHAPE,
-    ],
-);

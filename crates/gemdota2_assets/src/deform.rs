@@ -2,12 +2,12 @@
 //! belong to those consumers. Neither is advanced by drawing or loading.
 use crate::{
     Error, Result,
-    wire::{Reader, Wire, wire},
+    wire::{Reader, Shape, Wire, shape_enum, wire},
 };
 
 /// The full PHYS program (constraints, integrators, effects and collisions)
 /// stays in the linked SourceModel. The index exposes its skeleton membership.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Cloth {
     pub static_nodes: u16,
     /// Older PHYS revisions have no position-driven partition field.
@@ -36,7 +36,7 @@ impl Cloth {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Face {
     pub names: Vec<String>,
     pub controllers: Vec<Controller>,
@@ -50,7 +50,7 @@ wire!(Face {
     targets
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Controller {
     pub name: String,
     pub min: f32,
@@ -58,14 +58,14 @@ pub struct Controller {
 }
 wire!(Controller { name, min, max });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Target {
     pub flex: u16,
     pub deltas: Vec<Delta>,
 }
 wire!(Target { flex, deltas });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Delta {
     /// Index in the mesh's concatenated original vertex buffers.
     pub vertex: u32,
@@ -78,7 +78,7 @@ wire!(Delta {
     normal
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Rule {
     pub flex: u16,
     pub ops: Vec<Op>,
@@ -99,6 +99,25 @@ pub enum Op {
     Min,
     /// Authored five-input N-way ramp. Operand indexes the controller.
     NWay(u16),
+}
+
+impl Shape for Op {
+    const SHAPE: [u8; 32] = shape_enum(
+        "deform::Op",
+        &[
+            ("Constant", 0, f32::SHAPE),
+            ("Controller", 1, u16::SHAPE),
+            ("Flex", 2, u16::SHAPE),
+            ("Add", 3, <()>::SHAPE),
+            ("Sub", 4, <()>::SHAPE),
+            ("Mul", 5, <()>::SHAPE),
+            ("Div", 6, <()>::SHAPE),
+            ("Neg", 7, <()>::SHAPE),
+            ("Max", 8, <()>::SHAPE),
+            ("Min", 9, <()>::SHAPE),
+            ("NWay", 10, u16::SHAPE),
+        ],
+    );
 }
 
 impl Wire for Op {

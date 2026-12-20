@@ -98,7 +98,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub trait Wire: Sized {
+pub trait Wire: Shape + Sized {
     fn write(&self, out: &mut Vec<u8>);
     fn read(input: &mut Reader<'_>) -> Result<Self>;
 
@@ -137,7 +137,10 @@ pub fn read_index(input: &mut Reader<'_>) -> Result<usize> {
 
 macro_rules! numbers {
     ($($t:ty),+) => {
-        $(impl Wire for $t {
+        $(impl Shape for $t {
+            const SHAPE: [u8; 32] = shape_primitive(stringify!($t), size_of::<$t>(), align_of::<$t>());
+        }
+        impl Wire for $t {
             fn write(&self, out: &mut Vec<u8>) { out.extend(self.to_le_bytes()); }
             fn read(input: &mut Reader<'_>) -> Result<Self> {
                 Ok(Self::from_le_bytes(input.take(size_of::<Self>())?.try_into().expect("fixed width")))
@@ -146,6 +149,10 @@ macro_rules! numbers {
     };
 }
 numbers!(u16, i16, u32, i32, u64, i64, f32);
+
+impl Shape for u8 {
+    const SHAPE: [u8; 32] = shape_primitive("u8", 1, 1);
+}
 
 impl Wire for u8 {
     fn write(&self, out: &mut Vec<u8>) {
@@ -162,6 +169,10 @@ impl Wire for u8 {
     }
 }
 
+impl Shape for bool {
+    const SHAPE: [u8; 32] = shape_primitive("bool", 1, 1);
+}
+
 impl Wire for bool {
     fn write(&self, out: &mut Vec<u8>) {
         out.push(u8::from(*self));
@@ -175,6 +186,14 @@ impl Wire for bool {
     }
 }
 
+impl Shape for () {
+    const SHAPE: [u8; 32] = shape_primitive("unit", 0, 1);
+}
+
+impl<A: Shape, B: Shape> Shape for (A, B) {
+    const SHAPE: [u8; 32] = shape_combine("tuple2", &[A::SHAPE, B::SHAPE]);
+}
+
 impl<A: Wire, B: Wire> Wire for (A, B) {
     fn write(&self, out: &mut Vec<u8>) {
         self.0.write(out);
@@ -183,6 +202,14 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
     fn read(input: &mut Reader<'_>) -> Result<Self> {
         Ok((A::read(input)?, B::read(input)?))
     }
+}
+
+impl<T: Shape, const N: usize> Shape for [T; N] {
+    const SHAPE: [u8; 32] = ShapeHasher::new()
+        .update_str("array")
+        .update_u64(N as u64)
+        .update_digest(&T::SHAPE)
+        .finalize();
 }
 
 impl<T: Wire + Default + Copy, const N: usize> Wire for [T; N] {
@@ -198,6 +225,10 @@ impl<T: Wire + Default + Copy, const N: usize> Wire for [T; N] {
     }
 }
 
+impl<T: Shape> Shape for Option<T> {
+    const SHAPE: [u8; 32] = shape_combine("Option", &[T::SHAPE]);
+}
+
 impl<T: Wire> Wire for Option<T> {
     fn write(&self, out: &mut Vec<u8>) {
         self.is_some().write(out);
@@ -208,6 +239,10 @@ impl<T: Wire> Wire for Option<T> {
     fn read(input: &mut Reader<'_>) -> Result<Self> {
         bool::read(input)?.then(|| T::read(input)).transpose()
     }
+}
+
+impl<T: Shape> Shape for Vec<T> {
+    const SHAPE: [u8; 32] = shape_combine("Vec", &[T::SHAPE]);
 }
 
 impl<T: Wire> Wire for Vec<T> {
@@ -224,6 +259,10 @@ impl<T: Wire> Wire for Vec<T> {
     }
 }
 
+impl<T: Shape> Shape for Arc<[T]> {
+    const SHAPE: [u8; 32] = shape_combine("ArcSlice", &[T::SHAPE]);
+}
+
 impl<T: Wire> Wire for Arc<[T]> {
     fn write(&self, out: &mut Vec<u8>) {
         u32::try_from(self.len())
@@ -234,6 +273,10 @@ impl<T: Wire> Wire for Arc<[T]> {
     fn read(input: &mut Reader<'_>) -> Result<Self> {
         Vec::<T>::read(input).map(Arc::from)
     }
+}
+
+impl<K: Shape, V: Shape> Shape for BTreeMap<K, V> {
+    const SHAPE: [u8; 32] = shape_combine("BTreeMap", &[K::SHAPE, V::SHAPE]);
 }
 
 impl<K: Wire + Ord, V: Wire> Wire for BTreeMap<K, V> {
@@ -259,6 +302,10 @@ impl<K: Wire + Ord, V: Wire> Wire for BTreeMap<K, V> {
     }
 }
 
+impl Shape for String {
+    const SHAPE: [u8; 32] = shape_primitive("String", 0, 1);
+}
+
 impl Wire for String {
     fn write(&self, out: &mut Vec<u8>) {
         write_str(self, out);
@@ -275,6 +322,10 @@ impl Wire for String {
     }
 }
 
+impl Shape for Arc<str> {
+    const SHAPE: [u8; 32] = shape_primitive("ArcStr", 0, 1);
+}
+
 impl Wire for Arc<str> {
     fn write(&self, out: &mut Vec<u8>) {
         write_str(self, out);
@@ -284,174 +335,45 @@ impl Wire for Arc<str> {
     }
 }
 
-/// Compile-time structural wire ABI shape digest (`const` SHA-256 over type/field/tag layout).
+/// Compile-time structural wire ABI shape digest (`const` dual-lane 128-bit FNV-1a over
+/// type names, field names, recursive field types, enum discriminants, and Pod layouts).
 pub trait Shape {
     const SHAPE: [u8; 32];
 }
 
-/// Streaming `const fn` SHA-256 hasher (`#![forbid(unsafe_code)]`, architecture-independent).
-#[derive(Clone, Copy)]
-pub struct ShapeHasher {
-    state: [u32; 8],
-    block: [u8; 64],
-    block_len: usize,
-    total_len: u64,
+/// Extract `<T as Shape>::SHAPE` for a struct field via a zero-cost `fn(&S) -> &T` projector.
+#[must_use]
+pub const fn field_shape<S, T: Shape>(_: fn(&S) -> &T) -> [u8; 32] {
+    T::SHAPE
 }
 
-const SHA256_K: [u32; 64] = [
-    0x428a_2f98,
-    0x7137_4491,
-    0xb5c0_fbcf,
-    0xe9b5_dba5,
-    0x3956_c25b,
-    0x59f1_11f1,
-    0x923f_82a4,
-    0xab1c_5ed5,
-    0xd807_aa98,
-    0x1283_5b01,
-    0x2431_85be,
-    0x550c_7dc3,
-    0x72be_5d74,
-    0x80de_b1fe,
-    0x9bdc_06a7,
-    0xc19b_f174,
-    0xe49b_69c1,
-    0xefbe_4786,
-    0x0fc1_9dc6,
-    0x240c_a1cc,
-    0x2de9_2c6f,
-    0x4a74_84aa,
-    0x5cb0_a9dc,
-    0x76f9_88da,
-    0x983e_5152,
-    0xa831_c66d,
-    0xb003_27c8,
-    0xbf59_7fc7,
-    0xc6e0_0bf3,
-    0xd5a7_9147,
-    0x06ca_6351,
-    0x1429_2967,
-    0x27b7_0a85,
-    0x2e1b_2138,
-    0x4d2c_6dfc,
-    0x5338_0d13,
-    0x650a_7354,
-    0x766a_0abb,
-    0x81c2_c92e,
-    0x9272_2c85,
-    0xa2bf_e8a1,
-    0xa81a_664b,
-    0xc24b_8b70,
-    0xc76c_51a3,
-    0xd192_e819,
-    0xd699_0624,
-    0xf40e_3585,
-    0x106a_a070,
-    0x19a4_c116,
-    0x1e37_6c08,
-    0x2748_774c,
-    0x34b0_bcb5,
-    0x391c_0cb3,
-    0x4ed8_aa4a,
-    0x5b9c_ca4f,
-    0x682e_6ff3,
-    0x748f_82ee,
-    0x78a5_636f,
-    0x84c8_7814,
-    0x8cc7_0208,
-    0x90be_fffa,
-    0xa450_6ceb,
-    0xbef9_a3f7,
-    0xc671_78f2,
-];
+const FNV1A_128_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+const FNV1A_128_BASIS_LO: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+const FNV1A_128_BASIS_HI: u128 = 0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834;
+
+/// Compact `const fn` dual-lane 128-bit FNV-1a ABI fingerprint hasher (`#![forbid(unsafe_code)]`).
+#[derive(Clone, Copy)]
+pub struct ShapeHasher {
+    lo: u128,
+    hi: u128,
+}
 
 impl ShapeHasher {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            state: [
-                0x6a09_e667,
-                0xbb67_ae85,
-                0x3c6e_f372,
-                0xa54f_f53a,
-                0x510e_527f,
-                0x9b05_688c,
-                0x1f83_d9ab,
-                0x5be0_cd19,
-            ],
-            block: [0; 64],
-            block_len: 0,
-            total_len: 0,
+            lo: FNV1A_128_BASIS_LO,
+            hi: FNV1A_128_BASIS_HI,
         }
-    }
-
-    const fn compress(mut self) -> Self {
-        let mut w = [0u32; 64];
-        let mut i = 0;
-        while i < 16 {
-            let b = i * 4;
-            w[i] = u32::from_be_bytes([
-                self.block[b],
-                self.block[b + 1],
-                self.block[b + 2],
-                self.block[b + 3],
-            ]);
-            i += 1;
-        }
-        while i < 64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-            i += 1;
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        let mut r = 0;
-        while r < 64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[r])
-                .wrapping_add(w[r]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-            r += 1;
-        }
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
-        self.block_len = 0;
-        self
     }
 
     #[must_use]
     pub const fn update_bytes(mut self, bytes: &[u8]) -> Self {
         let mut i = 0;
         while i < bytes.len() {
-            self.block[self.block_len] = bytes[i];
-            self.block_len += 1;
-            self.total_len += 1;
-            if self.block_len == 64 {
-                self = self.compress();
-            }
+            let b = bytes[i] as u128;
+            self.lo = (self.lo ^ b).wrapping_mul(FNV1A_128_PRIME);
+            self.hi = (self.hi ^ (b ^ 0xa5)).wrapping_mul(FNV1A_128_PRIME);
             i += 1;
         }
         self
@@ -463,12 +385,12 @@ impl ShapeHasher {
     }
 
     #[must_use]
-    pub const fn update_u16(self, v: u16) -> Self {
+    pub const fn update_u32(self, v: u32) -> Self {
         self.update_bytes(&v.to_le_bytes())
     }
 
     #[must_use]
-    pub const fn update_u32(self, v: u32) -> Self {
+    pub const fn update_u64(self, v: u64) -> Self {
         self.update_bytes(&v.to_le_bytes())
     }
 
@@ -483,22 +405,14 @@ impl ShapeHasher {
     }
 
     #[must_use]
-    pub const fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total_len.wrapping_mul(8);
-        self = self.update_u8(0x80);
-        while self.block_len != 56 {
-            self = self.update_u8(0);
-        }
-        self = self.update_bytes(&bit_len.to_be_bytes());
+    pub const fn finalize(self) -> [u8; 32] {
+        let lo = self.lo.to_le_bytes();
+        let hi = self.hi.to_le_bytes();
         let mut out = [0u8; 32];
         let mut i = 0;
-        while i < 8 {
-            let word = self.state[i].to_be_bytes();
-            let o = i * 4;
-            out[o] = word[0];
-            out[o + 1] = word[1];
-            out[o + 2] = word[2];
-            out[o + 3] = word[3];
+        while i < 16 {
+            out[i] = lo[i];
+            out[16 + i] = hi[i];
             i += 1;
         }
         out
@@ -512,14 +426,41 @@ impl Default for ShapeHasher {
 }
 
 #[must_use]
-pub const fn shape_struct(name: &str, fields: &[&str]) -> [u8; 32] {
+pub const fn shape_primitive(name: &str, size: usize, align: usize) -> [u8; 32] {
+    ShapeHasher::new()
+        .update_str("prim")
+        .update_str(name)
+        .update_u64(size as u64)
+        .update_u64(align as u64)
+        .finalize()
+}
+
+#[must_use]
+pub const fn shape_struct_typed(name: &str, fields: &[(&str, [u8; 32])]) -> [u8; 32] {
     let mut h = ShapeHasher::new()
         .update_str("struct")
         .update_str(name)
         .update_u32(fields.len() as u32);
     let mut i = 0;
     while i < fields.len() {
-        h = h.update_str(fields[i]);
+        h = h.update_str(fields[i].0).update_digest(&fields[i].1);
+        i += 1;
+    }
+    h.finalize()
+}
+
+#[must_use]
+pub const fn shape_enum(name: &str, variants: &[(&str, u8, [u8; 32])]) -> [u8; 32] {
+    let mut h = ShapeHasher::new()
+        .update_str("enum")
+        .update_str(name)
+        .update_u32(variants.len() as u32);
+    let mut i = 0;
+    while i < variants.len() {
+        h = h
+            .update_str(variants[i].0)
+            .update_u8(variants[i].1)
+            .update_digest(&variants[i].2);
         i += 1;
     }
     h.finalize()
@@ -565,7 +506,10 @@ macro_rules! wire {
             }
         }
         impl $crate::Shape for $ty {
-            const SHAPE: [u8; 32] = $crate::shape_struct(stringify!($ty), &[$(stringify!($field)),*]);
+            const SHAPE: [u8; 32] = $crate::shape_struct_typed(
+                stringify!($ty),
+                &[$( (stringify!($field), $crate::field_shape(|s: &$ty| &s.$field)) ),*],
+            );
         }
     };
 }
@@ -596,34 +540,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sha256_const_matches_standard_vectors() {
-        let empty = ShapeHasher::new().finalize();
-        assert_eq!(
-            empty,
-            [
-                0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
-                0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
-                0x78, 0x52, 0xb8, 0x55,
-            ]
-        );
-        let abc = ShapeHasher::new().update_bytes(b"abc").finalize();
-        assert_eq!(
-            abc,
-            [
-                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
-                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
-                0xf2, 0x00, 0x15, 0xad,
-            ]
-        );
-    }
+    fn shape_reflects_field_types_order_and_enum_tags() {
+        struct S1 {
+            a: i32,
+            b: [i16; 2],
+        }
+        struct S2 {
+            a: u32,
+            b: [i16; 2],
+        }
+        struct S3 {
+            a: i32,
+            b: [u16; 2],
+        }
+        struct S4 {
+            b: [i16; 2],
+            a: i32,
+        }
+        wire!(S1 { a, b });
+        wire!(S2 { a, b });
+        wire!(S3 { a, b });
+        wire!(S4 { b, a });
 
-    #[test]
-    fn shape_changes_on_field_or_tag_mutation() {
-        let a = shape_struct("Item", &["x", "y"]);
-        let b = shape_struct("Item", &["y", "x"]);
-        let c = shape_struct("Item", &["x", "y", "z"]);
-        assert_ne!(a, b);
-        assert_ne!(a, c);
+        let s1_type_flip = shape_struct_typed("S1", &[("a", u32::SHAPE), ("b", <[i16; 2]>::SHAPE)]);
+        let s1_arr_flip = shape_struct_typed("S1", &[("a", i32::SHAPE), ("b", <[u16; 2]>::SHAPE)]);
+        let s1_reordered = shape_struct_typed("S1", &[("b", <[i16; 2]>::SHAPE), ("a", i32::SHAPE)]);
+        assert_ne!(S1::SHAPE, s1_type_flip, "i32 -> u32 must flip SHAPE");
+        assert_ne!(S1::SHAPE, s1_arr_flip, "[i16;2] -> [u16;2] must flip SHAPE");
+        assert_ne!(S1::SHAPE, s1_reordered, "field reorder must flip SHAPE");
+        assert_ne!(S1::SHAPE, S2::SHAPE);
+        assert_ne!(S1::SHAPE, S3::SHAPE);
+        assert_ne!(S1::SHAPE, S4::SHAPE);
+
+        let e1 = shape_enum("V", &[("Int", 0, i64::SHAPE), ("Float", 1, f32::SHAPE)]);
+        let e2 = shape_enum(
+            "V",
+            &[
+                ("Int", 0, i64::SHAPE),
+                ("Bool", 1, bool::SHAPE),
+                ("Float", 2, f32::SHAPE),
+            ],
+        );
+        assert_ne!(e1, e2, "inserting enum variant must flip SHAPE");
         let t1 = shape_tags("Mode", &[("A", 0), ("B", 1)]);
         let t2 = shape_tags("Mode", &[("A", 0), ("B", 2)]);
         assert_ne!(t1, t2);

@@ -1,7 +1,7 @@
 //! Cook-time references to disclosed unit types and placed map models.
 use crate::{
     Error, Result,
-    wire::{Reader, Wire, wire},
+    wire::{Reader, Shape, Wire, shape_struct_typed, wire},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -14,6 +14,10 @@ impl HeroId {
         self.0
     }
 }
+impl Shape for HeroId {
+    const SHAPE: [u8; 32] = shape_struct_typed("HeroId", &[("0", u16::SHAPE)]);
+}
+
 impl Wire for HeroId {
     fn write(&self, out: &mut Vec<u8>) {
         self.0.write(out);

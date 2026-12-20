@@ -2,9 +2,9 @@
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
     Error, Link, Material, ParticleSet, Result, SourceMap, Texture, Tier,
-    aligned::{AlignedBuf, BulkBuilder, BulkSlice},
+    aligned::{AlignedBuf, BulkBuilder, BulkSlice, BundleWire, bundle_wire},
     schema::Id,
-    wire::{Reader, Shape, Wire, shape_combine, shape_struct, wire},
+    wire::{Reader, Shape, Wire, shape_enum, wire},
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
@@ -101,7 +101,19 @@ impl WorldChunkVertices {
             Self::Terrain(v) => v.byte_len(),
         }
     }
+}
 
+impl Shape for WorldChunkVertices {
+    const SHAPE: [u8; 32] = shape_enum(
+        "world::WorldChunkVertices",
+        &[
+            ("Static", 0, BulkSlice::<StaticVertex>::SHAPE),
+            ("Terrain", 1, BulkSlice::<TerrainVertex>::SHAPE),
+        ],
+    );
+}
+
+impl BundleWire for WorldChunkVertices {
     fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
         match self {
             Self::Static(v) => {
@@ -124,29 +136,6 @@ impl WorldChunkVertices {
     }
 }
 
-impl Wire for WorldChunkVertices {
-    fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Static(v) => {
-                0_u8.write(out);
-                v.write(out);
-            }
-            Self::Terrain(v) => {
-                1_u8.write(out);
-                v.write(out);
-            }
-        }
-    }
-
-    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
-        match u8::read(input)? {
-            0 => Ok(Self::Static(Wire::read(input)?)),
-            1 => Ok(Self::Terrain(Wire::read(input)?)),
-            _ => Err(crate::wire::WireError::Invalid("world chunk vertex family")),
-        }
-    }
-}
-
 /// First-class cooked world geometry chunk (compact 32 B static or 40 B terrain vertices)
 /// sized strictly below `MAX_WORLD_CHUNK_BYTES` (16 MiB).
 #[derive(Clone, Debug, PartialEq)]
@@ -163,14 +152,14 @@ pub struct WorldChunk {
     pub vertices: WorldChunkVertices,
     pub indices: BulkSlice<u32>,
 }
-wire!(WorldChunk {
+bundle_wire!(WorldChunk {
     priority,
     material,
     tint,
     origin_q16,
     radius,
-    vertices,
-    indices
+    @bulk vertices,
+    @bulk indices
 });
 
 impl WorldChunk {
@@ -179,29 +168,6 @@ impl WorldChunk {
         self.vertices
             .byte_len()
             .saturating_add(self.indices.byte_len())
-    }
-
-    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        self.priority.write(meta);
-        self.material.write(meta);
-        self.tint.write(meta);
-        self.origin_q16.write(meta);
-        self.radius.write(meta);
-        self.vertices.write_bundle(meta, bulk)?;
-        self.indices.write_bundle(meta, bulk)?;
-        Ok(())
-    }
-
-    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        Ok(Self {
-            priority: Wire::read(meta)?,
-            material: Wire::read(meta)?,
-            tint: Wire::read(meta)?,
-            origin_q16: Wire::read(meta)?,
-            radius: Wire::read(meta)?,
-            vertices: WorldChunkVertices::read_bundle(meta, bulk)?,
-            indices: BulkSlice::read_bundle(meta, bulk)?,
-        })
     }
 
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
@@ -503,7 +469,7 @@ pub struct FowBlocker {
 }
 wire!(FowBlocker { origin, next });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct World {
     pub chunks: Vec<Link<WorldChunk>>,
     pub prop_groups: Vec<StaticPropGroup>,
@@ -711,14 +677,14 @@ wire!(ZoneShade {
     sky_tint
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Grass {
     pub tiles: Link<SourceMap>,
     pub materials: Vec<Option<Link<Material>>>,
 }
 wire!(Grass { tiles, materials });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Emitter {
     pub effect: Link<ParticleSet>,
     pub start_active: bool,
@@ -733,7 +699,7 @@ wire!(Emitter {
     angles,
     control
 });
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Point {
     pub index: u32,
     pub value: [i64; 3],
@@ -938,27 +904,3 @@ impl ZoneShade {
 fn finite(values: &[f32]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
-
-pub(crate) const WORLD_FAMILY_SHAPE: [u8; 32] = shape_combine(
-    "gemdota2.world.v13",
-    &[
-        StaticVertex::SHAPE,
-        TerrainVertex::SHAPE,
-        WorldChunk::SHAPE,
-        StaticPropInstance::SHAPE,
-        StaticPropGroup::SHAPE,
-        WorldCookStats::SHAPE,
-        HeightField::SHAPE,
-        MapFrame::SHAPE,
-        PointLight::SHAPE,
-        FowBlocker::SHAPE,
-        World::SHAPE,
-        WorldLighting::SHAPE,
-        LightZone::SHAPE,
-        ZoneShade::SHAPE,
-        Grass::SHAPE,
-        Emitter::SHAPE,
-        Point::SHAPE,
-        shape_struct("WorldChunkBundle", &["vertices_span", "indices_span"]),
-    ],
-);

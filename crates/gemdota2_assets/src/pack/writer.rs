@@ -9,9 +9,7 @@ use super::{
     bundle::{compress_frame_lz4, encode_bundle},
 };
 use crate::{
-    BootDescriptor, MatchDescriptor, SCHEMA_SHAPE,
-    aligned::{BulkBuilder, BulkBytes},
-    wire::Wire,
+    BootDescriptor, MatchDescriptor, SCHEMA_SHAPE, aligned::BulkBuilder, schema::Page, wire::Wire,
 };
 
 /// One encoded `.gd2b` bundle ready to write into `store/blobs/<bundle_b3>.gd2b`.
@@ -81,10 +79,8 @@ pub struct PartitionLayout {
 }
 
 struct StoredEntry {
+    page: Page,
     refs: Vec<Id>,
-    /// Pre-serialized bundle metadata (using `ByteSpan`s relative to `local_bulk`).
-    meta_bytes: Vec<u8>,
-    local_bulk: crate::aligned::AlignedBuf,
     raw_estimate: u64,
 }
 
@@ -120,8 +116,7 @@ impl Writer {
         let mut meta_bytes = Vec::new();
         let mut temp_bulk = BulkBuilder::new();
         value.write_to_bundle(&mut meta_bytes, &mut temp_bulk)?;
-        let frames = temp_bulk.into_frames();
-        let bulk_total: usize = frames.iter().map(Vec::len).sum();
+        let bulk_total: usize = temp_bulk.into_frames().iter().map(Vec::len).sum();
         let raw_estimate = (meta_bytes.len() + bulk_total) as u64;
         if raw_estimate == 0
             || raw_estimate as usize > super::MAX_BUNDLE_RAW
@@ -129,24 +124,12 @@ impl Writer {
         {
             return Err(Error::Limit("raw payload"));
         }
-        let local_bulk = if bulk_total == 0 {
-            crate::aligned::AlignedBuf::empty()
-        } else if frames.len() == 1 {
-            crate::aligned::AlignedBuf::from_bytes(&frames[0])
-        } else {
-            let mut flat = Vec::with_capacity(bulk_total);
-            for frame in &frames {
-                flat.extend_from_slice(frame);
-            }
-            crate::aligned::AlignedBuf::from_bytes(&flat)
-        };
         self.total_raw += raw_estimate;
         self.entries.insert(
             id,
             Some(StoredEntry {
+                page: value.to_page(),
                 refs,
-                meta_bytes,
-                local_bulk,
                 raw_estimate,
             }),
         );
@@ -355,8 +338,36 @@ impl Writer {
             }
         }
 
-        // 3. Build `by_id` sorted lookup index.
+        // 3. Build `by_id` sorted lookup index and verify descriptor links exist in the pack.
         let by_id: Vec<u32> = id_to_slot.values().copied().collect();
+        if let Some(link) = layout.boot_descriptor {
+            let stored = self
+                .entries
+                .get(&link.id())
+                .and_then(Option::as_ref)
+                .ok_or(Error::Dependency)?;
+            let desc =
+                BootDescriptor::borrow(&stored.page).ok_or(Error::Invalid("boot descriptor"))?;
+            for ref_id in desc.referenced_links() {
+                if !id_to_slot.contains_key(&ref_id) {
+                    return Err(Error::Dependency);
+                }
+            }
+        }
+        if let Some(link) = layout.match_descriptor {
+            let stored = self
+                .entries
+                .get(&link.id())
+                .and_then(Option::as_ref)
+                .ok_or(Error::Dependency)?;
+            let desc =
+                MatchDescriptor::borrow(&stored.page).ok_or(Error::Invalid("match descriptor"))?;
+            for ref_id in desc.referenced_links() {
+                if !id_to_slot.contains_key(&ref_id) {
+                    return Err(Error::Dependency);
+                }
+            }
+        }
 
         // 4. Encode each logical bucket into its `.gd2b` bundle (Frame 0 = solid metadata,
         //    Frames 1..N = 16-byte-aligned bulk blobs with relocated `ByteSpan` offsets).
@@ -396,7 +407,9 @@ impl Writer {
                     .get(&id)
                     .and_then(Option::as_ref)
                     .ok_or(Error::Invalid("missing bundle payload"))?;
-                relocate_entry_into_bundle(id.kind(), stored, &mut meta_frame, &mut bulk_builder)?;
+                stored
+                    .page
+                    .write_to_bundle(&mut meta_frame, &mut bulk_builder)?;
             }
 
             let bulk_frames = bulk_builder.into_frames();
@@ -496,51 +509,4 @@ impl Writer {
             bundles: encoded_bundles,
         })
     }
-}
-
-/// Re-emit one stored entry's metadata + bulk blobs into a target bundle's `(meta, BulkBuilder)`
-/// by offsetting every `ByteSpan` into the target bundle's combined `BulkBuilder`.
-fn relocate_entry_into_bundle(
-    kind: crate::Kind,
-    stored: &StoredEntry,
-    meta_out: &mut Vec<u8>,
-    bulk_out: &mut BulkBuilder,
-) -> Result<()> {
-    if stored.local_bulk.is_empty() {
-        meta_out.extend_from_slice(&stored.meta_bytes);
-        return Ok(());
-    }
-    let local_buf = &stored.local_bulk;
-    let mut reader =
-        crate::wire::Reader::new(&stored.meta_bytes, stored.meta_bytes.len() * 6 + 8192);
-    match kind {
-        crate::Kind::SourceModel
-        | crate::Kind::SourceParticle
-        | crate::Kind::SourceSound
-        | crate::Kind::SourcePanorama
-        | crate::Kind::SourceSnapshot
-        | crate::Kind::SourceMap
-        | crate::Kind::SoundBank => {
-            let bytes = BulkBytes::read_bundle(&mut reader, local_buf)?;
-            bytes.write_bundle(meta_out, bulk_out)?;
-        }
-        crate::Kind::Texture => {
-            let tex = crate::Texture::read_bundle(&mut reader, local_buf)?;
-            tex.write_bundle(meta_out, bulk_out)?;
-        }
-        crate::Kind::WorldChunk => {
-            let chunk = crate::WorldChunk::read_bundle(&mut reader, local_buf)?;
-            chunk.write_bundle(meta_out, bulk_out)?;
-        }
-        crate::Kind::Model => {
-            let model = crate::Model::read_bundle(&mut reader, local_buf)?;
-            model.write_bundle(meta_out, bulk_out)?;
-        }
-        _ => {
-            meta_out.extend_from_slice(&stored.meta_bytes);
-            return Ok(());
-        }
-    }
-    reader.end()?;
-    Ok(())
 }

@@ -6,9 +6,9 @@ mod tests;
 mod writer;
 
 pub use bundle::{
-    BUNDLE_MAGIC, DecodedBundle, FrameRow, bundle_raw_digest, compress_frame_lz4,
+    BUNDLE_MAGIC, DecodedBundle, FLAT_HEADER_LEN, FrameRow, bundle_raw_digest, compress_frame_lz4,
     decode_bundle_wire, decompress_frame, encode_bundle, pack_decoded_bundle_flat,
-    transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
+    parse_flat_header, transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
 };
 pub use writer::{BucketSpec, EncodedBundle, EncodedStore, PartitionLayout, Writer};
 
@@ -25,7 +25,6 @@ pub const MANIFEST_MAGIC: &[u8; 8] = b"GD2MANI\0";
 const LEGACY_PACK_MAGIC: &[u8; 8] = b"GD2PACK\0";
 pub const FORMAT_VERSION: u16 = 13;
 pub const SCHEMA_VERSION: u32 = 13;
-pub const VERSION: u16 = FORMAT_VERSION;
 
 pub const MAX_MANIFEST: usize = 4 << 20;
 pub const MAX_MANIFEST_RAW: usize = 16 << 20;
@@ -69,9 +68,13 @@ impl Abi {
                 found.format, expected.format, expected.schema
             )
         } else {
+            let expected_hex = blake3::Hash::from(expected.shape).to_hex();
+            let found_hex = blake3::Hash::from(found.shape).to_hex();
             format!(
-                "pack schema {} shape mismatch ≠ client {} — run gemdota2_cooker cook",
-                found.schema, expected.schema
+                "pack schema {} ABI shape mismatch (expected {}, found {}) — run gemdota2_cooker cook",
+                expected.schema,
+                &expected_hex.as_str()[..8],
+                &found_hex.as_str()[..8],
             )
         }
     }
@@ -124,12 +127,10 @@ tags! {
         Boot = 0,
         Menu = 1,
         Settings = 2,
-        Heroes = 3,
-        HudIcons = 4,
-        Selection = 5,
-        MatchCore = 6,
-        FallbackFonts = 7,
-        UiExtras = 8,
+        HudIcons = 3,
+        Selection = 4,
+        MatchCore = 5,
+        FallbackFonts = 6,
     }
 }
 
@@ -145,7 +146,8 @@ impl Wire for BucketId {
     }
 }
 impl Shape for BucketId {
-    const SHAPE: [u8; 32] = crate::wire::shape_struct("BucketId", &["0"]);
+    const SHAPE: [u8; 32] =
+        crate::wire::shape_struct_typed("BucketId", &[("0", <u16 as Shape>::SHAPE)]);
 }
 
 impl BucketId {
@@ -218,8 +220,9 @@ pub struct Bucket {
     /// Contiguous primary entry slot range `[slot_start..slot_end)` owned by this bucket.
     pub slot_start: u32,
     pub slot_end: u32,
-    /// Optional small (`< 1 MiB`) shared entry slots duplicated into this bundle so
-    /// loading a single hero never drags in unrelated bundles (runtime deduplicates by `Id`).
+    /// Optional small shared entry slots duplicated into this bundle (capped by the cooker
+    /// partition policy) so loading one hero/scene never drags in unrelated bundles (runtime
+    /// deduplicates by `Id`).
     pub extra_slots: Vec<u32>,
 }
 wire!(Bucket {
@@ -272,13 +275,13 @@ pub struct HeroBuckets {
 }
 wire!(HeroBuckets { hero_id, buckets });
 
-/// Direct lookup entry mapping a unit `TemplateId` to its logical bucket.
+/// Direct lookup entry mapping a unit `TemplateId` to all logical buckets covering its roots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitBucket {
     pub template: TemplateId,
-    pub bucket: BucketId,
+    pub buckets: Vec<BucketId>,
 }
-wire!(UnitBucket { template, bucket });
+wire!(UnitBucket { template, buckets });
 
 /// Direct lookup entry mapping a `<DOTAScenePanel>` normalized map stem to its bucket(s).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,26 +337,8 @@ wire!(ManifestBody {
     match_descriptor,
 });
 
-pub(crate) const PACK_CONTAINER_SHAPE: [u8; 32] = shape_combine(
-    "gemdota2.pack.v13",
-    &[
-        Codec::SHAPE,
-        BucketRole::SHAPE,
-        Screen::SHAPE,
-        BucketId::SHAPE,
-        Identity::SHAPE,
-        FrameRow::SHAPE,
-        Bucket::SHAPE,
-        Entry::SHAPE,
-        ScreenPlan::SHAPE,
-        HeroBuckets::SHAPE,
-        UnitBucket::SHAPE,
-        SceneBuckets::SHAPE,
-        UiParticleBucket::SHAPE,
-        MapBuckets::SHAPE,
-        ManifestBody::SHAPE,
-    ],
-);
+pub(crate) const PACK_CONTAINER_SHAPE: [u8; 32] =
+    shape_combine("gemdota2.pack.v13", &[FrameRow::SHAPE, ManifestBody::SHAPE]);
 
 /// Verified Pack v13 manifest (`.gd2m`) metadata. Sharing `Arc<Pack>` across workers
 /// retains zero asset payloads.
@@ -639,9 +624,7 @@ impl Pack {
             return Err(Error::Invalid("unit lookup order"));
         }
         for row in &self.units {
-            if row.bucket.index() >= bucket_count {
-                return Err(Error::Invalid("unit bucket id"));
-            }
+            check_bids(&row.buckets)?;
         }
         if !self.scenes.windows(2).all(|w| w[0].name < w[1].name) {
             return Err(Error::Invalid("scene lookup order"));
@@ -776,11 +759,11 @@ impl Pack {
     }
 
     #[must_use]
-    pub fn unit_bucket(&self, template: TemplateId) -> Option<BucketId> {
+    pub fn unit_buckets(&self, template: TemplateId) -> &[BucketId] {
         self.units
             .binary_search_by_key(&template, |u| u.template)
             .ok()
-            .map(|i| self.units[i].bucket)
+            .map_or(&[], |i| self.units[i].buckets.as_slice())
     }
 
     #[must_use]
@@ -911,22 +894,20 @@ impl Pack {
         let mut pending = BTreeSet::from([key.slot]);
         let mut visited = BTreeSet::new();
         let mut buckets = BTreeSet::new();
-        let mut covered_slots = BTreeSet::new();
+        let mut extra_covered = BTreeSet::new();
         while let Some(slot) = pending.pop_first() {
             if !visited.insert(slot) {
                 continue;
             }
             let entry = &self.entries[slot];
-            if !covered_slots.contains(&slot)
-                && let Some(bid) = entry.bucket
-                && buckets.insert(bid.index())
+            if let Some(bid) = entry.bucket
+                && !buckets.contains(&bid.index())
+                && !extra_covered.contains(&slot)
             {
+                buckets.insert(bid.index());
                 let b = &self.buckets[bid.index()];
-                for s in b.slots() {
-                    covered_slots.insert(s);
-                }
                 for &s in &b.extra_slots {
-                    covered_slots.insert(s as usize);
+                    extra_covered.insert(s as usize);
                 }
             }
             for id in &entry.refs {
@@ -971,6 +952,16 @@ impl Pack {
 
     pub(crate) fn entry_kind(&self, slot: usize) -> Option<crate::Kind> {
         self.entries.get(slot).map(|e| e.id.kind)
+    }
+
+    #[must_use]
+    pub fn slot_of(&self, id: Id) -> Option<usize> {
+        self.lookup(id)
+    }
+
+    #[must_use]
+    pub fn entry_refs(&self, slot: usize) -> Option<&[Id]> {
+        self.entries.get(slot).map(|e| e.refs.as_slice())
     }
 
     pub fn requests(&self, epoch: Epoch) -> impl ExactSizeIterator<Item = Request> + '_ {
@@ -1019,10 +1010,28 @@ impl Pack {
     /// Main-thread materialization of a flat decoded buffer transferred zero-copy from a
     /// browser Web Worker (skipping wire BLAKE3 and decompression on the main thread).
     pub fn decode_flat(&self, request: Request, flat: &[u8]) -> Result<Completion> {
-        let bucket = self.bucket_for_request(request)?;
         let (meta, bulk) =
             bundle::unpack_decoded_bundle_flat(request.ordinal as u16, request.raw_len, flat)?;
-        self.materialize_completion(request, bucket, &meta, bulk)
+        self.decode_parts(request, meta, bulk)
+    }
+
+    /// Main-thread materialization from already-separated `(meta, AlignedBuf)` (used on `wasm32`
+    /// when `bulk` was copied directly from a JS `Uint8Array` into `AlignedBufMut`).
+    pub fn decode_parts(
+        &self,
+        request: Request,
+        meta: &[u8],
+        bulk: crate::aligned::AlignedBuf,
+    ) -> Result<Completion> {
+        let bucket = self.bucket_for_request(request)?;
+        let total = meta
+            .len()
+            .checked_add(bulk.len())
+            .ok_or(Error::Limit("bundle raw bytes"))?;
+        if total != request.raw_len as usize {
+            return Err(Error::Invalid("bundle raw length"));
+        }
+        self.materialize_completion(request, bucket, meta, bulk)
     }
 
     fn materialize_completion(

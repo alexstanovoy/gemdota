@@ -1,7 +1,7 @@
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, BootDescriptor, BucketId, Completion, Epoch, Error,
+    Appearance, AssetKey, AssetState, Assets, BootDescriptor, Completion, Epoch, Error,
     MatchDescriptor, Model, Pack, Request, SourceModel, TemplateId,
 };
 
@@ -15,7 +15,6 @@ pub enum AssetEvent {
         key: AssetKey<Appearance>,
     },
     Ready(Completion),
-    Evict(BucketId),
     FetchFailed(Request),
     Rejected(Request),
 }
@@ -190,19 +189,6 @@ impl Resources {
                 }
                 true
             }),
-            AssetEvent::Evict(bucket) => {
-                mounted.assets.evict(&mounted.pack, bucket).map(|evicted| {
-                    if !evicted.is_empty() {
-                        self.appearances.retain(|_, key| {
-                            matches!(mounted.assets.get(*key), AssetState::Ready(_))
-                        });
-                        self.bindings.retain(|_, key| {
-                            matches!(mounted.assets.get(*key), AssetState::Ready(_))
-                        });
-                    }
-                    true
-                })
-            }
             AssetEvent::FetchFailed(request) => mounted
                 .assets
                 .failed(&mounted.pack, request, false)

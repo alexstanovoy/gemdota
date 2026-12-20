@@ -7,7 +7,9 @@ tools/measure.sh target/delivery
 
 The fixture reads all ordinary and sign-on packets of replay 9107999222. Only the file working set enters this probe. The client receives no demo decisions. Included inputs are the ten default loadouts, every unit model in the catalog, all active map nodes, prop and terrain dependencies, grass, map emitters, observed and precached effects, referenced sound event candidates, hero voice and game banks, stacks, and stock HUD layouts, styles and images. This covers the whole recording with a conservative HUD and unit set. It does not simulate visibility, audio playback, trigger selection or peak simultaneous GPU usage.
 
-## Full-resolution measurements on the development machine
+## Historical schema-5/6 baseline measurements on the development machine
+
+*(Historical reference measured on legacy schema 5/6 HTTP range delivery before Pack v13 unified CAS logical bundles; see workspace transition benchmarks `tools/bench_transitions.py` for current Pack v13 native Vulkan and browser WebGPU timings.)*
 
 Measured on schema 5. Schema 6 adds a position-width tag to vertex buffers and supports three additional off-map effect models. The current replay audit still finds 7,629 logical textures and the same single missing sound. See the [Pixel 10 memory plan](PIXEL.md) for the retained and transient allocations.
 

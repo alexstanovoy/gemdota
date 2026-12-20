@@ -2,14 +2,14 @@
 //! bind transforms stay in authored bone order, Z up, quaternion XYZW.
 use crate::{
     Error, Link, Material, Result, SourceModel, Tier,
-    aligned::{AlignedBuf, BulkBuilder, BulkSlice},
+    aligned::{AlignedBuf, BulkBuilder, BulkSlice, BundleWire, bundle_wire},
     schema::Id,
-    wire::{Reader, Shape, Wire, shape_combine, shape_struct, wire},
+    wire::{Reader, Shape, Wire, shape_enum, wire},
 };
 
 pub const MAX_GROUPS: usize = 4096;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Model {
     pub source: Option<Link<SourceModel>>,
     pub bones: Vec<Bone>,
@@ -22,7 +22,7 @@ pub struct Model {
     pub meshes: Vec<Mesh>,
     pub cloth: Option<crate::deform::Cloth>,
 }
-wire!(Model {
+bundle_wire!(Model {
     source,
     bones,
     attachments,
@@ -30,11 +30,11 @@ wire!(Model {
     default_mask,
     skins,
     switch_distances,
-    meshes,
+    @bulk meshes,
     cloth
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Bone {
     pub name: String,
     pub parent: Option<u16>,
@@ -52,7 +52,7 @@ wire!(Bone {
     flags
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Attachment {
     pub name: String,
     pub ignore_rotation: bool,
@@ -64,7 +64,7 @@ wire!(Attachment {
     influences
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Influence {
     pub name: String,
     pub bone: Option<u16>,
@@ -82,14 +82,14 @@ wire!(Influence {
     root_transform
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Skin {
     pub name: String,
     pub materials: Vec<Link<Material>>,
 }
 wire!(Skin { name, materials });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Mesh {
     pub name: String,
     pub lod_mask: u64,
@@ -101,18 +101,18 @@ pub struct Mesh {
     pub hitboxes: Vec<Hitbox>,
     pub face: Option<crate::deform::Face>,
 }
-wire!(Mesh {
+bundle_wire!(Mesh {
     name,
     lod_mask,
     group_mask,
     bindings,
-    buffers,
-    primitives,
+    @bulk buffers,
+    @bulk primitives,
     hitboxes,
     face
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Hitbox {
     pub set: String,
     pub name: String,
@@ -146,7 +146,7 @@ impl Hitbox {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Binding {
     pub bone: Option<u16>,
     /// Row-major Source 3×4.
@@ -156,7 +156,7 @@ wire!(Binding { bone, inverse });
 
 /// Some authored model-local points exceed the gameplay coordinate range.
 /// Choose one width per buffer and narrow only after the instance transform.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Positions {
     Compact(BulkSlice<[i32; 3]>),
     Wide(BulkSlice<[i64; 3]>),
@@ -184,7 +184,19 @@ impl Positions {
             Self::Wide(v) => v.get(index).copied(),
         }
     }
+}
 
+impl Shape for Positions {
+    const SHAPE: [u8; 32] = shape_enum(
+        "model::Positions",
+        &[
+            ("Compact", 0, BulkSlice::<[i32; 3]>::SHAPE),
+            ("Wide", 1, BulkSlice::<[i64; 3]>::SHAPE),
+        ],
+    );
+}
+
+impl BundleWire for Positions {
     fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
         match self {
             Self::Compact(v) => {
@@ -207,29 +219,7 @@ impl Positions {
     }
 }
 
-impl Wire for Positions {
-    fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Compact(v) => {
-                false.write(out);
-                v.write(out);
-            }
-            Self::Wide(v) => {
-                true.write(out);
-                v.write(out);
-            }
-        }
-    }
-    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
-        Ok(if bool::read(input)? {
-            Self::Wide(Wire::read(input)?)
-        } else {
-            Self::Compact(Wire::read(input)?)
-        })
-    }
-}
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VertexBuffer {
     pub positions: Positions,
     pub normals: BulkSlice<[f32; 3]>,
@@ -238,13 +228,13 @@ pub struct VertexBuffer {
     pub skin: BulkSlice<Weights>,
     pub secondary: BulkSlice<Weights>,
 }
-wire!(VertexBuffer {
-    positions,
-    normals,
-    tangents,
-    attributes,
-    skin,
-    secondary
+bundle_wire!(VertexBuffer {
+    @bulk positions,
+    @bulk normals,
+    @bulk tangents,
+    @bulk attributes,
+    @bulk skin,
+    @bulk secondary
 });
 
 #[repr(C)]
@@ -258,29 +248,29 @@ pub struct Weights {
 const _: () = assert!(size_of::<Weights>() == 16);
 wire!(Weights { joints, weights });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Attribute {
     pub semantic: String,
     pub index: u32,
     pub values: BulkSlice<[f32; 4]>,
 }
-wire!(Attribute {
+bundle_wire!(Attribute {
     semantic,
     index,
-    values
+    @bulk values
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Primitive {
     pub vertices: u16,
     pub material: Link<Material>,
     pub indices: BulkSlice<u32>,
     pub tint: [f32; 4],
 }
-wire!(Primitive {
+bundle_wire!(Primitive {
     vertices,
     material,
-    indices,
+    @bulk indices,
     tint
 });
 
@@ -294,55 +284,6 @@ impl Lod {
 }
 
 impl Model {
-    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        self.source.write(meta);
-        self.bones.write(meta);
-        self.attachments.write(meta);
-        self.groups.write(meta);
-        self.default_mask.write(meta);
-        self.skins.write(meta);
-        self.switch_distances.write(meta);
-        u32::try_from(self.meshes.len())
-            .map_err(|_| Error::Limit("model meshes"))?
-            .write(meta);
-        for mesh in &self.meshes {
-            mesh.write_bundle(meta, bulk)?;
-        }
-        self.cloth.write(meta);
-        Ok(())
-    }
-
-    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        let source = Wire::read(meta)?;
-        let bones = Wire::read(meta)?;
-        let attachments = Wire::read(meta)?;
-        let groups = Wire::read(meta)?;
-        let default_mask = Wire::read(meta)?;
-        let skins = Wire::read(meta)?;
-        let switch_distances = Wire::read(meta)?;
-        let mesh_count = u32::read(meta)? as usize;
-        if mesh_count > 512 {
-            return Err(Error::Invalid("model table size or LOD switches"));
-        }
-        meta.reserve::<Mesh>(mesh_count)?;
-        let mut meshes = Vec::with_capacity(mesh_count);
-        for _ in 0..mesh_count {
-            meshes.push(Mesh::read_bundle(meta, bulk)?);
-        }
-        let cloth = Wire::read(meta)?;
-        Ok(Self {
-            source,
-            bones,
-            attachments,
-            groups,
-            default_mask,
-            skins,
-            switch_distances,
-            meshes,
-            cloth,
-        })
-    }
-
     pub fn levels(&self) -> impl Iterator<Item = Lod> {
         let mask = self.meshes.iter().fold(0, |mask, m| mask | m.lod_mask);
         (0..64).filter(move |i| mask & (1u64 << i) != 0).map(Lod)
@@ -479,73 +420,6 @@ fn finite(v: &[f32]) -> bool {
 }
 
 impl Mesh {
-    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        self.name.write(meta);
-        self.lod_mask.write(meta);
-        self.group_mask.write(meta);
-        self.bindings.write(meta);
-        u32::try_from(self.buffers.len())
-            .map_err(|_| Error::Limit("model vertex buffers"))?
-            .write(meta);
-        for buffer in &self.buffers {
-            buffer.write_bundle(meta, bulk)?;
-        }
-        u32::try_from(self.primitives.len())
-            .map_err(|_| Error::Limit("model primitives"))?
-            .write(meta);
-        for prim in &self.primitives {
-            prim.vertices.write(meta);
-            prim.material.write(meta);
-            prim.indices.write_bundle(meta, bulk)?;
-            prim.tint.write(meta);
-        }
-        self.hitboxes.write(meta);
-        self.face.write(meta);
-        Ok(())
-    }
-
-    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        let name = Wire::read(meta)?;
-        let lod_mask = Wire::read(meta)?;
-        let group_mask = Wire::read(meta)?;
-        let bindings = Wire::read(meta)?;
-        let buf_count = u32::read(meta)? as usize;
-        if buf_count > 1024 {
-            return Err(Error::Invalid("mesh binding"));
-        }
-        meta.reserve::<VertexBuffer>(buf_count)?;
-        let mut buffers = Vec::with_capacity(buf_count);
-        for _ in 0..buf_count {
-            buffers.push(VertexBuffer::read_bundle(meta, bulk)?);
-        }
-        let prim_count = u32::read(meta)? as usize;
-        if prim_count > 8192 {
-            return Err(Error::Invalid("mesh binding"));
-        }
-        meta.reserve::<Primitive>(prim_count)?;
-        let mut primitives = Vec::with_capacity(prim_count);
-        for _ in 0..prim_count {
-            primitives.push(Primitive {
-                vertices: Wire::read(meta)?,
-                material: Wire::read(meta)?,
-                indices: BulkSlice::read_bundle(meta, bulk)?,
-                tint: Wire::read(meta)?,
-            });
-        }
-        let hitboxes = Wire::read(meta)?;
-        let face = Wire::read(meta)?;
-        Ok(Self {
-            name,
-            lod_mask,
-            group_mask,
-            bindings,
-            buffers,
-            primitives,
-            hitboxes,
-            face,
-        })
-    }
-
     fn validate(&self, bones: usize) -> Result<()> {
         if self.buffers.len() > 1024
             || self.primitives.len() > 8192
@@ -575,7 +449,12 @@ impl Mesh {
             }
         }
         if let Some(face) = &self.face {
-            face.validate(self.buffers.iter().map(|b| b.positions.len()).sum())?;
+            let total_vertices = self
+                .buffers
+                .iter()
+                .try_fold(0usize, |acc, b| acc.checked_add(b.positions.len()))
+                .ok_or(Error::Limit("model vertices"))?;
+            face.validate(total_vertices)?;
         }
         for hitbox in &self.hitboxes {
             if hitbox.radius < 0 {
@@ -587,52 +466,6 @@ impl Mesh {
 }
 
 impl VertexBuffer {
-    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        self.positions.write_bundle(meta, bulk)?;
-        self.normals.write_bundle(meta, bulk)?;
-        self.tangents.write_bundle(meta, bulk)?;
-        u32::try_from(self.attributes.len())
-            .map_err(|_| Error::Limit("vertex attributes"))?
-            .write(meta);
-        for attr in &self.attributes {
-            attr.semantic.write(meta);
-            attr.index.write(meta);
-            attr.values.write_bundle(meta, bulk)?;
-        }
-        self.skin.write_bundle(meta, bulk)?;
-        self.secondary.write_bundle(meta, bulk)?;
-        Ok(())
-    }
-
-    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        let positions = Positions::read_bundle(meta, bulk)?;
-        let normals = BulkSlice::read_bundle(meta, bulk)?;
-        let tangents = BulkSlice::read_bundle(meta, bulk)?;
-        let attr_count = u32::read(meta)? as usize;
-        if attr_count > 64 {
-            return Err(Error::Invalid("vertex attributes"));
-        }
-        meta.reserve::<Attribute>(attr_count)?;
-        let mut attributes = Vec::with_capacity(attr_count);
-        for _ in 0..attr_count {
-            attributes.push(Attribute {
-                semantic: Wire::read(meta)?,
-                index: Wire::read(meta)?,
-                values: BulkSlice::read_bundle(meta, bulk)?,
-            });
-        }
-        let skin = BulkSlice::read_bundle(meta, bulk)?;
-        let secondary = BulkSlice::read_bundle(meta, bulk)?;
-        Ok(Self {
-            positions,
-            normals,
-            tangents,
-            attributes,
-            skin,
-            secondary,
-        })
-    }
-
     pub fn position_q16(&self, index: usize) -> Option<[i32; 3]> {
         let [x, y, z] = self.positions.get(index)?;
         Some([
@@ -644,14 +477,15 @@ impl VertexBuffer {
 
     fn validate(&self, bones: usize) -> Result<()> {
         let n = self.positions.len();
-        if [
-            self.normals.len(),
-            self.tangents.len(),
-            self.skin.len(),
-            self.secondary.len(),
-        ]
-        .iter()
-        .any(|&len| len != 0 && len != n)
+        if self.attributes.len() > 64
+            || [
+                self.normals.len(),
+                self.tangents.len(),
+                self.skin.len(),
+                self.secondary.len(),
+            ]
+            .iter()
+            .any(|&len| len != 0 && len != n)
             || !finite(self.normals.as_flattened())
             || !finite(self.tangents.as_flattened())
             || !self.secondary.is_empty() && self.skin.is_empty()
@@ -677,33 +511,3 @@ impl VertexBuffer {
         Ok(())
     }
 }
-
-pub(crate) const MODEL_FAMILY_SHAPE: [u8; 32] = shape_combine(
-    "gemdota2.model.v13",
-    &[
-        Model::SHAPE,
-        Bone::SHAPE,
-        Attachment::SHAPE,
-        Influence::SHAPE,
-        Skin::SHAPE,
-        Mesh::SHAPE,
-        Hitbox::SHAPE,
-        Binding::SHAPE,
-        VertexBuffer::SHAPE,
-        Weights::SHAPE,
-        Attribute::SHAPE,
-        Primitive::SHAPE,
-        shape_struct(
-            "ModelBundle",
-            &[
-                "positions_span",
-                "normals_span",
-                "tangents_span",
-                "attrs_span",
-                "skin_span",
-                "secondary_span",
-                "indices_span",
-            ],
-        ),
-    ],
-);

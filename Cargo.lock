@@ -969,7 +969,6 @@ dependencies = [
  "lz4_flex",
  "ruzstd",
  "thiserror 2.0.21",
- "wasm-bindgen",
 ]
 
 [[package]]

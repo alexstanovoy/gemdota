@@ -3,10 +3,10 @@
 use crate::{
     AssetKey, AssetState, Assets, Error, Link, MissingReason, Pack, Result, Texture, Tier,
     schema::Id,
-    wire::{Reader, Wire, wire},
+    wire::{Reader, Shape, Wire, shape_enum, wire},
 };
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     pub shader: String,
     pub parameters: Vec<Parameter>,
@@ -20,14 +20,14 @@ wire!(Material {
     render_attributes
 });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Parameter {
     pub name: String,
     pub value: Value,
 }
 wire!(Parameter { name, value });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Int(i64),
     Float(f32),
@@ -36,6 +36,21 @@ pub enum Value {
     Text(String),
     Dynamic(Vec<u8>),
     DynamicTexture(Vec<u8>),
+}
+
+impl Shape for Value {
+    const SHAPE: [u8; 32] = shape_enum(
+        "material::Value",
+        &[
+            ("Int", 0, i64::SHAPE),
+            ("Float", 1, f32::SHAPE),
+            ("Vector", 2, <[f32; 4]>::SHAPE),
+            ("Texture", 3, Link::<Texture>::SHAPE),
+            ("Text", 4, String::SHAPE),
+            ("Dynamic", 5, Vec::<u8>::SHAPE),
+            ("DynamicTexture", 6, Vec::<u8>::SHAPE),
+        ],
+    );
 }
 
 impl Wire for Value {
@@ -103,7 +118,12 @@ impl Material {
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         if self.shader.is_empty()
             || self.shader.len() > 256
-            || self.parameters.len() + self.attributes.len() + self.render_attributes.len() > 8192
+            || self
+                .parameters
+                .len()
+                .saturating_add(self.attributes.len())
+                .saturating_add(self.render_attributes.len())
+                > 8192
         {
             return Err(Error::Invalid("material header"));
         }

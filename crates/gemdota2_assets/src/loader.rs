@@ -14,7 +14,7 @@ pub enum Priority {
     Blocking = 0,
     /// Warm next likely screen or hero off the critical path.
     Prefetch = 1,
-    /// Low-priority background warming (or demoted abandoned transition work).
+    /// Low-priority background warming.
     Speculative = 2,
 }
 
@@ -40,6 +40,9 @@ pub struct LoadJob {
     pub id: JobId,
     pub request: Request,
     pub priority: Priority,
+    /// `0` for initial attempt; `1..=MAX_TRANSIENT_RETRIES` for automatic transient retries
+    /// (hosts apply exponential backoff when `attempt > 0`).
+    pub attempt: u8,
 }
 
 /// Payload-free completion signal returned by a worker or browser fetch to [`Loader::complete`].
@@ -70,12 +73,16 @@ enum BucketState {
     },
     InFlight {
         job: JobId,
+        request: Request,
         priority: Priority,
         retries: u8,
     },
     Ready,
     Failed {
         rejected: bool,
+        /// True when retries exhausted while `Priority::Blocking` for the active transition,
+        /// preventing tight re-queue loops while still allowing retry after a transition change.
+        failed_while_blocking: bool,
     },
 }
 
@@ -87,6 +94,7 @@ pub struct Loader {
     next_job_id: u64,
     buckets: Vec<BucketState>,
     in_flight: BTreeMap<JobId, (usize, Request)>,
+    pending_cancels: Vec<JobId>,
 }
 
 impl Loader {
@@ -110,6 +118,7 @@ impl Loader {
             next_job_id: first_job_id.max(1),
             buckets: vec![BucketState::Idle; bucket_count],
             in_flight: BTreeMap::new(),
+            pending_cancels: Vec::new(),
         }
     }
 
@@ -121,6 +130,11 @@ impl Loader {
     #[must_use]
     pub const fn next_job_id(&self) -> u64 {
         self.next_job_id
+    }
+
+    #[must_use]
+    pub const fn max_in_flight(&self) -> usize {
+        self.max_in_flight
     }
 
     #[must_use]
@@ -144,6 +158,12 @@ impl Loader {
         }
     }
 
+    /// Drain in-flight [`JobId`]s cancelled by retargeting or `Blocking` preemption so hosts
+    /// can abort outstanding fetches immediately (`AbortController` / worker drop).
+    pub fn take_cancelled(&mut self) -> Vec<JobId> {
+        std::mem::take(&mut self.pending_cancels)
+    }
+
     pub fn mark_ready(&mut self, request: Request) {
         if !self.matches(request) {
             return;
@@ -154,19 +174,6 @@ impl Loader {
                 self.in_flight.remove(&job);
             }
             *slot = BucketState::Ready;
-        }
-    }
-
-    pub fn mark_failed(&mut self, request: Request, rejected: bool) {
-        if !self.matches(request) {
-            return;
-        }
-        let ord = request.ordinal();
-        if let Some(slot) = self.buckets.get_mut(ord) {
-            if let BucketState::InFlight { job, .. } = *slot {
-                self.in_flight.remove(&job);
-            }
-            *slot = BucketState::Failed { rejected };
         }
     }
 
@@ -196,14 +203,29 @@ impl Loader {
                         *existing = priority;
                     }
                 }
+                BucketState::Failed {
+                    rejected: false,
+                    failed_while_blocking: false,
+                } if priority == Priority::Blocking => {
+                    // Re-queue a previously transient prefetch/speculative failure with a fresh
+                    // retry budget once promoted to Blocking.
+                    *slot = BucketState::Queued {
+                        request: req,
+                        priority: Priority::Blocking,
+                        retries: 0,
+                    };
+                }
                 BucketState::Ready | BucketState::Failed { .. } => {}
             }
         }
     }
 
-    /// Synchronize active `blocking` and `prefetch` sets: cancels queued requests no longer
-    /// wanted, demotes in-flight abandoned requests to `Speculative` (or `Prefetch`), and
-    /// enqueues/promotes active `blocking` and `prefetch` requests.
+    /// Synchronize active `blocking` and `prefetch` sets:
+    /// - cancels queued and abandoned in-flight work no longer wanted (recording cancelled
+    ///   in-flight `JobId`s for [`Self::take_cancelled`]),
+    /// - resets `failed_while_blocking` once a transiently failed bucket leaves `blocking` so
+    ///   a later transition can retry it cleanly, and
+    /// - enqueues/promotes active `blocking` and `prefetch` requests.
     pub fn sync_wants(&mut self, blocking: &[Request], prefetch: &[Request]) {
         let blocking_ords: BTreeSet<usize> = blocking
             .iter()
@@ -223,13 +245,35 @@ impl Loader {
             } else {
                 None
             };
-            match slot {
-                BucketState::Queued { priority, .. } => match desired {
-                    Some(p) => *priority = p,
+            match *slot {
+                BucketState::Queued { .. } => match desired {
+                    Some(p) => {
+                        if let BucketState::Queued { priority, .. } = slot {
+                            *priority = p;
+                        }
+                    }
                     None => *slot = BucketState::Idle,
                 },
-                BucketState::InFlight { priority, .. } => {
-                    *priority = desired.unwrap_or(Priority::Speculative);
+                BucketState::InFlight { job, .. } => match desired {
+                    Some(p) => {
+                        if let BucketState::InFlight { priority, .. } = slot {
+                            *priority = p;
+                        }
+                    }
+                    None => {
+                        self.in_flight.remove(&job);
+                        self.pending_cancels.push(job);
+                        *slot = BucketState::Idle;
+                    }
+                },
+                BucketState::Failed {
+                    rejected: false,
+                    failed_while_blocking: true,
+                } if desired != Some(Priority::Blocking) => {
+                    *slot = BucketState::Failed {
+                        rejected: false,
+                        failed_while_blocking: false,
+                    };
                 }
                 _ => {}
             }
@@ -238,57 +282,59 @@ impl Loader {
         self.want(prefetch.iter().copied(), Priority::Prefetch);
     }
 
-    /// Cancel queued (not yet dispatched) requests, returning them to `Idle`.
-    pub fn cancel(&mut self, requests: impl IntoIterator<Item = Request>) {
-        for req in requests {
-            if !self.matches(req) {
-                continue;
-            }
-            if let Some(slot) = self.buckets.get_mut(req.ordinal())
-                && matches!(*slot, BucketState::Queued { .. })
-            {
-                *slot = BucketState::Idle;
-            }
-        }
-    }
-
-    /// Lower priority of queued or in-flight requests to `priority` when currently higher.
-    pub fn demote(&mut self, requests: impl IntoIterator<Item = Request>, priority: Priority) {
-        for req in requests {
-            if !self.matches(req) {
-                continue;
-            }
-            if let Some(slot) = self.buckets.get_mut(req.ordinal()) {
-                match slot {
+    /// Preempt lower-priority in-flight jobs (`Speculative`, then `Prefetch`) so queued
+    /// `Blocking` work never stalls behind warm-up fetches.
+    fn preempt_for_blocking(&mut self) {
+        let mut waiting_blocking = self
+            .buckets
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
                     BucketState::Queued {
-                        priority: existing, ..
+                        priority: Priority::Blocking,
+                        ..
                     }
-                    | BucketState::InFlight {
-                        priority: existing, ..
-                    } if *existing < priority => {
-                        *existing = priority;
+                )
+            })
+            .count();
+        while waiting_blocking > 0 && self.in_flight.len() >= self.max_in_flight {
+            let victim = self
+                .buckets
+                .iter()
+                .enumerate()
+                .filter_map(|(ord, state)| match *state {
+                    BucketState::InFlight {
+                        job,
+                        request,
+                        priority,
+                        retries,
+                    } if priority > Priority::Blocking => {
+                        Some((priority, ord, job, request, retries))
                     }
-                    _ => {}
+                    _ => None,
+                })
+                .max_by_key(|&(priority, ord, _, _, _)| (priority, ord));
+            let Some((priority, ord, job, request, retries)) = victim else {
+                break;
+            };
+            self.in_flight.remove(&job);
+            self.pending_cancels.push(job);
+            self.buckets[ord] = if priority == Priority::Speculative {
+                BucketState::Idle
+            } else {
+                BucketState::Queued {
+                    request,
+                    priority,
+                    retries,
                 }
-            }
-        }
-    }
-
-    /// Forget previously `Ready` buckets (`Ready -> Idle`) after eviction so they can reload.
-    pub fn forget(&mut self, requests: impl IntoIterator<Item = Request>) {
-        for req in requests {
-            if !self.matches(req) {
-                continue;
-            }
-            if let Some(slot) = self.buckets.get_mut(req.ordinal())
-                && matches!(*slot, BucketState::Ready)
-            {
-                *slot = BucketState::Idle;
-            }
+            };
+            waiting_blocking -= 1;
         }
     }
 
     pub fn poll_jobs(&mut self, out: &mut Vec<LoadJob>) -> usize {
+        self.preempt_for_blocking();
         let mut dispatched = 0usize;
         while self.in_flight.len() < self.max_in_flight {
             let next = self
@@ -311,6 +357,7 @@ impl Loader {
             self.next_job_id = self.next_job_id.saturating_add(1).max(1);
             self.buckets[ord] = BucketState::InFlight {
                 job: id,
+                request,
                 priority,
                 retries,
             };
@@ -319,6 +366,7 @@ impl Loader {
                 id,
                 request,
                 priority,
+                attempt: retries,
             });
             dispatched += 1;
         }
@@ -326,7 +374,7 @@ impl Loader {
     }
 
     /// Validate `epoch` AND `job` before applying `outcome` (prevents stale worker completions
-    /// across mounts or retargets from ever mutating the active epoch).
+    /// across mounts, retargets, or preemptions from ever mutating the active epoch).
     pub fn complete_for_epoch(
         &mut self,
         epoch: Epoch,
@@ -366,38 +414,14 @@ impl Loader {
                         attempt: next_attempt,
                     })
                 } else {
-                    *slot = BucketState::Failed { rejected };
+                    *slot = BucketState::Failed {
+                        rejected,
+                        failed_while_blocking: priority == Priority::Blocking,
+                    };
                     Some(CompleteOutcome::Failed { request, rejected })
                 }
             }
         }
-    }
-
-    #[must_use]
-    pub fn ready(&self, requests: &[Request]) -> bool {
-        requests.iter().all(|&req| {
-            self.matches(req)
-                && self
-                    .buckets
-                    .get(req.ordinal())
-                    .is_some_and(|s| matches!(s, BucketState::Ready))
-        })
-    }
-
-    #[must_use]
-    pub fn progress(&self, requests: &[Request]) -> (usize, usize) {
-        let total = requests.len();
-        let ready = requests
-            .iter()
-            .filter(|&&req| {
-                self.matches(req)
-                    && self
-                        .buckets
-                        .get(req.ordinal())
-                        .is_some_and(|s| matches!(s, BucketState::Ready))
-            })
-            .count();
-        (ready, total)
     }
 
     fn matches(&self, request: Request) -> bool {
@@ -446,12 +470,12 @@ mod tests {
         loader.want([reqs[2]], Priority::Speculative);
 
         assert_eq!(loader.queued_count(), 3);
-        assert!(!loader.ready(&reqs[1..=3]));
 
         let mut jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut jobs), 2);
         assert_eq!(jobs[0].request, reqs[2]);
         assert_eq!(jobs[0].priority, Priority::Blocking);
+        assert_eq!(jobs[0].attempt, 0);
         assert_eq!(jobs[1].request, reqs[1]);
         assert_eq!(jobs[1].priority, Priority::Prefetch);
         assert_eq!(loader.in_flight_count(), 2);
@@ -463,9 +487,6 @@ mod tests {
             .complete(jobs[0].id, JobOutcome::Ready)
             .expect("complete job 0");
         assert_eq!(done, CompleteOutcome::Ready(reqs[2]));
-        assert!(loader.ready(&[reqs[2]]));
-        assert!(!loader.ready(&reqs[1..=3]));
-        assert_eq!(loader.progress(&reqs[1..=3]), (1, 3));
         assert!(loader.complete(jobs[0].id, JobOutcome::Ready).is_none());
 
         let mut more = Vec::new();
@@ -478,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn loader_ignores_stale_epoch_and_tracks_failure_resolution() {
+    fn loader_ignores_stale_epoch_and_tracks_permanent_failure() {
         let pack = make_pack(512, 3);
         let epoch = Epoch::new(2);
         let stale_epoch = Epoch::new(1);
@@ -507,31 +528,49 @@ mod tests {
                 rejected: true,
             }
         );
-        assert!(!loader.ready(&[reqs[0]]));
+        // Permanent rejection never re-queues even after leaving and re-entering Blocking.
+        loader.sync_wants(&[], &[]);
+        loader.sync_wants(&[reqs[0]], &[]);
         assert_eq!(loader.queued_count(), 0);
     }
 
     #[test]
-    fn sync_wants_cancels_abandoned_queued_work_and_promotes_new_target() {
+    fn p1_6_sync_wants_cancels_abandoned_and_blocking_preempts_prefetch() {
         let pack = make_pack(512, 5);
         let epoch = Epoch::new(3);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
-        let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 1);
+        let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 2);
 
-        // Start loading abandoned plan [0, 1, 2].
-        loader.sync_wants(&[reqs[0], reqs[1], reqs[2]], &[]);
-        let mut jobs = Vec::new();
-        assert_eq!(loader.poll_jobs(&mut jobs), 1);
-        assert_eq!(jobs[0].request, reqs[0]);
-        assert_eq!(loader.queued_count(), 2);
+        // Fill both slots with Prefetch work [0, 1].
+        loader.sync_wants(&[], &[reqs[0], reqs[1]]);
+        let mut prefetch_jobs = Vec::new();
+        assert_eq!(loader.poll_jobs(&mut prefetch_jobs), 2);
+        assert_eq!(loader.in_flight_count(), 2);
 
-        // Retarget to [3] Blocking and [1] Prefetch: [2] is cancelled, [1] demoted, [3] queued Blocking.
-        loader.sync_wants(&[reqs[3]], &[reqs[1]]);
-        assert_eq!(loader.queued_count(), 2);
-        assert_eq!(
-            loader.complete(jobs[0].id, JobOutcome::Ready),
-            Some(CompleteOutcome::Ready(reqs[0]))
+        // Blocking job [2] arrives while [0, 1] are still wanted as Prefetch: preempts [1]!
+        loader.sync_wants(&[reqs[2]], &[reqs[0], reqs[1]]);
+        let mut blocking_jobs = Vec::new();
+        assert_eq!(loader.poll_jobs(&mut blocking_jobs), 1);
+        assert_eq!(blocking_jobs[0].request, reqs[2]);
+        assert_eq!(blocking_jobs[0].priority, Priority::Blocking);
+        assert_eq!(loader.take_cancelled(), vec![prefetch_jobs[1].id]);
+        // Preempted [1] stays queued as Prefetch (resumes after [2] completes), and stale
+        // completion for the cancelled job id is ignored.
+        assert_eq!(loader.queued_count(), 1);
+        assert!(
+            loader
+                .complete(prefetch_jobs[1].id, JobOutcome::Ready)
+                .is_none()
         );
+
+        // Retarget to [3] only: abandoned in-flight [0, 2] are immediately cancelled!
+        loader.sync_wants(&[reqs[3]], &[]);
+        let cancelled = loader.take_cancelled();
+        assert_eq!(cancelled.len(), 2);
+        assert!(cancelled.contains(&prefetch_jobs[0].id));
+        assert!(cancelled.contains(&blocking_jobs[0].id));
+        assert_eq!(loader.in_flight_count(), 0);
+
         let mut next = Vec::new();
         assert_eq!(loader.poll_jobs(&mut next), 1);
         assert_eq!(next[0].request, reqs[3]);
@@ -539,16 +578,18 @@ mod tests {
     }
 
     #[test]
-    fn transient_failure_retries_bounded_then_terminates() {
+    fn p0_2_transient_prefetch_failure_requeues_when_promoted_to_blocking() {
         let pack = make_pack(512, 2);
         let epoch = Epoch::new(1);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
         let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 2);
-        loader.want([reqs[0]], Priority::Blocking);
 
+        // Exhaust all retries while Prefetch.
+        loader.sync_wants(&[], &[reqs[0]]);
         for attempt in 1..=MAX_TRANSIENT_RETRIES {
             let mut jobs = Vec::new();
             assert_eq!(loader.poll_jobs(&mut jobs), 1);
+            assert_eq!(jobs[0].attempt, attempt - 1);
             let outcome = loader
                 .complete(jobs[0].id, JobOutcome::Failed { rejected: false })
                 .expect("retry outcome");
@@ -559,49 +600,49 @@ mod tests {
                     attempt,
                 }
             );
-            assert_eq!(loader.queued_count(), 1);
         }
-
         let mut jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut jobs), 1);
-        let final_outcome = loader
+        assert_eq!(jobs[0].attempt, MAX_TRANSIENT_RETRIES);
+        let failed = loader
             .complete(jobs[0].id, JobOutcome::Failed { rejected: false })
-            .expect("terminal failure");
+            .expect("prefetch failure");
         assert_eq!(
-            final_outcome,
+            failed,
             CompleteOutcome::Failed {
                 request: reqs[0],
                 rejected: false,
             }
         );
         assert_eq!(loader.queued_count(), 0);
-        assert_eq!(loader.in_flight_count(), 0);
-    }
 
-    #[test]
-    fn cancel_demote_and_forget_update_bucket_states() {
-        let pack = make_pack(512, 4);
-        let epoch = Epoch::new(3);
-        let reqs: Vec<Request> = pack.requests(epoch).collect();
-        let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 1);
+        // Promoting to Blocking MUST re-queue with a fresh retry budget (attempt 0)!
+        loader.sync_wants(&[reqs[0]], &[]);
+        assert_eq!(loader.queued_count(), 1);
+        let mut retry_jobs = Vec::new();
+        assert_eq!(loader.poll_jobs(&mut retry_jobs), 1);
+        assert_eq!(retry_jobs[0].request, reqs[0]);
+        assert_eq!(retry_jobs[0].priority, Priority::Blocking);
+        assert_eq!(retry_jobs[0].attempt, 0);
 
-        loader.want([reqs[0], reqs[1], reqs[2]], Priority::Blocking);
-        loader.cancel([reqs[0]]);
-        loader.demote([reqs[1]], Priority::Speculative);
-        assert_eq!(loader.queued_count(), 2);
+        // Exhausting retries while Blocking must NOT spin in an infinite loop on repeated sync_wants.
+        for _ in 0..=MAX_TRANSIENT_RETRIES {
+            let id = retry_jobs.pop().unwrap().id;
+            let _ = loader.complete(id, JobOutcome::Failed { rejected: false });
+            loader.poll_jobs(&mut retry_jobs);
+        }
+        assert!(retry_jobs.is_empty());
+        loader.sync_wants(&[reqs[0]], &[]);
+        assert_eq!(loader.queued_count(), 0);
 
-        let mut jobs = Vec::new();
-        assert_eq!(loader.poll_jobs(&mut jobs), 1);
-        assert_eq!(jobs[0].request, reqs[2]);
+        // Leaving Blocking and retrying later recovers cleanly.
+        loader.sync_wants(&[], &[]);
+        loader.sync_wants(&[reqs[0]], &[]);
+        assert_eq!(loader.queued_count(), 1);
+        assert_eq!(loader.poll_jobs(&mut retry_jobs), 1);
         assert_eq!(
-            loader.complete(jobs[0].id, JobOutcome::Ready),
-            Some(CompleteOutcome::Ready(reqs[2]))
+            loader.complete(retry_jobs[0].id, JobOutcome::Ready),
+            Some(CompleteOutcome::Ready(reqs[0]))
         );
-        assert!(loader.ready(&[reqs[2]]));
-
-        loader.forget([reqs[2]]);
-        assert!(!loader.ready(&[reqs[2]]));
-        loader.want([reqs[2]], Priority::Blocking);
-        assert_eq!(loader.queued_count(), 2);
     }
 }

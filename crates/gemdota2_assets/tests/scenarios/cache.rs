@@ -100,10 +100,18 @@ fn cas_store_publishes_atomically_rejects_corrupt_blobs_and_gcs_unreferenced() {
     cache.store_encoded(&encoded_b).unwrap();
     assert!(cache.verify_root(encoded_b.root_b3).is_ok());
 
+    // A fresh in-progress `.tmp` staging file from another process must survive `gc`.
+    let foreign_tmp = cache.root().join("blobs").join("deadbeef.99999.0.tmp");
+    fs::write(&foreign_tmp, b"staging").unwrap();
+
     let gc = cache.gc(&[]).unwrap();
     assert_eq!(gc.kept_roots, 1);
     assert_eq!(gc.removed_roots, 1);
     assert!(gc.removed_blobs >= 1);
+    assert!(
+        foreign_tmp.is_file(),
+        "gc must not delete fresh foreign .tmp files"
+    );
     assert!(cache.verify_root(encoded_b.root_b3).is_ok());
 }
 

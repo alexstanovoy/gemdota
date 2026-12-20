@@ -5,7 +5,7 @@ use crate::{
     schema::Id, wire::wire,
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ParticleSet {
     pub root: Link<SourceParticle>,
     pub systems: Vec<Link<SourceParticle>>,

@@ -11,7 +11,6 @@ workspace = true
 [features]
 default = []
 cache = []
-web-probe = []
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }
@@ -24,11 +23,3 @@ thiserror = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 blake3 = { workspace = true, features = ["std", "wasm32_simd"] }
-
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen = { workspace = true, features = ["std"] }
-
-[[example]]
-name = "web_load"
-crate-type = ["cdylib"]
-required-features = ["web-probe"]

@@ -91,15 +91,17 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
         .err()
         .expect("wrong shape must fail");
     assert!(matches!(err, Error::Incompatible { .. }));
-    assert_eq!(
-        err.to_string(),
-        "pack schema 13 shape mismatch ≠ client 13 — run gemdota2_cooker cook"
+    let msg = err.to_string();
+    assert!(
+        msg.starts_with("pack schema 13 ABI shape mismatch (expected ")
+            && msg.ends_with(" — run gemdota2_cooker cook"),
+        "unexpected shape mismatch message: {msg}"
     );
 
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "19498c9f9d378536eb46d98f3e58f7aa33c16228a9686bdeb1e2ab8af706b16e",
+        shape_hex, "8cb46f82ad13c14b7c5bf5083542a2c7367c6064a032f19ea7b63fdf208d13c0",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -239,7 +241,7 @@ fn a_foreign_graph_cannot_address_an_equal_slot_in_another_pack() {
 }
 
 #[test]
-fn partitioned_buckets_shared_entry_dedup_eviction_and_flat_worker_handoff() {
+fn partitioned_buckets_shared_entry_dedup_transient_recovery_and_flat_worker_handoff() {
     let shared_tex_link = Link::<Texture>::from_digest([1; 16]);
     let hero_a_sound = Link::<SourceSound>::from_digest([2; 16]);
     let hero_b_sound = Link::<SourceSound>::from_digest([3; 16]);
@@ -325,7 +327,17 @@ fn partitioned_buckets_shared_entry_dedup_eviction_and_flat_worker_handoff() {
     let req_a = pack.request_for_bucket(BucketId(0), epoch).unwrap();
     let req_b = pack.request_for_bucket(BucketId(1), epoch).unwrap();
 
-    // Load ONLY hero_b via worker flat handoff + OPFS LZ4 transcode: shared texture is Ready without hero_a!
+    // Transiently fail hero_a first (P0-2): texture census increments, then recovers cleanly!
+    assets.failed(&pack, req_a, false).unwrap();
+    assert_eq!(assets.census().missing, 2);
+    assert_eq!(assets.census().missing_textures, 1);
+    assert!(!assets.is_request_ready(req_a));
+    assert_eq!(
+        assets.request_failure(req_a),
+        Some(MissingReason::FetchFailed)
+    );
+
+    // Load ONLY hero_b via worker flat handoff + OPFS LZ4 transcode: shared texture becomes Ready!
     let decoded_b = bundle::decode_bundle_wire(
         1,
         Some(req_b.digest()),
@@ -343,32 +355,21 @@ fn partitioned_buckets_shared_entry_dedup_eviction_and_flat_worker_handoff() {
 
     assert!(matches!(assets.get(b_key), AssetState::Ready(_)));
     assert!(matches!(assets.get(tex_key), AssetState::Ready(t) if t.data() == tex.data()));
-    assert!(matches!(assets.get(a_key), AssetState::Pending));
+    assert_eq!(assets.census().missing_textures, 0);
+    assert!(matches!(
+        assets.get(a_key),
+        AssetState::Missing(MissingReason::FetchFailed)
+    ));
 
-    // Now load hero_a too (shared texture refcount becomes 2).
+    // P0-2: publishing hero_a AFTER a transient failure succeeds and restores all slots!
     let comp_a = pack.decode(req_a, &encoded.bundles[0].bytes).unwrap();
     assets.publish(comp_a).unwrap();
+    assert!(assets.is_request_ready(req_a));
+    assert_eq!(assets.request_failure(req_a), None);
     assert_eq!(assets.census().ready, 3);
+    assert_eq!(assets.census().missing, 0);
+    assert_eq!(assets.census().missing_textures, 0);
     assert_eq!(assets.census().pending, 0);
-
-    // Evict hero_a: hero_a_sound returns to Pending, while shared_tex stays Ready for hero_b!
-    let evicted_a = assets.evict(&pack, BucketId(0)).unwrap();
-    assert_eq!(evicted_a, vec![a_key.slot()]);
-    assert!(matches!(assets.get(a_key), AssetState::Pending));
-    assert!(matches!(assets.get(tex_key), AssetState::Ready(_)));
-    assert!(assets.is_request_pending(&pack, req_a));
-
-    // Evict hero_b: both hero_b_sound and shared_tex return to Pending!
-    let evicted_b = assets.evict(&pack, BucketId(1)).unwrap();
-    assert_eq!(evicted_b.len(), 2);
-    assert_eq!(assets.census().ready, 0);
-    assert_eq!(assets.census().pending, 3);
-
-    // Reload hero_a cleanly after eviction.
-    let comp_a2 = pack.decode(req_a, &encoded.bundles[0].bytes).unwrap();
-    assets.publish(comp_a2).unwrap();
-    assert!(matches!(assets.get(a_key), AssetState::Ready(_)));
-    assert!(matches!(assets.get(tex_key), AssetState::Ready(_)));
 }
 
 #[test]
@@ -634,6 +635,20 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
             },
         )
         .unwrap();
+    let sample_tex = Texture::new(TextureParts {
+        format: Format::Bc1,
+        packing: Packing::Plain,
+        srgb: true,
+        extent: [4, 4],
+        display: [4, 4],
+        layers: 1,
+        cube: false,
+        volume: false,
+        levels: vec![vec![0x42; 8]],
+        sequences: Vec::new(),
+    })
+    .unwrap();
+    writer.insert(tex_link, &sample_tex).unwrap();
     writer.insert(mat_link, &material).unwrap();
     writer.insert(hero_link, &hero_model).unwrap();
     writer.insert(static_chunk_link, &static_chunk).unwrap();
@@ -670,4 +685,544 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
         dec_model.meshes[0].primitives[0].indices.as_slice(),
         &[0, 1, 2]
     );
+}
+
+#[test]
+fn p0_1_crafted_zero_extent_volume_texture_returns_err_without_panic() {
+    let tex_link = Link::<Texture>::from_digest([0x5A; 16]);
+    let valid_tex = Texture::new(TextureParts {
+        format: Format::Bc1,
+        packing: Packing::Plain,
+        srgb: false,
+        extent: [4, 4],
+        display: [4, 4],
+        layers: 1,
+        cube: false,
+        volume: false,
+        levels: vec![vec![0; 8]],
+        sequences: Vec::new(),
+    })
+    .unwrap();
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    writer.insert(tex_link, &valid_tex).unwrap();
+    let encoded = writer.finish().unwrap();
+
+    // Craft exact P0-1 reproducer metadata:
+    // entry_count=1, format=Bc1, packing=Plain, srgb=false, extent=[0,0], display=[0,0],
+    // layers=0, cube=false, volume=true, mip_count=0, data=ByteSpan{0,0}, sequences=[].
+    let mut bad_meta = Vec::new();
+    1_u32.write(&mut bad_meta);
+    Format::Bc1.write(&mut bad_meta);
+    Packing::Plain.write(&mut bad_meta);
+    false.write(&mut bad_meta);
+    [0_u32, 0].write(&mut bad_meta);
+    [0_u32, 0].write(&mut bad_meta);
+    0_u16.write(&mut bad_meta);
+    false.write(&mut bad_meta);
+    true.write(&mut bad_meta);
+    0_u8.write(&mut bad_meta);
+    crate::ByteSpan { offset: 0, len: 0 }.write(&mut bad_meta);
+    0_u32.write(&mut bad_meta); // sequences.len() = 0
+
+    let (bad_wire, bad_raw_len, bad_raw_digest, bad_codec) =
+        bundle::encode_bundle(0, &bad_meta, &[], bundle::compress_frame_lz4).unwrap();
+    let bad_b3 = *blake3::hash(&bad_wire).as_bytes();
+
+    // Rewrite manifest bucket 0 to point at the crafted bundle so digest + length pass
+    // and decoding reaches `Texture::validate` on both `Pack::decode` and `Pack::decode_flat`.
+    let mut pack = Pack::open(&encoded.manifest, identity()).unwrap();
+    pack.buckets[0].codec = bad_codec;
+    pack.buckets[0].bundle_b3 = bad_b3;
+    pack.buckets[0].stored_len = bad_wire.len() as u32;
+    pack.buckets[0].raw_len = bad_raw_len;
+    pack.buckets[0].raw_digest = bad_raw_digest;
+    let req = pack.request_for_bucket(BucketId(0), Epoch::new(1)).unwrap();
+
+    let wire_err = pack
+        .decode(req, &bad_wire)
+        .err()
+        .expect("crafted zero-extent volume texture must fail without panicking");
+    assert!(matches!(wire_err, Error::Invalid("texture dimensions")));
+
+    let decoded = DecodedBundle {
+        meta: bad_meta,
+        bulk: crate::AlignedBuf::empty(),
+        raw_digest: bad_raw_digest,
+    };
+    let flat = bundle::pack_decoded_bundle_flat(0, &decoded).unwrap();
+    let flat_err = pack
+        .decode_flat(req, &flat)
+        .err()
+        .expect("crafted flat texture must fail without panicking");
+    assert!(matches!(flat_err, Error::Invalid("texture dimensions")));
+}
+
+#[test]
+fn p1_1_schema_shape_detects_field_type_order_tag_and_pod_layout_drift() {
+    use crate::wire::{Shape, wire};
+
+    #[derive(Clone, Copy)]
+    struct ScaleI32 {
+        q16: i32,
+    }
+    wire!(ScaleI32 { q16 });
+    #[derive(Clone, Copy)]
+    struct ScaleU32 {
+        q16: u32,
+    }
+    wire!(ScaleU32 { q16 });
+    // Even with identical struct+field names inside distinct modules, field type drift flips SHAPE!
+    mod a {
+        use crate::wire::wire;
+        pub struct SameName {
+            pub q16: i32,
+            pub len: u32,
+            pub normal_oct: [i16; 2],
+        }
+        wire!(SameName {
+            q16,
+            len,
+            normal_oct
+        });
+    }
+    mod b_type {
+        use crate::wire::wire;
+        pub struct SameName {
+            pub q16: u32,
+            pub len: u32,
+            pub normal_oct: [i16; 2],
+        }
+        wire!(SameName {
+            q16,
+            len,
+            normal_oct
+        });
+    }
+    mod b_width {
+        use crate::wire::wire;
+        pub struct SameName {
+            pub q16: i32,
+            pub len: u64,
+            pub normal_oct: [i16; 2],
+        }
+        wire!(SameName {
+            q16,
+            len,
+            normal_oct
+        });
+    }
+    mod b_signedness {
+        use crate::wire::wire;
+        pub struct SameName {
+            pub q16: i32,
+            pub len: u32,
+            pub normal_oct: [u16; 2],
+        }
+        wire!(SameName {
+            q16,
+            len,
+            normal_oct
+        });
+    }
+    mod b_order {
+        use crate::wire::wire;
+        pub struct SameName {
+            pub len: u32,
+            pub q16: i32,
+            pub normal_oct: [i16; 2],
+        }
+        wire!(SameName {
+            len,
+            q16,
+            normal_oct
+        });
+    }
+    mod e1 {
+        use crate::wire::tags;
+        tags! { pub enum Tag { Alpha = 0, Beta = 1 } }
+    }
+    mod e2 {
+        use crate::wire::tags;
+        tags! { pub enum Tag { Alpha = 0, Beta = 2 } }
+    }
+
+    assert_ne!(ScaleI32::SHAPE, ScaleU32::SHAPE);
+    assert_ne!(a::SameName::SHAPE, b_type::SameName::SHAPE);
+    assert_ne!(a::SameName::SHAPE, b_width::SameName::SHAPE);
+    assert_ne!(a::SameName::SHAPE, b_signedness::SameName::SHAPE);
+    assert_ne!(a::SameName::SHAPE, b_order::SameName::SHAPE);
+    assert_ne!(e1::Tag::SHAPE, e2::Tag::SHAPE);
+    assert_ne!(
+        crate::BulkSlice::<crate::StaticVertex>::SHAPE,
+        crate::BulkSlice::<crate::TerrainVertex>::SHAPE
+    );
+    assert_ne!(Link::<Texture>::SHAPE, Link::<crate::Material>::SHAPE);
+}
+
+#[test]
+fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
+    use crate::{
+        Appearance, HeroId, Kind, Material, Model, ParticleSet, Placement, Scale, SoundBank,
+        SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, TemplateId, World,
+        WorldChunk, appearance::Part,
+    };
+
+    let src_model = Link::<SourceModel>::from_digest([1; 16]);
+    let src_part = Link::<SourceParticle>::from_digest([2; 16]);
+    let src_sound = Link::<SourceSound>::from_digest([3; 16]);
+    let src_pano = Link::<SourcePanorama>::from_digest([4; 16]);
+    let tex_link = Link::<Texture>::from_digest([5; 16]);
+    let mat_link = Link::<Material>::from_digest([6; 16]);
+    let model_link = Link::<Model>::from_digest([7; 16]);
+    let src_snap = Link::<SourceSnapshot>::from_digest([8; 16]);
+    let pset_link = Link::<ParticleSet>::from_digest([9; 16]);
+    let app_link = Link::<Appearance>::from_digest([10; 16]);
+    let src_map = Link::<SourceMap>::from_digest([11; 16]);
+    let chunk_link = Link::<WorldChunk>::from_digest([12; 16]);
+    let world_link = Link::<World>::from_digest([13; 16]);
+    let sbank_link = Link::<SoundBank>::from_digest([14; 16]);
+    let boot_link = Link::<BootDescriptor>::boot_descriptor();
+    let match_link = Link::<MatchDescriptor>::match_descriptor();
+
+    let tex = Texture::new(TextureParts {
+        format: Format::Bc3,
+        packing: Packing::Plain,
+        srgb: true,
+        extent: [4, 4],
+        display: [4, 4],
+        layers: 1,
+        cube: false,
+        volume: false,
+        levels: vec![vec![0x77; 16]],
+        sequences: Vec::new(),
+    })
+    .unwrap();
+    let mat = Material {
+        shader: "hero.vfx".into(),
+        parameters: vec![crate::material::Parameter {
+            name: "g_tColor".into(),
+            value: crate::material::Value::Texture(tex_link),
+        }],
+        attributes: vec![crate::material::Parameter {
+            name: "skin".into(),
+            value: crate::material::Value::Int(0),
+        }],
+        render_attributes: vec!["blend".into()],
+    };
+    let model = Model {
+        source: Some(src_model),
+        bones: vec![crate::model::Bone {
+            name: "root".into(),
+            parent: None,
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            flags: 0,
+        }],
+        attachments: Vec::new(),
+        groups: Vec::new(),
+        default_mask: 0,
+        skins: vec![crate::model::Skin {
+            name: "default".into(),
+            materials: vec![mat_link],
+        }],
+        switch_distances: Vec::new(),
+        meshes: vec![crate::model::Mesh {
+            name: "m0".into(),
+            lod_mask: 1,
+            group_mask: 0,
+            bindings: Vec::new(),
+            buffers: vec![crate::model::VertexBuffer {
+                positions: crate::model::Positions::Wide(vec![[0, 0, 0]; 3].into()),
+                normals: vec![[0.0, 0.0, 1.0]; 3].into(),
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3].into(),
+                attributes: Vec::new(),
+                skin: vec![
+                    crate::model::Weights {
+                        joints: [0, 0, 0, 0],
+                        weights: [32768, 0, 0, 0],
+                    };
+                    3
+                ]
+                .into(),
+                secondary: Vec::new().into(),
+            }],
+            primitives: vec![crate::model::Primitive {
+                vertices: 0,
+                material: mat_link,
+                indices: vec![0_u32, 1, 2].into(),
+                tint: [1.0; 4],
+            }],
+            hitboxes: Vec::new(),
+            face: None,
+        }],
+        cloth: None,
+    };
+    let pset = ParticleSet {
+        root: src_part,
+        systems: vec![src_part],
+        textures: vec![tex_link],
+        materials: vec![mat_link],
+        models: vec![model_link],
+        snapshots: vec![src_snap],
+    };
+    let app = Appearance {
+        template: TemplateId::named("unit_sample"),
+        hero: HeroId::new(1),
+        placement: Some(Placement {
+            class: "unit_sample".into(),
+            target: String::new(),
+            origin: [0, 0, 0],
+            angles: [0, 0, 0],
+            scales: [65536, 65536, 65536],
+            skin: String::new(),
+            body: None,
+        }),
+        scale: Scale::ONE,
+        base: Part {
+            model: model_link,
+            skin: 0,
+            groups: Vec::new(),
+            bone_merge: Vec::new(),
+        },
+        equipment: Vec::new(),
+        changes: Vec::new(),
+        portrait: None,
+        anim: crate::AnimBindings::default(),
+    };
+    let chunk = WorldChunk {
+        priority: 1,
+        material: mat_link,
+        tint: [1.0; 4],
+        origin_q16: [0, 0, 0],
+        radius: 32,
+        vertices: crate::WorldChunkVertices::Static(
+            vec![
+                crate::StaticVertex {
+                    position: [0.0, 0.0, 0.0],
+                    normal_oct: [0, 0],
+                    tangent_oct: [0, 0],
+                    uv: [0.0, 0.0],
+                    color: [255; 4],
+                };
+                3
+            ]
+            .into(),
+        ),
+        indices: vec![0_u32, 1, 2].into(),
+    };
+    let world = World {
+        chunks: vec![chunk_link],
+        prop_groups: Vec::new(),
+        cook_stats: crate::WorldCookStats::default(),
+        water_z: None,
+        grass: Vec::new(),
+        particles: Vec::new(),
+        sky: None,
+        sky_yaw_deg: 0.0,
+        lighting: None,
+        point_lights: Vec::new(),
+        fow_blockers: Vec::new(),
+        trees: Vec::new(),
+        map_frame: None,
+        heightfield: None,
+    };
+    let boot = BootDescriptor {
+        primary_map_id: 0,
+        maps: vec![crate::MapAssets {
+            map_id: 0,
+            world: world_link,
+            water_flow: None,
+            map_frame: None,
+            minimap: Some(tex_link),
+        }],
+        sound_bank: Some(sbank_link),
+        appearances: vec![crate::AppearanceBinding {
+            name: "unit_sample".into(),
+            appearance: app_link,
+        }],
+        ..BootDescriptor::default()
+    };
+    let match_desc = MatchDescriptor {
+        minimap: Some(tex_link),
+        ability_particles: vec![crate::ParticleBinding {
+            ability: "sample_ability".into(),
+            path: "particles/sample.vpcf_c".into(),
+            set: pset_link,
+        }],
+        ..MatchDescriptor::default()
+    };
+
+    // Dangling descriptor link MUST fail cook-time validation!
+    {
+        let mut bad_writer = Writer::new(identity(), 1 << 20).unwrap();
+        bad_writer.insert(boot_link, &boot).unwrap();
+        assert!(matches!(bad_writer.finish(), Err(Error::Dependency)));
+    }
+
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    writer
+        .insert(
+            src_model,
+            &SourceModel {
+                bytes: vec![1, 2, 3].into(),
+            },
+        )
+        .unwrap();
+    writer
+        .insert(
+            src_part,
+            &SourceParticle {
+                bytes: vec![4, 5, 6].into(),
+            },
+        )
+        .unwrap();
+    writer
+        .insert(
+            src_sound,
+            &SourceSound {
+                bytes: vec![7, 8, 9].into(),
+            },
+        )
+        .unwrap();
+    writer
+        .insert(
+            src_pano,
+            &SourcePanorama {
+                bytes: vec![10, 11, 12].into(),
+            },
+        )
+        .unwrap();
+    writer.insert(tex_link, &tex).unwrap();
+    writer.insert(mat_link, &mat).unwrap();
+    writer.insert(model_link, &model).unwrap();
+    writer
+        .insert(
+            src_snap,
+            &SourceSnapshot {
+                bytes: vec![13, 14, 15].into(),
+            },
+        )
+        .unwrap();
+    writer.insert(pset_link, &pset).unwrap();
+    writer.insert(app_link, &app).unwrap();
+    writer
+        .insert(
+            src_map,
+            &SourceMap {
+                bytes: vec![16, 17, 18].into(),
+            },
+        )
+        .unwrap();
+    writer.insert(chunk_link, &chunk).unwrap();
+    writer.insert(world_link, &world).unwrap();
+    writer
+        .insert(
+            sbank_link,
+            &SoundBank {
+                bytes: vec![19, 20, 21].into(),
+            },
+        )
+        .unwrap();
+    writer.insert(boot_link, &boot).unwrap();
+    writer.insert(match_link, &match_desc).unwrap();
+
+    let encoded = writer.finish().unwrap();
+    let pack = Pack::open(&encoded.manifest, identity()).unwrap();
+
+    // Verify all 16 Kinds are covered in this golden sample pack!
+    let kinds: BTreeSet<Kind> = pack.slots().map(|(k, _)| k).collect();
+    assert_eq!(
+        kinds.len(),
+        16,
+        "golden sample must cover all 16 Asset Kinds"
+    );
+
+    let epoch = Epoch::new(1);
+    let mut flats = Vec::new();
+    for req in pack.requests(epoch) {
+        let wire = &encoded.bundles[req.ordinal()].bytes;
+        let _ = pack.decode(req, wire).unwrap();
+        let dec = bundle::decode_bundle_wire(
+            req.ordinal() as u16,
+            Some(req.digest()),
+            req.raw_len(),
+            req.raw_digest(),
+            wire,
+        )
+        .unwrap();
+        let flat = bundle::pack_decoded_bundle_flat(req.ordinal() as u16, &dec).unwrap();
+        let _ = pack.decode_flat(req, &flat).unwrap();
+        flats.push((req, flat));
+    }
+
+    // Golden deterministic digest across all 16 Kind encodings (catches silent wire drift!).
+    let mut hasher = blake3::Hasher::new();
+    for b in &encoded.bundles {
+        hasher.update(&b.raw_digest);
+    }
+    let sample_digest = hasher.finalize().to_hex().to_string();
+    assert_eq!(
+        sample_digest, "cdb6cc070ad08e9a62247180da29d6b910b3ee7f51de0d69e3dd3fec637faf27",
+        "16-Kind golden sample encoding changed!"
+    );
+
+    // P0-1 adversarial fuzz: 1,024 deterministic mutations over flat + wire + manifest decodes
+    // must NEVER panic on any Kind or validator.
+    let mut rng = 0xD07A_5EED_CAFE_BABE_u64;
+    let next_u64 = |s: &mut u64| -> u64 {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s
+    };
+    for iter in 0..1024_usize {
+        let idx = iter % flats.len();
+        let (req, orig_flat) = &flats[idx];
+        let mut mutated = orig_flat.clone();
+        let mode = next_u64(&mut rng) % 5;
+        match mode {
+            0 => {
+                // Single-byte corruption inside payload (post-header).
+                if mutated.len() > bundle::FLAT_HEADER_LEN {
+                    let pos = bundle::FLAT_HEADER_LEN
+                        + (next_u64(&mut rng) as usize % (mutated.len() - bundle::FLAT_HEADER_LEN));
+                    mutated[pos] ^= (next_u64(&mut rng) as u8) | 1;
+                }
+            }
+            1 => {
+                // Zero-out a 4-byte word in metadata (triggers 0-extent/0-count validators).
+                if mutated.len() > bundle::FLAT_HEADER_LEN + 4 {
+                    let pos = bundle::FLAT_HEADER_LEN
+                        + (next_u64(&mut rng) as usize
+                            % (mutated.len() - bundle::FLAT_HEADER_LEN - 4));
+                    mutated[pos..pos + 4].fill(0);
+                }
+            }
+            2 => {
+                // 0xFF-fill a 4-byte word in metadata (triggers u32::MAX overflow guards).
+                if mutated.len() > bundle::FLAT_HEADER_LEN + 4 {
+                    let pos = bundle::FLAT_HEADER_LEN
+                        + (next_u64(&mut rng) as usize
+                            % (mutated.len() - bundle::FLAT_HEADER_LEN - 4));
+                    mutated[pos..pos + 4].fill(0xFF);
+                }
+            }
+            3 => {
+                // Truncate flat buffer at arbitrary offset.
+                let new_len = (next_u64(&mut rng) as usize) % mutated.len().max(1);
+                mutated.truncate(new_len);
+            }
+            _ => {
+                // Mutate header or wire bundle bytes directly.
+                let mut bad_wire = encoded.bundles[req.ordinal()].bytes.clone();
+                if !bad_wire.is_empty() {
+                    let pos = (next_u64(&mut rng) as usize) % bad_wire.len();
+                    bad_wire[pos] ^= 0xA5;
+                }
+                drop(pack.decode(*req, &bad_wire));
+            }
+        }
+        drop(pack.decode_flat(*req, &mutated));
+    }
 }

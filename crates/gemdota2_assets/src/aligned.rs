@@ -1,13 +1,14 @@
-//! 16-byte-aligned zero-copy bulk arena (`AlignedBuf`) and typed spans (`BulkBytes`, `BulkSlice`).
+//! 16-byte-aligned zero-copy bulk arena (`AlignedBuf`), typed spans (`BulkBytes`, `BulkSlice`),
+//! and unified bundle codec (`BundleWire` + `bundle_wire!`).
 //!
-//! All bundle bulk frames decompress directly into a single `Arc<[u128]>` via
+//! All bundle bulk frames decompress directly into a single `Arc<[Chunk16]>` via
 //! `bytemuck::cast_slice_mut` (`#![forbid(unsafe_code)]`), allowing GPU textures,
 //! world chunks, model vertex/index buffers, and opaque source blobs to borrow
-//! contiguous aligned slices with zero intermediate `Vec` allocations.
+//! contiguous 16-byte-aligned slices with zero intermediate `Vec` allocations.
 use crate::{
     Error, Result,
     pack::{MAX_BUNDLE_RAW, MAX_FRAME_RAW},
-    wire::{Reader, Wire, wire},
+    wire::{Reader, Shape, ShapeHasher, Wire, wire},
 };
 use std::{fmt, marker::PhantomData, ops::Deref, sync::Arc};
 
@@ -22,6 +23,20 @@ pub const SOLID_BULK_FRAME_TARGET: usize = 4 << 20;
 /// (`1..N`) so high-entropy payloads can drop to `Codec::Raw` independently.
 pub const LARGE_BLOB_THRESHOLD: usize = 256 << 10;
 
+/// Guaranteed 16-byte-aligned backing chunk on every target architecture (including `wasm32`).
+#[repr(C, align(16))]
+#[derive(Clone, Copy, bytemuck::Zeroable, bytemuck::Pod)]
+struct Chunk16([u8; 16]);
+
+const _: () = {
+    assert!(align_of::<Chunk16>() == BULK_ALIGN);
+    assert!(size_of::<Chunk16>() == BULK_ALIGN);
+    assert!(
+        cfg!(target_endian = "little"),
+        "Pack v13 zero-copy Pod slices require little-endian hosts"
+    );
+};
+
 /// Byte range inside a bundle's 16-byte-aligned [`AlignedBuf`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ByteSpan {
@@ -33,39 +48,39 @@ wire!(ByteSpan { offset, len });
 /// Immutable 16-byte-aligned shared byte buffer (`#![forbid(unsafe_code)]`).
 #[derive(Clone)]
 pub struct AlignedBuf {
-    words: Arc<[u128]>,
+    chunks: Arc<[Chunk16]>,
     len: usize,
 }
 
-/// Unique mutable builder backing an [`AlignedBuf`] during bundle decompression.
+/// Unique mutable builder backing an [`AlignedBuf`] during bundle decompression or JS copy.
 pub struct AlignedBufMut {
-    words: Arc<[u128]>,
+    chunks: Arc<[Chunk16]>,
     len: usize,
 }
 
 impl AlignedBufMut {
     /// Allocate a zeroed 16-byte-aligned buffer of `len` bytes (`<= MAX_BUNDLE_RAW`)
-    /// directly inside an `Arc<[u128]>` with a single allocation.
+    /// directly inside an `Arc<[Chunk16]>` with a single allocation.
     pub fn zeroed(len: usize) -> Result<Self> {
         if len > MAX_BUNDLE_RAW {
             return Err(Error::Limit("aligned bulk buffer"));
         }
-        let word_count = len.div_ceil(BULK_ALIGN);
-        let words: Arc<[u128]> = std::iter::repeat_n(0_u128, word_count).collect();
-        Ok(Self { words, len })
+        let chunk_count = len.div_ceil(BULK_ALIGN);
+        let chunks: Arc<[Chunk16]> = std::iter::repeat_n(Chunk16([0; 16]), chunk_count).collect();
+        Ok(Self { chunks, len })
     }
 
     #[must_use]
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        let words = Arc::get_mut(&mut self.words).expect("unique AlignedBufMut");
-        &mut bytemuck::cast_slice_mut::<u128, u8>(words)[..self.len]
+        let chunks = Arc::get_mut(&mut self.chunks).expect("unique AlignedBufMut");
+        &mut bytemuck::cast_slice_mut::<Chunk16, u8>(chunks)[..self.len]
     }
 
     /// Freeze into an immutable shared [`AlignedBuf`] with zero copies.
     #[must_use]
     pub fn freeze(self) -> AlignedBuf {
         AlignedBuf {
-            words: self.words,
+            chunks: self.chunks,
             len: self.len,
         }
     }
@@ -75,7 +90,7 @@ impl AlignedBuf {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            words: Arc::from([]),
+            chunks: Arc::from([]),
             len: 0,
         }
     }
@@ -85,19 +100,20 @@ impl AlignedBuf {
         if bytes.is_empty() {
             return Self::empty();
         }
-        let word_count = bytes.len().div_ceil(BULK_ALIGN);
-        let mut words: Arc<[u128]> = std::iter::repeat_n(0_u128, word_count).collect();
-        let dst = Arc::get_mut(&mut words).expect("unique Arc");
-        bytemuck::cast_slice_mut::<u128, u8>(dst)[..bytes.len()].copy_from_slice(bytes);
+        let chunk_count = bytes.len().div_ceil(BULK_ALIGN);
+        let mut chunks: Arc<[Chunk16]> =
+            std::iter::repeat_n(Chunk16([0; 16]), chunk_count).collect();
+        let dst = Arc::get_mut(&mut chunks).expect("unique Arc");
+        bytemuck::cast_slice_mut::<Chunk16, u8>(dst)[..bytes.len()].copy_from_slice(bytes);
         Self {
-            words,
+            chunks,
             len: bytes.len(),
         }
     }
 
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &bytemuck::cast_slice::<u128, u8>(&self.words)[..self.len]
+        &bytemuck::cast_slice::<Chunk16, u8>(&self.chunks)[..self.len]
     }
 
     #[must_use]
@@ -143,6 +159,110 @@ impl Default for AlignedBuf {
         Self::empty()
     }
 }
+
+/// Bundle-aware codec splitting inline metadata (`meta`) from 16-byte-aligned bulk payloads (`bulk`).
+pub(crate) trait BundleWire: Shape + Sized {
+    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()>;
+    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self>;
+}
+
+impl<T: BundleWire> BundleWire for Vec<T> {
+    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        u32::try_from(self.len())
+            .map_err(|_| Error::Limit("bundle vec length"))?
+            .write(meta);
+        for item in self {
+            item.write_bundle(meta, bulk)?;
+        }
+        Ok(())
+    }
+
+    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        let n = u32::read(meta)? as usize;
+        meta.reserve::<T>(n)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)
+            .map_err(|_| Error::Limit("allocation"))?;
+        for _ in 0..n {
+            out.push(T::read_bundle(meta, bulk)?);
+        }
+        Ok(out)
+    }
+}
+
+impl<T: BundleWire> BundleWire for Option<T> {
+    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        self.is_some().write(meta);
+        if let Some(value) = self {
+            value.write_bundle(meta, bulk)?;
+        }
+        Ok(())
+    }
+
+    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        if bool::read(meta)? {
+            Ok(Some(T::read_bundle(meta, bulk)?))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// Generate a single source of truth for both the bundle codec (`BundleWire`) AND structural
+/// `Shape` over the exact ordered field list, marking bulk-carrying fields with `@bulk`.
+macro_rules! bundle_wire {
+    ($ty:ty { $($(@$mode:ident)? $field:ident),* $(,)? }) => {
+        impl $crate::aligned::BundleWire for $ty {
+            fn write_bundle(
+                &self,
+                meta: &mut Vec<u8>,
+                bulk: &mut $crate::aligned::BulkBuilder,
+            ) -> $crate::Result<()> {
+                let Self { $($field),* } = self;
+                $(bundle_wire!(@write $($mode)? $field, meta, bulk);)*
+                Ok(())
+            }
+
+            fn read_bundle(
+                meta: &mut $crate::wire::Reader<'_>,
+                bulk: &$crate::aligned::AlignedBuf,
+            ) -> $crate::Result<Self> {
+                Ok(Self {
+                    $($field: bundle_wire!(@read $($mode)? meta, bulk)?),*
+                })
+            }
+        }
+
+        impl $crate::wire::Shape for $ty {
+            const SHAPE: [u8; 32] = $crate::wire::shape_struct_typed(
+                stringify!($ty),
+                &[$( (stringify!($field), bundle_wire!(@shape $($mode)? $ty, $field)) ),*],
+            );
+        }
+    };
+    (@write bulk $field:ident, $meta:ident, $bulk:ident) => {
+        $crate::aligned::BundleWire::write_bundle($field, $meta, $bulk)?;
+    };
+    (@write $field:ident, $meta:ident, $bulk:ident) => {
+        $crate::wire::Wire::write($field, $meta);
+    };
+    (@read bulk $meta:ident, $bulk:ident) => {
+        $crate::aligned::BundleWire::read_bundle($meta, $bulk)
+    };
+    (@read $meta:ident, $bulk:ident) => {
+        $crate::wire::Wire::read($meta).map_err($crate::Error::from)
+    };
+    (@shape bulk $ty:ty, $field:ident) => {
+        $crate::wire::shape_combine(
+            "bundle_bulk_field",
+            &[$crate::wire::field_shape(|s: &$ty| &s.$field)],
+        )
+    };
+    (@shape $ty:ty, $field:ident) => {
+        $crate::wire::field_shape(|s: &$ty| &s.$field)
+    };
+}
+pub(crate) use bundle_wire;
 
 /// Zero-copy 16-byte-aligned byte span owned by a decoded bundle's [`AlignedBuf`].
 #[derive(Clone)]
@@ -193,14 +313,23 @@ impl BulkBytes {
     pub const fn is_empty(&self) -> bool {
         self.span.len == 0
     }
+}
 
-    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+impl Shape for BulkBytes {
+    const SHAPE: [u8; 32] = ShapeHasher::new()
+        .update_str("BulkBytes")
+        .update_digest(&ByteSpan::SHAPE)
+        .finalize();
+}
+
+impl BundleWire for BulkBytes {
+    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
         let span = bulk.push_bytes(self.as_slice())?;
         span.write(meta);
         Ok(())
     }
 
-    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
         let span = ByteSpan::read(meta)?;
         Self::from_aligned(bulk.clone(), span)
     }
@@ -281,21 +410,6 @@ impl fmt::Debug for BulkBytes {
     }
 }
 
-impl Wire for BulkBytes {
-    fn write(&self, out: &mut Vec<u8>) {
-        u32::try_from(self.len())
-            .expect("bulk bytes wire length fits u32")
-            .write(out);
-        out.extend_from_slice(self.as_slice());
-    }
-
-    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
-        let n = u32::read(input)? as usize;
-        input.reserve::<u8>(n)?;
-        Ok(Self::from_bytes(input.take(n)?))
-    }
-}
-
 /// Zero-copy 16-byte-aligned typed `Pod` slice backed by a decoded bundle's [`AlignedBuf`].
 #[derive(Clone)]
 pub struct BulkSlice<T: bytemuck::Pod> {
@@ -361,14 +475,26 @@ impl<T: bytemuck::Pod> BulkSlice<T> {
     pub const fn is_empty(&self) -> bool {
         self.span.len == 0
     }
+}
 
-    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+impl<T: bytemuck::Pod + Shape> Shape for BulkSlice<T> {
+    const SHAPE: [u8; 32] = ShapeHasher::new()
+        .update_str("BulkSlice")
+        .update_u64(size_of::<T>() as u64)
+        .update_u64(align_of::<T>() as u64)
+        .update_digest(&ByteSpan::SHAPE)
+        .update_digest(&T::SHAPE)
+        .finalize();
+}
+
+impl<T: bytemuck::Pod + Shape> BundleWire for BulkSlice<T> {
+    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
         let span = bulk.push_bytes(bytemuck::cast_slice(self.as_slice()))?;
         span.write(meta);
         Ok(())
     }
 
-    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
         let span = ByteSpan::read(meta)?;
         Self::from_aligned(bulk.clone(), span)
     }
@@ -416,20 +542,6 @@ impl<T: bytemuck::Pod + Eq> Eq for BulkSlice<T> {}
 impl<T: bytemuck::Pod + fmt::Debug> fmt::Debug for BulkSlice<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.as_slice().fmt(f)
-    }
-}
-
-impl<T: bytemuck::Pod + Wire> Wire for BulkSlice<T> {
-    fn write(&self, out: &mut Vec<u8>) {
-        u32::try_from(self.len())
-            .expect("bulk slice wire length fits u32")
-            .write(out);
-        T::write_slice(self.as_slice(), out);
-    }
-
-    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
-        let values = Vec::<T>::read(input)?;
-        Ok(Self::from_slice(&values))
     }
 }
 

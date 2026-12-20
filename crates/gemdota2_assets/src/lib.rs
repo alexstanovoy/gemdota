@@ -11,6 +11,7 @@ pub mod deform;
 pub mod descriptor;
 pub mod dota_7029_constants;
 pub mod hud;
+pub mod index;
 pub mod loader;
 pub mod material;
 pub mod model;
@@ -19,7 +20,6 @@ mod particle;
 mod schema;
 mod template;
 pub mod texture;
-pub mod web;
 pub mod world;
 pub use world::World;
 mod wire;
@@ -30,7 +30,7 @@ pub use appearance::{
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-pub use cache::{Cache, CurrentIndex, GcStats};
+pub use cache::{Cache, GcStats};
 pub use descriptor::{
     AbilityFxParams, AppearanceBinding, BootDescriptor, HeroScriptMeta, MapAssets, MatchDescriptor,
     NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
@@ -40,6 +40,7 @@ pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, IconArt, KeyBinding,
     KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
 };
+pub use index::{CurrentIndex, format_hex32, parse_hex32};
 pub use loader::{
     CompleteOutcome, JobId, JobOutcome, LoadJob, Loader, MAX_TRANSIENT_RETRIES, Priority,
 };
@@ -49,7 +50,7 @@ pub use pack::{
     Abi, Bucket, BucketId, BucketRole, BucketSpec, CLIENT_ABI, Codec, DecodedBundle, EncodedBundle,
     EncodedStore, FORMAT_VERSION, FrameRow, HeroBuckets, Identity, MapBuckets, Pack,
     PartitionLayout, Request, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan, UiParticleBucket,
-    UnitBucket, VERSION as PACK_VERSION, Writer,
+    UnitBucket, Writer,
 };
 pub use particle::ParticleSet;
 pub use schema::{

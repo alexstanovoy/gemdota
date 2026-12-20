@@ -105,7 +105,7 @@ pub struct AnimBindings {
 }
 wire!(AnimBindings { attack, casts });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Appearance {
     pub template: TemplateId,
     pub hero: Option<HeroId>,
@@ -129,7 +129,7 @@ wire!(Appearance {
     anim
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Equipment {
     pub selection: Selection,
     pub slot: String,
@@ -143,7 +143,7 @@ wire!(Equipment {
     additional
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Part {
     pub model: Link<Model>,
     pub skin: u16,
@@ -167,7 +167,7 @@ wire!(Choice { group, selector });
 
 /// Style-filtered modifiers in registry order. Activity, sound and emitter
 /// consumers own interpretation of the extra fields. Nothing fires here.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Visual {
     pub item: Selection,
     pub kind: String,

@@ -1,5 +1,5 @@
-//! Pack v13 `.gd2b` bundle codec, strict untrusted-input frame decoding, and flat
-//! worker-handoff format (`[meta_len, bulk_len, pad, meta_padded, bulk]`).
+//! Pack v13 `.gd2b` bundle codec, strict untrusted-input frame decoding, and compact
+//! worker-handoff flat format (`[magic: 8, bucket: u16, meta_len: u32, bulk_len: u32, meta, bulk]`).
 use crate::{
     Error, Result,
     aligned::{AlignedBuf, AlignedBufMut, BULK_ALIGN},
@@ -13,9 +13,9 @@ use std::io::{Cursor, Read};
 
 pub const BUNDLE_MAGIC: &[u8; 8] = b"GD2B\0\0\0\0";
 /// Magic header for the flat decoded bundle buffer transferred zero-copy from a browser
-/// Web Worker to the main thread (`[magic: 8, bucket: u16, flags: u16, meta_len: u32, bulk_len: u32, pad: 12]`).
+/// Web Worker to the main thread (`[magic: 8, bucket: u16, meta_len: u32, bulk_len: u32]`).
 const FLAT_MAGIC: &[u8; 8] = b"GD2FLAT\0";
-const FLAT_HEADER_LEN: usize = 32;
+pub const FLAT_HEADER_LEN: usize = 18;
 
 const ZSTD_MAGIC: [u8; 4] = 0xFD2F_B528_u32.to_le_bytes();
 
@@ -416,7 +416,7 @@ pub fn decode_bundle_wire(
     let mut meta = vec![0_u8; rows[0].raw as usize];
     decompress_frame(rows[0].codec, meta_stored, &mut meta)?;
 
-    // Frames 1..N: decode directly into a single 16-byte-aligned `AlignedBuf` (`Arc<[u128]>`).
+    // Frames 1..N: decode directly into a single 16-byte-aligned `AlignedBuf`.
     let mut bulk_mut = AlignedBufMut::zeroed(bulk_raw_sum)?;
     {
         let dst_all = bulk_mut.as_bytes_mut();
@@ -431,10 +431,17 @@ pub fn decode_bundle_wire(
     }
     reader.end()?;
     let bulk = bulk_mut.freeze();
-    let raw_digest = bundle_raw_digest(&meta, &[bulk.as_bytes()]);
-    if raw_digest != expected_raw_digest {
-        return Err(Error::Invalid("bundle raw digest"));
-    }
+    // Skip redundant raw BLAKE3 re-hash when `stored_digest` already authenticated the wire
+    // bytes against the verified manifest; always verify `raw_digest` for transcoded OPFS reads.
+    let raw_digest = if expected_stored_digest.is_some() {
+        expected_raw_digest
+    } else {
+        let computed = bundle_raw_digest(&meta, &[bulk.as_bytes()]);
+        if computed != expected_raw_digest {
+            return Err(Error::Invalid("bundle raw digest"));
+        }
+        computed
+    };
     Ok(DecodedBundle {
         meta,
         bulk,
@@ -442,28 +449,57 @@ pub fn decode_bundle_wire(
     })
 }
 
-/// Pack a decoded bundle into a single 16-byte-aligned flat byte buffer for zero-copy
-/// `Transferable` `ArrayBuffer` handoff from a browser Web Worker to the main thread.
+/// Pack a decoded bundle into a single flat byte buffer for zero-copy `Transferable`
+/// `ArrayBuffer` handoff from a browser Web Worker to the main thread.
 pub fn pack_decoded_bundle_flat(bucket: u16, decoded: &DecodedBundle) -> Result<Vec<u8>> {
     let meta_len = decoded.meta.len();
-    let meta_padded = meta_len.next_multiple_of(BULK_ALIGN);
     let bulk_len = decoded.bulk.len();
     let total = FLAT_HEADER_LEN
-        .checked_add(meta_padded)
+        .checked_add(meta_len)
         .and_then(|v| v.checked_add(bulk_len))
         .ok_or(Error::Limit("flat decoded bundle"))?;
-    if total > MAX_BUNDLE_RAW + FLAT_HEADER_LEN + BULK_ALIGN {
+    if total > MAX_BUNDLE_RAW + FLAT_HEADER_LEN {
         return Err(Error::Limit("flat decoded bundle"));
     }
-    let mut out = vec![0_u8; total];
-    out[..8].copy_from_slice(FLAT_MAGIC);
-    out[8..10].copy_from_slice(&bucket.to_le_bytes());
-    out[12..16].copy_from_slice(&(meta_len as u32).to_le_bytes());
-    out[16..20].copy_from_slice(&(bulk_len as u32).to_le_bytes());
-    out[FLAT_HEADER_LEN..FLAT_HEADER_LEN + meta_len].copy_from_slice(&decoded.meta);
-    let bulk_start = FLAT_HEADER_LEN + meta_padded;
-    out[bulk_start..bulk_start + bulk_len].copy_from_slice(decoded.bulk.as_bytes());
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(FLAT_MAGIC);
+    out.extend_from_slice(&bucket.to_le_bytes());
+    out.extend_from_slice(&(meta_len as u32).to_le_bytes());
+    out.extend_from_slice(&(bulk_len as u32).to_le_bytes());
+    out.extend_from_slice(&decoded.meta);
+    out.extend_from_slice(decoded.bulk.as_bytes());
     Ok(out)
+}
+
+/// Validate the 18-byte `GD2FLAT` header and return `(meta_len, bulk_len)`.
+pub fn parse_flat_header(
+    expected_bucket: u16,
+    expected_raw_len: u32,
+    flat_len: usize,
+    header: &[u8; FLAT_HEADER_LEN],
+) -> Result<(usize, usize)> {
+    if header[..8] != *FLAT_MAGIC {
+        return Err(Error::Invalid("flat bundle header"));
+    }
+    let bucket = u16::from_le_bytes(header[8..10].try_into().expect("2 bytes"));
+    if bucket != expected_bucket {
+        return Err(Error::Invalid("flat bundle bucket mismatch"));
+    }
+    let meta_len = u32::from_le_bytes(header[10..14].try_into().expect("4 bytes")) as usize;
+    let bulk_len = u32::from_le_bytes(header[14..18].try_into().expect("4 bytes")) as usize;
+    let total_raw = meta_len
+        .checked_add(bulk_len)
+        .ok_or(Error::Limit("flat bundle raw length"))?;
+    if total_raw != expected_raw_len as usize || total_raw > MAX_BUNDLE_RAW {
+        return Err(Error::Invalid("flat bundle raw length"));
+    }
+    let expected_total = FLAT_HEADER_LEN
+        .checked_add(total_raw)
+        .ok_or(Error::Limit("flat bundle total length"))?;
+    if flat_len != expected_total {
+        return Err(Error::Invalid("flat bundle extent"));
+    }
+    Ok((meta_len, bulk_len))
 }
 
 /// Unpack a flat decoded bundle buffer received from a browser Web Worker into `(meta, AlignedBuf)`
@@ -472,38 +508,21 @@ pub fn unpack_decoded_bundle_flat(
     expected_bucket: u16,
     expected_raw_len: u32,
     flat: &[u8],
-) -> Result<(Vec<u8>, AlignedBuf)> {
-    if flat.len() < FLAT_HEADER_LEN || flat[..8] != *FLAT_MAGIC {
-        return Err(Error::Invalid("flat bundle header"));
-    }
-    let bucket = u16::from_le_bytes(flat[8..10].try_into().expect("2 bytes"));
-    if bucket != expected_bucket {
-        return Err(Error::Invalid("flat bundle bucket mismatch"));
-    }
-    let meta_len = u32::from_le_bytes(flat[12..16].try_into().expect("4 bytes")) as usize;
-    let bulk_len = u32::from_le_bytes(flat[16..20].try_into().expect("4 bytes")) as usize;
-    let total_raw = meta_len
-        .checked_add(bulk_len)
-        .ok_or(Error::Limit("flat bundle raw length"))?;
-    if total_raw != expected_raw_len as usize || total_raw > MAX_BUNDLE_RAW {
-        return Err(Error::Invalid("flat bundle raw length"));
-    }
-    let meta_padded = meta_len.next_multiple_of(BULK_ALIGN);
-    let expected_total = FLAT_HEADER_LEN
-        .checked_add(meta_padded)
-        .and_then(|v| v.checked_add(bulk_len))
-        .ok_or(Error::Limit("flat bundle total length"))?;
-    if flat.len() != expected_total {
-        return Err(Error::Invalid("flat bundle extent"));
-    }
-    let meta = flat[FLAT_HEADER_LEN..FLAT_HEADER_LEN + meta_len].to_vec();
-    let bulk_start = FLAT_HEADER_LEN + meta_padded;
+) -> Result<(&[u8], AlignedBuf)> {
+    let header: &[u8; FLAT_HEADER_LEN] = flat
+        .get(..FLAT_HEADER_LEN)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(Error::Invalid("flat bundle header"))?;
+    let (meta_len, bulk_len) =
+        parse_flat_header(expected_bucket, expected_raw_len, flat.len(), header)?;
+    let meta = &flat[FLAT_HEADER_LEN..FLAT_HEADER_LEN + meta_len];
+    let bulk_start = FLAT_HEADER_LEN + meta_len;
     let bulk = AlignedBuf::from_bytes(&flat[bulk_start..bulk_start + bulk_len]);
     Ok((meta, bulk))
 }
 
 /// Re-encode a verified decoded bundle into an LZ4 `.gd2b` bundle for fast warm OPFS cache reads.
-/// Preserves the exact `raw_digest` so future OPFS loads remain cryptographically authenticated.
+/// Verifies the recomputed `raw_digest` matches `decoded.raw_digest` before returning.
 pub fn transcode_decoded_to_lz4_bundle(bucket: u16, decoded: &DecodedBundle) -> Result<Vec<u8>> {
     // Split bulk into <= 4 MiB aligned chunks so every frame respects MAX_FRAME_RAW cleanly.
     const CHUNK: usize = 4 << 20;
@@ -515,6 +534,10 @@ pub fn transcode_decoded_to_lz4_bundle(bucket: u16, decoded: &DecodedBundle) -> 
         bulk_frames.push(bulk_bytes[off..end].to_vec());
         off = end;
     }
-    let (wire, _, _, _) = encode_bundle(bucket, &decoded.meta, &bulk_frames, compress_frame_lz4)?;
+    let (wire, _, recomputed_raw_digest, _) =
+        encode_bundle(bucket, &decoded.meta, &bulk_frames, compress_frame_lz4)?;
+    if recomputed_raw_digest != decoded.raw_digest {
+        return Err(Error::Invalid("transcoded bundle raw digest"));
+    }
     Ok(wire)
 }

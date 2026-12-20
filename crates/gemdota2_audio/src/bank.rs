@@ -8,7 +8,10 @@ use std::{
     sync::Arc,
 };
 
-use gemdota2_wire::{Reader, Result as WireResult, Wire, WireError, read_index, wire, write_index};
+use gemdota2_wire::{
+    Reader, Result as WireResult, Shape, ShapeHasher, Wire, WireError, read_index, shape_combine,
+    shape_enum, shape_struct_typed, shape_tags, wire, write_index,
+};
 
 use crate::{
     AudioError, Binding, Bindings, Catalog, ClipId, EventId, Evidence, Inventory, Origin,
@@ -199,6 +202,10 @@ wire!(Binding {
     evidence
 });
 
+impl Shape for ClipId {
+    const SHAPE: [u8; 32] = shape_struct_typed("ClipId", &[("0", u32::SHAPE)]);
+}
+
 impl Wire for ClipId {
     fn write(&self, out: &mut Vec<u8>) {
         self.0.write(out);
@@ -208,6 +215,10 @@ impl Wire for ClipId {
     }
 }
 
+impl Shape for OutcomeId {
+    const SHAPE: [u8; 32] = shape_struct_typed("OutcomeId", &[("0", u16::SHAPE)]);
+}
+
 impl Wire for OutcomeId {
     fn write(&self, out: &mut Vec<u8>) {
         self.0.write(out);
@@ -215,6 +226,19 @@ impl Wire for OutcomeId {
     fn read(input: &mut Reader<'_>) -> WireResult<Self> {
         Ok(Self(u16::read(input)?))
     }
+}
+
+impl Shape for MixTrigger {
+    const SHAPE: [u8; 32] = shape_struct_typed(
+        "MixTrigger",
+        &[
+            ("group", u32::SHAPE),
+            ("threshold", f32::SHAPE),
+            ("amount", f32::SHAPE),
+            ("attack", u32::SHAPE),
+            ("release", u32::SHAPE),
+        ],
+    );
 }
 
 impl Wire for MixTrigger {
@@ -234,6 +258,16 @@ impl Wire for MixTrigger {
             release: u32::read(input)?,
         })
     }
+}
+
+impl Shape for Layer {
+    const SHAPE: [u8; 32] = shape_struct_typed(
+        "Layer",
+        &[
+            ("levels", Vec::<(u32, f32)>::SHAPE),
+            ("triggers", Vec::<MixTrigger>::SHAPE),
+        ],
+    );
 }
 
 impl Wire for Layer {
@@ -259,6 +293,13 @@ impl Wire for Layer {
     }
 }
 
+impl Shape for MixValue {
+    const SHAPE: [u8; 32] = shape_enum(
+        "MixValue",
+        &[("Constant", 0, f32::SHAPE), ("Heap", 1, u8::SHAPE)],
+    );
+}
+
 impl Wire for MixValue {
     fn write(&self, out: &mut Vec<u8>) {
         match *self {
@@ -279,6 +320,47 @@ impl Wire for MixValue {
             _ => Err(WireError::Invalid("mix value")),
         }
     }
+}
+
+impl Shape for MixCommand {
+    const SHAPE: [u8; 32] = shape_enum(
+        "MixCommand",
+        &[
+            (
+                "Copy",
+                0,
+                shape_combine("Copy", &[u8::SHAPE, u8::SHAPE, MixValue::SHAPE]),
+            ),
+            (
+                "Accumulate",
+                1,
+                shape_combine("Accumulate", &[u8::SHAPE, u8::SHAPE, MixValue::SHAPE]),
+            ),
+            (
+                "ControlCopy",
+                2,
+                shape_combine("ControlCopy", &[MixValue::SHAPE, u8::SHAPE, bool::SHAPE]),
+            ),
+            (
+                "Sidechain",
+                3,
+                shape_combine("Sidechain", &[u8::SHAPE, u8::SHAPE]),
+            ),
+            (
+                "Process",
+                4,
+                shape_combine("Process", &[u8::SHAPE, u8::SHAPE, u8::SHAPE]),
+            ),
+            (
+                "Output",
+                5,
+                shape_combine(
+                    "Output",
+                    &[u8::SHAPE, u8::SHAPE, MixValue::SHAPE, MixValue::SHAPE],
+                ),
+            ),
+        ],
+    );
 }
 
 impl Wire for MixCommand {
@@ -380,6 +462,31 @@ impl Wire for MixCommand {
     }
 }
 
+impl Shape for Port {
+    const SHAPE: [u8; 32] = shape_enum(
+        "Port",
+        &[
+            ("Empty", 0, <()>::SHAPE),
+            ("Number", 1, i64::SHAPE),
+            ("Elapsed", 2, i64::SHAPE),
+            ("Vector", 3, <[i64; 3]>::SHAPE),
+            ("Stereo", 4, <[i64; 2]>::SHAPE),
+            ("Sample", 5, <(ClipId, u16)>::SHAPE),
+            ("Text", 6, Text::SHAPE),
+            (
+                "Link",
+                7,
+                shape_combine("Link", &[Text::SHAPE, Text::SHAPE, u32::SHAPE]),
+            ),
+            (
+                "List",
+                8,
+                ShapeHasher::new().update_str("PortList").finalize(),
+            ),
+        ],
+    );
+}
+
 impl Wire for Port {
     fn write(&self, out: &mut Vec<u8>) {
         match self {
@@ -452,6 +559,17 @@ impl Wire for Port {
     }
 }
 
+impl Shape for Track {
+    const SHAPE: [u8; 32] = shape_struct_typed(
+        "Track",
+        &[
+            ("files", Vec::<Text>::SHAPE),
+            ("selection", Option::<Text>::SHAPE),
+            ("index", u32::SHAPE),
+        ],
+    );
+}
+
 impl Wire for Track {
     fn write(&self, out: &mut Vec<u8>) {
         self.files.write(out);
@@ -465,6 +583,21 @@ impl Wire for Track {
             index: read_index(input)?,
         })
     }
+}
+
+impl Shape for Inventory {
+    const SHAPE: [u8; 32] = shape_struct_typed(
+        "Inventory",
+        &[
+            ("heroes", u32::SHAPE),
+            ("units", u32::SHAPE),
+            ("hero_abilities", u32::SHAPE),
+            ("shared_abilities", u32::SHAPE),
+            ("items", u32::SHAPE),
+            ("authored_abilities", u32::SHAPE),
+            ("authored_items", u32::SHAPE),
+        ],
+    );
 }
 
 impl Wire for Inventory {
@@ -496,6 +629,9 @@ impl Wire for Inventory {
 
 macro_rules! unit_wire_enum {
     ($ty:ty, $err:literal, { $($variant:ident = $tag:literal),* $(,)? }) => {
+        impl Shape for $ty {
+            const SHAPE: [u8; 32] = shape_tags(stringify!($ty), &[$( (stringify!($variant), $tag) ),*]);
+        }
         impl Wire for $ty {
             fn write(&self, out: &mut Vec<u8>) {
                 out.push(match self { $(Self::$variant => $tag,)* });
@@ -520,6 +656,15 @@ unit_wire_enum!(Evidence, "evidence", {
 
 macro_rules! trigger_wire {
     ($($variant:ident = $tag:literal),* $(,)?) => {
+        impl Shape for Trigger {
+            const SHAPE: [u8; 32] = shape_enum(
+                "Trigger",
+                &[
+                    ("Result", 0, OutcomeId::SHAPE),
+                    $( (stringify!($variant), $tag, <()>::SHAPE) ),*
+                ],
+            );
+        }
         impl Wire for Trigger {
             fn write(&self, out: &mut Vec<u8>) {
                 match *self {

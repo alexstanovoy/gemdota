@@ -92,6 +92,3 @@ mod cache;
 
 #[path = "scenarios/material.rs"]
 mod material;
-
-#[path = "scenarios/web.rs"]
-mod web;
