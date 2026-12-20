@@ -119,3 +119,33 @@ opt-level = 3
 
 [profile.release.package.gemdota2_anim]
 opt-level = 3
+
+[profile.release.package.gemdota2_assets]
+opt-level = 3
+
+[profile.release.package.gemdota2_ui]
+opt-level = 3
+
+[profile.release.package.gemdota2_client]
+opt-level = 3
+
+[profile.release.package.gemdota2_present]
+opt-level = 3
+
+[profile.release.package.gemdota2_engine]
+opt-level = 3
+
+[profile.release.package.gemdota2_draw]
+opt-level = 3
+
+[profile.release.package.ruzstd]
+opt-level = 3
+
+[profile.release.package.lz4_flex]
+opt-level = 3
+
+[profile.release.package.blake3]
+opt-level = 3
+
+[profile.release.package.heatel]
+opt-level = 3

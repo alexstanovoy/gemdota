@@ -7,6 +7,7 @@ use heatel::{
     anim::{self, AnimationSet, SequenceFlags},
     model::ModelRig,
 };
+use std::sync::{Mutex, OnceLock};
 
 macro_rules! model_id {
     ($name:ident) => {
@@ -78,21 +79,43 @@ pub struct Clip {
     pub morphs: Box<[crate::MorphTrack]>,
 }
 
+enum ClipSlot {
+    Ready(Clip),
+    Lazy(OnceLock<Option<Clip>>),
+}
+
+struct LazyClips {
+    set: AnimationSet,
+    budget: usize,
+}
+
 pub struct SequenceGraph {
     pub(crate) activities: Activities,
     pub(crate) rig: ModelRig,
     pub(crate) skeleton: crate::skeleton::Skeleton,
     pub(crate) cloth: Option<crate::Cloth>,
     sequences: Vec<Sequence>,
-    clips: Vec<Clip>,
+    clips: Vec<ClipSlot>,
+    lazy: Option<Mutex<LazyClips>>,
     masks: Vec<BoneMask>,
     parameters: Vec<Parameter>,
     pub(crate) depth: usize,
 }
 
 impl SequenceGraph {
-    /// Compile a VMDL in Source space. No filesystem, asset lookup or renderer required.
+    /// Compile a VMDL in Source space, decoding every animation clip upfront.
+    /// No filesystem, asset lookup or renderer required.
     pub fn read(resource: &Resource) -> Result<Self, DecodeError> {
+        Self::read_inner(resource, false)
+    }
+
+    /// Compile a VMDL in Source space, deferring individual animation clip decoding until first
+    /// access via [`SequenceGraph::clip`]. Decoded clips are bit-identical to [`SequenceGraph::read`].
+    pub fn read_lazy(resource: &Resource) -> Result<Self, DecodeError> {
+        Self::read_inner(resource, true)
+    }
+
+    fn read_inner(resource: &Resource, lazy_clips: bool) -> Result<Self, DecodeError> {
         let rig = ModelRig::read(resource).map_err(|e| DecodeError::Resource(e.to_string()))?;
         let mut set =
             AnimationSet::read(resource).map_err(|e| DecodeError::Resource(e.to_string()))?;
@@ -133,20 +156,47 @@ impl SequenceGraph {
             sequences.push(sequence);
         }
         let depth = validate_graph(&sequences, &set.clips)?;
-        let mut clips = Vec::with_capacity(set.clips.len());
-        let mut budget = crate::clip::MAX_TRACK_BYTES;
-        for index in 0..set.clips.len() {
-            let tracks = set.decode_clip(index).map_err(|e| {
-                DecodeError::scoped(
-                    format!("clip {index}"),
-                    DecodeError::Resource(e.to_string()),
-                )
-            })?;
-            clips.push(
-                Clip::decode(&mut set.clips[index], tracks, &mut budget)
-                    .map_err(|e| DecodeError::scoped(format!("clip {index}"), e))?,
-            );
-        }
+        let (clips, lazy) = if lazy_clips {
+            let count = set.clips.len();
+            let slots = (0..count).map(|_| ClipSlot::Lazy(OnceLock::new())).collect();
+            let lazy = if count == 0 {
+                None
+            } else {
+                set.sequences.clear();
+                set.sequences.shrink_to_fit();
+                set.references.clear();
+                set.references.shrink_to_fit();
+                set.pose_parameters.clear();
+                set.pose_parameters.shrink_to_fit();
+                set.bone_references.clear();
+                set.bone_references.shrink_to_fit();
+                set.bone_masks.clear();
+                set.bone_masks.shrink_to_fit();
+                set.bone_scale_sets.clear();
+                set.bone_scale_sets.shrink_to_fit();
+                Some(Mutex::new(LazyClips {
+                    set,
+                    budget: crate::clip::MAX_TRACK_BYTES,
+                }))
+            };
+            (slots, lazy)
+        } else {
+            let mut clips = Vec::with_capacity(set.clips.len());
+            let mut budget = crate::clip::MAX_TRACK_BYTES;
+            for index in 0..set.clips.len() {
+                let tracks = set.decode_clip(index).map_err(|e| {
+                    DecodeError::scoped(
+                        format!("clip {index}"),
+                        DecodeError::Resource(e.to_string()),
+                    )
+                })?;
+                clips.push(ClipSlot::Ready(
+                    Clip::decode(&mut set.clips[index], tracks, &mut budget)
+                        .map_err(|e| DecodeError::scoped(format!("clip {index}"), e))?,
+                ));
+            }
+            (clips, None)
+        };
         Ok(Self {
             activities,
             cloth: crate::Cloth::read(resource, &rig)?,
@@ -154,10 +204,18 @@ impl SequenceGraph {
             rig,
             sequences,
             clips,
+            lazy,
             masks,
             parameters,
             depth,
         })
+    }
+
+    fn decode_lazy_clip(&self, index: usize) -> Option<Clip> {
+        let mut state = self.lazy.as_ref()?.lock().ok()?;
+        let tracks = state.set.decode_clip(index).ok()?;
+        let LazyClips { set, budget } = &mut *state;
+        Clip::decode(&mut set.clips[index], tracks, budget).ok()
     }
 
     pub fn sequence_count(&self) -> usize {
@@ -175,14 +233,20 @@ impl SequenceGraph {
             .enumerate()
             .map(|(i, s)| (SequenceId(i), s))
     }
-    pub fn clips(&self) -> impl ExactSizeIterator<Item = (ClipId, &Clip)> {
-        self.clips.iter().enumerate().map(|(i, c)| (ClipId(i), c))
+    pub fn clips(&self) -> impl Iterator<Item = (ClipId, &Clip)> {
+        (0..self.clips.len()).filter_map(|i| {
+            let id = ClipId(i);
+            self.clip(id).map(|clip| (id, clip))
+        })
     }
     pub fn sequence(&self, id: SequenceId) -> Option<&Sequence> {
         self.sequences.get(id.0)
     }
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
-        self.clips.get(id.0)
+        match self.clips.get(id.0)? {
+            ClipSlot::Ready(clip) => Some(clip),
+            ClipSlot::Lazy(cell) => cell.get_or_init(|| self.decode_lazy_clip(id.0)).as_ref(),
+        }
     }
     pub fn mask(&self, id: MaskId) -> Option<&BoneMask> {
         self.masks.get(id.0)

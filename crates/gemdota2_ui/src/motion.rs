@@ -436,7 +436,7 @@ impl Ui {
         self.time
     }
 
-    pub(crate) fn retarget(&mut self, i: usize, style: &mut Style) {
+    pub(crate) fn retarget(&mut self, i: usize, style: &mut Style, was_resolved: bool) {
         let node = &mut self.nodes[i];
         let was_active = node.moving();
         if !node.shown {
@@ -464,6 +464,7 @@ impl Ui {
         if snap {
             tracks.clear();
         } else if self.initialized
+            && was_resolved
             && (!tracks.is_empty()
                 || style.property("transition").is_some()
                 || style.property("transition-duration").is_some())

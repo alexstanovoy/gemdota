@@ -832,7 +832,7 @@ impl Renderer {
             return Err(Error::Limit("GPU particle storage"));
         }
         let device = &self.device;
-        let pipelines = &self.particle_pipelines;
+        let pipelines = self.render_device.particle_pipelines();
         let build_groups = |groups: &[SpriteDraw]| -> Vec<(SpriteDraw, wgpu::BindGroup)> {
             let mut first = 0u32;
             groups

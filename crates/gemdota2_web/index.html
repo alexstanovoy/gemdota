@@ -57,6 +57,7 @@ const pump = document.getElementById("pump");
 
 let client = null;
 let host = null;
+let wasmModule = null;
 let ready = false;
 let hasBooted = false;
 let lastMs = 0;
@@ -109,7 +110,7 @@ function syncCanvasSize() {
     }
 }
 
-async function mountPack(packUrl, explicit) {
+async function mountPack(packUrl, explicit, prefetchedCurrent = null) {
     if (!packUrl) return null;
     try {
         const loader = await loadWebPack(
@@ -122,6 +123,8 @@ async function mountPack(packUrl, explicit) {
             },
             4,
             {
+                wasmModule,
+                prefetchedCurrent,
                 onFatalError: msg => {
                     poolFatalError = msg;
                     showNotice(msg);
@@ -161,13 +164,21 @@ async function boot(eventMs) {
         next = WebClient.open_menu(stamp(eventMs));
     }
 
+    const prefetchedCurrent = packUrl
+        ? fetch(`${packUrl.replace(/\/+$/, "")}/current.json`, { cache: "no-cache" }).then(r => {
+              if (!r.ok) throw new Error(`current.json HTTP ${r.status}`);
+              return r.text();
+          })
+        : null;
+    if (prefetchedCurrent) prefetchedCurrent.catch(() => {});
+
     await next.attach_canvas(canvas);
     client = next;
     syncCanvasSize();
     client.resize(canvas.width, canvas.height);
     host = bindWebClient({ client, canvas });
 
-    const loader = await mountPack(packUrl, explicitPack);
+    const loader = await mountPack(packUrl, explicitPack, prefetchedCurrent);
     if (!replayUrl && (mode === "demo" || mode === "practice")) {
         if (mode === "demo") {
             client.launch_demo(hero, host.stamp(lastMs));
@@ -231,7 +242,8 @@ window.addEventListener("load", async event => {
             showNotice("WebGPU is unavailable in this browser.");
             return;
         }
-        await init();
+        wasmModule = await WebAssembly.compileStreaming(fetch("./pkg/gemdota2_web_bg.wasm"));
+        await init({ module_or_path: wasmModule });
         ready = true;
         await boot(event.timeStamp);
     } catch (err) {

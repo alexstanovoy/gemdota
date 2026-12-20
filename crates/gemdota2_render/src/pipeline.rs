@@ -805,7 +805,6 @@ pub(crate) fn create_sky_pipeline(
 }
 
 pub(crate) struct SkyPass {
-    pub pipeline: RenderPipeline,
     pub bind: BindGroup,
     group_layout: BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
@@ -836,7 +835,6 @@ impl SkyPass {
             sky_cube,
         );
         Self {
-            pipeline: rd.sky_pipeline.clone(),
             bind,
             group_layout: rd.sky_layout.clone(),
             clamp_sampler: rd.clamp_sampler.clone(),
@@ -899,7 +897,6 @@ pub(crate) struct AtmosphereTextures<'a> {
 }
 
 pub(crate) struct AtmospherePass {
-    pub pipeline: RenderPipeline,
     pub bind: BindGroup,
     group_layout: BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
@@ -949,7 +946,6 @@ impl AtmospherePass {
             textures,
         );
         Self {
-            pipeline: rd.atmosphere_pipeline.clone(),
             bind,
             group_layout: rd.atmosphere_layout.clone(),
             clamp_sampler: rd.clamp_sampler.clone(),
@@ -977,9 +973,6 @@ impl AtmospherePass {
 }
 
 pub(crate) struct BloomPass {
-    pub extract: RenderPipeline,
-    pub blur_h: RenderPipeline,
-    pub blur_v: RenderPipeline,
     pub bind_extract: BindGroup,
     pub bind_blur_h: BindGroup,
     pub bind_blur_v: BindGroup,
@@ -1019,9 +1012,6 @@ impl BloomPass {
             targets,
         );
         Self {
-            extract: rd.bloom_extract_pipeline.clone(),
-            blur_h: rd.bloom_blur_h_pipeline.clone(),
-            blur_v: rd.bloom_blur_v_pipeline.clone(),
             bind_extract,
             bind_blur_h,
             bind_blur_v,

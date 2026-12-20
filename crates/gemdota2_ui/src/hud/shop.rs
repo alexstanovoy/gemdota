@@ -228,9 +228,9 @@ pub(super) fn compose(
     let results = element(root(&mut search)?, "SearchResultsContents")?;
     let mut seen = BTreeSet::new();
     let mut previous = None;
-    let mut basic_cols = 0usize;
-    let mut upgrade_cols = 0usize;
-    let mut neutral_tiers = 0usize;
+    let mut basic_cols: Vec<heatel::panorama::Panel> = Vec::new();
+    let mut upgrade_cols: Vec<heatel::panorama::Panel> = Vec::new();
+    let mut neutral_tiers: Vec<heatel::panorama::Panel> = Vec::new();
     for (index, p) in products.iter().enumerate() {
         if !seen.insert(p.id) {
             return Err(Error::InvalidBinding("duplicate catalog item"));
@@ -238,16 +238,14 @@ pub(super) fn compose(
         let cell = widget("DOTAShopItem", format!("Product{index}"));
         match p.tab {
             ShopTab::Basics | ShopTab::Upgrades => {
-                let (section, col_counter) = if p.tab == ShopTab::Basics {
-                    ("GridBasicItems", &mut basic_cols)
+                let rows = if p.tab == ShopTab::Basics {
+                    &mut basic_cols
                 } else {
-                    ("GridUpgradeItems", &mut upgrade_cols)
+                    &mut upgrade_cols
                 };
-                let rows = &mut element(shop, section)?.children;
                 if previous != Some((&p.category, p.tab)) {
                     previous = Some((&p.category, p.tab));
-                    let col_in_tab = *col_counter;
-                    *col_counter += 1;
+                    let col_in_tab = rows.len();
                     let mut row = column.clone();
                     row.id = Some(format!("ShopColumn{index}"));
                     if col_in_tab.is_multiple_of(2) {
@@ -259,19 +257,18 @@ pub(super) fn compose(
                 element(row, "ShopItemsContainer")?.children.push(cell);
             }
             ShopTab::Neutrals => {
-                let rows = &mut element(shop, "GridNeutralItems")?.children;
                 if previous != Some((&p.category, p.tab)) {
                     previous = Some((&p.category, p.tab));
-                    neutral_tiers += 1;
                     let mut tier = neutral_tier_snippet
                         .as_ref()
                         .cloned()
                         .unwrap_or_else(|| column.clone());
                     tier.id = Some(format!("ShopColumn{index}"));
-                    tier.classes.push(format!("NeutralTier{neutral_tiers}"));
-                    rows.push(tier);
+                    tier.classes
+                        .push(format!("NeutralTier{}", neutral_tiers.len() + 1));
+                    neutral_tiers.push(tier);
                 }
-                let tier = rows.last_mut().ok_or(Error::NoRoot)?;
+                let tier = neutral_tiers.last_mut().ok_or(Error::NoRoot)?;
                 if let Ok(list) = element(tier, "NeutralItemsList") {
                     list.children.push(cell);
                 } else {
@@ -282,6 +279,19 @@ pub(super) fn compose(
         let mut result = template.clone();
         result.id = Some(format!("Result{index}"));
         results.children.push(result);
+    }
+    if !basic_cols.is_empty() {
+        element(shop, "GridBasicItems")?.children.extend(basic_cols);
+    }
+    if !upgrade_cols.is_empty() {
+        element(shop, "GridUpgradeItems")?
+            .children
+            .extend(upgrade_cols);
+    }
+    if !neutral_tiers.is_empty() {
+        element(shop, "GridNeutralItems")?
+            .children
+            .extend(neutral_tiers);
     }
     doc.register(sheet)?;
     doc.register(search)?;
@@ -404,7 +414,9 @@ pub(super) struct Shop {
     neutrals_tab: Option<PanelId>,
     search: PanelId,
     results: PanelId,
+    catalog: Vec<Product>,
     listings: Vec<Listing>,
+    catalog_bound: bool,
     combines: Option<CombinePanels>,
     quickbuy: Option<QuickBuyPanels>,
     filter: Option<(ShopTab, Option<PlayerText>)>,
@@ -424,46 +436,6 @@ impl Shop {
         let neutrals_tab = ui.resolve(grid, "GridNeutralsTab").ok();
         let search = ui.resolve(host, "SearchTextEntry")?;
         let results = ui.resolve(host, "SearchResults")?;
-        let mut listings = Vec::new();
-        let mut previous = None;
-        let mut neutral_tier = 0i32;
-        for (index, item) in catalog.iter().enumerate() {
-            if previous != Some((&item.category, item.tab)) {
-                previous = Some((&item.category, item.tab));
-                let column = ui.resolve(grid, &format!("ShopColumn{index}"))?;
-                if item.tab == ShopTab::Neutrals {
-                    neutral_tier += 1;
-                    ui.number(column, "tier_number", neutral_tier)?;
-                    ui.string(column, "tier_times", UiText::Player(PlayerText::default()))?;
-                } else {
-                    ui.string(
-                        column,
-                        "shop_row_title",
-                        UiText::Token(item.category.clone()),
-                    )?;
-                }
-            }
-            let cell = ui.resolve(grid, &format!("Product{index}"))?;
-            let result = ui.resolve(results, &format!("Result{index}"))?;
-            let purchase = ui.resolve(result, "ShopItem")?;
-            for panel in [cell, purchase] {
-                ui.bind_image(ui.resolve(panel, "ItemImage")?, item.icon.clone())?;
-            }
-            ui.string(result, "item_name", UiText::Token(item.name.clone()))?;
-            let mut searchable = ui.locale.get(&item.name).unwrap_or_default().to_lowercase();
-            if let Some(alias) = item.alias.as_ref().and_then(|key| ui.locale.get(key)) {
-                searchable.push(' ');
-                searchable.push_str(&alias.to_lowercase());
-            }
-            listings.push(Listing {
-                item: item.id,
-                grid: cell,
-                result,
-                purchase,
-                searchable,
-                last: None,
-            });
-        }
         let combines = ui.resolve(host, "ItemCombines").ok().and_then(|c| {
             let items_inner = ui.resolve(c, "CombineItemsInner").ok()?;
             let selected = ui.resolve(c, "CombineSelected").ok()?;
@@ -522,7 +494,9 @@ impl Shop {
             neutrals_tab,
             search,
             results,
-            listings,
+            catalog: catalog.to_vec(),
+            listings: Vec::new(),
+            catalog_bound: catalog.is_empty(),
             combines,
             quickbuy,
             filter: None,
@@ -557,14 +531,101 @@ impl Shop {
         None
     }
 
+    fn ensure_catalog_bound(&mut self, ui: &mut Ui) -> Result<(), Error> {
+        if self.catalog_bound {
+            return Ok(());
+        }
+        let mut grid_columns: std::collections::BTreeMap<usize, PanelId> =
+            std::collections::BTreeMap::new();
+        let mut grid_products: std::collections::BTreeMap<usize, PanelId> =
+            std::collections::BTreeMap::new();
+        for panel in ui.descendants(self.grid)? {
+            if let Some(name) = panel.name.as_deref() {
+                if let Some(rest) = name.strip_prefix("Product")
+                    && let Ok(idx) = rest.parse::<usize>()
+                {
+                    grid_products.insert(idx, panel.id);
+                } else if let Some(rest) = name.strip_prefix("ShopColumn")
+                    && let Ok(idx) = rest.parse::<usize>()
+                {
+                    grid_columns.insert(idx, panel.id);
+                }
+            }
+        }
+        let mut result_rows: std::collections::BTreeMap<usize, PanelId> =
+            std::collections::BTreeMap::new();
+        for panel in ui.descendants(self.results)? {
+            if let Some(rest) = panel
+                .name
+                .as_deref()
+                .and_then(|name| name.strip_prefix("Result"))
+                && let Ok(idx) = rest.parse::<usize>()
+            {
+                result_rows.insert(idx, panel.id);
+            }
+        }
+        let mut listings = Vec::with_capacity(self.catalog.len());
+        let mut previous = None;
+        let mut neutral_tier = 0i32;
+        for (index, item) in self.catalog.iter().enumerate() {
+            if previous != Some((&item.category, item.tab)) {
+                previous = Some((&item.category, item.tab));
+                let column = grid_columns
+                    .get(&index)
+                    .copied()
+                    .ok_or_else(|| Error::MissingPanel(format!("ShopColumn{index}")))?;
+                if item.tab == ShopTab::Neutrals {
+                    neutral_tier += 1;
+                    ui.number(column, "tier_number", neutral_tier)?;
+                    ui.string(column, "tier_times", UiText::Player(PlayerText::default()))?;
+                } else {
+                    ui.string(
+                        column,
+                        "shop_row_title",
+                        UiText::Token(item.category.clone()),
+                    )?;
+                }
+            }
+            let cell = grid_products
+                .get(&index)
+                .copied()
+                .ok_or_else(|| Error::MissingPanel(format!("Product{index}")))?;
+            let result = result_rows
+                .get(&index)
+                .copied()
+                .ok_or_else(|| Error::MissingPanel(format!("Result{index}")))?;
+            let purchase = ui.resolve(result, "ShopItem")?;
+            for panel in [cell, purchase] {
+                ui.bind_image(ui.resolve(panel, "ItemImage")?, item.icon.clone())?;
+            }
+            ui.string(result, "item_name", UiText::Token(item.name.clone()))?;
+            let mut searchable = ui.locale.get(&item.name).unwrap_or_default().to_lowercase();
+            if let Some(alias) = item.alias.as_ref().and_then(|key| ui.locale.get(key)) {
+                searchable.push(' ');
+                searchable.push_str(&alias.to_lowercase());
+            }
+            listings.push(Listing {
+                item: item.id,
+                grid: cell,
+                result,
+                purchase,
+                searchable,
+                last: None,
+            });
+        }
+        self.listings = listings;
+        self.catalog_bound = true;
+        Ok(())
+    }
+
     pub fn validate(&self, view: &ShopView<'_>) -> Result<(), Error> {
         if view.open
-            && (view.offers.len() != self.listings.len()
+            && (view.offers.len() != self.catalog.len()
                 || view
                     .offers
                     .iter()
-                    .zip(&self.listings)
-                    .any(|(fact, row)| fact.item != row.item || fact.cost > i32::MAX as u32))
+                    .zip(&self.catalog)
+                    .any(|(fact, prod)| fact.item != prod.id || fact.cost > i32::MAX as u32))
         {
             return Err(Error::InvalidBinding(
                 "shop offers must match the mounted catalog",
@@ -577,11 +638,15 @@ impl Shop {
         self.bind_quickbuy(ui, &view.quickbuy)?;
         if self.open != Some(view.open) {
             ui.toggle(self.host, "ShopOpen", view.open)?;
+            if view.open {
+                ui.set_visible(self.grid, true)?;
+            }
             self.open = Some(view.open);
         }
         if !view.open {
             return Ok(());
         }
+        self.ensure_catalog_bound(ui)?;
         ui.bind_action(self.basics_tab, view.basics_tab_action)?;
         ui.bind_action(self.upgrades_tab, view.upgrades_tab_action)?;
         if let Some(neutrals_tab) = self.neutrals_tab {

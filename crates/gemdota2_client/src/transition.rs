@@ -42,8 +42,10 @@ pub(crate) struct PendingLocalMatch {
     pub cfg: gemdota2_feed::LocalConfig,
     pub since: Instant,
     pub planned_templates: BTreeSet<String>,
+    pub all_planned_templates: BTreeSet<String>,
     pub templates_planned: bool,
     pub rigs_prewarmed: bool,
+    pub prepared_local: Option<gemdota2_feed::PreparedLocalMatch>,
 }
 
 impl Client {
@@ -91,10 +93,11 @@ impl Client {
             return Err(ClientError::MissingMap(map));
         }
         let Some(pack) = self.session.app().pack() else {
-            return self.commit_local_match(at, cfg);
+            return self.commit_local_match(at, cfg, None);
         };
         let boot_desc = self.session.app().boot_descriptor();
-        let planned_templates = plan::planned_templates_for_map(pack, boot_desc, map, &heroes);
+        let (planned_templates, all_planned_templates) =
+            plan::planned_templates_for_map(pack, boot_desc, map, &heroes);
         let target_buckets: Vec<gemdota2_assets::BucketId> = {
             let mut seeds = Vec::new();
             seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::MatchCore));
@@ -123,8 +126,10 @@ impl Client {
             cfg,
             since: at,
             planned_templates,
+            all_planned_templates,
             templates_planned: boot_desc.is_some(),
             rigs_prewarmed: false,
+            prepared_local: None,
         });
         if !released_targets.is_empty() {
             let _ = self.evict_buckets(at, released_targets);
@@ -159,17 +164,27 @@ impl Client {
     }
 
     /// Pre-warm up to `max_rigs` planned actor rigs incrementally while a transition is Waiting
-    /// so the commit frame incurs zero rig re-parsing (P1-4). Returns `true` when all planned
-    /// templates have been attempted or built.
+    /// so the commit frame incurs zero rig re-parsing (P1-4). Also overlaps `dotaoss_world`
+    /// `LocalMatch` construction onto the first idle wait frame behind background asset decoding.
+    /// Returns `true` when all planned templates have been attempted or built.
     pub fn prewarm_transition_rigs(&mut self, max_rigs: usize) -> bool {
+        if let Some(pending) = &mut self.pending_transition
+            && pending.prepared_local.is_none()
+            && let Ok(prepared) =
+                gemdota2_feed::PreparedLocalMatch::build(pending.cfg.clone(), pending.since)
+        {
+            pending.prepared_local = Some(prepared);
+        }
         if let Some(pending) = &mut self.pending_transition
             && !pending.templates_planned
             && let Some(pack) = self.session.app().pack()
             && let Some(boot) = self.session.app().boot_descriptor()
         {
             let heroes = pending.cfg.all_heroes();
-            pending.planned_templates =
+            let (blocking, all) =
                 plan::planned_templates_for_map(pack, Some(boot), pending.cfg.map, &heroes);
+            pending.planned_templates = blocking;
+            pending.all_planned_templates = all;
             pending.templates_planned = true;
         }
         let Some(planned) = self
@@ -229,13 +244,13 @@ impl Client {
         let Some(pending) = self.pending_transition.take() else {
             return Ok(false);
         };
-        self.active_match_plan = pending.planned_templates.clone();
+        self.active_match_plan = pending.all_planned_templates;
         for name in pending.planned_templates {
             if self.requested_templates.insert(name) {
                 self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
             }
         }
-        self.commit_local_match(at, pending.cfg)?;
+        self.commit_local_match(at, pending.cfg, pending.prepared_local)?;
         Ok(true)
     }
 
@@ -243,6 +258,7 @@ impl Client {
         &mut self,
         at: Instant,
         cfg: gemdota2_feed::LocalConfig,
+        prepared: Option<gemdota2_feed::PreparedLocalMatch>,
     ) -> Result<(), ClientError> {
         let map = cfg.map;
         let heroes = cfg.all_heroes();
@@ -250,9 +266,15 @@ impl Client {
             let audio = &mut self.audio;
             let effects = &mut self.effects;
             let terrain = &self.terrain;
-            self.session.start_local(cfg, at, |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
+            if let Some(prepared) = prepared {
+                self.session.start_local_prepared(prepared, at, |ctx| {
+                    observe_tick(audio, effects, terrain, &ctx);
+                })?;
+            } else {
+                self.session.start_local(cfg, at, |ctx| {
+                    observe_tick(audio, effects, terrain, &ctx);
+                })?;
+            }
         }
         self.reset_session_state(at, false);
         self.hud.reset_match_state();

@@ -103,6 +103,7 @@ pub struct Loader {
     next_job_id: u64,
     last_now_ns: u64,
     buckets: Vec<BucketState>,
+    ranks: Vec<u32>,
     in_flight: BTreeMap<JobId, (usize, Request)>,
     pending_cancels: Vec<JobId>,
 }
@@ -128,6 +129,7 @@ impl Loader {
             next_job_id: first_job_id.max(1),
             last_now_ns: 0,
             buckets: vec![BucketState::Idle; bucket_count],
+            ranks: vec![u32::MAX; bucket_count],
             in_flight: BTreeMap::new(),
             pending_cancels: Vec::new(),
         }
@@ -296,6 +298,14 @@ impl Loader {
     /// - enqueues/promotes active `blocking` and `prefetch` requests.
     pub fn sync_wants(&mut self, now_ns: u64, blocking: &[Request], prefetch: &[Request]) {
         self.last_now_ns = self.last_now_ns.max(now_ns);
+        self.ranks.fill(u32::MAX);
+        for (idx, req) in blocking.iter().enumerate() {
+            if self.matches(*req)
+                && let Some(slot) = self.ranks.get_mut(req.ordinal())
+            {
+                *slot = (*slot).min(idx as u32);
+            }
+        }
         let blocking_ords: BTreeSet<usize> = blocking
             .iter()
             .filter(|&&r| self.matches(r))
@@ -420,11 +430,14 @@ impl Loader {
                         priority,
                         retries,
                         backoff_step,
-                    } => Some((priority, ord, request, retries, backoff_step)),
+                    } => {
+                        let rank = self.ranks.get(ord).copied().unwrap_or(u32::MAX);
+                        Some((priority, rank, ord, request, retries, backoff_step))
+                    }
                     _ => None,
                 })
-                .min_by_key(|&(priority, ord, _, _, _)| (priority, ord));
-            let Some((priority, ord, request, retries, backoff_step)) = next else {
+                .min_by_key(|&(priority, rank, ord, _, _, _)| (priority, rank, ord));
+            let Some((priority, _rank, ord, request, retries, backoff_step)) = next else {
                 break;
             };
             let id = JobId(self.next_job_id);

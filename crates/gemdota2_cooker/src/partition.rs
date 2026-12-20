@@ -754,6 +754,16 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             units_common_entries.insert(id);
         }
     }
+    // Promote any entry shared between a core unit group (notably `units_neutrals`) and either
+    // map closure into `units_common` so `map_demo` / `map_dota` never acquire transitive
+    // dependencies onto `units_neutrals` (~140 MiB raw).
+    for closure in group_closures.values() {
+        for &id in closure {
+            if demo_closure.contains(&id) || dota_closure.contains(&id) {
+                units_common_entries.insert(id);
+            }
+        }
+    }
     let units_common_entries = graph.closure_excluding(units_common_entries, &claimed);
     claimed.extend(units_common_entries.iter().copied());
 

@@ -101,23 +101,19 @@ impl LocalConfig {
     }
 }
 
-pub(crate) struct LocalSession {
+/// Pre-initialized `dotaoss_world` local match state built off the commit frame while
+/// transition assets stream in the background.
+pub struct PreparedLocalMatch {
     local: LocalMatch,
+    seat_opening: Vec<ServerMsg>,
+    player_name: String,
+    tick_rate: TickRate,
     seat_count: usize,
     step_period_ns: u64,
-    next_step_at: Instant,
-    pending_orders: Vec<OutgoingOrder>,
-    pending_lines: Vec<Line>,
-    ended: bool,
 }
 
-impl LocalSession {
-    pub(crate) fn open(
-        app: &mut ClientApp<Session>,
-        cfg: LocalConfig,
-        at: Instant,
-        on_tick: &mut impl FnMut(TickContext<'_>),
-    ) -> Result<Self, MatchError> {
+impl PreparedLocalMatch {
+    pub fn build(cfg: LocalConfig, at: Instant) -> Result<Self, MatchError> {
         let tick_rate = TickRate::DOTA;
         let step_period_ns = 1_000_000_000_u64 / u64::from(tick_rate.per_second());
         let (match_id, master_key, stream) = derive_local_seed(&cfg, at);
@@ -159,12 +155,58 @@ impl LocalSession {
         } else {
             opening.remove(0)
         };
+        Ok(Self {
+            local,
+            seat_opening,
+            player_name: cfg.player_name,
+            tick_rate,
+            seat_count,
+            step_period_ns,
+        })
+    }
+}
+
+pub(crate) struct LocalSession {
+    local: LocalMatch,
+    seat_count: usize,
+    step_period_ns: u64,
+    next_step_at: Instant,
+    pending_orders: Vec<OutgoingOrder>,
+    pending_lines: Vec<Line>,
+    ended: bool,
+}
+
+impl LocalSession {
+    pub(crate) fn open(
+        app: &mut ClientApp<Session>,
+        cfg: LocalConfig,
+        at: Instant,
+        on_tick: &mut impl FnMut(TickContext<'_>),
+    ) -> Result<Self, MatchError> {
+        let prepared = PreparedLocalMatch::build(cfg, at)?;
+        Self::open_prepared(app, prepared, at, on_tick)
+    }
+
+    pub(crate) fn open_prepared(
+        app: &mut ClientApp<Session>,
+        prepared: PreparedLocalMatch,
+        at: Instant,
+        on_tick: &mut impl FnMut(TickContext<'_>),
+    ) -> Result<Self, MatchError> {
+        let PreparedLocalMatch {
+            local,
+            seat_opening,
+            player_name,
+            tick_rate,
+            seat_count,
+            step_period_ns,
+        } = prepared;
 
         app.reset_session(Session::network());
         app.push_input(
             at,
             Input::Connect {
-                name: cfg.player_name,
+                name: player_name,
                 role: Role::Player,
             },
         )?;

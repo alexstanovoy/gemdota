@@ -6,7 +6,7 @@ mod replay;
 #[cfg(feature = "snapshot")]
 pub mod synthetic;
 
-pub use local::LocalConfig;
+pub use local::{LocalConfig, PreparedLocalMatch};
 
 use dotaoss_client::{
     Ingested, IssueError, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, SubmitError,
@@ -593,6 +593,19 @@ impl Match {
         mut on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
         let session = local::LocalSession::open(&mut self.app, cfg, at, &mut on_tick)?;
+        self.link = Link::Local(Box::new(session));
+        Ok(())
+    }
+
+    /// Replace the active session with a pre-built `PreparedLocalMatch` without re-initializing
+    /// `dotaoss_world` on the commit frame.
+    pub fn start_local_prepared(
+        &mut self,
+        prepared: PreparedLocalMatch,
+        at: Instant,
+        mut on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), MatchError> {
+        let session = local::LocalSession::open_prepared(&mut self.app, prepared, at, &mut on_tick)?;
         self.link = Link::Local(Box::new(session));
         Ok(())
     }

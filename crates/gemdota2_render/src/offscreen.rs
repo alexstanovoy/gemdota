@@ -124,8 +124,7 @@ fn uniform_buffer(device: &Device, label: &str, size: u64) -> Buffer {
 }
 
 pub(crate) struct Offscreen {
-    blur_pipeline: RenderPipeline,
-    portrait_bg_pipeline: RenderPipeline,
+    render_device: RenderDevice,
     portrait_bg_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     portrait_bg_uniforms: Vec<Buffer>,
@@ -314,8 +313,6 @@ impl Offscreen {
     ) -> (Self, DynamicViews) {
         let device = rd.device();
         let blur_layout = &rd.blur_layout;
-        let blur_pipeline = rd.blur_pipeline.clone();
-        let portrait_bg_pipeline = rd.portrait_bg_pipeline.clone();
         let portrait_bg_layout = rd.portrait_bg_layout.clone();
         let linear_sampler = &rd.clamp_sampler;
         let portrait_bg_uniforms: Vec<Buffer> = (0..MAX_SCENE_PANELS)
@@ -462,8 +459,7 @@ impl Offscreen {
         .bind(device, blur_layout);
 
         let offscreen = Self {
-            blur_pipeline,
-            portrait_bg_pipeline,
+            render_device: rd.clone(),
             portrait_bg_layout,
             linear_sampler: linear_sampler.clone(),
             portrait_bg_uniforms,
@@ -546,7 +542,8 @@ impl Offscreen {
         let [rx, ry, rw, rh] = blit.atlas_rect;
         pass.set_viewport(rx as f32, ry as f32, rw as f32, rh as f32, 0.0, 1.0);
         pass.set_scissor_rect(rx, ry, rw, rh);
-        pass.set_pipeline(&self.blur_pipeline);
+        let blur_pipeline = self.render_device.blur_pipeline();
+        pass.set_pipeline(&blur_pipeline);
         pass.set_bind_group(0, bind, &[]);
         let v0 = blit.slot * 3;
         pass.draw(v0..v0 + 3, 0..1);
@@ -571,6 +568,7 @@ impl Offscreen {
 
     pub fn execute_blur(
         &mut self,
+        device: &wgpu::Device,
         queue: &Queue,
         encoder: &mut CommandEncoder,
         paint: &mut Paint,
@@ -581,7 +579,7 @@ impl Offscreen {
             return (0, 0);
         }
         let (mut draws, mut uploaded) =
-            paint.draw_blur_source(queue, encoder, &self.blur_src_2d, blur);
+            paint.draw_blur_source(device, queue, encoder, &self.blur_src_2d, blur);
         let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
         let inv_w = 1.0 / atlas_w as f32;
         let inv_h = 1.0 / atlas_h as f32;
@@ -662,7 +660,8 @@ impl Offscreen {
                     })],
                     ..Default::default()
                 });
-                pass.set_pipeline(&self.blur_pipeline);
+                let blur_pipeline = self.render_device.blur_pipeline();
+                pass.set_pipeline(&blur_pipeline);
                 let bind = if pass_idx == 0 {
                     &self.blur_h_src_bind
                 } else {
@@ -692,7 +691,8 @@ impl Offscreen {
                     })],
                     ..Default::default()
                 });
-                pass.set_pipeline(&self.blur_pipeline);
+                let blur_pipeline = self.render_device.blur_pipeline();
+                pass.set_pipeline(&blur_pipeline);
                 pass.set_bind_group(0, &self.blur_v_bind, &[]);
                 for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
                     if p == pass_idx && is_v {
@@ -925,7 +925,8 @@ impl Offscreen {
                 pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, rw, rh);
                 if has_bg && let Some((_, bg_bind)) = &self.portrait_bg_binds[panel_idx] {
-                    pass.set_pipeline(&self.portrait_bg_pipeline);
+                    let portrait_bg_pipeline = self.render_device.portrait_bg_pipeline();
+                    pass.set_pipeline(&portrait_bg_pipeline);
                     pass.set_bind_group(0, bg_bind, &[]);
                     pass.draw(0..3, 0..1);
                     calls += 1;

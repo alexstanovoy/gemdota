@@ -449,6 +449,106 @@ pub fn decode_bundle_wire(
     })
 }
 
+/// Decode and cryptographically verify a `.gd2b` bundle directly into a single flat
+/// `GD2FLAT` buffer (`[FLAT_HEADER | meta | bulk]`) for Web Worker `Transferable` handoff,
+/// avoiding intermediate `AlignedBuf` allocation and full-bundle copy.
+pub fn decode_bundle_wire_to_flat(
+    expected_bucket: u16,
+    expected_stored_digest: Option<[u8; 32]>,
+    expected_raw_len: u32,
+    expected_raw_digest: [u8; 32],
+    wire: &[u8],
+) -> Result<Vec<u8>> {
+    if wire.len() > MAX_BUNDLE_STORED {
+        return Err(Error::Limit("bundle stored bytes"));
+    }
+    if let Some(digest) = expected_stored_digest
+        && blake3::hash(wire).as_bytes() != &digest
+    {
+        return Err(Error::Invalid("bundle digest"));
+    }
+    let mut reader = Reader::new(wire, 1 << 20);
+    if reader.take(8)? != BUNDLE_MAGIC {
+        return Err(Error::Invalid("bundle magic"));
+    }
+    let format = u16::read(&mut reader)?;
+    let schema = u32::read(&mut reader)?;
+    if format != FORMAT_VERSION || schema != SCHEMA_VERSION {
+        return Err(Error::Invalid("bundle format or schema"));
+    }
+    let bucket = u16::read(&mut reader)?;
+    if bucket != expected_bucket {
+        return Err(Error::Invalid("bundle bucket mismatch"));
+    }
+    let frame_count = usize::from(u16::read(&mut reader)?);
+    if frame_count == 0 || frame_count > MAX_FRAMES_PER_BUNDLE {
+        return Err(Error::Invalid("bundle frame count"));
+    }
+    let mut rows = Vec::with_capacity(frame_count);
+    let mut stored_sum = 0_usize;
+    let mut raw_sum = 0_usize;
+    let mut bulk_raw_sum = 0_usize;
+    for idx in 0..frame_count {
+        let row = FrameRow::read(&mut reader)?;
+        row.validate()?;
+        stored_sum = stored_sum
+            .checked_add(row.stored as usize)
+            .ok_or(Error::Limit("bundle stored bytes"))?;
+        raw_sum = raw_sum
+            .checked_add(row.raw as usize)
+            .ok_or(Error::Limit("bundle raw bytes"))?;
+        if idx > 0 {
+            if idx + 1 < frame_count && !(row.raw as usize).is_multiple_of(BULK_ALIGN) {
+                return Err(Error::Invalid("bulk frame alignment"));
+            }
+            bulk_raw_sum = bulk_raw_sum
+                .checked_add(row.raw as usize)
+                .ok_or(Error::Limit("bundle raw bytes"))?;
+        }
+        rows.push(row);
+    }
+    if stored_sum != reader.remaining() {
+        return Err(Error::Invalid("bundle frame table size"));
+    }
+    if raw_sum > MAX_BUNDLE_RAW || raw_sum != expected_raw_len as usize {
+        return Err(Error::Invalid("bundle raw length"));
+    }
+
+    let meta_len = rows[0].raw as usize;
+    let total = FLAT_HEADER_LEN
+        .checked_add(meta_len)
+        .and_then(|v| v.checked_add(bulk_raw_sum))
+        .ok_or(Error::Limit("flat decoded bundle"))?;
+    let mut out = vec![0_u8; total];
+    out[0..8].copy_from_slice(FLAT_MAGIC);
+    out[8..10].copy_from_slice(&bucket.to_le_bytes());
+    out[10..14].copy_from_slice(&(meta_len as u32).to_le_bytes());
+    out[14..18].copy_from_slice(&(bulk_raw_sum as u32).to_le_bytes());
+
+    let meta_start = FLAT_HEADER_LEN;
+    let meta_end = meta_start + meta_len;
+    let meta_stored = reader.take(rows[0].stored as usize)?;
+    decompress_frame(rows[0].codec, meta_stored, &mut out[meta_start..meta_end])?;
+
+    let mut offset = meta_end;
+    for row in &rows[1..] {
+        let stored = reader.take(row.stored as usize)?;
+        let len = row.raw as usize;
+        decompress_frame(row.codec, stored, &mut out[offset..offset + len])?;
+        offset += len;
+    }
+    debug_assert_eq!(offset, total);
+    reader.end()?;
+
+    if expected_stored_digest.is_none() {
+        let computed = bundle_raw_digest(&out[meta_start..meta_end], &[&out[meta_end..total]]);
+        if computed != expected_raw_digest {
+            return Err(Error::Invalid("bundle raw digest"));
+        }
+    }
+    Ok(out)
+}
+
 /// Pack a decoded bundle into a single flat byte buffer for zero-copy `Transferable`
 /// `ArrayBuffer` handoff from a browser Web Worker to the main thread.
 pub fn pack_decoded_bundle_flat(bucket: u16, decoded: &DecodedBundle) -> Result<Vec<u8>> {

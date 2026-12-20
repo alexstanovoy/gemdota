@@ -20,8 +20,8 @@ const MAX_BLUR_GRADIENTS: usize = gemdota2_draw::MAX_BLUR_GRADIENTS;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sheet {
-    scale: [f32; 2],
-    layers: u32,
+    pub(crate) scale: [f32; 2],
+    pub(crate) layers: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,9 +72,9 @@ pub(crate) struct Paint {
     views: Vec<wgpu::TextureView>,
     pages: Vec<Sheet>,
     page_bytes: Vec<u64>,
-    groups: Vec<wgpu::BindGroup>,
-    blur_groups: Vec<wgpu::BindGroup>,
-    mask_groups: Vec<wgpu::BindGroup>,
+    groups: Vec<Option<wgpu::BindGroup>>,
+    blur_groups: Vec<Option<wgpu::BindGroup>>,
+    mask_groups: Vec<Option<wgpu::BindGroup>>,
     default: OverlayPageId,
     order: Vec<SlotOrder>,
     pending: Vec<SlotOrder>,
@@ -281,7 +281,7 @@ impl Paint {
     pub fn new(
         rd: &RenderDevice,
         config: Config,
-        frame: &Buffer,
+        _frame: &Buffer,
         overlay: Overlay<'_>,
         overlay_keys: &[Option<ResidencyKey>],
     ) -> Self {
@@ -342,51 +342,10 @@ impl Paint {
             mapped_at_creation: false,
         });
         let atlas_sampler = rd.clamp_sampler.clone();
-        let atlas = &views[OverlayPageId::ATLAS.get() as usize];
-        let bind_chunk = |v: &[wgpu::TextureView],
-                          frame_buf: &Buffer,
-                          quads_buf: &Buffer,
-                          clips_buf: &Buffer,
-                          grads_buf: &Buffer| {
-            let at = |i| v.get(i).unwrap_or(atlas);
-            Overlay0 {
-                frame: frame_buf,
-                quads: quads_buf,
-                atlas,
-                atlas_sampler: &atlas_sampler,
-                page0: at(0),
-                page1: at(1),
-                page2: at(2),
-                page3: at(3),
-                page4: at(4),
-                page5: at(5),
-                page6: at(6),
-                page7: at(7),
-                clips: clips_buf,
-                gradients: grads_buf,
-            }
-            .bind(device, &group0)
-        };
-        let groups = views
-            .chunks(GROUP)
-            .map(|v| bind_chunk(v, frame, &buffer, &clips_buffer, &gradients_buffer))
-            .collect();
-        let blur_groups = views
-            .chunks(GROUP)
-            .map(|v| {
-                bind_chunk(
-                    v,
-                    &blur_frame_buffer,
-                    &blur_quads_buffer,
-                    &blur_clips_buffer,
-                    &blur_gradients_buffer,
-                )
-            })
-            .collect();
-        let mask_groups = views
-            .iter()
-            .map(|view| Overlay1 { mask_page: view }.bind(device, &group1))
-            .collect();
+        let chunk_count = views.len().div_ceil(GROUP);
+        let groups: Vec<Option<wgpu::BindGroup>> = (0..chunk_count).map(|_| None).collect();
+        let blur_groups: Vec<Option<wgpu::BindGroup>> = (0..chunk_count).map(|_| None).collect();
+        let mask_groups: Vec<Option<wgpu::BindGroup>> = (0..views.len()).map(|_| None).collect();
         let pages = overlay
             .pages
             .iter()
@@ -447,20 +406,12 @@ impl Paint {
 
     /// Mirror an already-uploaded static overlay `TextureView` into this surface without
     /// duplicating GPU memory or double-counting `page_bytes`.
-    pub fn add_shared_page_view(
-        &mut self,
-        device: &Device,
-        frame: &Buffer,
-        sheet: Sheet,
-        view: wgpu::TextureView,
-    ) -> OverlayPageId {
-        self.push_page_view(device, frame, sheet, 0, view)
+    pub fn add_shared_page_view(&mut self, sheet: Sheet, view: wgpu::TextureView) -> OverlayPageId {
+        self.push_page_view(sheet, 0, view)
     }
 
     pub fn add_cached_page_view(
         &mut self,
-        device: &Device,
-        frame: &Buffer,
         meta: crate::TexturePageMeta,
         bytes: u64,
         view: wgpu::TextureView,
@@ -469,13 +420,12 @@ impl Paint {
             scale: std::array::from_fn(|i| meta.display[i] as f32 / meta.size[i] as f32),
             layers: meta.layers,
         };
-        self.push_page_view(device, frame, sheet, bytes, view)
+        self.push_page_view(sheet, bytes, view)
     }
 
     pub fn add_page(
         &mut self,
         rd: &RenderDevice,
-        frame: &Buffer,
         key: Option<ResidencyKey>,
         page: &crate::Page<'_>,
     ) -> OverlayPageId {
@@ -484,80 +434,146 @@ impl Paint {
             scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
             layers: page.layers,
         };
-        self.push_page_view(rd.device(), frame, sheet, page.data.len() as u64, view)
+        self.push_page_view(sheet, page.data.len() as u64, view)
     }
 
-    fn push_page_view(
+    /// Place or replace a static overlay page at an exact sparse `index`, extending intermediate
+    /// untouched slots with lightweight atlas placeholders and deferring bind-group creation until
+    /// a drawn run actually references that chunk/mask. Returns previous GPU bytes held at `index`.
+    pub fn set_page_at(
         &mut self,
-        device: &Device,
-        frame: &Buffer,
+        index: usize,
         sheet: Sheet,
         bytes: u64,
         view: wgpu::TextureView,
-    ) -> OverlayPageId {
+    ) -> u64 {
+        let atlas = self.views[OverlayPageId::ATLAS.get() as usize].clone();
+        while self.views.len() <= index {
+            self.pages.push(Sheet {
+                scale: [1.0, 1.0],
+                layers: 1,
+            });
+            self.page_bytes.push(0);
+            self.mask_groups.push(None);
+            self.views.push(atlas.clone());
+        }
+        let prev_bytes = self.page_bytes[index];
+        self.pages[index] = sheet;
+        self.page_bytes[index] = bytes;
+        self.mask_groups[index] = None;
+        self.views[index] = view;
+        let needed_groups = self.views.len().div_ceil(GROUP);
+        if self.groups.len() < needed_groups {
+            self.groups.resize_with(needed_groups, || None);
+            self.blur_groups.resize_with(needed_groups, || None);
+        }
+        let chunk_index = index / GROUP;
+        self.groups[chunk_index] = None;
+        self.blur_groups[chunk_index] = None;
+        prev_bytes
+    }
+
+    fn push_page_view(&mut self, sheet: Sheet, bytes: u64, view: wgpu::TextureView) -> OverlayPageId {
         let id = OverlayPageId::new(self.pages.len() as u32);
         self.pages.push(sheet);
         self.page_bytes.push(bytes);
-        let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
-        self.mask_groups.push(mask_group);
+        self.mask_groups.push(None);
         self.views.push(view);
 
+        let needed_groups = self.views.len().div_ceil(GROUP);
+        if self.groups.len() < needed_groups {
+            self.groups.resize_with(needed_groups, || None);
+            self.blur_groups.resize_with(needed_groups, || None);
+        }
         let chunk_index = (self.views.len() - 1) / GROUP;
-        self.rebind_chunk(device, frame, chunk_index);
+        self.groups[chunk_index] = None;
+        self.blur_groups[chunk_index] = None;
         id
     }
 
-    fn rebind_chunk(&mut self, device: &Device, frame: &Buffer, chunk_index: usize) {
+    fn ensure_main_group(&mut self, device: &Device, frame: &Buffer, chunk_index: usize) {
+        if self.groups[chunk_index].is_some() {
+            return;
+        }
         let chunk_start = chunk_index * GROUP;
         let chunk = &self.views[chunk_start..];
         let atlas = &self.views[OverlayPageId::ATLAS.get() as usize];
         let at = |i| chunk.get(i).unwrap_or(atlas);
-        let bind = Overlay0 {
-            frame,
-            quads: &self.buffer,
-            atlas,
-            atlas_sampler: &self.atlas_sampler,
-            page0: at(0),
-            page1: at(1),
-            page2: at(2),
-            page3: at(3),
-            page4: at(4),
-            page5: at(5),
-            page6: at(6),
-            page7: at(7),
-            clips: &self.clips_buffer,
-            gradients: &self.gradients_buffer,
+        self.groups[chunk_index] = Some(
+            Overlay0 {
+                frame,
+                quads: &self.buffer,
+                atlas,
+                atlas_sampler: &self.atlas_sampler,
+                page0: at(0),
+                page1: at(1),
+                page2: at(2),
+                page3: at(3),
+                page4: at(4),
+                page5: at(5),
+                page6: at(6),
+                page7: at(7),
+                clips: &self.clips_buffer,
+                gradients: &self.gradients_buffer,
+            }
+            .bind(device, &self.group0_layout),
+        );
+    }
+
+    fn ensure_blur_group(&mut self, device: &Device, chunk_index: usize) {
+        if self.blur_groups[chunk_index].is_some() {
+            return;
         }
-        .bind(device, &self.group0_layout);
-        let blur_bind = Overlay0 {
-            frame: &self.blur_frame_buffer,
-            quads: &self.blur_quads_buffer,
-            atlas,
-            atlas_sampler: &self.atlas_sampler,
-            page0: at(0),
-            page1: at(1),
-            page2: at(2),
-            page3: at(3),
-            page4: at(4),
-            page5: at(5),
-            page6: at(6),
-            page7: at(7),
-            clips: &self.blur_clips_buffer,
-            gradients: &self.blur_gradients_buffer,
+        let chunk_start = chunk_index * GROUP;
+        let chunk = &self.views[chunk_start..];
+        let atlas = &self.views[OverlayPageId::ATLAS.get() as usize];
+        let at = |i| chunk.get(i).unwrap_or(atlas);
+        self.blur_groups[chunk_index] = Some(
+            Overlay0 {
+                frame: &self.blur_frame_buffer,
+                quads: &self.blur_quads_buffer,
+                atlas,
+                atlas_sampler: &self.atlas_sampler,
+                page0: at(0),
+                page1: at(1),
+                page2: at(2),
+                page3: at(3),
+                page4: at(4),
+                page5: at(5),
+                page6: at(6),
+                page7: at(7),
+                clips: &self.blur_clips_buffer,
+                gradients: &self.blur_gradients_buffer,
+            }
+            .bind(device, &self.group0_layout),
+        );
+    }
+
+    fn ensure_mask_group(&mut self, device: &Device, mask_page: usize) {
+        if self.mask_groups[mask_page].is_some() {
+            return;
         }
-        .bind(device, &self.group0_layout);
-        if chunk_index < self.groups.len() {
-            self.groups[chunk_index] = bind;
-            self.blur_groups[chunk_index] = blur_bind;
-        } else {
-            self.groups.push(bind);
-            self.blur_groups.push(blur_bind);
+        self.mask_groups[mask_page] = Some(
+            Overlay1 {
+                mask_page: &self.views[mask_page],
+            }
+            .bind(device, &self.group1_layout),
+        );
+    }
+
+    /// Lazily create bind groups only for the exact chunk & mask indices drawn by `self.runs`.
+    pub fn prepare_draw_bind_groups(&mut self, device: &Device, frame: &Buffer) {
+        for idx in 0..self.runs.len() {
+            let group = self.runs[idx].group;
+            let mask_page = self.runs[idx].mask_page;
+            self.ensure_main_group(device, frame, group);
+            self.ensure_mask_group(device, mask_page);
         }
     }
 
     /// Truncate append-only static pages back to `base_pages` (preserving glyph atlas & dynamic
     /// slots) and return the number of GPU bytes freed (N2 defense-in-depth).
-    pub fn truncate_pages(&mut self, device: &Device, frame: &Buffer, base_pages: usize) -> u64 {
+    pub fn truncate_pages(&mut self, base_pages: usize) -> u64 {
         if self.views.len() <= base_pages || base_pages == 0 {
             return 0;
         }
@@ -569,7 +585,8 @@ impl Paint {
         self.groups.truncate(group_count);
         self.blur_groups.truncate(group_count);
         if !base_pages.is_multiple_of(GROUP) {
-            self.rebind_chunk(device, frame, group_count - 1);
+            self.groups[group_count - 1] = None;
+            self.blur_groups[group_count - 1] = None;
         }
         removed_bytes
     }
@@ -579,7 +596,7 @@ impl Paint {
         &mut self,
         rd: &RenderDevice,
         encoder: &mut wgpu::CommandEncoder,
-        frame: &Buffer,
+        _frame: &Buffer,
         base_pages: usize,
     ) -> u64 {
         self.len = 0;
@@ -600,7 +617,7 @@ impl Paint {
         encoder.clear_buffer(&self.blur_gradients_buffer, 0, None);
         rd.zero_r8_texture(&self.atlas);
 
-        self.truncate_pages(rd.device(), frame, base_pages)
+        self.truncate_pages(base_pages)
     }
 
     pub fn page_count(&self) -> usize {
@@ -609,13 +626,7 @@ impl Paint {
 
     /// Bind a renderer-owned dynamic offscreen texture view (`D2Array`, 1 layer)
     /// into one reserved dynamic overlay slot (`1..OVERLAY_STATIC_PAGE_BASE`).
-    pub fn set_dynamic_page(
-        &mut self,
-        device: &Device,
-        frame: &Buffer,
-        page: OverlayPageId,
-        view: wgpu::TextureView,
-    ) {
+    pub fn set_dynamic_page(&mut self, page: OverlayPageId, view: wgpu::TextureView) {
         let idx = page.get() as usize;
         if idx == 0 || idx >= self.views.len() {
             return;
@@ -624,48 +635,12 @@ impl Paint {
             scale: [1.0, 1.0],
             layers: 1,
         };
-        self.mask_groups[idx] = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
+        self.mask_groups[idx] = None;
         self.views[idx] = view;
 
         let chunk_index = idx / GROUP;
-        let chunk_start = chunk_index * GROUP;
-        let chunk = &self.views[chunk_start..];
-        let atlas = &self.views[OverlayPageId::ATLAS.get() as usize];
-        let at = |i| chunk.get(i).unwrap_or(atlas);
-        self.groups[chunk_index] = Overlay0 {
-            frame,
-            quads: &self.buffer,
-            atlas,
-            atlas_sampler: &self.atlas_sampler,
-            page0: at(0),
-            page1: at(1),
-            page2: at(2),
-            page3: at(3),
-            page4: at(4),
-            page5: at(5),
-            page6: at(6),
-            page7: at(7),
-            clips: &self.clips_buffer,
-            gradients: &self.gradients_buffer,
-        }
-        .bind(device, &self.group0_layout);
-        self.blur_groups[chunk_index] = Overlay0 {
-            frame: &self.blur_frame_buffer,
-            quads: &self.blur_quads_buffer,
-            atlas,
-            atlas_sampler: &self.atlas_sampler,
-            page0: at(0),
-            page1: at(1),
-            page2: at(2),
-            page3: at(3),
-            page4: at(4),
-            page5: at(5),
-            page6: at(6),
-            page7: at(7),
-            clips: &self.blur_clips_buffer,
-            gradients: &self.blur_gradients_buffer,
-        }
-        .bind(device, &self.group0_layout);
+        self.groups[chunk_index] = None;
+        self.blur_groups[chunk_index] = None;
     }
 
     pub fn validate_clips(&self, items: &[ClipRegion]) -> Result<u32, Error> {
@@ -884,8 +859,20 @@ impl Paint {
                 });
                 active_blend = Some(run.blend);
             }
-            pass.set_bind_group(0, &self.groups[run.group], &[]);
-            pass.set_bind_group(1, &self.mask_groups[run.mask_page], &[]);
+            pass.set_bind_group(
+                0,
+                self.groups[run.group]
+                    .as_ref()
+                    .expect("overlay draw bind group prepared"),
+                &[],
+            );
+            pass.set_bind_group(
+                1,
+                self.mask_groups[run.mask_page]
+                    .as_ref()
+                    .expect("overlay mask bind group prepared"),
+                &[],
+            );
             pass.draw(0..6, run.start..run.end);
         }
         self.runs.len() as u32
@@ -895,6 +882,7 @@ impl Paint {
     /// in premultiplied linear RGBA before separable Gaussian H+V blurring.
     pub fn draw_blur_source(
         &mut self,
+        device: &Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
@@ -1004,6 +992,13 @@ impl Paint {
             uploaded += data.len() as u64;
         }
 
+        for idx in 0..self.blur_runs.len() {
+            let group = self.blur_runs[idx].group;
+            let mask_page = self.blur_runs[idx].mask_page;
+            self.ensure_blur_group(device, group);
+            self.ensure_mask_group(device, mask_page);
+        }
+
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("offscreen-blur-source"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1027,8 +1022,20 @@ impl Paint {
                 });
                 active_blend = Some(run.blend);
             }
-            pass.set_bind_group(0, &self.blur_groups[run.group], &[]);
-            pass.set_bind_group(1, &self.mask_groups[run.mask_page], &[]);
+            pass.set_bind_group(
+                0,
+                self.blur_groups[run.group]
+                    .as_ref()
+                    .expect("overlay blur bind group prepared"),
+                &[],
+            );
+            pass.set_bind_group(
+                1,
+                self.mask_groups[run.mask_page]
+                    .as_ref()
+                    .expect("overlay mask bind group prepared"),
+                &[],
+            );
             pass.draw(0..6, run.start..run.end);
         }
         (self.blur_runs.len() as u32, uploaded)

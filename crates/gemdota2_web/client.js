@@ -9,6 +9,7 @@ export function toMicros(ms) {
 const FETCH_TIMEOUT_MS = 30_000;
 const DEFAULT_JOB_WATCHDOG_MS = 35_000;
 const MAX_WORKER_POOL = 4;
+const WORKER_PIPELINE_DEPTH = 1;
 const MAX_CONSECUTIVE_SPAWN_FAILURES = 3;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 
@@ -61,6 +62,7 @@ export async function loadWebPack(
     const idleTimeoutMs = options.idleTimeoutMs ? Number(options.idleTimeoutMs) : null;
     const onFatalError = typeof options.onFatalError === "function" ? options.onFatalError : null;
     const workerUrl = options.workerUrl ?? new URL("./pack_worker.js", import.meta.url);
+    const wasmModule = options.wasmModule ?? null;
 
     // P1-5: Request persistent storage early on mount so browser doesn't evict OPFS mid-session.
     try {
@@ -68,9 +70,14 @@ export async function loadWebPack(
     } catch {}
 
     // 1. Fetch mutable current.json (no-cache), validate ABI + GPU texture tier + 64-hex rootB3.
-    const currentResp = await fetchWithTimeout(`${root}/current.json`, "no-cache");
-    if (!currentResp.ok) throw new Error(`current.json HTTP ${currentResp.status}`);
-    const currentText = await currentResp.text();
+    let currentText;
+    if (options.prefetchedCurrent) {
+        currentText = await options.prefetchedCurrent;
+    } else {
+        const currentResp = await fetchWithTimeout(`${root}/current.json`, "no-cache");
+        if (!currentResp.ok) throw new Error(`current.json HTTP ${currentResp.status}`);
+        currentText = await currentResp.text();
+    }
     const rootB3 = client.select_pack_root(currentText);
     if (typeof rootB3 !== "string" || !HEX64_RE.test(rootB3)) {
         throw new Error(`current.json produced invalid root_b3: ${rootB3}`);
@@ -80,13 +87,15 @@ export async function loadWebPack(
     if (!manifestResp.ok) throw new Error(`manifest HTTP ${manifestResp.status}`);
     const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
 
-    // 2. Size worker pool BEFORE mounting so Loader::max_in_flight matches actual worker slots (P1-6).
+    // 2. Size worker pool BEFORE mounting so Loader::max_in_flight matches worker slots * pipeline depth (P1-6).
     const hw = typeof navigator !== "undefined" ? (navigator.hardwareConcurrency || MAX_WORKER_POOL) : MAX_WORKER_POOL;
     const poolSize = Math.max(1, Math.min(concurrency, MAX_WORKER_POOL, hw));
-    const meta = JSON.parse(client.mount_pack_manifest(rootB3, manifestBytes, poolSize));
+    const slotQueueDepth = poolSize >= 2 && concurrency >= 4 ? WORKER_PIPELINE_DEPTH : 1;
+    const meta = JSON.parse(
+        client.mount_pack_manifest(rootB3, manifestBytes, poolSize * slotQueueDepth),
+    );
 
     const slots = [];
-    const idleSlots = [];
     const pendingJobs = [];
     const jobToSlot = new Map();
     const bgFlushResolvers = new Map();
@@ -98,7 +107,49 @@ export async function loadWebPack(
     let reportedCount = 0;
     let closed = false;
     let poolFatalError = null;
-    let drainResolvers = [];
+    let gcScheduled = false;
+    let resolvingDrain = false;
+    let blockingDrainResolvers = [];
+    let allDrainResolvers = [];
+
+    function hasBlockingWork() {
+        for (const job of pendingJobs) {
+            if ((job.priority ?? 0) === 0) return true;
+        }
+        for (const slot of slots) {
+            for (const job of slot.activeJobs) {
+                if ((job.priority ?? 0) === 0) return true;
+            }
+        }
+        return false;
+    }
+
+    function maybeScheduleGc() {
+        if (gcScheduled || closed || poolFatalError !== null) return;
+        if (
+            slots.length > 0 &&
+            slots[0].worker &&
+            Array.isArray(meta.live_blobs) &&
+            meta.live_blobs.length > 0
+        ) {
+            gcScheduled = true;
+            slots[0].worker.postMessage({
+                type: "gc",
+                live: meta.live_blobs,
+                maxDeletes: 128,
+            });
+        }
+    }
+
+    function makeSummary() {
+        return {
+            buckets: meta.bucket_count,
+            loaded,
+            failed,
+            totalBytes: meta.stored_bytes,
+            fatalError: poolFatalError,
+        };
+    }
 
     function maybeReportProgress(force = false) {
         if (!onProgress) return;
@@ -110,20 +161,37 @@ export async function loadWebPack(
     }
 
     function resolveDrainIfIdle() {
-        if (inFlight === 0 && pendingJobs.length === 0) {
-            client.hydrate_pack(0n);
-            maybeReportProgress(true);
-            const resolvers = drainResolvers;
-            drainResolvers = [];
-            for (const resolve of resolvers) {
-                resolve({
-                    buckets: meta.bucket_count,
-                    loaded,
-                    failed,
-                    totalBytes: meta.stored_bytes,
-                    fatalError: poolFatalError,
-                });
+        if (resolvingDrain) return;
+        resolvingDrain = true;
+        try {
+            if (!hasBlockingWork()) {
+                client.hydrate_pack(0n);
+                if (!closed && poolFatalError === null && client.pack_work_dirty()) {
+                    enqueueDesired(true);
+                }
+                if (!hasBlockingWork()) {
+                    maybeScheduleGc();
+                    maybeReportProgress(true);
+                    const resolvers = blockingDrainResolvers;
+                    blockingDrainResolvers = [];
+                    const summary = makeSummary();
+                    for (const resolve of resolvers) {
+                        resolve(summary);
+                    }
+                }
             }
+            if (inFlight === 0 && pendingJobs.length === 0) {
+                maybeScheduleGc();
+                maybeReportProgress(true);
+                const resolvers = allDrainResolvers;
+                allDrainResolvers = [];
+                const summary = makeSummary();
+                for (const resolve of resolvers) {
+                    resolve(summary);
+                }
+            }
+        } finally {
+            resolvingDrain = false;
         }
     }
 
@@ -134,27 +202,39 @@ export async function loadWebPack(
         }
     }
 
-    // N-P1-2: Idle watchdog armed on dispatch AND re-armed on every worker progress heartbeat.
-    function armWatchdog(slot, job) {
+    // N-P1-2: Idle watchdog armed on head job AND re-armed on every worker progress heartbeat.
+    function armWatchdog(slot) {
         clearWatchdog(slot);
-        if (watchdogMs > 0) {
+        const head = slot.activeJobs[0];
+        if (head && watchdogMs > 0) {
             slot.watchdog = setTimeout(() => {
-                if (slot.activeJob && slot.activeJob.job_id === job.job_id) {
-                    respawnSlot(slot, `watchdog stall (${watchdogMs}ms) on bucket ${job.bucket}`);
+                if (slot.activeJobs[0] && slot.activeJobs[0].job_id === head.job_id) {
+                    respawnSlot(slot, `watchdog stall (${watchdogMs}ms) on bucket ${head.bucket}`);
                 }
             }, watchdogMs);
         }
     }
 
-    function clearSlotJob(slot) {
+    function removeSlotJob(slot, jobId) {
+        const idx = slot.activeJobs.findIndex(j => j.job_id === jobId);
+        if (idx < 0) return null;
+        const [job] = slot.activeJobs.splice(idx, 1);
+        jobToSlot.delete(job.job_id);
+        inFlight = Math.max(0, inFlight - 1);
+        if (idx === 0) {
+            armWatchdog(slot);
+        }
+        return job;
+    }
+
+    function clearAllSlotJobs(slot) {
         clearWatchdog(slot);
-        const job = slot.activeJob;
-        slot.activeJob = null;
-        if (job) {
+        const jobs = slot.activeJobs.splice(0, slot.activeJobs.length);
+        for (const job of jobs) {
             jobToSlot.delete(job.job_id);
             inFlight = Math.max(0, inFlight - 1);
         }
-        return job;
+        return jobs;
     }
 
     function failAllPendingOnPoolDeath(reason) {
@@ -180,19 +260,17 @@ export async function loadWebPack(
         resolveDrainIfIdle();
     }
 
-    // P1-2 + N-P1-1: Fail the dead worker's active job as transient, terminate, and respawn up to
+    // P1-2 + N-P1-1: Fail the dead worker's active/queued jobs as transient, terminate, and respawn up to
     // MAX_CONSECUTIVE_SPAWN_FAILURES consecutive failures (preventing unbounded respawn storms).
     function respawnSlot(slot, reason) {
         if (closed) return;
-        const failedJob = clearSlotJob(slot);
+        const failedJobs = clearAllSlotJobs(slot);
         try {
             slot.worker?.terminate();
         } catch {}
         slot.worker = null;
-        const idx = idleSlots.indexOf(slot);
-        if (idx >= 0) idleSlots.splice(idx, 1);
 
-        if (failedJob) {
+        for (const failedJob of failedJobs) {
             try {
                 client.pack_bundle_failed(
                     BigInt(failedJob.job_id),
@@ -222,7 +300,6 @@ export async function loadWebPack(
 
         console.warn("pack worker respawned:", reason);
         attachWorkerToSlot(slot);
-        idleSlots.push(slot);
         maybeReportProgress(false);
         enqueueDesired(true);
     }
@@ -230,8 +307,11 @@ export async function loadWebPack(
     function attachWorkerToSlot(slot) {
         const worker = new Worker(workerUrl, { type: "module" });
         slot.worker = worker;
-        slot.activeJob = null;
+        slot.activeJobs = [];
         slot.watchdog = null;
+        if (wasmModule) {
+            worker.postMessage({ type: "init", wasm_module: wasmModule });
+        }
 
         worker.addEventListener("message", event => {
             if (closed || slot.worker !== worker) return;
@@ -242,8 +322,8 @@ export async function loadWebPack(
             if (msg.type === "gc_done") return;
             if (msg.type === "progress") {
                 // N-P1-2: Re-arm idle watchdog on every live download progress heartbeat.
-                if (slot.activeJob && slot.activeJob.job_id === msg.job_id) {
-                    armWatchdog(slot, slot.activeJob);
+                if (slot.activeJobs[0] && slot.activeJobs[0].job_id === msg.job_id) {
+                    armWatchdog(slot);
                 }
                 return;
             }
@@ -255,16 +335,18 @@ export async function loadWebPack(
                 }
                 return;
             }
-            const finishedJob = clearSlotJob(slot);
             if (msg.fatalWorker) {
                 respawnSlot(slot, msg.error ?? "wasm trap");
                 return;
             }
-            idleSlots.push(slot);
+            removeSlotJob(slot, msg.job_id);
             if (msg.cancelled) {
                 dispatchAvailable();
                 return;
             }
+            // Refill idle worker slots BEFORE synchronously copying this decoded flat buffer into
+            // WASM linear memory so workers stay busy across main-thread admission work.
+            dispatchPendingOnly();
             if (msg.ok) {
                 try {
                     const flatView = msg.flat instanceof Uint8Array
@@ -343,19 +425,35 @@ export async function loadWebPack(
         dispatchAvailable();
     }
 
-    function dispatchAvailable() {
+    function pickLeastLoadedSlot() {
+        let best = null;
+        for (const slot of slots) {
+            if (slot.dead || !slot.worker || slot.activeJobs.length >= slotQueueDepth) {
+                continue;
+            }
+            if (best === null || slot.activeJobs.length < best.activeJobs.length) {
+                best = slot;
+                if (best.activeJobs.length === 0) break;
+            }
+        }
+        return best;
+    }
+
+    function dispatchPendingOnly() {
         if (closed || poolFatalError !== null) {
-            resolveDrainIfIdle();
             return;
         }
-        while (idleSlots.length > 0 && pendingJobs.length > 0) {
-            const slot = idleSlots.pop();
-            if (slot.dead || !slot.worker) continue;
+        while (pendingJobs.length > 0) {
+            const slot = pickLeastLoadedSlot();
+            if (!slot) break;
             const job = pendingJobs.shift();
-            slot.activeJob = job;
+            const wasEmpty = slot.activeJobs.length === 0;
+            slot.activeJobs.push(job);
             jobToSlot.set(job.job_id, slot);
             inFlight++;
-            armWatchdog(slot, job);
+            if (wasEmpty) {
+                armWatchdog(slot);
+            }
             const payload = {
                 ...job,
                 store_base: root,
@@ -366,29 +464,23 @@ export async function loadWebPack(
             }
             slot.worker.postMessage(payload);
         }
+    }
+
+    function dispatchAvailable() {
+        dispatchPendingOnly();
         resolveDrainIfIdle();
     }
 
     for (let i = 0; i < poolSize; i++) {
         const slot = {
             worker: null,
-            activeJob: null,
+            activeJobs: [],
             watchdog: null,
             consecutiveSpawnFailures: 0,
             dead: false,
         };
         attachWorkerToSlot(slot);
         slots.push(slot);
-        idleSlots.push(slot);
-    }
-
-    // P1-5: Sweep stale unreferenced OPFS blobs on worker 0 within a bounded budget.
-    if (slots.length > 0 && slots[0].worker && Array.isArray(meta.live_blobs) && meta.live_blobs.length > 0) {
-        slots[0].worker.postMessage({
-            type: "gc",
-            live: meta.live_blobs,
-            maxDeletes: 128,
-        });
     }
 
     function pumpNeeded(force = false) {
@@ -397,11 +489,22 @@ export async function loadWebPack(
             return null;
         }
         enqueueDesired(force);
-        if (inFlight === 0 && pendingJobs.length === 0) {
+        if (!hasBlockingWork()) {
             return null;
         }
         return new Promise(resolve => {
-            drainResolvers.push(resolve);
+            blockingDrainResolvers.push(resolve);
+        });
+    }
+
+    function drainAll() {
+        if (closed || poolFatalError !== null) return Promise.resolve(makeSummary());
+        enqueueDesired(true);
+        if (inFlight === 0 && pendingJobs.length === 0) {
+            return Promise.resolve(makeSummary());
+        }
+        return new Promise(resolve => {
+            allDrainResolvers.push(resolve);
         });
     }
 
@@ -426,14 +529,13 @@ export async function loadWebPack(
     function close() {
         closed = true;
         for (const slot of slots) {
-            clearSlotJob(slot);
+            clearAllSlotJobs(slot);
             try {
                 slot.worker?.terminate();
             } catch {}
             slot.worker = null;
         }
         slots.length = 0;
-        idleSlots.length = 0;
         pendingJobs.length = 0;
         jobToSlot.clear();
         for (const resolve of bgFlushResolvers.values()) resolve();
@@ -455,6 +557,7 @@ export async function loadWebPack(
         ...summary,
         fatalError: () => poolFatalError,
         pumpNeeded,
+        drainAll,
         flushOpfs,
         close,
     };

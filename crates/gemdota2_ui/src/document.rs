@@ -225,6 +225,9 @@ impl Ui {
             matched: Vec::new(),
             own_dirty: false,
             inherited_changed: false,
+            style_resolved: false,
+            children_deferred: false,
+            text_deferred: false,
             inline: self.css.inline(attr("style"))?,
             visible: flag("visible", true),
             children: Vec::with_capacity(count),
@@ -271,6 +274,13 @@ impl Ui {
         } else {
             None
         };
+        let panel_name = xml
+            .id
+            .clone()
+            .or_else(|| template.and_then(|t| t.id.clone()));
+        if let Some(name) = &panel_name {
+            self.name_index.entry(name.clone()).or_default().push(slot);
+        }
         self.rows.push(Panel {
             id,
             parent,
@@ -283,10 +293,7 @@ impl Ui {
             health_ticks: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
-            name: xml
-                .id
-                .clone()
-                .or_else(|| template.and_then(|t| t.id.clone())),
+            name: panel_name,
             classes,
             attributes,
             style: Default::default(),

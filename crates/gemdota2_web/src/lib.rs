@@ -5,12 +5,14 @@ include!("../../../tools/product_guard.rs");
 use gemdota2_assets::{
     CompleteOutcome, Compression, CurrentIndex, Epoch, JobId, JobOutcome, LoadJob, Loader, Pack,
     Request, format_hex32,
-    pack::bundle::{decode_bundle_wire, pack_decoded_bundle_flat, transcode_decoded_to_lz4_bundle},
+    pack::bundle::{
+        decode_bundle_wire, decode_bundle_wire_to_flat, transcode_decoded_to_lz4_bundle,
+    },
     parse_hex32,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_assets::{
-    aligned::AlignedBufMut,
+    aligned::AlignedBuf,
     pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota2_present::api::{
@@ -486,7 +488,7 @@ impl WebClient {
             let req = job.request;
             write!(
                 json,
-                "{{\"job_id\":{},\"epoch\":{},\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\",\"attempt\":{}}}",
+                "{{\"job_id\":{},\"epoch\":{},\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\",\"attempt\":{},\"priority\":{}}}",
                 job.id.raw(),
                 req.epoch().raw(),
                 req.ordinal(),
@@ -496,6 +498,7 @@ impl WebClient {
                 req.raw_len(),
                 format_hex32(&req.raw_digest()),
                 job.attempt,
+                job.priority as u8,
             )
             .map_err(|e| format!("json format: {e}"))?;
         }
@@ -549,20 +552,22 @@ impl WebClient {
                     .copy_to(&mut hdr);
                 let (meta_len, bulk_len) =
                     parse_flat_header(req.ordinal() as u16, req.raw_len(), total_len, &hdr)?;
-                let mut meta = vec![0_u8; meta_len];
-                if meta_len > 0 {
+                let meta = if meta_len > 0 {
                     flat_bytes
                         .subarray(FLAT_HEADER_LEN as u32, (FLAT_HEADER_LEN + meta_len) as u32)
-                        .copy_to(&mut meta);
-                }
-                let mut bulk_mut = AlignedBufMut::zeroed(bulk_len)?;
-                if bulk_len > 0 {
+                        .to_vec()
+                } else {
+                    Vec::new()
+                };
+                let bulk = if bulk_len > 0 {
                     let bulk_start = (FLAT_HEADER_LEN + meta_len) as u32;
-                    flat_bytes
-                        .subarray(bulk_start, total_len as u32)
-                        .copy_to(bulk_mut.as_bytes_mut());
-                }
-                mounted.pack.decode_parts(req, &meta, bulk_mut.freeze())
+                    AlignedBuf::from_vec_aligned(
+                        flat_bytes.subarray(bulk_start, total_len as u32).to_vec(),
+                    )?
+                } else {
+                    AlignedBuf::empty()
+                };
+                mounted.pack.decode_parts(req, &meta, bulk)
             })();
             match unpack {
                 Ok(completion) => {
@@ -810,15 +815,14 @@ pub fn worker_decode_bundle(
     };
     let raw_digest = parse_hex32(expected_raw_digest_hex)
         .map_err(|e| format!("bundle {bucket} raw hex: {e}"))?;
-    let decoded = decode_bundle_wire(
+    decode_bundle_wire_to_flat(
         bucket,
         stored_digest,
         expected_raw_len,
         raw_digest,
         wire_bytes,
     )
-    .map_err(|e| format!("decode bundle {bucket}: {e}"))?;
-    pack_decoded_bundle_flat(bucket, &decoded).map_err(|e| format!("pack flat {bucket}: {e}"))
+    .map_err(|e| format!("decode bundle {bucket}: {e}"))
 }
 
 /// Lazy background Web Worker helper: decodes a verified `.gd2b` wire bundle and re-encodes it

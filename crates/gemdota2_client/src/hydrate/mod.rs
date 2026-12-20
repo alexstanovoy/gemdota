@@ -83,6 +83,7 @@ pub struct PanoramaShared {
     pub index: Arc<LayoutIndex>,
     pub fonts: Arc<Fonts>,
     pub locale: Arc<Locale>,
+    pub stock_cache: Arc<gemdota2_ui::StockCache>,
     pub errors: HydrationErrors,
     pub fallback_fonts_loaded: bool,
     pub image_dimensions: Mutex<BTreeMap<String, [u16; 2]>>,
@@ -168,6 +169,7 @@ pub struct Hydrated {
     pub terrain_failed: bool,
     pub hud_hydrated: bool,
     pub hud_failed: bool,
+    pub hud_images_all_resolved: bool,
     pub dashboard_hydrated: bool,
     pub settings_hydrated: bool,
     pub selection_hydrated: bool,
@@ -189,10 +191,13 @@ pub struct Hydrated {
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
+    pub hud_initial_overlay_pages: Vec<usize>,
     pub menu_texture_links: Vec<Link<Texture>>,
     pub pending_ui_textures: BTreeSet<Link<Texture>>,
     pub needed_scene_worlds: BTreeSet<String>,
     pub needed_ui_particles: BTreeSet<String>,
+    pub hud_scene_worlds: BTreeSet<String>,
+    pub hud_ui_particles: BTreeSet<String>,
     pub hud_links_rev: u64,
     pub particle_textures: BTreeSet<Link<Texture>>,
 }
@@ -245,7 +250,7 @@ pub fn sequence_graph(
     }
     let parsed = match heatel::Resource::parse(&raw.bytes)
         .ok()
-        .and_then(|resource| SequenceGraph::read(&resource).ok())
+        .and_then(|resource| SequenceGraph::read_lazy(&resource).ok())
     {
         Some(graph) => Some(Arc::new(graph)),
         None => {
@@ -663,6 +668,9 @@ pub fn collect_ui_scene_refs(
         if panel.kind != "DOTAScenePanel" && panel.kind != "DOTAParticleScenePanel" {
             continue;
         }
+        if !ui.is_panel_shown(panel.id) {
+            continue;
+        }
         if let Some(raw_map) = panel.attr("map")
             && let Some(norm) = gemdota2_assets::descriptor::normalize_scene_map_name(raw_map)
         {
@@ -818,6 +826,7 @@ pub fn build_panorama_shared(
         index: Arc::new(index),
         fonts: Arc::new(fonts),
         locale: Arc::new(locale),
+        stock_cache: Arc::new(gemdota2_ui::StockCache::default()),
         errors: local_errors,
         fallback_fonts_loaded: !has_primary_fonts,
         image_dimensions: Mutex::new(BTreeMap::new()),
@@ -870,6 +879,7 @@ pub fn append_fallback_fonts(
         index: Arc::clone(&shared.index),
         fonts: Arc::new(fonts),
         locale: Arc::clone(&shared.locale),
+        stock_cache: Arc::clone(&shared.stock_cache),
         errors: shared.errors,
         fallback_fonts_loaded: true,
         image_dimensions: Mutex::new(image_dimensions),
@@ -919,6 +929,9 @@ pub struct BuiltHud {
     pub hud: MatchHud,
     pub texture_links: Vec<Link<Texture>>,
     pub image_links: BTreeMap<String, Link<Texture>>,
+    pub initial_stock_keys: Vec<String>,
+    pub initial_texture_indices: Vec<usize>,
+    pub minimap_ready: bool,
 }
 
 /// Mount the stock Panorama HUD from cooked pack entries (layouts, stylesheets,
@@ -947,6 +960,7 @@ pub fn build_hud_from_pack(
         &shared,
         HudBuildContext {
             active_map: None,
+            heroes: &[],
             viewport,
             at,
         },
@@ -956,8 +970,9 @@ pub fn build_hud_from_pack(
 
 /// Parameters controlling stock Panorama HUD mounting for an active map and viewport.
 #[derive(Clone, Copy, Debug)]
-pub struct HudBuildContext {
+pub struct HudBuildContext<'a> {
     pub active_map: Option<dotaoss_proto::MapId>,
+    pub heroes: &'a [HeroId],
     pub viewport: [u32; 2],
     pub at: Instant,
 }
@@ -969,11 +984,12 @@ pub fn build_hud_with_shared(
     boot: &BootDescriptor,
     match_desc: &MatchDescriptor,
     shared: &PanoramaShared,
-    ctx: HudBuildContext,
+    ctx: HudBuildContext<'_>,
     errors: &mut HydrationErrors,
 ) -> Option<BuiltHud> {
     let HudBuildContext {
         active_map,
+        heroes,
         viewport,
         at,
     } = ctx;
@@ -981,14 +997,15 @@ pub fn build_hud_with_shared(
     let saw_pending = Cell::new(false);
     let map_assets = active_map_assets(Some(boot), active_map);
 
-    // If the active map omits map_frame, wait for the map's World shard before capturing minimap_bounds.
-    if let Some(ma) = map_assets.as_ref()
-        && ma.map_frame.is_none()
-        && let Some(world_key) = pack.key(ma.world)
-        && matches!(assets.get(world_key), AssetState::Pending)
-    {
-        return None;
-    }
+    // Mount MatchHud immediately once Boot/HudIcons/MatchCore arrive instead of blocking on
+    // the map's World/minimap shard; `resolve_map_minimap` patches in `minimap` + `map_bounds`
+    // in place as soon as the map bucket lands.
+    let world_frame_pending = map_assets.as_ref().is_some_and(|ma| {
+        ma.map_frame.is_none()
+            && pack
+                .key(ma.world)
+                .is_some_and(|world_key| matches!(assets.get(world_key), AssetState::Pending))
+    });
 
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
@@ -1043,10 +1060,18 @@ pub fn build_hud_with_shared(
         .as_ref()
         .and_then(|m| m.minimap)
         .or(match_desc.minimap);
-    let minimap = match minimap_link {
-        Some(link) => register_texture(link).ok()?,
-        None => None,
+    let minimap_tex_pending = minimap_link
+        .and_then(|link| pack.key(link))
+        .is_some_and(|key| matches!(assets.get(key), AssetState::Pending));
+    let minimap = if minimap_tex_pending {
+        None
+    } else {
+        match minimap_link {
+            Some(link) => register_texture(link).ok()?,
+            None => None,
+        }
     };
+    let minimap_ready = !world_frame_pending && !minimap_tex_pending;
     let ma = match_desc.minimap_art;
     let mut reg_opt = |opt: Option<Link<Texture>>| -> Option<Option<UiImage>> {
         match opt {
@@ -1078,6 +1103,7 @@ pub fn build_hud_with_shared(
             Arc::clone(&shared.locale),
             |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
         )
+        .with_cache(&shared.stock_cache)
     };
     let mut match_hud = if !match_desc.shop_catalog.categories.is_empty() {
         match MatchHud::with_shop(make_stock(), 9, 8, &match_desc.shop_catalog, |id| {
@@ -1110,6 +1136,43 @@ pub fn build_hud_with_shared(
         return None;
     }
 
+    let mut prewarm_tex_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut record_ui_image = |img: Option<&UiImage>| {
+        if let Some(img) = img
+            && let gemdota2_ui::ImageSource::Texture(tid) = img.source()
+            && let Some(idx) = (tid.get() as usize).checked_sub(1)
+        {
+            prewarm_tex_indices.insert(idx);
+        }
+    };
+    record_ui_image(minimap.as_ref());
+    for opt in [
+        minimap_sprites.tower.as_ref(),
+        minimap_sprites.barracks.as_ref(),
+        minimap_sprites.ancient.as_ref(),
+        minimap_sprites.building.as_ref(),
+        minimap_sprites.ward_obs.as_ref(),
+        minimap_sprites.ward_sentry.as_ref(),
+        minimap_sprites.courier.as_ref(),
+        minimap_sprites.rune.as_ref(),
+        minimap_sprites.ping.as_ref(),
+    ] {
+        record_ui_image(opt);
+    }
+    for &hero in heroes {
+        record_ui_image(hero_portraits.get(&hero));
+        record_ui_image(hud_portraits.get(&hero));
+        record_ui_image(minimap_icons.get(&hero));
+        if let Some(def) = dotaoss_core::hero_def(hero) {
+            for &ab in def.abilities {
+                record_ui_image(ability_icons.get(&ab));
+            }
+            if let Some(innate) = def.innate {
+                record_ui_image(ability_icons.get(&innate));
+            }
+        }
+    }
+
     let map_bounds =
         ready_map_frame(pack, assets, Some(boot), active_map).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
@@ -1134,24 +1197,33 @@ pub fn build_hud_with_shared(
         outpost: reg_path(gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH)?,
         innate: reg_path(gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH)?,
     };
+    for opt in [
+        buff_icons.fountain.as_ref(),
+        buff_icons.tower_guard.as_ref(),
+        buff_icons.backdoor.as_ref(),
+        buff_icons.fortified.as_ref(),
+        buff_icons.outpost.as_ref(),
+        buff_icons.innate.as_ref(),
+    ] {
+        record_ui_image(opt);
+    }
     match_hud.set_buff_icons(buff_icons);
 
     let stock_paths = match_hud.stock_image_paths();
-    let mut any_pending_stock = false;
     for raw in &stock_paths {
-        any_pending_stock |=
-            stock_texture_is_pending_filtered(pack, assets, raw, Some(shared), true);
+        let _ = stock_texture_is_pending_filtered(pack, assets, raw, Some(shared), true);
     }
-    if any_pending_stock {
-        return None;
-    }
-    if register_ui_stock_image_sizes(pack, assets, match_hud.ui_mut(), Some(shared)) {
+    if register_ui_stock_image_sizes_for_paths(
+        pack,
+        assets,
+        match_hud.ui_mut(),
+        &stock_paths,
+        Some(shared),
+    ) {
         match_hud.ui_mut().flush();
     }
     let initial_list = match_hud.ui().draw_list();
-    if draw_list_has_pending_stock_images(pack, assets, &initial_list, Some(shared)) {
-        return None;
-    }
+    let _ = draw_list_has_pending_stock_images(pack, assets, &initial_list, Some(shared));
 
     let mut image_links = BTreeMap::new();
     for raw in &stock_paths {
@@ -1165,12 +1237,37 @@ pub fn build_hud_with_shared(
         Some(match_hud.ui_mut()),
         Some(shared),
     );
+    let mut initial_stock_set = BTreeSet::new();
+    let mut initial_tex_set = prewarm_tex_indices;
+    for quad in initial_list
+        .quads()
+        .iter()
+        .chain(initial_list.blur_layers().iter().flat_map(|l| l.quads.iter()))
+    {
+        match &quad.source {
+            DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) => {
+                initial_stock_set.insert(panorama_image_path(raw));
+            }
+            DrawSource::Image(gemdota2_ui::ImageSource::Texture(tid)) => {
+                if let Some(idx) = (tid.get() as usize).checked_sub(1) {
+                    initial_tex_set.insert(idx);
+                }
+            }
+            _ => {}
+        }
+        if let Some((mask_path, _, _)) = &quad.opacity_mask {
+            initial_stock_set.insert(panorama_image_path(mask_path));
+        }
+    }
 
     errors.merge(local_errors);
     Some(BuiltHud {
         hud: match_hud,
         texture_links,
         image_links,
+        initial_stock_keys: initial_stock_set.into_iter().collect(),
+        initial_texture_indices: initial_tex_set.into_iter().collect(),
+        minimap_ready,
     })
 }
 
@@ -1342,7 +1439,8 @@ pub fn build_dashboard_with_shared(
         Arc::clone(&shared.fonts),
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
-    );
+    )
+    .with_cache(&shared.stock_cache);
     let mut dashboard = match Dashboard::mount_with_heroes(stock, 16, &heroes) {
         Ok(mut dash) => {
             if dash.set_can_quit(options.can_quit).is_ok() {
@@ -1519,7 +1617,8 @@ pub fn build_world_bars_with_shared(
         Arc::clone(&shared.fonts),
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
-    );
+    )
+    .with_cache(&shared.stock_cache);
     let mut bars = match gemdota2_ui::hud::WorldBars::mount(stock) {
         Ok(bars) => {
             if saw_pending.get() {
@@ -1584,7 +1683,8 @@ pub fn build_settings_with_shared(
         Arc::clone(&shared.fonts),
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
-    );
+    )
+    .with_cache(&shared.stock_cache);
     let mut settings = match Settings::mount(stock, accept_setting) {
         Ok(s) => s,
         Err(_) => {
@@ -1755,7 +1855,8 @@ pub fn build_selection_with_shared(
         Arc::clone(&shared.fonts),
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
-    );
+    )
+    .with_cache(&shared.stock_cache);
     let roster: Vec<HeroId> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
     let mut selection = match SelectionScreen::mount_with_meta(
         stock,
@@ -1884,27 +1985,37 @@ pub fn register_ui_stock_image_sizes(
     shared: Option<&PanoramaShared>,
 ) -> bool {
     let paths = ui.stock_image_paths();
+    register_ui_stock_image_sizes_for_paths(pack, assets, ui, &paths, shared)
+}
+
+fn register_ui_stock_image_sizes_for_paths(
+    pack: &Pack,
+    assets: &Assets,
+    ui: &mut Ui,
+    paths: &[String],
+    shared: Option<&PanoramaShared>,
+) -> bool {
     if paths.is_empty() {
         return false;
     }
-    let cache = (assets.census().pending == 0).then_some(shared).flatten();
+    let cache = shared;
     let mut resolved: Vec<(String, [u16; 2])> = Vec::with_capacity(paths.len());
     let mut missed: Vec<(String, String)> = Vec::new();
     if let Some(shared) = cache
         && let Ok(dims) = shared.image_dimensions.lock()
     {
         for raw in paths {
-            let norm = panorama_image_path(&raw);
+            let norm = panorama_image_path(raw);
             if let Some(&display) = dims.get(&norm) {
-                resolved.push((raw, display));
+                resolved.push((raw.clone(), display));
             } else {
-                missed.push((raw, norm));
+                missed.push((raw.clone(), norm));
             }
         }
     } else {
         for raw in paths {
-            let norm = panorama_image_path(&raw);
-            missed.push((raw, norm));
+            let norm = panorama_image_path(raw);
+            missed.push((raw.clone(), norm));
         }
     }
     let mut newly_cached: Vec<(String, [u16; 2])> = Vec::new();

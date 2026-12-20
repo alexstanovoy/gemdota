@@ -1109,7 +1109,23 @@ impl Client {
         let phase = self.phase();
         let in_match = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
         let blocking_shards_resolved = self.desired_shard_requests().is_empty();
-        let preparing_ready = self.pending_transition.is_some() && blocking_shards_resolved;
+        let (hud_buckets_ready, match_core_ready) = self
+            .session
+            .app()
+            .pack()
+            .zip(self.session.app().assets())
+            .map_or((false, false), |(pack, assets)| {
+                let hud_ok = pack
+                    .plan_buckets(gemdota2_assets::Screen::HudIcons)
+                    .iter()
+                    .all(|&b| assets.is_bucket_ready(b));
+                let mc_ok = assets.match_descriptor(pack).is_some();
+                (hud_ok, mc_ok)
+            });
+        let preparing_hud_ready = self.pending_transition.is_some()
+            && (blocking_shards_resolved || (hud_buckets_ready && match_core_ready));
+        let preparing_fx_ready =
+            self.pending_transition.is_some() && (blocking_shards_resolved || match_core_ready);
         let hydrate_map = self.target_match_map_id();
         if let Some(target_map) = hydrate_map
             && self
@@ -1119,19 +1135,32 @@ impl Client {
             self.reset_map_bound_hydration();
         }
 
-        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live (P1-8).
+        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live
+        // AND Settings buckets have already arrived (prevents speculative Settings hydration from
+        // promoting pending textures into Blocking and tripping post-boot pop_in!).
+        let settings_buckets_ready = self
+            .session
+            .app()
+            .pack()
+            .zip(self.session.app().assets())
+            .is_some_and(|(pack, assets)| {
+                pack.plan_buckets(gemdota2_assets::Screen::Settings)
+                    .iter()
+                    .all(|&b| assets.is_bucket_ready(b))
+            });
         let idle_premount_settings = self.menu_idle_frames >= 3
             && self.menu.has_dashboard()
             && self.pending_transition.is_none()
-            && blocking_shards_resolved;
+            && blocking_shards_resolved
+            && settings_buckets_ready;
         let want_settings = self.settings_requested
             || self.menu.settings_open()
             || self.menu.settings_needs_remount()
             || idle_premount_settings;
-        let want_hud = in_match || preparing_ready;
+        let want_hud = in_match || preparing_hud_ready;
         let want_selection = phase == Phase::Selecting;
         let want_dashboard = self.menu.shows_dashboard(phase);
-        let want_fx = in_match || preparing_ready;
+        let want_fx = in_match || preparing_fx_ready;
         let want_fallback_fonts =
             self.hydrated.fallback_fonts_requested && !self.hydrated.fallback_fonts_applied;
 
@@ -1408,6 +1437,11 @@ impl Client {
             && let Some(shared) = &panorama_shared
         {
             let before_errors = self.hydrated.errors.total();
+            let hud_heroes: Vec<dotaoss_proto::HeroId> = self
+                .pending_transition
+                .as_ref()
+                .map(|p| p.cfg.all_heroes())
+                .unwrap_or_else(|| self.requested_heroes.iter().copied().collect());
             if let Some(built) = hydrate::build_hud_with_shared(
                 pack,
                 assets,
@@ -1416,6 +1450,7 @@ impl Client {
                 shared,
                 hydrate::HudBuildContext {
                     active_map: hydrate_map,
+                    heroes: &hud_heroes,
                     viewport: self.viewport,
                     at,
                 },
@@ -1424,8 +1459,8 @@ impl Client {
                 self.hydrated.hud_image_links.extend(built.image_links);
                 let _ = hydrate::collect_ui_scene_refs(
                     built.hud.ui(),
-                    &mut self.hydrated.needed_scene_worlds,
-                    &mut self.hydrated.needed_ui_particles,
+                    &mut self.hydrated.hud_scene_worlds,
+                    &mut self.hydrated.hud_ui_particles,
                 );
                 let (texture_regions, regions) = hydrate::register_overlay_textures(
                     &mut self.overlay_pages,
@@ -1434,6 +1469,20 @@ impl Client {
                     &built.texture_links,
                     &self.hydrated.hud_image_links,
                 );
+                let mut initial_pages: Vec<usize> = Vec::new();
+                for key in &built.initial_stock_keys {
+                    if let Some(reg) = regions.get(key) {
+                        initial_pages.push(reg.page as usize);
+                    }
+                }
+                for &idx in &built.initial_texture_indices {
+                    if let Some(Some(reg)) = texture_regions.get(idx) {
+                        initial_pages.push(reg.page as usize);
+                    }
+                }
+                initial_pages.sort_unstable();
+                initial_pages.dedup();
+                self.hydrated.hud_initial_overlay_pages = initial_pages;
                 self.hydrated.hud_texture_links = built.texture_links;
                 self.hydrated.bump_hud_links_rev();
                 if self
@@ -1447,7 +1496,11 @@ impl Client {
                         surface.regions = regions;
                     }
                     self.hydrated.hud_hydrated = true;
-                    if let Some(m) = hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
+                    self.hydrated.hud_images_all_resolved = false;
+                    let _ = drain_pending_ui(shared, &mut self.hydrated);
+                    if built.minimap_ready
+                        && let Some(m) =
+                            hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
                     {
                         self.loaded_hud_map_id = Some(m);
                     }
@@ -1489,6 +1542,16 @@ impl Client {
                 &self.hydrated.hud_texture_links,
                 &self.hydrated.hud_image_links,
             );
+            if let Some(img) = minimap.as_ref()
+                && let gemdota2_ui::ImageSource::Texture(tid) = img.source()
+                && let Some(idx) = (tid.get() as usize).checked_sub(1)
+                && let Some(Some(reg)) = texture_regions.get(idx)
+            {
+                let page = reg.page as usize;
+                if let Err(pos) = self.hydrated.hud_initial_overlay_pages.binary_search(&page) {
+                    self.hydrated.hud_initial_overlay_pages.insert(pos, page);
+                }
+            }
             self.hydrated.bump_hud_links_rev();
             if let Some((match_hud, surface)) = &mut self.hud.hud {
                 match_hud.set_minimap(minimap, map_bounds);
@@ -1882,7 +1945,7 @@ impl Client {
         let mut ui_sizes_updated = false;
         if self.hydrated.last_residency_version != version {
             let shared_ref = self.hydrated.panorama_shared.as_deref();
-            if !hud_mounted && self.hud.is_mounted() {
+            if !hud_mounted && self.hud.is_mounted() && !self.hydrated.hud_images_all_resolved {
                 let sizes_changed = self.hud.hud.as_mut().is_some_and(|(hud, _)| {
                     hydrate::register_ui_stock_image_sizes(pack, assets, hud.ui_mut(), shared_ref)
                 });
@@ -1894,6 +1957,16 @@ impl Client {
                     &self.hydrated.hud_texture_links,
                     &self.hydrated.hud_image_links,
                 );
+                let any_pending_hud_link = self
+                    .hydrated
+                    .hud_texture_links
+                    .iter()
+                    .chain(self.hydrated.hud_image_links.values())
+                    .any(|&link| {
+                        pack.key(link)
+                            .is_some_and(|k| matches!(assets.get(k), AssetState::Pending))
+                    });
+                self.hydrated.hud_images_all_resolved = !any_pending_hud_link;
                 let regions_grew = self.overlay_pages.len() != before_pages
                     || self.hud.hud.as_ref().is_some_and(|(_, surf)| {
                         surf.texture_regions != texture_regions
@@ -2781,6 +2854,11 @@ impl Client {
             .hud
             .as_ref()
             .map_or(&[], |(_, s)| s.texture_links.as_slice())
+    }
+
+    #[must_use]
+    pub fn hud_initial_overlay_pages(&self) -> &[usize] {
+        &self.hydrated.hud_initial_overlay_pages
     }
 
     #[must_use]
@@ -3946,6 +4024,15 @@ impl Client {
                     &mut self.hud,
                     &mut self.modal_surface,
                 )?;
+                if let Some((match_hud, _)) = &self.hud.hud
+                    && hydrate::collect_ui_scene_refs(
+                        match_hud.ui(),
+                        &mut self.hydrated.hud_scene_worlds,
+                        &mut self.hydrated.hud_ui_particles,
+                    )
+                {
+                    self.hydrated.bump_hud_links_rev();
+                }
             }
             snap.frame.as_ref().map_or(
                 FrameHeader {
@@ -4184,6 +4271,15 @@ impl Client {
                     &mut self.hud,
                     &mut self.modal_surface,
                 )?;
+                if let Some((match_hud, _)) = &self.hud.hud
+                    && hydrate::collect_ui_scene_refs(
+                        match_hud.ui(),
+                        &mut self.hydrated.hud_scene_worlds,
+                        &mut self.hydrated.hud_ui_particles,
+                    )
+                {
+                    self.hydrated.bump_hud_links_rev();
+                }
             }
         }
         let page_keys = self.overlay_pages.keys();

@@ -82,20 +82,29 @@ impl WorldUploadBudget {
         max_items: usize::MAX,
     };
 
-    /// Bounded per-frame budget (`<= 8 MiB` newly uploaded bytes, capped at `128` items)
-    /// keeping live transitions responsive while staying 100% deterministic.
+    /// Bounded per-frame budget (`<= 64 MiB` newly uploaded bytes, capped at `1024` items)
+    /// draining blocking transition uploads rapidly without stalling browser GPU IPC ring buffers.
     pub const TRANSITION_STEP: Self = Self {
-        max_bytes: 8 << 20,
-        max_items: 128,
+        max_bytes: 64 << 20,
+        max_items: 1024,
     };
 }
 
 /// Persistent cursor tracking multi-frame chunked GPU admission of one cooked `World`.
 #[derive(Clone, Debug)]
+struct WorldBudgetUpperBound {
+    payload_bytes: u64,
+    buckets: usize,
+    visible: u64,
+    group_slots: Vec<u32>,
+}
+
 pub struct WorldUploadCursor {
     target_link: Option<Link<asset::World>>,
     next_chunk: usize,
     next_group: usize,
+    budget_verified_resident_bytes: Option<u64>,
+    budget_upper_bound: Option<WorldBudgetUpperBound>,
     slot_ranges: Vec<std::ops::Range<u32>>,
     admitted_groups: Vec<ResidencyKey>,
     last_step_bytes: u64,
@@ -129,6 +138,8 @@ impl WorldUploadCursor {
             target_link,
             next_chunk: 0,
             next_group: 0,
+            budget_verified_resident_bytes: None,
+            budget_upper_bound: None,
             slot_ranges: Vec::with_capacity(cap),
             admitted_groups: Vec::with_capacity(cap),
             last_step_bytes: 0,
@@ -232,7 +243,25 @@ impl<'a> Upload<'a> {
         let pack = self.surfaces.pack();
         let assets = self.surfaces.assets();
         let limits = Limits::portable().with_max_bytes(renderer.max_bytes());
-        precheck_remaining_world_budget(pack, assets, renderer, world, spec, cursor, &limits)?;
+        if cursor.budget_verified_resident_bytes != Some(renderer.resident_bytes()) {
+            let fast_ok = cursor.budget_upper_bound.as_ref().is_some_and(|bound| {
+                let avail = renderer.available_budget();
+                avail.remaining_payload_bytes >= bound.payload_bytes
+                    && avail.remaining_buckets >= bound.buckets
+                    && renderer
+                        .check_world_table_capacity(
+                            &bound.group_slots,
+                            bound.buckets,
+                            bound.visible,
+                        )
+                        .is_ok()
+            });
+            if !fast_ok {
+                cursor.budget_upper_bound = Some(precheck_remaining_world_budget(
+                    pack, assets, renderer, world, spec, cursor, &limits,
+                )?);
+            }
+        }
 
         let (slice_chunks, slice_groups, step_bytes) =
             self.stage_world_slice(renderer, world, spec, cursor, budget);
@@ -254,6 +283,7 @@ impl<'a> Upload<'a> {
         }
 
         commit_world_slice(renderer, spec, cursor, &mat_map, slice_chunks, slice_groups)?;
+        cursor.budget_verified_resident_bytes = Some(renderer.resident_bytes());
 
         if cursor.next_chunk < world.chunks.len() || cursor.next_group < world.prop_groups.len() {
             return Ok(None);
@@ -414,8 +444,39 @@ impl<'a> Upload<'a> {
         skin: usize,
         capacity: u32,
     ) -> Result<ModelId, Error> {
+        self.model_with_resident(model, lod, mask, skin, capacity, None)
+    }
+
+    pub fn model_for_renderer(
+        &mut self,
+        renderer: &crate::Renderer,
+        model: &'a asset::Model,
+        lod: Lod,
+        mask: u64,
+        skin: usize,
+        capacity: u32,
+    ) -> Result<ModelId, Error> {
+        self.model_with_resident(
+            model,
+            lod,
+            mask,
+            skin,
+            capacity,
+            Some(renderer.resident_pages()),
+        )
+    }
+
+    fn model_with_resident(
+        &mut self,
+        model: &'a asset::Model,
+        lod: Lod,
+        mask: u64,
+        skin: usize,
+        capacity: u32,
+        resident_pages: Option<&std::collections::BTreeMap<ResidencyKey, crate::PageId>>,
+    ) -> Result<ModelId, Error> {
         let before = self.surfaces.checkpoint();
-        match self.pool(model, lod, mask, skin, capacity) {
+        match self.pool(model, lod, mask, skin, capacity, resident_pages) {
             Ok(pool) => {
                 let id = ModelId::new(self.pools.len() as u32);
                 self.pools.push(pool);
@@ -435,6 +496,7 @@ impl<'a> Upload<'a> {
         mask: u64,
         skin: usize,
         capacity: u32,
+        resident_pages: Option<&std::collections::BTreeMap<ResidencyKey, crate::PageId>>,
     ) -> Result<Pool<'a>, Error> {
         let mut parts = Vec::new();
         for mesh in model.visible(lod, mask) {
@@ -444,7 +506,7 @@ impl<'a> Upload<'a> {
                     .ok_or(Error::Invalid("model skin"))?;
                 let material = self
                     .surfaces
-                    .tinted_with_resident(link, primitive.tint, None)?;
+                    .tinted_with_resident(link, primitive.tint, resident_pages)?;
                 let data = mesh
                     .buffers
                     .get(usize::from(primitive.vertices))
@@ -645,7 +707,7 @@ fn precheck_remaining_world_budget(
     spec: WorldAdmissionSpec<'_>,
     cursor: &WorldUploadCursor,
     limits: &Limits,
-) -> Result<(), Error> {
+) -> Result<WorldBudgetUpperBound, Error> {
     let graph = pack.graph();
     let mut needed_buckets = 0usize;
     let mut needed_group_slots = Vec::<u32>::new();
@@ -775,7 +837,13 @@ fn precheck_remaining_world_budget(
     if needed_buckets > avail.remaining_buckets {
         return Err(Error::DrawBudget("surface draw buckets"));
     }
-    renderer.check_world_table_capacity(&needed_group_slots, needed_buckets, needed_visible)
+    renderer.check_world_table_capacity(&needed_group_slots, needed_buckets, needed_visible)?;
+    Ok(WorldBudgetUpperBound {
+        payload_bytes: needed_payload,
+        buckets: needed_buckets,
+        visible: needed_visible,
+        group_slots: needed_group_slots,
+    })
 }
 
 fn material_casts_shadow(pack: &Pack, assets: &Assets, mat_link: Link<asset::Material>) -> bool {

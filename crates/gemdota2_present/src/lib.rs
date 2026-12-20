@@ -167,7 +167,7 @@ pub(crate) struct GpuScene {
     overlay_atlas_generation: u64,
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
-    uploaded_overlay_pages: usize,
+    uploaded_overlay_slots: BTreeSet<usize>,
     #[cfg(feature = "snapshot")]
     signature: Option<capture::SceneSignature>,
     #[cfg(feature = "snapshot")]
@@ -177,6 +177,7 @@ pub(crate) struct GpuScene {
 }
 
 struct PreparedRender {
+    at: Instant,
     prepared: gemdota2_client::PreparedFrame,
     dispatch_outcome: LiveDispatchOutcome,
     #[cfg(feature = "snapshot")]
@@ -200,6 +201,7 @@ pub struct Presenter {
     anim_program_rebuilds: u64,
     actors_capped: u64,
     last_logged_unplanned_templates: u64,
+    match_steady_frames: u32,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
     #[cfg(feature = "snapshot")]
@@ -230,6 +232,7 @@ impl Presenter {
             anim_program_rebuilds: 0,
             actors_capped: 0,
             last_logged_unplanned_templates: 0,
+            match_steady_frames: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
             #[cfg(feature = "snapshot")]
@@ -1202,7 +1205,9 @@ impl Presenter {
                 cached.had_live_particles = false;
                 cached.last_anim_program_key = None;
                 cached.last_failed_anim_key = None;
-                cached.uploaded_overlay_pages = cached.base_overlay_pages;
+                cached
+                    .uploaded_overlay_slots
+                    .retain(|&idx| idx < cached.base_overlay_pages);
                 cached.last_synced_revision = self.client.scene_revision();
                 cached.last_synced_assets = self
                     .client
@@ -1242,7 +1247,7 @@ impl Presenter {
         #[cfg(feature = "snapshot")]
         if let Some(sig) = cached_sig {
             built.signature = Some(sig);
-            built.base_overlay_pages = built.uploaded_overlay_pages;
+            built.base_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
             built.initial_overlay_fallbacks = init_overlay_fallbacks;
             built.initial_particle_failures = init_particle_failures;
         }
@@ -1318,7 +1323,13 @@ impl Presenter {
             true
         };
         let mut reset_client_gpu_state = false;
-        let mut frame_budget = if pending_transition.is_some() || holding_live_match {
+        let mut frame_budget = if let Some(target) = pending_transition {
+            if target.shards_ready {
+                TransitionBudget::TRANSITION_FINISH
+            } else {
+                TransitionBudget::TRANSITION_STEP
+            }
+        } else if holding_live_match {
             TransitionBudget::TRANSITION_STEP
         } else {
             TransitionBudget::UNBOUNDED
@@ -1392,7 +1403,10 @@ impl Presenter {
         // start pre-warming rigs, overlay pages, actor models, world chunks, and particles as
         // soon as each closure arrives, sharing one per-frame `TransitionBudget`.
         if let Some(target) = self.client.pending_transition_target() {
-            let rigs_done = self.client.prewarm_transition_rigs(6);
+            // Overlap match-only GPU shader/pipeline compilation behind background asset decoding
+            // while the transition barrier is up (zero cost on Cold Boot -> Main Menu).
+            render_device.warm_match_pipelines();
+            let rigs_done = self.client.prewarm_transition_rigs(64);
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                 particle_upload_failures: &mut self.particle_upload_failures,
@@ -1452,9 +1466,8 @@ impl Presenter {
             let scene = self.scene.as_ref().expect("scene built above");
             let has_frame = self.client.session().snapshot(at).frame.is_some();
             let shards_ready = self.client.live_match_shards_ready();
-            let overlays_ready = scene.overlay_page_generation
-                == self.client.overlay_page_generation()
-                && scene.uploaded_overlay_pages >= self.client.overlay_page_entries().len();
+            let overlays_ready =
+                scene.overlay_page_generation == self.client.overlay_page_generation();
             let world_ready =
                 scene.world_admitted || scene.failed_world || target_match_world.is_none();
             let mut actors_ready = true;
@@ -1475,49 +1488,6 @@ impl Presenter {
                     && actors_ready,
             );
         }
-        // Release GPU/rig bulk CPU arenas right after steady upload completes (Wave P4)
-        // so Texture / WorldChunk / Model / SourceModel payloads are not duplicated in CPU RAM.
-        let release_candidates: Vec<gemdota2_assets::BucketId> = {
-            let app = self.client.session().app();
-            let scene_world_admitted = self.scene.as_ref().is_some_and(|s| s.world_admitted);
-            let match_steady_ready = in_match
-                && self.client.pending_transition_target().is_none()
-                && self.client.is_live_match_gpu_ready()
-                && scene_world_admitted;
-            if match_steady_ready
-                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
-            {
-                pack.buckets()
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, spec)| {
-                        let bid = gemdota2_assets::BucketId(i as u16);
-                        let is_match_3d = matches!(
-                            spec.role,
-                            gemdota2_assets::BucketRole::MatchCore
-                                | gemdota2_assets::BucketRole::MapCommon
-                                | gemdota2_assets::BucketRole::MapDemo
-                                | gemdota2_assets::BucketRole::MapDota
-                                | gemdota2_assets::BucketRole::UnitsCommon
-                                | gemdota2_assets::BucketRole::UnitsLane
-                                | gemdota2_assets::BucketRole::UnitsNeutrals
-                                | gemdota2_assets::BucketRole::UnitsRoshan
-                                | gemdota2_assets::BucketRole::UnitsExtras
-                                | gemdota2_assets::BucketRole::Hero
-                        );
-                        (is_match_3d
-                            && assets.is_bucket_ready(bid)
-                            && !assets.is_bucket_blob_released(bid))
-                        .then_some(bid)
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        };
-        if !release_candidates.is_empty() {
-            let _ = self.client.release_uploaded_blobs(at, release_candidates);
-        }
         let unplanned = self.client.unplanned_reactive_templates();
         if unplanned > self.last_logged_unplanned_templates {
             tracing::warn!(
@@ -1535,51 +1505,55 @@ impl Presenter {
             return Ok(None);
         };
         let scene = self.scene.as_mut().expect("scene rebuilt above");
-        // Ensure every overlay page referenced by this frame's active UI quads/masks is uploaded
-        // (covers newly discovered pages on first HUD/Menu bind without stalling background loads).
-        let max_needed_page = prepared
-            .draw
-            .overlay
-            .quads
-            .iter()
-            .chain(prepared.draw.world_overlay.quads.iter())
-            .chain(
-                prepared
-                    .draw
-                    .overlay
-                    .offscreen
-                    .blur
-                    .iter()
-                    .flat_map(|b| b.quads.iter()),
-            )
-            .flat_map(|q| {
-                [
-                    q.page.map(|p| p.get() as usize),
-                    q.opacity_mask.map(|m| m.page.get() as usize),
-                ]
-            })
-            .flatten()
-            .max();
-        if let Some(max_page) = max_needed_page
-            && scene.has_overlay
-            && (scene.overlay_page_generation != self.client.overlay_page_generation()
-                || max_page >= scene.uploaded_overlay_pages)
-        {
-            let app = self.client.session().app();
-            let mut counters = ResidencyCounters {
-                overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
-                particle_upload_failures: &mut self.particle_upload_failures,
-                residency_failures: &mut self.residency_failures,
-            };
-            let mut active_budget = TransitionBudget::UNBOUNDED;
-            let _ = scene.upload_pending_overlay_pages_until(
-                &self.client,
-                app.pack(),
-                app.assets(),
-                Some(max_page + 1),
-                &mut active_budget,
-                &mut counters,
-            )?;
+        // Sparsely upload ONLY the static overlay pages actually referenced by this frame's
+        // drawn quads/masks/blur regions (avoiding ~1,400 eager GPU texture & bind-group creates
+        // for off-screen heroes, abilities, and closed shop items while keeping 0 pop-in).
+        if scene.has_overlay {
+            scene.sync_overlay_generation(&self.client);
+            let mut needed_pages: Vec<usize> = Vec::new();
+            let base = OVERLAY_STATIC_PAGE_BASE as usize;
+            for q in prepared
+                .draw
+                .overlay
+                .quads
+                .iter()
+                .chain(prepared.draw.world_overlay.quads.iter())
+                .chain(
+                    prepared
+                        .draw
+                        .overlay
+                        .offscreen
+                        .blur
+                        .iter()
+                        .flat_map(|b| b.quads.iter()),
+                )
+            {
+                for opt in [q.page, q.opacity_mask.map(|m| m.page)] {
+                    if let Some(p) = opt {
+                        let idx = p.get() as usize;
+                        if idx >= base && !scene.uploaded_overlay_slots.contains(&idx) {
+                            needed_pages.push(idx);
+                        }
+                    }
+                }
+            }
+            if !needed_pages.is_empty() {
+                needed_pages.sort_unstable();
+                needed_pages.dedup();
+                let app = self.client.session().app();
+                let mut counters = ResidencyCounters {
+                    overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                    particle_upload_failures: &mut self.particle_upload_failures,
+                    residency_failures: &mut self.residency_failures,
+                };
+                scene.upload_overlay_slots(
+                    &self.client,
+                    app.pack(),
+                    app.assets(),
+                    &needed_pages,
+                    &mut counters,
+                )?;
+            }
         }
         let offscreen_mutated_buckets = scene.admit_offscreen_resources(
             &self.client,
@@ -2005,6 +1979,7 @@ impl Presenter {
             .renderer
             .set_point_lights(&prepared.draw.point_lights)?;
         Ok(Some(PreparedRender {
+            at,
             prepared,
             dispatch_outcome,
             #[cfg(feature = "snapshot")]
@@ -2058,6 +2033,126 @@ impl Presenter {
         if !ready.dispatch_outcome.finished.is_empty() {
             self.client
                 .retire_finished_effects(&ready.dispatch_outcome.finished);
+        }
+        // Release GPU/rig bulk CPU arenas strictly AFTER build_draw_frame, overlay uploads,
+        // offscreen admission, and rendering have completed (Wave P4), keeping deferred
+        // UnitsNeutrals / UnitsExtras buckets intact until their rigs spawn.
+        let in_match = matches!(
+            self.client.phase(),
+            Phase::Starting | Phase::Playing | Phase::Ended(_)
+        );
+        let scene_ready_for_release = self.scene.as_ref().is_some_and(|s| {
+            s.world_admitted
+                && s.world_upload_cursor.is_none()
+                && (!s.has_overlay
+                    || s.overlay_page_generation == self.client.overlay_page_generation())
+                && self
+                    .client
+                    .particle_texture_links()
+                    .iter()
+                    .all(|l| s.particle_pages.contains_key(l) || s.failed_particles.contains(l))
+        });
+        let match_steady_ready = in_match
+            && self.client.pending_transition_target().is_none()
+            && self.client.is_live_match_gpu_ready()
+            && scene_ready_for_release;
+        if match_steady_ready {
+            self.match_steady_frames = self.match_steady_frames.saturating_add(1);
+        } else {
+            self.match_steady_frames = 0;
+        }
+        // Defer bulk blob release past the transition commit frame (`match_steady_frames >= 2`)
+        // so first-frame commit latency stays flat while steady CPU RAM still drops immediately
+        // after match entry.
+        let release_candidates: Vec<gemdota2_assets::BucketId> = if self.match_steady_frames >= 2 {
+            let app = self.client.session().app();
+            if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
+                pack.buckets()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, spec)| {
+                        let bid = gemdota2_assets::BucketId(i as u16);
+                        let is_uploaded_match_3d = matches!(
+                            spec.role,
+                            gemdota2_assets::BucketRole::MatchCore
+                                | gemdota2_assets::BucketRole::MapCommon
+                                | gemdota2_assets::BucketRole::MapDemo
+                                | gemdota2_assets::BucketRole::MapDota
+                                | gemdota2_assets::BucketRole::UnitsCommon
+                                | gemdota2_assets::BucketRole::UnitsRoshan
+                                | gemdota2_assets::BucketRole::Hero
+                        );
+                        (is_uploaded_match_3d
+                            && assets.is_bucket_ready(bid)
+                            && !assets.is_bucket_blob_released(bid))
+                        .then_some(bid)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        if !release_candidates.is_empty() {
+            // Upload any still-deferred static overlay pages backed by `release_candidates`
+            // buckets in bounded batches (<= 32/frame) BEFORE dropping those buckets' CPU blobs,
+            // releasing every bucket whose overlay pages are already GPU-resident immediately.
+            let mut blocked_buckets: BTreeSet<gemdota2_assets::BucketId> = BTreeSet::new();
+            if let Some(scene) = self.scene.as_mut().filter(|s| s.has_overlay) {
+                let candidate_set: BTreeSet<gemdota2_assets::BucketId> =
+                    release_candidates.iter().copied().collect();
+                let mut flush_slots: Vec<usize> = Vec::new();
+                let app = self.client.session().app();
+                if let Some(pack) = app.pack() {
+                    let base = OVERLAY_STATIC_PAGE_BASE as usize;
+                    for (idx, entry) in self
+                        .client
+                        .overlay_page_entries()
+                        .iter()
+                        .enumerate()
+                        .skip(base)
+                    {
+                        if scene.uploaded_overlay_slots.contains(&idx) {
+                            continue;
+                        }
+                        if let OverlayPageSource::Pack(link) = entry
+                            && let Some(key) = pack.key(*link)
+                            && let Some(req) = pack.request(key, gemdota2_assets::Epoch::new(1))
+                            && candidate_set.contains(&req.bucket())
+                        {
+                            if flush_slots.len() < 32 {
+                                flush_slots.push(idx);
+                            } else {
+                                blocked_buckets.insert(req.bucket());
+                            }
+                        }
+                    }
+                    if !flush_slots.is_empty() {
+                        let mut counters = ResidencyCounters {
+                            overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                            particle_upload_failures: &mut self.particle_upload_failures,
+                            residency_failures: &mut self.residency_failures,
+                        };
+                        let _ = scene.upload_overlay_slots(
+                            &self.client,
+                            Some(pack),
+                            app.assets(),
+                            &flush_slots,
+                            &mut counters,
+                        );
+                    }
+                }
+            }
+            let ready_to_release: Vec<gemdota2_assets::BucketId> = release_candidates
+                .into_iter()
+                .filter(|bid| !blocked_buckets.contains(bid))
+                .collect();
+            if !ready_to_release.is_empty() {
+                let _ = self
+                    .client
+                    .release_uploaded_blobs(ready.at, ready_to_release);
+            }
         }
         #[cfg(feature = "snapshot")]
         {
@@ -2169,8 +2264,13 @@ impl TransitionBudget {
     };
 
     const TRANSITION_STEP: Self = Self {
-        remaining_bytes: 8 << 20,
-        remaining_items: 160,
+        remaining_bytes: 96 << 20,
+        remaining_items: 2048,
+    };
+
+    const TRANSITION_FINISH: Self = Self {
+        remaining_bytes: 160 << 20,
+        remaining_items: 4096,
     };
 
     fn exhausted(&self) -> bool {
@@ -2263,7 +2363,7 @@ impl GpuScene {
             overlay_atlas_generation: 0,
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
-            uploaded_overlay_pages: 0,
+            uploaded_overlay_slots: BTreeSet::new(),
             #[cfg(feature = "snapshot")]
             signature: None,
             #[cfg(feature = "snapshot")]
@@ -2308,7 +2408,8 @@ impl GpuScene {
         let capacity = actor_pool_capacity(is_hero);
         let mut upload = Upload::new(pack, assets, staging_bytes);
         if upload
-            .model(
+            .model_for_renderer(
+                &self.renderer,
                 model,
                 lod,
                 model.default_mask,
@@ -2388,7 +2489,7 @@ impl GpuScene {
                 self.renderer
                     .ensure_overlay(&glyph_atlas, gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY)?;
                 self.has_overlay = true;
-                self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
+                self.uploaded_overlay_slots.clear();
                 self.overlay_page_generation = client.overlay_page_generation();
                 self.overlay_atlas_generation = client.overlay_atlas_generation();
                 enabled = true;
@@ -2528,10 +2629,10 @@ impl GpuScene {
         let app = client.session().app();
         let (pack_opt, assets_opt) = (app.pack(), app.assets());
 
-        // 2. Append newly registered static/owned overlay pages within `budget` (P1-4, T12).
+        // 2. Sync overlay page generation; individual static overlay pages upload sparsely on
+        // demand right before `draw()` for the exact quads rendered on each frame.
         if self.has_overlay {
-            let _ =
-                self.upload_pending_overlay_pages(client, pack_opt, assets_opt, budget, counters)?;
+            self.sync_overlay_generation(client);
         }
 
         let (Some(pack), Some(assets)) = (pack_opt, assets_opt) else {
@@ -2653,45 +2754,34 @@ impl GpuScene {
         Ok(outcome)
     }
 
-    fn upload_pending_overlay_pages(
-        &mut self,
-        client: &Client,
-        pack_opt: Option<&Pack>,
-        assets_opt: Option<&Assets>,
-        budget: &mut TransitionBudget,
-        counters: &mut ResidencyCounters<'_>,
-    ) -> Result<bool, PresentError> {
-        self.upload_pending_overlay_pages_until(
-            client, pack_opt, assets_opt, None, budget, counters,
-        )
-    }
-
-    fn upload_pending_overlay_pages_until(
-        &mut self,
-        client: &Client,
-        pack_opt: Option<&Pack>,
-        assets_opt: Option<&Assets>,
-        stop_at: Option<usize>,
-        budget: &mut TransitionBudget,
-        counters: &mut ResidencyCounters<'_>,
-    ) -> Result<bool, PresentError> {
+    fn sync_overlay_generation(&mut self, client: &Client) {
         let generation = client.overlay_page_generation();
         if self.overlay_page_generation != generation {
             self.renderer.reset_overlay_static_pages();
-            self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
+            self.uploaded_overlay_slots.clear();
             self.overlay_page_generation = generation;
         }
+    }
+
+    fn upload_overlay_slots(
+        &mut self,
+        client: &Client,
+        pack_opt: Option<&Pack>,
+        assets_opt: Option<&Assets>,
+        slots: &[usize],
+        counters: &mut ResidencyCounters<'_>,
+    ) -> Result<(), PresentError> {
+        self.sync_overlay_generation(client);
         let entries = client.overlay_page_entries();
-        let target_len = stop_at.map_or(entries.len(), |n| n.min(entries.len()));
-        if target_len <= self.uploaded_overlay_pages {
-            return Ok(self.uploaded_overlay_pages >= entries.len());
-        }
         let keys = client.overlay_page_keys();
-        for (idx, entry) in entries[..target_len]
-            .iter()
-            .enumerate()
-            .skip(self.uploaded_overlay_pages)
-        {
+        for &idx in slots {
+            if idx < OVERLAY_STATIC_PAGE_BASE as usize
+                || idx >= entries.len()
+                || self.uploaded_overlay_slots.contains(&idx)
+            {
+                continue;
+            }
+            let entry = &entries[idx];
             let (cache_key, meta) = match entry {
                 OverlayPageSource::Pack(link) => {
                     pack_opt
@@ -2715,17 +2805,10 @@ impl GpuScene {
                 ),
                 OverlayPageSource::GlyphAtlas | OverlayPageSource::Dynamic(_) => (None, None),
             };
-            let is_cached = cache_key
-                .zip(meta)
-                .is_some_and(|(k, m)| self.renderer.has_cached_overlay_page(k, m));
-            if !is_cached && budget.exhausted() {
-                return Ok(false);
-            }
-            let mut uploaded_bytes = 0u64;
             let fallbacks = &mut *counters.overlay_upload_fallbacks;
-            let added = match self
+            match self
                 .renderer
-                .add_overlay_page_cached_lazy(cache_key, meta, || {
+                .set_overlay_page_cached_lazy(idx, cache_key, meta, || {
                     let (page, _) = stage_overlay_page(
                         entry,
                         keys.get(idx).copied(),
@@ -2733,33 +2816,25 @@ impl GpuScene {
                         assets_opt,
                         fallbacks,
                     );
-                    uploaded_bytes = page.data.len() as u64;
                     page
                 }) {
-                Ok((id, cache_hit)) => {
-                    if !cache_hit {
-                        budget.charge(uploaded_bytes.max(1), 1);
-                    }
-                    id
-                }
+                Ok(_) => {}
                 Err(err) if is_recoverable_residency_error(&err) => {
                     *counters.overlay_upload_fallbacks =
                         counters.overlay_upload_fallbacks.saturating_add(1);
                     *counters.residency_failures = counters.residency_failures.saturating_add(1);
-                    budget.charge(4, 1);
-                    self.renderer.add_overlay_page_placeholder()?
+                    self.renderer.set_overlay_page_placeholder_at(idx)?;
                 }
                 Err(err) => return Err(err.into()),
-            };
-            debug_assert_eq!(added.get() as usize, self.uploaded_overlay_pages);
-            self.uploaded_overlay_pages += 1;
+            }
+            self.uploaded_overlay_slots.insert(idx);
         }
-        Ok(self.uploaded_overlay_pages >= entries.len())
+        Ok(())
     }
 
     /// Execute one bounded pipelined GPU staging step for a pending local-match transition
-    /// sharing one `TransitionBudget` across overlay pages, pre-admitted actor models, world
-    /// chunks, and particle textures (P1-4). Returns `(all_done, overlay_enabled, mutated_3d)`.
+    /// sharing one `TransitionBudget` across pre-admitted actor models, world chunks, and
+    /// particle textures (P1-4). Returns `(all_done, overlay_enabled, mutated_3d)`.
     fn admit_transition_gpu_step(
         &mut self,
         client: &Client,
@@ -2771,11 +2846,14 @@ impl GpuScene {
         let mut mutated_3d = false;
         let app = client.session().app();
         let (pack_opt, assets_opt) = (app.pack(), app.assets());
-        let overlays_done = if self.has_overlay {
-            self.upload_pending_overlay_pages(client, pack_opt, assets_opt, budget, counters)?
-        } else {
-            true
-        };
+        if self.has_overlay {
+            self.sync_overlay_generation(client);
+            let initial_hud_pages = client.hud_initial_overlay_pages();
+            if !initial_hud_pages.is_empty() {
+                self.upload_overlay_slots(client, pack_opt, assets_opt, initial_hud_pages, counters)?;
+            }
+        }
+        let overlays_done = true;
 
         let (Some(pack), Some(assets)) = (pack_opt, assets_opt) else {
             return Ok((overlays_done, overlay_enabled, mutated_3d));
@@ -2784,7 +2862,42 @@ impl GpuScene {
         self.pack_graph = Some(graph);
         let desc = app.boot_descriptor();
 
-        // 1. Pre-admit planned actor & wearable models while Waiting (P1-4).
+        // 1. Bounded chunked world admission FIRST, reserving headroom for ready actors so
+        //    world staging never starves hero/unit models onto a single giant WebGPU IPC burst
+        //    on the commit frame.
+        let has_ready_actors = client.cast().ordered_rigs().any(|(_, rig)| {
+            !self.actor_models.contains_key(&(rig.model, rig.skin))
+                && !self.failed_actors.contains(&(rig.model, rig.skin))
+        });
+        let was_world_admitted = self.world_admitted;
+        let world_cap = if has_ready_actors {
+            budget.remaining_bytes.min(64 << 20)
+        } else {
+            budget.remaining_bytes
+        };
+        let mut world_step_budget = TransitionBudget {
+            remaining_bytes: world_cap,
+            remaining_items: budget.remaining_items,
+        };
+        let (world_done, world_mutated) = self.admit_target_world(
+            pack,
+            assets,
+            desc,
+            Some(target_map),
+            &mut world_step_budget,
+            counters,
+        )?;
+        let world_used_bytes = world_cap.saturating_sub(world_step_budget.remaining_bytes);
+        let world_used_items = budget
+            .remaining_items
+            .saturating_sub(world_step_budget.remaining_items);
+        budget.charge(world_used_bytes, world_used_items);
+        mutated_3d |= world_mutated;
+        if !was_world_admitted && self.world_admitted {
+            self.renderer.flush_completed_world();
+        }
+
+        // 2. Pre-admit planned actor & wearable models while Waiting (P1-4).
         let mut actors_done = true;
         for (_tpl, rig) in client.cast().ordered_rigs() {
             let needs_base = !self.actor_models.contains_key(&(rig.model, rig.skin))
@@ -2840,11 +2953,6 @@ impl GpuScene {
             }
         }
 
-        // 2. Bounded chunked world admission via unified `admit_target_world`.
-        let (world_done, world_mutated) =
-            self.admit_target_world(pack, assets, desc, Some(target_map), budget, counters)?;
-        mutated_3d |= world_mutated;
-
         // 3. Bounded particle sprite texture admission within the same frame budget.
         let mut particles_done = true;
         for &link in client.particle_texture_links() {
@@ -2872,14 +2980,9 @@ impl GpuScene {
             }
         }
 
-        if mutated_3d {
-            self.renderer.prepare()?;
-        }
-        Ok((
-            overlays_done && actors_done && world_done && particles_done && !self.failed_world,
-            overlay_enabled,
-            mutated_3d,
-        ))
+        let all_done =
+            overlays_done && actors_done && world_done && particles_done && !self.failed_world;
+        Ok((all_done, overlay_enabled, mutated_3d))
     }
 
     fn admit_particle_texture(

@@ -313,36 +313,44 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
     throw new Error(`scenario ${{scenario}} never committed to Phase::Playing (status=${{client.pack_status()}})`);
 }}
 
+async function initSharedWasm() {{
+    const mod = await WebAssembly.compileStreaming(fetch("/pkg/gemdota2_web_bg.wasm"));
+    await init({{ module_or_path: mod }});
+    return mod;
+}}
+
 async function runWarmup() {{
-    await init();
+    const wasmModule = await initSharedWasm();
     const sim = {{ ms: 0 }};
     const client = WebClient.open_menu(0n);
     await client.attach_canvas(canvas);
     client.resize(1280, 720);
-    const loader = await loadWebPack(client, "/pack", null, 4, {{ transcodeLz4: true }});
+    const loader = await loadWebPack(client, "/pack", null, 4, {{ transcodeLz4: true, wasmModule }});
     await waitForReadyMenu(client, loader, sim);
     sim.ms += 16;
     client.present(toMicros(sim.ms));
 
-    // Warm Demo (Shadow Fiend) blobs into OPFS.
+    // Warm Demo (Shadow Fiend) blobs + prefetch buckets into OPFS.
     const tDemo = performance.now();
     sim.ms += 16;
     client.launch_demo("nevermore", toMicros(sim.ms));
     await stepFramesUntilPlaying(client, loader, sim, tDemo, performance.now() - tDemo);
+    await loader.drainAll();
     await loader.flushOpfs();
     loader.close();
 
-    // Warm Full 5v5 10-Hero All Pick blobs into OPFS on a fresh client.
+    // Warm Full 5v5 10-Hero All Pick blobs + prefetch buckets into OPFS on a fresh client.
     const sim2 = {{ ms: 0 }};
     const client2 = WebClient.open_menu(0n);
     await client2.attach_canvas(canvas);
     client2.resize(1280, 720);
-    const loader2 = await loadWebPack(client2, "/pack", null, 4, {{ transcodeLz4: true }});
+    const loader2 = await loadWebPack(client2, "/pack", null, 4, {{ transcodeLz4: true, wasmModule }});
     await waitForReadyMenu(client2, loader2, sim2);
     const tAp = performance.now();
     sim2.ms += 16;
     client2.launch_practice(ALL_PICK_HEROES, toMicros(sim2.ms));
     await stepFramesUntilPlaying(client2, loader2, sim2, tAp, performance.now() - tAp);
+    await loader2.drainAll();
     await loader2.flushOpfs();
     loader2.close();
     return {{ ok: true, warmed: true }};
@@ -350,12 +358,20 @@ async function runWarmup() {{
 
 async function runBootToMenu() {{
     const t0 = performance.now();
-    await init();
+    const currentPromise = fetch("/pack/current.json", {{ cache: "no-cache" }}).then(r => {{
+        if (!r.ok) throw new Error(`current.json HTTP ${{r.status}}`);
+        return r.text();
+    }});
+    const wasmModule = await initSharedWasm();
     const sim = {{ ms: 0 }};
     const client = WebClient.open_menu(0n);
     await client.attach_canvas(canvas);
     client.resize(1280, 720);
-    const loader = await loadWebPack(client, "/pack", null, 4, {{ transcodeLz4: true }});
+    const loader = await loadWebPack(client, "/pack", null, 4, {{
+        transcodeLz4: true,
+        wasmModule,
+        prefetchedCurrent: currentPromise,
+    }});
     await waitForReadyMenu(client, loader, sim);
     const readyMs = performance.now() - t0;
     const f0 = performance.now();
@@ -384,12 +400,12 @@ async function runBootToMenu() {{
 }}
 
 async function runTransition(kind) {{
-    await init();
+    const wasmModule = await initSharedWasm();
     const sim = {{ ms: 0 }};
     const client = WebClient.open_menu(0n);
     await client.attach_canvas(canvas);
     client.resize(1280, 720);
-    const loader = await loadWebPack(client, "/pack", null, 4, {{ transcodeLz4: true }});
+    const loader = await loadWebPack(client, "/pack", null, 4, {{ transcodeLz4: true, wasmModule }});
     await waitForReadyMenu(client, loader, sim);
     for (let i = 0; i < 2; i++) {{
         sim.ms += 16;
@@ -563,6 +579,7 @@ async function runWorkerPoolTests() {{
     clientCancel.launch_demo("lina", toMicros(simC.ms));
     const tLina = performance.now();
     await stepFramesUntilPlaying(clientCancel, cancelLoader, simC, tLina, 0);
+    await cancelLoader.drainAll();
     // Return cleanly to Offline while keeping shared Demo buckets resident in Assets,
     // so launching `nevermore` requests ONLY `hero_nevermore`!
     simC.ms += 16;

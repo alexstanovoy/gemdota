@@ -16,11 +16,14 @@ const CACHE_NAME = "gd2-v13-blobs";
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 503]);
 
 let initPromise = null;
+let sharedWasmModule = null;
 let opfsBlobsDir = null;
 let useOpfsSync = false;
 let cacheApi = null;
 
 const activeControllers = new Map();
+const jobQueue = [];
+let pumpingJobQueue = false;
 const bgPersistQueue = [];
 let bgPersistBytes = 0;
 const bgFlushWaiters = [];
@@ -79,7 +82,11 @@ function sleepAbortable(ms, signal) {
 function ensureInit() {
     if (!initPromise) {
         initPromise = (async () => {
-            await init();
+            if (sharedWasmModule) {
+                await init({ module_or_path: sharedWasmModule });
+            } else {
+                await init();
+            }
             try {
                 if (
                     typeof navigator !== "undefined" &&
@@ -254,7 +261,12 @@ function resolveBgFlushWaitersIfIdle() {
 // P1-4: Persist/transcode lazily AFTER posting decoded result to main thread so cold
 // transitions never stall on OPFS fsync or LZ4 compression.
 function scheduleBgPersist() {
-    if (bgDraining || activeForegroundJobs > 0 || bgPersistQueue.length === 0) {
+    if (
+        bgDraining ||
+        activeForegroundJobs > 0 ||
+        jobQueue.length > 0 ||
+        bgPersistQueue.length === 0
+    ) {
         resolveBgFlushWaitersIfIdle();
         return;
     }
@@ -672,12 +684,55 @@ async function processJob(job) {
     }
 }
 
+function enqueueWorkerJob(job) {
+    jobQueue.push(job);
+    if (pumpingJobQueue) return;
+    pumpingJobQueue = true;
+    (async () => {
+        try {
+            while (jobQueue.length > 0) {
+                const next = jobQueue.shift();
+                if (!next) break;
+                try {
+                    await processJob(next);
+                } catch (err) {
+                    const fatal = isWasmTrap(err);
+                    postFail(next, err, { rejected: !fatal, fatalWorker: fatal });
+                }
+            }
+        } finally {
+            pumpingJobQueue = false;
+            if (jobQueue.length > 0) {
+                const next = jobQueue.shift();
+                if (next) enqueueWorkerJob(next);
+            } else {
+                scheduleBgPersist();
+            }
+        }
+    })();
+}
+
 self.addEventListener("message", event => {
     const msg = event.data;
     if (!msg) return;
+    if (msg.type === "init") {
+        if (msg.wasm_module && !sharedWasmModule) {
+            sharedWasmModule = msg.wasm_module;
+        }
+        ensureInit().catch(() => {});
+        return;
+    }
     if (msg.type === "cancel") {
         const ctrl = activeControllers.get(msg.job_id);
-        if (ctrl) ctrl.abort();
+        if (ctrl) {
+            ctrl.abort();
+            return;
+        }
+        const idx = jobQueue.findIndex(j => j.job_id === msg.job_id);
+        if (idx >= 0) {
+            const [removed] = jobQueue.splice(idx, 1);
+            postCancelled(removed);
+        }
         return;
     }
     if (msg.type === "gc") {
@@ -695,8 +750,5 @@ self.addEventListener("message", event => {
         scheduleBgPersist();
         return;
     }
-    processJob(msg).catch(err => {
-        const fatal = isWasmTrap(err);
-        postFail(msg, err, { rejected: !fatal, fatalWorker: fatal });
-    });
+    enqueueWorkerJob(msg);
 });

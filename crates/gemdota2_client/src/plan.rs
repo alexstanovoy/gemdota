@@ -107,22 +107,137 @@ impl CachedShardPlan {
     }
 
     pub(crate) fn contains_blocking_ordinal(&self, ordinal: usize) -> bool {
-        self.blocking
-            .binary_search_by_key(&ordinal, |r| r.ordinal())
-            .is_ok()
+        self.blocking.iter().any(|r| r.ordinal() == ordinal)
     }
+}
+
+/// Exact `t = 0:00` initial match unit templates derived strictly from `dotaoss_core::map_of`
+/// (heroes, active map structures/objectives, couriers, wards, base lane creeps, Roshan, and
+/// Hero Demo target dummy). Late-spawning variants (neutral camps at 1:00, flagbearers at 2:00,
+/// siege creeps at 5:00, super/mega creeps) remain in `all_planned_templates` and hydrate on demand
+/// without blocking match launch.
+fn initial_spawn_templates_for_map(map_id: MapId, heroes: &[HeroId]) -> BTreeSet<String> {
+    use dotaoss_proto::Team;
+    let mut names = BTreeSet::new();
+    let map = dotaoss_core::map_of(map_id);
+    for &(lane, tier, _) in map.radiant_towers {
+        if let Some(key) = dotaoss_core::tower_key(Team::Radiant, lane, tier) {
+            names.insert(key.to_owned());
+        }
+    }
+    for &(lane, tier, _) in map.dire_towers {
+        if let Some(key) = dotaoss_core::tower_key(Team::Dire, lane, tier) {
+            names.insert(key.to_owned());
+        }
+    }
+    for &(lane, ranged, _) in map.barracks[0] {
+        if let Some(key) = dotaoss_core::barracks_key(Team::Radiant, lane, ranged) {
+            names.insert(key.to_owned());
+        }
+    }
+    for &(lane, ranged, _) in map.barracks[1] {
+        if let Some(key) = dotaoss_core::barracks_key(Team::Dire, lane, ranged) {
+            names.insert(key.to_owned());
+        }
+    }
+    let insert_teams = |out: &mut BTreeSet<String>, def: &dotaoss_core::UnitDef, teams: &[Team]| {
+        for &team in teams {
+            if let Some(key) = dotaoss_core::template_key(def, team) {
+                out.insert(key.to_owned());
+            }
+        }
+    };
+    if map.ancients[0].is_some() {
+        insert_teams(&mut names, &dotaoss_core::RADIANT_ANCIENT, &[Team::Radiant]);
+    }
+    if map.ancients[1].is_some() {
+        insert_teams(&mut names, &dotaoss_core::DIRE_ANCIENT, &[Team::Dire]);
+    }
+    insert_teams(&mut names, &dotaoss_core::FOUNTAIN, &[Team::Radiant]);
+    insert_teams(&mut names, &dotaoss_core::DIRE_FOUNTAIN, &[Team::Dire]);
+    if !map.fillers[0].is_empty() {
+        insert_teams(&mut names, &dotaoss_core::FILLER, &[Team::Radiant]);
+    }
+    if !map.fillers[1].is_empty() {
+        insert_teams(&mut names, &dotaoss_core::FILLER, &[Team::Dire]);
+    }
+    let both_sides = [Team::Radiant, Team::Dire];
+    if map.lanes > 0 {
+        for def in [&dotaoss_core::MELEE_CREEP, &dotaoss_core::RANGED_CREEP] {
+            insert_teams(&mut names, def, &both_sides);
+        }
+    }
+    for lair in map.lairs {
+        names.insert(lair.neutral.neutral().unit.to_owned());
+    }
+    if !map.outposts.is_empty() {
+        insert_teams(
+            &mut names,
+            &dotaoss_core::OUTPOST,
+            &[Team::Radiant, Team::Dire, Team::Neutral],
+        );
+    }
+    if !map.watchers.is_empty() {
+        insert_teams(
+            &mut names,
+            &dotaoss_core::WATCHER,
+            &[Team::Radiant, Team::Dire, Team::Neutral],
+        );
+    }
+    if !map.shrines.is_empty() {
+        insert_teams(
+            &mut names,
+            &dotaoss_core::SHRINE,
+            &[Team::Radiant, Team::Dire, Team::Neutral],
+        );
+    }
+    if !map.lotus_pools.is_empty() {
+        insert_teams(&mut names, &dotaoss_core::LOTUS_POOL, &[Team::Neutral]);
+    }
+    if !map.twin_gates.is_empty() {
+        insert_teams(&mut names, &dotaoss_core::TWIN_GATE, &[Team::Neutral]);
+    }
+    for def in [
+        &dotaoss_core::COURIER,
+        &dotaoss_core::OBSERVER_WARD,
+        &dotaoss_core::SENTRY_WARD,
+    ] {
+        insert_teams(&mut names, def, &both_sides);
+    }
+    if map_id == dotaoss_core::DEMO_ID {
+        insert_teams(
+            &mut names,
+            &dotaoss_core::TARGET_DUMMY,
+            &[Team::Dire, Team::Neutral],
+        );
+    }
+    for &hero in heroes {
+        if let Some(def) = dotaoss_core::hero_def(hero) {
+            names.insert(def.key.to_owned());
+        }
+    }
+    names
 }
 
 /// Derive the spawnable template keys for `map_id` and picked `heroes` directly from the
 /// cooked manifest (`pack.map_buckets(map_id)` ∩ `pack.unit_buckets(name)`), eliminating
 /// runtime duplication of the cooker's unit enumeration.
+///
+/// Returns `(blocking_templates, all_planned_templates)`:
+/// - `blocking_templates` holds `t = 0:00` spawned unit templates (heroes, active map structures,
+///   base lane creeps, couriers, wards, Roshan, Demo dummy) so late-spawning creeps/neutrals never
+///   stall match launch.
+/// - `all_planned_templates` covers every spawnable template on the map so reactive template
+///   accounting stays exact when neutral camps or late creeps spawn later.
 pub(crate) fn planned_templates_for_map(
     pack: &Pack,
     boot_desc: Option<&BootDescriptor>,
     map_id: MapId,
     heroes: &[HeroId],
-) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut blocking = BTreeSet::new();
+    let mut all = BTreeSet::new();
+    let initial_spawn = initial_spawn_templates_for_map(map_id, heroes);
     let map_buckets = pack.map_buckets(map_id.0);
     let mut root_buckets = Vec::new();
     root_buckets.extend_from_slice(pack.plan_buckets(Screen::Boot));
@@ -136,27 +251,39 @@ pub(crate) fn planned_templates_for_map(
         .into_iter()
         .map(|r| r.bucket())
         .collect();
+    let is_neutral_bucket = |bid: BucketId| {
+        pack.buckets()
+            .get(bid.index())
+            .is_some_and(|b| b.role == gemdota2_assets::BucketRole::UnitsNeutrals)
+    };
     if let Some(desc) = boot_desc {
         if map_buckets.is_empty() {
             // Minimal synthetic pack without cooked maps: prewarm all declared appearances.
             for app in &desc.appearances {
-                names.insert(app.name.clone());
+                blocking.insert(app.name.clone());
+                all.insert(app.name.clone());
             }
         } else {
             for app in &desc.appearances {
                 let unit_bids = pack.unit_buckets(TemplateId::named(&app.name));
                 if !unit_bids.is_empty() && unit_bids.iter().all(|b| covered_buckets.contains(b)) {
-                    names.insert(app.name.clone());
+                    all.insert(app.name.clone());
+                    if initial_spawn.contains(&app.name)
+                        && !unit_bids.iter().any(|&b| is_neutral_bucket(b))
+                    {
+                        blocking.insert(app.name.clone());
+                    }
                 }
             }
         }
     }
     for &hero in heroes {
         if let Some(def) = dotaoss_core::hero_def(hero) {
-            names.insert(def.key.to_owned());
+            blocking.insert(def.key.to_owned());
+            all.insert(def.key.to_owned());
         }
     }
-    names
+    (blocking, all)
 }
 
 pub(crate) struct PlanInputs<'a> {
@@ -202,7 +329,17 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     if want_match_assets {
         blocking_bids.extend_from_slice(pack.plan_buckets(Screen::MatchCore));
         if let Some(map_id) = default_map_id {
-            blocking_bids.extend_from_slice(pack.map_buckets(map_id));
+            for &bid in pack.map_buckets(map_id) {
+                if pack
+                    .buckets()
+                    .get(bid.index())
+                    .is_some_and(|b| b.role == gemdota2_assets::BucketRole::UnitsNeutrals)
+                {
+                    prefetch_bids.push(bid);
+                } else {
+                    blocking_bids.push(bid);
+                }
+            }
         }
         for &hero in inputs.active_heroes {
             blocking_bids.extend_from_slice(pack.hero_buckets(hero.0));
@@ -270,6 +407,14 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
             blocking_bids.push(bid);
         }
     }
+    for scene_name in &inputs.hydrated.hud_scene_worlds {
+        prefetch_bids.extend_from_slice(pack.scene_buckets(scene_name));
+    }
+    for path in &inputs.hydrated.hud_ui_particles {
+        if let Some(bid) = pack.ui_particle_bucket(path) {
+            prefetch_bids.push(bid);
+        }
+    }
 
     let mut blocking_map: BTreeMap<usize, Request> = pack
         .expand_bucket_requests(&blocking_bids, epoch)
@@ -281,27 +426,108 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
         push_link(pack, epoch, link, &mut blocking_map);
     }
 
-    let mut prefetch_map: BTreeMap<usize, Request> = pack
-        .expand_bucket_requests(&prefetch_bids, epoch)
-        .into_iter()
-        .map(|r| (r.ordinal(), r))
-        .collect();
+    let mut prefetch_map: BTreeMap<usize, Request> = if inputs.preparing_match && !in_match {
+        // Never let background prefetch (e.g. UnitsNeutrals / Settings / optional HUD scenes)
+        // compete with blocking transition workers or main-thread bundle admission before
+        // Phase::Playing commits; prefetch resumes immediately on the first Playing frame.
+        BTreeMap::new()
+    } else {
+        pack.expand_bucket_requests(&prefetch_bids, epoch)
+            .into_iter()
+            .map(|r| (r.ordinal(), r))
+            .collect()
+    };
 
     // Audio voice/event clips stream as Prefetch so a menu/selection voice line NEVER drags
     // an entire hero bucket (up to 96 MiB) into a blocking screen barrier (P2).
-    for path in inputs.audio_needed_clips {
-        if let Ok(link) =
-            Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
-        {
-            push_link(pack, epoch, link, &mut prefetch_map);
+    if !(inputs.preparing_match && !in_match) {
+        for path in inputs.audio_needed_clips {
+            if let Ok(link) =
+                Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
+            {
+                push_link(pack, epoch, link, &mut prefetch_map);
+            }
         }
     }
 
     for ord in blocking_map.keys() {
         prefetch_map.remove(ord);
     }
+    // Order blocking requests for maximum worker ↔ main-thread overlap:
+    // 0: Boot, 1: HudIcons + MatchDescriptor, 2: MatchCore buckets depended on by 3D/map/unit/hero
+    // buckets, 3: Map* (chunked world upload + flush_completed_world behind Hero decode),
+    // 4: Hero (heavy SequenceGraph rig builds + actor uploads), 5: Units*, 6: leaf MatchCore
+    // buckets (audio/particles with minimal main-thread work, decoded last while rigs/models land).
+    let match_desc_ord = pack
+        .match_descriptor_key()
+        .and_then(|k| pack.request(k, epoch))
+        .map(|r| r.ordinal());
+    let mut required_before_3d: BTreeSet<usize> = BTreeSet::new();
+    let mut required_before_map: BTreeSet<usize> = BTreeSet::new();
+    for &ord in blocking_map.keys() {
+        if let Some(bucket) = pack.buckets().get(ord) {
+            if matches!(
+                bucket.role,
+                gemdota2_assets::BucketRole::MapCommon
+                    | gemdota2_assets::BucketRole::MapDemo
+                    | gemdota2_assets::BucketRole::MapDota
+            ) {
+                for &dep in &bucket.deps {
+                    required_before_map.insert(dep.index());
+                    required_before_3d.insert(dep.index());
+                }
+            } else if matches!(
+                bucket.role,
+                gemdota2_assets::BucketRole::UnitsCommon
+                    | gemdota2_assets::BucketRole::UnitsLane
+                    | gemdota2_assets::BucketRole::UnitsRoshan
+                    | gemdota2_assets::BucketRole::Hero
+            ) {
+                for &dep in &bucket.deps {
+                    required_before_3d.insert(dep.index());
+                }
+            }
+        }
+    }
+    let bucket_stage = |ord: usize| -> u8 {
+        if Some(ord) == match_desc_ord {
+            return 1;
+        }
+        match pack.buckets().get(ord).map(|b| b.role) {
+            Some(gemdota2_assets::BucketRole::Boot) => 0,
+            Some(gemdota2_assets::BucketRole::HudIcons) => 1,
+            Some(gemdota2_assets::BucketRole::Menu | gemdota2_assets::BucketRole::Settings) => 2,
+            Some(gemdota2_assets::BucketRole::MatchCore) => {
+                if required_before_3d.contains(&ord) {
+                    2
+                } else {
+                    6
+                }
+            }
+            Some(
+                gemdota2_assets::BucketRole::UnitsCommon
+                | gemdota2_assets::BucketRole::UnitsLane
+                | gemdota2_assets::BucketRole::UnitsRoshan,
+            ) => {
+                if required_before_map.contains(&ord) {
+                    2
+                } else {
+                    5
+                }
+            }
+            Some(
+                gemdota2_assets::BucketRole::MapCommon
+                | gemdota2_assets::BucketRole::MapDemo
+                | gemdota2_assets::BucketRole::MapDota,
+            ) => 3,
+            Some(gemdota2_assets::BucketRole::Hero) => 4,
+            _ => 6,
+        }
+    };
+    let mut blocking: Vec<Request> = blocking_map.into_values().collect();
+    blocking.sort_by_key(|r| (bucket_stage(r.ordinal()), r.ordinal()));
     CachedShardPlan {
-        blocking: blocking_map.into_values().collect(),
+        blocking,
         prefetch: prefetch_map.into_values().collect(),
     }
 }

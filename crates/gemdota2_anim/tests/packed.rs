@@ -107,3 +107,71 @@ fn time_uniform_refuses_unwrapped_age_overflow_and_accepts_a_suspended_cursor() 
         .unwrap();
     assert!(batch.sample(after).is_ok());
 }
+
+#[test]
+fn sequence_graph_read_lazy_is_bit_exact_with_eager_read() {
+    let install = Install::open();
+    for (name, sequence) in [
+        ("pudge", "pudge_walkN_anim"),
+        ("axe", "idle"),
+        ("nevermore", "idle"),
+    ] {
+        let file = install.hero(name);
+        let path = hero(&file, name).get("Model").unwrap().as_str().unwrap();
+        let bytes = install.bytes(&format!("{path}_c"));
+        let resource = heatel::Resource::parse(&bytes).unwrap();
+        let eager = SequenceGraph::read(&resource).unwrap();
+        let lazy = SequenceGraph::read_lazy(&resource).unwrap();
+
+        assert_eq!(lazy.sequence_count(), eager.sequence_count(), "{name}");
+        assert_eq!(lazy.clip_count(), eager.clip_count(), "{name}");
+        assert_eq!(lazy.mask_count(), eager.mask_count(), "{name}");
+        assert_eq!(lazy.bind_pose(), eager.bind_pose(), "{name}");
+
+        // Sample an animated sequence via both GPU batch upload and CPU PoseSampler BEFORE
+        // touching any other clips (proves selective lazy decode matches eager bit-for-bit).
+        let eager_anim = start(&eager, sequence);
+        let lazy_anim = start(&lazy, sequence);
+        let mut eager_batch = Batch::default();
+        let mut lazy_batch = Batch::default();
+        eager_batch
+            .update(&[Instance {
+                animator: &eager_anim,
+                palette: PaletteBase(0),
+            }])
+            .unwrap();
+        lazy_batch
+            .update(&[Instance {
+                animator: &lazy_anim,
+                palette: PaletteBase(0),
+            }])
+            .unwrap();
+        assert_eq!(lazy_batch.assets(), eager_batch.assets(), "{name} gpu assets");
+
+        let mut eager_sampler = PoseSampler::new(&eager);
+        let mut lazy_sampler = PoseSampler::new(&lazy);
+        for at in [GameTime(-100_000), GameTime(-50_000), GameTime(0), GameTime(250_000)] {
+            eager_sampler
+                .sample(eager_anim.state(at).expect("eager anim state"))
+                .unwrap();
+            lazy_sampler
+                .sample(lazy_anim.state(at).expect("lazy anim state"))
+                .unwrap();
+            assert_eq!(lazy_sampler.local(), eager_sampler.local(), "{name} pose @{at:?}");
+        }
+
+        // Decode all remaining clips in reverse order and assert metadata & track counts match.
+        let clip_ids: Vec<ClipId> = eager.clips().map(|(id, _)| id).collect();
+        assert_eq!(clip_ids.len(), eager.clip_count(), "{name} clip count");
+        for id in clip_ids.into_iter().rev() {
+            let e = eager.clip(id).expect("eager clip");
+            let l = lazy.clip(id).expect("lazy clip");
+            assert_eq!(l.name, e.name, "{name} clip {id:?} name");
+            assert_eq!(l.frames, e.frames, "{name} clip {id:?} frames");
+            assert_eq!(l.flags, e.flags, "{name} clip {id:?} flags");
+            assert_eq!(l.duration, e.duration, "{name} clip {id:?} duration");
+            assert_eq!(l.bones.len(), e.bones.len(), "{name} clip {id:?} bones");
+            assert_eq!(l.morphs.len(), e.morphs.len(), "{name} clip {id:?} morphs");
+        }
+    }
+}

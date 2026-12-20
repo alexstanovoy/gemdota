@@ -1,7 +1,18 @@
 //! Cook-time root index and the asset boundary shared by the Rust screen bindings.
 use crate::{Document, DocumentId, Error, Fonts, Locale, PanelId, Ui, UiTime, Viewport};
-use heatel::panorama::{Layout, Panel as Xml, parse_css, read_layout, read_style};
-use std::{collections::BTreeMap, sync::Arc};
+use heatel::panorama::{Layout, Panel as Xml, Stylesheet, parse_css, read_layout, read_style};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+/// Thread-safe cache of parsed Panorama `.vxml_c` layouts and `.vcss_c` stylesheets shared
+/// across Dashboard, Settings, Selection, WorldBars, and MatchHud mounts within one pack.
+#[derive(Default)]
+pub struct StockCache {
+    layouts: Mutex<BTreeMap<String, Layout>>,
+    styles: Mutex<BTreeMap<String, Arc<Stylesheet>>>,
+}
 
 /// Observe installed layouts in any order. Duplicate root tags resolve only
 /// when exactly one file is named for the class.
@@ -97,6 +108,7 @@ pub struct Stock<'a> {
     fonts: Arc<Fonts>,
     locale: Arc<Locale>,
     read: Box<Reader<'a>>,
+    cache: Option<&'a StockCache>,
 }
 
 impl<'a> Stock<'a> {
@@ -117,7 +129,14 @@ impl<'a> Stock<'a> {
             fonts,
             locale,
             read: Box::new(read),
+            cache: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_cache(mut self, cache: &'a StockCache) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     pub fn locale(&self) -> &Locale {
@@ -133,9 +152,8 @@ impl<'a> Stock<'a> {
     }
 
     pub fn layout(&mut self, tag: &str) -> Result<Layout, Error> {
-        let path = self.index.path(tag)?;
-        let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
-        let layout = read_layout(&bytes)?;
+        let path = self.index.path(tag)?.to_owned();
+        let layout = self.load_path(&path)?;
         let is_alias = crate::native::ALIAS_TAGS.iter().any(|&(t, _)| t == tag);
         if !is_alias && layout.root.as_ref().is_none_or(|r| r.kind != tag) {
             return Err(Error::MissingLayout(tag.into()));
@@ -153,6 +171,9 @@ impl<'a> Stock<'a> {
                 stack.extend(&panel.children);
             }
         }
+        let root_is_in_game_hud = document.layout.root.as_ref().is_some_and(|root| {
+            root.kind == "DOTAHud" && root.classes.iter().any(|c| c == "IsInGame")
+        });
         let mut pending = Vec::new();
         if let Some(root) = &document.layout.root {
             collect(root, &mut pending);
@@ -173,6 +194,19 @@ impl<'a> Stock<'a> {
             {
                 continue;
             }
+            if root_is_in_game_hud
+                && crate::native::is_permanently_collapsed_in_game_overlay(&tag)
+            {
+                let stub = Layout {
+                    root: Some(Xml {
+                        kind: tag.clone(),
+                        ..Xml::default()
+                    }),
+                    ..Layout::default()
+                };
+                document.register_as(tag, stub)?;
+                continue;
+            }
             if let Ok(path) = self.index.path(&tag).map(str::to_owned) {
                 let layout = self.load_path(&path)?;
                 if let Some(root) = &layout.root {
@@ -187,8 +221,20 @@ impl<'a> Stock<'a> {
     }
 
     pub(crate) fn load_path(&mut self, path: &str) -> Result<Layout, Error> {
+        if let Some(cache) = self.cache
+            && let Ok(guard) = cache.layouts.lock()
+            && let Some(hit) = guard.get(path)
+        {
+            return Ok(hit.clone());
+        }
         let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
-        Ok(read_layout(&bytes)?)
+        let layout = read_layout(&bytes)?;
+        if let Some(cache) = self.cache
+            && let Ok(mut guard) = cache.layouts.lock()
+        {
+            guard.insert(path.to_owned(), layout.clone());
+        }
+        Ok(layout)
     }
 
     pub fn open(mut self, tag: &str) -> Result<Ui, Error> {
@@ -198,11 +244,28 @@ impl<'a> Stock<'a> {
 
     pub fn mount(mut self, mut document: Document) -> Result<Ui, Error> {
         self.register_reachable(&mut document)?;
-        let mut ui = Ui::new(self.id, self.viewport, document.at(self.at), self.read)?;
+        let cache = self.cache;
+        let read = &mut self.read;
+        let mut ui = Ui::from_styles_unflushed(self.id, self.viewport, document.at(self.at), |p| {
+            if let Some(c) = cache
+                && let Ok(guard) = c.styles.lock()
+                && let Some(hit) = guard.get(p)
+            {
+                return Ok(Arc::clone(hit));
+            }
+            let data = (read)(p).ok_or_else(|| Error::MissingSheet(p.into()))?;
+            let sheet = Arc::new(read_style(&data)?);
+            if let Some(c) = cache
+                && let Ok(mut guard) = c.styles.lock()
+            {
+                guard.insert(p.to_owned(), Arc::clone(&sheet));
+            }
+            Ok(sheet)
+        })?;
         crate::native::apply_defaults(&mut ui)?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);
-        ui.flush();
+        ui.finish_initial_mount();
         Ok(ui)
     }
 
@@ -212,17 +275,36 @@ impl<'a> Stock<'a> {
         mut extra: impl FnMut(&str) -> Option<&'static str>,
     ) -> Result<Ui, Error> {
         self.register_reachable(&mut document)?;
-        let mut ui = Ui::from_styles(self.id, self.viewport, document.at(self.at), |path| {
-            if let Some(css) = extra(path) {
-                return Ok(parse_css(css)?);
-            }
-            let data = (self.read)(path).ok_or_else(|| Error::MissingSheet(path.into()))?;
-            Ok(read_style(&data)?)
-        })?;
+        let cache = self.cache;
+        let read = &mut self.read;
+        let mut ui = Ui::from_styles_unflushed(
+            self.id,
+            self.viewport,
+            document.at(self.at),
+            |path| {
+                if let Some(css) = extra(path) {
+                    return Ok(Arc::new(parse_css(css)?));
+                }
+                if let Some(c) = cache
+                    && let Ok(guard) = c.styles.lock()
+                    && let Some(hit) = guard.get(path)
+                {
+                    return Ok(Arc::clone(hit));
+                }
+                let data = (read)(path).ok_or_else(|| Error::MissingSheet(path.into()))?;
+                let sheet = Arc::new(read_style(&data)?);
+                if let Some(c) = cache
+                    && let Ok(mut guard) = c.styles.lock()
+                {
+                    guard.insert(path.to_owned(), Arc::clone(&sheet));
+                }
+                Ok(sheet)
+            },
+        )?;
         crate::native::apply_defaults(&mut ui)?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);
-        ui.flush();
+        ui.finish_initial_mount();
         Ok(ui)
     }
 }

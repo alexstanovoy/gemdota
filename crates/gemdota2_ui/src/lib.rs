@@ -22,7 +22,7 @@ mod raster;
 pub use motion::UiTime;
 pub use raster::{GlyphMask, RasterKey};
 mod stock;
-pub use stock::{LayoutIndex, Stock};
+pub use stock::{LayoutIndex, Stock, StockCache};
 mod style;
 mod text;
 mod transform;
@@ -203,6 +203,9 @@ struct Node {
     matched: Vec<usize>,
     own_dirty: bool,
     inherited_changed: bool,
+    style_resolved: bool,
+    children_deferred: bool,
+    text_deferred: bool,
     visible: bool,
     children: Vec<usize>,
     hit: bool,
@@ -247,6 +250,7 @@ pub struct Ui {
     css: Cascade,
     rows: Vec<Panel>,
     nodes: Vec<Node>,
+    name_index: std::collections::BTreeMap<String, Vec<usize>>,
     dirty: Vec<usize>,
     pending_transitions: Vec<usize>,
     input: input::Input,
@@ -287,7 +291,19 @@ impl Ui {
         id: DocumentId,
         viewport: Viewport,
         layout: impl Into<Document>,
-        read: impl FnMut(&str) -> Result<Stylesheet, Error>,
+        mut read: impl FnMut(&str) -> Result<Stylesheet, Error>,
+    ) -> Result<Self, Error> {
+        let mut ui =
+            Self::from_styles_unflushed(id, viewport, layout, |path| read(path).map(Arc::new))?;
+        ui.finish_initial_mount();
+        Ok(ui)
+    }
+
+    pub(crate) fn from_styles_unflushed(
+        id: DocumentId,
+        viewport: Viewport,
+        layout: impl Into<Document>,
+        read: impl FnMut(&str) -> Result<Arc<Stylesheet>, Error>,
     ) -> Result<Self, Error> {
         let document = layout.into();
         let css = Cascade::load(&document, read)?;
@@ -296,6 +312,7 @@ impl Ui {
             css,
             rows: Vec::new(),
             nodes: Vec::new(),
+            name_index: std::collections::BTreeMap::new(),
             dirty: vec![0],
             pending_transitions: Vec::new(),
             input: input::Input::default(),
@@ -323,13 +340,40 @@ impl Ui {
             0,
             0,
         )?;
-        ui.flush();
-        ui.initialized = true;
         Ok(ui)
+    }
+
+    pub(crate) fn finish_initial_mount(&mut self) {
+        self.flush();
+        self.initialized = true;
     }
 
     pub fn panels(&self) -> &[Panel] {
         &self.rows
+    }
+
+    /// True when `id` and every ancestor panel are visible (`visibility: visible` with non-zero
+    /// ancestor opacity after style resolution).
+    #[must_use]
+    pub fn is_panel_shown(&self, id: PanelId) -> bool {
+        let idx = id.index();
+        self.nodes.get(idx).is_some_and(|node| node.shown)
+            && self.collapsed_ancestor(idx).is_none()
+    }
+
+    pub(crate) fn collapsed_ancestor(&self, mut i: usize) -> Option<usize> {
+        let mut highest = None;
+        while let Some(parent) = self.rows[i].parent {
+            let p = parent.index();
+            if !self.nodes[p].visible
+                || (self.nodes[p].style_resolved
+                    && self.rows[p].style.layout.visibility == Visibility::Collapse)
+            {
+                highest = Some(p);
+            }
+            i = p;
+        }
+        highest
     }
     pub fn unsupported_css_properties(&self) -> &std::collections::BTreeSet<String> {
         &self.css.unsupported_properties
@@ -409,16 +453,19 @@ impl Ui {
     /// the selected subtree cannot capture this binding.
     pub fn resolve(&self, parent: PanelId, name: &str) -> Result<PanelId, Error> {
         let i = self.check(parent)?;
-        let mut found = self.rows[i..self.nodes[i].end]
-            .iter()
-            .filter(|p| p.name.as_deref() == Some(name));
-        let first = found
+        let end = self.nodes[i].end;
+        let Some(slots) = self.name_index.get(name) else {
+            return Err(Error::MissingPanel(name.into()));
+        };
+        let lo = slots.partition_point(|&s| s < i);
+        let mut in_range = slots[lo..].iter().take_while(|&&s| s < end);
+        let &first = in_range
             .next()
             .ok_or_else(|| Error::MissingPanel(name.into()))?;
-        if found.next().is_some() {
+        if in_range.next().is_some() {
             return Err(Error::AmbiguousPanel(name.into()));
         }
-        Ok(first.id)
+        Ok(self.rows[first].id)
     }
 
     pub fn class(&self, name: &str) -> Result<Class, Error> {
@@ -543,11 +590,13 @@ impl Ui {
                 if start < end {
                     continue;
                 }
+                if let Some(collapsed_anc) = self.collapsed_ancestor(start) {
+                    self.nodes[collapsed_anc].children_deferred = true;
+                    continue;
+                }
                 end = self.nodes[start].end;
-                for i in start..end {
-                    if self.nodes[i].binding.rich {
-                        self.dirty_text.push(i);
-                    }
+                let mut i = start;
+                while i < end {
                     let inherited = i != start
                         && self.rows[i]
                             .parent
@@ -556,38 +605,61 @@ impl Ui {
                         let state = self.rows[parent.index()].state;
                         state.disabled || state.parent_disabled
                     });
+                    let was_resolved = self.nodes[i].style_resolved;
                     let node = &mut self.nodes[i];
                     node.inherited_changed = false;
                     let force = std::mem::take(&mut node.own_dirty)
                         || !self.initialized
+                        || !was_resolved
                         || inherited
                         || self.rows[i].state.parent_disabled != parent_disabled;
                     self.rows[i].state.parent_disabled = parent_disabled;
                     work.matched += 1;
-                    let Some(mut style) =
+                    let computed =
                         self.css
-                            .compute(&self.rows, i, &node.inline, &mut node.matched, force)
-                    else {
+                            .compute(&self.rows, i, &node.inline, &mut node.matched, force);
+                    let Some(mut style) = computed else {
+                        if self.rows[i].style.layout.visibility == Visibility::Collapse {
+                            self.nodes[i].children_deferred = true;
+                            i = self.nodes[i].end;
+                        } else {
+                            if self.nodes[i].text_deferred || self.nodes[i].binding.rich {
+                                self.dirty_text.push(i);
+                            }
+                            if std::mem::take(&mut self.nodes[i].children_deferred) {
+                                self.nodes[i].inherited_changed = true;
+                            }
+                            i += 1;
+                        }
                         continue;
                     };
+                    self.nodes[i].style_resolved = true;
                     if !self.nodes[i].visible {
                         style.layout.visibility = Visibility::Collapse;
                     }
-                    let shown = style.layout.visibility == Visibility::Visible
+                    let collapsed = style.layout.visibility == Visibility::Collapse;
+                    let shown = !collapsed
+                        && style.layout.visibility == Visibility::Visible
                         && self.rows[i]
                             .parent
                             .is_none_or(|p| self.nodes[p.index()].children_shown);
                     let prev_shown = self.nodes[i].shown;
                     let prev_children_shown = self.nodes[i].children_shown;
                     self.nodes[i].shown = shown;
-                    self.retarget(i, &mut style);
+                    self.retarget(i, &mut style, was_resolved);
                     let children_shown =
                         shown && (style.opacity > Ratio::ZERO || self.nodes[i].moving());
                     self.nodes[i].children_shown = children_shown;
+                    let woke_deferred = !collapsed
+                        && std::mem::take(&mut self.nodes[i].children_deferred);
                     self.nodes[i].inherited_changed =
-                        shown != prev_shown || children_shown != prev_children_shown;
+                        woke_deferred || shown != prev_shown || children_shown != prev_children_shown;
                     let old = &self.rows[i].style;
-                    if old.text.case != style.text.case {
+                    if !collapsed
+                        && (old.text.case != style.text.case
+                            || self.nodes[i].text_deferred
+                            || self.nodes[i].binding.rich)
+                    {
                         self.dirty_text.push(i);
                     }
                     if old.text != style.text || old.scale != style.scale {
@@ -613,6 +685,23 @@ impl Ui {
                         self.invalidate(i, layout_changed);
                     }
                     work.styled += 1;
+                    if collapsed {
+                        self.nodes[i].children_deferred = true;
+                        if prev_children_shown {
+                            let sub_end = self.nodes[i].end;
+                            for j in (i + 1)..sub_end {
+                                self.nodes[j].shown = false;
+                                self.nodes[j].children_shown = false;
+                                self.nodes[j].animation = None;
+                                self.nodes[j].tracks.clear();
+                                self.nodes[j].pending_transition = None;
+                                self.nodes[j].snap_transition = false;
+                            }
+                        }
+                        i = self.nodes[i].end;
+                    } else {
+                        i += 1;
+                    }
                 }
             }
             if !self.dirty.is_empty() {

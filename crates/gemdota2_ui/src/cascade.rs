@@ -71,7 +71,7 @@ pub(crate) struct Block {
 
 impl Block {
     fn compile(
-        declarations: Vec<Declaration>,
+        declarations: &[Declaration],
         defines: &Defines,
         unsupported: &mut BTreeSet<String>,
     ) -> Result<Self, Error> {
@@ -89,7 +89,7 @@ impl Block {
                 scroll_axes[1] |= axes[1];
             }
             props.push(Property {
-                name: d.property.into(),
+                name: d.property.as_str().into(),
                 value: value.into(),
                 important: important.is_some(),
             });
@@ -170,7 +170,7 @@ pub(crate) struct Cascade {
 impl Cascade {
     pub fn load(
         document: &crate::Document,
-        mut read: impl FnMut(&str) -> Result<Stylesheet, Error>,
+        mut read: impl FnMut(&str) -> Result<Arc<Stylesheet>, Error>,
     ) -> Result<Self, Error> {
         let mut css = Self::default();
         let mut loaded = BTreeMap::new();
@@ -231,7 +231,7 @@ impl Cascade {
     fn import(
         &mut self,
         raw: &str,
-        read: &mut impl FnMut(&str) -> Result<Stylesheet, Error>,
+        read: &mut impl FnMut(&str) -> Result<Arc<Stylesheet>, Error>,
         loaded: &mut BTreeMap<String, Scope>,
         depth: usize,
     ) -> Result<Scope, Error> {
@@ -250,7 +250,7 @@ impl Cascade {
         for nested in &sheet.imports {
             scope.include(self.import(nested, read, loaded, depth + 1)?);
         }
-        for image in sheet.images {
+        for image in &sheet.images {
             if image.width != 0 && image.height != 0 {
                 let key = crate::image::normalize_image_key(&image.path);
                 self.images
@@ -258,14 +258,14 @@ impl Cascade {
                     .or_insert([image.width, image.height]);
             }
         }
-        for def in sheet.defines {
-            self.defines.insert(def.name, def.value);
+        for def in &sheet.defines {
+            self.defines.insert(def.name.clone(), def.value.clone());
         }
-        for animation in sheet.keyframes {
+        for animation in &sheet.keyframes {
             let mut sequence = Sequence::default();
-            for stop in animation.stops {
+            for stop in &animation.stops {
                 let block = Block::compile(
-                    stop.declarations,
+                    &stop.declarations,
                     &self.defines,
                     &mut self.unsupported_properties,
                 )?;
@@ -280,21 +280,21 @@ impl Cascade {
                 .or_default()
                 .push((key, Arc::new(sequence)));
         }
-        for rule in sheet.rules {
+        for rule in &sheet.rules {
             if self.rules.len() + rule.selectors.len() > MAX_RULES {
                 return Err(Error::Limit("CSS selectors"));
             }
             let block = self.blocks.len();
             self.blocks.push(Block::compile(
-                rule.declarations,
+                &rule.declarations,
                 &self.defines,
                 &mut self.unsupported_properties,
             )?);
-            for selector in rule.selectors {
+            for selector in &rule.selectors {
                 let specificity = selector.specificity();
                 self.rules.push(Rule {
                     sheet: key,
-                    selector,
+                    selector: selector.clone(),
                     specificity,
                     block,
                 });
@@ -309,11 +309,11 @@ impl Cascade {
             return Ok(Block::default());
         };
         let sheet = panorama::parse_css(&format!("Panel {{ {style} }}"))?;
-        let Some(rule) = sheet.rules.into_iter().next() else {
+        let Some(rule) = sheet.rules.first() else {
             return Ok(Block::default());
         };
         Block::compile(
-            rule.declarations,
+            &rule.declarations,
             &self.defines,
             &mut self.unsupported_properties,
         )

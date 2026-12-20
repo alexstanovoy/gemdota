@@ -2,7 +2,7 @@ use crate::{
     Batch, Batching, Config, CubePageId, Epoch, Error, FrameStats, MAX_VISIBLE_POINT_LIGHTS,
     Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page, PageId, PointLightDraw,
     ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
-    device::{DeviceShared, Limits, RenderDevice},
+    device::{Limits, RenderDevice},
     gpu::*,
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
@@ -30,7 +30,6 @@ pub struct Renderer {
     pub(crate) buffers: Buffers,
     pub(crate) resident: Resident,
     pub(crate) view_state: ViewState,
-    pub(crate) particle_pipelines: DeviceShared<crate::particles::ParticlePipelines>,
     pub(crate) particles: Option<crate::particles::Particles>,
     surface: SurfacePass,
     offscreen: Option<Offscreen>,
@@ -524,7 +523,6 @@ impl Renderer {
             &resident.draws,
             resident.visible_count,
         );
-        let particle_pipelines = DeviceShared::clone(&rd.particle_pipelines);
         let mut paint = scene
             .overlay
             .map(|overlay| Paint::new(rd, config, &buffers.frame, overlay, &[]));
@@ -536,19 +534,9 @@ impl Renderer {
                 &resident.materials.buffer,
                 &surface,
             );
-            paint.set_dynamic_page(device, &buffers.frame, OverlayPageId::BLUR, views.blur);
-            paint.set_dynamic_page(
-                device,
-                &buffers.frame,
-                OverlayPageId::SCENE_PORTRAIT,
-                views.portrait,
-            );
-            paint.set_dynamic_page(
-                device,
-                &buffers.frame,
-                OverlayPageId::SCENE_PARTICLE,
-                views.particle,
-            );
+            paint.set_dynamic_page(OverlayPageId::BLUR, views.blur);
+            paint.set_dynamic_page(OverlayPageId::SCENE_PORTRAIT, views.portrait);
+            paint.set_dynamic_page(OverlayPageId::SCENE_PARTICLE, views.particle);
             Some(offscreen)
         } else {
             None
@@ -572,7 +560,6 @@ impl Renderer {
             buffers,
             resident,
             view_state,
-            particle_pipelines,
             particles: None,
             surface,
             offscreen,
@@ -645,24 +632,9 @@ impl Renderer {
             &self.resident.materials.buffer,
             &self.surface,
         );
-        paint.set_dynamic_page(
-            &self.device,
-            &self.buffers.frame,
-            OverlayPageId::BLUR,
-            views.blur,
-        );
-        paint.set_dynamic_page(
-            &self.device,
-            &self.buffers.frame,
-            OverlayPageId::SCENE_PORTRAIT,
-            views.portrait,
-        );
-        paint.set_dynamic_page(
-            &self.device,
-            &self.buffers.frame,
-            OverlayPageId::SCENE_PARTICLE,
-            views.particle,
-        );
+        paint.set_dynamic_page(OverlayPageId::BLUR, views.blur);
+        paint.set_dynamic_page(OverlayPageId::SCENE_PORTRAIT, views.portrait);
+        paint.set_dynamic_page(OverlayPageId::SCENE_PARTICLE, views.particle);
         self.state.paint = Some(paint);
         self.offscreen = Some(offscreen);
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
@@ -712,7 +684,7 @@ impl Renderer {
         if let Some(paint) = &self.state.paint {
             for idx in static_base..paint.page_count() {
                 if let Some((sheet, view)) = paint.page_entry(idx) {
-                    underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+                    underlay.add_shared_page_view(sheet, view);
                 }
             }
         }
@@ -965,6 +937,38 @@ impl Renderer {
         ResidencyBudget {
             remaining_buckets: self.resident.remaining_buckets(),
             remaining_payload_bytes: rem_payload,
+        }
+    }
+
+    /// Flush completed main-world static & terrain vertex/index buffers and initialize water
+    /// reflection targets once when world admission completes during a transition wait frame,
+    /// overlapping map GPU upload behind remaining hero decoding with zero buffer reallocation
+    /// and without exposing match world draws while the previous screen is still active.
+    pub fn flush_completed_world(&mut self) {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        self.resident
+            .main_world_static
+            .flush(&self.device, &self.queue, &limits);
+        self.resident
+            .main_world_terrain
+            .flush(&self.device, &self.queue, &limits);
+        if self.resident.water.is_some() && !self.view_state.has_water {
+            let extra = viewport_bytes(self.config.size, true)
+                .saturating_sub(viewport_bytes(self.config.size, false));
+            self.resident_bytes = self.resident_bytes.saturating_add(extra);
+            self.view_state.enable_water(
+                &self.device,
+                &self.buffers.frame,
+                &self.buffers.reflect_frame,
+                &self.state.fog,
+                self.config,
+            );
+            self.surface.rebind_targets(
+                &self.device,
+                &self.state.fog,
+                &self.view_state.cloud_texture,
+                &self.view_state.targets,
+            );
         }
     }
 
@@ -1390,22 +1394,15 @@ impl Renderer {
 
     /// Reset static overlay pages back to `OVERLAY_STATIC_PAGE_BASE` on an overlay registry
     /// generation mismatch (N2 defense-in-depth), preserving glyph atlas & dynamic slots.
+    /// Reset `Paint` and `Underlay` static overlay pages back to `OVERLAY_STATIC_PAGE_BASE`.
     pub fn reset_overlay_static_pages(&mut self) {
         let base = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize;
         let mut removed = 0u64;
         if let Some(paint) = self.state.paint.as_mut() {
-            removed = removed.saturating_add(paint.truncate_pages(
-                &self.device,
-                &self.buffers.frame,
-                base,
-            ));
+            removed = removed.saturating_add(paint.truncate_pages(base));
         }
         if let Some(underlay) = self.state.underlay.as_mut() {
-            removed = removed.saturating_add(underlay.truncate_pages(
-                &self.device,
-                &self.buffers.frame,
-                base,
-            ));
+            removed = removed.saturating_add(underlay.truncate_pages(base));
         }
         self.resident_bytes = self.resident_bytes.saturating_sub(removed);
         self.previous = None;
@@ -1445,10 +1442,10 @@ impl Renderer {
                 .paint
                 .as_mut()
                 .expect("validated overlay present");
-            let id = paint.add_cached_page_view(&self.device, &self.buffers.frame, m, bytes, view);
+            let id = paint.add_cached_page_view(m, bytes, view);
             let shared = paint.page_entry(id.get() as usize);
             if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-                underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+                underlay.add_shared_page_view(sheet, view);
             }
             self.resident_bytes = self.resident_bytes.saturating_add(bytes);
             return Ok((id, true));
@@ -1456,6 +1453,100 @@ impl Renderer {
         let page = make_page();
         let id = self.add_overlay_page_cached(key, &page)?;
         Ok((id, false))
+    }
+
+    /// Sparsely populate static overlay page slot `index` on demand, reusing `RenderDevice`'s
+    /// immutable overlay cache before invoking `make_page`. Returns `cache_hit`.
+    pub fn set_overlay_page_cached_lazy<'a>(
+        &mut self,
+        index: usize,
+        key: Option<ResidencyKey>,
+        meta: Option<crate::TexturePageMeta>,
+        make_page: impl FnOnce() -> Page<'a>,
+    ) -> Result<bool, Error> {
+        if self.state.paint.is_none() {
+            return Err(Error::Invalid("no overlay"));
+        }
+        if let (Some(k), Some(m)) = (key, meta)
+            && let Some((view, bytes)) = self
+                .render_device
+                .cached_overlay_texture(k, m.format, m.size, m.layers, m.mips)
+        {
+            if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+                return Err(Error::Limit("GPU payload"));
+            }
+            let sheet = crate::overlay::Sheet {
+                scale: std::array::from_fn(|i| m.display[i] as f32 / m.size[i] as f32),
+                layers: m.layers,
+            };
+            let paint = self.state.paint.as_mut().expect("validated overlay");
+            let prev = paint.set_page_at(index, sheet, bytes, view.clone());
+            if let Some(underlay) = &mut self.state.underlay {
+                let _ = underlay.set_page_at(index, sheet, 0, view);
+            }
+            self.resident_bytes = self
+                .resident_bytes
+                .saturating_sub(prev)
+                .saturating_add(bytes);
+            return Ok(true);
+        }
+        let page = make_page();
+        let limits = Limits::portable();
+        texture::validate_overlay_page(&page, OverlayPageId::new(index as u32), &self.device, &limits)?;
+        let bytes = page.data.len() as u64;
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let view = self
+            .render_device
+            .upload_cached_overlay_page(key, &page, false);
+        let sheet = crate::overlay::Sheet {
+            scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
+            layers: page.layers,
+        };
+        let paint = self.state.paint.as_mut().expect("validated overlay");
+        let prev = paint.set_page_at(index, sheet, bytes, view.clone());
+        if let Some(underlay) = &mut self.state.underlay {
+            let _ = underlay.set_page_at(index, sheet, 0, view);
+        }
+        self.resident_bytes = self
+            .resident_bytes
+            .saturating_sub(prev)
+            .saturating_add(bytes);
+        Ok(false)
+    }
+
+    /// Populate static overlay slot `index` with the shared 1×1 transparent placeholder without
+    /// charging extra GPU budget.
+    pub fn set_overlay_page_placeholder_at(&mut self, index: usize) -> Result<(), Error> {
+        let dummy = [0u8; 4];
+        let page = Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: crate::PageFormat::Rgba8UnormSrgb,
+            data: &dummy,
+        };
+        let key = Some(ResidencyKey::from_bytes(b"render.overlay.placeholder"));
+        let view = self
+            .render_device
+            .upload_cached_overlay_page(key, &page, false);
+        let sheet = crate::overlay::Sheet {
+            scale: [1.0, 1.0],
+            layers: 1,
+        };
+        let paint = self
+            .state
+            .paint
+            .as_mut()
+            .ok_or(Error::Invalid("no overlay"))?;
+        let prev = paint.set_page_at(index, sheet, 0, view.clone());
+        if let Some(underlay) = &mut self.state.underlay {
+            let _ = underlay.set_page_at(index, sheet, 0, view);
+        }
+        self.resident_bytes = self.resident_bytes.saturating_sub(prev);
+        Ok(())
     }
 
     /// True if `key` is already cached for `(meta)` in `RenderDevice`'s immutable overlay cache.
@@ -1497,10 +1588,10 @@ impl Renderer {
             .paint
             .as_mut()
             .expect("validated overlay present");
-        let id = paint.add_page(&self.render_device, &self.buffers.frame, key, page);
+        let id = paint.add_page(&self.render_device, key, page);
         let shared = paint.page_entry(id.get() as usize);
         if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-            underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+            underlay.add_shared_page_view(sheet, view);
         }
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(id)
@@ -1524,10 +1615,10 @@ impl Renderer {
             .paint
             .as_mut()
             .ok_or(Error::Invalid("no overlay"))?;
-        let id = paint.add_page(&self.render_device, &self.buffers.frame, key, &page);
+        let id = paint.add_page(&self.render_device, key, &page);
         let shared = paint.page_entry(id.get() as usize);
         if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-            underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+            underlay.add_shared_page_view(sheet, view);
         }
         Ok(id)
     }
@@ -1613,7 +1704,7 @@ impl Renderer {
 
     #[must_use]
     pub fn particle_pipeline_compiles(&self) -> u64 {
-        self.particle_pipelines.compiles()
+        self.render_device.particle_pipeline_compiles()
     }
 
     #[must_use]
@@ -1989,8 +2080,9 @@ impl Renderer {
             }
         }
         let motion = self.particles.as_mut().is_some_and(|p| {
+            let pipelines = self.render_device.particle_pipelines();
             p.dispatch(
-                &self.particle_pipelines,
+                &pipelines,
                 &mut encoder,
                 changed,
                 self.timer.as_ref().map(|t| t.compute(2)),
@@ -2074,10 +2166,11 @@ impl Renderer {
                 uploaded_bytes += b;
             }
             if !self.offscreen_plan.particle_scenes.is_empty() {
+                let pipelines = self.render_device.particle_pipelines();
                 let pctx = offscreen::ParticleSceneContext {
                     device: &self.device,
                     queue: &self.queue,
-                    pipelines: &self.particle_pipelines,
+                    pipelines: &pipelines,
                     fog_view: &self.render_device.unfogged_sight,
                     page_views: &self.resident.page_views,
                     time_secs: offscreen_time_secs,
@@ -2098,10 +2191,19 @@ impl Renderer {
                 offscreen_dispatches += disp;
             }
             if let (Some(blur), Some(paint)) = (&self.offscreen_plan.blur, &mut self.state.paint) {
-                let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, paint, blur);
+                let (d, b) =
+                    offscreen.execute_blur(&self.device, &self.queue, &mut encoder, paint, blur);
                 offscreen_draws += d;
                 uploaded_bytes += b;
             }
+        }
+        if self.underlay_visible
+            && let Some(underlay) = self.state.underlay.as_mut().filter(|p| p.len != 0)
+        {
+            underlay.prepare_draw_bind_groups(&self.device, &self.buffers.frame);
+        }
+        if let Some(paint) = self.state.paint.as_mut().filter(|p| p.len != 0) {
+            paint.prepare_draw_bind_groups(&self.device, &self.buffers.frame);
         }
         let final_draws = self.composite(&mut encoder, output);
         let slot = self.timer.as_mut().and_then(|timer| {
@@ -2224,7 +2326,8 @@ impl Renderer {
         if stage == GeometryPass::Transparent
             && let Some(particles) = &self.particles
         {
-            calls += particles.draw(&self.particle_pipelines, &mut pass);
+            let pipelines = self.render_device.particle_pipelines();
+            calls += particles.draw(&pipelines, &mut pass);
         }
         calls
     }
@@ -2243,7 +2346,8 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.view_state.sky.pipeline);
+        let sky_pipeline = self.render_device.sky_pipeline();
+        pass.set_pipeline(&sky_pipeline);
         pass.set_bind_group(0, &self.view_state.sky.bind, &[]);
         pass.draw(0..3, 0..1);
         let reflect_direct_draws = match &self.visibility {
@@ -2283,7 +2387,8 @@ impl Renderer {
             color_attachments: &[Some(color_attachment(&self.view_state.targets.hdr_atmo))],
             ..Default::default()
         });
-        pass.set_pipeline(&self.view_state.atmosphere.pipeline);
+        let atmosphere_pipeline = self.render_device.atmosphere_pipeline();
+        pass.set_pipeline(&atmosphere_pipeline);
         pass.set_bind_group(0, &self.view_state.atmosphere.bind, &[]);
         pass.draw(0..3, 0..1);
         1
@@ -2305,25 +2410,26 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         };
         let b = &self.view_state.bloom;
+        let (extract, blur_h, blur_v) = self.render_device.bloom_pipelines();
         run(
             encoder,
             "bloom-extract",
             &self.view_state.targets.bloom_a,
-            &b.extract,
+            &extract,
             &b.bind_extract,
         );
         run(
             encoder,
             "bloom-blur-h",
             &self.view_state.targets.bloom_b,
-            &b.blur_h,
+            &blur_h,
             &b.bind_blur_h,
         );
         run(
             encoder,
             "bloom-blur-v",
             &self.view_state.targets.bloom_a,
-            &b.blur_v,
+            &blur_v,
             &b.bind_blur_v,
         );
         3

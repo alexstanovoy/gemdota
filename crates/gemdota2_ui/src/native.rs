@@ -145,6 +145,83 @@ pub fn is_known_builtin_tag(tag: &str) -> bool {
 }
 
 /// Apply C++ constructor idle visibility and pointer-activity defaults for
+/// Stock overlay tags inside in-game `DOTAHud` whose C++ constructors start permanently collapsed
+/// and have no active controller during gameplay (`MatchHud` never opens them). Skipping their
+/// child `.vxml_c` expansion inside in-game `DOTAHud` preserves the collapsed container panel
+/// while avoiding mounting ~25,000 dead off-screen panels (`DOTAHudPreGame`, `DOTAGuideBrowser`,
+/// spectator graphs, event banners, etc.). When any of these tags is mounted as its own root
+/// (e.g., `DOTAHudPreGame` for `SelectionScreen`), its full stock subtree still expands normally.
+pub(crate) fn is_permanently_collapsed_in_game_overlay(kind: &str) -> bool {
+    matches!(
+        kind,
+        "DOTAGuideBrowser"
+            | "DOTAHudPreGame"
+            | "DOTAChatWheel"
+            | "DOTAChatWheelBase"
+            | "DOTAChatAutocomplete"
+            | "DOTADarkCarnivalAugmentDetails"
+            | "DOTAPingWheel"
+            | "DOTAKillCam"
+            | "DOTACombatLog"
+            | "DOTASpectatorGraph"
+            | "DOTASpectatorGameStats"
+            | "DOTASpectatorListener"
+            | "DOTASpectatorDVRControls"
+            | "DOTACoachingControls"
+            | "DOTAVoiceChat"
+            | "DOTAHUDWKArcana"
+            | "DOTAHUDCharms"
+            | "DOTACameraman"
+            | "DOTAHelpTipsManager"
+            | "DOTAHUDContextualTips"
+            | "DOTAHUDRelicProgress"
+            | "DOTAHudItemBuild"
+            | "DOTAHudSpectatorItemStats"
+            | "DOTAHudHeroRelics"
+            | "DOTAHudPlusStatus"
+            | "DOTAHudBounty"
+            | "DOTAHudTipNotification"
+            | "DOTAHudVoiceChat"
+            | "DOTAHudDiretide"
+            | "DOTAHudEventScoreboard"
+            | "DOTAHudVersusScene"
+            | "DOTAWagering"
+            | "DOTAHudGameEnd"
+            | "DOTAHudShopGuides"
+            | "DOTAShopGuides"
+            | "DOTAHudKillStreak"
+            | "DOTAHudMultiKillBanner"
+            | "DOTAHudRoshanKillBanner"
+            | "DOTAHudAegisStealBanner"
+            | "DOTAHudHeroPick"
+            | "DOTAHudStrategy"
+            | "DOTAHudNewPlayer"
+            | "DOTAHudCoach"
+            | "DOTAHudOverwatch"
+            | "DOTAHudItemPurchaseNotification"
+            | "DOTAHudNeutralItemNotification"
+            | "DOTAHudToastManager"
+            | "DOTAMultiUnit"
+            | "DOTAQueryUnit"
+            | "DOTATalentChangedItem"
+            | "DOTAHUDBigHealthBar"
+            | "DOTAHUDHeroIndicators"
+            | "DOTAFightRecap"
+            | "DOTAHUDInspect"
+            | "DOTAHUDTeleportTime"
+            | "DOTAHUDGamePause"
+            | "DOTAHudPaused"
+            | "DOTAHudErrorMessage"
+            | "DOTAHudOverlayMap"
+            | "DOTAHudHeroDemo"
+            | "DOTAHudNeutralItemPicker"
+            | "DOTAHudAghsUpgradePicker"
+            | "DOTAStash"
+            | "DOTAHudStash"
+            | "DOTAHudCursorCooldown"
+    )
+}
+
 /// native widgets mounted inside full stock subtrees.
 pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
     let root_kind = ui.panel(ui.root())?.kind.clone();
@@ -166,84 +243,15 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
         }
 
         // Native widgets whose C++ constructors start hidden until gameplay activates them.
-        // Group 1: Stock modal/transient/mode-only overlays that genuinely start hidden in Dota 2.
-        let hidden_stock_overlay = matches!(
-            kind,
-            "DOTAGuideBrowser"
-                | "DOTAHudPreGame"
-                | "DOTAChatWheel"
-                | "DOTAChatWheelBase"
-                | "DOTAChatAutocomplete"
-                | "DOTADarkCarnivalAugmentDetails"
-                | "PopupManager"
-                | "DOTADashboardPopupManager"
-                | "DOTAPingWheel"
-                | "DOTAKillCam"
-                | "DOTACombatLog"
-                | "DOTASpectatorGraph"
-                | "DOTASpectatorGameStats"
-                | "DOTASpectatorListener"
-                | "DOTASpectatorDVRControls"
-                | "DOTACoachingControls"
-                | "DOTAVoiceChat"
-                | "DOTAHUDWKArcana"
-                | "DOTAHUDCharms"
-                | "DOTACameraman"
-                | "DOTAHelpTipsManager"
-                | "DOTAHUDContextualTips"
-                | "DOTAHUDRelicProgress"
-                | "DOTAHudItemBuild"
-                | "DOTAHudSpectatorItemStats"
-                | "DOTAHudHeroRelics"
-                | "DOTAHudPlusStatus"
-                | "DOTAHudBounty"
-                | "DOTAHudTipNotification"
-                | "DOTAHudVoiceChat"
-                | "DOTAHudDiretide"
-                | "DOTAHudEventScoreboard"
-                | "DOTAHudVersusScene"
-                | "DOTAWagering"
-                | "DOTAHudGameEnd"
-                | "DOTAGameEnd"
-                | "DOTAHudShopGuides"
-                | "DOTAShopGuides"
-                | "DOTAShopItemCombines"
-                | "DOTAHudKillStreak"
-                | "DOTAHudMultiKillBanner"
-                | "DOTAHudRoshanKillBanner"
-                | "DOTAHudAegisStealBanner"
-                | "DOTAHudHeroPick"
-                | "DOTAHudStrategy"
-                | "DOTAHudNewPlayer"
-                | "DOTAHudCoach"
-                | "DOTAHudOverwatch"
-                | "DOTAHudItemPurchaseNotification"
-                | "DOTAHudNeutralItemNotification"
-                | "DOTAHudToastManager"
-        );
-        // Group 2 (playable-2 / future-wave debt): live gameplay HUD widgets not wired yet.
-        let hidden_unbuilt_hud_debt = matches!(
-            kind,
-            "DOTAMultiUnit"
-                | "DOTAQueryUnit"
-                | "DOTATalentChangedItem"
-                | "DOTAHUDBigHealthBar"
-                | "DOTAHUDHeroIndicators"
-                | "DOTAFightRecap"
-                | "DOTAHUDInspect"
-                | "DOTAHUDTeleportTime"
-                | "DOTAHUDGamePause"
-                | "DOTAHudPaused"
-                | "DOTAHudErrorMessage"
-                | "DOTAHudOverlayMap"
-                | "DOTAHudHeroDemo"
-                | "DOTAHudNeutralItemPicker"
-                | "DOTAHudAghsUpgradePicker"
-                | "DOTAStash"
-                | "DOTAHudStash"
-                | "DOTAHudCursorCooldown"
-        );
-        if panel.id != ui.root() && (hidden_stock_overlay || hidden_unbuilt_hud_debt) {
+        let hidden_overlay = is_permanently_collapsed_in_game_overlay(kind)
+            || matches!(
+                kind,
+                "PopupManager"
+                    | "DOTADashboardPopupManager"
+                    | "DOTAGameEnd"
+                    | "DOTAShopItemCombines"
+            );
+        if panel.id != ui.root() && hidden_overlay {
             // Keep DOTAHudPreGame visible when it IS the mounted root (HeroPick screen),
             // but collapse it when mounted as a child inside DOTAHud while IsInGame.
             if kind == "DOTAHudPreGame" && (panel.parent.is_none() || !root_in_game) {
@@ -288,6 +296,8 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
                         | "PreGame"
                         | "stash"
                         | "stash_bg"
+                        | "GridMainShop"
+                        | "SearchResults"
                 )
             )
         {

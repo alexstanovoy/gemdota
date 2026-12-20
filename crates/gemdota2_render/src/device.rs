@@ -204,6 +204,19 @@ struct SurfacePipelineKey {
 
 #[derive(Default)]
 struct DeviceCaches {
+    match_pipelines_warmed: bool,
+    terrain_module: Option<wgpu::ShaderModule>,
+    water_module: Option<wgpu::ShaderModule>,
+    sky_pipeline: Option<wgpu::RenderPipeline>,
+    atmosphere_pipeline: Option<wgpu::RenderPipeline>,
+    bloom_pipelines: Option<(
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+    )>,
+    blur_pipeline: Option<wgpu::RenderPipeline>,
+    portrait_bg_pipeline: Option<wgpu::RenderPipeline>,
+    particle_pipelines: Option<DeviceShared<ParticlePipelines>>,
     surface: BTreeMap<SurfacePipelineKey, wgpu::RenderPipeline>,
     terrain: BTreeMap<(bool, bool, bool), wgpu::RenderPipeline>,
     water: BTreeMap<bool, wgpu::RenderPipeline>,
@@ -260,19 +273,16 @@ pub struct RenderDevice {
     pub(crate) surface_light_layout: wgpu::BindGroupLayout,
     pub(crate) surface_main_layout: wgpu::PipelineLayout,
     pub(crate) surface_depth_layout: wgpu::PipelineLayout,
-    pub(crate) terrain_module: wgpu::ShaderModule,
     pub(crate) terrain_scene_layout: wgpu::BindGroupLayout,
     pub(crate) terrain_page_layout: wgpu::BindGroupLayout,
     pub(crate) terrain_light_layout: wgpu::BindGroupLayout,
     pub(crate) terrain_main_layout: wgpu::PipelineLayout,
     pub(crate) terrain_depth_layout: wgpu::PipelineLayout,
-    pub(crate) water_module: wgpu::ShaderModule,
     pub(crate) water_scene_layout: wgpu::BindGroupLayout,
     pub(crate) water_page_layout: wgpu::BindGroupLayout,
     pub(crate) water_light_layout: wgpu::BindGroupLayout,
     pub(crate) water_main_layout: wgpu::PipelineLayout,
     pub(crate) sky_layout: wgpu::BindGroupLayout,
-    pub(crate) sky_pipeline: wgpu::RenderPipeline,
     pub(crate) repeat_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
     pub(crate) compare_sampler: wgpu::Sampler,
@@ -280,11 +290,7 @@ pub struct RenderDevice {
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) atmosphere_layout: wgpu::BindGroupLayout,
-    pub(crate) atmosphere_pipeline: wgpu::RenderPipeline,
     pub(crate) bloom_layout: wgpu::BindGroupLayout,
-    pub(crate) bloom_extract_pipeline: wgpu::RenderPipeline,
-    pub(crate) bloom_blur_h_pipeline: wgpu::RenderPipeline,
-    pub(crate) bloom_blur_v_pipeline: wgpu::RenderPipeline,
     pub(crate) white_2d_array: wgpu::TextureView,
     pub(crate) white_cube: wgpu::TextureView,
     pub(crate) identity_lut: wgpu::TextureView,
@@ -299,14 +305,11 @@ pub struct RenderDevice {
     pub(crate) overlay_blur_screen_pipeline: wgpu::RenderPipeline,
     pub(crate) overlay_blur_premul_pipeline: wgpu::RenderPipeline,
     pub(crate) blur_layout: wgpu::BindGroupLayout,
-    pub(crate) blur_pipeline: wgpu::RenderPipeline,
     pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
-    pub(crate) portrait_bg_pipeline: wgpu::RenderPipeline,
     pub(crate) unfogged_sight: wgpu::TextureView,
     pub(crate) empty_point_lights: wgpu::Buffer,
     pub(crate) offscreen_lighting: wgpu::BindGroup,
     pub(crate) offscreen_terrain_lighting: wgpu::BindGroup,
-    pub(crate) particle_pipelines: DeviceShared<ParticlePipelines>,
     caches: SharedCaches,
 }
 
@@ -334,11 +337,6 @@ impl RenderDevice {
             &device,
             &[Some(&surface_scene_layout), Some(&surface_page_layout)],
         );
-        let terrain_module = pipeline::shader(
-            &device,
-            "terrain",
-            include_str!(concat!(env!("OUT_DIR"), "/terrain.wgsl")),
-        );
         let terrain_scene_layout = Terrain0::layout(&device);
         let terrain_page_layout = Terrain1::layout(&device);
         let terrain_light_layout = Terrain2::layout(&device);
@@ -354,11 +352,6 @@ impl RenderDevice {
             &device,
             &[Some(&terrain_scene_layout), Some(&terrain_page_layout)],
         );
-        let water_module = pipeline::shader(
-            &device,
-            "water",
-            include_str!(concat!(env!("OUT_DIR"), "/water.wgsl")),
-        );
         let water_scene_layout = Water0::layout(&device);
         let water_page_layout = Water1::layout(&device);
         let water_light_layout = Water2::layout(&device);
@@ -370,15 +363,7 @@ impl RenderDevice {
                 Some(&water_light_layout),
             ],
         );
-        let sky_module = pipeline::shader(
-            &device,
-            "sky",
-            include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")),
-        );
         let sky_layout = Sky0::layout(&device);
-        let sky_pipeline_layout = pipeline::layout(&device, &[Some(&sky_layout)]);
-        let sky_pipeline =
-            pipeline::create_sky_pipeline(&device, &sky_module, &sky_pipeline_layout);
         let repeat_sampler = pipeline::sampler(&device, true, false);
         let clamp_sampler = pipeline::sampler(&device, false, false);
         let compare_sampler = pipeline::sampler(&device, false, true);
@@ -391,49 +376,8 @@ impl RenderDevice {
         let post_layout = Post0::layout(&device);
         let post_pipeline_layout = pipeline::layout(&device, &[Some(&post_layout)]);
 
-        let atmosphere_module = pipeline::shader(
-            &device,
-            "atmosphere",
-            include_str!(concat!(env!("OUT_DIR"), "/atmosphere.wgsl")),
-        );
         let atmosphere_layout = Atmosphere0::layout(&device);
-        let atmosphere_pipeline_layout = pipeline::layout(&device, &[Some(&atmosphere_layout)]);
-        let atmosphere_pipeline = pipeline::create_fullscreen_hdr_pipeline(
-            &device,
-            &atmosphere_module,
-            &atmosphere_pipeline_layout,
-            "atmosphere",
-            "atmosphere",
-        );
-
-        let bloom_module = pipeline::shader(
-            &device,
-            "bloom",
-            include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl")),
-        );
         let bloom_layout = Bloom0::layout(&device);
-        let bloom_pipeline_layout = pipeline::layout(&device, &[Some(&bloom_layout)]);
-        let bloom_extract_pipeline = pipeline::create_fullscreen_hdr_pipeline(
-            &device,
-            &bloom_module,
-            &bloom_pipeline_layout,
-            "bloom-extract",
-            "extract",
-        );
-        let bloom_blur_h_pipeline = pipeline::create_fullscreen_hdr_pipeline(
-            &device,
-            &bloom_module,
-            &bloom_pipeline_layout,
-            "bloom-blur-h",
-            "blur_h",
-        );
-        let bloom_blur_v_pipeline = pipeline::create_fullscreen_hdr_pipeline(
-            &device,
-            &bloom_module,
-            &bloom_pipeline_layout,
-            "bloom-blur-v",
-            "blur_v",
-        );
 
         let white_2d_array_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fallback-white-2d-array"),
@@ -507,25 +451,8 @@ impl RenderDevice {
                 &overlay_pipeline_layout,
             );
 
-        let blur_module = pipeline::shader(
-            &device,
-            "offscreen-blur",
-            include_str!(concat!(env!("OUT_DIR"), "/blur.wgsl")),
-        );
         let blur_layout = Blur0::layout(&device);
-        let blur_pipeline = offscreen::create_blur_pipeline(&device, &blur_module, &blur_layout);
-
-        let portrait_bg_module = pipeline::shader(
-            &device,
-            "offscreen-portrait-bg",
-            include_str!(concat!(env!("OUT_DIR"), "/portraitbg.wgsl")),
-        );
         let portrait_bg_layout = PortraitBg0::layout(&device);
-        let portrait_bg_pipeline = offscreen::create_portrait_bg_pipeline(
-            &device,
-            &portrait_bg_module,
-            &portrait_bg_layout,
-        );
 
         let unfogged_tex = texture::texture(
             &device,
@@ -573,7 +500,6 @@ impl RenderDevice {
             compare: &compare_sampler,
         }
         .bind(&device, &terrain_light_layout);
-        let particle_pipelines = DeviceShared::new(ParticlePipelines::new(&device));
 
         Self {
             device,
@@ -584,19 +510,16 @@ impl RenderDevice {
             surface_light_layout,
             surface_main_layout,
             surface_depth_layout,
-            terrain_module,
             terrain_scene_layout,
             terrain_page_layout,
             terrain_light_layout,
             terrain_main_layout,
             terrain_depth_layout,
-            water_module,
             water_scene_layout,
             water_page_layout,
             water_light_layout,
             water_main_layout,
             sky_layout,
-            sky_pipeline,
             repeat_sampler,
             clamp_sampler,
             compare_sampler,
@@ -604,11 +527,7 @@ impl RenderDevice {
             post_layout,
             post_pipeline_layout,
             atmosphere_layout,
-            atmosphere_pipeline,
             bloom_layout,
-            bloom_extract_pipeline,
-            bloom_blur_h_pipeline,
-            bloom_blur_v_pipeline,
             white_2d_array,
             white_cube,
             identity_lut,
@@ -623,14 +542,11 @@ impl RenderDevice {
             overlay_blur_screen_pipeline,
             overlay_blur_premul_pipeline,
             blur_layout,
-            blur_pipeline,
             portrait_bg_layout,
-            portrait_bg_pipeline,
             unfogged_sight,
             empty_point_lights,
             offscreen_lighting,
             offscreen_terrain_lighting,
-            particle_pipelines,
             caches: SharedCaches::default(),
         }
     }
@@ -650,6 +566,59 @@ impl RenderDevice {
             return Err(Error::Invalid("color LUT byte length"));
         }
         Ok(upload_lut_3d(&self.device, &self.queue, bytes))
+    }
+
+    /// Pre-compile match-only WGSL modules and pipelines while a local-match transition barrier
+    /// is waiting on off-thread asset decoding so the commit frame incurs zero shader compile hitch.
+    /// Cold Boot -> Main Menu never calls this, keeping Cold Boot pipeline compilation minimal.
+    pub fn warm_match_pipelines(&self) {
+        if self
+            .caches
+            .with(|c| c.match_pipelines_warmed)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let dummy = crate::Image {
+            page: crate::PageId::new(0),
+            layer: 0,
+        };
+        let mut terrain_mat = Material::unlit(dummy);
+        terrain_mat.surface = Surface::MultiBlend;
+        for shadow in [false, true] {
+            for mirrored in [false, true] {
+                let _ = self.terrain_pipeline(terrain_mat, shadow, mirrored);
+            }
+        }
+        let mut water_mat = Material::unlit(dummy);
+        water_mat.surface = Surface::Water;
+        let _ = self.water_pipeline(water_mat);
+        for blend in [crate::Blend::Opaque, crate::Blend::Alpha] {
+            for double_sided in [false, true] {
+                let mut mat = Material::unlit(dummy);
+                mat.surface = Surface::GlobalLit;
+                mat.blend = blend;
+                mat.double_sided = double_sided;
+                for family in [VertexFamily::Static, VertexFamily::Skinned] {
+                    let _ = self.surface_pipeline(mat, false, false, family, false);
+                }
+                if blend == crate::Blend::Opaque {
+                    for family in [VertexFamily::Static, VertexFamily::Skinned] {
+                        let _ = self.surface_pipeline(mat, true, false, family, false);
+                    }
+                }
+            }
+        }
+        let _ = self.sky_pipeline();
+        let _ = self.atmosphere_pipeline();
+        let _ = self.bloom_pipelines();
+        let _ = self.portrait_bg_pipeline();
+        let _ = self.particle_pipelines();
+        let _ = self.cull_pipeline();
+        let _ = self.animation_pipeline();
+        let _ = self.wearable_merge_pipeline();
+        let _ = self.particle_eval_pipeline();
+        self.caches.with_mut(|c| c.match_pipelines_warmed = true);
     }
 
     /// Release cached content-addressed texture views (e.g. between unrelated packs).
@@ -754,6 +723,186 @@ impl RenderDevice {
         )
     }
 
+    fn cached_slot<V: Clone>(
+        &self,
+        get: impl Fn(&DeviceCaches) -> Option<V>,
+        set: impl FnOnce(&mut DeviceCaches, V),
+        build: impl FnOnce() -> V,
+    ) -> V {
+        if let Some(hit) = self.caches.with(&get).flatten() {
+            return hit;
+        }
+        let built = build();
+        self.caches.with_mut(|caches| {
+            if get(caches).is_none() {
+                set(caches, built.clone());
+            }
+        });
+        built
+    }
+
+    pub(crate) fn sky_pipeline(&self) -> wgpu::RenderPipeline {
+        self.cached_slot(
+            |c| c.sky_pipeline.clone(),
+            |c, p| c.sky_pipeline = Some(p),
+            || {
+                let sky_module = pipeline::shader(
+                    &self.device,
+                    "sky",
+                    include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")),
+                );
+                let sky_pipeline_layout = pipeline::layout(&self.device, &[Some(&self.sky_layout)]);
+                pipeline::create_sky_pipeline(&self.device, &sky_module, &sky_pipeline_layout)
+            },
+        )
+    }
+
+    pub(crate) fn atmosphere_pipeline(&self) -> wgpu::RenderPipeline {
+        self.cached_slot(
+            |c| c.atmosphere_pipeline.clone(),
+            |c, p| c.atmosphere_pipeline = Some(p),
+            || {
+                let module = pipeline::shader(
+                    &self.device,
+                    "atmosphere",
+                    include_str!(concat!(env!("OUT_DIR"), "/atmosphere.wgsl")),
+                );
+                let layout = pipeline::layout(&self.device, &[Some(&self.atmosphere_layout)]);
+                pipeline::create_fullscreen_hdr_pipeline(
+                    &self.device,
+                    &module,
+                    &layout,
+                    "atmosphere",
+                    "atmosphere",
+                )
+            },
+        )
+    }
+
+    pub(crate) fn bloom_pipelines(
+        &self,
+    ) -> (
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+    ) {
+        self.cached_slot(
+            |c| c.bloom_pipelines.clone(),
+            |c, p| c.bloom_pipelines = Some(p),
+            || {
+                let module = pipeline::shader(
+                    &self.device,
+                    "bloom",
+                    include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl")),
+                );
+                let layout = pipeline::layout(&self.device, &[Some(&self.bloom_layout)]);
+                (
+                    pipeline::create_fullscreen_hdr_pipeline(
+                        &self.device,
+                        &module,
+                        &layout,
+                        "bloom-extract",
+                        "extract",
+                    ),
+                    pipeline::create_fullscreen_hdr_pipeline(
+                        &self.device,
+                        &module,
+                        &layout,
+                        "bloom-blur-h",
+                        "blur_h",
+                    ),
+                    pipeline::create_fullscreen_hdr_pipeline(
+                        &self.device,
+                        &module,
+                        &layout,
+                        "bloom-blur-v",
+                        "blur_v",
+                    ),
+                )
+            },
+        )
+    }
+
+    pub(crate) fn blur_pipeline(&self) -> wgpu::RenderPipeline {
+        self.cached_slot(
+            |c| c.blur_pipeline.clone(),
+            |c, p| c.blur_pipeline = Some(p),
+            || {
+                let module = pipeline::shader(
+                    &self.device,
+                    "offscreen-blur",
+                    include_str!(concat!(env!("OUT_DIR"), "/blur.wgsl")),
+                );
+                offscreen::create_blur_pipeline(&self.device, &module, &self.blur_layout)
+            },
+        )
+    }
+
+    pub(crate) fn portrait_bg_pipeline(&self) -> wgpu::RenderPipeline {
+        self.cached_slot(
+            |c| c.portrait_bg_pipeline.clone(),
+            |c, p| c.portrait_bg_pipeline = Some(p),
+            || {
+                let module = pipeline::shader(
+                    &self.device,
+                    "offscreen-portrait-bg",
+                    include_str!(concat!(env!("OUT_DIR"), "/portraitbg.wgsl")),
+                );
+                offscreen::create_portrait_bg_pipeline(
+                    &self.device,
+                    &module,
+                    &self.portrait_bg_layout,
+                )
+            },
+        )
+    }
+
+    pub(crate) fn particle_pipelines(&self) -> DeviceShared<ParticlePipelines> {
+        self.cached_slot(
+            |c| c.particle_pipelines.as_ref().map(DeviceShared::clone),
+            |c, p| c.particle_pipelines = Some(p),
+            || DeviceShared::new(ParticlePipelines::new(&self.device)),
+        )
+    }
+
+    pub(crate) fn particle_pipeline_compiles(&self) -> u64 {
+        self.caches
+            .with(|c| {
+                c.particle_pipelines
+                    .as_ref()
+                    .map_or(0, |p| p.compiles())
+            })
+            .unwrap_or(0)
+    }
+
+    fn terrain_module(&self) -> wgpu::ShaderModule {
+        self.cached_slot(
+            |c| c.terrain_module.clone(),
+            |c, m| c.terrain_module = Some(m),
+            || {
+                pipeline::shader(
+                    &self.device,
+                    "terrain",
+                    include_str!(concat!(env!("OUT_DIR"), "/terrain.wgsl")),
+                )
+            },
+        )
+    }
+
+    fn water_module(&self) -> wgpu::ShaderModule {
+        self.cached_slot(
+            |c| c.water_module.clone(),
+            |c, m| c.water_module = Some(m),
+            || {
+                pipeline::shader(
+                    &self.device,
+                    "water",
+                    include_str!(concat!(env!("OUT_DIR"), "/water.wgsl")),
+                )
+            },
+        )
+    }
+
     pub(crate) fn terrain_pipeline(
         &self,
         material: Material,
@@ -771,9 +920,10 @@ impl RenderDevice {
             |c| &mut c.terrain,
             key,
             || {
+                let module = self.terrain_module();
                 pipeline::create_geometry_pipeline(
                     &self.device,
-                    &self.terrain_module,
+                    &module,
                     pipe_layout,
                     pipeline::SurfacePipelineSpec {
                         material,
@@ -793,9 +943,10 @@ impl RenderDevice {
             |c| &mut c.water,
             material.double_sided,
             || {
+                let module = self.water_module();
                 pipeline::create_geometry_pipeline(
                     &self.device,
-                    &self.water_module,
+                    &module,
                     &self.water_main_layout,
                     pipeline::SurfacePipelineSpec {
                         material,

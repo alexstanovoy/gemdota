@@ -75,8 +75,8 @@ impl Params<'_> {
 }
 
 enum Input<'a> {
-    Texture(Link<Texture>, &'a Texture),
-    Resident(Link<Texture>, &'a Texture, PageId),
+    Texture(ResidencyKey, &'a Texture),
+    Resident(ResidencyKey, &'a Texture, PageId),
     Solid([u8; 4]),
 }
 
@@ -136,6 +136,9 @@ pub fn texture_page<'a>(
     if t.cube() || t.volume() {
         return Err(Error::Invalid("expected a 2D texture"));
     }
+    if t.is_blob_released() {
+        return Err(Error::Invalid("texture blob released"));
+    }
     Ok(Page {
         size: t.storage(),
         display: t.gpu_display(),
@@ -161,6 +164,9 @@ pub fn cube_texture_page<'a>(
     if !t.cube() || t.volume() || t.layers() != 6 {
         return Err(Error::Invalid("expected a 6-face cubemap texture"));
     }
+    if t.is_blob_released() {
+        return Err(Error::Invalid("texture blob released"));
+    }
     Ok(Page {
         size: t.storage(),
         display: t.gpu_display(),
@@ -177,8 +183,10 @@ pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,
     pages: Vec<Input<'a>>,
+    page_index: BTreeMap<Link<Texture>, usize>,
     cubes: Vec<(Link<Texture>, Page<'a>)>,
     table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
+    table_index: BTreeMap<(Link<assets::Material>, [u32; 4]), usize>,
     pub(crate) remaining: usize,
     flow: Option<Link<Texture>>,
 }
@@ -191,8 +199,10 @@ impl<'a> Surfaces<'a> {
             assets,
             remaining: usize::try_from(pack.raw_bytes()).unwrap_or(usize::MAX),
             pages: Vec::new(),
+            page_index: BTreeMap::new(),
             cubes: Vec::new(),
             table: Vec::new(),
+            table_index: BTreeMap::new(),
             flow: None,
         }
     }
@@ -233,9 +243,15 @@ impl<'a> Surfaces<'a> {
         )
     }
     pub(crate) fn restore(&mut self, checkpoint: (usize, usize, usize, usize)) {
-        self.pages.truncate(checkpoint.0);
+        if self.pages.len() != checkpoint.0 {
+            self.pages.truncate(checkpoint.0);
+            self.page_index.retain(|_, &mut idx| idx < checkpoint.0);
+        }
         self.cubes.truncate(checkpoint.1);
-        self.table.truncate(checkpoint.2);
+        if self.table.len() != checkpoint.2 {
+            self.table.truncate(checkpoint.2);
+            self.table_index.retain(|_, &mut idx| idx < checkpoint.2);
+        }
         self.remaining = checkpoint.3;
     }
 
@@ -315,7 +331,6 @@ impl<'a> Surfaces<'a> {
 
     /// Admit all newly staged pages into `renderer` while directly reusing already-resident IDs.
     pub(crate) fn admit_pages(&self, renderer: &mut crate::Renderer) -> Result<Vec<PageId>, Error> {
-        let graph = self.pack.graph();
         let mut page_map = Vec::with_capacity(self.pages.len());
         for input in &self.pages {
             match input {
@@ -332,8 +347,7 @@ impl<'a> Surfaces<'a> {
                     };
                     page_map.push(renderer.admit_page(key, Some(key), &page)?);
                 }
-                Input::Texture(link, t) => {
-                    let key = pack_texture_residency_key(graph, *link);
+                Input::Texture(key, t) => {
                     let page = Page {
                         size: t.storage(),
                         display: t.gpu_display(),
@@ -342,7 +356,7 @@ impl<'a> Surfaces<'a> {
                         format: format(t),
                         data: t.data(),
                     };
-                    page_map.push(renderer.admit_page(key, Some(key), &page)?);
+                    page_map.push(renderer.admit_page(*key, Some(*key), &page)?);
                 }
             }
         }
@@ -352,16 +366,13 @@ impl<'a> Surfaces<'a> {
     /// Content-addressed GPU residency keys matching `Self::pages()` order 1:1.
     #[must_use]
     pub fn page_keys(&self) -> Vec<Option<crate::ResidencyKey>> {
-        let graph = self.pack.graph();
         self.pages
             .iter()
             .map(|input| match input {
                 Input::Solid(rgba) => {
                     Some(crate::ResidencyKey::from_tagged(b"render.solid.", rgba))
                 }
-                Input::Texture(link, _) | Input::Resident(link, _, _) => {
-                    Some(pack_texture_residency_key(graph, *link))
-                }
+                Input::Texture(key, _) | Input::Resident(key, _, _) => Some(*key),
             })
             .collect()
     }
@@ -404,9 +415,7 @@ impl<'a> Surfaces<'a> {
         link: Link<Texture>,
         resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
     ) -> Result<(Image, Packing), Error> {
-        let index = if let Some(i) = self.pages.iter().position(
-            |p| matches!(p, Input::Texture(key, _) | Input::Resident(key, _, _) if *key == link),
-        ) {
+        let index = if let Some(&i) = self.page_index.get(&link) {
             i
         } else {
             let key = self
@@ -420,13 +429,15 @@ impl<'a> Surfaces<'a> {
                 return Err(Error::Invalid("expected a 2D texture"));
             }
             let rkey = pack_texture_residency_key(self.pack.graph(), link);
+            let idx = self.pages.len();
             if let Some(&page_id) = resident_pages.and_then(|m| m.get(&rkey)) {
-                self.pages.push(Input::Resident(link, t, page_id));
+                self.pages.push(Input::Resident(rkey, t, page_id));
             } else {
                 self.charge(t.gpu_bytes())?;
-                self.pages.push(Input::Texture(link, t));
+                self.pages.push(Input::Texture(rkey, t));
             }
-            self.pages.len() - 1
+            self.page_index.insert(link, idx);
+            idx
         };
         Ok((
             Image {
@@ -452,7 +463,7 @@ impl<'a> Surfaces<'a> {
     ) -> Result<crate::MaterialId, Error> {
         let bits = tint.map(f32::to_bits);
         let id = |i: usize| crate::MaterialId::new(i as u32);
-        if let Some(i) = self.table.iter().position(|m| m.0 == link && m.1 == bits) {
+        if let Some(&i) = self.table_index.get(&(link, bits)) {
             return Ok(id(i));
         }
         let key = self
@@ -469,8 +480,10 @@ impl<'a> Surfaces<'a> {
         for (value, factor) in surface.tint.iter_mut().zip(tint) {
             *value *= factor;
         }
+        let idx = self.table.len();
         self.table.push((link, bits, surface));
-        Ok(id(self.table.len() - 1))
+        self.table_index.insert((link, bits), idx);
+        Ok(id(idx))
     }
 
     fn compile(
