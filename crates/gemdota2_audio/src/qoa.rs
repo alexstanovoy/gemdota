@@ -340,8 +340,7 @@ pub fn decode_qoa_f32(payload: &[u8], frames: u32, channels: u16) -> Result<Vec<
         while slice_start < frame_len {
             let slice_len = (frame_len - slice_start).min(QOA_SLICE_LEN);
             for c in 0..ch {
-                let word =
-                    u64::from_le_bytes(payload[pos..pos + 8].try_into().expect("8 bytes"));
+                let word = u64::from_le_bytes(payload[pos..pos + 8].try_into().expect("8 bytes"));
                 pos += 8;
                 let sfi = ((word >> 60) & 0xf) as usize;
                 let deq_row = &DEQUANT_TAB[sfi];
@@ -352,8 +351,7 @@ pub fn decode_qoa_f32(payload: &[u8], frames: u32, channels: u16) -> Result<Vec<
                     let dequantized = deq_row[q];
                     let reconstructed = clamp_i16(predicted + dequantized);
                     state.update(reconstructed, dequantized);
-                    pcm[(frame_start + slice_start + si) * ch + c] =
-                        reconstructed as f32 / 32768.0;
+                    pcm[(frame_start + slice_start + si) * ch + c] = reconstructed as f32 / 32768.0;
                 }
             }
             slice_start += QOA_SLICE_LEN;
@@ -680,10 +678,10 @@ mod tests {
         let mut pcm16 = Vec::with_capacity(frames * 2);
         for i in 0..frames {
             let t = i as f64 / 44_100.0;
-            let l = ((t * 440.0 * std::f64::consts::TAU).sin() * 0.65
-                + (t * 880.0 * std::f64::consts::TAU).sin() * 0.2)
+            let l = (libm::sin(t * 440.0 * std::f64::consts::TAU) * 0.65
+                + libm::sin(t * 880.0 * std::f64::consts::TAU) * 0.2)
                 * 30_000.0;
-            let r = ((t * 330.0 * std::f64::consts::TAU).sin() * 0.7) * 30_000.0;
+            let r = (libm::sin(t * 330.0 * std::f64::consts::TAU) * 0.7) * 30_000.0;
             pcm16.push(l.round() as i16);
             pcm16.push(r.round() as i16);
         }
@@ -733,7 +731,7 @@ mod tests {
             sig_pow += s * s;
             err_pow += e * e;
         }
-        let snr_db = 10.0 * (sig_pow / err_pow.max(1e-12)).log10();
+        let snr_db = 10.0 * libm::log10(sig_pow / err_pow.max(1e-12));
         assert!(snr_db >= 32.0, "QOA SNR too low: {snr_db:.2} dB");
     }
 

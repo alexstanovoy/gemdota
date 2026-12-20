@@ -1492,7 +1492,12 @@ impl Renderer {
         }
         let page = make_page();
         let limits = Limits::portable();
-        texture::validate_overlay_page(&page, OverlayPageId::new(index as u32), &self.device, &limits)?;
+        texture::validate_overlay_page(
+            &page,
+            OverlayPageId::new(index as u32),
+            &self.device,
+            &limits,
+        )?;
         let bytes = page.data.len() as u64;
         if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));

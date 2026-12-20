@@ -146,18 +146,31 @@ fn sequence_graph_read_lazy_is_bit_exact_with_eager_read() {
                 palette: PaletteBase(0),
             }])
             .unwrap();
-        assert_eq!(lazy_batch.assets(), eager_batch.assets(), "{name} gpu assets");
+        assert_eq!(
+            lazy_batch.assets(),
+            eager_batch.assets(),
+            "{name} gpu assets"
+        );
 
         let mut eager_sampler = PoseSampler::new(&eager);
         let mut lazy_sampler = PoseSampler::new(&lazy);
-        for at in [GameTime(-100_000), GameTime(-50_000), GameTime(0), GameTime(250_000)] {
+        for at in [
+            GameTime(-100_000),
+            GameTime(-50_000),
+            GameTime(0),
+            GameTime(250_000),
+        ] {
             eager_sampler
                 .sample(eager_anim.state(at).expect("eager anim state"))
                 .unwrap();
             lazy_sampler
                 .sample(lazy_anim.state(at).expect("lazy anim state"))
                 .unwrap();
-            assert_eq!(lazy_sampler.local(), eager_sampler.local(), "{name} pose @{at:?}");
+            assert_eq!(
+                lazy_sampler.local(),
+                eager_sampler.local(),
+                "{name} pose @{at:?}"
+            );
         }
 
         // Decode all remaining clips in reverse order and assert metadata & track counts match.

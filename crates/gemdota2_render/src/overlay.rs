@@ -473,7 +473,12 @@ impl Paint {
         prev_bytes
     }
 
-    fn push_page_view(&mut self, sheet: Sheet, bytes: u64, view: wgpu::TextureView) -> OverlayPageId {
+    fn push_page_view(
+        &mut self,
+        sheet: Sheet,
+        bytes: u64,
+        view: wgpu::TextureView,
+    ) -> OverlayPageId {
         let id = OverlayPageId::new(self.pages.len() as u32);
         self.pages.push(sheet);
         self.page_bytes.push(bytes);

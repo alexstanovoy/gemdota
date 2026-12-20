@@ -151,7 +151,8 @@ impl CookedLocale {
         else {
             return Err(Error::Limit("cooked locale payload size"));
         };
-        let mut out = Vec::with_capacity(COOKED_LOCALE_HEADER + entries.len() * 3 + keys_len + vals_len);
+        let mut out =
+            Vec::with_capacity(COOKED_LOCALE_HEADER + entries.len() * 3 + keys_len + vals_len);
         out.extend_from_slice(COOKED_LOCALE_MAGIC);
         out.extend_from_slice(&count.to_le_bytes());
         out.extend_from_slice(&keys_len_u32.to_le_bytes());
@@ -1484,7 +1485,9 @@ mod tests {
         assert_eq!(parsed.get("missing"), None);
 
         let mut locale = Locale::new("en");
-        locale.extend(&blob).expect("mount cooked locale via extend");
+        locale
+            .extend(&blob)
+            .expect("mount cooked locale via extend");
         let tok = locale.token("#DOTA_Play").expect("case-insensitive lookup");
         assert_eq!(locale.get(&tok), Some("PLAY DOTA"));
         let noun = locale

@@ -6,9 +6,9 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_core::{
-    AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectSource, EffectStat, HERO_LEVELUP,
-    Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, ability_data, effect_source, effect_stat,
-    hero_data, rules, upgrade_option,
+    AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectSource, EffectStat,
+    HERO_LEVELUP, Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, ability_data, effect_source,
+    effect_stat, hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
     AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
@@ -814,11 +814,7 @@ pub fn upgrade_specials_from_core(
             for &(bkey, bonus) in val.bonuses {
                 if upgrade_option(bkey, upgrade_prefix).is_some() {
                     let delta = bonus_delta_levels(bonus);
-                    push_unique_special(
-                        &mut out,
-                        &format!("bonus_{}", val.name),
-                        delta,
-                    );
+                    push_unique_special(&mut out, &format!("bonus_{}", val.name), delta);
                 }
             }
         }
@@ -843,7 +839,11 @@ pub fn talent_specials_from_core(hero: HeroId, talent_key: &str) -> Vec<SpecialV
                 for &(bkey, bonus) in val.bonuses {
                     if bkey.eq_ignore_ascii_case(talent_key) {
                         let levels = bonus_delta_levels(bonus);
-                        push_unique_special(&mut out, &format!("bonus_{}", val.name), levels.clone());
+                        push_unique_special(
+                            &mut out,
+                            &format!("bonus_{}", val.name),
+                            levels.clone(),
+                        );
                         push_unique_special(&mut out, val.name, levels.clone());
                         push_unique_special(&mut out, "value", levels);
                     }
@@ -892,7 +892,10 @@ pub fn item_specials_from_core(
             push_unique_special(
                 &mut out,
                 "abilityduration",
-                alloc::vec![Arc::from(format_tenths(ticks_to_tenths(def.duration, rate)))],
+                alloc::vec![Arc::from(format_tenths(ticks_to_tenths(
+                    def.duration,
+                    rate
+                )))],
             );
         }
         let charges = if def.max_charges > 0 {

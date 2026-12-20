@@ -145,7 +145,10 @@ impl Texture {
     #[must_use]
     pub fn gpu_display(&self) -> [u32; 2] {
         let storage = self.storage();
-        [self.display[0].min(storage[0]), self.display[1].min(storage[1])]
+        [
+            self.display[0].min(storage[0]),
+            self.display[1].min(storage[1]),
+        ]
     }
     pub fn storage(&self) -> [u32; 2] {
         self.format.storage(self.extent)

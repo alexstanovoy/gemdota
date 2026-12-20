@@ -504,9 +504,9 @@ impl<'a> Upload<'a> {
                 let link = model
                     .material(primitive, skin)
                     .ok_or(Error::Invalid("model skin"))?;
-                let material = self
-                    .surfaces
-                    .tinted_with_resident(link, primitive.tint, resident_pages)?;
+                let material =
+                    self.surfaces
+                        .tinted_with_resident(link, primitive.tint, resident_pages)?;
                 let data = mesh
                     .buffers
                     .get(usize::from(primitive.vertices))

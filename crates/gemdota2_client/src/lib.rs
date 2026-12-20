@@ -646,11 +646,12 @@ impl Client {
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let terrain = &self.terrain;
-        let _ = self
-            .session
-            .asset_with(at, AssetEvent::TouchBuckets(buckets), |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            });
+        drop(
+            self.session
+                .asset_with(at, AssetEvent::TouchBuckets(buckets), |ctx| {
+                    observe_tick(audio, effects, terrain, &ctx);
+                }),
+        );
     }
 
     /// Evict specific buckets back to `Pending` and enqueue them for `Loader::mark_evicted`.

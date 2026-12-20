@@ -1239,11 +1239,12 @@ pub fn build_hud_with_shared(
     );
     let mut initial_stock_set = BTreeSet::new();
     let mut initial_tex_set = prewarm_tex_indices;
-    for quad in initial_list
-        .quads()
-        .iter()
-        .chain(initial_list.blur_layers().iter().flat_map(|l| l.quads.iter()))
-    {
+    for quad in initial_list.quads().iter().chain(
+        initial_list
+            .blur_layers()
+            .iter()
+            .flat_map(|l| l.quads.iter()),
+    ) {
         match &quad.source {
             DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) => {
                 initial_stock_set.insert(panorama_image_path(raw));

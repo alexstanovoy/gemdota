@@ -362,8 +362,7 @@ fn discover_pack_dir() -> PathBuf {
                         .filter_map(|e| e.metadata().ok().map(|m| m.len()))
                         .sum();
                     if best.as_ref().is_none_or(|(b_len, b_mt, _)| {
-                        (len >= 400_000_000, mtime, len)
-                            > (*b_len >= 400_000_000, *b_mt, *b_len)
+                        (len >= 400_000_000, mtime, len) > (*b_len >= 400_000_000, *b_mt, *b_len)
                     }) {
                         best = Some((len, mtime, p));
                     }

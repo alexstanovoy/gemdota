@@ -5,8 +5,7 @@ use std::{collections::BTreeSet, marker::PhantomData, ops::Range, sync::Arc};
 
 use crate::{
     Asset, BootDescriptor, BucketId, Error, MatchDescriptor, Pack, Request, Result,
-    aligned::repack_bulk_bytes,
-    schema::Page,
+    aligned::repack_bulk_bytes, schema::Page,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +147,9 @@ enum BucketResidency {
         blobs_released: bool,
         last_used: u64,
     },
-    Failed { rejected: bool },
+    Failed {
+        rejected: bool,
+    },
 }
 
 /// Per-feed residency. A handle from another pack graph cannot alias the same slot.
@@ -233,9 +234,8 @@ impl Assets {
         self.buckets
             .iter()
             .enumerate()
-            .filter_map(|(i, st)| {
-                matches!(st, BucketResidency::Ready { .. }).then(|| BucketId(i as u16))
-            })
+            .filter(|(_, st)| matches!(st, BucketResidency::Ready { .. }))
+            .map(|(i, _)| BucketId(i as u16))
             .collect()
     }
 

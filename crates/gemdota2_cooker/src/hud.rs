@@ -272,8 +272,7 @@ pub(super) fn cook_locale_table<'a>(
     let count = u32::try_from(merged.len()).map_err(|_| Error::Limit("cooked locale entries"))?;
     let keys_len: usize = merged.keys().map(String::len).sum();
     let vals_len: usize = merged.values().map(String::len).sum();
-    let (Ok(keys_len_u32), Ok(vals_len_u32)) =
-        (u32::try_from(keys_len), u32::try_from(vals_len))
+    let (Ok(keys_len_u32), Ok(vals_len_u32)) = (u32::try_from(keys_len), u32::try_from(vals_len))
     else {
         return Err(Error::Limit("cooked locale payload size"));
     };

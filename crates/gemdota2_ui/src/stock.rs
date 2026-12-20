@@ -194,8 +194,7 @@ impl<'a> Stock<'a> {
             {
                 continue;
             }
-            if root_is_in_game_hud
-                && crate::native::is_permanently_collapsed_in_game_overlay(&tag)
+            if root_is_in_game_hud && crate::native::is_permanently_collapsed_in_game_overlay(&tag)
             {
                 let stub = Layout {
                     root: Some(Xml {
@@ -246,22 +245,23 @@ impl<'a> Stock<'a> {
         self.register_reachable(&mut document)?;
         let cache = self.cache;
         let read = &mut self.read;
-        let mut ui = Ui::from_styles_unflushed(self.id, self.viewport, document.at(self.at), |p| {
-            if let Some(c) = cache
-                && let Ok(guard) = c.styles.lock()
-                && let Some(hit) = guard.get(p)
-            {
-                return Ok(Arc::clone(hit));
-            }
-            let data = (read)(p).ok_or_else(|| Error::MissingSheet(p.into()))?;
-            let sheet = Arc::new(read_style(&data)?);
-            if let Some(c) = cache
-                && let Ok(mut guard) = c.styles.lock()
-            {
-                guard.insert(p.to_owned(), Arc::clone(&sheet));
-            }
-            Ok(sheet)
-        })?;
+        let mut ui =
+            Ui::from_styles_unflushed(self.id, self.viewport, document.at(self.at), |p| {
+                if let Some(c) = cache
+                    && let Ok(guard) = c.styles.lock()
+                    && let Some(hit) = guard.get(p)
+                {
+                    return Ok(Arc::clone(hit));
+                }
+                let data = (read)(p).ok_or_else(|| Error::MissingSheet(p.into()))?;
+                let sheet = Arc::new(read_style(&data)?);
+                if let Some(c) = cache
+                    && let Ok(mut guard) = c.styles.lock()
+                {
+                    guard.insert(p.to_owned(), Arc::clone(&sheet));
+                }
+                Ok(sheet)
+            })?;
         crate::native::apply_defaults(&mut ui)?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);
@@ -277,11 +277,8 @@ impl<'a> Stock<'a> {
         self.register_reachable(&mut document)?;
         let cache = self.cache;
         let read = &mut self.read;
-        let mut ui = Ui::from_styles_unflushed(
-            self.id,
-            self.viewport,
-            document.at(self.at),
-            |path| {
+        let mut ui =
+            Ui::from_styles_unflushed(self.id, self.viewport, document.at(self.at), |path| {
                 if let Some(css) = extra(path) {
                     return Ok(Arc::new(parse_css(css)?));
                 }
@@ -299,8 +296,7 @@ impl<'a> Stock<'a> {
                     guard.insert(path.to_owned(), Arc::clone(&sheet));
                 }
                 Ok(sheet)
-            },
-        )?;
+            })?;
         crate::native::apply_defaults(&mut ui)?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);

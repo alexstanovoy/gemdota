@@ -218,10 +218,12 @@ impl Resources {
                     freed = freed.saturating_add(mounted.assets.evict_bucket(&mounted.pack, bid));
                 }
                 if freed > 0 {
-                    self.appearances
-                        .retain(|_, &mut key| matches!(mounted.assets.get(key), AssetState::Ready(_)));
-                    self.bindings
-                        .retain(|_, &mut key| matches!(mounted.assets.get(key), AssetState::Ready(_)));
+                    self.appearances.retain(|_, &mut key| {
+                        matches!(mounted.assets.get(key), AssetState::Ready(_))
+                    });
+                    self.bindings.retain(|_, &mut key| {
+                        matches!(mounted.assets.get(key), AssetState::Ready(_))
+                    });
                 }
                 Ok(freed > 0)
             }

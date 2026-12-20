@@ -1528,12 +1528,13 @@ impl Presenter {
                         .flat_map(|b| b.quads.iter()),
                 )
             {
-                for opt in [q.page, q.opacity_mask.map(|m| m.page)] {
-                    if let Some(p) = opt {
-                        let idx = p.get() as usize;
-                        if idx >= base && !scene.uploaded_overlay_slots.contains(&idx) {
-                            needed_pages.push(idx);
-                        }
+                for p in [q.page, q.opacity_mask.map(|m| m.page)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let idx = p.get() as usize;
+                    if idx >= base && !scene.uploaded_overlay_slots.contains(&idx) {
+                        needed_pages.push(idx);
                     }
                 }
             }
@@ -2134,13 +2135,13 @@ impl Presenter {
                             particle_upload_failures: &mut self.particle_upload_failures,
                             residency_failures: &mut self.residency_failures,
                         };
-                        let _ = scene.upload_overlay_slots(
+                        drop(scene.upload_overlay_slots(
                             &self.client,
                             Some(pack),
                             app.assets(),
                             &flush_slots,
                             &mut counters,
-                        );
+                        ));
                     }
                 }
             }
@@ -2850,7 +2851,13 @@ impl GpuScene {
             self.sync_overlay_generation(client);
             let initial_hud_pages = client.hud_initial_overlay_pages();
             if !initial_hud_pages.is_empty() {
-                self.upload_overlay_slots(client, pack_opt, assets_opt, initial_hud_pages, counters)?;
+                self.upload_overlay_slots(
+                    client,
+                    pack_opt,
+                    assets_opt,
+                    initial_hud_pages,
+                    counters,
+                )?;
             }
         }
         let overlays_done = true;

@@ -158,7 +158,9 @@ impl SequenceGraph {
         let depth = validate_graph(&sequences, &set.clips)?;
         let (clips, lazy) = if lazy_clips {
             let count = set.clips.len();
-            let slots = (0..count).map(|_| ClipSlot::Lazy(OnceLock::new())).collect();
+            let slots = (0..count)
+                .map(|_| ClipSlot::Lazy(OnceLock::new()))
+                .collect();
             let lazy = if count == 0 {
                 None
             } else {

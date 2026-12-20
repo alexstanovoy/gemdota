@@ -619,8 +619,7 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
             !find_unresolved_tokens(rendered).is_empty()
         };
         if is_unresolved {
-            if entry.category == "talent"
-                && UPSTREAM_DOTAOSS_CORE_TALENT_GAP.contains(&entry.owner)
+            if entry.category == "talent" && UPSTREAM_DOTAOSS_CORE_TALENT_GAP.contains(&entry.owner)
             {
                 upstream_gap_seen.push(entry.owner);
                 continue;

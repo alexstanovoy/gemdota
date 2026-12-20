@@ -240,7 +240,11 @@ fn try_collapse_vtex(ctx: &VtexCollapse<'_>, encoder: &mut Encoder) -> Result<Op
             return Ok(None);
         }
         let single_block = if allow_transparent_collapse && mean[3] == 0 && format == Format::Bc3 {
-            encoder.encode(solid_rgba_tile([0, 0, 0, 0], block), [block, block], [block, block])?
+            encoder.encode(
+                solid_rgba_tile([0, 0, 0, 0], block),
+                [block, block],
+                [block, block],
+            )?
         } else {
             let bx = (base_storage[0] / block) as usize;
             let by = (base_storage[1] / block) as usize;
@@ -340,11 +344,11 @@ fn tail_mip_matches(
     if transparent_only {
         return Ok(rgba.as_chunks::<4>().0.iter().all(|px| px[3] <= slack));
     }
-    Ok(rgba.as_chunks::<4>().0.iter().all(|px| {
-        px.iter()
-            .zip(mean)
-            .all(|(&a, b)| a.abs_diff(b) <= slack)
-    }))
+    Ok(rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|px| px.iter().zip(mean).all(|(&a, b)| a.abs_diff(b) <= slack)))
 }
 
 fn collapse_threshold(class: Class) -> u8 {

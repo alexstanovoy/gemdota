@@ -2132,36 +2132,32 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut t_ns = 16_000_000_u64;
 
-    let pump_and_present = |presenter: &mut Presenter,
-                            loader: &mut Loader,
-                            t_ns: &mut u64|
-     -> (u64, bool) {
-        let mut jobs = Vec::new();
-        for bid in presenter.take_evicted_buckets() {
-            loader.mark_evicted(bid.index());
-        }
-        let _ = presenter.take_released_blob_buckets();
-        let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
-        loader.sync_wants(*t_ns, &blocking, &prefetch);
-        loader.poll_jobs(&mut jobs);
-        for job in jobs {
-            let comp = cache
-                .load(&pack, job.request)
-                .expect("load playable pack bucket");
-            let _ = loader.complete(job.id, *t_ns, JobOutcome::Ready);
-            presenter
-                .on_pack_ready(at(*t_ns), comp)
-                .expect("publish pack bucket");
-        }
-        presenter.hydrate_pack(at(*t_ns));
-        let _ = presenter.present(at(*t_ns), &view).expect("present");
-        let pop = presenter.phase() == Phase::Playing && !presenter.is_screen_ready();
-        let res_bytes = presenter
-            .pack_census()
-            .map_or(0, |c| c.resident_bytes);
-        *t_ns += 16_000_000;
-        (res_bytes, pop)
-    };
+    let pump_and_present =
+        |presenter: &mut Presenter, loader: &mut Loader, t_ns: &mut u64| -> (u64, bool) {
+            let mut jobs = Vec::new();
+            for bid in presenter.take_evicted_buckets() {
+                loader.mark_evicted(bid.index());
+            }
+            let _ = presenter.take_released_blob_buckets();
+            let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
+            loader.sync_wants(*t_ns, &blocking, &prefetch);
+            loader.poll_jobs(&mut jobs);
+            for job in jobs {
+                let comp = cache
+                    .load(&pack, job.request)
+                    .expect("load playable pack bucket");
+                let _ = loader.complete(job.id, *t_ns, JobOutcome::Ready);
+                presenter
+                    .on_pack_ready(at(*t_ns), comp)
+                    .expect("publish pack bucket");
+            }
+            presenter.hydrate_pack(at(*t_ns));
+            let _ = presenter.present(at(*t_ns), &view).expect("present");
+            let pop = presenter.phase() == Phase::Playing && !presenter.is_screen_ready();
+            let res_bytes = presenter.pack_census().map_or(0, |c| c.resident_bytes);
+            *t_ns += 16_000_000;
+            (res_bytes, pop)
+        };
 
     // 1. Cold Boot -> Menu.
     for _ in 0..96 {
@@ -2171,35 +2167,33 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
         }
     }
 
-    let drive_match = |presenter: &mut Presenter,
-                       loader: &mut Loader,
-                       t_ns: &mut u64|
-     -> (u64, u64, u32, bool) {
-        let mut peak = 0_u64;
-        let mut pop_in = 0_u32;
-        let mut committed = false;
-        for _ in 0..240 {
-            let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
-            peak = peak.max(bytes);
-            if pop {
-                pop_in += 1;
+    let drive_match =
+        |presenter: &mut Presenter, loader: &mut Loader, t_ns: &mut u64| -> (u64, u64, u32, bool) {
+            let mut peak = 0_u64;
+            let mut pop_in = 0_u32;
+            let mut committed = false;
+            for _ in 0..240 {
+                let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
+                peak = peak.max(bytes);
+                if pop {
+                    pop_in += 1;
+                }
+                if presenter.phase() == Phase::Playing {
+                    committed = true;
+                    break;
+                }
             }
-            if presenter.phase() == Phase::Playing {
-                committed = true;
-                break;
+            let mut steady = 0_u64;
+            for _ in 0..16 {
+                let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
+                peak = peak.max(bytes);
+                steady = bytes;
+                if pop {
+                    pop_in += 1;
+                }
             }
-        }
-        let mut steady = 0_u64;
-        for _ in 0..16 {
-            let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
-            peak = peak.max(bytes);
-            steady = bytes;
-            if pop {
-                pop_in += 1;
-            }
-        }
-        (peak, steady, pop_in, committed)
-    };
+            (peak, steady, pop_in, committed)
+        };
 
     // 2. Menu -> Demo (Shadow Fiend): verify steady frames trigger Assets::release_blobs()
     //    and drop CPU resident_bytes significantly.
@@ -2264,7 +2258,9 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
         ),
         Expected::contract(
             "Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), evicts MapDemo on map switch, re-hydrates Demo cleanly with bounded RAM, 0 pop-in, 1 GpuScene init, and 0 residency failures",
-            (true, true, true, true, true, true, true, 0_u32, 1_u64, 0_u64),
+            (
+                true, true, true, true, true, true, true, 0_u32, 1_u64, 0_u64,
+            ),
         ),
     );
 }

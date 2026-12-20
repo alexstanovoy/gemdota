@@ -357,8 +357,7 @@ impl Ui {
     #[must_use]
     pub fn is_panel_shown(&self, id: PanelId) -> bool {
         let idx = id.index();
-        self.nodes.get(idx).is_some_and(|node| node.shown)
-            && self.collapsed_ancestor(idx).is_none()
+        self.nodes.get(idx).is_some_and(|node| node.shown) && self.collapsed_ancestor(idx).is_none()
     }
 
     pub(crate) fn collapsed_ancestor(&self, mut i: usize) -> Option<usize> {
@@ -650,10 +649,11 @@ impl Ui {
                     let children_shown =
                         shown && (style.opacity > Ratio::ZERO || self.nodes[i].moving());
                     self.nodes[i].children_shown = children_shown;
-                    let woke_deferred = !collapsed
-                        && std::mem::take(&mut self.nodes[i].children_deferred);
-                    self.nodes[i].inherited_changed =
-                        woke_deferred || shown != prev_shown || children_shown != prev_children_shown;
+                    let woke_deferred =
+                        !collapsed && std::mem::take(&mut self.nodes[i].children_deferred);
+                    self.nodes[i].inherited_changed = woke_deferred
+                        || shown != prev_shown
+                        || children_shown != prev_children_shown;
                     let old = &self.rows[i].style;
                     if !collapsed
                         && (old.text.case != style.text.case
@@ -689,13 +689,13 @@ impl Ui {
                         self.nodes[i].children_deferred = true;
                         if prev_children_shown {
                             let sub_end = self.nodes[i].end;
-                            for j in (i + 1)..sub_end {
-                                self.nodes[j].shown = false;
-                                self.nodes[j].children_shown = false;
-                                self.nodes[j].animation = None;
-                                self.nodes[j].tracks.clear();
-                                self.nodes[j].pending_transition = None;
-                                self.nodes[j].snap_transition = false;
+                            for node in &mut self.nodes[(i + 1)..sub_end] {
+                                node.shown = false;
+                                node.children_shown = false;
+                                node.animation = None;
+                                node.tracks.clear();
+                                node.pending_transition = None;
+                                node.snap_transition = false;
                             }
                         }
                         i = self.nodes[i].end;

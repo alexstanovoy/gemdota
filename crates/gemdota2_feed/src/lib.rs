@@ -605,7 +605,8 @@ impl Match {
         at: Instant,
         mut on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        let session = local::LocalSession::open_prepared(&mut self.app, prepared, at, &mut on_tick)?;
+        let session =
+            local::LocalSession::open_prepared(&mut self.app, prepared, at, &mut on_tick)?;
         self.link = Link::Local(Box::new(session));
         Ok(())
     }

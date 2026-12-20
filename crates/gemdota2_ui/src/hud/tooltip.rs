@@ -235,7 +235,11 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         .find(|s| s.name == "InlineShardHeader")
         .map(|s| s.panel.clone());
     for (box_id, hdr_opt, body_id) in [
-        ("ScepterUpgradeDescription", scepter_hdr, "ScepterUpgradeText"),
+        (
+            "ScepterUpgradeDescription",
+            scepter_hdr,
+            "ScepterUpgradeText",
+        ),
         ("ShardUpgradeDescription", shard_hdr, "ShardUpgradeText"),
     ] {
         let box_panel = element(details_root, box_id)?;

@@ -1035,14 +1035,14 @@ impl MatchHud {
         let Some(p) = player else {
             return hud::TalentTreeView::default();
         };
-        let talent_keys: [&'static str; 8] = if let Some(keys) = dotaoss_core::hero_talent_keys(p.hero)
-        {
-            *keys
-        } else if let Some(tree) = dotaoss_core::hero_def(p.hero).and_then(|d| d.talents) {
-            core::array::from_fn(|i| tree[i].key())
-        } else {
-            return hud::TalentTreeView::default();
-        };
+        let talent_keys: [&'static str; 8] =
+            if let Some(keys) = dotaoss_core::hero_talent_keys(p.hero) {
+                *keys
+            } else if let Some(tree) = dotaoss_core::hero_def(p.hero).and_then(|d| d.talents) {
+                core::array::from_fn(|i| tree[i].key())
+            } else {
+                return hud::TalentTreeView::default();
+            };
         let tv = frame.shop_view().talents.iter().find(|t| t.slot == p.slot);
         let learned = tv.map_or(Default::default(), |t| t.learned);
         let may_learn = tv.and_then(|t| t.may_learn).unwrap_or_default();

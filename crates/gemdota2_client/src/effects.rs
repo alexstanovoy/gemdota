@@ -1626,10 +1626,13 @@ fn ability_fx_duration_secs(ability: AbilityId, level: Option<u8>) -> Option<f32
     if let Some(val) = data
         .values
         .iter()
-        .find(|v| v.name.eq_ignore_ascii_case("abilityduration") && v.levels.iter().any(|d| d.0 > 0))
+        .find(|v| {
+            v.name.eq_ignore_ascii_case("abilityduration") && v.levels.iter().any(|d| d.0 > 0)
+        })
         .or_else(|| {
             data.values.iter().find(|v| {
-                v.name.eq_ignore_ascii_case("abilitychanneltime") && v.levels.iter().any(|d| d.0 > 0)
+                v.name.eq_ignore_ascii_case("abilitychanneltime")
+                    && v.levels.iter().any(|d| d.0 > 0)
             })
         })
     {
@@ -1639,7 +1642,11 @@ fn ability_fx_duration_secs(ability: AbilityId, level: Option<u8>) -> Option<f32
         let idx = level
             .and_then(|l| usize::from(l).checked_sub(1))
             .unwrap_or(0);
-        let ms = data.channel.get(idx).or_else(|| data.channel.last()).copied()?;
+        let ms = data
+            .channel
+            .get(idx)
+            .or_else(|| data.channel.last())
+            .copied()?;
         return (ms.0 > 0).then(|| ms.0 as f32 / 1000.0);
     }
     None

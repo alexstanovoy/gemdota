@@ -1338,7 +1338,13 @@ fn hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sec
         let ab_btn = hud.ui().resolve(ab_panel, "AbilityButton").unwrap();
         let pt = panel_center(hud.ui(), ab_btn);
         let _ = hud
-            .pointer_with_modifiers(r.now(), Pointer::Mouse, PointerEvent::Move(pt), false, false)
+            .pointer_with_modifiers(
+                r.now(),
+                Pointer::Mouse,
+                PointerEvent::Move(pt),
+                false,
+                false,
+            )
             .unwrap();
         for _ in 0..15 {
             Client::step(r, d);
@@ -1403,12 +1409,16 @@ fn hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sec
     // 1. Base Pudge Rot (slot 1): shows Scepter upgrade section with resolved radius/damage deltas.
     let (_rot_desc_base, rot_extra_base, rot_scepter_txt, _, rot_scepter_vis, _) =
         hover_ability(&mut radiant, &mut dire, &mut hud, 1);
-    let rot_scepter_has_no_raw = !has_raw_percent_var(&rot_scepter_txt) && !rot_scepter_txt.is_empty();
+    let rot_scepter_has_no_raw =
+        !has_raw_percent_var(&rot_scepter_txt) && !rot_scepter_txt.is_empty();
 
     // 2. Grant Aghanim's Scepter -> Rot tooltip extra attributes update live!
     let scepter = ItemId::from_key("item_ultimate_scepter").unwrap();
     let rs = radiant.frame().presented();
-    radiant.act(Input::Play(rs, Action::Setup(Cheat::Item { item: scepter })));
+    radiant.act(Input::Play(
+        rs,
+        Action::Setup(Cheat::Item { item: scepter }),
+    ));
     let (_rot_desc_scepter, rot_extra_scepter, _, _, _, _) =
         hover_ability(&mut radiant, &mut dire, &mut hud, 1);
 

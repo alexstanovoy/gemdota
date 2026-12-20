@@ -867,11 +867,7 @@ impl RenderDevice {
 
     pub(crate) fn particle_pipeline_compiles(&self) -> u64 {
         self.caches
-            .with(|c| {
-                c.particle_pipelines
-                    .as_ref()
-                    .map_or(0, |p| p.compiles())
-            })
+            .with(|c| c.particle_pipelines.as_ref().map_or(0, |p| p.compiles()))
             .unwrap_or(0)
     }
 

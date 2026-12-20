@@ -832,8 +832,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             digest_files.push((logical, core_pano_loc));
         }
         if !raw_locale_tables.is_empty() {
-            let (cooked_loc, _) =
-                cook_locale_table(raw_locale_tables.iter().map(Vec::as_slice))?;
+            let (cooked_loc, _) = cook_locale_table(raw_locale_tables.iter().map(Vec::as_slice))?;
             let logical = "resource/localization/cooked_english.gd2loc".to_owned();
             let link = plan.panorama_bytes(&logical, cooked_loc)?;
             roots.boot.insert(link.id());
