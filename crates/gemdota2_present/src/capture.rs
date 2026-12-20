@@ -868,7 +868,7 @@ impl SceneSignature {
         let app = client.session().app();
         let (pack_graph, pack_ready_count, has_world, desc_world, water_flow) =
             if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
-                let desc = app.descriptor();
+                let desc = app.boot_descriptor();
                 let active_map = client.active_map_id();
                 (
                     Some(pack.graph()),

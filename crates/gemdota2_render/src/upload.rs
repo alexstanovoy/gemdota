@@ -673,8 +673,7 @@ fn precheck_remaining_world_budget(
             {
                 let rkey = pack_texture_residency_key(graph, tlink);
                 if !renderer.has_page(rkey) {
-                    let bytes: u64 = tex.levels().iter().map(|lvl| lvl.len() as u64).sum();
-                    added = added.saturating_add(bytes);
+                    added = added.saturating_add(tex.gpu_bytes() as u64);
                 }
             }
         }
@@ -932,11 +931,11 @@ fn admit_world_environment(
         if let Some(&existing) = r.resident_pages().get(&key) {
             return Ok(Some(existing));
         }
-        let Ok(owned) = texture_page(pack, assets, link) else {
+        let Ok(page) = texture_page(pack, assets, link) else {
             cursor.stats.dropped_env_assets += 1;
             return Ok(None);
         };
-        Ok(Some(r.admit_page(key, Some(key), &owned.as_page())?))
+        Ok(Some(r.admit_page(key, Some(key), &page)?))
     };
     if let Some(lighting) = &world.lighting {
         if let Some(lut_bytes) = &lighting.color_lut {
@@ -958,12 +957,12 @@ fn admit_world_environment(
         renderer.set_world_cloud_texture(None)?;
     }
     if let Some(sky_link) = world.sky {
-        if let Ok(owned) = cube_texture_page(pack, assets, sky_link) {
+        if let Ok(page) = cube_texture_page(pack, assets, sky_link) {
             let mut buf = [0u8; 48];
             buf[..32].copy_from_slice(&graph);
             buf[32..].copy_from_slice(&sky_link.digest());
             let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
-            renderer.set_world_sky_cubemap(Some(key), &owned.as_page())?;
+            renderer.set_world_sky_cubemap(Some(key), &page)?;
         } else {
             cursor.stats.dropped_env_assets += 1;
             renderer.clear_world_sky_cubemap();

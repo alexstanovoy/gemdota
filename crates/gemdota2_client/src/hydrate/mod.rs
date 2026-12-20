@@ -7,8 +7,8 @@ use crate::overlay_pages::OverlayPageRegistry;
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Model, Pack, SourceModel,
-    SourcePanorama, SourceParticle, SourceSound, Texture, World,
+    AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor, Model, Pack,
+    SourceModel, SourcePanorama, SourceParticle, SourceSound, Texture, World,
     model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
@@ -440,17 +440,17 @@ pub fn rope_loop_renderer_info(
 
 #[must_use]
 pub fn active_map_assets(
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<gemdota2_assets::MapAssets> {
-    descriptor?.map_assets(active_map.map(|m| m.0))
+    descriptor?.map_assets(active_map.map(|m| m.0), None)
 }
 
 #[must_use]
 pub fn ready_world_link(
     pack: &Pack,
     assets: &Assets,
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<Link<World>> {
     if let Some(link) = active_map_assets(descriptor, active_map).map(|m| m.world)
@@ -466,11 +466,11 @@ pub fn ready_world_link(
 pub fn ready_world<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a World> {
     let key = match descriptor {
-        Some(desc) => pack.key(desc.map_assets(active_map.map(|m| m.0))?.world)?,
+        Some(desc) => pack.key(desc.map_assets(active_map.map(|m| m.0), None)?.world)?,
         None => pack.keys::<World>().next()?,
     };
     match assets.get(key) {
@@ -512,7 +512,7 @@ fn register_ui_texture(
 pub fn ready_water_flow(
     pack: &Pack,
     assets: &Assets,
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<Link<Texture>> {
     let link = active_map_assets(descriptor, active_map)?.water_flow?;
@@ -524,7 +524,7 @@ pub fn ready_water_flow(
 pub fn ready_lighting<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a WorldLighting> {
     ready_world(pack, assets, descriptor, active_map)?
@@ -536,7 +536,7 @@ pub fn ready_lighting<'a>(
 pub fn ready_map_frame(
     pack: &Pack,
     assets: &Assets,
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<MapFrame> {
     active_map_assets(descriptor, active_map)
@@ -548,7 +548,7 @@ pub fn ready_map_frame(
 pub fn ready_heightfield<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
-    descriptor: Option<&Descriptor>,
+    descriptor: Option<&BootDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
 ) -> Option<&'a HeightField> {
     ready_world(pack, assets, descriptor, active_map)?
@@ -591,7 +591,7 @@ fn read_panorama_entry_checked(
             continue;
         };
         match assets.get(key) {
-            AssetState::Ready(src) => return Some(src.bytes.clone()),
+            AssetState::Ready(src) => return Some(src.bytes.as_slice().to_vec()),
             AssetState::Pending => pending = true,
             AssetState::Missing(_) => {}
         }
@@ -608,6 +608,16 @@ fn stock_texture_is_pending(
     raw: &str,
     shared: Option<&PanoramaShared>,
 ) -> bool {
+    stock_texture_is_pending_filtered(pack, assets, raw, shared, false)
+}
+
+fn stock_texture_is_pending_filtered(
+    pack: &Pack,
+    assets: &Assets,
+    raw: &str,
+    shared: Option<&PanoramaShared>,
+    skip_ui_extras: bool,
+) -> bool {
     let norm = panorama_image_path(raw);
     let Ok(link) = Link::<Texture>::interface_texture(&norm) else {
         return false;
@@ -616,6 +626,15 @@ fn stock_texture_is_pending(
         return false;
     };
     if matches!(assets.get(key), AssetState::Pending) {
+        if skip_ui_extras
+            && let Some(req) = pack.request(key, gemdota2_assets::Epoch::new(1))
+            && pack
+                .buckets()
+                .get(req.ordinal())
+                .is_some_and(|b| b.role == gemdota2_assets::BucketRole::UiExtras)
+        {
+            return false;
+        }
         if let Some(shared) = shared {
             shared.record_pending_texture(link);
         }
@@ -661,7 +680,7 @@ pub fn collect_ui_scene_refs(
 pub fn build_panorama_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
 ) -> Option<Result<Arc<PanoramaShared>, HydrationErrors>> {
     if desc.hud_layouts.is_empty() || desc.fonts.is_empty() {
         return Some(Err(HydrationErrors::default()));
@@ -733,12 +752,14 @@ pub fn build_panorama_shared(
         match assets.get(key) {
             AssetState::Pending => return None,
             AssetState::Missing(_) => continue,
-            AssetState::Ready(src) => match fonts.add_opentype(src.bytes.clone().into()) {
-                Ok(_) => loaded_fonts += 1,
-                Err(_) => {
-                    local_errors.font = local_errors.font.saturating_add(1);
+            AssetState::Ready(src) => {
+                match fonts.add_opentype(src.bytes.as_slice().to_vec().into()) {
+                    Ok(_) => loaded_fonts += 1,
+                    Err(_) => {
+                        local_errors.font = local_errors.font.saturating_add(1);
+                    }
                 }
-            },
+            }
         }
     }
     if loaded_fonts == 0 {
@@ -791,7 +812,7 @@ pub fn build_panorama_shared(
 pub fn append_fallback_fonts(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
     shared: &PanoramaShared,
     errors: &mut HydrationErrors,
 ) -> Option<Arc<PanoramaShared>> {
@@ -812,7 +833,10 @@ pub fn append_fallback_fonts(
             AssetState::Pending => return None,
             AssetState::Missing(_) => continue,
             AssetState::Ready(src) => {
-                if extra.add_opentype(src.bytes.clone().into()).is_err() {
+                if extra
+                    .add_opentype(src.bytes.as_slice().to_vec().into())
+                    .is_err()
+                {
                     errors.font = errors.font.saturating_add(1);
                 }
             }
@@ -841,7 +865,7 @@ pub fn resolve_panorama_shared(
     hydrated: &mut Hydrated,
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
 ) -> Option<Result<Arc<PanoramaShared>, HydrationErrors>> {
     if let Some(shared) = &hydrated.panorama_shared {
         return Some(Ok(Arc::clone(shared)));
@@ -884,12 +908,13 @@ pub struct BuiltHud {
 pub fn build_hud_from_pack(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    boot: &BootDescriptor,
+    match_desc: &MatchDescriptor,
     viewport: [u32; 2],
     at: Instant,
     errors: &mut HydrationErrors,
 ) -> Option<BuiltHud> {
-    let shared = match build_panorama_shared(pack, assets, desc)? {
+    let shared = match build_panorama_shared(pack, assets, boot)? {
         Ok(shared) => shared,
         Err(local_errors) => {
             errors.merge(local_errors);
@@ -899,7 +924,8 @@ pub fn build_hud_from_pack(
     build_hud_with_shared(
         pack,
         assets,
-        desc,
+        boot,
+        match_desc,
         &shared,
         HudBuildContext {
             active_map: None,
@@ -922,7 +948,8 @@ pub struct HudBuildContext {
 pub fn build_hud_with_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    boot: &BootDescriptor,
+    match_desc: &MatchDescriptor,
     shared: &PanoramaShared,
     ctx: HudBuildContext,
     errors: &mut HydrationErrors,
@@ -934,7 +961,7 @@ pub fn build_hud_with_shared(
     } = ctx;
     let mut local_errors = shared.errors;
     let saw_pending = Cell::new(false);
-    let map_assets = active_map_assets(Some(desc), active_map);
+    let map_assets = active_map_assets(Some(boot), active_map);
 
     // If the active map omits map_frame, wait for the map's World shard before capturing minimap_bounds.
     if let Some(ma) = map_assets.as_ref()
@@ -954,7 +981,7 @@ pub fn build_hud_with_shared(
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     let mut hud_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     let mut minimap_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.heroes {
+    for entry in &boot.hero_art {
         let id = HeroId(entry.hero_id);
         if let Some(link) = entry.portrait
             && let Some(img) = register_texture(link).ok()?
@@ -974,14 +1001,14 @@ pub fn build_hud_with_shared(
     }
 
     let mut ability_icons: BTreeMap<AbilityId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.abilities {
+    for entry in &match_desc.ability_icons {
         if let Some(img) = register_texture(entry.texture).ok()? {
             ability_icons.insert(AbilityId(entry.id), img);
         }
     }
 
     let mut item_icons: BTreeMap<ItemId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.items {
+    for entry in &match_desc.item_icons {
         if let Some(img) = register_texture(entry.texture).ok()? {
             item_icons.insert(ItemId(entry.id), img);
         }
@@ -990,12 +1017,12 @@ pub fn build_hud_with_shared(
     let minimap_link = map_assets
         .as_ref()
         .and_then(|m| m.minimap)
-        .or(desc.hud_art.minimap);
+        .or(match_desc.minimap);
     let minimap = match minimap_link {
         Some(link) => register_texture(link).ok()?,
         None => None,
     };
-    let ma = desc.hud_art.minimap_art;
+    let ma = match_desc.minimap_art;
     let mut reg_opt = |opt: Option<Link<Texture>>| -> Option<Option<UiImage>> {
         match opt {
             Some(link) => register_texture(link).ok(),
@@ -1027,8 +1054,8 @@ pub fn build_hud_with_shared(
             |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
         )
     };
-    let mut match_hud = if !desc.shop_catalog.categories.is_empty() {
-        match MatchHud::with_shop(make_stock(), 9, 8, &desc.shop_catalog, |id| {
+    let mut match_hud = if !match_desc.shop_catalog.categories.is_empty() {
+        match MatchHud::with_shop(make_stock(), 9, 8, &match_desc.shop_catalog, |id| {
             item_icons.get(&id).cloned()
         }) {
             Ok(hud) => hud,
@@ -1059,7 +1086,7 @@ pub fn build_hud_with_shared(
     }
 
     let map_bounds =
-        ready_map_frame(pack, assets, Some(desc), active_map).map(|f| f.minimap_bounds);
+        ready_map_frame(pack, assets, Some(boot), active_map).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
     match_hud.set_minimap_sprites(minimap_sprites);
@@ -1083,12 +1110,13 @@ pub fn build_hud_with_shared(
         innate: reg_path(gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH)?,
     };
     match_hud.set_buff_icons(buff_icons);
-    match_hud.set_ability_specials(desc.ability_specials.clone());
+    match_hud.set_ability_specials(match_desc.ability_specials.clone());
 
     let stock_paths = match_hud.stock_image_paths();
     let mut any_pending_stock = false;
     for raw in &stock_paths {
-        any_pending_stock |= stock_texture_is_pending(pack, assets, raw, Some(shared));
+        any_pending_stock |=
+            stock_texture_is_pending_filtered(pack, assets, raw, Some(shared), true);
     }
     if any_pending_stock {
         return None;
@@ -1128,11 +1156,12 @@ pub fn build_hud_with_shared(
 pub fn resolve_map_minimap(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    boot: &BootDescriptor,
+    match_desc: Option<&MatchDescriptor>,
     active_map: Option<dotaoss_proto::MapId>,
     texture_links: &mut Vec<Link<Texture>>,
 ) -> Option<(Option<UiImage>, Option<[i32; 4]>)> {
-    let map_assets = active_map_assets(Some(desc), active_map);
+    let map_assets = active_map_assets(Some(boot), active_map);
     if let Some(ma) = map_assets.as_ref()
         && ma.map_frame.is_none()
         && let Some(world_key) = pack.key(ma.world)
@@ -1143,7 +1172,7 @@ pub fn resolve_map_minimap(
     let minimap = if let Some(link) = map_assets
         .as_ref()
         .and_then(|m| m.minimap)
-        .or(desc.hud_art.minimap)
+        .or_else(|| match_desc.and_then(|m| m.minimap))
     {
         if let Some(key) = pack.key(link) {
             match assets.get(key) {
@@ -1170,7 +1199,7 @@ pub fn resolve_map_minimap(
         None
     };
     let map_bounds =
-        ready_map_frame(pack, assets, Some(desc), active_map).map(|f| f.minimap_bounds);
+        ready_map_frame(pack, assets, Some(boot), active_map).map(|f| f.minimap_bounds);
     Some((minimap, map_bounds))
 }
 
@@ -1220,7 +1249,7 @@ pub struct MenuBuildOptions {
 pub fn build_dashboard_with_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
     shared: &PanoramaShared,
     options: MenuBuildOptions,
     errors: &mut HydrationErrors,
@@ -1239,7 +1268,7 @@ pub fn build_dashboard_with_shared(
         register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
     };
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.heroes {
+    for entry in &desc.hero_art {
         let id = HeroId(entry.hero_id);
         let link = entry.selection_portrait.or(entry.portrait);
         if let Some(link) = link
@@ -1349,7 +1378,7 @@ pub struct BuiltWorldBars {
 pub fn build_world_bars_with_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
     shared: &PanoramaShared,
     viewport: [u32; 2],
     at: Instant,
@@ -1363,7 +1392,7 @@ pub fn build_world_bars_with_shared(
     };
 
     let mut hero_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.heroes {
+    for entry in &desc.hero_art {
         if let Some(link) = entry.minimap_icon
             && let Some(img) = register_texture(link).ok()?
         {
@@ -1468,7 +1497,8 @@ pub fn build_world_bars_with_shared(
     let stock_paths = bars.ui().stock_image_paths();
     let mut any_pending_stock = false;
     for raw in &stock_paths {
-        any_pending_stock |= stock_texture_is_pending(pack, assets, raw, Some(shared));
+        any_pending_stock |=
+            stock_texture_is_pending_filtered(pack, assets, raw, Some(shared), true);
     }
     if any_pending_stock {
         return None;
@@ -1556,21 +1586,37 @@ pub fn build_settings_with_shared(
     }))
 }
 
+/// Borrowed split descriptors (`BootDescriptor` + optional `MatchDescriptor`).
+#[derive(Clone, Copy)]
+pub struct PackDescriptors<'a> {
+    pub boot: &'a BootDescriptor,
+    pub match_desc: Option<&'a MatchDescriptor>,
+}
+
 /// Mount stock `SelectionScreen` reusing pre-parsed `PanoramaShared`.
 /// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
 /// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
 pub fn build_selection_with_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    descs: PackDescriptors<'_>,
     shared: &PanoramaShared,
     viewport: [u32; 2],
     at: Instant,
     errors: &mut HydrationErrors,
 ) -> Option<Option<BuiltSelection>> {
+    let boot = descs.boot;
+    let match_desc = descs.match_desc;
     if shared.index.path("DOTAHudPreGame").is_err() || shared.index.path("DOTAHeroGridNew").is_err()
     {
         return Some(None);
+    }
+    if match_desc.is_none()
+        && pack
+            .match_descriptor_key()
+            .is_some_and(|k| matches!(assets.get(k), AssetState::Pending))
+    {
+        return None;
     }
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
@@ -1582,7 +1628,7 @@ pub fn build_selection_with_shared(
 
     let mut selection_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     let mut hero_minimap_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.heroes {
+    for entry in &boot.hero_art {
         let id = HeroId(entry.hero_id);
         let link = entry.selection_portrait.or(entry.portrait);
         if let Some(link) = link
@@ -1597,9 +1643,11 @@ pub fn build_selection_with_shared(
         }
     }
     let mut ability_icons: BTreeMap<AbilityId, UiImage> = BTreeMap::new();
-    for entry in &desc.hud_art.abilities {
-        if let Some(img) = register_texture(entry.texture).ok()? {
-            ability_icons.insert(AbilityId(entry.id), img);
+    if let Some(md) = match_desc {
+        for entry in &md.ability_icons {
+            if let Some(img) = register_texture(entry.texture).ok()? {
+                ability_icons.insert(AbilityId(entry.id), img);
+            }
         }
     }
 
@@ -1618,11 +1666,11 @@ pub fn build_selection_with_shared(
                 .collect(),
             ..HeroMeta::default()
         };
-        if let Ok(idx) = desc
+        if let Ok(idx) = boot
             .hero_meta
             .binary_search_by(|entry| entry.key.as_str().cmp(def.key))
         {
-            let cooked = &desc.hero_meta[idx];
+            let cooked = &boot.hero_meta[idx];
             dota_id_to_hero.insert(cooked.dota_id, def.id);
             meta.complexity = cooked.complexity;
             if !cooked.role_names.is_empty() {
@@ -1716,24 +1764,18 @@ pub fn build_selection_with_shared(
 pub fn build_menu_from_pack(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
-    viewport: [u32; 2],
-    at: Instant,
-    can_quit: bool,
+    descs: PackDescriptors<'_>,
+    options: MenuBuildOptions,
     accept_setting: impl Fn(&str) -> bool,
 ) -> Option<BuiltMenu> {
-    let shared = build_panorama_shared(pack, assets, desc)?.ok()?;
+    let shared = build_panorama_shared(pack, assets, descs.boot)?.ok()?;
     let mut errors = HydrationErrors::default();
     build_menu_with_shared(
         pack,
         assets,
-        desc,
+        descs,
         &shared,
-        MenuBuildOptions {
-            viewport,
-            at,
-            can_quit,
-        },
+        options,
         accept_setting,
         &mut errors,
     )
@@ -1743,7 +1785,7 @@ pub fn build_menu_from_pack(
 pub fn build_menu_with_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    descs: PackDescriptors<'_>,
     shared: &PanoramaShared,
     options: MenuBuildOptions,
     accept_setting: impl Fn(&str) -> bool,
@@ -1751,10 +1793,10 @@ pub fn build_menu_with_shared(
 ) -> Option<BuiltMenu> {
     let viewport = options.viewport;
     let at = options.at;
-    let dash = build_dashboard_with_shared(pack, assets, desc, shared, options, errors)?;
+    let dash = build_dashboard_with_shared(pack, assets, descs.boot, shared, options, errors)?;
     let set =
         build_settings_with_shared(pack, assets, shared, viewport, at, accept_setting, errors)?;
-    let sel = build_selection_with_shared(pack, assets, desc, shared, viewport, at, errors)?;
+    let sel = build_selection_with_shared(pack, assets, descs, shared, viewport, at, errors)?;
 
     let mut image_links = BTreeMap::new();
     let dashboard = dash.map(|b| {
@@ -1982,7 +2024,7 @@ pub fn resolve_compiled_audio(
     hydrated: &mut Hydrated,
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
 ) -> Option<Option<Arc<CompiledAudio>>> {
     if hydrated.compiled_audio_attempted {
         return Some(hydrated.compiled_audio.clone());
@@ -2016,7 +2058,7 @@ pub fn resolve_compiled_audio(
 fn compile_audio_from_pack(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &BootDescriptor,
 ) -> Option<(Option<Arc<CompiledAudio>>, HydrationErrors)> {
     let mut local_errors = HydrationErrors::default();
     let Some(bank_link) = desc.sound_bank else {
@@ -2217,7 +2259,7 @@ impl Resources for PackParticleResources<'_> {
 pub fn compile_ability_particles(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &MatchDescriptor,
     compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) -> bool {
@@ -2299,7 +2341,7 @@ pub fn compile_particle_set(
 pub fn compile_ability_particles_scoped(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &MatchDescriptor,
     allowed_abilities: Option<&BTreeSet<AbilityId>>,
     compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
@@ -2342,7 +2384,7 @@ pub fn compile_ability_particles_scoped(
 pub fn compile_unit_projectiles_scoped(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &MatchDescriptor,
     allowed_units: Option<&BTreeSet<&str>>,
     compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
@@ -2374,11 +2416,11 @@ pub fn compile_unit_projectiles_scoped(
 }
 
 /// Compile cooked Dota 7029 world selection & hover ring `.vpcf` particle sets from
-/// `Descriptor::selection_particles`, keyed by canonical uncompiled path (`particles/.../*.vpcf`).
+/// `MatchDescriptor::selection_particles`, keyed by canonical uncompiled path (`particles/.../*.vpcf`).
 pub fn compile_selection_particles(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
+    desc: &MatchDescriptor,
     compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) -> bool {

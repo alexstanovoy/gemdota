@@ -3,8 +3,12 @@
 include!("../../../tools/product_guard.rs");
 
 use gemdota2_assets::{
-    CompleteOutcome, Descriptor, JobOutcome, LoadJob, Loader, Priority, Request,
-    web::{Budget, Manifest, WebPack},
+    CompleteOutcome, Epoch, JobId, JobOutcome, LoadJob, Loader, Pack, Request,
+    pack::bundle::{
+        DecodedBundle, decode_bundle_wire, pack_decoded_bundle_flat,
+        transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
+    },
+    web::{Budget, check_pack_budget},
 };
 use gemdota2_present::api::{
     AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
@@ -16,25 +20,19 @@ use gemdota2_present::api::{
     Batching,
     gpu::{self, SurfaceState},
 };
-use std::time::Duration;
+use std::{fmt::Write as _, sync::Arc, time::Duration};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
 const DEFAULT_SIZE: [u32; 2] = [1280, 720];
-/// Pull-model browser concurrency matching HTTP/2 fetch lanes so high-priority Blocking
-/// shards preempt immediately without waiting for oversized waves (P1-7).
-const WEB_MAX_IN_FLIGHT: usize = 6;
+/// Pull-model browser worker pool concurrency (`<= 4` dedicated fetch+verify+decode Web Workers)
+/// so high-priority `Blocking` buckets preempt immediately without waiting behind stale queues.
+const WEB_MAX_IN_FLIGHT: usize = 4;
 
-enum PackStage {
-    Pending {
-        desc: Box<Descriptor>,
-        manifest: Manifest,
-    },
-    Mounted {
-        web_pack: WebPack,
-        requests: Vec<Request>,
-        loader: Loader,
-    },
+struct WebPackState {
+    pack: Arc<Pack>,
+    requests: Vec<Request>,
+    loader: Loader,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -42,7 +40,7 @@ pub struct WebClient {
     clock: Clock<HostTime>,
     last_micros: u64,
     presenter: Presenter,
-    pack: Option<PackStage>,
+    pack: Option<WebPackState>,
     next_job_id: u64,
     #[cfg(target_arch = "wasm32")]
     has_presented_ready: bool,
@@ -320,66 +318,40 @@ impl WebClient {
             .map_err(|e| e.to_string())
     }
 
-    /// Verify a cooked descriptor + HTTP range manifest and return `[offset, len, total]`
-    /// for fetching the pack index via HTTP 206.
-    pub fn begin_pack(
+    /// Verify a Pack v13 `.gd2m` manifest against `root_b3_hex` + `SCHEMA_SHAPE` + web budgets,
+    /// mount it into `Presenter`, and return JSON `{epoch, bucket_count, stored_bytes, raw_bytes}`.
+    pub fn mount_pack_manifest(
         &mut self,
-        desc_bytes: &[u8],
+        root_b3_hex: &str,
         manifest_bytes: &[u8],
-    ) -> Result<Vec<u64>, String> {
-        let desc = Descriptor::decode(desc_bytes).map_err(|e| format!("descriptor: {e}"))?;
-        let manifest = Manifest::decode(manifest_bytes, desc.identity, Budget::MATCH)
+    ) -> Result<String, String> {
+        let expected_root = parse_hex_32(root_b3_hex)?;
+        let pack = Pack::open_manifest(manifest_bytes, Some(expected_root), None)
             .map_err(|e| format!("manifest: {e}"))?;
-        let range = manifest.index();
-        let out = vec![range.offset(), range.byte_len() as u64, manifest.byte_len()];
-        self.pack = Some(PackStage::Pending {
-            desc: Box::new(desc),
-            manifest,
-        });
-        Ok(out)
-    }
-
-    /// Verify the HTTP 206 index response, mount the pack into the presenter, and return
-    /// flattened `[ordinal, offset, len, ...]` byte ranges for every shard.
-    pub fn mount_pack_index(
-        &mut self,
-        status: u16,
-        content_range: &str,
-        index_bytes: &[u8],
-    ) -> Result<Vec<u64>, String> {
-        let Some(PackStage::Pending { desc, manifest }) = self.pack.take() else {
-            return Err("begin_pack must be called before mount_pack_index".into());
-        };
-        let web_pack = manifest
-            .open(status, content_range, index_bytes)
-            .map_err(|e| format!("pack index: {e}"))?;
-        if web_pack.pack().graph() != desc.graph {
-            return Err("pack graph mismatch with descriptor".into());
-        }
+        check_pack_budget(&pack, Budget::MATCH).map_err(|e| format!("budget: {e}"))?;
+        let pack = Arc::new(pack);
         let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let epoch = self
             .presenter
-            .mount_pack(at, web_pack.shared(), Some(*desc))
+            .mount_pack(at, Arc::clone(&pack))
             .map_err(|e| format!("mount pack: {e}"))?;
-        let requests: Vec<Request> = web_pack.pack().requests(epoch).collect();
-        let mut ranges = Vec::with_capacity(requests.len() * 3);
-        for (ordinal, &req) in requests.iter().enumerate() {
-            let range = web_pack
-                .range(req)
-                .map_err(|e| format!("shard range: {e}"))?;
-            ranges.push(ordinal as u64);
-            ranges.push(range.offset());
-            ranges.push(range.byte_len() as u64);
-        }
+        let requests: Vec<Request> = pack.requests(epoch).collect();
         let loader = Loader::with_first_job_id(
-            web_pack.pack().graph(),
+            pack.graph(),
             epoch,
             requests.len(),
             WEB_MAX_IN_FLIGHT,
             self.next_job_id,
         );
-        self.pack = Some(PackStage::Mounted {
-            web_pack,
+        let meta = format!(
+            "{{\"epoch\":{},\"bucket_count\":{},\"stored_bytes\":{},\"raw_bytes\":{}}}",
+            epoch.raw(),
+            requests.len(),
+            pack.stored_bytes(),
+            pack.raw_bytes(),
+        );
+        self.pack = Some(WebPackState {
+            pack,
             requests,
             loader,
         });
@@ -387,76 +359,84 @@ impl WebClient {
         {
             self.has_presented_ready = false;
         }
-        Ok(ranges)
+        Ok(meta)
     }
 
-    /// Return flattened `[ordinal, offset, len, ...]` HTTP 206 ranges for currently needed
-    /// shards (`Blocking` first, then `Prefetch`), pull-dispatched up to `WEB_MAX_IN_FLIGHT`
-    /// through the deterministic `Loader`.
-    pub fn desired_pack_shards(&mut self) -> Result<Vec<u64>, String> {
+    /// Synchronize active screen bucket wants (`cancel`/`demote` abandoned plans) and return a
+    /// JSON array of worker jobs `[{job_id, epoch, bucket, bundle_b3, codec, stored_len, raw_len, raw_digest}, ...]`.
+    pub fn desired_pack_jobs(&mut self) -> Result<String, String> {
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
-        let Some(PackStage::Mounted {
-            web_pack, loader, ..
-        }) = &mut self.pack
-        else {
-            return Ok(Vec::new());
+        let Some(mounted) = &mut self.pack else {
+            return Ok("[]".to_owned());
         };
-        loader.want(blocking, Priority::Blocking);
-        loader.want(prefetch, Priority::Prefetch);
+        mounted.loader.sync_wants(&blocking, &prefetch);
         let mut jobs: Vec<LoadJob> = Vec::new();
-        loader.poll_jobs(&mut jobs);
-        self.next_job_id = self.next_job_id.max(loader.next_job_id());
-        let mut ranges = Vec::with_capacity(jobs.len() * 3);
-        for job in jobs {
-            let ordinal = job.request.ordinal() as u32;
-            let range = web_pack
-                .range(job.request)
-                .map_err(|e| format!("desired shard range: {e}"))?;
-            ranges.push(u64::from(ordinal));
-            ranges.push(range.offset());
-            ranges.push(range.byte_len() as u64);
+        mounted.loader.poll_jobs(&mut jobs);
+        self.next_job_id = self.next_job_id.max(mounted.loader.next_job_id());
+        let mut json = String::with_capacity(jobs.len().saturating_mul(220) + 2);
+        json.push('[');
+        for (idx, job) in jobs.iter().enumerate() {
+            if idx > 0 {
+                json.push(',');
+            }
+            let req = job.request;
+            write!(
+                json,
+                "{{\"job_id\":{},\"epoch\":{},\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\"}}",
+                job.id.raw(),
+                req.epoch().raw(),
+                req.ordinal(),
+                format_hex_32(&req.digest()),
+                req.codec() as u8,
+                req.byte_len(),
+                req.raw_len(),
+                format_hex_32(&req.raw_digest()),
+            )
+            .map_err(|e| format!("json format: {e}"))?;
         }
-        Ok(ranges)
+        json.push(']');
+        Ok(json)
     }
 
-    /// Verify and publish one HTTP 206 shard response. Decode/integrity rejections are marked
-    /// terminally rejected (`rejected = true`) rather than retried as transient HTTP errors.
-    /// Returns true when no pending assets remain.
-    pub fn push_pack_shard(
+    /// Install one off-thread verified & decoded flat bundle transferred from the worker pool.
+    /// Stale `epoch` or `job_id` completions are ignored cleanly without mutating the active epoch.
+    /// Returns `true` when no pending assets remain in the mounted pack.
+    pub fn push_decoded_bundle(
         &mut self,
-        ordinal: u32,
-        status: u16,
-        content_range: &str,
-        bytes: &[u8],
+        job_id: u64,
+        epoch: u64,
+        bucket: u32,
+        flat_bytes: &[u8],
     ) -> Result<bool, String> {
+        let ep = Epoch::new(epoch);
+        let job = JobId::from_raw(job_id);
         let decoded = {
-            let Some(PackStage::Mounted {
-                web_pack,
-                requests,
-                loader,
-            }) = &mut self.pack
-            else {
-                return Err("pack index not mounted".into());
+            let Some(mounted) = &mut self.pack else {
+                return Err("pack manifest not mounted".into());
             };
-            let req = *requests
-                .get(ordinal as usize)
-                .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
-            match web_pack.decode(req, status, content_range, bytes) {
+            if ep != mounted.loader.epoch()
+                || mounted.loader.job_for_ordinal(bucket as usize) != Some(job)
+            {
+                return Ok(false);
+            }
+            let req = *mounted
+                .requests
+                .get(bucket as usize)
+                .ok_or_else(|| format!("bucket ordinal {bucket} out of range"))?;
+            match mounted.pack.decode_flat(req, flat_bytes) {
                 Ok(completion) => {
-                    if let Some(job_id) = loader.job_for_ordinal(ordinal as usize) {
-                        let _ = loader.complete(job_id, JobOutcome::Ready);
-                    } else {
-                        loader.mark_ready(req);
-                    }
+                    let _ = mounted
+                        .loader
+                        .complete_for_epoch(ep, job, JobOutcome::Ready);
                     Ok(completion)
                 }
                 Err(err) => {
-                    if let Some(job_id) = loader.job_for_ordinal(ordinal as usize) {
-                        let _ = loader.complete(job_id, JobOutcome::Failed { rejected: true });
-                    } else {
-                        loader.mark_failed(req, true);
-                    }
-                    Err((req, format!("shard {ordinal}: {err}")))
+                    let _ = mounted.loader.complete_for_epoch(
+                        ep,
+                        job,
+                        JobOutcome::Failed { rejected: true },
+                    );
+                    Err((req, format!("bucket {bucket}: {err}")))
                 }
             }
         };
@@ -465,7 +445,7 @@ impl WebClient {
             Ok(completion) => {
                 self.presenter
                     .on_pack_ready(at, completion)
-                    .map_err(|e| format!("publish shard {ordinal}: {e}"))?;
+                    .map_err(|e| format!("publish bucket {bucket}: {e}"))?;
                 Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
             }
             Err((req, msg)) => {
@@ -477,25 +457,34 @@ impl WebClient {
         }
     }
 
-    pub fn pack_shard_failed(&mut self, ordinal: u32, rejected: bool) -> Result<(), String> {
+    /// Record a worker fetch/verify/decode failure, validating `(epoch, job_id)` so stale failures
+    /// never pollute a newer mount epoch. Transient errors retry cleanly up to the loader cap.
+    pub fn pack_bundle_failed(
+        &mut self,
+        job_id: u64,
+        epoch: u64,
+        bucket: u32,
+        rejected: bool,
+    ) -> Result<(), String> {
+        let ep = Epoch::new(epoch);
+        let job = JobId::from_raw(job_id);
         let terminal_req = {
-            let Some(PackStage::Mounted {
-                requests, loader, ..
-            }) = &mut self.pack
-            else {
-                return Err("pack index not mounted".into());
+            let Some(mounted) = &mut self.pack else {
+                return Err("pack manifest not mounted".into());
             };
-            let req = *requests
-                .get(ordinal as usize)
-                .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
-            if let Some(job_id) = loader.job_for_ordinal(ordinal as usize) {
-                match loader.complete(job_id, JobOutcome::Failed { rejected }) {
-                    Some(CompleteOutcome::Retrying { .. }) => None,
-                    _ => Some((req, rejected)),
+            if ep != mounted.loader.epoch()
+                || mounted.loader.job_for_ordinal(bucket as usize) != Some(job)
+            {
+                return Ok(());
+            }
+            match mounted
+                .loader
+                .complete_for_epoch(ep, job, JobOutcome::Failed { rejected })
+            {
+                Some(CompleteOutcome::Failed { request, rejected }) => Some((request, rejected)),
+                Some(CompleteOutcome::Retrying { .. }) | Some(CompleteOutcome::Ready(_)) | None => {
+                    None
                 }
-            } else {
-                loader.mark_failed(req, rejected);
-                Some((req, rejected))
             }
         };
         if let Some((req, is_rejected)) = terminal_req {
@@ -600,6 +589,95 @@ impl WebClient {
     pub fn attach_audio(&mut self, rate: u32) -> Result<BrowserDevice, String> {
         BrowserDevice::attach(self.presenter.supervisor_mut(), rate).map_err(str::to_owned)
     }
+}
+
+/// Dedicated Web Worker entry point: cryptographically verifies (`BLAKE3` + `raw_digest`)
+/// and decompresses one `.gd2b` bundle off the main thread, returning a flat 16-byte-aligned
+/// `GD2FLAT` buffer whose `ArrayBuffer` transfers zero-copy to the main thread.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn worker_decode_bundle(
+    bucket: u16,
+    expected_b3_hex: &str,
+    expected_stored_len: u32,
+    expected_raw_len: u32,
+    expected_raw_digest_hex: &str,
+    verify_stored: bool,
+    wire_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    let stored_digest = if verify_stored {
+        if wire_bytes.len() != expected_stored_len as usize {
+            return Err(format!(
+                "bundle {bucket}: length {} != expected {expected_stored_len}",
+                wire_bytes.len()
+            ));
+        }
+        Some(parse_hex_32(expected_b3_hex)?)
+    } else {
+        None
+    };
+    let raw_digest = parse_hex_32(expected_raw_digest_hex)?;
+    let decoded = decode_bundle_wire(
+        bucket,
+        stored_digest,
+        expected_raw_len,
+        raw_digest,
+        wire_bytes,
+    )
+    .map_err(|e| format!("decode bundle {bucket}: {e}"))?;
+    pack_decoded_bundle_flat(bucket, &decoded).map_err(|e| format!("pack flat {bucket}: {e}"))
+}
+
+/// Optional Web Worker helper: re-encodes a verified `GD2FLAT` decoded bundle into an LZ4
+/// `.gd2b` bundle for ultra-fast warm OPFS reads while preserving exact `raw_digest`.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn worker_transcode_bundle_lz4(
+    bucket: u16,
+    expected_raw_len: u32,
+    expected_raw_digest_hex: &str,
+    flat_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    let raw_digest = parse_hex_32(expected_raw_digest_hex)?;
+    let (meta, bulk) = unpack_decoded_bundle_flat(bucket, expected_raw_len, flat_bytes)
+        .map_err(|e| format!("unpack flat {bucket}: {e}"))?;
+    let decoded = DecodedBundle {
+        meta,
+        bulk,
+        raw_digest,
+    };
+    transcode_decoded_to_lz4_bundle(bucket, &decoded)
+        .map_err(|e| format!("transcode lz4 {bucket}: {e}"))
+}
+
+fn parse_hex_32(hex: &str) -> Result<[u8; 32], String> {
+    let raw = hex.trim().as_bytes();
+    if raw.len() != 64 {
+        return Err(format!("expected 64-char hex digest, got {}", raw.len()));
+    }
+    let nibble = |b: u8| -> Result<u8, String> {
+        match b {
+            b'0'..=b'9' => Ok(b - b'0'),
+            b'a'..=b'f' => Ok(b - b'a' + 10),
+            b'A'..=b'F' => Ok(b - b'A' + 10),
+            _ => Err("invalid hex character in digest".into()),
+        }
+    };
+    let mut out = [0_u8; 32];
+    for (idx, byte) in out.iter_mut().enumerate() {
+        let hi = nibble(raw[idx * 2])?;
+        let lo = nibble(raw[idx * 2 + 1])?;
+        *byte = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn format_hex_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 const _: () = assert!(

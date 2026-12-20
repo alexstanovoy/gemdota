@@ -2,7 +2,6 @@
 //! Measures real wall-clock CPU + GPU-fenced frame times using `NativePackLoader` and `Presenter`.
 //! Timings are diagnostics only, never engine input.
 
-use gemdota2_assets::Priority;
 use gemdota2_native::loader::NativePackLoader;
 use gemdota2_present::api::{
     Batching, Clock, HeroId, HostTime, Instant as EngineInstant, Match, Phase, Presenter,
@@ -57,12 +56,7 @@ fn pump_one(presenter: &mut Presenter, loader: &mut NativePackLoader, sim: &mut 
         presenter.hydrate_pack(sim.next());
     }
     let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
-    if !blocking.is_empty() {
-        loader.submit(Priority::Blocking, &blocking);
-    }
-    if !prefetch.is_empty() {
-        loader.submit(Priority::Prefetch, &prefetch);
-    }
+    loader.sync_wants(&blocking, &prefetch);
     count
 }
 
@@ -84,7 +78,9 @@ fn measure_transition(
     let launch_ms = t_launch.elapsed().as_secs_f64() * 1000.0;
     let mut waiting_ms = Vec::<f64>::new();
     let mut commit_ms = 0.0_f64;
+    let mut commit_total_ms = 0.0_f64;
     let mut steady_ms = Vec::<f64>::new();
+    let mut pop_in_frames = 0_u32;
     let total_start = Instant::now();
     let mut committed = false;
     for _ in 0..600 {
@@ -102,8 +98,12 @@ fn measure_transition(
             .expect("gpu wait");
         let dt = f_start.elapsed().as_secs_f64() * 1000.0;
         let now_playing = presenter.phase() == Phase::Playing;
+        if now_playing && !presenter.is_screen_ready() {
+            pop_in_frames += 1;
+        }
         if !was_playing && now_playing {
             commit_ms = dt;
+            commit_total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
             committed = true;
         } else if !committed {
             waiting_ms.push(dt);
@@ -132,7 +132,7 @@ fn measure_transition(
         }
     };
     println!(
-        "TRANSITION {label} launch_ms={launch_ms:.2} wait_frames={} wait_p50={:.2} wait_p95={:.2} wait_max={:.2} commit_ms={commit_ms:.2} steady_max={:.2} total_ms={total_ms:.2} rebuilds={} groups={} world_chunks={} res_fail={}",
+        "TRANSITION {label} launch_ms={launch_ms:.2} wait_frames={} wait_p50={:.2} wait_p95={:.2} wait_max={:.2} commit_ms={commit_ms:.2} transition_ms={commit_total_ms:.2} steady_max={:.2} total_ms={total_ms:.2} pop_in={pop_in_frames} rebuilds={} groups={} world_chunks={} res_fail={}",
         waiting_ms.len(),
         pct(&waiting_ms, 50),
         pct(&waiting_ms, 95),
@@ -165,16 +165,20 @@ fn main() {
                 .flatten()
             {
                 let p = entry.path();
-                if p.join("pack.desc").is_file()
-                    && let Ok(meta) = std::fs::metadata(p.join("pack.bin"))
+                if p.join("current.json").is_file()
+                    && let Ok(blobs) = std::fs::read_dir(p.join("blobs"))
                 {
-                    let len = meta.len();
+                    let len: u64 = blobs
+                        .flatten()
+                        .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+                        .sum();
                     if best.as_ref().is_none_or(|(b, _)| len > *b) {
                         best = Some((len, p));
                     }
                 }
             }
-            best.expect("no pack directory in GEMDOTA_PACK_CACHE").1
+            best.expect("no Pack v13 store directory in GEMDOTA_PACK_CACHE")
+                .1
         });
 
     println!("probe_pack={}", pack_dir.display());
@@ -203,7 +207,7 @@ fn main() {
     let mut sim = SimClock::new();
 
     let open_start = Instant::now();
-    let (mut loader, pack, desc) = NativePackLoader::open(&pack_dir).expect("open pack");
+    let (mut loader, pack) = NativePackLoader::open(&pack_dir).expect("open pack");
     let open_ms = open_start.elapsed().as_secs_f64() * 1000.0;
 
     let mut presenter = Presenter::new(Match::network(), sim.next(), VIEWPORT);
@@ -217,11 +221,22 @@ fn main() {
         )
         .expect("attach GPU");
     let epoch = presenter
-        .mount_pack(sim.next(), pack, Some(desc))
+        .mount_pack(sim.next(), std::sync::Arc::clone(&pack))
         .expect("mount pack");
+    let worst_hero_id = pack
+        .heroes()
+        .iter()
+        .max_by_key(|h| {
+            h.buckets
+                .iter()
+                .filter_map(|bid| pack.bucket(*bid).map(|b| u64::from(b.stored_len)))
+                .sum::<u64>()
+        })
+        .map(|h| HeroId(h.hero_id))
+        .unwrap_or(HeroId::SHADOW_FIEND);
     loader.bind_epoch(epoch);
     let init_reqs = presenter.desired_shard_requests();
-    loader.submit(Priority::Blocking, &init_reqs);
+    loader.sync_wants(&init_reqs, &[]);
 
     // 1. Cold boot -> Menu ready + first Menu frame.
     let boot_start = Instant::now();
@@ -242,6 +257,7 @@ fn main() {
         .expect("gpu wait");
     let menu_frame1_ms = t0.elapsed().as_secs_f64() * 1000.0;
     for _ in 0..4 {
+        pump_one(&mut presenter, &mut loader, &mut sim);
         let _ = presenter.present(sim.next(), &view).expect("menu");
         ctx.device
             .poll(wgpu::PollType::Wait {
@@ -251,13 +267,41 @@ fn main() {
             .expect("gpu wait");
     }
     println!(
-        "BOOT open_desc_ms={open_ms:.2} menu_ready_ms={menu_ready_ms:.2} menu_frame1_ms={menu_frame1_ms:.2} total_ms={:.2}",
+        "BOOT open_manifest_ms={open_ms:.2} menu_ready_ms={menu_ready_ms:.2} menu_frame1_ms={menu_frame1_ms:.2} total_ms={:.2}",
         origin.elapsed().as_secs_f64() * 1000.0
     );
 
-    // 2. Menu -> Demo (Shadow Fiend).
+    // 1b. Menu <-> Settings roundtrip.
+    let set_start = Instant::now();
+    presenter.open_settings(true);
+    let _ = presenter.present(sim.next(), &view).expect("settings open");
+    ctx.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })
+        .expect("gpu wait");
+    let settings_open_ms = set_start.elapsed().as_secs_f64() * 1000.0;
+    let close_start = Instant::now();
+    presenter.open_settings(false);
+    let _ = presenter
+        .present(sim.next(), &view)
+        .expect("settings close");
+    ctx.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })
+        .expect("gpu wait");
+    println!(
+        "SETTINGS open_ms={settings_open_ms:.2} close_ms={:.2} rebuilds={}",
+        close_start.elapsed().as_secs_f64() * 1000.0,
+        presenter.scene_rebuild_count()
+    );
+
+    // 2. Menu -> Demo (Shadow Fiend, median hero).
     measure_transition(
-        "menu_to_demo",
+        "menu_to_demo_median",
         &ctx.device,
         &view,
         &mut presenter,
@@ -285,6 +329,19 @@ fn main() {
         presenter.scene_rebuild_count()
     );
 
+    // 3b. Menu -> Demo (largest hero bucket in store).
+    measure_transition(
+        "menu_to_demo_worst",
+        &ctx.device,
+        &view,
+        &mut presenter,
+        &mut loader,
+        &mut sim,
+        |p, at| p.launch_demo(at, worst_hero_id).expect("launch worst demo"),
+    );
+    presenter.client_mut().leave_to_dashboard(sim.next());
+    let _ = presenter.present(sim.next(), &view).expect("menu");
+
     // 4. Menu -> Practice (Lina, full Dota map).
     measure_transition(
         "menu_to_practice",
@@ -300,8 +357,20 @@ fn main() {
     );
 
     // 5. Practice -> Menu -> Demo (map switch back to Demo).
+    let practice_leave = Instant::now();
     presenter.client_mut().leave_to_dashboard(sim.next());
     let _ = presenter.present(sim.next(), &view).expect("menu");
+    ctx.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })
+        .expect("gpu wait");
+    println!(
+        "RETURN practice_to_menu_ms={:.2} rebuilds={}",
+        practice_leave.elapsed().as_secs_f64() * 1000.0,
+        presenter.scene_rebuild_count()
+    );
     measure_transition(
         "practice_to_menu_to_demo",
         &ctx.device,

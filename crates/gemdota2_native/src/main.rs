@@ -357,12 +357,7 @@ impl WindowHost {
         }
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         if let Some(loader) = &mut self.pack_loader {
-            if !blocking.is_empty() {
-                loader.submit(Priority::Blocking, &blocking);
-            }
-            if !prefetch.is_empty() {
-                loader.submit(Priority::Prefetch, &prefetch);
-            }
+            loader.sync_wants(&blocking, &prefetch);
         }
     }
 
@@ -384,13 +379,10 @@ impl WindowHost {
                 let at = self.now();
                 self.net = None;
                 self.presenter.install_recording_session(at, session);
-                // Keep the existing worker pool, Arc<Pack>, and Descriptor; rebind already-decoded
+                // Keep the existing worker pool and Arc<Pack>; rebind already-decoded
                 // completions in memory via Completion::rebind with zero disk I/O (P1-3).
                 if let Some(loader) = &mut self.pack_loader {
-                    match self
-                        .presenter
-                        .mount_pack(at, loader.pack(), Some(loader.descriptor()))
-                    {
+                    match self.presenter.mount_pack(at, loader.pack()) {
                         Ok(epoch) => {
                             let rebound = loader.rebind_epoch(epoch);
                             for comp in rebound {
@@ -401,12 +393,7 @@ impl WindowHost {
                             self.presenter.hydrate_pack(at);
                             let (blocking, prefetch) =
                                 self.presenter.desired_shard_requests_prioritized();
-                            if !blocking.is_empty() {
-                                loader.submit(Priority::Blocking, &blocking);
-                            }
-                            if !prefetch.is_empty() {
-                                loader.submit(Priority::Prefetch, &prefetch);
-                            }
+                            loader.sync_wants(&blocking, &prefetch);
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "remount pack after opening recording failed");
@@ -776,13 +763,13 @@ fn mount_pack_dir(
     dir: &str,
     at: EngineInstant,
 ) -> io::Result<NativePackLoader> {
-    let (mut loader, pack, desc) = NativePackLoader::open(dir)?;
+    let (mut loader, pack) = NativePackLoader::open(dir)?;
     let epoch = presenter
-        .mount_pack(at, pack, Some(desc))
+        .mount_pack(at, pack)
         .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
     loader.bind_epoch(epoch);
     let initial_reqs = presenter.desired_shard_requests();
-    loader.submit(Priority::Blocking, &initial_reqs);
+    loader.sync_wants(&initial_reqs, &[]);
     if let Some(census) = presenter.pack_census() {
         tracing::info!(
             workers = loader.worker_count(),

@@ -541,8 +541,12 @@ impl<S: SessionPort> ClientApp<S> {
         self.resources.active()
     }
 
-    pub fn descriptor(&self) -> Option<&gemdota2_assets::Descriptor> {
-        self.resources.descriptor()
+    pub fn boot_descriptor(&self) -> Option<&gemdota2_assets::BootDescriptor> {
+        self.resources.boot_descriptor()
+    }
+
+    pub fn match_descriptor(&self) -> Option<&gemdota2_assets::MatchDescriptor> {
+        self.resources.match_descriptor()
     }
 
     pub fn residency_version(&self) -> u64 {

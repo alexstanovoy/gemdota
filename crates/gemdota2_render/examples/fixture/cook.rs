@@ -717,12 +717,12 @@ fn assemble(
     let flow = plan.texture(flow, Class::World, Role::Data).unwrap();
     let cooked = plan.cook(install, [0; 32]).unwrap();
     println!("absent links {:?}", cooked.missing);
-    let pack = a::Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = a::Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = a::Assets::new(&pack, a::Epoch::new(1));
     for req in pack.requests(assets.epoch()) {
         assets
             .publish(
-                pack.decode(req, &cooked.bytes.shards[req.ordinal()])
+                pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();

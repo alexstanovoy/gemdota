@@ -1421,13 +1421,13 @@ impl Renderer {
     }
 
     /// Append one overlay texture page, reusing an already-cached `RenderDevice` view via
-    /// `(key, meta)` before invoking `make_page` (avoiding CPU mip concatenation on cache hits).
+    /// `(key, meta)` before invoking `make_page` (borrowing zero-copy `Page<'a>` on misses).
     /// Returns `(page_id, cache_hit)`.
-    pub fn add_overlay_page_cached_lazy(
+    pub fn add_overlay_page_cached_lazy<'a>(
         &mut self,
         key: Option<ResidencyKey>,
         meta: Option<crate::TexturePageMeta>,
-        make_page: impl FnOnce() -> crate::OwnedPage,
+        make_page: impl FnOnce() -> Page<'a>,
     ) -> Result<(OverlayPageId, bool), Error> {
         if let (Some(k), Some(m)) = (key, meta)
             && let Some((view, bytes)) = self
@@ -1453,8 +1453,8 @@ impl Renderer {
             self.resident_bytes = self.resident_bytes.saturating_add(bytes);
             return Ok((id, true));
         }
-        let owned = make_page();
-        let id = self.add_overlay_page_cached(key, &owned.as_page())?;
+        let page = make_page();
+        let id = self.add_overlay_page_cached(key, &page)?;
         Ok((id, false))
     }
 

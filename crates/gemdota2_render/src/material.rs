@@ -75,7 +75,7 @@ impl Params<'_> {
 }
 
 enum Input<'a> {
-    Texture(Link<Texture>, &'a Texture, Vec<u8>),
+    Texture(Link<Texture>, &'a Texture),
     Resident(Link<Texture>, &'a Texture, PageId),
     Solid([u8; 4]),
 }
@@ -116,17 +116,17 @@ pub fn texture_page_meta(
         size: t.storage(),
         display: t.display(),
         layers: u32::from(t.layers()),
-        mips: t.levels().len() as u32,
+        mips: t.mip_count() as u32,
         format: format(t),
     })
 }
 
-/// Convert one cooked 2D texture asset into a CPU-ready `OwnedPage`.
-pub fn texture_page(
+/// Borrow one cooked 2D texture asset directly as a zero-copy GPU upload [`Page`].
+pub fn texture_page<'a>(
     pack: &assets::Pack,
-    assets: &assets::Assets,
+    assets: &'a assets::Assets,
     link: Link<Texture>,
-) -> Result<crate::OwnedPage, Error> {
+) -> Result<Page<'a>, Error> {
     let key = pack
         .key(link)
         .ok_or(Error::Invalid("unknown texture link"))?;
@@ -136,22 +136,22 @@ pub fn texture_page(
     if t.cube() || t.volume() {
         return Err(Error::Invalid("expected a 2D texture"));
     }
-    Ok(crate::OwnedPage {
+    Ok(Page {
         size: t.storage(),
         display: t.display(),
         layers: u32::from(t.layers()),
-        mips: t.levels().len() as u32,
+        mips: t.mip_count() as u32,
         format: format(t),
-        data: t.levels().concat(),
+        data: t.data(),
     })
 }
 
-/// Convert one cooked 6-face cubemap texture asset into a CPU-ready `OwnedPage`.
-pub fn cube_texture_page(
+/// Borrow one cooked 6-face cubemap texture asset directly as a zero-copy GPU upload [`Page`].
+pub fn cube_texture_page<'a>(
     pack: &assets::Pack,
-    assets: &assets::Assets,
+    assets: &'a assets::Assets,
     link: Link<Texture>,
-) -> Result<crate::OwnedPage, Error> {
+) -> Result<Page<'a>, Error> {
     let key = pack
         .key(link)
         .ok_or(Error::Invalid("unknown texture link"))?;
@@ -161,13 +161,13 @@ pub fn cube_texture_page(
     if !t.cube() || t.volume() || t.layers() != 6 {
         return Err(Error::Invalid("expected a 6-face cubemap texture"));
     }
-    Ok(crate::OwnedPage {
+    Ok(Page {
         size: t.storage(),
         display: t.display(),
         layers: u32::from(t.layers()),
-        mips: t.levels().len() as u32,
+        mips: t.mip_count() as u32,
         format: format(t),
-        data: t.levels().concat(),
+        data: t.data(),
     })
 }
 
@@ -177,7 +177,7 @@ pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,
     pages: Vec<Input<'a>>,
-    cubes: Vec<(Link<Texture>, crate::OwnedPage)>,
+    cubes: Vec<(Link<Texture>, Page<'a>)>,
     table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
     pub(crate) remaining: usize,
     flow: Option<Link<Texture>>,
@@ -240,7 +240,7 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn cube_pages(&self) -> impl Iterator<Item = Page<'_>> {
-        self.cubes.iter().map(|(_, owned)| owned.as_page())
+        self.cubes.iter().map(|(_, page)| *page)
     }
 
     #[must_use]
@@ -261,9 +261,9 @@ impl<'a> Surfaces<'a> {
         if let Some(i) = self.cubes.iter().position(|(k, _)| *k == link) {
             return Ok(crate::CubePageId::new(i as u32));
         }
-        let owned = cube_texture_page(self.pack, self.assets, link)?;
-        self.charge(owned.data.len())?;
-        self.cubes.push((link, owned));
+        let page = cube_texture_page(self.pack, self.assets, link)?;
+        self.charge(page.data.len())?;
+        self.cubes.push((link, page));
         Ok(crate::CubePageId::new((self.cubes.len() - 1) as u32))
     }
 
@@ -277,19 +277,19 @@ impl<'a> Surfaces<'a> {
                 format: PageFormat::Rgba8UnormSrgb,
                 data,
             },
-            Input::Texture(_, t, data) => Page {
+            Input::Texture(_, t) => Page {
                 size: t.storage(),
                 display: t.display(),
                 layers: u32::from(t.layers()),
-                mips: t.levels().len() as u32,
+                mips: t.mip_count() as u32,
                 format: format(t),
-                data,
+                data: t.data(),
             },
             Input::Resident(_, t, _) => Page {
                 size: t.storage(),
                 display: t.display(),
                 layers: u32::from(t.layers()),
-                mips: t.levels().len() as u32,
+                mips: t.mip_count() as u32,
                 format: format(t),
                 data: &[],
             },
@@ -306,7 +306,7 @@ impl<'a> Surfaces<'a> {
             .iter()
             .skip(from_idx)
             .map(|input| match input {
-                Input::Texture(_, _, data) => data.len() as u64,
+                Input::Texture(_, t) => t.gpu_bytes() as u64,
                 Input::Solid(_) => 4,
                 Input::Resident(_, _, _) => 0,
             })
@@ -332,15 +332,15 @@ impl<'a> Surfaces<'a> {
                     };
                     page_map.push(renderer.admit_page(key, Some(key), &page)?);
                 }
-                Input::Texture(link, t, data) => {
+                Input::Texture(link, t) => {
                     let key = pack_texture_residency_key(graph, *link);
                     let page = Page {
                         size: t.storage(),
                         display: t.display(),
                         layers: u32::from(t.layers()),
-                        mips: t.levels().len() as u32,
+                        mips: t.mip_count() as u32,
                         format: format(t),
-                        data,
+                        data: t.data(),
                     };
                     page_map.push(renderer.admit_page(key, Some(key), &page)?);
                 }
@@ -359,7 +359,7 @@ impl<'a> Surfaces<'a> {
                 Input::Solid(rgba) => {
                     Some(crate::ResidencyKey::from_tagged(b"render.solid.", rgba))
                 }
-                Input::Texture(link, _, _) | Input::Resident(link, _, _) => {
+                Input::Texture(link, _) | Input::Resident(link, _, _) => {
                     Some(pack_texture_residency_key(graph, *link))
                 }
             })
@@ -405,7 +405,7 @@ impl<'a> Surfaces<'a> {
         resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
     ) -> Result<(Image, Packing), Error> {
         let index = if let Some(i) = self.pages.iter().position(
-            |p| matches!(p, Input::Texture(key, _, _) | Input::Resident(key, _, _) if *key == link),
+            |p| matches!(p, Input::Texture(key, _) | Input::Resident(key, _, _) if *key == link),
         ) {
             i
         } else {
@@ -424,8 +424,7 @@ impl<'a> Surfaces<'a> {
                 self.pages.push(Input::Resident(link, t, page_id));
             } else {
                 self.charge(t.gpu_bytes())?;
-                self.pages
-                    .push(Input::Texture(link, t, t.levels().concat()));
+                self.pages.push(Input::Texture(link, t));
             }
             self.pages.len() - 1
         };
@@ -435,7 +434,7 @@ impl<'a> Surfaces<'a> {
                 layer: 0,
             },
             match self.pages[index] {
-                Input::Texture(_, t, _) | Input::Resident(_, t, _) => t.packing(),
+                Input::Texture(_, t) | Input::Resident(_, t, _) => t.packing(),
                 Input::Solid(_) => unreachable!(),
             },
         ))

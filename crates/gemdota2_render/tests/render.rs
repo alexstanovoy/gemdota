@@ -1090,12 +1090,12 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
         .unwrap(),
     ];
     let cooked = plan.cook(&install, [0; 32]).unwrap();
-    let pack = a::Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = a::Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = a::Assets::new(&pack, a::Epoch::new(1));
     for request in pack.requests(assets.epoch()) {
         assets
             .publish(
-                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();
@@ -2945,12 +2945,12 @@ fn global_lit_additive_and_forward_translucent_honor_allow_lighting_and_opacity_
         writer.insert(*link, mat).unwrap();
     }
     let bytes = writer.finish().unwrap();
-    let pack = a::Pack::open(&bytes.index, identity).unwrap();
+    let pack = a::Pack::open(&bytes.manifest, identity).unwrap();
     let mut assets = a::Assets::new(&pack, a::Epoch::new(1));
     for request in pack.requests(assets.epoch()) {
         assets
             .publish(
-                pack.decode(request, &bytes.shards[request.ordinal()])
+                pack.decode(request, &bytes.bundles[request.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();

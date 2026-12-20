@@ -1,16 +1,18 @@
-//! Dev/test-only headless WebGPU deterministic frame capture entry points.
+//! Dev/test-only headless WebGPU deterministic frame capture & codec probe entry points.
 //! Compiled strictly behind `snapshot` + `deterministic-render` on `wasm32`,
 //! and rejected in production builds by `tools/product_guard.rs`.
+use crate::{format_hex_32, parse_hex_32};
 use gemdota2_assets::{
-    Completion, Descriptor, Request,
-    web::{Budget, Manifest, WebPack},
+    Codec, Completion, Epoch, Pack, Request,
+    pack::bundle::{decompress_frame, hash_blake3},
+    web::{Budget, check_pack_budget},
 };
 use gemdota2_present::api::{
     CaptureSession, CaptureSpec, Clock, Manual, Match, Presenter, execute_capture,
     execute_capture_cached, gpu,
 };
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, sync::Arc};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -34,21 +36,14 @@ impl CaptureOutput {
     }
 }
 
-enum RunnerPack {
-    Pending {
-        desc: Box<Descriptor>,
-        manifest: Manifest,
-    },
-    Loaded {
-        desc: Box<Descriptor>,
-        web_pack: WebPack,
-        requests: Vec<Request>,
-        shards: BTreeMap<usize, Completion>,
-    },
+struct RunnerPack {
+    pack: Arc<Pack>,
+    requests: Vec<Request>,
+    bundles: BTreeMap<usize, Completion>,
 }
 
 /// Reusable headless WebGPU capture runner holding one WebGPU device, a
-/// `CaptureSession` cache, and a verified decoded HTTP-206 pack bundle across
+/// `CaptureSession` cache, and verified decoded Pack v13 CAS bundles across
 /// isolated per-spec `Presenter` runs.
 #[wasm_bindgen]
 pub struct WebCaptureRunner {
@@ -97,93 +92,79 @@ impl WebCaptureRunner {
         self.adapter_label.clone()
     }
 
-    pub fn begin_pack(
+    /// Verify a Pack v13 `.gd2m` manifest and return JSON array of bucket descriptors for the
+    /// off-thread `pack_worker.js` pool: `[{bucket, bundle_b3, codec, stored_len, raw_len, raw_digest}, ...]`.
+    pub fn mount_pack_manifest(
         &mut self,
-        desc_bytes: &[u8],
+        root_b3_hex: &str,
         manifest_bytes: &[u8],
-    ) -> Result<Vec<u64>, JsValue> {
-        let desc = Descriptor::decode(desc_bytes)
-            .map_err(|e| JsValue::from_str(&format!("descriptor: {e}")))?;
-        let manifest = Manifest::decode(manifest_bytes, desc.identity, Budget::MATCH)
+    ) -> Result<String, JsValue> {
+        let expected_root = parse_hex_32(root_b3_hex).map_err(|e| JsValue::from_str(&e))?;
+        let pack = Pack::open_manifest(manifest_bytes, Some(expected_root), None)
             .map_err(|e| JsValue::from_str(&format!("manifest: {e}")))?;
-        let range = manifest.index();
-        let out = vec![range.offset(), range.byte_len() as u64, manifest.byte_len()];
-        self.pack = Some(RunnerPack::Pending {
-            desc: Box::new(desc),
-            manifest,
+        check_pack_budget(&pack, Budget::MATCH)
+            .map_err(|e| JsValue::from_str(&format!("budget: {e}")))?;
+        let pack = Arc::new(pack);
+        let requests: Vec<Request> = pack.requests(Epoch::new(1)).collect();
+        let mut json = String::with_capacity(requests.len().saturating_mul(200) + 2);
+        json.push('[');
+        for (idx, &req) in requests.iter().enumerate() {
+            if idx > 0 {
+                json.push(',');
+            }
+            let _ = write!(
+                json,
+                "{{\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\"}}",
+                req.ordinal(),
+                format_hex_32(&req.digest()),
+                req.codec() as u8,
+                req.byte_len(),
+                req.raw_len(),
+                format_hex_32(&req.raw_digest()),
+            );
+        }
+        json.push(']');
+        self.pack = Some(RunnerPack {
+            pack,
+            requests,
+            bundles: BTreeMap::new(),
         });
-        Ok(out)
+        Ok(json)
     }
 
-    pub fn mount_pack_index(
-        &mut self,
-        status: u16,
-        content_range: &str,
-        index_bytes: &[u8],
-    ) -> Result<Vec<u64>, JsValue> {
-        let Some(RunnerPack::Pending { desc, manifest }) = self.pack.take() else {
-            return Err(JsValue::from_str(
-                "begin_pack must be called before mount_pack_index",
-            ));
+    /// Install a verified flat decoded bundle transferred zero-copy from `pack_worker.js`.
+    pub fn push_decoded_bundle(&mut self, bucket: u32, flat_bytes: &[u8]) -> Result<(), JsValue> {
+        let Some(rp) = &mut self.pack else {
+            return Err(JsValue::from_str("pack manifest not mounted"));
         };
-        let web_pack = manifest
-            .open(status, content_range, index_bytes)
-            .map_err(|e| JsValue::from_str(&format!("pack index: {e}")))?;
-        if web_pack.pack().graph() != desc.graph {
-            return Err(JsValue::from_str("pack graph mismatch with descriptor"));
-        }
-        let requests: Vec<Request> = web_pack
-            .pack()
-            .requests(gemdota2_assets::Epoch::new(1))
-            .collect();
-        let mut ranges = Vec::with_capacity(requests.len() * 3);
-        for (ordinal, &req) in requests.iter().enumerate() {
-            let range = web_pack
-                .range(req)
-                .map_err(|e| JsValue::from_str(&format!("shard range: {e}")))?;
-            ranges.push(ordinal as u64);
-            ranges.push(range.offset());
-            ranges.push(range.byte_len() as u64);
-        }
-        self.pack = Some(RunnerPack::Loaded {
-            desc,
-            web_pack,
-            requests,
-            shards: BTreeMap::new(),
-        });
-        Ok(ranges)
-    }
-
-    pub fn push_pack_shard(
-        &mut self,
-        ordinal: u32,
-        status: u16,
-        content_range: &str,
-        bytes: &[u8],
-    ) -> Result<(), JsValue> {
-        let Some(RunnerPack::Loaded {
-            web_pack,
-            requests,
-            shards,
-            ..
-        }) = &mut self.pack
-        else {
-            return Err(JsValue::from_str("pack index not mounted"));
-        };
-        let idx = ordinal as usize;
-        let req = *requests
+        let idx = bucket as usize;
+        let req = *rp
+            .requests
             .get(idx)
-            .ok_or_else(|| JsValue::from_str(&format!("shard ordinal {ordinal} out of range")))?;
-        web_pack
-            .range(req)
-            .and_then(|r| r.check_headers(status, content_range, bytes.len()))
-            .map_err(|e| JsValue::from_str(&format!("shard {ordinal} headers: {e}")))?;
-        // Verify BLAKE3 shard digest and retain immutable decoded pages (Arc<[Page]>) directly.
-        let completion = web_pack
-            .pack()
-            .decode(req, bytes)
-            .map_err(|e| JsValue::from_str(&format!("shard {ordinal} verify: {e}")))?;
-        shards.insert(idx, completion);
+            .ok_or_else(|| JsValue::from_str(&format!("bucket ordinal {bucket} out of range")))?;
+        let completion = rp
+            .pack
+            .decode_flat(req, flat_bytes)
+            .map_err(|e| JsValue::from_str(&format!("bucket {bucket} flat decode: {e}")))?;
+        rp.bundles.insert(idx, completion);
+        Ok(())
+    }
+
+    /// Verify and decode raw `.gd2b` wire bytes directly (used by standalone `capture_frame`).
+    pub fn push_pack_bundle(&mut self, bucket: u32, wire_bytes: &[u8]) -> Result<(), JsValue> {
+        let Some(rp) = &mut self.pack else {
+            return Err(JsValue::from_str("pack manifest not mounted"));
+        };
+        let idx = bucket as usize;
+        let req = *rp
+            .requests
+            .get(idx)
+            .ok_or_else(|| JsValue::from_str(&format!("bucket ordinal {bucket} out of range")))?;
+        let completion = rp
+            .pack
+            .decode(req, wire_bytes)
+            .map_err(|e| JsValue::from_str(&format!("bucket {bucket} verify: {e}")))?;
+        rp.bundles.insert(idx, completion);
         Ok(())
     }
 
@@ -255,13 +236,7 @@ impl WebCaptureRunner {
         spec: &CaptureSpec,
         recording_bytes: &[u8],
     ) -> Result<(Presenter, gemdota2_present::api::Instant), JsValue> {
-        let Some(RunnerPack::Loaded {
-            desc,
-            web_pack,
-            shards,
-            ..
-        }) = &self.pack
-        else {
+        let Some(rp) = &self.pack else {
             return Err(JsValue::from_str("pack must be loaded before capture"));
         };
         let mut clock = Clock::new(Manual::default());
@@ -276,30 +251,74 @@ impl WebCaptureRunner {
         };
         let mut presenter = Presenter::new(session, base, spec.viewport);
         let epoch = presenter
-            .mount_pack(base, web_pack.shared(), Some((**desc).clone()))
+            .mount_pack(base, Arc::clone(&rp.pack))
             .map_err(|e| JsValue::from_str(&format!("mount pack: {e}")))?;
-        let reqs: Vec<Request> = web_pack.pack().requests(epoch).collect();
+        let reqs: Vec<Request> = rp.pack.requests(epoch).collect();
         for (idx, req) in reqs.into_iter().enumerate() {
-            if let Some(stored) = shards.get(&idx) {
+            if let Some(stored) = rp.bundles.get(&idx) {
                 let completion = stored
                     .rebind(req)
-                    .map_err(|e| JsValue::from_str(&format!("rebind shard {idx}: {e}")))?;
+                    .map_err(|e| JsValue::from_str(&format!("rebind bucket {idx}: {e}")))?;
                 presenter
                     .on_pack_ready(base, completion)
-                    .map_err(|e| JsValue::from_str(&format!("publish shard {idx}: {e}")))?;
+                    .map_err(|e| JsValue::from_str(&format!("publish bucket {idx}: {e}")))?;
             } else {
                 presenter
                     .on_pack_failed(base, req, false)
-                    .map_err(|e| JsValue::from_str(&format!("missing shard {idx}: {e}")))?;
+                    .map_err(|e| JsValue::from_str(&format!("missing bucket {idx}: {e}")))?;
             }
         }
         Ok((presenter, base))
     }
 }
 
-/// Standalone deterministic capture entry point: mounts `pack_base_url` over
-/// HTTP 206 range requests, steps `Presenter` for `spec_json`, and returns
-/// structured `FrameCapture` JSON + canonical RGBA8 pixels.
+/// Dev-only G49 codec throughput kernel callable inside Chromium Web Workers (`+simd128`).
+/// `kind`: `"blake3"`, `"lz4"`, or `"zstd"`. Runs `iterations` repetitions and returns a
+/// checksum byte to prevent dead-code elimination.
+#[wasm_bindgen]
+pub fn bench_codec_kernel(
+    kind: &str,
+    input: &[u8],
+    raw_len: u32,
+    iterations: u32,
+) -> Result<u32, JsValue> {
+    let iters = iterations.max(1);
+    let mut acc = 0_u32;
+    match kind {
+        "blake3" => {
+            for _ in 0..iters {
+                let h = hash_blake3(input);
+                acc = acc.wrapping_add(u32::from_le_bytes([h[0], h[1], h[2], h[3]]));
+            }
+        }
+        "lz4" => {
+            let mut dst = vec![0_u8; raw_len as usize];
+            for _ in 0..iters {
+                decompress_frame(Codec::Lz4, input, &mut dst)
+                    .map_err(|e| JsValue::from_str(&format!("lz4: {e}")))?;
+                acc = acc.wrapping_add(u32::from(dst.first().copied().unwrap_or(0)));
+            }
+        }
+        "zstd" => {
+            let mut dst = vec![0_u8; raw_len as usize];
+            for _ in 0..iters {
+                decompress_frame(Codec::Zstd, input, &mut dst)
+                    .map_err(|e| JsValue::from_str(&format!("zstd: {e}")))?;
+                acc = acc.wrapping_add(u32::from(dst.first().copied().unwrap_or(0)));
+            }
+        }
+        other => {
+            return Err(JsValue::from_str(&format!(
+                "unknown bench codec kind: {other}"
+            )));
+        }
+    }
+    Ok(acc)
+}
+
+/// Standalone deterministic capture entry point: mounts a Pack v13 CAS store at
+/// `pack_base_url` via plain HTTP 200 GETs, steps `Presenter` for `spec_json`, and
+/// returns structured `FrameCapture` JSON + canonical RGBA8 pixels.
 #[wasm_bindgen]
 pub async fn capture_frame(
     spec_json: &str,
@@ -308,27 +327,63 @@ pub async fn capture_frame(
 ) -> Result<CaptureOutput, JsValue> {
     let mut runner = WebCaptureRunner::init().await?;
     let root = pack_base_url.trim_end_matches('/');
-    let (_, _, desc_bytes) = fetch_bytes(&format!("{root}/pack.desc"), None).await?;
-    let (_, _, manifest_bytes) = fetch_bytes(&format!("{root}/pack.manifest"), None).await?;
-    let index_meta = runner.begin_pack(&desc_bytes, &manifest_bytes)?;
-    let bin_url = format!("{root}/pack.bin");
-    let (idx_status, idx_range, idx_bytes) =
-        fetch_bytes(&bin_url, Some((index_meta[0], index_meta[1]))).await?;
-    let flat = runner.mount_pack_index(idx_status, &idx_range, &idx_bytes)?;
-    for chunk in flat.as_chunks::<3>().0 {
-        let ordinal = chunk[0] as u32;
-        let offset = chunk[1];
-        let len = chunk[2];
-        let (status, range, bytes) = fetch_bytes(&bin_url, Some((offset, len))).await?;
-        runner.push_pack_shard(ordinal, status, &range, &bytes)?;
+    let cur_bytes = fetch_bytes(&format!("{root}/current.json"), "no-cache").await?;
+    let cur_str = std::str::from_utf8(&cur_bytes)
+        .map_err(|_| JsValue::from_str("current.json invalid utf8"))?;
+    let root_b3 = extract_bc_root_hex(cur_str)
+        .ok_or_else(|| JsValue::from_str("current.json missing root_b3"))?;
+    let manifest_bytes =
+        fetch_bytes(&format!("{root}/roots/{root_b3}.gd2m"), "force-cache").await?;
+    let jobs_json = runner.mount_pack_manifest(&root_b3, &manifest_bytes)?;
+    for (bucket, b3) in parse_bucket_b3_pairs(&jobs_json) {
+        let bytes = fetch_bytes(&format!("{root}/blobs/{b3}.gd2b"), "force-cache").await?;
+        runner.push_pack_bundle(bucket, &bytes)?;
     }
     runner.capture(spec_json, recording_bytes).await
 }
 
-async fn fetch_bytes(
-    url: &str,
-    range: Option<(u64, u64)>,
-) -> Result<(u16, String, Vec<u8>), JsValue> {
+fn extract_bc_root_hex(current_json: &str) -> Option<String> {
+    for needle in ["\"bc\"", "\"astc\""] {
+        if let Some(pos) = current_json.find(needle) {
+            let rest = &current_json[pos + needle.len()..];
+            if let Some(colon) = rest.find(':') {
+                let after = rest[colon + 1..].trim_start();
+                if let Some(after_quote) = after.strip_prefix('"')
+                    && let Some(end) = after_quote.find('"')
+                    && end == 64
+                {
+                    return Some(after_quote[..end].to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_bucket_b3_pairs(jobs_json: &str) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let mut rest = jobs_json;
+    while let Some(b_pos) = rest.find("\"bucket\":") {
+        rest = &rest[b_pos + "\"bucket\":".len()..];
+        let b_end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let Ok(bucket) = rest[..b_end].parse::<u32>() else {
+            continue;
+        };
+        let Some(h_pos) = rest.find("\"bundle_b3\":\"") else {
+            break;
+        };
+        rest = &rest[h_pos + "\"bundle_b3\":\"".len()..];
+        if rest.len() >= 64 {
+            out.push((bucket, rest[..64].to_owned()));
+            rest = &rest[64..];
+        }
+    }
+    out
+}
+
+async fn fetch_bytes(url: &str, cache_mode: &str) -> Result<Vec<u8>, JsValue> {
     let global = js_sys::global();
     let fetch_val = Reflect::get(&global, &JsValue::from_str("fetch"))?;
     let fetch_fn: Function = fetch_val
@@ -338,21 +393,8 @@ async fn fetch_bytes(
     Reflect::set(
         &init,
         &JsValue::from_str("cache"),
-        &JsValue::from_str("no-store"),
+        &JsValue::from_str(cache_mode),
     )?;
-    if let Some((offset, len)) = range {
-        let end = offset
-            .checked_add(len)
-            .and_then(|v| v.checked_sub(1))
-            .ok_or_else(|| JsValue::from_str("invalid HTTP range"))?;
-        let headers = Object::new();
-        Reflect::set(
-            &headers,
-            &JsValue::from_str("Range"),
-            &JsValue::from_str(&format!("bytes={offset}-{end}")),
-        )?;
-        Reflect::set(&init, &JsValue::from_str("headers"), &headers)?;
-    }
     let promise: Promise = fetch_fn
         .call2(&global, &JsValue::from_str(url), &init)?
         .dyn_into()?;
@@ -360,15 +402,11 @@ async fn fetch_bytes(
     let status = Reflect::get(&response, &JsValue::from_str("status"))?
         .as_f64()
         .unwrap_or(0.0) as u16;
-    let headers_obj = Reflect::get(&response, &JsValue::from_str("headers"))?;
-    let get_hdr: Function = Reflect::get(&headers_obj, &JsValue::from_str("get"))?.dyn_into()?;
-    let content_range = get_hdr
-        .call1(&headers_obj, &JsValue::from_str("Content-Range"))?
-        .as_string()
-        .unwrap_or_default();
+    if status != 200 {
+        return Err(JsValue::from_str(&format!("HTTP {status} for {url}")));
+    }
     let ab_fn: Function = Reflect::get(&response, &JsValue::from_str("arrayBuffer"))?.dyn_into()?;
     let ab_promise: Promise = ab_fn.call0(&response)?.dyn_into()?;
     let ab = JsFuture::from(ab_promise).await?;
-    let bytes = Uint8Array::new(&ab).to_vec();
-    Ok((status, content_range, bytes))
+    Ok(Uint8Array::new(&ab).to_vec())
 }

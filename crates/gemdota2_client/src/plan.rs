@@ -1,18 +1,20 @@
-//! Closed, data-driven shard plan derivation and residency-independent plan caching.
+//! Pack v13 bucket plan derivation and residency-independent plan caching.
 //!
-//! All spawnable map templates are derived strictly from `dotaoss_core::MapDef`,
-//! `dotaoss_core::ROSTERS`, `dotaoss_core::flooded_creeps`, and objective `UnitDef`s
-//! with zero hardcoded entity strings or fuzzy substring matching.
+//! Partitioned Pack v13 stores carry cooked closed [`ScreenPlan`]s and direct lookup tables
+//! (`maps`, `heroes`, `units`, `scenes`, `ui_particles`) in their manifest, eliminating
+//! ad-hoc shard hunting, icon over-blocking, and second-wave shard requests.
+//! Minimal synthetic test packs without cooked plans fall back cleanly to graph closures.
 use crate::hydrate;
 use dotaoss_proto::{AbilityId, HeroId, MapId, Team};
 use gemdota2_assets::{
-    Appearance, Asset, AssetKey, Assets, Descriptor, Epoch as AssetEpoch, Link, Pack, Request,
-    SoundBank, SourceMap, SourcePanorama, SourceSound, Texture, World,
+    Appearance, Asset, AssetKey, Assets, BootDescriptor, BucketId, Epoch as AssetEpoch, Link,
+    MatchDescriptor, Pack, Request, Screen, SoundBank, SourceMap, SourcePanorama, SourceSound,
+    TemplateId, World,
 };
 use gemdota2_engine::api::Phase;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Residency-independent cache key for the full closed shard plan.
+/// Residency-independent cache key for the full closed bucket plan.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ShardPlanKey {
     pub pack_graph: [u8; 32],
@@ -24,14 +26,16 @@ pub(crate) struct ShardPlanKey {
     pub requested_templates_rev: u64,
     pub lobby_heroes_digest: [u8; 32],
     pub hud_links_rev: u64,
-    pub has_descriptor: bool,
+    pub has_boot_descriptor: bool,
+    pub has_match_descriptor: bool,
     pub compiled_audio_ready: bool,
     pub fallback_fonts_requested: bool,
     pub audio_needed_digest: [u8; 32],
     pub menu_dashboard_mounted: bool,
+    pub settings_open: bool,
 }
 
-/// Cached full shard plan split into critical-path (`blocking`) and background (`prefetch`)
+/// Cached full bucket plan split into critical-path (`blocking`) and background (`prefetch`)
 /// requests, independent of `residency_version`.
 #[derive(Clone, Default)]
 pub(crate) struct CachedShardPlan {
@@ -244,7 +248,8 @@ pub(crate) fn map_spawnable_templates(map_id: MapId, heroes: &[HeroId]) -> BTree
 pub(crate) struct PlanInputs<'a> {
     pub pack: &'a Pack,
     pub epoch: AssetEpoch,
-    pub desc: Option<&'a Descriptor>,
+    pub boot_desc: Option<&'a BootDescriptor>,
+    pub match_desc: Option<&'a MatchDescriptor>,
     pub phase: Phase,
     pub target_map: Option<MapId>,
     pub preparing_match: bool,
@@ -254,79 +259,162 @@ pub(crate) struct PlanInputs<'a> {
     pub needed_templates: &'a BTreeSet<String>,
     pub audio_needed_clips: &'a [&'a str],
     pub menu_dashboard_mounted: bool,
+    pub settings_open: bool,
 }
 
-/// Build the full residency-independent `blocking` + `prefetch` shard plan for `inputs`.
+/// Build the full residency-independent `blocking` + `prefetch` bucket plan for `inputs`.
 pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
-    let mut blocking: BTreeMap<usize, Request> = BTreeMap::new();
-    let mut prefetch: BTreeMap<usize, Request> = BTreeMap::new();
+    if !inputs.pack.plans().is_empty() {
+        return build_cooked_bucket_plan(inputs);
+    }
+    build_synthetic_fallback_plan(inputs)
+}
+
+/// Fast Pack v13 path using cooked manifest `ScreenPlan`s and direct `maps`/`heroes`/`units`/`scenes`
+/// bucket tables (O(buckets), zero icon over-blocking, zero second-wave shard hunts).
+fn build_cooked_bucket_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     let pack = inputs.pack;
     let epoch = inputs.epoch;
-
-    push_core_ui_and_audio(inputs, &mut blocking);
+    let mut blocking_bids: Vec<BucketId> = Vec::new();
+    let mut prefetch_bids: Vec<BucketId> = Vec::new();
 
     let in_match = matches!(
         inputs.phase,
         Phase::Starting | Phase::Playing | Phase::Ended(_)
     );
     let want_match_assets = in_match || inputs.preparing_match;
+    let default_map_id = inputs
+        .target_map
+        .map(|m| m.0)
+        .or_else(|| inputs.boot_desc.map(|d| d.primary_map_id))
+        .or_else(|| pack.maps().first().map(|m| m.map_id));
 
-    if let Some(desc) = inputs.desc {
-        if let Some(bank) = desc.sound_bank {
-            push_link(pack, epoch, bank, &mut blocking);
+    blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Boot));
+
+    if want_match_assets {
+        blocking_bids.extend_from_slice(pack.plan_buckets(Screen::MatchCore));
+        if let Some(map_id) = default_map_id {
+            blocking_bids.extend_from_slice(pack.map_buckets(map_id));
         }
-        push_hero_and_ability_icons(
-            inputs,
-            desc,
-            want_match_assets,
-            &mut blocking,
-            &mut prefetch,
-        );
-        push_active_ui_scenes(inputs, desc, &mut blocking);
-
-        if want_match_assets {
-            push_match_closure(
-                &MatchClosureArgs {
-                    pack,
-                    epoch,
-                    desc,
-                    target_map: inputs.target_map,
-                    compiled_audio: inputs.hydrated.compiled_audio.as_deref(),
-                    active_heroes: inputs.active_heroes,
-                    active_abilities: inputs.active_abilities,
-                    templates: inputs.needed_templates,
-                },
-                &mut blocking,
-            );
-        } else if inputs.phase == Phase::Selecting {
-            // Prefetch primary map + lobby heroes off the critical path during Hero Pick (P0-2).
-            let prefetch_map = inputs.target_map.unwrap_or(MapId(desc.primary_map_id));
-            let picked: Vec<HeroId> = inputs.active_heroes.iter().copied().collect();
-            let planned = map_spawnable_templates(prefetch_map, &picked);
-            push_match_closure(
-                &MatchClosureArgs {
-                    pack,
-                    epoch,
-                    desc,
-                    target_map: Some(prefetch_map),
-                    compiled_audio: inputs.hydrated.compiled_audio.as_deref(),
-                    active_heroes: inputs.active_heroes,
-                    active_abilities: inputs.active_abilities,
-                    templates: &planned,
-                },
-                &mut prefetch,
-            );
+        for &hero in inputs.active_heroes {
+            blocking_bids.extend_from_slice(pack.hero_buckets(hero.0));
         }
-
-        for path in inputs.audio_needed_clips {
-            if let Ok(link) =
-                Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
-            {
-                push_link(pack, epoch, link, &mut blocking);
+        for tpl in inputs.needed_templates {
+            if let Some(bid) = pack.unit_bucket(TemplateId::named(tpl)) {
+                blocking_bids.push(bid);
             }
         }
-        push_appearances(pack, epoch, desc, inputs.needed_templates, &mut blocking);
+        if inputs.settings_open {
+            blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+        } else {
+            prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+        }
+    } else if inputs.phase == Phase::Selecting {
+        blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Selection));
+        if inputs.settings_open {
+            blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+        } else {
+            prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+        }
+        if let Some(map_id) = default_map_id {
+            prefetch_bids.extend_from_slice(pack.map_buckets(map_id));
+        }
+        for &hero in inputs.active_heroes {
+            prefetch_bids.extend_from_slice(pack.hero_buckets(hero.0));
+        }
     } else {
+        blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Menu));
+        if inputs.settings_open {
+            blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+        }
+        if inputs.menu_dashboard_mounted {
+            prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::HudIcons));
+            if !inputs.settings_open {
+                prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+            }
+        }
+    }
+
+    if inputs.hydrated.fallback_fonts_requested {
+        blocking_bids.extend_from_slice(pack.plan_buckets(Screen::FallbackFonts));
+    }
+
+    for scene_name in &inputs.hydrated.needed_scene_worlds {
+        blocking_bids.extend_from_slice(pack.scene_buckets(scene_name));
+    }
+    for path in &inputs.hydrated.needed_ui_particles {
+        if let Some(bid) = pack.ui_particle_bucket(path) {
+            blocking_bids.push(bid);
+        }
+    }
+
+    let mut blocking_map: BTreeMap<usize, Request> = pack
+        .expand_bucket_requests(&blocking_bids, epoch)
+        .into_iter()
+        .map(|r| (r.ordinal(), r))
+        .collect();
+
+    // Safety net for any dynamically requested audio clip or UI texture outside active screen plans.
+    for &link in &inputs.hydrated.pending_ui_textures {
+        push_link(pack, epoch, link, &mut blocking_map);
+    }
+    for path in inputs.audio_needed_clips {
+        if let Ok(link) =
+            Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
+        {
+            push_link(pack, epoch, link, &mut blocking_map);
+        }
+    }
+
+    let mut prefetch_map: BTreeMap<usize, Request> = pack
+        .expand_bucket_requests(&prefetch_bids, epoch)
+        .into_iter()
+        .map(|r| (r.ordinal(), r))
+        .collect();
+    for ord in blocking_map.keys() {
+        prefetch_map.remove(ord);
+    }
+    CachedShardPlan {
+        blocking: blocking_map.into_values().collect(),
+        prefetch: prefetch_map.into_values().collect(),
+    }
+}
+
+/// Fallback closure-based planner for minimal synthetic packs created via `Writer::finish()`
+/// without cooked `ScreenPlan`s.
+fn build_synthetic_fallback_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
+    let mut blocking: BTreeMap<usize, Request> = BTreeMap::new();
+    let pack = inputs.pack;
+    let epoch = inputs.epoch;
+
+    if let Some(k) = pack.boot_descriptor_key() {
+        push_key(pack, epoch, k, &mut blocking);
+    }
+    if let Some(k) = pack.match_descriptor_key() {
+        push_key(pack, epoch, k, &mut blocking);
+    }
+    for key in pack.keys::<SourcePanorama>() {
+        push_key(pack, epoch, key, &mut blocking);
+    }
+    for key in pack.keys::<SoundBank>() {
+        push_key(pack, epoch, key, &mut blocking);
+    }
+    for &link in inputs
+        .hydrated
+        .hud_texture_links
+        .iter()
+        .chain(&inputs.hydrated.menu_texture_links)
+        .chain(inputs.hydrated.hud_image_links.values())
+        .chain(&inputs.hydrated.pending_ui_textures)
+    {
+        push_link(pack, epoch, link, &mut blocking);
+    }
+    let in_match = matches!(
+        inputs.phase,
+        Phase::Starting | Phase::Playing | Phase::Ended(_)
+    );
+    let want_match_assets = in_match || inputs.preparing_match;
+    if want_match_assets || inputs.boot_desc.is_none() {
         for key in pack.keys::<SourceMap>() {
             push_key(pack, epoch, key, &mut blocking);
         }
@@ -337,308 +425,31 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
             push_key(pack, epoch, key, &mut blocking);
         }
     }
-
-    // Remove any shard already in `blocking` from `prefetch`.
-    for ord in blocking.keys() {
-        prefetch.remove(ord);
-    }
-    CachedShardPlan {
-        blocking: blocking.into_values().collect(),
-        prefetch: prefetch.into_values().collect(),
-    }
-}
-
-fn push_core_ui_and_audio(inputs: &PlanInputs<'_>, out: &mut BTreeMap<usize, Request>) {
-    let pack = inputs.pack;
-    let epoch = inputs.epoch;
-    let deferred_font_keys: BTreeSet<AssetKey<SourcePanorama>> = inputs
-        .desc
-        .filter(|d| {
-            !inputs.hydrated.fallback_fonts_requested
-                && d.fonts.iter().any(|p| !hydrate::is_fallback_font_path(p))
-        })
-        .map(|d| {
-            d.fonts
-                .iter()
-                .filter(|p| hydrate::is_fallback_font_path(p))
-                .filter_map(|p| {
-                    Link::<SourcePanorama>::panorama_file(p)
-                        .ok()
-                        .and_then(|l| pack.key(l))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for key in pack.keys::<SourcePanorama>() {
-        if !deferred_font_keys.contains(&key) {
-            push_key(pack, epoch, key, out);
+    if let Some(md) = inputs.match_desc {
+        for ab in &md.ability_particles {
+            push_link(pack, epoch, ab.set, &mut blocking);
+        }
+        for sel in &md.selection_particles {
+            push_link(pack, epoch, sel.set, &mut blocking);
+        }
+        for icon in &md.ability_icons {
+            push_link(pack, epoch, icon.texture, &mut blocking);
+        }
+        for icon in &md.item_icons {
+            push_link(pack, epoch, icon.texture, &mut blocking);
         }
     }
-    for key in pack.keys::<SoundBank>() {
-        push_key(pack, epoch, key, out);
-    }
-    for &link in inputs
-        .hydrated
-        .hud_texture_links
-        .iter()
-        .chain(&inputs.hydrated.menu_texture_links)
-        .chain(inputs.hydrated.hud_image_links.values())
-        .chain(&inputs.hydrated.pending_ui_textures)
-    {
-        push_link(pack, epoch, link, out);
-    }
-}
-
-fn push_hero_and_ability_icons(
-    inputs: &PlanInputs<'_>,
-    desc: &Descriptor,
-    want_match_assets: bool,
-    blocking: &mut BTreeMap<usize, Request>,
-    prefetch: &mut BTreeMap<usize, Request>,
-) {
-    let pack = inputs.pack;
-    let epoch = inputs.epoch;
-    let prefetch_selection = !want_match_assets
-        && inputs.menu_dashboard_mounted
-        && matches!(
-            inputs.phase,
-            Phase::Offline | Phase::Connecting | Phase::Lobby
-        );
-    for h in &desc.hud_art.heroes {
-        if want_match_assets {
-            for tex in [h.portrait, h.selection_portrait, h.minimap_icon]
-                .into_iter()
-                .flatten()
-            {
-                push_link(pack, epoch, tex, blocking);
-            }
-        } else {
-            if let Some(tex) = h.selection_portrait.or(h.portrait) {
-                push_link(pack, epoch, tex, blocking);
-            }
-            if inputs.phase == Phase::Selecting {
-                if let Some(tex) = h.minimap_icon {
-                    push_link(pack, epoch, tex, blocking);
-                }
-            } else if prefetch_selection && let Some(tex) = h.minimap_icon {
-                push_link(pack, epoch, tex, prefetch);
-            }
-        }
-    }
-    if inputs.phase == Phase::Selecting || want_match_assets {
-        for icon in &desc.hud_art.abilities {
-            push_link(pack, epoch, icon.texture, blocking);
-        }
-    } else if prefetch_selection {
-        for icon in &desc.hud_art.abilities {
-            push_link(pack, epoch, icon.texture, prefetch);
-        }
-    }
-}
-
-fn push_active_ui_scenes(
-    inputs: &PlanInputs<'_>,
-    desc: &Descriptor,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    let pack = inputs.pack;
-    let epoch = inputs.epoch;
-    if !inputs.hydrated.needed_scene_worlds.is_empty() {
-        for sw in &desc.scene_worlds {
-            if inputs
-                .hydrated
-                .needed_scene_worlds
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&sw.name))
-            {
-                push_link(pack, epoch, sw.world, out);
-                for em in &sw.particles {
-                    push_link(pack, epoch, em.set, out);
-                }
-            }
-        }
-    }
-    if !inputs.hydrated.needed_ui_particles.is_empty() {
-        for p in &desc.ui_particles {
-            if inputs
-                .hydrated
-                .needed_ui_particles
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&p.path))
-            {
-                push_link(pack, epoch, p.set, out);
-            }
-        }
-    }
-}
-
-struct MatchClosureArgs<'a> {
-    pack: &'a Pack,
-    epoch: AssetEpoch,
-    desc: &'a Descriptor,
-    target_map: Option<MapId>,
-    compiled_audio: Option<&'a hydrate::CompiledAudio>,
-    active_heroes: &'a BTreeSet<HeroId>,
-    active_abilities: &'a BTreeSet<AbilityId>,
-    templates: &'a BTreeSet<String>,
-}
-
-fn push_match_closure(args: &MatchClosureArgs<'_>, out: &mut BTreeMap<usize, Request>) {
-    let MatchClosureArgs {
-        pack,
-        epoch,
-        desc,
-        target_map,
-        compiled_audio,
-        active_heroes,
-        active_abilities,
-        templates,
-    } = *args;
-    let active_assets = hydrate::active_map_assets(Some(desc), target_map);
-    if let Some(minimap) = active_assets
-        .as_ref()
-        .and_then(|m| m.minimap)
-        .or(desc.hud_art.minimap)
-    {
-        push_link(pack, epoch, minimap, out);
-    }
-    for tex in [
-        desc.hud_art.minimap_art.tower,
-        desc.hud_art.minimap_art.barracks,
-        desc.hud_art.minimap_art.ancient,
-        desc.hud_art.minimap_art.building,
-        desc.hud_art.minimap_art.ward_obs,
-        desc.hud_art.minimap_art.ward_sentry,
-        desc.hud_art.minimap_art.courier,
-        desc.hud_art.minimap_art.rune,
-        desc.hud_art.minimap_art.ping,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        push_link(pack, epoch, tex, out);
-    }
-    for path in [
-        gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH,
-        gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH,
-        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
-        gemdota2_assets::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH,
-        gemdota2_assets::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
-        gemdota2_assets::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH,
-        gemdota2_assets::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH,
-        gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH,
-        gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH,
-    ] {
-        if let Ok(link) = Link::<Texture>::interface_texture(path) {
-            push_link(pack, epoch, link, out);
-        }
-    }
-    for icon in &desc.hud_art.items {
-        push_link(pack, epoch, icon.texture, out);
-    }
-    if let Some(bg) = desc
-        .default_portrait
-        .as_ref()
-        .and_then(|p| p.background.as_ref())
-    {
-        push_link(pack, epoch, bg.material, out);
-    }
-    // World closure brings strictly this map's `World` + `WorldChunk`s + `SourceMap` tiles (P2-7).
-    if let Some(world) = active_assets.as_ref().map(|m| m.world) {
-        push_link(pack, epoch, world, out);
-    }
-    if let Some(flow) = active_assets.as_ref().and_then(|m| m.water_flow) {
-        push_link(pack, epoch, flow, out);
-    }
-    for sel in &desc.selection_particles {
-        push_link(pack, epoch, sel.set, out);
-    }
-    if !active_abilities.is_empty() {
-        let active_ability_keys: BTreeSet<&'static str> = active_abilities
-            .iter()
-            .filter_map(|&ab| dotaoss_core::ability_def(ab).map(|d| d.key))
-            .collect();
-        for ab in &desc.ability_particles {
-            if active_ability_keys.contains(ab.ability.as_str()) {
-                push_link(pack, epoch, ab.set, out);
-            }
-        }
-    }
-    for meta in &desc.unit_combat_meta {
-        if templates.contains(meta.name.as_str())
-            && let Some(set) = meta.projectile_set
-        {
-            push_link(pack, epoch, set, out);
-        }
-    }
-    if let Some(compiled) = compiled_audio {
-        push_planned_sounds(
-            pack,
-            epoch,
-            compiled,
-            active_heroes,
-            active_abilities,
-            templates,
-            out,
-        );
-    }
-    push_appearances(pack, epoch, desc, templates, out);
-}
-
-fn push_planned_sounds(
-    pack: &Pack,
-    epoch: AssetEpoch,
-    compiled: &hydrate::CompiledAudio,
-    active_heroes: &BTreeSet<HeroId>,
-    active_abilities: &BTreeSet<AbilityId>,
-    templates: &BTreeSet<String>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    let mut clip_ids = BTreeSet::new();
-    let mut add_subject = |subject: &str| {
-        for ev_name in compiled.bindings.events_for_subject(subject) {
-            if let Some(ev_id) = compiled.catalog.event(ev_name) {
-                compiled.catalog.reachable_clips(ev_id, &mut clip_ids);
-            }
-        }
-    };
-    for &hero in active_heroes {
-        if let Some(def) = dotaoss_core::hero_def(hero) {
-            add_subject(def.key);
-        }
-    }
-    for &ab in active_abilities {
-        if let Some(def) = dotaoss_core::ability_def(ab) {
-            add_subject(def.key);
-        }
-    }
-    for tpl in templates {
-        add_subject(tpl);
-    }
-    for clip_id in clip_ids {
-        let path = compiled.catalog.path(clip_id);
+    for path in inputs.audio_needed_clips {
         if let Ok(link) =
             Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
         {
-            push_link(pack, epoch, link, out);
+            push_link(pack, epoch, link, &mut blocking);
         }
     }
-}
-
-fn push_appearances(
-    pack: &Pack,
-    epoch: AssetEpoch,
-    desc: &Descriptor,
-    templates: &BTreeSet<String>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    for name in templates {
-        if let Ok(idx) = desc
-            .appearances
-            .binary_search_by(|b| b.name.as_str().cmp(name.as_str()))
-        {
-            push_link(pack, epoch, desc.appearances[idx].appearance, out);
-        }
+    let _ = (inputs.active_abilities, inputs.needed_templates);
+    CachedShardPlan {
+        blocking: blocking.into_values().collect(),
+        prefetch: Vec::new(),
     }
 }
 

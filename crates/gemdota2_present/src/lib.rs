@@ -17,8 +17,8 @@ pub use gemdota2_client::{
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
 use gemdota2_assets::{
-    AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch, Link, Model, Pack,
-    Request, Texture, World,
+    AssetState, Assets, BootDescriptor, BucketId, Census, Completion, Epoch as AssetEpoch, Link,
+    Model, Pack, Request, Texture, World,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
@@ -358,29 +358,21 @@ impl Presenter {
         self.client.send_all(write)
     }
 
-    pub fn mount_pack(
-        &mut self,
-        at: Instant,
-        pack: Arc<Pack>,
-        descriptor: Option<Descriptor>,
-    ) -> Result<AssetEpoch, PresentError> {
-        Ok(self.client.mount_pack(at, pack, descriptor)?)
+    pub fn mount_pack(&mut self, at: Instant, pack: Arc<Pack>) -> Result<AssetEpoch, PresentError> {
+        Ok(self.client.mount_pack(at, pack)?)
+    }
+
+    pub fn evict_bucket(&mut self, at: Instant, bucket: BucketId) -> Result<(), PresentError> {
+        Ok(self.client.evict_bucket(at, bucket)?)
     }
 
     pub fn feed_all_shards(
         &mut self,
         at: Instant,
         pack: Arc<Pack>,
-        descriptor: Option<Descriptor>,
         load_shard: impl FnMut(&Pack, Request) -> Result<Completion, gemdota2_assets::Error>,
     ) -> Result<AssetEpoch, PresentError> {
-        Ok(feed_all_shards(
-            &mut self.client,
-            at,
-            pack,
-            descriptor,
-            load_shard,
-        )?)
+        Ok(feed_all_shards(&mut self.client, at, pack, load_shard)?)
     }
 
     pub fn on_pack_ready(
@@ -1272,7 +1264,7 @@ impl Presenter {
             self.client
                 .session()
                 .app()
-                .descriptor()
+                .boot_descriptor()
                 .and_then(|d| {
                     gemdota2_client::hydrate::active_map_assets(
                         Some(d),
@@ -1371,7 +1363,7 @@ impl Presenter {
         // start pre-warming rigs, overlay pages, actor models, world chunks, and particles as
         // soon as each closure arrives, sharing one per-frame `TransitionBudget`.
         if let Some(target) = self.client.pending_transition_target() {
-            let rigs_done = self.client.prewarm_transition_rigs(2);
+            let rigs_done = self.client.prewarm_transition_rigs(8);
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                 particle_upload_failures: &mut self.particle_upload_failures,
@@ -2037,14 +2029,14 @@ fn actor_model_key(graph: [u8; 32], link: Link<Model>, skin: u16) -> ResidencyKe
     ResidencyKey::from_tagged(b"actor.model.", &buf)
 }
 
-fn placeholder_overlay_page() -> OwnedPage {
-    OwnedPage {
+fn placeholder_overlay_page() -> Page<'static> {
+    Page {
         size: [1, 1],
         display: [1, 1],
         layers: 1,
         mips: 1,
         format: PageFormat::Rgba8UnormSrgb,
-        data: vec![0, 0, 0, 0],
+        data: &[0; 4],
     }
 }
 
@@ -2055,18 +2047,18 @@ fn pack_texture_cache_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey 
     ResidencyKey::from_tagged(b"render.pack_tex.", &buf)
 }
 
-fn stage_overlay_page(
-    source: &OverlayPageSource,
+fn stage_overlay_page<'a>(
+    source: &'a OverlayPageSource,
     entry_key: Option<ResidencyKey>,
     pack: Option<&Pack>,
-    assets: Option<&Assets>,
+    assets: Option<&'a Assets>,
     fallbacks: &mut u64,
-) -> (OwnedPage, Option<ResidencyKey>) {
+) -> (Page<'a>, Option<ResidencyKey>) {
     match source {
         OverlayPageSource::GlyphAtlas | OverlayPageSource::Dynamic(_) => {
             (placeholder_overlay_page(), None)
         }
-        OverlayPageSource::Owned(page) => (page.clone(), entry_key),
+        OverlayPageSource::Owned(page) => (page.as_page(), entry_key),
         OverlayPageSource::Pack(link) => {
             if let (Some(pack), Some(assets)) = (pack, assets)
                 && let Ok(page) = texture_page(pack, assets, *link)
@@ -2105,8 +2097,8 @@ impl TransitionBudget {
     };
 
     const TRANSITION_STEP: Self = Self {
-        remaining_bytes: 6 << 20,
-        remaining_items: 64,
+        remaining_bytes: 12 << 20,
+        remaining_items: 256,
     };
 
     fn exhausted(&self) -> bool {
@@ -2344,7 +2336,7 @@ impl GpuScene {
         &mut self,
         pack: &Pack,
         assets: &Assets,
-        desc: Option<&gemdota2_assets::Descriptor>,
+        desc: Option<&BootDescriptor>,
         target_map: Option<dotaoss_proto::MapId>,
         budget: &mut TransitionBudget,
         counters: &mut ResidencyCounters<'_>,
@@ -2482,7 +2474,7 @@ impl GpuScene {
         );
         let needs_main_world = !self.world_admitted
             && !self.failed_world
-            && (active_match_phase || app.descriptor().is_none());
+            && (active_match_phase || pack.boot_descriptor_key().is_none());
         if client.pending_transition_target().is_none()
             && self.world_upload_cursor.is_none()
             && !needs_main_world
@@ -2494,7 +2486,7 @@ impl GpuScene {
             return Ok(outcome);
         }
         self.pack_graph = Some(graph);
-        let desc = app.descriptor();
+        let desc = app.boot_descriptor();
 
         // While a local-match transition is Waiting, `admit_transition_gpu_step` drives all 3D
         // staging under the shared per-frame `budget`.
@@ -2662,15 +2654,15 @@ impl GpuScene {
             let added = match self
                 .renderer
                 .add_overlay_page_cached_lazy(cache_key, meta, || {
-                    let (owned, _) = stage_overlay_page(
+                    let (page, _) = stage_overlay_page(
                         entry,
                         keys.get(idx).copied(),
                         pack_opt,
                         assets_opt,
                         fallbacks,
                     );
-                    uploaded_bytes = owned.data.len() as u64;
-                    owned
+                    uploaded_bytes = page.data.len() as u64;
+                    page
                 }) {
                 Ok((id, cache_hit)) => {
                     if !cache_hit {
@@ -2718,7 +2710,7 @@ impl GpuScene {
         };
         let graph = pack.graph();
         self.pack_graph = Some(graph);
-        let desc = app.descriptor();
+        let desc = app.boot_descriptor();
 
         // 1. Pre-admit planned actor & wearable models while Waiting (P1-4).
         let mut actors_done = true;
@@ -2843,9 +2835,9 @@ impl GpuScene {
                 Ok(false)
             }
             AssetState::Ready(_) => match texture_page(pack, assets, link) {
-                Ok(owned) => {
+                Ok(page) => {
                     let rkey = pack_texture_cache_key(graph, link);
-                    match self.renderer.admit_page(rkey, Some(rkey), &owned.as_page()) {
+                    match self.renderer.admit_page(rkey, Some(rkey), &page) {
                         Ok(page) => {
                             self.particle_pages.insert(link, page);
                             Ok(true)
@@ -2947,9 +2939,9 @@ impl GpuScene {
                             self.failed_portrait_bgs.insert(bg.texture);
                         }
                         AssetState::Ready(_) => match texture_page(pack, assets, bg.texture) {
-                            Ok(owned) => {
+                            Ok(page) => {
                                 let rkey = pack_texture_cache_key(graph, bg.texture);
-                                match self.renderer.admit_page(rkey, Some(rkey), &owned.as_page()) {
+                                match self.renderer.admit_page(rkey, Some(rkey), &page) {
                                     Ok(page) => {
                                         self.portrait_bg_pages.insert(bg.texture, page);
                                         admitted_any = true;

@@ -35,8 +35,8 @@ use gemdota2_anim::{
     Timing as AnimTiming,
 };
 use gemdota2_assets::{
-    Appearance, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch, Link,
-    Model, Pack, ParticleSet, Request, SceneCamera, Texture,
+    Appearance, AssetState, Assets, BootDescriptor, BucketId, Census, Completion,
+    Epoch as AssetEpoch, Link, Model, Pack, ParticleSet, Request, SceneCamera, Texture,
     appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
@@ -365,40 +365,21 @@ impl Client {
         self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
     }
 
-    /// Mount a validated asset pack (and optional `Descriptor`) into `ClientApp`'s
-    /// single `Resources` residency owner. Returns the allocated `AssetEpoch`.
-    pub fn mount_pack(
-        &mut self,
-        at: Instant,
-        pack: Arc<Pack>,
-        descriptor: Option<Descriptor>,
-    ) -> Result<AssetEpoch, ClientError> {
+    /// Mount a validated Pack v13 manifest into `ClientApp`'s single `Resources` residency owner.
+    /// Returns the allocated `AssetEpoch`. `BootDescriptor` and `MatchDescriptor` hydrate
+    /// automatically when their `boot` and `match_core` buckets publish.
+    pub fn mount_pack(&mut self, at: Instant, pack: Arc<Pack>) -> Result<AssetEpoch, ClientError> {
         self.audio.seat = self.session.app().authority().seat;
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let terrain = &self.terrain;
-        let unit_combat_meta: BTreeMap<String, gemdota2_assets::UnitCombatMeta> = descriptor
-            .as_ref()
-            .map(|d| {
-                d.unit_combat_meta
-                    .iter()
-                    .map(|m| (m.name.clone(), m.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
         let next_graph = pack.graph();
         let same_pack = self.last_mounted_pack_graph == Some(next_graph);
-        self.session.asset_with(
-            at,
-            AssetEvent::Mount {
-                pack,
-                descriptor: descriptor.map(Box::new),
-            },
-            |ctx| {
+        self.session
+            .asset_with(at, AssetEvent::Mount { pack }, |ctx| {
                 observe_tick(audio, effects, terrain, &ctx);
-            },
-        )?;
-        self.unit_combat_meta = unit_combat_meta;
+            })?;
+        self.unit_combat_meta.clear();
         self.last_mounted_pack_graph = Some(next_graph);
         if same_pack {
             // Same pack graph remounted (e.g. Menu -> Local Replay, N2): preserve mounted UI,
@@ -427,6 +408,19 @@ impl Client {
             .ok_or(ClientError::PackResidencyInactive)?
             .epoch();
         Ok(epoch)
+    }
+
+    /// Evict a resident bucket deterministically at a transition boundary.
+    pub fn evict_bucket(&mut self, at: Instant, bucket: BucketId) -> Result<(), ClientError> {
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session
+            .asset_with(at, AssetEvent::Evict(bucket), |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })?;
+        self.invalidate_shard_plan_cache();
+        Ok(())
     }
 
     /// Unified per-match / per-pack reset helper shared across `mount_pack`, `launch_local`,
@@ -631,6 +625,7 @@ impl Client {
             audio_hash.update(path.as_bytes());
             audio_hash.update(&[0]);
         }
+        let settings_open = self.menu.settings_open() || self.settings_requested;
         let key = plan::ShardPlanKey {
             pack_graph: pack.graph(),
             epoch,
@@ -641,11 +636,13 @@ impl Client {
             requested_templates_rev: self.requested_templates_rev,
             lobby_heroes_digest: *lobby_hash.finalize().as_bytes(),
             hud_links_rev: self.hydrated.hud_links_rev,
-            has_descriptor: app.descriptor().is_some(),
+            has_boot_descriptor: app.boot_descriptor().is_some(),
+            has_match_descriptor: app.match_descriptor().is_some(),
             compiled_audio_ready: self.hydrated.compiled_audio.is_some(),
             fallback_fonts_requested: self.hydrated.fallback_fonts_requested,
             audio_needed_digest: *audio_hash.finalize().as_bytes(),
             menu_dashboard_mounted: self.menu.has_dashboard(),
+            settings_open,
         };
         if let Some((cached_key, cached_plan)) = self.shard_plan_cache.borrow().as_ref()
             && *cached_key == key
@@ -657,7 +654,8 @@ impl Client {
         let built = plan::build_shard_plan(&plan::PlanInputs {
             pack,
             epoch,
-            desc: app.descriptor(),
+            boot_desc: app.boot_descriptor(),
+            match_desc: app.match_descriptor(),
             phase,
             target_map: self.target_match_map_id(),
             preparing_match: self.pending_transition.is_some(),
@@ -667,6 +665,7 @@ impl Client {
             needed_templates: &needed_templates,
             audio_needed_clips: &audio_clips,
             menu_dashboard_mounted: self.menu.has_dashboard(),
+            settings_open,
         });
         *self.shard_plan_cache.borrow_mut() = Some((key, built.clone()));
         Some(built)
@@ -753,8 +752,13 @@ impl Client {
             has_pack: true,
             census: assets.census(),
             has_keys: self.custom_keys || self.hydrated.keys_hydrated,
-            has_world: hydrate::ready_world(pack, assets, app.descriptor(), self.active_map_id)
-                .is_some(),
+            has_world: hydrate::ready_world(
+                pack,
+                assets,
+                app.boot_descriptor(),
+                self.active_map_id,
+            )
+            .is_some(),
             has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
             actor_count: self.cast.rig_count(),
             has_hud: self.hud.is_mounted(),
@@ -905,7 +909,20 @@ impl Client {
         if all_hydrated && self.hydrated.last_residency_version == version {
             return;
         }
-        let desc = app.descriptor();
+        let desc = app.boot_descriptor();
+        let match_desc = app.match_descriptor();
+
+        // Hydrate combat metadata dynamically as soon as `match_core` publishes `MatchDescriptor`.
+        if self.unit_combat_meta.is_empty()
+            && let Some(md) = match_desc
+            && !md.unit_combat_meta.is_empty()
+        {
+            self.unit_combat_meta = md
+                .unit_combat_meta
+                .iter()
+                .map(|m| (m.name.clone(), m.clone()))
+                .collect();
+        }
 
         // 0. DefaultKeymap from cooked Descriptor (unless the host installed custom Keys).
         if !self.hydrated.keys_hydrated
@@ -1001,6 +1018,31 @@ impl Client {
                 None => None,
             }
         } else {
+            if blocking_shards_resolved
+                && desc.is_none()
+                && pack
+                    .boot_descriptor_key()
+                    .is_some_and(|k| matches!(assets.get(k), AssetState::Missing(_)))
+            {
+                if need_hud {
+                    self.hydrated.hud_failed = true;
+                }
+                if need_dashboard {
+                    self.hydrated.dashboard_hydrated = true;
+                    if self.boot_error.is_none() {
+                        let msg = "Asset load error: Failed to load boot manifest data from pack"
+                            .to_owned();
+                        self.boot_error = Some(msg.clone());
+                        self.menu.report_host_error(msg);
+                    }
+                }
+                if need_settings {
+                    self.hydrated.settings_hydrated = true;
+                }
+                if need_selection {
+                    self.hydrated.selection_hydrated = true;
+                }
+            }
             None
         };
 
@@ -1060,6 +1102,7 @@ impl Client {
 
         if need_hud
             && let Some(desc) = desc
+            && let Some(match_desc) = match_desc
             && let Some(shared) = &panorama_shared
         {
             let before_errors = self.hydrated.errors.total();
@@ -1067,6 +1110,7 @@ impl Client {
                 pack,
                 assets,
                 desc,
+                match_desc,
                 shared,
                 hydrate::HudBuildContext {
                     active_map: hydrate_map,
@@ -1131,6 +1175,7 @@ impl Client {
                 pack,
                 assets,
                 desc,
+                match_desc,
                 Some(target_map),
                 &mut self.hydrated.hud_texture_links,
             )
@@ -1354,7 +1399,10 @@ impl Client {
                 match hydrate::build_selection_with_shared(
                     pack,
                     assets,
-                    desc,
+                    hydrate::PackDescriptors {
+                        boot: desc,
+                        match_desc,
+                    },
                     shared,
                     self.viewport,
                     at,
@@ -1440,7 +1488,7 @@ impl Client {
         // 3. Scoped particle definitions (ONLY active/planned heroes' abilities + planned/observed
         //    unit projectiles + selection rings, never all 715 heroes in 1-hero Demo or Menu).
         let mut particles_changed = false;
-        if need_fx && let Some(desc) = desc {
+        if need_fx && let Some(match_desc) = match_desc {
             let before_tex = self.hydrated.particle_textures.len();
             let needed_templates_owned = self.needed_template_names();
             let needed_templates: BTreeSet<&str> =
@@ -1448,7 +1496,7 @@ impl Client {
             let saw_pending = self.effects.hydrate_scoped(
                 pack,
                 assets,
-                desc,
+                match_desc,
                 effects::EffectHydrationScope {
                     abilities: Some(&active_abilities),
                     units: Some(&needed_templates),
@@ -1890,9 +1938,13 @@ impl Client {
 
     #[must_use]
     pub(crate) fn pack_supports_map(&self, map: dotaoss_proto::MapId) -> bool {
-        self.session
-            .app()
-            .descriptor()
+        let app = self.session.app();
+        if let Some(pack) = app.pack()
+            && !pack.maps().is_empty()
+        {
+            return pack.has_map(map.0);
+        }
+        app.boot_descriptor()
             .is_none_or(|d| d.maps.is_empty() || d.has_map(map.0))
     }
 
@@ -2371,7 +2423,7 @@ impl Client {
     pub fn select_keymap(&mut self, template: &str) -> Result<(), ClientError> {
         self.keymap_template = Some(template.to_owned());
         self.custom_keys = false;
-        if let Some(desc) = self.session.app().descriptor()
+        if let Some(desc) = self.session.app().boot_descriptor()
             && !desc.default_keymap.templates.is_empty()
         {
             let keys = Keys::from_keymap(&desc.default_keymap, Some(template))?;
@@ -3710,7 +3762,7 @@ impl Client {
                 inspected_match_unit_name.as_deref(),
             ) {
                 (Some(pack), Some(assets), Some(name)) => {
-                    resolve_appearance(pack, assets, app.descriptor(), name).is_some()
+                    resolve_appearance(pack, assets, app.boot_descriptor(), name).is_some()
                 }
                 _ => false,
             }
@@ -3790,7 +3842,7 @@ impl Client {
         let map_frame = {
             let app = self.session.app();
             app.pack().zip(app.assets()).and_then(|(pack, assets)| {
-                hydrate::ready_map_frame(pack, assets, app.descriptor(), self.active_map_id)
+                hydrate::ready_map_frame(pack, assets, app.boot_descriptor(), self.active_map_id)
             })
         };
         let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
@@ -3959,7 +4011,8 @@ impl Client {
         let mut active_portrait_panels = BTreeSet::new();
         if ui_ready {
             let app = self.session.app();
-            let (pack_opt, assets_opt, desc_opt) = (app.pack(), app.assets(), app.descriptor());
+            let (pack_opt, assets_opt, desc_opt) =
+                (app.pack(), app.assets(), app.boot_descriptor());
             let default_portrait = desc_opt.and_then(|d| d.default_portrait.as_ref());
             let anim_time = GameTime(game_micros);
             const PRE_HORN_BIAS_MICROS: i64 = 3_600_000_000;
@@ -4182,7 +4235,12 @@ impl Client {
             app.pack()
                 .zip(app.assets())
                 .and_then(|(pack, assets)| {
-                    hydrate::ready_world_link(pack, assets, app.descriptor(), self.active_map_id)
+                    hydrate::ready_world_link(
+                        pack,
+                        assets,
+                        app.boot_descriptor(),
+                        self.active_map_id,
+                    )
                 })
                 .map(ResidencyKey::from_link)
         };
@@ -4263,7 +4321,7 @@ impl Client {
         let fog_visibility = self.fog.texels().to_vec();
 
         let lighting = app.pack().zip(app.assets()).and_then(|(pack, assets)| {
-            hydrate::ready_lighting(pack, assets, app.descriptor(), self.active_map_id)
+            hydrate::ready_lighting(pack, assets, app.boot_descriptor(), self.active_map_id)
         });
         let lighting_origin =
             map_frame.map_or([0.0, 0.0], gemdota2_assets::MapFrame::sim_offset_f32);
@@ -4277,7 +4335,7 @@ impl Client {
             fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         );
         let ready_world = app.pack().zip(app.assets()).and_then(|(pack, assets)| {
-            hydrate::ready_world(pack, assets, app.descriptor(), self.active_map_id)
+            hydrate::ready_world(pack, assets, app.boot_descriptor(), self.active_map_id)
         });
         if let (Some(env), Some(world)) = (render_view.environment.as_mut(), ready_world) {
             env.water_z = world.water_z.unwrap_or(0.0);
@@ -4352,7 +4410,7 @@ impl Client {
             .pack()
             .zip(app.assets())
             .and_then(|(pack, assets)| {
-                hydrate::ready_map_frame(pack, assets, app.descriptor(), self.active_map_id)
+                hydrate::ready_map_frame(pack, assets, app.boot_descriptor(), self.active_map_id)
             })
             .map(|f| f.minimap_bounds)?;
         if span_x <= 0 || span_y <= 0 || self.viewport[0] < 2 || self.viewport[1] < 2 {
@@ -4497,7 +4555,7 @@ fn scene_panel_residency_key(
 fn resolve_appearance<'a>(
     pack: &'a Pack,
     assets: &'a gemdota2_assets::Assets,
-    desc: Option<&'a Descriptor>,
+    desc: Option<&'a BootDescriptor>,
     name: &str,
 ) -> Option<&'a Appearance> {
     if let Some(desc) = desc
@@ -4841,7 +4899,7 @@ struct UiParticleQuery<'a> {
 fn evaluate_ui_particle_scene<'a>(
     pack: &Pack,
     assets: &Assets,
-    desc: &'a Descriptor,
+    desc: &'a BootDescriptor,
     query: UiParticleQuery<'_>,
     state: &mut UiParticleEvalState<'_>,
 ) -> (Option<&'a SceneCamera>, ParticleFrame) {
@@ -4947,15 +5005,14 @@ fn observe_tick(
     audio.observe_tick(terrain, ctx);
 }
 
-/// Read a `Pack` + `Descriptor` into a `Client` (or `Presenter`) from an already-decoded shard source.
+/// Read a Pack v13 `Pack` into a `Client` (or `Presenter`) from an already-decoded bundle source.
 pub fn feed_all_shards(
     client: &mut Client,
     at: Instant,
     pack: Arc<Pack>,
-    descriptor: Option<Descriptor>,
     mut load_shard: impl FnMut(&Pack, Request) -> Result<Completion, gemdota2_assets::Error>,
 ) -> Result<AssetEpoch, ClientError> {
-    let epoch = client.mount_pack(at, pack.clone(), descriptor)?;
+    let epoch = client.mount_pack(at, pack.clone())?;
     let requests: Vec<Request> = pack.requests(epoch).collect();
     for request in requests {
         match load_shard(&pack, request) {

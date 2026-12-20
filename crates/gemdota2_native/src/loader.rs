@@ -1,13 +1,13 @@
 //! Persistent off-thread pack shard worker pool and recording file loader for the native host.
 //!
-//! All native pack and replay disk I/O (`Cache::open_descriptor`, `Cache::load`, directory
+//! All native pack and replay disk I/O (`Cache::open_current`, `Cache::load`, directory
 //! scanning, and `.drp` file loading) runs strictly inside this module so `WindowHost`'s
 //! event/render thread never blocks on filesystem reads or decompression (enforced by Gate `G44`).
 #![forbid(unsafe_code)]
 
 use gemdota2_assets::{
-    Cache, CompleteOutcome, Completion, Descriptor, Epoch, Error as AssetError, JobId, JobOutcome,
-    LoadJob, Loader, Pack, Priority, Request,
+    Cache, CompleteOutcome, Completion, Epoch, Error as AssetError, JobId, JobOutcome, LoadJob,
+    Loader, Pack, Priority, Request,
 };
 use gemdota2_present::api::{
     Instant as EngineInstant, LocalRecording, Match, Perspective, RecordingCompatibility,
@@ -193,7 +193,6 @@ pub fn spawn_recording_load(
 /// Persistent pure-`std::thread` worker pool driven by the deterministic `gemdota2_assets::Loader`.
 pub struct NativePackLoader {
     pack: Arc<Pack>,
-    descriptor: Descriptor,
     shard_count: usize,
     loader: Option<Loader>,
     next_job_id: u64,
@@ -207,35 +206,30 @@ pub struct NativePackLoader {
 }
 
 impl NativePackLoader {
-    /// Open a pack directory and start the persistent off-thread worker pool.
-    pub fn open(dir: impl Into<PathBuf>) -> io::Result<(Self, Arc<Pack>, Descriptor)> {
+    /// Open a Pack v13 CAS store directory and start the persistent off-thread worker pool.
+    pub fn open(dir: impl Into<PathBuf>) -> io::Result<(Self, Arc<Pack>)> {
         Self::with_worker_count(dir, default_worker_count())
     }
 
-    /// Open a pack directory with an explicit worker count (clamped to `1..=8`).
+    /// Open a Pack v13 CAS store directory with an explicit worker count (clamped to `1..=8`).
     pub fn with_worker_count(
         dir: impl Into<PathBuf>,
         worker_count: usize,
-    ) -> io::Result<(Self, Arc<Pack>, Descriptor)> {
+    ) -> io::Result<(Self, Arc<Pack>)> {
         let dir = dir.into();
         let worker_count = worker_count.clamp(1, 8);
         let cache = Cache::new(&dir);
-        let (desc, pack) = cache
-            .open_descriptor()
+        let pack = cache
+            .open_current()
             .map_err(|e| io::Error::other(format!("open pack {}: {e}", dir.display())))?;
         let pack = Arc::new(pack);
         let cache = Arc::new(cache);
         let worker_fn: ShardLoadFn = Arc::new(move |p, req| cache.load(p, req));
-        let loader = Self::spawn_pool(Arc::clone(&pack), desc.clone(), worker_count, worker_fn)?;
-        Ok((loader, pack, desc))
+        let loader = Self::spawn_pool(Arc::clone(&pack), worker_count, worker_fn)?;
+        Ok((loader, pack))
     }
 
-    fn spawn_pool(
-        pack: Arc<Pack>,
-        descriptor: Descriptor,
-        worker_count: usize,
-        load_fn: ShardLoadFn,
-    ) -> io::Result<Self> {
+    fn spawn_pool(pack: Arc<Pack>, worker_count: usize, load_fn: ShardLoadFn) -> io::Result<Self> {
         let shard_count = pack.requests(Epoch::new(0)).len();
         let (job_tx, job_rx) = mpsc::channel::<WorkItem>();
         let (done_tx, done_rx) = mpsc::channel::<CompletedJob>();
@@ -300,7 +294,6 @@ impl NativePackLoader {
 
         Ok(Self {
             pack,
-            descriptor,
             shard_count,
             loader: None,
             next_job_id: 1,
@@ -317,11 +310,6 @@ impl NativePackLoader {
     #[must_use]
     pub fn pack(&self) -> Arc<Pack> {
         Arc::clone(&self.pack)
-    }
-
-    #[must_use]
-    pub fn descriptor(&self) -> Descriptor {
-        self.descriptor.clone()
     }
 
     /// Bind this worker pool's scheduler to a fresh `Epoch`, preserving monotonic `JobId`s
@@ -355,6 +343,21 @@ impl NativePackLoader {
     /// Bind this worker pool's scheduler to the mounted `AssetEpoch`.
     pub fn bind_epoch(&mut self, epoch: Epoch) {
         let _ = self.rebind_epoch(epoch);
+    }
+
+    /// Reconcile the scheduler's wanted sets with `(blocking, prefetch)`, canceling abandoned
+    /// queued requests and demoting abandoned `Blocking` requests before dispatching new jobs.
+    pub fn sync_wants(&mut self, blocking: &[Request], prefetch: &[Request]) {
+        if let Some(first) = blocking.first().or_else(|| prefetch.first()) {
+            let epoch = first.epoch();
+            if self.loader.as_ref().is_none_or(|l| l.epoch() != epoch) {
+                self.bind_epoch(epoch);
+            }
+        }
+        if let Some(loader) = &mut self.loader {
+            loader.sync_wants(blocking, prefetch);
+        }
+        self.dispatch_pending();
     }
 
     /// Enqueue deduplicated shard requests at `priority` and dispatch immediately up to capacity.
@@ -491,7 +494,7 @@ mod tests {
     use gemdota2_assets::{Identity, Link, SourcePanorama, Tier, Writer};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn make_test_pack(count: usize) -> (Arc<Pack>, Descriptor, Vec<Vec<u8>>) {
+    fn make_test_pack(count: usize) -> (Arc<Pack>, Vec<Vec<u8>>) {
         let identity = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
         let mut writer = Writer::new(identity, 512).expect("writer");
         for i in 0..count {
@@ -505,36 +508,18 @@ mod tests {
                 })
                 .collect();
             writer
-                .insert(link, &SourcePanorama { bytes })
+                .insert(
+                    link,
+                    &SourcePanorama {
+                        bytes: bytes.into(),
+                    },
+                )
                 .expect("insert");
         }
         let encoded = writer.finish().expect("finish pack");
-        let pack = Arc::new(Pack::open(&encoded.index, identity).expect("open pack"));
-        let desc = Descriptor {
-            identity,
-            graph: pack.graph(),
-            primary_map_id: 0,
-            maps: Vec::new(),
-            hud_layouts: Vec::new(),
-            hud_layout_manifest: Vec::new(),
-            fonts: Vec::new(),
-            locales: Vec::new(),
-            hud_art: Default::default(),
-            shop_catalog: Default::default(),
-            default_keymap: Default::default(),
-            ability_specials: Default::default(),
-            sound_bank: None,
-            hero_meta: Vec::new(),
-            ability_particles: Vec::new(),
-            ability_fx_params: Vec::new(),
-            appearances: Vec::new(),
-            unit_combat_meta: Vec::new(),
-            default_portrait: None,
-            scene_worlds: Vec::new(),
-            ui_particles: Vec::new(),
-            selection_particles: Vec::new(),
-        };
-        (pack, desc, encoded.shards)
+        let pack = Arc::new(Pack::open(&encoded.manifest, identity).expect("open pack"));
+        let bundles = encoded.bundles.into_iter().map(|b| b.bytes).collect();
+        (pack, bundles)
     }
 
     #[test]
@@ -555,7 +540,7 @@ mod tests {
 
     #[test]
     fn worker_panic_reports_rejected_failure_without_wedging_pool() {
-        let (pack, desc, shards) = make_test_pack(3);
+        let (pack, shards) = make_test_pack(3);
         let shards = Arc::new(shards);
         let panicking_ord = 0usize;
         let load_fn = Arc::new(move |p: &Pack, req: Request| {
@@ -565,7 +550,7 @@ mod tests {
             p.decode(req, &shards[req.ordinal()])
         });
         let mut pool =
-            NativePackLoader::spawn_pool(Arc::clone(&pack), desc, 1, load_fn).expect("spawn pool");
+            NativePackLoader::spawn_pool(Arc::clone(&pack), 1, load_fn).expect("spawn pool");
         let epoch = Epoch::new(1);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
         assert!(reqs.len() >= 2);
@@ -589,7 +574,7 @@ mod tests {
 
     #[test]
     fn rebind_epoch_replays_cached_completions_without_disk_io() {
-        let (pack, desc, shards) = make_test_pack(2);
+        let (pack, shards) = make_test_pack(2);
         let shards = Arc::new(shards);
         let io_calls = Arc::new(AtomicUsize::new(0));
         let io_calls_worker = Arc::clone(&io_calls);
@@ -598,7 +583,7 @@ mod tests {
             p.decode(req, &shards[req.ordinal()])
         });
         let mut pool =
-            NativePackLoader::spawn_pool(Arc::clone(&pack), desc, 2, load_fn).expect("spawn pool");
+            NativePackLoader::spawn_pool(Arc::clone(&pack), 2, load_fn).expect("spawn pool");
         let epoch1 = Epoch::new(1);
         let reqs1: Vec<Request> = pack.requests(epoch1).collect();
         pool.bind_epoch(epoch1);

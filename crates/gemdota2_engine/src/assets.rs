@@ -1,14 +1,13 @@
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc};
+use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, Completion, Descriptor, Epoch, Error, Model, Pack,
-    Request, SourceModel, TemplateId,
+    Appearance, AssetKey, AssetState, Assets, BootDescriptor, BucketId, Completion, Epoch, Error,
+    MatchDescriptor, Model, Pack, Request, SourceModel, TemplateId,
 };
 
 pub enum AssetEvent {
     Mount {
         pack: Arc<Pack>,
-        descriptor: Option<Box<Descriptor>>,
     },
     Bind {
         epoch: Epoch,
@@ -16,6 +15,7 @@ pub enum AssetEvent {
         key: AssetKey<Appearance>,
     },
     Ready(Completion),
+    Evict(BucketId),
     FetchFailed(Request),
     Rejected(Request),
 }
@@ -55,7 +55,6 @@ fn require<T>(state: AssetState<'_, T>) -> Result<&T, AssetError> {
 struct Mounted {
     pack: Arc<Pack>,
     assets: Assets,
-    descriptor: Option<Box<Descriptor>>,
 }
 
 #[derive(Default)]
@@ -77,8 +76,14 @@ impl Resources {
         Some(&self.mount.as_ref()?.assets)
     }
 
-    pub fn descriptor(&self) -> Option<&Descriptor> {
-        self.mount.as_ref()?.descriptor.as_deref()
+    pub fn boot_descriptor(&self) -> Option<&BootDescriptor> {
+        let mounted = self.mount.as_ref()?;
+        mounted.assets.boot_descriptor(&mounted.pack)
+    }
+
+    pub fn match_descriptor(&self) -> Option<&MatchDescriptor> {
+        let mounted = self.mount.as_ref()?;
+        mounted.assets.match_descriptor(&mounted.pack)
     }
 
     pub fn residency_version(&self) -> u64 {
@@ -136,7 +141,7 @@ impl Resources {
     }
 
     pub fn apply(&mut self, event: AssetEvent) -> Result<(), AssetError> {
-        if let AssetEvent::Mount { pack, descriptor } = event {
+        if let AssetEvent::Mount { pack } = event {
             self.generation = self
                 .generation
                 .checked_add(1)
@@ -144,11 +149,7 @@ impl Resources {
             let assets = Assets::new(&pack, Epoch::new(self.generation));
             self.bindings.clear();
             self.appearances.clear();
-            self.mount = Some(Mounted {
-                pack,
-                assets,
-                descriptor,
-            });
+            self.mount = Some(Mounted { pack, assets });
             self.residency_version = self.residency_version.saturating_add(1);
             return Ok(());
         }
@@ -174,7 +175,7 @@ impl Resources {
                 }
             }
             AssetEvent::Ready(completion) => mounted.assets.publish(completion).map(|range| {
-                // O(shard entries) incremental appearance indexing; pick lowest AssetKey for shard-order determinism.
+                // O(bucket entries) incremental appearance indexing; pick lowest AssetKey for order determinism.
                 for key in mounted.pack.keys_in::<Appearance>(range) {
                     if let AssetState::Ready(appearance) = mounted.assets.get(key) {
                         self.appearances
@@ -189,6 +190,19 @@ impl Resources {
                 }
                 true
             }),
+            AssetEvent::Evict(bucket) => {
+                mounted.assets.evict(&mounted.pack, bucket).map(|evicted| {
+                    if !evicted.is_empty() {
+                        self.appearances.retain(|_, key| {
+                            matches!(mounted.assets.get(*key), AssetState::Ready(_))
+                        });
+                        self.bindings.retain(|_, key| {
+                            matches!(mounted.assets.get(*key), AssetState::Ready(_))
+                        });
+                    }
+                    true
+                })
+            }
             AssetEvent::FetchFailed(request) => mounted
                 .assets
                 .failed(&mounted.pack, request, false)

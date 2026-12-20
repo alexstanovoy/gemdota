@@ -7,21 +7,14 @@ export function toMicros(ms) {
 }
 
 const FETCH_TIMEOUT_MS = 30_000;
+const MAX_WORKER_POOL = 4;
 
-async function fetchRange(url, offset, len) {
-    const start = BigInt(offset);
-    const end = start + BigInt(len) - 1n;
-    const init = {
-        headers: { Range: `bytes=${start}-${end}` },
-        cache: "no-store",
-    };
+function fetchWithTimeout(url, cacheMode) {
+    const init = { cache: cacheMode };
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
         init.signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
     }
-    const response = await fetch(url, init);
-    const contentRange = response.headers.get("Content-Range") ?? "";
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return { status: response.status, contentRange, bytes };
+    return fetch(url, init);
 }
 
 function normalizeWsUrl(address) {
@@ -31,109 +24,187 @@ function normalizeWsUrl(address) {
     return `${scheme}${trimmed}`;
 }
 
-export async function loadWebPack(client, baseUrl, onProgress = null, concurrency = 6) {
-    const root = baseUrl.replace(/\/+$/, "");
-    const [descResp, manifestResp] = await Promise.all([
-        fetch(`${root}/pack.desc`, { cache: "no-store" }),
-        fetch(`${root}/pack.manifest`, { cache: "no-store" }),
-    ]);
-    if (!descResp.ok) throw new Error(`pack.desc HTTP ${descResp.status}`);
-    if (!manifestResp.ok) throw new Error(`pack.manifest HTTP ${manifestResp.status}`);
-    const [descBytes, manifestBytes] = await Promise.all([
-        descResp.arrayBuffer().then(buf => new Uint8Array(buf)),
-        manifestResp.arrayBuffer().then(buf => new Uint8Array(buf)),
-    ]);
+export async function loadWebPack(
+    client,
+    baseUrl,
+    onProgress = null,
+    concurrency = MAX_WORKER_POOL,
+    options = {},
+) {
+    const root = new URL(baseUrl.replace(/\/+$/, ""), globalThis.location?.href ?? "http://127.0.0.1/").href.replace(/\/+$/, "");
+    const transcodeLz4 = Boolean(options.transcodeLz4 ?? true);
 
-    const [indexOffset, indexLen, totalBytes] = client.begin_pack(descBytes, manifestBytes);
-    const binUrl = `${root}/pack.bin`;
-    const index = await fetchRange(binUrl, indexOffset, indexLen);
-    const allFlat = client.mount_pack_index(index.status, index.contentRange, index.bytes);
-    const shardCount = Math.floor(allFlat.length / 3);
+    // 1. Fetch mutable current.json (no-cache) and immutable roots/<b3>.gd2m (force-cache).
+    const currentResp = await fetchWithTimeout(`${root}/current.json`, "no-cache");
+    if (!currentResp.ok) throw new Error(`current.json HTTP ${currentResp.status}`);
+    const current = await currentResp.json();
+    const roots = current?.roots ?? {};
+    const rootB3 = roots.bc ?? roots.astc ?? Object.values(roots)[0];
+    if (typeof rootB3 !== "string" || rootB3.length !== 64) {
+        throw new Error("current.json missing valid root_b3");
+    }
+
+    const manifestResp = await fetchWithTimeout(`${root}/roots/${rootB3}.gd2m`, "force-cache");
+    if (!manifestResp.ok) throw new Error(`manifest HTTP ${manifestResp.status}`);
+    const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
+    const meta = JSON.parse(client.mount_pack_manifest(rootB3, manifestBytes));
+
+    // 2. Dedicated off-thread Web Worker pool (OPFS + HTTP 200 + BLAKE3 + decompress).
+    const hw = typeof navigator !== "undefined" ? (navigator.hardwareConcurrency || MAX_WORKER_POOL) : MAX_WORKER_POOL;
+    const poolSize = Math.max(1, Math.min(concurrency, MAX_WORKER_POOL, hw));
+    const workerUrl = new URL("./pack_worker.js", import.meta.url);
+    const workers = [];
+    const idleWorkers = [];
+    const pendingJobs = [];
+    let inFlight = 0;
     let loaded = 0;
     let failed = 0;
     let scheduledTotal = 0;
     let reportedCount = 0;
-    let activePump = null;
-    const queue = [];
-
-    function refillQueue() {
-        const desired = client.desired_pack_shards();
-        for (let i = 0; i + 2 < desired.length; i += 3) {
-            queue.push({
-                ordinal: Number(desired[i]),
-                offset: desired[i + 1],
-                len: desired[i + 2],
-            });
-            scheduledTotal++;
-        }
-    }
+    let persistRequested = false;
+    let closed = false;
+    let drainResolvers = [];
 
     function maybeReportProgress(force = false) {
         if (!onProgress) return;
         const done = loaded + failed;
-        if (force || done - reportedCount >= 4) {
+        if (force || done - reportedCount >= 2) {
             reportedCount = done;
             onProgress({ loaded, failed, total: scheduledTotal });
         }
     }
 
-    async function runPullPump() {
-        for (let pass = 0; pass < 32; pass++) {
-            refillQueue();
-            if (queue.length === 0) break;
-            async function lane() {
-                for (;;) {
-                    if (queue.length === 0) refillQueue();
-                    const item = queue.shift();
-                    if (!item) break;
-                    try {
-                        const shard = await fetchRange(binUrl, item.offset, item.len);
-                        if (shard.status === 206) {
-                            try {
-                                client.push_pack_shard(
-                                    item.ordinal,
-                                    shard.status,
-                                    shard.contentRange,
-                                    shard.bytes,
-                                );
-                                loaded++;
-                            } catch (decodeErr) {
-                                // `push_pack_shard` already marked the shard rejected=true.
-                                console.warn(`shard ${item.ordinal} rejected:`, decodeErr);
-                                failed++;
-                            }
-                        } else {
-                            const rejected = shard.status === 416 || shard.status === 404;
-                            client.pack_shard_failed(item.ordinal, rejected);
-                            failed++;
-                        }
-                    } catch {
-                        client.pack_shard_failed(item.ordinal, false);
-                        failed++;
-                    }
-                    maybeReportProgress(false);
-                }
-            }
-            const lanes = Math.max(1, Math.min(concurrency, queue.length));
-            await Promise.all(Array.from({ length: lanes }, () => lane()));
-            client.hydrate_pack(0n);
-            maybeReportProgress(true);
+    function maybeRequestPersist() {
+        if (persistRequested) return;
+        if (client.phase() === "Playing" && client.is_screen_ready()) {
+            persistRequested = true;
+            try {
+                navigator?.storage?.persist?.().catch(() => {});
+            } catch {}
         }
-        return { shards: shardCount, loaded, failed, totalBytes: Number(totalBytes) };
+    }
+
+    function resolveDrainIfIdle() {
+        if (inFlight === 0 && pendingJobs.length === 0) {
+            client.hydrate_pack(0n);
+            maybeRequestPersist();
+            maybeReportProgress(true);
+            const resolvers = drainResolvers;
+            drainResolvers = [];
+            for (const resolve of resolvers) {
+                resolve({
+                    buckets: meta.bucket_count,
+                    loaded,
+                    failed,
+                    totalBytes: meta.stored_bytes,
+                });
+            }
+        }
+    }
+
+    function enqueueDesired() {
+        if (closed) return;
+        const desired = JSON.parse(client.desired_pack_jobs());
+        for (const job of desired) {
+            pendingJobs.push(job);
+            scheduledTotal++;
+        }
+        dispatchAvailable();
+    }
+
+    function dispatchAvailable() {
+        if (closed) return;
+        while (idleWorkers.length > 0 && pendingJobs.length > 0) {
+            const worker = idleWorkers.pop();
+            const job = pendingJobs.shift();
+            inFlight++;
+            worker.postMessage({
+                ...job,
+                store_base: root,
+                transcode_lz4: transcodeLz4,
+            });
+        }
+        resolveDrainIfIdle();
+    }
+
+    for (let i = 0; i < poolSize; i++) {
+        const worker = new Worker(workerUrl, { type: "module" });
+        worker.addEventListener("message", event => {
+            if (closed) return;
+            inFlight = Math.max(0, inFlight - 1);
+            idleWorkers.push(worker);
+            const msg = event.data;
+            if (msg && msg.ok) {
+                try {
+                    const flatView = msg.flat instanceof Uint8Array
+                        ? msg.flat
+                        : new Uint8Array(msg.flat);
+                    client.push_decoded_bundle(
+                        BigInt(msg.job_id),
+                        BigInt(msg.epoch),
+                        msg.bucket,
+                        flatView,
+                    );
+                    loaded++;
+                } catch (err) {
+                    console.warn(`bucket ${msg.bucket} rejected:`, err);
+                    failed++;
+                }
+            } else if (msg) {
+                try {
+                    client.pack_bundle_failed(
+                        BigInt(msg.job_id ?? 0),
+                        BigInt(msg.epoch ?? 0),
+                        msg.bucket ?? 0,
+                        Boolean(msg.rejected),
+                    );
+                } catch (err) {
+                    console.warn(`bucket ${msg.bucket} fail record:`, err);
+                }
+                failed++;
+            }
+            maybeReportProgress(false);
+            enqueueDesired();
+        });
+        worker.addEventListener("error", event => {
+            console.error("pack worker error:", event.message ?? event);
+        });
+        workers.push(worker);
+        idleWorkers.push(worker);
     }
 
     function pumpNeeded() {
-        if (activePump) return activePump;
-        refillQueue();
-        if (queue.length === 0) return null;
-        activePump = runPullPump().finally(() => {
-            activePump = null;
+        if (closed) return null;
+        enqueueDesired();
+        if (inFlight === 0 && pendingJobs.length === 0) {
+            return null;
+        }
+        return new Promise(resolve => {
+            drainResolvers.push(resolve);
         });
-        return activePump;
     }
 
-    const summary = await runPullPump();
-    return { ...summary, pumpNeeded };
+    function close() {
+        closed = true;
+        for (const worker of workers) {
+            worker.terminate();
+        }
+        workers.length = 0;
+        idleWorkers.length = 0;
+        pendingJobs.length = 0;
+        resolveDrainIfIdle();
+    }
+
+    const initialPump = pumpNeeded();
+    const summary = initialPump
+        ? await initialPump
+        : {
+            buckets: meta.bucket_count,
+            loaded,
+            failed,
+            totalBytes: meta.stored_bytes,
+        };
+    return { ...summary, pumpNeeded, close };
 }
 
 function canvasPixel(canvas, event) {
@@ -319,6 +390,7 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
         },
         flush,
         close() {
+            activePackLoader?.close?.();
             detachSocket(true);
             controller.abort();
         },

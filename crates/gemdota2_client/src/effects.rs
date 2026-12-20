@@ -7,7 +7,7 @@ use dotaoss_proto::{
     UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
-    AbilityFxParams, AssetState, Assets, Descriptor, Link, Pack, Texture, UnitCombatMeta,
+    AbilityFxParams, AssetState, Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
     dota_7029_constants::{
         SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
         SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
@@ -370,7 +370,7 @@ impl EffectStage {
         &mut self,
         pack: &Pack,
         assets: &Assets,
-        desc: &Descriptor,
+        desc: &MatchDescriptor,
         scope: EffectHydrationScope<'_>,
         textures_out: &mut BTreeSet<Link<Texture>>,
     ) -> bool {
