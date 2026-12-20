@@ -8,6 +8,7 @@ fi
 python3 -B tools/test_gates.py
 tools/check-product
 python3 tools/gates.py
+cargo deny check
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- -D warnings
 # Run install and device checks serially. Performance probes are separate.

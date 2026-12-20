@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Install, install::compiled, textures::texture_with_svg_size};
-use crate::{COOKER, Error, Result};
+use crate::{COOK_FINGERPRINT, Error, Result};
 use gemdota2_assets::{
     Appearance, Asset, Encoded, Id, Identity, Kind, Link, Material, Model, ParticleSet, SoundBank,
     SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
@@ -311,7 +311,12 @@ impl Plan {
             dims[0].write(&mut bytes);
             dims[1].write(&mut bytes);
         }
-        Identity::new(COOKER, digest, *blake3::hash(&bytes).as_bytes(), self.tier)
+        Identity::new(
+            COOK_FINGERPRINT,
+            digest,
+            *blake3::hash(&bytes).as_bytes(),
+            self.tier,
+        )
     }
 
     pub fn cook(mut self, install: &Install, digest: [u8; 32]) -> Result<Cooked> {

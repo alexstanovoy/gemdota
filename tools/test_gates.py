@@ -169,25 +169,28 @@ class Gates(unittest.TestCase):
                 gates.single_pack_residency(crate, path, bad)
 
     def test_g29_rejects_cook_capture_and_dev_crates_in_product(self):
-        for bad_pkg, bad_feat in (
-            ("resvg", set()),
-            ("dotaoss_server", set()),
-            ("tokio", set()),
-            ("heatel_dota", set()),
-            ("gemdota2_cooker", set()),
-            ("gemdota2_assets", {"cook"}),
-            ("gemdota2_testkit", {"capture"}),
-        ):
-            def graph(crate, target, pkg=bad_pkg, feat=bad_feat):
-                if crate == "native":
-                    yield pkg, feat
-
-            with (
-                self.subTest(pkg=bad_pkg, feat=bad_feat),
-                patch.object(gates, "tree", graph),
-                self.assertRaisesRegex(SystemExit, "G29"),
+        for host, target in (("native", None), ("web", None), ("web", gates.WASM)):
+            for bad_pkg, bad_feat in (
+                ("resvg", set()),
+                ("dotaoss_server", set()),
+                ("tokio", set()),
+                ("heatel_dota", set()),
+                ("gemdota2_cooker", set()),
+                ("ctt-astcenc", set()),
+                ("ctt-future", set()),
+                ("gemdota2_assets", {"cook"}),
+                ("gemdota2_testkit", {"capture"}),
             ):
-                gates.graphs()
+                def graph(crate, t, want_host=host, want_target=target, pkg=bad_pkg, feat=bad_feat):
+                    if crate == want_host and t == want_target:
+                        yield pkg, feat
+
+                with (
+                    self.subTest(host=host, target=target, pkg=bad_pkg, feat=bad_feat),
+                    patch.object(gates, "tree", graph),
+                    self.assertRaisesRegex(SystemExit, "G29"),
+                ):
+                    gates.graphs()
 
     def test_g31_enforces_thin_hosts_and_no_js_key_map(self):
         gates.thin_hosts("native", "crates/gemdota2_native/src/main.rs", "use gemdota2_present::api::Presenter;")
@@ -755,6 +758,12 @@ class Gates(unittest.TestCase):
         gates.no_per_entity_literals("engine", "crates/gemdota2_engine/src/ui.rs", good)
         gates.no_per_entity_literals("cooker", "crates/gemdota2_cooker/src/scoped.rs", 'let k = "npc_dota_hero_nevermore";')
         gates.no_per_entity_literals("testkit", "crates/gemdota2_testkit/src/capture/cases.rs", "let h = HeroId::SHADOW_FIEND;")
+        with self.assertRaisesRegex(SystemExit, "G42"):
+            gates.no_per_entity_literals(
+                "cooker",
+                "crates/gemdota2_cooker/src/bin/gemdota2_cooker.rs",
+                'let k = "npc_dota_hero_nevermore";',
+            )
         # Probes 10-12: per-entity strings, ability/item keys, numeric IDs, and hardcoded English UI text.
         for bad in (
             'let h = "npc_dota_hero_nevermore";',
@@ -867,32 +876,10 @@ class Gates(unittest.TestCase):
                 )
 
     def test_g43_enforces_cooker_isolation(self):
-        # Product graphs (native, web native, web wasm32) must never reach cooker deps.
-        for host, target in (("native", None), ("web", None), ("web", gates.WASM)):
-            for bad in (
-                "gemdota2_cooker",
-                "heatel_dota",
-                "resvg",
-                "png",
-                "ctt-astcenc",
-                "ctt-etcpak",
-                "zune-jpeg",
-                "texture2ddecoder",
-                "cc",
-            ):
-                def graph(c, t, want_c=host, want_t=target, dep=bad):
-                    if c == want_c and t == want_t:
-                        yield dep, set()
-
-                with (
-                    self.subTest(host=host, target=target, bad=bad),
-                    patch.object(gates, "tree", graph),
-                    self.assertRaisesRegex(SystemExit, "G43"),
-                ):
-                    gates.cooker_isolation()
-
-        # Runtime gemdota2_assets/Cargo.toml must stay free of cooker features, deps, and build.rs.
+        # Runtime gemdota2_assets/Cargo.toml must obey strict dependency allowlist, zero
+        # cooker features, and zero build scripts (including [package] build and target sections).
         clean_manifest = {
+            "package": {"name": "gemdota2_assets"},
             "features": {"default": [], "cache": [], "web-probe": []},
             "dependencies": {
                 "blake3": {"workspace": True},
@@ -902,16 +889,32 @@ class Gates(unittest.TestCase):
                 "miniz_oxide": {"workspace": True},
                 "thiserror": {"workspace": True},
             },
+            "target": {
+                'cfg(target_arch = "wasm32")': {
+                    "dev-dependencies": {"wasm-bindgen": {"workspace": True}},
+                },
+            },
         }
         gates.cooker_isolation_manifest(clean_manifest, has_build_rs=False)
-        with self.assertRaisesRegex(SystemExit, "G43.*build.rs"):
+        gates.cooker_isolation_manifest(
+            dict(clean_manifest, package={"name": "gemdota2_assets", "build": False}),
+            has_build_rs=False,
+        )
+        with self.assertRaisesRegex(SystemExit, "G43.*build script"):
             gates.cooker_isolation_manifest(clean_manifest, has_build_rs=True)
+        for bad_build in ("custom_build.rs", True):
+            bad_pkg = dict(clean_manifest, package={"name": "gemdota2_assets", "build": bad_build})
+            with self.subTest(build=bad_build), self.assertRaisesRegex(SystemExit, "G43.*build script"):
+                gates.cooker_isolation_manifest(bad_pkg)
         for bad_feat in ("cook", "match-data"):
             bad_manifest = dict(clean_manifest, features={bad_feat: []})
             with self.subTest(feat=bad_feat), self.assertRaisesRegex(SystemExit, "G43.*feature"):
                 gates.cooker_isolation_manifest(bad_manifest)
         for bad_dep in (
             "gemdota2_cooker",
+            "gemdota2_anim",
+            "gemdota2_ui",
+            "image",
             "heatel",
             "heatel_dota",
             "png",
@@ -923,20 +926,41 @@ class Gates(unittest.TestCase):
             "ruzstd",
             "dotaoss_core",
             "serde_json",
-            "cc",
         ):
             for group in ("dependencies", "dev-dependencies", "build-dependencies"):
                 bad_manifest = dict(clean_manifest, **{group: {bad_dep: {"workspace": True}}})
                 with (
-                    self.subTest(group=group, dep=bad_dep),
-                    self.assertRaisesRegex(SystemExit, "G43.*dependency"),
+                    self.subTest(scope="top", group=group, dep=bad_dep),
+                    self.assertRaisesRegex(SystemExit, "G43"),
                 ):
                     gates.cooker_isolation_manifest(bad_manifest)
-        # Also verify direct/transitive layer rules forbid gemdota2_cooker.
+            bad_target = dict(
+                clean_manifest,
+                target={
+                    'cfg(not(target_arch = "wasm32"))': {
+                        "dependencies": {bad_dep: {"workspace": True}},
+                    },
+                },
+            )
+            with self.subTest(scope="target", dep=bad_dep), self.assertRaisesRegex(SystemExit, "G43"):
+                gates.cooker_isolation_manifest(bad_target)
+        # Transitive assets layer rule rejects cooker and indirect heavy deps.
+        for bad in ("gemdota2_cooker", "heatel", "heatel_dota", "ruzstd", "resvg", "ctt-astcenc", "wgpu"):
+            def assets_graph(c, _t, dep=bad):
+                if c == "assets":
+                    yield dep, set()
+
+            with (
+                self.subTest(assets_transitive=bad),
+                patch.object(gates, "tree", assets_graph),
+                self.assertRaisesRegex(SystemExit, f"G30 assets reaches {bad}"),
+            ):
+                gates.graphs()
+        # Direct and transitive layer rules forbid gemdota2_cooker across all runtime crates.
         for crate in ("draw", "client", "present", "render", "ui", "feed", "engine"):
             with self.subTest(direct_cooker=crate), self.assertRaisesRegex(SystemExit, "G30"):
                 gates.direct_layer_deps(crate, {"dependencies": {"gemdota2_cooker": {"workspace": True}}})
-        for crate in ("draw", "client", "render", "ui", "feed", "engine"):
+        for crate in ("assets", "draw", "client", "render", "ui", "feed", "engine"):
             def layer_graph(c, _t, target_crate=crate):
                 if c == target_crate:
                     yield "gemdota2_cooker", set()

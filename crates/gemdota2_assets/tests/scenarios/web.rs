@@ -16,6 +16,11 @@ fn range_load_rejects_ignored_stale_short_and_over_budget_responses() {
     let bytes = writer.finish().unwrap();
     let mut file = Vec::new();
     let manifest = bytes.write_web(identity(), &mut file).unwrap();
+    let stale_cooker = Identity::new([8; 32], [3; 32], [4; 32], Tier::Bc);
+    assert!(matches!(
+        Manifest::decode(&manifest.encode(), stale_cooker, Budget::FIRST_FRAME),
+        Err(Error::Identity { .. })
+    ));
     let boot = Manifest::decode(&manifest.encode(), identity(), Budget::FIRST_FRAME).unwrap();
     let index = boot.index();
     let span = index.content_range();

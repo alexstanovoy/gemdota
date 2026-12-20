@@ -34,6 +34,12 @@ fn order_independent_shards_require_the_matching_epoch_and_identity() {
     assert!(error.to_string().contains(&identity().to_string()));
     assert!(error.to_string().contains(&stale.to_string()));
 
+    let stale_cooker = Identity::new([8; 32], [1; 32], [2; 32], Tier::Bc);
+    let cooker_error = Pack::open(&bytes.index, stale_cooker).err().unwrap();
+    assert!(matches!(cooker_error, Error::Identity { .. }));
+    assert!(cooker_error.to_string().contains(&identity().to_string()));
+    assert!(cooker_error.to_string().contains(&stale_cooker.to_string()));
+
     let pack = Pack::open(&bytes.index, identity()).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(4));
     let key = pack.key(a).unwrap();

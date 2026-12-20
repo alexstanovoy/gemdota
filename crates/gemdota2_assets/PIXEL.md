@@ -14,7 +14,7 @@
 | Wasm assets after releasing uploaded texture bytes | 669.15 | 669.15 |
 | After replacing full sound residency with a 24 MiB encoded cache | 333.05 | 333.05 |
 
-The current replay inventory has **6,335 original sound files** totalling **377,595,831 B** (360.10 MiB), largest **2,627,656 B**. Retain the 52 sound programs (687,803 B), all other decoded records and the authored models. The latter include 1,304 original model files (101,118,399 B) shared by 1,310 model variants. One unresolved bank candidate is excluded. Run `cargo run --release -p gemdota2_cooker --features match-data --example match_assets -- "$GEMDOTA_REPLAYS/9107999222_1170877168.dem.zst"` for the per-kind source census and missing paths.
+The current replay inventory has **6,335 original sound files** totalling **377,595,831 B** (360.10 MiB), largest **2,627,656 B**. Retain the 52 sound programs (687,803 B), all other decoded records and the authored models. The latter include 1,304 original model files (101,118,399 B) shared by 1,310 model variants. One unresolved bank candidate is excluded. Run `cargo run --release -p gemdota2_cooker --example match_assets -- "$GEMDOTA_REPLAYS/9107999222_1170877168.dem.zst"` for the per-kind source census and missing paths.
 
 ## Allocation limits to implement
 

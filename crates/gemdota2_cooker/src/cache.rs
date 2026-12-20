@@ -159,7 +159,7 @@ mod tests {
 
     fn temp_dota_dir() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "gemdota2_cook_cache_key_test_{}_{}",
+            "gemdota2_cooker_cache_key_test_{}_{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));

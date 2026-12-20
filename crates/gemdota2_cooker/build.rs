@@ -1,6 +1,7 @@
-//! Build-time fingerprint covering the native cooker sources, path dependency
-//! closure (`gemdota2_cooker`, `gemdota2_assets`, `heatel`, `dotaoss_core`, ...),
-//! lockfile, and rustc version.
+//! Build-time fingerprint covering the native cooker sources, direct path
+//! dependencies (`gemdota2_assets`, `gemdota2_audio`, `gemdota2_wire`, `heatel`,
+//! `heatel_dota`, `dotaoss_core`, `dotaoss_proto`, `dotaoss_replay`), lockfile,
+//! and rustc version.
 use std::env;
 use std::fs;
 use std::io;

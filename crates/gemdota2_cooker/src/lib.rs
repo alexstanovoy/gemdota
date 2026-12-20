@@ -47,10 +47,8 @@ pub use scoped::{
 };
 pub use textures::texture;
 
-/// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
-pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
-/// Canonical alias for the cooker source/toolchain BLAKE3 fingerprint used in pack cache keys.
-pub const COOK_FINGERPRINT: [u8; 32] = COOKER;
+/// BLAKE3 fingerprint of the cooker sources, direct path dependencies, and toolchain.
+pub const COOK_FINGERPRINT: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

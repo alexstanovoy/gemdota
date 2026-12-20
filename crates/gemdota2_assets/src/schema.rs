@@ -118,7 +118,7 @@ impl Id {
 
 pub trait Asset: Wire + Send + Sync + 'static {
     const KIND: Kind;
-    #[doc(hidden)]
+    /// Validate invariants for `tier` and return sorted, deduplicated dependency IDs.
     fn inspect(&self, tier: Tier) -> Result<Vec<Id>>;
     #[doc(hidden)]
     fn borrow(page: &Page) -> Option<&Self>;

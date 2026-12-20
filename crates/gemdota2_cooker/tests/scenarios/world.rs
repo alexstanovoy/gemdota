@@ -74,7 +74,12 @@ fn world_reaches_map_models_material_overrides_and_grass() {
 
     // Wire round-trip via Pack Writer + Pack decode verifies exact WorldLighting, MapFrame & HeightField serialization.
     let mut writer = gemdota2_assets::Writer::new(
-        gemdota2_assets::Identity::new(gemdota2_cooker::COOKER, [1; 32], [2; 32], Tier::Bc),
+        gemdota2_assets::Identity::new(
+            gemdota2_cooker::COOK_FINGERPRINT,
+            [1; 32],
+            [2; 32],
+            Tier::Bc,
+        ),
         1 << 20,
     )
     .unwrap();
@@ -110,7 +115,12 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     let encoded = writer.finish().unwrap();
     let pack = gemdota2_assets::Pack::open(
         &encoded.index,
-        gemdota2_assets::Identity::new(gemdota2_cooker::COOKER, [1; 32], [2; 32], Tier::Bc),
+        gemdota2_assets::Identity::new(
+            gemdota2_cooker::COOK_FINGERPRINT,
+            [1; 32],
+            [2; 32],
+            Tier::Bc,
+        ),
     )
     .unwrap();
     let mut assets = gemdota2_assets::Assets::new(&pack, gemdota2_assets::Epoch::new(1));

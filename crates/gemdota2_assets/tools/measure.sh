@@ -10,5 +10,5 @@ target="$(cargo metadata --offline --locked --format-version 1 --no-deps | pytho
 mkdir -p target
 mkdir "$output"
 wasm-bindgen --target no-modules --out-dir "$output" "$target/wasm32-unknown-unknown/release/examples/web_load.wasm"
-cargo run --release --locked --offline -p gemdota2_cooker --example match_assets --features match-data -- "$demo" "$output" "$tier" | tee "$output/native.log"
+cargo run --release --locked --offline -p gemdota2_cooker --example match_assets -- "$demo" "$output" "$tier" | tee "$output/native.log"
 python3 tools/range_probe.py "$output" "$tier" | tee "$output/load.json"

@@ -92,6 +92,7 @@ pub fn texture_with_svg_size(
         return Err(Error::Invalid("HDR texture requires HDR-capable tier"));
     }
     let format = target(tier, class, original);
+    let sequences = sheet(meta)?;
     let base_storage = format.storage(extent);
     let mut levels = Vec::new();
     let mut encoder = Encoder::new(format, srgb)?;
@@ -116,7 +117,7 @@ pub fn texture_with_svg_size(
         cube: faces == 6,
         volume: meta.flags.is_volume(),
         levels,
-        sequences: sheet(meta)?,
+        sequences,
     })
 }
 

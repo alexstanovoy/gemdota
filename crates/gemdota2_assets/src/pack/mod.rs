@@ -44,7 +44,9 @@ wire!(Identity {
 });
 
 impl Identity {
-    /// Recipe covers the requested roots, quality settings and any extra inputs.
+    /// Construct a pack identity from the cooker source/toolchain fingerprint,
+    /// installed archive digest, recipe digest (requested roots, quality settings,
+    /// and extra inputs), and target texture tier.
     pub const fn new(cooker: [u8; 32], install: [u8; 32], recipe: [u8; 32], tier: Tier) -> Self {
         Self {
             cooker,

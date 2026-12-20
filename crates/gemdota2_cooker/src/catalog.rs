@@ -518,10 +518,7 @@ pub(super) fn scale(text: &str) -> Result<Scale> {
     let d = 10_u128.pow(frac.len() as u32);
     let q16 =
         i32::try_from(((n << 16) + d / 2) / d).map_err(|_| Error::Invalid("ModelScale range"))?;
-    if q16 <= 0 {
-        return Err(Error::Invalid("ModelScale range"));
-    }
-    Ok(Scale::from_q16(q16)?)
+    Scale::from_q16(q16).map_err(|_| Error::Invalid("ModelScale range"))
 }
 
 pub(super) fn brads(degrees: f32) -> Result<u16> {

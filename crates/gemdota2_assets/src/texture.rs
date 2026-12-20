@@ -82,8 +82,9 @@ wire!(Texture {
 });
 
 impl Texture {
-    /// Construct a validated GPU texture, checking tier/transfer rules, dimensions,
-    /// mip lengths, and sprite sheet bounds at creation time.
+    /// Construct a validated GPU texture, checking transfer rules (`srgb` vs packing/format),
+    /// dimensions, mip lengths, and sprite sheet bounds at creation time. Target-tier
+    /// membership is checked against the active pack tier on insert and decode.
     pub fn new(parts: TextureParts) -> Result<Self> {
         let texture = Self {
             format: parts.format,

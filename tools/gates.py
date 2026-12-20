@@ -24,6 +24,9 @@ PROBES = {
     "cook",
     "capture",
 }
+# Normal-edge product deny list (G29). Note: tree() checks --edges normal;
+# blake3 (native & wasm32) and wayland-backend (native) still pull cc via
+# [build-dependencies] for native/WASM SIMD assembly and C bindings.
 PRODUCT_DENY = {
     "resvg",
     "usvg",
@@ -42,18 +45,19 @@ PRODUCT_DENY = {
     "meshoptimizer-rs",
     "serde_json",
 }
-COOKER_ISOLATION_DENY = {
-    "gemdota2_cooker",
-    "heatel_dota",
-    "resvg",
-    "png",
-    "zune-jpeg",
-    "texture2ddecoder",
-    "cc",
-}
-COOKER_ISOLATION_PREFIXES = ("ctt-",)
+PRODUCT_DENY_PREFIXES = ("ctt-",)
 ASSETS_FORBIDDEN_FEATURES = {"cook", "match-data"}
-ASSETS_FORBIDDEN_DEPS = {
+# G43: strict direct dependency allowlist for runtime gemdota2_assets/Cargo.toml.
+ASSETS_ALLOWED_DEPS = {
+    "blake3",
+    "bytemuck",
+    "gemdota2_wire",
+    "libm",
+    "miniz_oxide",
+    "thiserror",
+    "wasm-bindgen",
+}
+ASSETS_LAYER_DENY = {
     "gemdota2_cooker",
     "heatel",
     "heatel_dota",
@@ -62,14 +66,18 @@ ASSETS_FORBIDDEN_DEPS = {
     "zune-jpeg",
     "resvg",
     "ruzstd",
+    "ctt-astcenc",
+    "ctt-etcpak",
     "dotaoss_core",
     "dotaoss_proto",
     "dotaoss_replay",
     "gemdota2_audio",
+    "gemdota2_anim",
+    "gemdota2_ui",
+    "gemdota2_particles",
     "serde_json",
     "dotadem",
-    "gemdota2_particles",
-    "cc",
+    "wgpu",
 }
 PORTABLE_MATH_METHODS = (
     "powf",
@@ -863,7 +871,8 @@ def custom_ui_assets(asset_files, css_contents=None, xml_contents=None):
 def no_per_entity_literals(name, path, text):
     """G42: forbid per-entity literals, numeric IDs, live ability/item keys, and hardcoded English HUD text."""
     if (
-        name in ("testkit", "e2e", "cooker")
+        name in ("testkit", "e2e")
+        or (name == "cooker" and not path.startswith("crates/gemdota2_cooker/src/bin/"))
         or "/src/" not in path
         or path.endswith("/tests.rs")
         or "/tests/" in path
@@ -1411,22 +1420,29 @@ def direct_layer_deps(name, package):
 
 
 def cooker_isolation_manifest(package, has_build_rs=False):
-    """G43: statically assert gemdota2_assets/Cargo.toml has zero cooker features, deps, or build.rs."""
+    """G43: statically enforce gemdota2_assets/Cargo.toml dep allowlist, no cooker features, and no build script."""
     features = set(package.get("features", {}).keys())
     bad_features = sorted(features & ASSETS_FORBIDDEN_FEATURES)
     if bad_features:
         raise SystemExit(
             f"G43 gemdota2_assets/Cargo.toml forbids cooker feature(s): {bad_features}"
         )
+    pkg_build = package.get("package", {}).get("build")
+    if has_build_rs or pkg_build not in (None, False):
+        raise SystemExit(
+            f"G43 gemdota2_assets must not own a build script (has_build_rs={has_build_rs}, package.build={pkg_build!r})"
+        )
     for section in [package, *package.get("target", {}).values()]:
-        for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+        for dep in section.get("build-dependencies", {}):
+            raise SystemExit(
+                f"G43 gemdota2_assets/Cargo.toml forbids build-dependencies: {dep}"
+            )
+        for group in ("dependencies", "dev-dependencies"):
             for dep in section.get(group, {}):
-                if dep in ASSETS_FORBIDDEN_DEPS or dep.startswith(COOKER_ISOLATION_PREFIXES):
+                if dep not in ASSETS_ALLOWED_DEPS:
                     raise SystemExit(
-                        f"G43 gemdota2_assets/Cargo.toml forbids cooker dependency in {group}: {dep}"
+                        f"G43 gemdota2_assets/Cargo.toml forbids unreviewed dependency in {group}: {dep}"
                     )
-    if has_build_rs:
-        raise SystemExit("G43 gemdota2_assets must not own a build.rs script")
 
 
 def runtime_keys(path, text):
@@ -1559,6 +1575,7 @@ def tree(crate, target):
 # and `particles`, so it still appears transitively below crates that depend on them;
 # `DIRECT_LAYER_RULES` guarantees `render`, `feed`, and `engine` never re-add it directly.
 DIRECT_LAYER_RULES = {
+    "assets": ASSETS_LAYER_DENY,
     "draw": {
         "wgpu",
         "gemdota2_engine",
@@ -1607,6 +1624,7 @@ DIRECT_LAYER_RULES = {
 }
 
 LAYER_RULES = {
+    "assets": ASSETS_LAYER_DENY,
     "draw": {
         "wgpu",
         "gemdota2_engine",
@@ -1687,26 +1705,24 @@ LAYER_RULES = {
 }
 
 
-def cooker_isolation():
-    """G43: neither native nor web (native or wasm32) reaches any offline cooker dependency."""
-    for host, target in [("native", None), ("web", None), ("web", WASM)]:
-        for name, _ in tree(host, target):
-            if name in COOKER_ISOLATION_DENY or name.startswith(COOKER_ISOLATION_PREFIXES):
-                label = target or "native"
-                raise SystemExit(f"G43 {host} ({label}) reaches cooker dependency {name}")
-
-
 def graphs():
-    for host, target in [("native", None), ("web", WASM)]:
+    for host, target in [("native", None), ("web", None), ("web", WASM)]:
+        label = target or "native"
         for name, features in tree(host, target):
-            if name in PRODUCT_DENY or features & PROBES:
-                raise SystemExit(f"G29 {host} product reaches {name} {features & PROBES}")
+            if (
+                name in PRODUCT_DENY
+                or name.startswith(PRODUCT_DENY_PREFIXES)
+                or features & PROBES
+            ):
+                raise SystemExit(
+                    f"G29 {host} ({label}) product reaches {name} {features & PROBES}"
+                )
+    for host, target in [("native", None), ("web", WASM)]:
         for crate, excluded in LAYER_RULES.items():
             if (CRATES / ("gemdota2_" + crate)).is_dir():
                 for name, _ in tree(crate, target):
                     if name in excluded:
                         raise SystemExit(f"G30 {crate} reaches {name} for {host}")
-    cooker_isolation()
 
 
 def _parse_dota_dir_arg(argv):

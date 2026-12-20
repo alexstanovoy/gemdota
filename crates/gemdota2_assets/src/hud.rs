@@ -146,7 +146,7 @@ wire!(HudArt {
 });
 
 impl HudArt {
-    pub fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.heroes.len() > MAX_ART_ENTRIES
             || self.abilities.len() > MAX_ART_ENTRIES
             || self.items.len() > MAX_ART_ENTRIES
