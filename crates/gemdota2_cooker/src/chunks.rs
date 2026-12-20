@@ -340,8 +340,8 @@ pub(super) fn cook_world_chunks(
                 tint: part.tint,
                 origin_q16: [0, 0, 0],
                 radius: local_radius_u16,
-                vertices: WorldChunkVertices::Static(part.verts),
-                indices: part.indices,
+                vertices: WorldChunkVertices::Static(part.verts.into()),
+                indices: part.indices.into(),
             };
             if chunk.byte_len() > MAX_WORLD_CHUNK_BYTES {
                 part_ok = false;
@@ -649,7 +649,7 @@ fn build_world_chunk(
                 }
                 indices.push(remap[i]);
             }
-            WorldChunkVertices::Static(dst)
+            WorldChunkVertices::Static(dst.into())
         }
         RawBucketVerts::Terrain(src) => {
             let mut dst = Vec::new();
@@ -676,7 +676,7 @@ fn build_world_chunk(
                 }
                 indices.push(remap[i]);
             }
-            WorldChunkVertices::Terrain(dst)
+            WorldChunkVertices::Terrain(dst.into())
         }
     };
     let radius_u16 = libm::ceil(fadd(radius, 1.0)).clamp(1.0, 32_767.0) as u16;
@@ -687,7 +687,7 @@ fn build_world_chunk(
         origin_q16,
         radius: radius_u16,
         vertices: packed_verts,
-        indices,
+        indices: indices.into(),
     })
 }
 

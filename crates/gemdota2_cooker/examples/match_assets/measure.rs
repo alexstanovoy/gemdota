@@ -2,15 +2,11 @@
 //! bytes and host pins for the headless browser range reader.
 use super::{Inputs, Result, boot};
 use gemdota2_assets::{
-    AssetState, Assets, Epoch, Model, Texture, Tier,
-    web::{Budget, Manifest},
+    AssetState, Assets, Cache, Epoch, Model, Pack, Texture, Tier,
+    web::{Budget, check_pack_budget},
 };
 use gemdota2_cooker::{Cooked, install_digest};
-use std::{
-    fs::{self, File},
-    io::Write,
-    path::Path,
-};
+use std::{fs, path::Path};
 
 fn cpu_ns() -> Result<u64> {
     Ok(fs::read_to_string("/proc/thread-self/schedstat")?
@@ -52,35 +48,26 @@ pub(super) fn run(inputs: &Inputs, root: &Path, dir: &Path) -> Result<()> {
 }
 
 fn evaluate(cooked: Cooked, path: &Path, budget: Budget) -> Result<()> {
-    let file = File::create_new(path.with_extension("gd2"))?;
-    let descriptor = cooked.bytes.write_web(cooked.identity, file)?;
-    let header = descriptor.encode();
-    let manifest = Manifest::decode(&header, cooked.identity, budget)?;
-    let mut host = File::create_new(path.with_extension("pin"))?;
-    host.write_all(&cooked.identity.cooker_digest())?;
-    host.write_all(&cooked.identity.install_digest())?;
-    host.write_all(&cooked.identity.recipe_digest())?;
-    host.write_all(&header)?;
+    let cache = Cache::new(path);
+    let _ = cache.store_encoded(&cooked.store)?;
     let start = cpu_ns()?;
-    let web = manifest.open(206, &manifest.index().content_range(), &cooked.bytes.index)?;
-    let pack = web.pack();
-    let mut assets = Assets::new(pack, Epoch::new(1));
+    let pack = Pack::open_manifest(
+        &cooked.store.manifest,
+        Some(cooked.store.root_b3),
+        Some(cooked.identity),
+    )?;
+    check_pack_budget(&pack, budget)?;
+    let mut assets = Assets::new(&pack, Epoch::new(1));
     for req in pack.requests(assets.epoch()) {
-        let range = web.range(req)?;
-        assets.publish(web.decode(
-            req,
-            206,
-            &range.content_range(),
-            &cooked.bytes.shards[req.ordinal()],
-        )?)?;
+        assets.publish(pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)?)?;
     }
     let cpu = cpu_ns()? - start;
     let c = assets.census();
     println!(
-        "{} B file {} B index {} ranges, native load CPU {cpu} ns, {} B raw, {} B resident, {} ready {} pending {} missing {:?}",
-        manifest.byte_len(),
-        manifest.index().byte_len(),
-        cooked.bytes.shards.len() + 1,
+        "{} B stored {} B manifest {} bundles, native load CPU {cpu} ns, {} B raw, {} B resident, {} ready {} pending {} missing {:?}",
+        pack.stored_bytes(),
+        cooked.store.manifest.len(),
+        cooked.store.bundles.len(),
         pack.raw_bytes(),
         c.resident_bytes,
         c.ready,
@@ -94,7 +81,7 @@ fn evaluate(cooked: Cooked, path: &Path, budget: Budget) -> Result<()> {
     for key in pack.keys::<Texture>() {
         if let AssetState::Ready(tex) = assets.get(key) {
             images += 1;
-            sizes[0] += tex.levels()[0].len() as u64;
+            sizes[0] += tex.level(0).map_or(0, |m| m.len() as u64);
             sizes[1] += tex.gpu_bytes() as u64;
             *kinds.entry(tex.format()).or_insert(0_u64) += tex.gpu_bytes() as u64;
         }

@@ -172,7 +172,7 @@ fn primitive(
     let base =
         u32::try_from(call.number("m_nBaseVertex")?).map_err(|_| Error::Invalid("base vertex"))?;
     budget.charge_slots::<u32>(range.len())?;
-    let indices = range
+    let indices: Vec<u32> = range
         .iter()
         .map(|index| {
             base.checked_add(*index)
@@ -192,7 +192,7 @@ fn primitive(
     Ok(Primitive {
         vertices,
         material: plan.material(name, class)?,
-        indices,
+        indices: indices.into(),
         tint,
     })
 }

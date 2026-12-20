@@ -14,14 +14,14 @@ fn axe_material_loads_the_shader_and_its_actual_texture_graph() {
     let identity = plan.identity(install, [1; 32]);
     let cooked = plan.cook(install, [1; 32]).unwrap();
     assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
-    let pack = Pack::open(&cooked.bytes.index, identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(7));
     let key = pack.key(root).unwrap();
     let requests = pack.closure(key, assets.epoch()).unwrap();
     for request in requests.into_iter().rev() {
         assets
             .publish(
-                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();

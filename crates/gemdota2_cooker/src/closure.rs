@@ -330,8 +330,57 @@ pub enum TagClass<'a> {
     Core,
 }
 
+pub const ROOT_DASHBOARD: u8 = 1 << 0;
+pub const ROOT_SETTINGS: u8 = 1 << 1;
+pub const ROOT_HUD: u8 = 1 << 2;
+pub const ROOT_CORE: u8 = 1 << 3;
+pub const ROOT_HERO_PICK: u8 = 1 << 4;
+
+fn static_root_mask(tag: &str) -> u8 {
+    match tag {
+        "DOTADashboard" => ROOT_DASHBOARD,
+        "PopupSettingsReborn" => ROOT_SETTINGS,
+        "DOTAHud" => ROOT_HUD,
+        _ => ROOT_CORE,
+    }
+}
+
+fn dynamic_path_mask(path: &str) -> u8 {
+    if path.contains("dashboard_background") {
+        ROOT_DASHBOARD
+    } else if path.contains("dota_hud_") || path.contains("selection_box") {
+        ROOT_HUD
+    } else {
+        ROOT_CORE
+    }
+}
+
+fn dynamic_tag_mask(tag: &str) -> u8 {
+    match tag {
+        "DOTAProfileBattleStatsPage" | "DOTAAvatarImage" => ROOT_DASHBOARD,
+        "DOTALobbyBrowser"
+        | "DOTALobbyBrowserInstance"
+        | "DOTALobby"
+        | "DOTALobbyPlayerRow"
+        | "DOTAHeroGridNew"
+        | "DOTAHeroInspect"
+        | "DOTASimpleHeroDescription"
+        | "DOTAHudHeroPickingPlayer"
+        | "DOTAHeroPickingCaptainsModePicksBans"
+        | "DOTAHeroPickingMinimap"
+        | "DOTAHeroPickingTeamComposition" => ROOT_HERO_PICK,
+        _ => ROOT_HUD,
+    }
+}
+
+/// Boot layout/stylesheet asset IDs plus per-image asset IDs scheduled by [`PanoramaClosure`].
+pub type ScheduledPanoramaIds = (
+    Vec<gemdota2_assets::Id>,
+    BTreeMap<String, Vec<gemdota2_assets::Id>>,
+);
+
 /// Complete, verified Panorama dependency closure cooked from `STATIC_ROOTS` +
-/// `DYNAMIC_ROOT_PATHS` + `DYNAMIC_ROOT_TAGS`.
+/// `DYNAMIC_ROOT_PATHS` + `DYNAMIC_ROOT_TAGS`, with exact per-root reachability masks.
 #[derive(Clone, Debug)]
 pub struct PanoramaClosure {
     pub layouts: Vec<String>,
@@ -339,6 +388,10 @@ pub struct PanoramaClosure {
     pub stylesheets: Vec<String>,
     /// Normalized compiled image path -> max XML SVG rasterization size (if any).
     pub images: BTreeMap<String, Option<[u32; 2]>>,
+    /// Per-layout root reachability mask (`ROOT_DASHBOARD | ROOT_SETTINGS | ROOT_HUD | ROOT_CORE`).
+    pub layout_roots: BTreeMap<String, u8>,
+    /// Per-image root reachability mask (`ROOT_DASHBOARD | ROOT_SETTINGS | ROOT_HUD | ROOT_CORE`).
+    pub image_roots: BTreeMap<String, u8>,
     pub observed_tags: BTreeSet<String>,
     pub font_defines: BTreeMap<String, String>,
 }
@@ -426,7 +479,7 @@ impl PanoramaClosure {
             None
         };
 
-        let mut layout_queue: Vec<(String, String)> = Vec::new();
+        let mut layout_queue: Vec<(String, u8, String)> = Vec::new();
         let mut manifest_map: BTreeMap<String, String> = BTreeMap::new();
 
         for &root_tag in STATIC_ROOTS {
@@ -440,7 +493,7 @@ impl PanoramaClosure {
                 }
             };
             manifest_map.insert(root_tag.to_owned(), path.clone());
-            layout_queue.push((path, "STATIC_ROOTS".into()));
+            layout_queue.push((path, static_root_mask(root_tag), "STATIC_ROOTS".into()));
         }
 
         for &(path, reason) in DYNAMIC_ROOT_PATHS {
@@ -450,7 +503,11 @@ impl PanoramaClosure {
                     origin: format!("DYNAMIC_ROOT_PATHS ({reason})"),
                 });
             }
-            layout_queue.push((path.to_owned(), format!("DYNAMIC_ROOT_PATHS ({reason})")));
+            layout_queue.push((
+                path.to_owned(),
+                dynamic_path_mask(path),
+                format!("DYNAMIC_ROOT_PATHS ({reason})"),
+            ));
         }
 
         for &(tag, reason) in DYNAMIC_ROOT_TAGS {
@@ -464,26 +521,35 @@ impl PanoramaClosure {
                 }
             };
             manifest_map.insert(tag.to_owned(), path.clone());
-            layout_queue.push((path, format!("DYNAMIC_ROOT_TAGS ({reason})")));
+            layout_queue.push((
+                path,
+                dynamic_tag_mask(tag),
+                format!("DYNAMIC_ROOT_TAGS ({reason})"),
+            ));
         }
 
-        let mut visited_layouts = BTreeSet::new();
-        let mut style_queue: BTreeMap<String, String> = BTreeMap::new();
-        let mut image_origins: BTreeMap<String, String> = BTreeMap::new();
+        let mut layout_roots: BTreeMap<String, u8> = BTreeMap::new();
+        let mut style_queue: BTreeMap<String, (u8, String)> = BTreeMap::new();
+        let mut image_origins: BTreeMap<String, (u8, String)> = BTreeMap::new();
         let mut svg_sizes: BTreeMap<String, [u32; 2]> = BTreeMap::new();
         let mut observed_tags = BTreeSet::new();
 
-        while let Some((path, origin)) = layout_queue.pop() {
-            if !visited_layouts.insert(path.clone()) {
+        while let Some((path, mask, origin)) = layout_queue.pop() {
+            let prev = layout_roots.get(&path).copied().unwrap_or(0);
+            let merged = prev | mask;
+            if merged == prev {
                 continue;
             }
-            if visited_layouts.len() > MAX_CLOSURE_LAYOUTS {
+            let delta = merged & !prev;
+            layout_roots.insert(path.clone(), merged);
+            if layout_roots.len() > MAX_CLOSURE_LAYOUTS {
                 return Err(Error::Limit("Panorama layout closure"));
             }
             let Some(entry) = parsed.get(&path) else {
                 return Err(Error::MissingPanorama { path, origin });
             };
-            if let Some(root) = &entry.layout.root
+            if prev == 0
+                && let Some(root) = &entry.layout.root
                 && CORE_TAGS.binary_search(&root.kind.as_str()).is_err()
             {
                 manifest_map
@@ -492,14 +558,19 @@ impl PanoramaClosure {
             }
             for include in &entry.layout.styles {
                 let st_path = normalize_stylesheet_path(&include.path);
-                style_queue.entry(st_path).or_insert_with(|| path.clone());
+                style_queue
+                    .entry(st_path)
+                    .and_modify(|(m, _)| *m |= delta)
+                    .or_insert_with(|| (delta, path.clone()));
             }
             for image in &entry.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
                     image_origins
                         .entry(norm.clone())
-                        .or_insert_with(|| path.clone());
-                    if norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0 {
+                        .and_modify(|(m, _)| *m |= delta)
+                        .or_insert_with(|| (delta, path.clone()));
+                    if prev == 0 && norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0
+                    {
                         record_svg_size(
                             &mut svg_sizes,
                             &norm,
@@ -516,7 +587,9 @@ impl PanoramaClosure {
                 .chain(entry.layout.snippets.iter().map(|s| &s.panel))
                 .collect();
             while let Some(panel) = panels.pop() {
-                observed_tags.insert(panel.kind.clone());
+                if prev == 0 {
+                    observed_tags.insert(panel.kind.clone());
+                }
                 if let Some(raw_src) = panel.attr("src")
                     && !raw_src.is_empty()
                     && !raw_src.contains('{')
@@ -524,8 +597,10 @@ impl PanoramaClosure {
                 {
                     image_origins
                         .entry(norm.clone())
-                        .or_insert_with(|| path.clone());
-                    if norm.ends_with(".vsvg_c")
+                        .and_modify(|(m, _)| *m |= delta)
+                        .or_insert_with(|| (delta, path.clone()));
+                    if prev == 0
+                        && norm.ends_with(".vsvg_c")
                         && let Some(dims) = parse_xml_svg_size(
                             panel.attr("texturewidth"),
                             panel.attr("textureheight"),
@@ -536,11 +611,14 @@ impl PanoramaClosure {
                 }
                 match classify_tag(&panel.kind) {
                     Some(Ok(Some(child_layout))) => {
-                        manifest_map
-                            .entry(panel.kind.clone())
-                            .or_insert_with(|| child_layout.clone());
-                        if !visited_layouts.contains(&child_layout) {
-                            layout_queue.push((child_layout, path.clone()));
+                        if prev == 0 {
+                            manifest_map
+                                .entry(panel.kind.clone())
+                                .or_insert_with(|| child_layout.clone());
+                        }
+                        if (layout_roots.get(&child_layout).copied().unwrap_or(0) & delta) != delta
+                        {
+                            layout_queue.push((child_layout, delta, path.clone()));
                         }
                     }
                     Some(Ok(None)) => {}
@@ -557,40 +635,54 @@ impl PanoramaClosure {
         }
 
         // Walk stylesheets transitively (`@import` + CSS image table + font @defines).
-        let mut visited_styles = BTreeSet::new();
+        let mut style_roots: BTreeMap<String, u8> = BTreeMap::new();
+        let mut parsed_styles: BTreeMap<String, heatel::panorama::Stylesheet> = BTreeMap::new();
         let mut font_defines = BTreeMap::new();
-        while let Some((st_path, origin)) = style_queue.pop_first() {
-            if !visited_styles.insert(st_path.clone()) {
+        while let Some((st_path, (mask, origin))) = style_queue.pop_first() {
+            let prev = style_roots.get(&st_path).copied().unwrap_or(0);
+            let merged = prev | mask;
+            if merged == prev {
                 continue;
             }
-            if visited_styles.len() > MAX_CLOSURE_STYLESHEETS {
+            let delta = merged & !prev;
+            style_roots.insert(st_path.clone(), merged);
+            if style_roots.len() > MAX_CLOSURE_STYLESHEETS {
                 return Err(Error::Limit("Panorama stylesheet closure"));
             }
-            if !install.contains(&st_path) {
-                return Err(Error::MissingPanorama {
-                    path: st_path,
-                    origin,
-                });
+            if !parsed_styles.contains_key(&st_path) {
+                if !install.contains(&st_path) {
+                    return Err(Error::MissingPanorama {
+                        path: st_path,
+                        origin,
+                    });
+                }
+                let bytes = install.read(&st_path)?;
+                let css = read_style(&bytes)?;
+                for def in &css.defines {
+                    if def.name.to_ascii_lowercase().contains("font") {
+                        font_defines.insert(def.name.clone(), def.value.clone());
+                    }
+                }
+                parsed_styles.insert(st_path.clone(), css);
             }
-            let bytes = install.read(&st_path)?;
-            let css = read_style(&bytes)?;
+            let css = &parsed_styles[&st_path];
             for imp in &css.imports {
                 let target = normalize_stylesheet_path(imp);
-                if !visited_styles.contains(&target) {
-                    style_queue.entry(target).or_insert_with(|| st_path.clone());
-                }
-            }
-            for def in &css.defines {
-                if def.name.to_ascii_lowercase().contains("font") {
-                    font_defines.insert(def.name.clone(), def.value.clone());
+                if (style_roots.get(&target).copied().unwrap_or(0) & delta) != delta {
+                    style_queue
+                        .entry(target)
+                        .and_modify(|(m, _)| *m |= delta)
+                        .or_insert_with(|| (delta, st_path.clone()));
                 }
             }
             for image in &css.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
                     image_origins
                         .entry(norm.clone())
-                        .or_insert_with(|| st_path.clone());
-                    if norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0 {
+                        .and_modify(|(m, _)| *m |= delta)
+                        .or_insert_with(|| (delta, st_path.clone()));
+                    if prev == 0 && norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0
+                    {
                         record_svg_size(
                             &mut svg_sizes,
                             &norm,
@@ -605,12 +697,14 @@ impl PanoramaClosure {
         for &path in CUSTOM_MENU_IMAGE_PATHS {
             image_origins
                 .entry(path.to_owned())
-                .or_insert_with(|| "CUSTOM_MENU_IMAGE_PATHS".into());
+                .and_modify(|(m, _)| *m |= ROOT_DASHBOARD)
+                .or_insert_with(|| (ROOT_DASHBOARD, "CUSTOM_MENU_IMAGE_PATHS".into()));
         }
         for &(path, svg_dims) in WORLD_HEALTHBAR_IMAGE_PATHS {
             image_origins
                 .entry(path.to_owned())
-                .or_insert_with(|| "WORLD_HEALTHBAR_IMAGE_PATHS".into());
+                .and_modify(|(m, _)| *m |= ROOT_HUD)
+                .or_insert_with(|| (ROOT_HUD, "WORLD_HEALTHBAR_IMAGE_PATHS".into()));
             if let Some(dims) = svg_dims {
                 record_svg_size(&mut svg_sizes, path, dims);
             }
@@ -618,11 +712,13 @@ impl PanoramaClosure {
         for &path in HUD_BUFF_ICON_PATHS {
             image_origins
                 .entry(path.to_owned())
-                .or_insert_with(|| "HUD_BUFF_ICON_PATHS".into());
+                .and_modify(|(m, _)| *m |= ROOT_HUD)
+                .or_insert_with(|| (ROOT_HUD, "HUD_BUFF_ICON_PATHS".into()));
         }
 
         let mut images = BTreeMap::new();
-        for (img_path, origin) in image_origins {
+        let mut image_roots = BTreeMap::new();
+        for (img_path, (mask, origin)) in image_origins {
             if !install.contains(&img_path) {
                 return Err(Error::MissingPanorama {
                     path: img_path,
@@ -630,7 +726,8 @@ impl PanoramaClosure {
                 });
             }
             let size = svg_sizes.get(&img_path).copied();
-            images.insert(img_path, size);
+            images.insert(img_path.clone(), size);
+            image_roots.insert(img_path, mask);
         }
 
         let manifest = manifest_map
@@ -639,10 +736,12 @@ impl PanoramaClosure {
             .collect();
 
         Ok(Self {
-            layouts: visited_layouts.into_iter().collect(),
+            layouts: layout_roots.keys().cloned().collect(),
             manifest,
-            stylesheets: visited_styles.into_iter().collect(),
+            stylesheets: style_roots.keys().cloned().collect(),
             images,
+            layout_roots,
+            image_roots,
             observed_tags,
             font_defines,
         })
@@ -650,16 +749,26 @@ impl PanoramaClosure {
 
     /// Schedule every layout, stylesheet, and image (with SVG target sizing) onto `plan`.
     pub fn schedule(&self, plan: &mut Plan) -> Result<()> {
+        let _ = self.schedule_with_ids(plan)?;
+        Ok(())
+    }
+
+    /// Schedule every layout, stylesheet, and image onto `plan`, returning `(boot_source_ids,
+    /// image_ids_by_path)` so logical bucket partitioning assigns exact `Id`s with 0 orphans.
+    pub fn schedule_with_ids(&self, plan: &mut Plan) -> Result<ScheduledPanoramaIds> {
+        let mut boot_ids = Vec::with_capacity(self.layouts.len() + self.stylesheets.len());
         for path in &self.layouts {
-            plan.source_panorama(path)?;
+            boot_ids.push(plan.source_panorama(path)?.id());
         }
         for path in &self.stylesheets {
-            plan.source_panorama(path)?;
+            boot_ids.push(plan.source_panorama(path)?.id());
         }
+        let mut image_ids = BTreeMap::new();
         for (path, &svg_size) in &self.images {
-            plan.image_sized(path, svg_size)?;
+            let ids = plan.image_sized_ids(path, svg_size)?;
+            image_ids.insert(path.clone(), ids);
         }
-        Ok(())
+        Ok((boot_ids, image_ids))
     }
 }
 
@@ -922,21 +1031,22 @@ mod tests {
             report.cooked.missing
         );
         assert!(
-            report.descriptor.hud_layout_manifest.len() >= 250,
+            report.boot_descriptor.hud_layout_manifest.len() >= 250,
             "expected full manifest, got {}",
-            report.descriptor.hud_layout_manifest.len()
+            report.boot_descriptor.hud_layout_manifest.len()
         );
         assert!(
             report
-                .descriptor
+                .boot_descriptor
                 .fonts
                 .iter()
                 .any(|f| f.contains("radiancem-regular")),
             "RadianceM monospaceNumbersFont missing from cooked fonts"
         );
         // Verify courier .vsvg icon cooked at 48x48 display/extent.
-        let pack = gemdota2_assets::Pack::open(&report.cooked.bytes.index, report.cooked.identity)
-            .expect("open cooked HUD pack");
+        let pack =
+            gemdota2_assets::Pack::open(&report.cooked.store.manifest, report.cooked.identity)
+                .expect("open cooked HUD pack");
         let courier_link = gemdota2_assets::Link::<gemdota2_assets::Texture>::interface_texture(
             "panorama/images/control_icons/24px/couriers.vsvg_c",
         )
@@ -947,7 +1057,7 @@ mod tests {
             .request(key, assets.epoch())
             .expect("request courier icon");
         let comp = pack
-            .decode(req, &report.cooked.bytes.shards[req.ordinal()])
+            .decode(req, &report.cooked.store.bundles[req.ordinal()].bytes)
             .expect("decode courier icon");
         assets.publish(comp).expect("publish courier icon");
         let gemdota2_assets::AssetState::Ready(tex) = assets.get(key) else {
@@ -955,20 +1065,20 @@ mod tests {
         };
         assert_eq!(tex.extent(), [48, 48]);
         assert_eq!(tex.display(), [48, 48]);
-        let stored_bytes: usize = report.cooked.bytes.index.len()
+        let stored_bytes: usize = report.cooked.store.manifest.len()
             + report
                 .cooked
-                .bytes
-                .shards
+                .store
+                .bundles
                 .iter()
-                .map(Vec::len)
+                .map(|b| b.bytes.len())
                 .sum::<usize>();
         tracing::info!(
             entries = report.total_entries,
             layouts = report.hud_layout_count,
-            manifest = report.descriptor.hud_layout_manifest.len(),
+            manifest = report.boot_descriptor.hud_layout_manifest.len(),
             fonts = report.font_count,
-            shards = report.shard_count,
+            buckets = report.bucket_count,
             stored_kib = stored_bytes / 1024,
             raw_kib = report.raw_bytes / 1024,
             "HUD closure pack cooked"

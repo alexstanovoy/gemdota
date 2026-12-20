@@ -1,19 +1,23 @@
 //! Fast scoped pack cooking for `.drp` replays and general `(map, heroes)` packs.
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
+    closure::{
+        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_SETTINGS, WORLD_HEALTHBAR_IMAGE_PATHS,
+    },
     fields::Fields,
     hud::{MapOverview, cook_ability_specials_and_fx, cook_keymap, cook_shop_catalog},
     install::{compiled, mount_digest},
+    partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
     world::{read_map_overview, resolve_map_frame},
 };
 use crate::{Error, Result};
 use dotaoss_proto::{AbilityId, FullRecord, MapId, ReplayRecord, ServerMsg, SideRecord};
 use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_assets::{
-    AbilitySpecials, Appearance, AppearanceBinding, DefaultKeymap, Descriptor, HeroArt,
-    HeroScriptMeta, HudArt, IconArt, Kind, Link, MapAssets, MinimapArt, NamedParticle, NamedPath,
-    Pack, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog,
-    SoundBank, Texture, Tier, UnitCombatMeta,
+    AbilitySpecials, Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt,
+    HeroScriptMeta, IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle,
+    NamedPath, Pack, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
+    ShopCatalog, SoundBank, SourceSound, Texture, Tier, UnitCombatMeta,
     texture::{Class, Role},
 };
 use heatel::{
@@ -62,6 +66,7 @@ pub enum HeroSelection {
 pub struct CookOptions {
     pub dota_dir: PathBuf,
     pub tier: Tier,
+    pub codec: Codec,
     pub skip_mips: u8,
     pub map: MapChoice,
     pub heroes: HeroSelection,
@@ -81,6 +86,7 @@ impl CookOptions {
         Self {
             dota_dir,
             tier: Tier::Bc,
+            codec: Codec::Zstd,
             skip_mips: 0,
             map,
             heroes,
@@ -108,13 +114,16 @@ pub struct ReplaySummary {
     pub ticks: u32,
 }
 
-/// Coverage counts and outputs from `cook_pack`.
+/// Coverage counts, split descriptors, partition audit, and encoded CAS store from `cook_pack`.
 pub struct CookReport {
     pub cooked: Cooked,
-    pub descriptor: Descriptor,
+    pub boot_descriptor: BootDescriptor,
+    pub match_descriptor: MatchDescriptor,
+    pub audit: PartitionAudit,
     pub pack_graph: [u8; 32],
     pub raw_bytes: u64,
-    pub shard_count: usize,
+    pub stored_bytes: u64,
+    pub bucket_count: usize,
     pub total_entries: usize,
     pub kind_counts: BTreeMap<Kind, usize>,
     pub hero_count: usize,
@@ -224,6 +233,7 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
     CookOptions {
         dota_dir,
         tier: Tier::Bc,
+        codec: Codec::Zstd,
         skip_mips: 0,
         map: summary.map,
         heroes: HeroSelection::List(summary.heroes.clone()),
@@ -355,11 +365,32 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     digest_files.extend(loose_digest_files);
 
     // 1. Map / World + water flow map + cooked MapFrame & overview metadata.
+    let mut roots = PartitionRoots {
+        unit_groups: partition::classify_core_unit_templates(),
+        ..PartitionRoots::default()
+    };
     let primary_map_id = match options.map {
         MapChoice::Dota => dotaoss_core::DOTA_ID.0,
         MapChoice::Demo => dotaoss_core::DEMO_ID.0,
     };
     let mut maps: Vec<MapAssets> = Vec::new();
+    let record_map_roots = |roots: &mut PartitionRoots, choice: MapChoice, m: &MapAssets| {
+        let target = match choice {
+            MapChoice::Dota => &mut roots.map_dota,
+            MapChoice::Demo => &mut roots.map_demo,
+        };
+        target.insert(m.world.id());
+        if let Some(flow) = m.water_flow {
+            target.insert(flow.id());
+        }
+        if let Some(mini) = m.minimap {
+            target.insert(mini.id());
+        }
+        roots.map_unit_templates.insert(
+            m.map_id,
+            partition::map_spawnable_unit_templates(MapId(m.map_id)),
+        );
+    };
     if options.include_world {
         if let Some(primary) = cook_map(
             &install,
@@ -369,6 +400,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             &mut plan,
             &mut digest_files,
         )? {
+            record_map_roots(&mut roots, options.map, &primary);
             maps.push(primary);
         }
         // Embed secondary Hero Demo map assets inside `dota` packs so Main Menu -> Demo Hero
@@ -390,6 +422,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 &mut plan,
                 &mut digest_files,
             )? {
+                record_map_roots(&mut roots, MapChoice::Demo, &demo);
                 maps.push(demo);
             }
         }
@@ -408,6 +441,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut abilities = options.extra_abilities.clone();
     let mut hero_abilities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut hero_base_models: BTreeMap<String, String> = BTreeMap::new();
+    let mut hero_name_to_id: BTreeMap<String, u16> = BTreeMap::new();
+    let mut hero_model_dir_to_id: BTreeMap<String, u16> = BTreeMap::new();
+    let mut fallback_hero_id = 60_000_u16;
     for hero_name in &selected_heroes {
         let Some(template) = catalog.named(hero_name) else {
             continue;
@@ -423,6 +459,36 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         appearance_links.insert(template.name.clone(), link);
         hero_base_models.insert(template.name.clone(), model_path.to_owned());
         hero_count += 1;
+
+        let hero_id = dotaoss_core::hero_by_key(&template.name)
+            .map(|id| id.0)
+            .unwrap_or_else(|| {
+                let id = fallback_hero_id;
+                fallback_hero_id = fallback_hero_id.saturating_add(1);
+                id
+            });
+        let slug = template
+            .name
+            .split_once("_hero_")
+            .map(|(_, s)| s)
+            .unwrap_or(&template.name)
+            .to_ascii_lowercase();
+        hero_name_to_id.insert(template.name.clone(), hero_id);
+        if let Some(dir) = hero_model_subdir(model_path) {
+            hero_model_dir_to_id.entry(dir).or_insert(hero_id);
+        }
+        let entry = roots
+            .heroes
+            .entry(hero_id)
+            .or_insert_with(|| HeroPartitionInput {
+                hero_id,
+                slug,
+                template_name: template.name.clone(),
+                summon_templates: BTreeSet::new(),
+                roots: BTreeSet::new(),
+            });
+        entry.roots.insert(link.id());
+
         let per_hero = hero_abilities.entry(hero_name.clone()).or_default();
         collect_hero_abilities(hero_name, per_hero);
         abilities.extend(per_hero.iter().cloned());
@@ -433,7 +499,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
-    // 3. Non-hero unit templates (creeps, towers, barracks, ancient, couriers, neutrals, etc.).
+    // 3. Non-hero unit templates (creeps, towers, barracks, ancient, couriers, neutrals, summons).
     let mut unit_count = 0usize;
     for template in catalog.iter().filter(|t| t.hero.is_none()) {
         let wanted = options.include_all_units || options.extra_templates.contains(&template.name);
@@ -451,10 +517,30 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
             let link = plan.appearance(appearance)?;
             appearance_links.insert(template.name.clone(), link);
+            roots
+                .units
+                .entry(template.name.clone())
+                .or_default()
+                .insert(link.id());
+            // Data-driven summon attribution: non-core unit whose model lives under a hero's
+            // own `models/heroes/<dir>/` directory belongs to that hero's bucket.
+            if !roots.unit_groups.contains_key(&template.name)
+                && let Some(dir) = hero_model_subdir(model_path)
+                && let Some(&owner_id) = hero_model_dir_to_id.get(&dir)
+                && let Some(hero_entry) = roots.heroes.get_mut(&owner_id)
+            {
+                hero_entry.summon_templates.insert(template.name.clone());
+            }
             unit_count += 1;
         }
     }
     let default_portrait = cosmetics.default_portrait(&mut plan)?;
+    if let Some(bg) = default_portrait
+        .as_ref()
+        .and_then(|p| p.background.as_ref())
+    {
+        roots.match_core.insert(bg.material.id());
+    }
     let appearances: Vec<AppearanceBinding> = appearance_links
         .into_iter()
         .map(|(name, appearance)| AppearanceBinding { name, appearance })
@@ -555,13 +641,17 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
-    // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, HudArt, ShopCatalog,
+    // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, HUD art, ShopCatalog,
     //    DefaultKeymap, and AbilitySpecials.
     let mut hud_layouts = Vec::new();
     let mut hud_layout_manifest = Vec::new();
     let mut fonts = Vec::new();
     let mut locales = Vec::new();
-    let mut hud_art = HudArt::default();
+    let mut hero_art: Vec<HeroArt> = Vec::new();
+    let mut minimap: Option<Link<Texture>> = None;
+    let mut minimap_art = MinimapArt::default();
+    let mut ability_icons: Vec<IconArt> = Vec::new();
+    let mut item_icons: Vec<IconArt> = Vec::new();
     let mut shop_catalog = ShopCatalog::default();
     let mut default_keymap = DefaultKeymap::default();
     let mut ability_specials = AbilitySpecials::default();
@@ -576,11 +666,41 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
     if options.include_hud {
         let closure = PanoramaClosure::walk(&install)?;
-        closure.schedule(&mut plan)?;
+        let (boot_pano_ids, image_ids_by_path) = closure.schedule_with_ids(&mut plan)?;
+        roots.boot.extend(boot_pano_ids);
+
+        let hud_icon_paths: BTreeSet<&str> = WORLD_HEALTHBAR_IMAGE_PATHS
+            .iter()
+            .map(|&(p, _)| p)
+            .chain(HUD_BUFF_ICON_PATHS.iter().copied())
+            .collect();
+        for (img_path, ids) in &image_ids_by_path {
+            let mask = closure.image_roots.get(img_path).copied().unwrap_or(0);
+            let is_seasonal_or_arcana_ui = img_path.contains("/events/")
+                || img_path.contains("/battlepass/")
+                || img_path.contains("/battle_pass/")
+                || img_path.contains("/compendium/")
+                || img_path.contains("/arcana/")
+                || img_path.contains("/ability_draft/")
+                || img_path.contains("/versus/");
+            let target = if hud_icon_paths.contains(img_path.as_str()) {
+                &mut roots.hud_icons
+            } else if is_seasonal_or_arcana_ui {
+                &mut roots.ui_extras
+            } else if (mask & (ROOT_DASHBOARD | ROOT_CORE)) != 0 {
+                &mut roots.menu
+            } else if mask == ROOT_SETTINGS {
+                &mut roots.settings
+            } else {
+                &mut roots.match_core
+            };
+            target.extend(ids.iter().copied());
+        }
+
         let (discovered_maps, discovered_particles) =
-            discover_panorama_scene_refs(&install, &closure.layouts);
+            discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
         let mut overlaid_scene_vpks = 0usize;
-        for map_name in discovered_maps {
+        for (map_name, dashboard_reachable) in discovered_maps {
             if overlaid_scene_vpks >= 32 {
                 break;
             }
@@ -603,6 +723,19 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             };
             let (cameras, particles) =
                 extract_scene_world_entities(&install, &world_path, &mut plan);
+            let mut scene_roots = BTreeSet::new();
+            scene_roots.insert(world_link.id());
+            for em in &particles {
+                scene_roots.insert(em.set.id());
+            }
+            roots.scenes.insert(
+                map_name.clone(),
+                ScenePartitionInput {
+                    name: map_name.clone(),
+                    dashboard_reachable,
+                    roots: scene_roots,
+                },
+            );
             scene_worlds.push(SceneWorldEntry {
                 name: map_name,
                 world: world_link,
@@ -610,10 +743,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 particles,
             });
         }
-        for particle_path in discovered_particles {
+        for (particle_path, dashboard_reachable) in discovered_particles {
             if install.contains_resource(&particle_path)
                 && let Ok(set) = plan.particle(&particle_path, Class::Hero)
             {
+                roots
+                    .ui_particles
+                    .insert(particle_path.clone(), (dashboard_reachable, set.id()));
                 ui_particles.push(NamedParticle {
                     path: particle_path,
                     set,
@@ -656,7 +792,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 }
                 let logical = format!("panorama/fonts/{name}");
                 let bytes = fs::read(&file_path)?;
-                plan.panorama_bytes(&logical, bytes)?;
+                let link = plan.panorama_bytes(&logical, bytes)?;
+                roots.boot.insert(link.id());
                 fonts.push(logical.clone());
                 digest_files.push((logical, file_path));
             }
@@ -671,7 +808,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             fallback.sort();
             for path in fallback {
                 if install.contains(&path) {
-                    plan.panorama_file(&path)?;
+                    let link = plan.panorama_file(&path)?;
+                    roots.fonts_fallback.insert(link.id());
                     fonts.push(path);
                 }
             }
@@ -685,14 +823,16 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .collect();
         loc_paths.sort();
         for path in loc_paths {
-            plan.panorama_file(&path)?;
+            let link = plan.panorama_file(&path)?;
+            roots.boot.insert(link.id());
             locales.push(path);
         }
         let core_pano_loc = core_dir.join("panorama/localization/panorama_english.txt");
         if core_pano_loc.is_file() {
             let logical = "panorama/localization/panorama_english.txt".to_owned();
             let bytes = fs::read(&core_pano_loc)?;
-            plan.panorama_bytes(&logical, bytes)?;
+            let link = plan.panorama_bytes(&logical, bytes)?;
+            roots.boot.insert(link.id());
             locales.push(logical.clone());
             digest_files.push((logical, core_pano_loc));
         }
@@ -709,33 +849,59 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
         // Primary minimap overview texture resolved during `cook_map` above,
         // plus stock minimap icon sprites (`materials/vgui/hud/minimap_*`).
-        hud_art.minimap = maps
+        minimap = maps
             .iter()
             .find(|m| m.map_id == primary_map_id)
             .and_then(|m| m.minimap);
-        hud_art.minimap_art = schedule_minimap_art(&install, &mut plan)?;
+        minimap_art = schedule_minimap_art(&install, &mut plan)?;
+        for tex in [
+            minimap_art.tower,
+            minimap_art.barracks,
+            minimap_art.ancient,
+            minimap_art.building,
+            minimap_art.ward_obs,
+            minimap_art.ward_sentry,
+            minimap_art.courier,
+            minimap_art.rune,
+            minimap_art.ping,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            roots.hud_icons.insert(tex.id());
+        }
 
         // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons
-        // indexed directly into `HudArt` (zero runtime path synthesis). Cook all roster hero
-        // portraits so Hero Pick and the Heroes grid always display the complete stock roster.
+        // indexed directly into descriptors (zero runtime path synthesis). Vertical selection
+        // portraits live in `menu` so the Heroes grid renders immediately; HUD topbar portraits
+        // and minimap hero icons live in `hud_icons` (prefetched after Dashboard mounts).
         let mut hero_art_map: BTreeMap<u16, HeroArt> = BTreeMap::new();
         for hero_def in &dotaoss_core::HEROES {
             let hero_name = hero_def.key;
             let hero_id = hero_def.id;
-            let mut schedule_opt = |path: String| -> Result<Option<Link<Texture>>> {
+            let mut schedule_into = |path: String,
+                                     bucket: &mut BTreeSet<gemdota2_assets::Id>|
+             -> Result<Option<Link<Texture>>> {
                 if install.contains(&path) {
-                    Ok(Some(plan.texture(&path, Class::Interface, Role::Colour)?))
+                    let link = plan.texture(&path, Class::Interface, Role::Colour)?;
+                    bucket.insert(link.id());
+                    Ok(Some(link))
                 } else {
                     Ok(None)
                 }
             };
-            let portrait = schedule_opt(format!("panorama/images/heroes/{hero_name}_png.vtex_c"))?;
-            let selection_portrait = schedule_opt(format!(
-                "panorama/images/heroes/selection/{hero_name}_png.vtex_c"
-            ))?;
-            let minimap_icon = schedule_opt(format!(
-                "panorama/images/heroes/icons/{hero_name}_png.vtex_c"
-            ))?;
+            let portrait = schedule_into(
+                format!("panorama/images/heroes/{hero_name}_png.vtex_c"),
+                &mut roots.hud_icons,
+            )?;
+            let selection_portrait = schedule_into(
+                format!("panorama/images/heroes/selection/{hero_name}_png.vtex_c"),
+                &mut roots.menu,
+            )?;
+            let minimap_icon = schedule_into(
+                format!("panorama/images/heroes/icons/{hero_name}_png.vtex_c"),
+                &mut roots.hud_icons,
+            )?;
             if portrait.is_some() || selection_portrait.is_some() || minimap_icon.is_some() {
                 hero_art_map.insert(
                     hero_id.0,
@@ -748,7 +914,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 );
             }
         }
-        hud_art.heroes = hero_art_map.into_values().collect();
+        hero_art = hero_art_map.into_values().collect();
 
         let mut ability_art_map: BTreeMap<u16, Link<Texture>> = BTreeMap::new();
         for ab_key in &abilities {
@@ -764,10 +930,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 is_innate,
             ) {
                 let link = plan.texture(&icon, Class::Interface, Role::Colour)?;
+                roots.hud_icons.insert(link.id());
                 ability_art_map.insert(id.0, link);
             }
         }
-        hud_art.abilities = ability_art_map
+        ability_icons = ability_art_map
             .into_iter()
             .map(|(id, texture)| IconArt { id, texture })
             .collect();
@@ -831,12 +998,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         for item_key in &item_keys {
             if let Some(icon_path) = resolve_item_icon_path(&install, item_key) {
                 let link = plan.texture(&icon_path, Class::Interface, Role::Colour)?;
+                roots.hud_icons.insert(link.id());
                 if let Some(id) = dotaoss_core::item_by_key(item_key) {
                     item_art_map.insert(id.0, link);
                 }
             }
         }
-        hud_art.items = item_art_map
+        item_icons = item_art_map
             .into_iter()
             .map(|(id, texture)| IconArt { id, texture })
             .collect();
@@ -900,7 +1068,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
     let mut selection_particles: Vec<NamedParticle> = Vec::new();
     if options.include_particles {
-        cook_ability_particles(
+        let ability_owners = cook_ability_particles(
             &install,
             ParticleCookInput {
                 selected_heroes: &selected_heroes,
@@ -915,10 +1083,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             &mut ability_particles,
             &mut particle_count,
         )?;
+        for binding in &ability_particles {
+            if let Some(owner_name) = ability_owners.get(&binding.ability)
+                && let Some(&hero_id) = hero_name_to_id.get(owner_name)
+                && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
+            {
+                hero_entry.roots.insert(binding.set.id());
+            } else {
+                roots.match_core.insert(binding.set.id());
+            }
+        }
         for raw_path in gemdota2_assets::dota_7029_constants::SELECTION_PARTICLE_PATHS {
             let norm = normalize_asset_path(raw_path);
             if install.contains_resource(&norm) {
                 let set = plan.particle(&norm, Class::Hero)?;
+                roots.match_core.insert(set.id());
                 selection_particles.push(NamedParticle {
                     path: compiled(&norm),
                     set,
@@ -940,6 +1119,17 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             let norm = normalize_asset_path(raw_proj);
             if install.contains_resource(&norm) {
                 let link = plan.particle(&norm, Class::Hero)?;
+                if let Some(&hero_id) = hero_name_to_id.get(&template.name)
+                    && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
+                {
+                    hero_entry.roots.insert(link.id());
+                } else {
+                    roots
+                        .units
+                        .entry(template.name.clone())
+                        .or_default()
+                        .insert(link.id());
+                }
                 projectile_path = Some(compiled(&norm));
                 projectile_set = Some(link);
                 particle_count += 1;
@@ -990,25 +1180,104 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     unit_combat_meta.sort_by(|a, b| a.name.cmp(&b.name));
     unit_combat_meta.dedup_by(|a, b| a.name == b.name);
 
-    if options.include_audio {
-        sound_bank = cook_sound_bank(
+    if options.include_audio
+        && let Some(cooked_audio) = cook_sound_bank(
             &install,
-            &cook_hero_scripts,
-            &selected_heroes,
-            &abilities,
-            &ability_ids,
+            SoundCookInput {
+                hero_scripts: &cook_hero_scripts,
+                selected_heroes: &selected_heroes,
+                hero_abilities: &hero_abilities,
+                abilities: &abilities,
+                ability_ids: &ability_ids,
+            },
             &mut plan,
             &mut sound_count,
-        )?;
+        )?
+    {
+        sound_bank = Some(cooked_audio.bank);
+        roots.boot.insert(cooked_audio.bank.id());
+        for (hero_name, clip_links) in cooked_audio.hero_clips {
+            if let Some(&hero_id) = hero_name_to_id.get(&hero_name)
+                && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
+            {
+                for link in clip_links {
+                    hero_entry.roots.insert(link.id());
+                }
+            } else {
+                for link in clip_links {
+                    roots.match_core.insert(link.id());
+                }
+            }
+        }
+        for link in cooked_audio.shared_clips {
+            roots.match_core.insert(link.id());
+        }
     }
+
+    let boot_descriptor = BootDescriptor {
+        primary_map_id,
+        maps,
+        hud_layouts,
+        hud_layout_manifest,
+        fonts,
+        locales,
+        hero_art,
+        default_keymap,
+        sound_bank,
+        hero_meta,
+        appearances,
+        default_portrait,
+        scene_worlds,
+        ui_particles,
+    };
+    let match_descriptor = MatchDescriptor {
+        minimap,
+        minimap_art,
+        ability_icons,
+        item_icons,
+        shop_catalog,
+        ability_specials,
+        ability_particles,
+        ability_fx_params,
+        unit_combat_meta,
+        selection_particles,
+    };
+    roots.boot_descriptor = Some(plan.set_boot_descriptor(boot_descriptor.clone()));
+    roots.match_descriptor = Some(plan.set_match_descriptor(match_descriptor.clone()));
 
     let digest_refs: Vec<(&str, &Path)> = digest_files
         .iter()
         .map(|(label, path)| (label.as_str(), path.as_path()))
         .collect();
     let digest = mount_digest(&digest_refs)?;
-    let cooked = plan.cook(&install, digest)?;
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity)?;
+    let cooked = plan.cook_partitioned(&install, digest, options.codec, |writer| {
+        partition::build_partition_layout(writer, &roots)
+    })?;
+    let pack = Pack::open_manifest(
+        &cooked.store.manifest,
+        Some(cooked.store.root_b3),
+        Some(cooked.identity),
+    )?;
+    let audit = partition::audit_partition(&pack, &cooked.store);
+    if audit.orphan_entries != 0 {
+        return Err(Error::Invalid("partition: orphan entries"));
+    }
+    if audit.unreachable_buckets != 0 {
+        return Err(Error::Invalid("partition: unreachable buckets"));
+    }
+    if audit.cross_hero_dep_edges != 0 {
+        return Err(Error::Invalid("partition: cross-hero dep edges"));
+    }
+    if audit.cross_map_dep_edges != 0 {
+        return Err(Error::Invalid("partition: cross-map dep edges"));
+    }
+    if audit.menu_match_bleed_edges != 0 {
+        return Err(Error::Invalid("partition: menu->match bleed"));
+    }
+    if audit.max_fetch_amplification_milli != 1000 {
+        return Err(Error::Invalid("partition: fetch amplification > 1.0x"));
+    }
+
     let mut kind_counts = BTreeMap::new();
     let mut total_entries = 0usize;
     for (kind, present) in pack.slots() {
@@ -1019,55 +1288,44 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
     let pack_graph = pack.graph();
     let raw_bytes = pack.raw_bytes();
-    let shard_count = cooked.bytes.shards.len();
-
-    let descriptor = Descriptor {
-        identity: cooked.identity,
-        graph: pack_graph,
-        primary_map_id,
-        maps,
-        hud_layouts,
-        hud_layout_manifest,
-        fonts,
-        locales,
-        hud_art,
-        shop_catalog,
-        default_keymap,
-        ability_specials,
-        sound_bank,
-        hero_meta,
-        ability_particles,
-        ability_fx_params,
-        appearances,
-        unit_combat_meta,
-        default_portrait,
-        scene_worlds,
-        ui_particles,
-        selection_particles,
-    };
+    let stored_bytes = cooked.store.manifest.len() as u64
+        + cooked
+            .store
+            .bundles
+            .iter()
+            .map(|b| b.bytes.len() as u64)
+            .sum::<u64>();
+    let bucket_count = cooked.store.bundles.len();
+    let hud_layout_count = boot_descriptor.hud_layouts.len();
+    let font_count = boot_descriptor.fonts.len();
+    let locale_count = boot_descriptor.locales.len();
 
     Ok(CookReport {
         cooked,
-        descriptor,
+        boot_descriptor,
+        match_descriptor,
+        audit,
         pack_graph,
         raw_bytes,
-        shard_count,
+        stored_bytes,
+        bucket_count,
         total_entries,
         kind_counts,
         hero_count,
         unit_count,
-        hud_layout_count: 0, // filled below
-        font_count: 0,
-        locale_count: 0,
+        hud_layout_count,
+        font_count,
+        locale_count,
         particle_count,
         sound_count,
     })
-    .map(|mut r| {
-        r.hud_layout_count = r.descriptor.hud_layouts.len();
-        r.font_count = r.descriptor.fonts.len();
-        r.locale_count = r.descriptor.locales.len();
-        r
-    })
+}
+
+fn hero_model_subdir(model_path: &str) -> Option<String> {
+    let norm = normalize_asset_path(model_path);
+    let rest = norm.strip_prefix("models/heroes/")?;
+    let (dir, _) = rest.split_once('/')?;
+    (!dir.is_empty()).then(|| dir.to_owned())
 }
 
 fn resolve_heroes(catalog: &Catalog, selection: &HeroSelection) -> Result<Vec<String>> {
@@ -1165,15 +1423,33 @@ fn schedule_minimap(
     Ok(None)
 }
 
+struct SoundCookInput<'a> {
+    hero_scripts: &'a [NamedPath],
+    selected_heroes: &'a [String],
+    hero_abilities: &'a BTreeMap<String, BTreeSet<String>>,
+    abilities: &'a BTreeSet<String>,
+    ability_ids: &'a BTreeMap<&'static str, AbilityId>,
+}
+
+struct CookedSoundBank {
+    bank: Link<SoundBank>,
+    hero_clips: BTreeMap<String, Vec<Link<SourceSound>>>,
+    shared_clips: Vec<Link<SourceSound>>,
+}
+
 fn cook_sound_bank(
     install: &Install,
-    hero_scripts: &[NamedPath],
-    selected_heroes: &[String],
-    abilities: &BTreeSet<String>,
-    ability_ids: &BTreeMap<&'static str, AbilityId>,
+    input: SoundCookInput<'_>,
     plan: &mut Plan,
     sound_count: &mut usize,
-) -> Result<Option<Link<SoundBank>>> {
+) -> Result<Option<CookedSoundBank>> {
+    let SoundCookInput {
+        hero_scripts,
+        selected_heroes,
+        hero_abilities,
+        abilities,
+        ability_ids,
+    } = input;
     let mixers_path = "scripts/soundmixers.txt";
     let manifest_root = "soundevents/soundevents_manifest.vrman_c";
     if !install.contains(mixers_path) || !install.contains(manifest_root) {
@@ -1252,13 +1528,79 @@ fn cook_sound_bank(
         .map_err(|_| Error::Invalid("sound catalog"))?;
     let catalog = std::sync::Arc::new(catalog);
 
-    let mut scheduled_clips = BTreeSet::new();
+    let mut scheduled_clips: BTreeMap<String, Link<SourceSound>> = BTreeMap::new();
+    let mut clip_id_to_link: BTreeMap<gemdota2_audio::ClipId, Link<SourceSound>> = BTreeMap::new();
     for clip_id in catalog.clips() {
         let clip_path = catalog.path(clip_id);
         let target = compiled(clip_path);
-        if scheduled_clips.insert(target) && install.contains_resource(clip_path) {
-            plan.source_sound(clip_path)?;
+        if let Some(&existing) = scheduled_clips.get(&target) {
+            clip_id_to_link.insert(clip_id, existing);
+        } else if install.contains_resource(clip_path) {
+            let link = plan.source_sound(clip_path)?;
+            scheduled_clips.insert(target, link);
+            clip_id_to_link.insert(clip_id, link);
             *sound_count += 1;
+        }
+    }
+
+    // Attribute each sound clip to its owning hero(es) (if no non-hero subject uses it);
+    // `partition.rs` then deduplicates small 2–5 hero clips and promotes >=6 hero clips
+    // into `match_core`, matching textures and particles uniformly.
+    let mut clip_heroes: BTreeMap<Link<SourceSound>, BTreeSet<String>> = BTreeMap::new();
+    let mut non_hero_links: BTreeSet<Link<SourceSound>> = BTreeSet::new();
+    let owned_abilities: BTreeSet<&str> = hero_abilities
+        .values()
+        .flat_map(|set| set.iter().map(String::as_str))
+        .collect();
+    let collect_subject_clips = |subject: &str, out: &mut BTreeSet<gemdota2_audio::ClipId>| {
+        for ev_name in bindings.events_for_subject(subject) {
+            if let Some(ev_id) = catalog.event(ev_name) {
+                catalog.reachable_clips(ev_id, out);
+            }
+        }
+    };
+    for hero_key in selected_heroes {
+        let mut ids = BTreeSet::new();
+        collect_subject_clips(hero_key, &mut ids);
+        if let Some(ab_set) = hero_abilities.get(hero_key) {
+            for ab_key in ab_set {
+                collect_subject_clips(ab_key, &mut ids);
+            }
+        }
+        for cid in ids {
+            if let Some(&link) = clip_id_to_link.get(&cid) {
+                clip_heroes
+                    .entry(link)
+                    .or_default()
+                    .insert(hero_key.clone());
+            }
+        }
+    }
+    for ab_key in abilities {
+        if owned_abilities.contains(ab_key.as_str()) {
+            continue;
+        }
+        let mut ids = BTreeSet::new();
+        collect_subject_clips(ab_key, &mut ids);
+        for cid in ids {
+            if let Some(&link) = clip_id_to_link.get(&cid) {
+                non_hero_links.insert(link);
+            }
+        }
+    }
+
+    let mut hero_clips: BTreeMap<String, Vec<Link<SourceSound>>> = BTreeMap::new();
+    let mut shared_clips: Vec<Link<SourceSound>> = Vec::new();
+    for &link in scheduled_clips.values() {
+        if !non_hero_links.contains(&link)
+            && let Some(owners) = clip_heroes.get(&link)
+            && !owners.is_empty()
+        {
+            for hero in owners {
+                hero_clips.entry(hero.clone()).or_default().push(link);
+            }
+        } else {
+            shared_clips.push(link);
         }
     }
 
@@ -1269,9 +1611,13 @@ fn cook_sound_bank(
     }
     .encode()
     .map_err(|_| Error::Invalid("sound bank encoding"))?;
-    let link = plan.sound_bank(encoded)?;
+    let bank = plan.sound_bank(encoded)?;
     *sound_count += 1;
-    Ok(Some(link))
+    Ok(Some(CookedSoundBank {
+        bank,
+        hero_clips,
+        shared_clips,
+    }))
 }
 
 /// Inspect compiled `.vpcf_c` external references once to distinguish multi-layer
@@ -1349,7 +1695,7 @@ fn cook_ability_particles(
     plan: &mut Plan,
     ability_particles: &mut Vec<ParticleBinding>,
     particle_count: &mut usize,
-) -> Result<()> {
+) -> Result<BTreeMap<String, String>> {
     let ParticleCookInput {
         selected_heroes,
         hero_base_models,
@@ -1453,7 +1799,10 @@ fn cook_ability_particles(
             *particle_count += 1;
         }
     }
-    Ok(())
+    Ok(ability_owner
+        .into_iter()
+        .map(|(ab, hero)| (ab.to_owned(), hero.to_owned()))
+        .collect())
 }
 
 /// Extract ability-specific search words for `ability_key`, stripping the owning hero's prefix
@@ -1782,10 +2131,12 @@ fn resolve_item_icon_path(install: &Install, item_key: &str) -> Option<String> {
 fn discover_panorama_scene_refs(
     install: &Install,
     layouts: &[String],
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut maps = BTreeSet::new();
-    let mut particles = BTreeSet::new();
+    layout_roots: &BTreeMap<String, u8>,
+) -> (BTreeMap<String, bool>, BTreeMap<String, bool>) {
+    let mut maps: BTreeMap<String, bool> = BTreeMap::new();
+    let mut particles: BTreeMap<String, bool> = BTreeMap::new();
     for layout_path in layouts {
+        let dash = (layout_roots.get(layout_path).copied().unwrap_or(0) & ROOT_DASHBOARD) != 0;
         let Ok(bytes) = install.read(layout_path) else {
             continue;
         };
@@ -1808,13 +2159,16 @@ fn discover_panorama_scene_refs(
                         && let Some(map) =
                             gemdota2_assets::descriptor::normalize_scene_map_name(&attr.value)
                     {
-                        maps.insert(map);
+                        maps.entry(map).and_modify(|d| *d |= dash).or_insert(dash);
                     } else if (attr.name.eq_ignore_ascii_case("particleName")
                         || attr.name.eq_ignore_ascii_case("particle"))
                         && let Some(path) =
                             gemdota2_assets::descriptor::normalize_ui_particle_path(&attr.value)
                     {
-                        particles.insert(path);
+                        particles
+                            .entry(path)
+                            .and_modify(|d| *d |= dash)
+                            .or_insert(dash);
                     }
                 }
             }

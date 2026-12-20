@@ -1,26 +1,49 @@
-//! Content-addressed cache key derivation for cooked asset packs.
+//! Content-addressed cache key and stable ABI key derivation for Pack v13 stores.
 //!
 //! Combines `COOK_FINGERPRINT` (build-time BLAKE3 of cooker sources, dependency closure,
-//! and toolchain), `dotaoss_core::BUILD_ID` (rules/registry/data identity), `PACK_VERSION`,
-//! `DESCRIPTOR_VERSION`, canonicalized `CookOptions`, and `DOTA_DIR` source archive metadata
-//! (`steam.inf` bytes + `pak01_dir.vpk` / `../core/pak01_dir.vpk` size and mtime — assuming a
-//! standard Steam install where map VPKs update alongside `steam.inf`/`pak01_dir.vpk`) so cached
-//! packs are reused across test runs and invalidated automatically on any cooker, rules, schema,
-//! option, or Dota installation change.
+//! and toolchain), `dotaoss_core::BUILD_ID` (rules/registry/data identity), `FORMAT_VERSION`,
+//! `SCHEMA_VERSION`, `SCHEMA_SHAPE`, canonicalized `CookOptions` (including `codec`), and
+//! `DOTA_DIR` source archive metadata so cached stores are reused across runs and invalidated
+//! automatically on any cooker, rules, schema, codec, option, or Dota installation change.
 use super::scoped::{CookOptions, HeroSelection, MapChoice};
 use crate::{COOK_FINGERPRINT, Result};
-use gemdota2_assets::{DESCRIPTOR_VERSION, PACK_VERSION, Tier};
+use gemdota2_assets::{Codec, FORMAT_VERSION, SCHEMA_SHAPE, SCHEMA_VERSION, Tier};
 use std::{collections::BTreeSet, fs, path::Path, time::UNIX_EPOCH};
 
-const KEY_DOMAIN: &str = "gemdota2 pack cache key v1";
+const KEY_DOMAIN: &str = "gemdota2 pack cache key v13";
+const ABI_DOMAIN: &str = "gemdota2 pack abi key v13";
+
+/// Compute the stable 32-byte ABI digest for `gemdota2_cooker abi` (`stand.py` cache keying).
+#[must_use]
+pub fn cook_abi_key() -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(ABI_DOMAIN);
+    hasher.update(&FORMAT_VERSION.to_le_bytes());
+    hasher.update(&SCHEMA_VERSION.to_le_bytes());
+    hasher.update(&SCHEMA_SHAPE);
+    hasher.update(&COOK_FINGERPRINT);
+    hasher.update(&dotaoss_core::BUILD_ID);
+    *hasher.finalize().as_bytes()
+}
+
+/// Stable lowercase hex ABI key printed by `gemdota2_cooker abi`.
+#[must_use]
+pub fn cook_abi_hex() -> String {
+    format!(
+        "f{}-s{}-{}",
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        &blake3::Hash::from(cook_abi_key()).to_hex()[..16]
+    )
+}
 
 /// Compute the 32-byte BLAKE3 cache key for `options` under the current cooker fingerprint,
-/// `dotaoss_core::BUILD_ID`, and pack/descriptor schema versions.
+/// `dotaoss_core::BUILD_ID`, and Pack v13 ABI (`FORMAT_VERSION`, `SCHEMA_VERSION`, `SCHEMA_SHAPE`).
 pub fn cook_cache_key(options: &CookOptions) -> Result<[u8; 32]> {
     cook_cache_key_with(
         options,
-        PACK_VERSION,
-        DESCRIPTOR_VERSION,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         dotaoss_core::BUILD_ID,
     )
@@ -36,14 +59,16 @@ pub fn cook_cache_key_hex(options: &CookOptions) -> Result<String> {
 /// (exposed for deterministic invalidation tests).
 pub fn cook_cache_key_with(
     options: &CookOptions,
-    pack_version: u16,
-    descriptor_version: u16,
+    format_version: u16,
+    schema_version: u32,
+    schema_shape: [u8; 32],
     cook_fingerprint: [u8; 32],
     rules_build_id: [u8; 32],
 ) -> Result<[u8; 32]> {
     let CookOptions {
         dota_dir,
         tier,
+        codec,
         skip_mips,
         map,
         heroes,
@@ -61,19 +86,25 @@ pub fn cook_cache_key_with(
     let mut hasher = blake3::Hasher::new_derive_key(KEY_DOMAIN);
     hasher.update(&cook_fingerprint);
     hasher.update(&rules_build_id);
-    hasher.update(&pack_version.to_le_bytes());
-    hasher.update(&descriptor_version.to_le_bytes());
+    hasher.update(&format_version.to_le_bytes());
+    hasher.update(&schema_version.to_le_bytes());
+    hasher.update(&schema_shape);
 
     let tier_tag: u8 = match tier {
         Tier::Bc => 1,
         Tier::Astc => 2,
         Tier::Etc2 => 3,
     };
+    let codec_tag: u8 = match codec {
+        Codec::Raw => 0,
+        Codec::Lz4 => 1,
+        Codec::Zstd => 2,
+    };
     let map_tag: u8 = match map {
         MapChoice::Dota => 1,
         MapChoice::Demo => 2,
     };
-    hasher.update(&[tier_tag, *skip_mips, map_tag]);
+    hasher.update(&[tier_tag, codec_tag, *skip_mips, map_tag]);
 
     match heroes {
         HeroSelection::All => {
@@ -178,101 +209,106 @@ mod tests {
             HeroSelection::List(vec!["hero_a".into(), "hero_b".into()]),
         );
         let fp = [0x11_u8; 32];
+        let shape = [0x33_u8; 32];
         let rules_id = dotaoss_core::BUILD_ID;
-        let base = cook_cache_key_with(&base_opts, 8, 3, fp, rules_id).expect("base key");
-        let repeat = cook_cache_key_with(&base_opts, 8, 3, fp, rules_id).expect("repeat key");
+        let base = cook_cache_key_with(&base_opts, 13, 13, shape, fp, rules_id).expect("base key");
+        let repeat =
+            cook_cache_key_with(&base_opts, 13, 13, shape, fp, rules_id).expect("repeat key");
         assert_eq!(base, repeat, "identical options must hash identically");
         assert_eq!(
             cook_cache_key(&base_opts).expect("default key"),
             cook_cache_key_with(
                 &base_opts,
-                PACK_VERSION,
-                DESCRIPTOR_VERSION,
+                FORMAT_VERSION,
+                SCHEMA_VERSION,
+                SCHEMA_SHAPE,
                 COOK_FINGERPRINT,
                 dotaoss_core::BUILD_ID,
             )
             .expect("explicit default key"),
-            "cook_cache_key must hash dotaoss_core::BUILD_ID"
+            "cook_cache_key must hash dotaoss_core::BUILD_ID and SCHEMA_SHAPE"
         );
+        assert!(cook_abi_hex().starts_with(&format!("f{FORMAT_VERSION}-s{SCHEMA_VERSION}-")));
 
-        // Hero list order and duplicates are canonicalized.
         let mut reordered = base_opts.clone();
         reordered.heroes =
             HeroSelection::List(vec!["hero_b".into(), "hero_a".into(), "hero_a".into()]);
         assert_eq!(
-            cook_cache_key_with(&reordered, 8, 3, fp, rules_id).expect("reordered key"),
-            base,
-            "canonicalized hero list must produce identical key"
+            cook_cache_key_with(&reordered, 13, 13, shape, fp, rules_id).expect("reordered key"),
+            base
         );
 
-        // Cooker fingerprint, rules BUILD_ID, pack version, and descriptor version must invalidate.
         assert_ne!(
-            cook_cache_key_with(&base_opts, 8, 3, [0x22_u8; 32], rules_id).expect("fp change"),
+            cook_cache_key_with(&base_opts, 13, 13, shape, [0x22_u8; 32], rules_id).unwrap(),
             base
         );
         let mut alt_rules = rules_id;
         alt_rules[0] ^= 0x55;
         assert_ne!(
-            cook_cache_key_with(&base_opts, 8, 3, fp, alt_rules).expect("rules BUILD_ID change"),
-            base,
-            "changing dotaoss_core::BUILD_ID must invalidate the pack cache key"
-        );
-        assert_ne!(
-            cook_cache_key_with(&base_opts, 9, 3, fp, rules_id).expect("pack version change"),
+            cook_cache_key_with(&base_opts, 13, 13, shape, fp, alt_rules).unwrap(),
             base
         );
         assert_ne!(
-            cook_cache_key_with(&base_opts, 8, 4, fp, rules_id).expect("descriptor version change"),
+            cook_cache_key_with(&base_opts, 14, 13, shape, fp, rules_id).unwrap(),
+            base
+        );
+        assert_ne!(
+            cook_cache_key_with(&base_opts, 13, 14, shape, fp, rules_id).unwrap(),
+            base
+        );
+        let mut alt_shape = shape;
+        alt_shape[0] ^= 1;
+        assert_ne!(
+            cook_cache_key_with(&base_opts, 13, 13, alt_shape, fp, rules_id).unwrap(),
             base
         );
 
-        // Every CookOptions field must invalidate.
+        let mut alt_codec = base_opts.clone();
+        alt_codec.codec = Codec::Lz4;
+        assert_ne!(
+            cook_cache_key_with(&alt_codec, 13, 13, shape, fp, rules_id).unwrap(),
+            base
+        );
+
         let mut tier = base_opts.clone();
         tier.tier = Tier::Astc;
         assert_ne!(
-            cook_cache_key_with(&tier, 8, 3, fp, rules_id).unwrap(),
+            cook_cache_key_with(&tier, 13, 13, shape, fp, rules_id).unwrap(),
             base
         );
 
         let mut mips = base_opts.clone();
         mips.skip_mips = 1;
         assert_ne!(
-            cook_cache_key_with(&mips, 8, 3, fp, rules_id).unwrap(),
+            cook_cache_key_with(&mips, 13, 13, shape, fp, rules_id).unwrap(),
             base
         );
 
         let mut map = base_opts.clone();
         map.map = MapChoice::Demo;
-        assert_ne!(cook_cache_key_with(&map, 8, 3, fp, rules_id).unwrap(), base);
+        assert_ne!(
+            cook_cache_key_with(&map, 13, 13, shape, fp, rules_id).unwrap(),
+            base
+        );
 
         let mut heroes_all = base_opts.clone();
         heroes_all.heroes = HeroSelection::All;
         assert_ne!(
-            cook_cache_key_with(&heroes_all, 8, 3, fp, rules_id).unwrap(),
-            base
-        );
-
-        let mut tpl = base_opts.clone();
-        tpl.extra_templates.insert("unit_a".into());
-        assert_ne!(cook_cache_key_with(&tpl, 8, 3, fp, rules_id).unwrap(), base);
-
-        let mut abil = base_opts.clone();
-        abil.extra_abilities.insert("ability_a".into());
-        assert_ne!(
-            cook_cache_key_with(&abil, 8, 3, fp, rules_id).unwrap(),
-            base
-        );
-
-        let mut item = base_opts.clone();
-        item.extra_items.insert("item_a".into());
-        assert_ne!(
-            cook_cache_key_with(&item, 8, 3, fp, rules_id).unwrap(),
+            cook_cache_key_with(&heroes_all, 13, 13, shape, fp, rules_id).unwrap(),
             base
         );
 
         for mutate in [
-            (|o: &mut CookOptions| o.include_all_units = !o.include_all_units)
-                as fn(&mut CookOptions),
+            (|o: &mut CookOptions| {
+                o.extra_templates.insert("unit_a".into());
+            }) as fn(&mut CookOptions),
+            |o| {
+                o.extra_abilities.insert("ability_a".into());
+            },
+            |o| {
+                o.extra_items.insert("item_a".into());
+            },
+            |o| o.include_all_units = !o.include_all_units,
             |o| o.include_world = !o.include_world,
             |o| o.include_hud = !o.include_hud,
             |o| o.include_particles = !o.include_particles,
@@ -281,20 +317,20 @@ mod tests {
             let mut changed = base_opts.clone();
             mutate(&mut changed);
             assert_ne!(
-                cook_cache_key_with(&changed, 8, 3, fp, rules_id).unwrap(),
+                cook_cache_key_with(&changed, 13, 13, shape, fp, rules_id).unwrap(),
                 base
             );
         }
 
-        // Source steam.inf and pak01_dir.vpk changes must invalidate.
         fs::write(dir.join("steam.inf"), b"ClientVersion=7030\n").expect("update steam.inf");
         let after_inf =
-            cook_cache_key_with(&base_opts, 8, 3, fp, rules_id).expect("after steam.inf");
+            cook_cache_key_with(&base_opts, 13, 13, shape, fp, rules_id).expect("after steam.inf");
         assert_ne!(after_inf, base);
 
         fs::write(dir.join("pak01_dir.vpk"), b"synthetic-vpk-header-updated")
             .expect("update pak01_dir.vpk");
-        let after_vpk = cook_cache_key_with(&base_opts, 8, 3, fp, rules_id).expect("after vpk");
+        let after_vpk =
+            cook_cache_key_with(&base_opts, 13, 13, shape, fp, rules_id).expect("after vpk");
         assert_ne!(after_vpk, after_inf);
 
         if let Err(err) = fs::remove_dir_all(&dir) {

@@ -102,12 +102,12 @@ fn older_and_current_phys_partitions_survive_pack_loading() {
     assert!(models[0].1.is_none());
     assert!(models[1].1.is_some());
     let cooked = plan.cook(install, [3; 32]).unwrap();
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     for request in pack.requests(assets.epoch()) {
         assets
             .publish(
-                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();

@@ -94,20 +94,33 @@ impl Plan {
     }
 
     pub fn image_sized(&mut self, path: &str, svg_size: Option<[u32; 2]>) -> Result<()> {
+        let _ = self.image_sized_ids(path, svg_size)?;
+        Ok(())
+    }
+
+    pub fn image_sized_ids(
+        &mut self,
+        path: &str,
+        svg_size: Option<[u32; 2]>,
+    ) -> Result<Vec<gemdota2_assets::Id>> {
         let path = path
             .strip_prefix("s2r://")
             .or_else(|| path.strip_prefix("file://"))
             .unwrap_or(path);
         let name = path.strip_suffix("_c").unwrap_or(path);
+        let mut ids = Vec::with_capacity(2);
         if name.ends_with(".vsvg") {
-            self.source_panorama(name)?;
-            self.texture_sized(name, Class::Interface, Role::Colour, svg_size)?;
+            ids.push(self.source_panorama(name)?.id());
+            ids.push(
+                self.texture_sized(name, Class::Interface, Role::Colour, svg_size)?
+                    .id(),
+            );
         } else if name.ends_with(".vmat") {
-            self.material(name, Class::Interface)?;
+            ids.push(self.material(name, Class::Interface)?.id());
         } else {
-            self.texture(path, Class::Interface, Role::Colour)?;
+            ids.push(self.texture(path, Class::Interface, Role::Colour)?.id());
         }
-        Ok(())
+        Ok(ids)
     }
 }
 

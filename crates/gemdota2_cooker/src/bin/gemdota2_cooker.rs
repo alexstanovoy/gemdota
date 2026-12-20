@@ -1,62 +1,112 @@
 #![deny(clippy::float_arithmetic)]
 #![forbid(unsafe_code)]
-//! Offline Dota 2 asset pack cooker (`gemdota2_cooker`).
-//! Produces a verified native `Cache` directory (`pack.desc` + `.index` + `.shard`s)
-//! and/or an HTTP 206 range-streamable web bundle (`pack.bin` + `pack.manifest` + `pack.desc`).
+//! Offline Dota 2 Pack v13 unified CAS store CLI (`gemdota2_cooker`).
+//!
+//! Subcommands:
+//!   - `cook --store DIR [--codec zstd|lz4] [--dota-dir DIR] [--replay FILE.drp | --map dota|demo --heroes all|...]`
+//!   - `inspect <STORE_DIR> [--root <B3_HEX>]`
+//!   - `verify <STORE_DIR> [--root <B3_HEX>]`
+//!   - `abi`
+//!   - `gc --store DIR [--keep <B3_HEX>...]`
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
-    use gemdota2_assets::{Cache, Tier};
+    use gemdota2_assets::{Cache, Codec, Pack, Tier};
     use gemdota2_cooker::{
-        CookOptions, Error, HeroSelection, MapChoice, Result, cook_pack, inspect_replay,
-        options_from_replay,
+        CookOptions, Error, HeroSelection, MapChoice, Result, cook_abi_hex, cook_pack,
+        inspect_replay, options_from_replay,
     };
-    use std::{
-        env,
-        fs::{self, File},
-        io::Write,
-        path::PathBuf,
-        process::ExitCode,
-    };
+    use std::{env, path::PathBuf, process::ExitCode};
 
-    struct Cli {
+    enum Command {
+        Cook(CookArgs),
+        Inspect {
+            store: PathBuf,
+            root: Option<[u8; 32]>,
+        },
+        Verify {
+            store: PathBuf,
+            root: Option<[u8; 32]>,
+        },
+        Abi,
+        Gc {
+            store: PathBuf,
+            keep: Vec<[u8; 32]>,
+        },
+    }
+
+    struct CookArgs {
         dota_dir: PathBuf,
-        out: Option<PathBuf>,
-        web_out: Option<PathBuf>,
+        store: PathBuf,
         replay: Option<PathBuf>,
         map: MapChoice,
         heroes: HeroSelection,
         tier: Tier,
+        codec: Codec,
         skip_mips: u8,
         all_units: Option<bool>,
     }
 
     fn usage() -> &'static str {
-        "usage: gemdota2_cooker --dota-dir DIR (--out CACHE_DIR | --web-out WEB_DIR)... \
-     (--replay FILE.drp | --map dota|demo --heroes all|name1,name2) \
-     [--tier bc|astc|etc2] [--skip-mips N] [--all-units]"
+        "usage:\n  \
+         gemdota2_cooker cook --store DIR [--codec zstd|lz4] [--dota-dir DIR] \
+         (--replay FILE.drp | --map dota|demo --heroes all|name1,name2) \
+         [--tier bc|astc|etc2] [--skip-mips N] [--all-units]\n  \
+         gemdota2_cooker inspect <STORE_DIR> [--root <B3_HEX>]\n  \
+         gemdota2_cooker verify <STORE_DIR> [--root <B3_HEX>]\n  \
+         gemdota2_cooker abi\n  \
+         gemdota2_cooker gc --store DIR [--keep <B3_HEX>...]"
     }
 
-    fn parse_args() -> std::result::Result<Cli, String> {
-        let mut args = env::args().skip(1);
+    fn parse_hex32(raw: &str) -> std::result::Result<[u8; 32], String> {
+        let hash = blake3::Hash::from_hex(raw.trim())
+            .map_err(|_| format!("invalid 64-char BLAKE3 hex root {raw:?}"))?;
+        Ok(*hash.as_bytes())
+    }
+
+    fn parse_args() -> std::result::Result<Command, String> {
+        let mut args: Vec<String> = env::args().skip(1).collect();
+        if args.is_empty() {
+            return Err(usage().to_owned());
+        }
+        // Allow optional explicit `cook` subcommand; default to `cook` if flags come first.
+        let sub = if args[0].starts_with('-') {
+            "cook".to_owned()
+        } else {
+            args.remove(0)
+        };
+        match sub.as_str() {
+            "abi" => Ok(Command::Abi),
+            "cook" => parse_cook(args),
+            "inspect" => {
+                parse_store_root(args).map(|(store, root)| Command::Inspect { store, root })
+            }
+            "verify" => parse_store_root(args).map(|(store, root)| Command::Verify { store, root }),
+            "gc" => parse_gc(args),
+            "--help" | "-h" | "help" => Err(usage().to_owned()),
+            other => Err(format!("unknown subcommand {other:?}\n{}", usage())),
+        }
+    }
+
+    fn parse_cook(args: Vec<String>) -> std::result::Result<Command, String> {
+        let mut it = args.into_iter();
         let mut dota_dir = env::var_os("DOTA_DIR").map(PathBuf::from);
-        let mut out = None;
-        let mut web_out = None;
+        let mut store = None;
         let mut replay = None;
         let mut map = MapChoice::Dota;
         let mut heroes = HeroSelection::All;
         let mut tier = Tier::Bc;
+        let mut codec = Codec::Zstd;
         let mut skip_mips = 0_u8;
         let mut all_units = None;
 
-        while let Some(arg) = args.next() {
+        while let Some(arg) = it.next() {
             let mut next = |flag: &str| -> std::result::Result<String, String> {
-                args.next()
+                it.next()
                     .ok_or_else(|| format!("missing value for {flag}\n{}", usage()))
             };
             match arg.as_str() {
                 "--dota-dir" => dota_dir = Some(PathBuf::from(next("--dota-dir")?)),
-                "--out" => out = Some(PathBuf::from(next("--out")?)),
-                "--web-out" => web_out = Some(PathBuf::from(next("--web-out")?)),
+                "--store" | "--out" => store = Some(PathBuf::from(next(&arg)?)),
                 "--replay" => replay = Some(PathBuf::from(next("--replay")?)),
                 "--map" => {
                     map = match next("--map")?.as_str() {
@@ -83,6 +133,16 @@ mod cli {
                         }
                     };
                 }
+                "--codec" => {
+                    codec = match next("--codec")?.as_str() {
+                        "zstd" => Codec::Zstd,
+                        "lz4" => Codec::Lz4,
+                        "raw" => Codec::Raw,
+                        other => {
+                            return Err(format!("unknown codec {other:?} (expected zstd|lz4|raw)"));
+                        }
+                    };
+                }
                 "--skip-mips" => {
                     skip_mips = next("--skip-mips")?
                         .parse()
@@ -93,25 +153,150 @@ mod cli {
                 other => return Err(format!("unexpected argument {other:?}\n{}", usage())),
             }
         }
-
         let dota_dir = dota_dir.ok_or_else(|| format!("missing --dota-dir\n{}", usage()))?;
-        if out.is_none() && web_out.is_none() {
-            return Err(format!("specify --out and/or --web-out\n{}", usage()));
-        }
-        Ok(Cli {
+        let store = store.ok_or_else(|| format!("missing --store DIR\n{}", usage()))?;
+        Ok(Command::Cook(CookArgs {
             dota_dir,
-            out,
-            web_out,
+            store,
             replay,
             map,
             heroes,
             tier,
+            codec,
             skip_mips,
             all_units,
-        })
+        }))
     }
 
-    fn run(cli: Cli) -> Result<()> {
+    fn parse_store_root(
+        args: Vec<String>,
+    ) -> std::result::Result<(PathBuf, Option<[u8; 32]>), String> {
+        let mut it = args.into_iter();
+        let mut store = None;
+        let mut root = None;
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--store" => {
+                    store = Some(PathBuf::from(
+                        it.next()
+                            .ok_or_else(|| "missing value for --store".to_owned())?,
+                    ));
+                }
+                "--root" => {
+                    let raw = it
+                        .next()
+                        .ok_or_else(|| "missing value for --root".to_owned())?;
+                    root = Some(parse_hex32(&raw)?);
+                }
+                "--help" | "-h" => return Err(usage().to_owned()),
+                other if !other.starts_with('-') && store.is_none() => {
+                    store = Some(PathBuf::from(other));
+                }
+                other => return Err(format!("unexpected argument {other:?}\n{}", usage())),
+            }
+        }
+        let store = store.ok_or_else(|| format!("missing <STORE_DIR>\n{}", usage()))?;
+        Ok((store, root))
+    }
+
+    fn parse_gc(args: Vec<String>) -> std::result::Result<Command, String> {
+        let mut it = args.into_iter();
+        let mut store = None;
+        let mut keep = Vec::new();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--store" => {
+                    store = Some(PathBuf::from(
+                        it.next()
+                            .ok_or_else(|| "missing value for --store".to_owned())?,
+                    ));
+                }
+                "--keep" => {
+                    let raw = it
+                        .next()
+                        .ok_or_else(|| "missing value for --keep".to_owned())?;
+                    keep.push(parse_hex32(&raw)?);
+                }
+                "--help" | "-h" => return Err(usage().to_owned()),
+                other if !other.starts_with('-') && store.is_none() => {
+                    store = Some(PathBuf::from(other));
+                }
+                other => return Err(format!("unexpected argument {other:?}\n{}", usage())),
+            }
+        }
+        let store = store.ok_or_else(|| format!("missing --store DIR\n{}", usage()))?;
+        Ok(Command::Gc { store, keep })
+    }
+
+    fn open_target_pack(cache: &Cache, root: Option<[u8; 32]>) -> Result<Pack> {
+        match root {
+            Some(r) => Ok(cache.open_root(r)?),
+            None => Ok(cache.open_current()?),
+        }
+    }
+
+    fn run(cmd: Command) -> Result<()> {
+        match cmd {
+            Command::Abi => {
+                println!("{}", cook_abi_hex());
+                Ok(())
+            }
+            Command::Cook(cli) => run_cook(cli),
+            Command::Inspect { store, root } => {
+                let cache = Cache::new(&store);
+                let pack = open_target_pack(&cache, root)?;
+                println!(
+                    "root={} format={} schema={} tier={:?} buckets={} entries={} stored={} B raw={} B",
+                    blake3::Hash::from(pack.graph()),
+                    pack.abi().format,
+                    pack.abi().schema,
+                    pack.identity().tier,
+                    pack.bucket_count(),
+                    pack.entry_count(),
+                    pack.stored_bytes(),
+                    pack.raw_bytes(),
+                );
+                for (ord, b) in pack.buckets().iter().enumerate() {
+                    println!(
+                        "  [{ord:3}] {:32} role={:?} codec={} stored={:9} raw={:9} slots={} extra={} deps={}",
+                        b.name,
+                        b.role,
+                        b.codec.as_str(),
+                        b.stored_len,
+                        b.raw_len,
+                        b.slots().len(),
+                        b.extra_slots.len(),
+                        b.deps.len(),
+                    );
+                }
+                Ok(())
+            }
+            Command::Verify { store, root } => {
+                let cache = Cache::new(&store);
+                let pack = open_target_pack(&cache, root)?;
+                cache.verify_root(pack.graph())?;
+                println!(
+                    "verified OK: root={} buckets={} stored={} B raw={} B",
+                    blake3::Hash::from(pack.graph()),
+                    pack.bucket_count(),
+                    pack.stored_bytes(),
+                    pack.raw_bytes(),
+                );
+                Ok(())
+            }
+            Command::Gc { store, keep } => {
+                let cache = Cache::new(&store);
+                let removed = cache.gc(&keep)?;
+                println!(
+                    "gc removed {} roots and {} blobs",
+                    removed.removed_roots, removed.removed_blobs
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn run_cook(cli: CookArgs) -> Result<()> {
         let mut options = if let Some(replay_path) = &cli.replay {
             let summary = inspect_replay(replay_path)?;
             println!(
@@ -127,54 +312,26 @@ mod cli {
             CookOptions::for_map(cli.dota_dir, cli.map, cli.heroes)
         };
         options.tier = cli.tier;
+        options.codec = cli.codec;
         options.skip_mips = cli.skip_mips;
         if let Some(flag) = cli.all_units {
             options.include_all_units = flag;
         }
 
         let report = cook_pack(&options)?;
-
-        if let Some(cache_dir) = &cli.out {
-            let cache = Cache::new(cache_dir);
-            let _pack = cache.store(report.cooked.identity, &report.cooked.bytes)?;
-            cache.store_descriptor(&report.descriptor)?;
-            println!("native cache written: {}", cache_dir.display());
-        }
-
-        if let Some(web_dir) = &cli.web_out {
-            fs::create_dir_all(web_dir)?;
-            let bin_path = web_dir.join("pack.bin");
-            let file = File::create(&bin_path)?;
-            let manifest = report
-                .cooked
-                .bytes
-                .write_web(report.cooked.identity, file)?;
-            let mut manifest_file = File::create(web_dir.join("pack.manifest"))?;
-            manifest_file.write_all(&manifest.encode())?;
-            let mut desc_file = File::create(web_dir.join("pack.desc"))?;
-            desc_file.write_all(&report.descriptor.encode())?;
-            println!(
-                "web bundle written: {} ({} bytes pack.bin, {} bytes index)",
-                web_dir.display(),
-                manifest.byte_len(),
-                manifest.index().byte_len()
-            );
-        }
-
-        let stored_bytes: usize = report.cooked.bytes.index.len()
-            + report
-                .cooked
-                .bytes
-                .shards
-                .iter()
-                .map(Vec::len)
-                .sum::<usize>();
+        let cache = Cache::new(&cli.store);
+        let _pack = cache.store_encoded(&report.cooked.store)?;
         println!(
-            "cooked identity={} graph={} shards={} stored={} B raw={} B entries={} missing={}",
+            "CAS store written: {} (root={})",
+            cli.store.display(),
+            blake3::Hash::from(report.cooked.store.root_b3)
+        );
+        println!(
+            "cooked identity={} codec={} buckets={} stored={} B raw={} B entries={} missing={}",
             report.cooked.identity,
-            blake3::Hash::from(report.pack_graph),
-            report.shard_count,
-            stored_bytes,
+            options.codec.as_str(),
+            report.bucket_count,
+            report.stored_bytes,
             report.raw_bytes,
             report.total_entries,
             report.cooked.missing.len()
@@ -188,6 +345,18 @@ mod cli {
             report.locale_count,
             report.particle_count,
             report.sound_count
+        );
+        println!(
+            "partition audit: orphans={} unreachable={} cross_hero={} cross_map={} menu_bleed={} amp={}.{:03}x hero_p50={} KiB hero_max={} KiB",
+            report.audit.orphan_entries,
+            report.audit.unreachable_buckets,
+            report.audit.cross_hero_dep_edges,
+            report.audit.cross_map_dep_edges,
+            report.audit.menu_match_bleed_edges,
+            report.audit.max_fetch_amplification_milli / 1000,
+            report.audit.max_fetch_amplification_milli % 1000,
+            report.audit.hero_p50_stored / 1024,
+            report.audit.hero_max_stored / 1024,
         );
         println!("entries by kind: {:?}", report.kind_counts);
         if !report.cooked.missing.is_empty() {

@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use super::{Install, install::compiled, textures::texture_with_svg_size};
 use crate::{COOK_FINGERPRINT, Error, Result};
 use gemdota2_assets::{
-    Appearance, Asset, Encoded, Id, Identity, Kind, Link, Material, Model, ParticleSet, SoundBank,
-    SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
-    Tier, World, WorldChunk, Writer,
+    Appearance, Asset, BootDescriptor, Codec, EncodedStore, Id, Identity, Kind, Link,
+    MatchDescriptor, Material, Model, ParticleSet, PartitionLayout, SoundBank, SourceMap,
+    SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
+    WorldChunk, Writer,
     descriptor::logical_link,
     texture::{Class, Role},
 };
@@ -18,6 +19,8 @@ pub struct Plan {
     skip: u8,
     pending: BTreeMap<Id, Job>,
     ready: BTreeMap<Id, (Link<Appearance>, Appearance)>,
+    boot_descriptor: Option<BootDescriptor>,
+    match_descriptor: Option<MatchDescriptor>,
     overviews: BTreeMap<String, Vec<u8>>,
     svg_sizes: BTreeMap<Id, [u32; 2]>,
 }
@@ -52,7 +55,7 @@ enum Task {
 
 pub struct Cooked {
     pub identity: Identity,
-    pub bytes: Encoded,
+    pub store: EncodedStore,
     /// Explicit absent entries, retained for the asset coverage report.
     pub missing: Vec<String>,
 }
@@ -64,9 +67,21 @@ impl Plan {
             skip: skip_top_mips,
             pending: BTreeMap::new(),
             ready: BTreeMap::new(),
+            boot_descriptor: None,
+            match_descriptor: None,
             overviews: BTreeMap::new(),
             svg_sizes: BTreeMap::new(),
         }
+    }
+
+    pub fn set_boot_descriptor(&mut self, desc: BootDescriptor) -> Link<BootDescriptor> {
+        self.boot_descriptor = Some(desc);
+        Link::boot_descriptor()
+    }
+
+    pub fn set_match_descriptor(&mut self, desc: MatchDescriptor) -> Link<MatchDescriptor> {
+        self.match_descriptor = Some(desc);
+        Link::match_descriptor()
     }
 
     /// Supply loose overview metadata (`resource/overviews/<map>.txt`) for an addon map
@@ -136,7 +151,12 @@ impl Plan {
     }
     pub fn panorama_bytes(&mut self, path: &str, bytes: Vec<u8>) -> Result<Link<SourcePanorama>> {
         self.exact(path, &[], |link| {
-            Task::PanoramaBytes(link, SourcePanorama { bytes })
+            Task::PanoramaBytes(
+                link,
+                SourcePanorama {
+                    bytes: bytes.into(),
+                },
+            )
         })
     }
     pub fn sound_file(&mut self, path: &str) -> Result<Link<SourceSound>> {
@@ -146,7 +166,12 @@ impl Plan {
     pub fn sound_bank(&mut self, bytes: Vec<u8>) -> Result<Link<SoundBank>> {
         let digest = blake3::hash(&bytes);
         self.exact("sound/bank.gd2snd", digest.as_bytes(), |link| {
-            Task::SoundBank(link, SoundBank { bytes })
+            Task::SoundBank(
+                link,
+                SoundBank {
+                    bytes: bytes.into(),
+                },
+            )
         })
     }
     pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
@@ -167,7 +192,12 @@ impl Plan {
         let mut variant = bank.as_bytes().to_vec();
         variant.extend(blake3::hash(&bytes).as_bytes());
         self.exact(path, &variant, |link| {
-            Task::Addon(link, SourceSound { bytes })
+            Task::Addon(
+                link,
+                SourceSound {
+                    bytes: bytes.into(),
+                },
+            )
         })
     }
 
@@ -296,7 +326,16 @@ impl Plan {
     }
 
     pub fn identity(&self, install: &Install, digest: [u8; 32]) -> Identity {
-        let mut bytes = vec![self.skip];
+        self.identity_with_codec(install, digest, Codec::Lz4)
+    }
+
+    pub fn identity_with_codec(
+        &self,
+        install: &Install,
+        digest: [u8; 32],
+        codec: Codec,
+    ) -> Identity {
+        let mut bytes = vec![self.skip, codec as u8];
         let archives = install
             .packages()
             .map(|p| p.dir_path().to_owned())
@@ -305,6 +344,12 @@ impl Plan {
         install.shared().is_some().write(&mut bytes);
         for id in self.pending.keys().chain(self.ready.keys()) {
             id.write(&mut bytes);
+        }
+        if self.boot_descriptor.is_some() {
+            Link::boot_descriptor().id().write(&mut bytes);
+        }
+        if self.match_descriptor.is_some() {
+            Link::match_descriptor().id().write(&mut bytes);
         }
         for (id, dims) in &self.svg_sizes {
             id.write(&mut bytes);
@@ -319,10 +364,53 @@ impl Plan {
         )
     }
 
-    pub fn cook(mut self, install: &Install, digest: [u8; 32]) -> Result<Cooked> {
+    pub fn cook(self, install: &Install, digest: [u8; 32]) -> Result<Cooked> {
         let identity = self.identity(install, digest);
+        let (writer, missing) = self.populate_writer(install, identity)?;
+        Ok(Cooked {
+            identity,
+            store: writer.finish()?,
+            missing,
+        })
+    }
+
+    /// Cook and emit a Pack v13 unified CAS store using an explicit logical partition layout
+    /// and deterministic frame codec (`Zstd`, `Lz4`, or `Raw`).
+    pub fn cook_partitioned<F>(
+        self,
+        install: &Install,
+        digest: [u8; 32],
+        codec: Codec,
+        build_layout: F,
+    ) -> Result<Cooked>
+    where
+        F: FnOnce(&Writer) -> Result<PartitionLayout>,
+    {
+        let identity = self.identity_with_codec(install, digest, codec);
+        let (writer, missing) = self.populate_writer(install, identity)?;
+        let layout = build_layout(&writer)?;
+        let store =
+            writer.finish_partitioned(layout, |raw| super::codec::encode_frame(codec, raw))?;
+        Ok(Cooked {
+            identity,
+            store,
+            missing,
+        })
+    }
+
+    fn populate_writer(
+        mut self,
+        install: &Install,
+        identity: Identity,
+    ) -> Result<(Writer, Vec<String>)> {
         let mut writer = Writer::new(identity, 8 << 20)?;
         let mut missing = Vec::new();
+        if let Some(boot_desc) = self.boot_descriptor.take() {
+            writer.insert(Link::boot_descriptor(), &boot_desc)?;
+        }
+        if let Some(match_desc) = self.match_descriptor.take() {
+            writer.insert(Link::match_descriptor(), &match_desc)?;
+        }
         for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
             writer.insert(key, &appearance)?;
         }
@@ -355,11 +443,7 @@ impl Plan {
                     source: Box::new(source),
                 })?;
         }
-        Ok(Cooked {
-            identity,
-            bytes: writer.finish()?,
-            missing,
-        })
+        Ok((writer, missing))
     }
 
     /// Run the real importers and typed validation without retaining a full
@@ -407,7 +491,7 @@ impl Plan {
             Task::Map(key) => writer.insert(
                 key,
                 &SourceMap {
-                    bytes: install.read(&job.path)?,
+                    bytes: install.read(&job.path)?.into(),
                 },
             ),
             Task::World(key) => writer.insert(key, &self.place_world(install, &job.path)?),
@@ -419,7 +503,7 @@ impl Plan {
             Task::Snapshot(key) => writer.insert(
                 key,
                 &SourceSnapshot {
-                    bytes: install.read(&job.path)?,
+                    bytes: install.read(&job.path)?.into(),
                 },
             ),
             Task::Addon(key, ref clip) => writer.insert(key, clip),
@@ -427,26 +511,26 @@ impl Plan {
             Task::Sound(key) => writer.insert(
                 key,
                 &SourceSound {
-                    bytes: install.read(&job.path)?,
+                    bytes: install.read(&job.path)?.into(),
                 },
             ),
             Task::Particle(key) => writer.insert(
                 key,
                 &SourceParticle {
-                    bytes: install.read(&job.path)?,
+                    bytes: install.read(&job.path)?.into(),
                 },
             ),
             Task::Panorama(key) => writer.insert(
                 key,
                 &SourcePanorama {
-                    bytes: install.read(&job.path)?,
+                    bytes: install.read(&job.path)?.into(),
                 },
             ),
             Task::PanoramaBytes(key, ref payload) => writer.insert(key, payload),
             Task::Original(key) => writer.insert(
                 key,
                 &SourceModel {
-                    bytes: install.read(&job.path)?,
+                    bytes: install.read(&job.path)?.into(),
                 },
             ),
             Task::Model {

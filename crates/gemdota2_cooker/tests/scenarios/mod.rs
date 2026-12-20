@@ -50,6 +50,7 @@ fn build_7029_has_the_model_archive_and_embedded_blocks() {
     assert!(install.read("../steam.inf").is_err());
 }
 mod coverage;
+mod pack_budgets;
 mod roster_audit;
 mod sound;
 mod world;

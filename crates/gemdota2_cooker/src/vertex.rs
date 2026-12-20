@@ -2,7 +2,10 @@
 //! model exporter converts to glTF coordinates and selects one LOD.
 use super::fields::{fixed, wide};
 use crate::{Error, Result};
-use gemdota2_assets::model::{Attribute, Binding, Positions, VertexBuffer, Weights};
+use gemdota2_assets::{
+    BulkSlice,
+    model::{Attribute, Binding, Positions, VertexBuffer, Weights},
+};
 use heatel::{
     Budget,
     vbib::{Buffer, Field},
@@ -16,14 +19,12 @@ pub(super) fn vertices(
     weight_count: usize,
     budget: &mut Budget,
 ) -> Result<VertexBuffer> {
-    let mut vertices = VertexBuffer {
-        positions: Positions::Compact(vec![]),
-        normals: vec![],
-        tangents: vec![],
-        attributes: vec![],
-        skin: vec![],
-        secondary: vec![],
-    };
+    let mut positions = Positions::Compact(BulkSlice::empty());
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
+    let mut attributes: Vec<Attribute> = Vec::new();
+    let mut skin: Vec<Weights> = Vec::new();
+    let mut secondary: Vec<Weights> = Vec::new();
     let mut joints = None;
     let mut weights = None;
     for &(index, offset) in streams {
@@ -45,37 +46,42 @@ pub(super) fn vertices(
                         .any(|p| p[..3].iter().any(|v| !(-32768.0..32768.0).contains(v)))
                     {
                         budget.charge_slots::<[i64; 3]>(values.len())?;
-                        vertices.positions = Positions::Wide(
+                        positions = Positions::Wide(
                             values
                                 .iter()
                                 .map(|&[x, y, z, _]| Ok([wide(x, 16)?, wide(y, 16)?, wide(z, 16)?]))
-                                .collect::<Result<_>>()?,
+                                .collect::<Result<Vec<_>>>()?
+                                .into(),
                         );
                     } else {
-                        vertices.positions = Positions::Compact(
+                        positions = Positions::Compact(
                             values
                                 .iter()
                                 .map(|&[x, y, z, _]| super::fields::position([x, y, z]))
-                                .collect::<Result<_>>()?,
+                                .collect::<Result<Vec<_>>>()?
+                                .into(),
                         );
                     }
                 }
                 "NORMAL" => {
-                    let (normals, tangents) = buffer.normals_tangents(field)?;
-                    vertices.normals = normals.into_iter().skip(skip).collect();
-                    if let Some(tangents) = tangents {
-                        vertices.tangents = tangents.into_iter().skip(skip).collect();
+                    let (nrm, tan) = buffer.normals_tangents(field)?;
+                    normals = nrm.into_iter().skip(skip).collect();
+                    if let Some(tan) = tan {
+                        tangents = tan.into_iter().skip(skip).collect();
                     }
                 }
-                "TANGENT" => {
-                    vertices.tangents = buffer.floats(field)?.into_iter().skip(skip).collect()
-                }
+                "TANGENT" => tangents = buffer.floats(field)?.into_iter().skip(skip).collect(),
                 "BLENDINDICES" => joints = Some((buffer, field, skip)),
                 "BLENDWEIGHT" | "BLENDWEIGHTS" => weights = Some((buffer, field, skip)),
-                _ => vertices.attributes.push(Attribute {
+                _ => attributes.push(Attribute {
                     semantic: field.semantic.clone(),
                     index: field.index,
-                    values: buffer.floats(field)?.into_iter().skip(skip).collect(),
+                    values: buffer
+                        .floats(field)?
+                        .into_iter()
+                        .skip(skip)
+                        .collect::<Vec<_>>()
+                        .into(),
                 }),
             }
         }
@@ -83,9 +89,24 @@ pub(super) fn vertices(
     if weight_count != 0
         && let Some(indices) = joints
     {
-        apply_skin(&mut vertices, bindings, indices, weights, weight_count)?;
+        apply_skin(
+            positions.len(),
+            &mut skin,
+            &mut secondary,
+            bindings,
+            indices,
+            weights,
+            weight_count,
+        )?;
     }
-    Ok(vertices)
+    Ok(VertexBuffer {
+        positions,
+        normals: normals.into(),
+        tangents: tangents.into(),
+        attributes,
+        skin: skin.into(),
+        secondary: secondary.into(),
+    })
 }
 
 type Column<'a> = (&'a Buffer, &'a Field, usize);
@@ -120,14 +141,15 @@ fn read8(
 }
 
 fn apply_skin(
-    vertices: &mut VertexBuffer,
+    n: usize,
+    skin: &mut Vec<Weights>,
+    secondary: &mut Vec<Weights>,
     bindings: &[Binding],
     indices: Column<'_>,
     weights: Option<Column<'_>>,
     count: usize,
 ) -> Result<()> {
     let (buffer, field, skip) = indices;
-    let n = vertices.positions.len();
     let wide = matches!(field.format, 12 | 4); // Source packs eight joints into four UINT16/SINT32 components.
     if count > 8
         || count > 4 && !wide
@@ -168,15 +190,15 @@ fn apply_skin(
         Some(_) => return Err(Error::Invalid("wide weights")),
         None => vec![std::array::from_fn(|i| u32::from(i < count)); n],
     };
-    vertices.skin.reserve(n);
+    skin.reserve(n);
     if wide {
-        vertices.secondary.reserve(n);
+        secondary.reserve(n);
     }
     for (joints, row) in joints.into_iter().zip(&mut values) {
         let [first, second] = normalize(bindings, joints, row)?;
-        vertices.skin.push(first);
+        skin.push(first);
         if wide {
-            vertices.secondary.push(second);
+            secondary.push(second);
         }
     }
     Ok(())

@@ -42,18 +42,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         plan.cook(&install, [0; 32])?
     };
     let built = cpu_ns()?;
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity)?;
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity)?;
     let mut assets = Assets::new(&pack, Epoch::new(1));
     for request in pack.requests(assets.epoch()) {
-        assets.publish(pack.decode(request, &cooked.bytes.shards[request.ordinal()])?)?;
+        assets.publish(pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)?)?;
     }
     let loaded = cpu_ns()?;
-    let stored = cooked.bytes.index.len() + cooked.bytes.shards.iter().map(Vec::len).sum::<usize>();
+    let stored = cooked.store.manifest.len()
+        + cooked
+            .store
+            .bundles
+            .iter()
+            .map(|b| b.bytes.len())
+            .sum::<usize>();
     println!(
-        "cook CPU {} ns, decode+publish CPU {} ns, {} shards, {stored} stored bytes, {} raw bytes, {:?}",
+        "cook CPU {} ns, decode+publish CPU {} ns, {} bundles, {stored} stored bytes, {} raw bytes, {:?}",
         built - start,
         loaded - built,
-        cooked.bytes.shards.len(),
+        cooked.store.bundles.len(),
         pack.raw_bytes(),
         assets.census()
     );

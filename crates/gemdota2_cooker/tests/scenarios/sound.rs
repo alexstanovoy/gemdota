@@ -24,12 +24,12 @@ fn legacy_paths_resolve_to_the_exact_compiled_sound_and_do_not_duplicate_shards(
             == Some("sounds/talentcontent/season_12/community_broadcasts/bts_1.mp3")
     }));
     let cooked = plan.cook(game, [0; 32]).unwrap();
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     for req in pack.requests(assets.epoch()) {
         assets
             .publish(
-                pack.decode(req, &cooked.bytes.shards[req.ordinal()])
+                pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();
@@ -38,7 +38,7 @@ fn legacy_paths_resolve_to_the_exact_compiled_sound_and_do_not_duplicate_shards(
         panic!("sound was not resolved")
     };
     assert_eq!(assets.census().ready, 1);
-    assert_eq!(clip.bytes, bytes);
+    assert_eq!(clip.bytes.as_slice(), bytes.as_slice());
     Sound::parse(&clip.bytes, &mut Budget::new(64 << 20)).unwrap();
 }
 
@@ -50,7 +50,7 @@ fn missing_waves_cannot_select_a_similar_recording() {
         .source_sound("sounds/teamfancontent/ti_2023/89511038_2.wav")
         .unwrap();
     let cooked = plan.cook(game, [0; 32]).unwrap();
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let assets = Assets::new(&pack, Epoch::new(1));
     assert!(matches!(
         assets.get(pack.key(key).unwrap()),
@@ -87,13 +87,13 @@ fn an_addon_wave_requires_its_explicit_event_bank() {
     );
     let link = plan.addon_sound(&root, bank, path).unwrap().unwrap();
     let cooked = plan.cook(game, [0; 32]).unwrap();
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(2));
     let key = pack.key(link).unwrap();
     let req = pack.request(key, assets.epoch()).unwrap();
     assets
         .publish(
-            pack.decode(req, &cooked.bytes.shards[req.ordinal()])
+            pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
                 .unwrap(),
         )
         .unwrap();
@@ -101,8 +101,10 @@ fn an_addon_wave_requires_its_explicit_event_bank() {
         panic!("missing verified addon wave");
     };
     assert_eq!(
-        wave.bytes,
-        std::fs::read(root.join("conquest/sounds/capture_point_channel.vsnd_c")).unwrap()
+        wave.bytes.as_slice(),
+        std::fs::read(root.join("conquest/sounds/capture_point_channel.vsnd_c"))
+            .unwrap()
+            .as_slice()
     );
 }
 

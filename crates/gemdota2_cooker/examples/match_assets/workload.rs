@@ -1,9 +1,9 @@
 //! Offline replay-based memory and delivery probe. Roots are fixture inputs,
 //! not client activation rules. No assets are served from the repository.
 use gemdota2_assets::{
-    Kind, Tier,
+    Kind, Pack, Tier,
     texture::Class,
-    web::{Budget, Manifest},
+    web::{Budget, check_pack_budget},
 };
 use gemdota2_cooker::{Catalog, Cosmetics, Install, Plan};
 use heatel::{
@@ -211,14 +211,14 @@ fn boot(game: &Install, tier: Tier) -> Result<Plan> {
 
 fn inspect(inputs: &Inputs) -> Result<()> {
     let cooked = boot(&inputs.game, Tier::Bc)?.cook(&inputs.game, [0; 32])?;
-    let manifest = cooked.bytes.write_web(cooked.identity, std::io::sink())?;
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity)?;
     println!(
-        "boot {} bytes, {} shards, missing {:?}",
-        manifest.byte_len(),
-        cooked.bytes.shards.len(),
+        "boot {} bytes, {} bundles, missing {:?}",
+        pack.stored_bytes(),
+        cooked.store.bundles.len(),
         cooked.missing
     );
-    Manifest::decode(&manifest.encode(), cooked.identity, Budget::FIRST_FRAME)?;
+    check_pack_budget(&pack, Budget::FIRST_FRAME)?;
     let audit = inputs.plan(Tier::Bc)?.audit(&inputs.game);
     let mut misses = 0;
     let mut roots = 0;

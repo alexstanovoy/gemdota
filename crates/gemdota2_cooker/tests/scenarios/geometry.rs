@@ -13,13 +13,13 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
     let link = plan.model(path, Class::Hero).unwrap();
     let cooked = plan.cook(install, [0; 32]).unwrap();
     assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(9));
     let key = pack.key(link).unwrap();
     for request in pack.closure(key, assets.epoch()).unwrap() {
         assets
             .publish(
-                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();
@@ -41,7 +41,10 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
     ) else {
         panic!("missing model source");
     };
-    assert_eq!(source.bytes, install.read(&format!("{path}_c")).unwrap());
+    assert_eq!(
+        source.bytes.as_slice(),
+        install.read(&format!("{path}_c")).unwrap().as_slice()
+    );
     let resource = Resource::parse(&source.bytes).unwrap();
     let rig = ModelRig::read(&resource).unwrap();
     assert_eq!(model.bones.len(), rig.bones.len());
@@ -62,7 +65,7 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
         let mesh = active.next().unwrap();
         assert_eq!(mesh.name, native.name);
         for (call, expected) in mesh.primitives.iter().zip(&native.primitives) {
-            assert_eq!(call.indices, expected.indices);
+            assert_eq!(call.indices.as_slice(), expected.indices.as_slice());
             assert!(matches!(
                 assets.surface(&pack, pack.key(call.material).unwrap()),
                 AssetState::Ready(_)
@@ -200,13 +203,13 @@ fn off_map_effect_models_retain_the_full_mesh_before_world_scaling() {
         let mut plan = Plan::new(Tier::Bc, 0);
         let link = plan.model(path, Class::World).unwrap();
         let cooked = plan.cook(game, [0; 32]).unwrap();
-        let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+        let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
         let mut assets = Assets::new(&pack, Epoch::new(8));
         let key = pack.key(link).unwrap();
         let req = pack.request(key, assets.epoch()).unwrap();
         assets
             .publish(
-                pack.decode(req, &cooked.bytes.shards[req.ordinal()])
+                pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();

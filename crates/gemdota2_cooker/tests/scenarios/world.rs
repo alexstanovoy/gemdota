@@ -114,7 +114,7 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     writer.insert(link, &probe).unwrap();
     let encoded = writer.finish().unwrap();
     let pack = gemdota2_assets::Pack::open(
-        &encoded.index,
+        &encoded.manifest,
         gemdota2_assets::Identity::new(
             gemdota2_cooker::COOK_FINGERPRINT,
             [1; 32],
@@ -125,7 +125,9 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     .unwrap();
     let mut assets = gemdota2_assets::Assets::new(&pack, gemdota2_assets::Epoch::new(1));
     for req in pack.requests(assets.epoch()) {
-        let comp = pack.decode(req, &encoded.shards[req.ordinal()]).unwrap();
+        let comp = pack
+            .decode(req, &encoded.bundles[req.ordinal()].bytes)
+            .unwrap();
         assets.publish(comp).unwrap();
     }
     let key = pack.key(link).unwrap();
@@ -283,13 +285,12 @@ fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
     options.include_particles = false;
     let report = cook_pack(&options).expect("cook scoped demo pack");
     let minimap_link = report
-        .descriptor
-        .hud_art
+        .match_descriptor
         .minimap
         .expect("demo pack must cook authentic hero_demo_main minimap overview");
     let frame = report
-        .descriptor
-        .map_assets(None)
+        .boot_descriptor
+        .map_assets(None, report.match_descriptor.minimap)
         .and_then(|m| m.map_frame)
         .expect("demo map frame");
     // hero_demo_main.txt: pos_x=-5312, pos_y=4448, scale=8.688 -> source width/height ~8896
@@ -308,11 +309,8 @@ fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
         panic!("clear temp dir: {err}");
     }
     let cache = Cache::new(&dir);
-    cache
-        .store(report.cooked.identity, &report.cooked.bytes)
-        .unwrap();
-    cache.store_descriptor(&report.descriptor).unwrap();
-    let (desc, pack) = cache.open_descriptor().unwrap();
+    cache.store_encoded(&report.cooked.store).unwrap();
+    let pack = cache.open_current().unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     let key = pack.key(minimap_link).expect("demo minimap key");
     for r in pack.requests(assets.epoch()) {
@@ -327,12 +325,15 @@ fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
         w >= 256 && h >= 256,
         "demo minimap texture too small: {w}x{h}"
     );
-    assert_eq!(desc.hud_art.minimap, Some(minimap_link));
+    let match_desc = assets
+        .match_descriptor(&pack)
+        .expect("match descriptor resident");
+    assert_eq!(match_desc.minimap, Some(minimap_link));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn pack_v8_cooked_fields_roundtrip() {
+fn pack_v13_cooked_fields_roundtrip() {
     use gemdota2_assets::{AssetState, Assets, Cache, Epoch, MapFrame, ShopTab};
     use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice, cook_pack};
     let dota_dir = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
@@ -349,10 +350,12 @@ fn pack_v8_cooked_fields_roundtrip() {
     options.include_all_units = false;
     options.include_audio = false;
     options.include_particles = false;
-    let report = cook_pack(&options).expect("cook scoped Pack v8");
+    let report = cook_pack(&options).expect("cook scoped Pack v13");
 
-    let dir =
-        std::env::temp_dir().join(format!("gemdota2_pack_v8_roundtrip_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "gemdota2_pack_v13_roundtrip_{}",
+        std::process::id()
+    ));
     if let Err(err) = std::fs::remove_dir_all(&dir)
         && err.kind() != std::io::ErrorKind::NotFound
     {
@@ -360,29 +363,32 @@ fn pack_v8_cooked_fields_roundtrip() {
     }
     let cache = Cache::new(&dir);
     cache
-        .store(report.cooked.identity, &report.cooked.bytes)
-        .expect("store pack v8");
-    cache
-        .store_descriptor(&report.descriptor)
-        .expect("store descriptor v2");
-    let (desc, pack) = cache
-        .open_descriptor()
-        .expect("open pack v8 + descriptor v2");
+        .store_encoded(&report.cooked.store)
+        .expect("store pack v13");
+    let pack = cache.open_current().expect("open pack v13");
 
     let mut assets = Assets::new(&pack, Epoch::new(1));
     for req in pack.requests(assets.epoch()) {
-        let comp = cache.load(&pack, req).expect("load shard");
-        assets.publish(comp).expect("publish shard");
+        let comp = cache.load(&pack, req).expect("load bundle");
+        assets.publish(comp).expect("publish bundle");
     }
+    let boot_desc = assets
+        .boot_descriptor(&pack)
+        .expect("boot descriptor resident");
+    let match_desc = assets
+        .match_descriptor(&pack)
+        .expect("match descriptor resident");
 
-    // 1. MapFrame cooked identically in Descriptor & World.
+    // 1. MapFrame cooked identically in BootDescriptor & World.
     let expected_frame = MapFrame {
         sim_offset: [9216, 9216],
         world_bounds: [-256, -256, 18944, 18944],
         fog_bounds: [-256, -256, 18944, 18944],
         minimap_bounds: [-256, -256, 18944, 18944],
     };
-    let primary_map = desc.map_assets(None).expect("primary map assets");
+    let primary_map = boot_desc
+        .map_assets(None, match_desc.minimap)
+        .expect("primary map assets");
     assert_eq!(primary_map.map_frame, Some(expected_frame));
     let world_link = primary_map.world;
     let AssetState::Ready(world) = assets.get(pack.key(world_link).expect("world key")) else {
@@ -438,40 +444,44 @@ fn pack_v8_cooked_fields_roundtrip() {
 
     // 4. ShopCatalog (categories, tabs, ItemIds).
     assert!(
-        desc.shop_catalog
+        match_desc
+            .shop_catalog
             .categories
             .iter()
             .any(|c| c.tab == ShopTab::Basic)
     );
     assert!(
-        desc.shop_catalog
+        match_desc
+            .shop_catalog
             .categories
             .iter()
             .any(|c| c.tab == ShopTab::Upgrades)
     );
     assert!(
-        desc.shop_catalog
+        match_desc
+            .shop_catalog
             .categories
             .iter()
             .flat_map(|c| &c.items)
             .any(|i| i.key == "item_sheepstick" && i.item_id == 260)
     );
     assert!(
-        desc.shop_catalog
+        match_desc
+            .shop_catalog
             .categories
             .iter()
             .flat_map(|c| &c.items)
             .any(|i| i.key == "item_tpscroll")
     );
 
-    // 5. HudArt index (minimap, heroes, abilities, items all resident in pack).
-    let minimap_link = desc.hud_art.minimap.expect("cooked minimap link");
+    // 5. Split HUD art (minimap, hero portraits in boot, abilities/items in match_core).
+    let minimap_link = match_desc.minimap.expect("cooked minimap link");
     assert!(matches!(
         assets.get(pack.key(minimap_link).expect("minimap key")),
         AssetState::Ready(_)
     ));
-    assert!(desc.hud_art.heroes.len() >= 2);
-    for h in &desc.hud_art.heroes {
+    assert!(boot_desc.hero_art.len() >= 2);
+    for h in &boot_desc.hero_art {
         for link in [h.portrait, h.selection_portrait, h.minimap_icon]
             .into_iter()
             .flatten()
@@ -482,14 +492,14 @@ fn pack_v8_cooked_fields_roundtrip() {
             ));
         }
     }
-    assert!(!desc.hud_art.abilities.is_empty());
-    assert!(!desc.hud_art.items.is_empty());
+    assert!(!match_desc.ability_icons.is_empty());
+    assert!(!match_desc.item_icons.is_empty());
 
     // 6. DefaultKeymap (cfg/dotakeys.lst templates + derived bindings).
-    assert_eq!(desc.default_keymap.default_template, "ARROW");
-    let arrow = desc
+    assert_eq!(boot_desc.default_keymap.default_template, "ARROW");
+    let arrow = boot_desc
         .default_keymap
-        .template(&desc.default_keymap.default_template)
+        .template(&boot_desc.default_keymap.default_template)
         .expect("default ARROW template");
     assert!(
         arrow
@@ -503,16 +513,17 @@ fn pack_v8_cooked_fields_roundtrip() {
             .iter()
             .any(|b| b.chord == "ALT+Q" && b.action == "AbilityPrimary1AutoCast")
     );
-    assert!(desc.default_keymap.template("WASD").is_some());
+    assert!(boot_desc.default_keymap.template("WASD").is_some());
 
     // 7. AbilitySpecials (including TP Scroll tooltip_channel_time & hero abilities).
-    let tp_channel = desc
+    let tp_channel = match_desc
         .ability_specials
         .value("item_tpscroll", "tooltip_channel_time")
         .expect("item_tpscroll tooltip_channel_time cooked");
     assert_eq!(tp_channel, &["3".to_owned()]);
     assert!(
-        desc.ability_specials
+        match_desc
+            .ability_specials
             .get("axe_berserkers_call")
             .is_some_and(|v| !v.is_empty())
     );

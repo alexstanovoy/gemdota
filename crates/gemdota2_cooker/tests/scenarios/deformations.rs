@@ -9,13 +9,13 @@ fn pudge_sparse_face_and_cloth_match_the_original_blocks_after_loading() {
     let path = "models/heroes/pudge/pudge.vmdl";
     let link = plan.model(path, Class::Hero).unwrap();
     let cooked = plan.cook(install, [0; 32]).unwrap();
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     let key = pack.key(link).unwrap();
     for req in pack.closure(key, assets.epoch()).unwrap() {
         assets
             .publish(
-                pack.decode(req, &cooked.bytes.shards[req.ordinal()])
+                pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();

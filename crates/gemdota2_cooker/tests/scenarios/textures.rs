@@ -16,7 +16,7 @@ fn original_blocks_and_mips_survive_budgeted_uploads() {
     let texture = texture(&source, Tier::Bc, Class::Hero, Role::Colour, 0).unwrap();
     assert_eq!(texture.format(), Format::Bc1);
     assert_eq!(texture.extent(), [512, 256]);
-    assert_eq!(texture.levels().len(), 7);
+    assert_eq!(texture.mip_count(), 7);
     let mut upload = texture.upload();
     let mut actual = Vec::new();
     while !upload.done() {
@@ -57,12 +57,14 @@ fn mobile_tiers_preserve_colour_alpha_and_normal_channels() {
         assert_eq!(bc.extent(), [128, 64]);
         let mut reference = vec![0; 128 * 64];
         match role {
-            Role::Colour => texture2ddecoder::decode_bc1a(&bc.levels()[0], 128, 64, &mut reference),
-            _ => texture2ddecoder::decode_bc3(&bc.levels()[0], 128, 64, &mut reference),
+            Role::Colour => {
+                texture2ddecoder::decode_bc1a(bc.level(0).unwrap(), 128, 64, &mut reference)
+            }
+            _ => texture2ddecoder::decode_bc3(bc.level(0).unwrap(), 128, 64, &mut reference),
         }
         .unwrap();
         // Determine opacity independently from all retained source mips.
-        let opaque = bc.levels().iter().enumerate().all(|(i, bytes)| {
+        let opaque = bc.levels_iter().enumerate().all(|(i, bytes)| {
             let [w, h] = bc.extent().map(|v| ((v >> i).max(1)) as usize);
             let mut pixels = vec![0; w * h];
             if role == Role::Colour {
@@ -86,23 +88,15 @@ fn mobile_tiers_preserve_colour_alpha_and_normal_channels() {
             assert_eq!(mobile.format(), format);
             assert_eq!(mobile.packing(), bc.packing());
             assert_eq!(mobile.srgb(), bc.srgb());
-            assert_eq!(mobile.levels().len(), 5);
+            assert_eq!(mobile.mip_count(), 5);
             let [w, h] = mobile.storage().map(|x| x as usize);
             let mut packed = vec![0; w * h];
             let block = format.block() as usize;
+            let mip0 = mobile.level(0).unwrap();
             match tier {
-                Tier::Astc => texture2ddecoder::decode_astc(
-                    &mobile.levels()[0],
-                    w,
-                    h,
-                    block,
-                    block,
-                    &mut packed,
-                ),
-                _ if opaque => {
-                    texture2ddecoder::decode_etc2_rgb(&mobile.levels()[0], w, h, &mut packed)
-                }
-                _ => texture2ddecoder::decode_etc2_rgba8(&mobile.levels()[0], w, h, &mut packed),
+                Tier::Astc => texture2ddecoder::decode_astc(mip0, w, h, block, block, &mut packed),
+                _ if opaque => texture2ddecoder::decode_etc2_rgb(mip0, w, h, &mut packed),
+                _ => texture2ddecoder::decode_etc2_rgba8(mip0, w, h, &mut packed),
             }
             .unwrap();
             let mut errors = [0u64; 4];

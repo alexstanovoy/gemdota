@@ -1,5 +1,8 @@
 use dotaoss_proto::UnitTemplateId;
-use gemdota2_assets::{AssetState, Assets, Cache, Descriptor, Epoch, Pack, Tier, texture::Class};
+use gemdota2_assets::{
+    AssetState, Assets, BootDescriptor, Cache, EncodedBundle, Epoch, MatchDescriptor, Pack, Tier,
+    texture::Class,
+};
 use gemdota2_cooker::{
     CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits,
     cook_cache_key_hex, cook_pack, model,
@@ -170,7 +173,13 @@ fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_ico
 
 fn open_or_cook_audit_pack(
     opts: &CookOptions,
-) -> (Descriptor, Pack, Option<Cache>, Option<Vec<Vec<u8>>>) {
+) -> (
+    BootDescriptor,
+    MatchDescriptor,
+    Pack,
+    Option<Cache>,
+    Option<Vec<EncodedBundle>>,
+) {
     if let Some(cache_root) = std::env::var_os("GEMDOTA_PACK_CACHE").filter(|v| !v.is_empty())
         && let Ok(key_hex) = cook_cache_key_hex(opts)
     {
@@ -178,8 +187,33 @@ fn open_or_cook_audit_pack(
         let ready = entry_dir.join(".ready");
         if ready.is_file() {
             let cache = Cache::new(&entry_dir);
-            if let Ok((desc, pack)) = cache.open_descriptor() {
-                return (desc, pack, Some(cache), None);
+            if let Ok(pack) = cache.open_current() {
+                let mut assets = Assets::new(&pack, Epoch::new(1));
+                let mut ok = true;
+                for key_opt in [
+                    pack.boot_descriptor_key()
+                        .map(|k| pack.request(k, assets.epoch())),
+                    pack.match_descriptor_key()
+                        .map(|k| pack.request(k, assets.epoch())),
+                ] {
+                    if let Some(Some(req)) = key_opt {
+                        if let Ok(comp) = cache.load(&pack, req) {
+                            if assets.publish(comp).is_err() {
+                                ok = false;
+                            }
+                        } else {
+                            ok = false;
+                        }
+                    }
+                }
+                if ok
+                    && let (Some(bd), Some(md)) = (
+                        assets.boot_descriptor(&pack),
+                        assets.match_descriptor(&pack),
+                    )
+                {
+                    return (bd.clone(), md.clone(), pack, Some(cache), None);
+                }
             }
         }
         let report = cook_pack(opts).expect("cook_pack for all 128 heroes");
@@ -189,10 +223,7 @@ fn open_or_cook_audit_pack(
         drop(fs::remove_dir_all(&tmp_dir));
         if fs::create_dir_all(&tmp_dir).is_ok() {
             let tmp_cache = Cache::new(&tmp_dir);
-            if tmp_cache
-                .store(report.cooked.identity, &report.cooked.bytes)
-                .is_ok()
-                && tmp_cache.store_descriptor(&report.descriptor).is_ok()
+            if tmp_cache.store_encoded(&report.cooked.store).is_ok()
                 && fs::write(tmp_dir.join(".ready"), format!("{key_hex}\n")).is_ok()
             {
                 drop(fs::rename(&tmp_dir, &entry_dir));
@@ -200,21 +231,24 @@ fn open_or_cook_audit_pack(
             drop(fs::remove_dir_all(&tmp_dir));
         }
         let pack =
-            Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open pack");
+            Pack::open(&report.cooked.store.manifest, report.cooked.identity).expect("open pack");
         return (
-            report.descriptor,
+            report.boot_descriptor,
+            report.match_descriptor,
             pack,
             None,
-            Some(report.cooked.bytes.shards),
+            Some(report.cooked.store.bundles),
         );
     }
     let report = cook_pack(opts).expect("cook_pack for all 128 heroes");
-    let pack = Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open pack");
+    let pack =
+        Pack::open(&report.cooked.store.manifest, report.cooked.identity).expect("open pack");
     (
-        report.descriptor,
+        report.boot_descriptor,
+        report.match_descriptor,
         pack,
         None,
-        Some(report.cooked.bytes.shards),
+        Some(report.cooked.store.bundles),
     )
 }
 
@@ -255,13 +289,13 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     opts.include_particles = true;
     opts.include_audio = true;
 
-    let (descriptor, pack, cache, mem_shards) = open_or_cook_audit_pack(&opts);
+    let (boot_desc, match_desc, pack, cache, mem_bundles) = open_or_cook_audit_pack(&opts);
     assert_eq!(
-        descriptor.hud_art.heroes.len(),
+        boot_desc.hero_art.len(),
         128,
-        "expected all 128 heroes in HudArt"
+        "expected all 128 heroes in BootDescriptor::hero_art"
     );
-    for h in &descriptor.hud_art.heroes {
+    for h in &boot_desc.hero_art {
         assert!(
             h.portrait.is_some() && h.selection_portrait.is_some() && h.minimap_icon.is_some(),
             "incomplete hero HUD icons for HeroId({})",
@@ -270,7 +304,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     }
 
     let kits = all_hero_kits();
-    let icon_ids: BTreeSet<u16> = descriptor.hud_art.abilities.iter().map(|a| a.id).collect();
+    let icon_ids: BTreeSet<u16> = match_desc.ability_icons.iter().map(|a| a.id).collect();
     let mut missing_hero_ability_icons = Vec::new();
     let mut ability_owner: BTreeMap<&str, &str> = BTreeMap::new();
     for kit in &kits {
@@ -309,7 +343,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     };
     let mut particles_by_ability: BTreeMap<&str, &str> = BTreeMap::new();
     let mut bad_bindings = Vec::new();
-    for b in &descriptor.ability_particles {
+    for b in &match_desc.ability_particles {
         particles_by_ability.insert(b.ability.as_str(), b.path.as_str());
         let owner = owner_of(&b.ability);
         if owner.is_none() && !b.path.starts_with("particles/neutral_fx/") {
@@ -403,17 +437,19 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
 
     // Verify SoundBank decodes cleanly with exact Dota 7029 hero attack/death/cast counts.
     let mut assets = Assets::new(&pack, Epoch::new(1));
-    let bank_link = descriptor.sound_bank.expect("cooked SoundBank must exist");
+    let bank_link = boot_desc.sound_bank.expect("cooked SoundBank must exist");
     let bank_key = pack.key(bank_link).expect("bank key");
     let req = pack.request(bank_key, assets.epoch()).expect("bank req");
-    let completion = match (&cache, &mem_shards) {
-        (Some(c), _) => c.load(&pack, req).expect("load cached SoundBank shard"),
-        (_, Some(shards)) => pack
-            .decode(req, &shards[req.ordinal()])
-            .expect("decode SoundBank shard"),
+    let completion = match (&cache, &mem_bundles) {
+        (Some(c), _) => c.load(&pack, req).expect("load cached SoundBank bundle"),
+        (_, Some(bundles)) => pack
+            .decode(req, &bundles[req.ordinal()].bytes)
+            .expect("decode SoundBank bundle"),
         _ => unreachable!(),
     };
-    assets.publish(completion).expect("publish SoundBank shard");
+    assets
+        .publish(completion)
+        .expect("publish SoundBank bundle");
     let AssetState::Ready(bank_blob) = assets.get(bank_key) else {
         panic!("SoundBank not ready");
     };
@@ -456,8 +492,8 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     );
     println!(
         "128-hero cook_pack OK: heroes=128, ability_icons={}, ability_particles={} (128/128 heroes), sound_bank(cast_abilities={}, attack_heroes=126/128 [missing={missing_attack:?}], death_heroes=96/128, clips={})",
-        descriptor.hud_art.abilities.len(),
-        descriptor.ability_particles.len(),
+        match_desc.ability_icons.len(),
+        match_desc.ability_particles.len(),
         bank.bound_abilities.len(),
         bank.catalog.clips().len(),
     );

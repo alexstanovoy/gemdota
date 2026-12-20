@@ -109,12 +109,15 @@ fn default_weapons_styles_and_personas_follow_the_item_registry() {
     let root = plan.appearance(void).unwrap();
     let cook = plan.cook(install, [1; 32]).unwrap();
     assert!(cook.missing.is_empty(), "{:?}", cook.missing);
-    let pack = Pack::open(&cook.bytes.index, cook.identity).unwrap();
+    let pack = Pack::open(&cook.store.manifest, cook.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     let key = pack.key(root).unwrap();
     for req in pack.closure(key, assets.epoch()).unwrap() {
         assets
-            .publish(pack.decode(req, &cook.bytes.shards[req.ordinal()]).unwrap())
+            .publish(
+                pack.decode(req, &cook.store.bundles[req.ordinal()].bytes)
+                    .unwrap(),
+            )
             .unwrap();
     }
     let AssetState::Ready(appearance) = assets.get(key) else {

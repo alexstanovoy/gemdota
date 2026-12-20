@@ -21,11 +21,13 @@ gemdota2_wire.workspace = true
 heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "physics", "shader", "locate"] }
 heatel_dota.workspace = true
 libm.workspace = true
+lz4_flex = { workspace = true, features = ["std", "safe-decode", "checked-decode", "safe-encode"] }
 png.workspace = true
 resvg.workspace = true
 ruzstd = { workspace = true, features = ["std"] }
 texture2ddecoder.workspace = true
 thiserror = { workspace = true, features = ["std"] }
+zstd.workspace = true
 zune-jpeg = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

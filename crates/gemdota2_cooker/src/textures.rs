@@ -618,7 +618,7 @@ mod tests {
                 .unwrap();
             if alpha == 255 {
                 assert_eq!(image.format(), Format::Etc2Rgb);
-                assert_eq!(image.levels()[0], colour);
+                assert_eq!(image.level(0), Some(colour.as_slice()));
                 assert_eq!(image.gpu_bytes(), 16);
             } else {
                 assert_eq!(image.format(), Format::Etc2Rgba);

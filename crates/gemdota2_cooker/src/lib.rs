@@ -9,6 +9,7 @@ mod catalog;
 mod cc;
 mod chunks;
 pub mod closure;
+pub mod codec;
 mod cosmetics;
 mod coverage;
 mod deform;
@@ -22,6 +23,7 @@ mod mesh;
 mod models;
 mod panorama;
 mod particle;
+pub mod partition;
 mod plan;
 mod scoped;
 mod sound;
@@ -29,7 +31,9 @@ mod textures;
 mod vertex;
 mod world;
 
-pub use cache::{cook_cache_key, cook_cache_key_hex, cook_cache_key_with};
+pub use cache::{
+    cook_abi_hex, cook_abi_key, cook_cache_key, cook_cache_key_hex, cook_cache_key_with,
+};
 pub use catalog::{Catalog, UnitTemplate};
 pub use closure::PanoramaClosure;
 pub use cosmetics::Cosmetics;
@@ -39,6 +43,7 @@ pub use hud::{
 };
 pub use install::{Install, install_digest, mount_digest};
 pub use models::model;
+pub use partition::{BucketStats, PartitionAudit, audit_partition};
 pub use plan::{Audit, Cooked, Plan};
 pub use scoped::{
     CookOptions, CookReport, HeroKit, HeroSelection, MapChoice, ReplaySummary,

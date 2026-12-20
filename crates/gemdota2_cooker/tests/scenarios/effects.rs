@@ -20,12 +20,12 @@ fn installed_ability_roots_include_every_referenced_definition_and_sheet() {
     }
     let cooked = plan.cook(install, [1; 32]).unwrap();
     assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
-    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     for request in pack.requests(assets.epoch()) {
         assets
             .publish(
-                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                pack.decode(request, &cooked.store.bundles[request.ordinal()].bytes)
                     .unwrap(),
             )
             .unwrap();
@@ -38,7 +38,10 @@ fn installed_ability_roots_include_every_referenced_definition_and_sheet() {
         let AssetState::Ready(source) = assets.get(pack.key(files.root).unwrap()) else {
             panic!("missing definition")
         };
-        assert_eq!(source.bytes, install.read(&format!("{path}_c")).unwrap());
+        assert_eq!(
+            source.bytes.as_slice(),
+            install.read(&format!("{path}_c")).unwrap().as_slice()
+        );
         for &child in &files.systems {
             let AssetState::Ready(source) = assets.get(pack.key(child).unwrap()) else {
                 panic!("missing child")
