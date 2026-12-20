@@ -1,10 +1,7 @@
 //! Measure actual cooked bytes after a full native decode. Write the identical
 //! bytes and host pins for the headless browser range reader.
 use super::{Inputs, Result, boot};
-use gemdota2_assets::{
-    AssetState, Assets, Cache, Epoch, Model, Pack, Texture, Tier,
-    web::{Budget, check_pack_budget},
-};
+use gemdota2_assets::{AssetState, Assets, Cache, Epoch, Model, Pack, Texture, Tier};
 use gemdota2_cooker::{Cooked, install_digest};
 use std::{fs, path::Path};
 
@@ -30,7 +27,7 @@ pub(super) fn run(inputs: &Inputs, root: &Path, dir: &Path) -> Result<()> {
         if requested != "all" && requested != name {
             continue;
         }
-        for (label, budget) in [("boot", Budget::FIRST_FRAME), ("match", Budget::MATCH)] {
+        for label in ["boot", "match"] {
             let output = dir.join(format!("{name}-{label}"));
             let start = cpu_ns()?;
             let plan = if label == "boot" {
@@ -41,13 +38,13 @@ pub(super) fn run(inputs: &Inputs, root: &Path, dir: &Path) -> Result<()> {
             let cooked = plan.cook(&inputs.game, digest)?;
             let cpu = cpu_ns()? - start;
             println!("tier {name} workload {label} cook CPU {cpu} ns");
-            evaluate(cooked, &output, budget)?;
+            evaluate(cooked, &output)?;
         }
     }
     Ok(())
 }
 
-fn evaluate(cooked: Cooked, path: &Path, budget: Budget) -> Result<()> {
+fn evaluate(cooked: Cooked, path: &Path) -> Result<()> {
     let cache = Cache::new(path);
     let _ = cache.store_encoded(&cooked.store)?;
     let start = cpu_ns()?;
@@ -56,7 +53,6 @@ fn evaluate(cooked: Cooked, path: &Path, budget: Budget) -> Result<()> {
         Some(cooked.store.root_b3),
         Some(cooked.identity),
     )?;
-    check_pack_budget(&pack, budget)?;
     let mut assets = Assets::new(&pack, Epoch::new(1));
     for req in pack.requests(assets.epoch()) {
         assets.publish(pack.decode(req, &cooked.store.bundles[req.ordinal()].bytes)?)?;

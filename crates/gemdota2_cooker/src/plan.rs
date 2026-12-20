@@ -126,20 +126,16 @@ impl Plan {
 
     pub(super) fn cooked_texture(&mut self, path: &str, texture: Texture) -> Result<Link<Texture>> {
         texture.inspect(self.tier)?;
-        let mut bytes = Vec::new();
-        texture.write(&mut bytes);
-        let digest = blake3::hash(&bytes);
-        self.exact(path, digest.as_bytes(), |link| {
+        let digest = asset_content_digest(&texture)?;
+        self.exact(path, &digest, |link| {
             Task::TextureBytes(link, Box::new(texture))
         })
     }
 
     pub(super) fn world_chunk(&mut self, chunk: WorldChunk) -> Result<Link<WorldChunk>> {
         chunk.inspect(self.tier)?;
-        let mut bytes = Vec::new();
-        chunk.write(&mut bytes);
-        let digest = blake3::hash(&bytes);
-        self.exact("world/chunk.gd2wc", digest.as_bytes(), |link| {
+        let digest = asset_content_digest(&chunk)?;
+        self.exact("world/chunk.gd2wc", &digest, |link| {
             Task::WorldChunk(link, Box::new(chunk))
         })
     }
@@ -338,7 +334,7 @@ impl Plan {
         let mut bytes = vec![self.skip, codec as u8];
         let archives = install
             .packages()
-            .map(|p| p.dir_path().to_owned())
+            .map(|p| canonical_archive_label(p.dir_path()))
             .collect::<Vec<_>>();
         archives.write(&mut bytes);
         install.shared().is_some().write(&mut bytes);
@@ -389,8 +385,8 @@ impl Plan {
         let identity = self.identity_with_codec(install, digest, codec);
         let (writer, missing) = self.populate_writer(install, identity)?;
         let layout = build_layout(&writer)?;
-        let store =
-            writer.finish_partitioned(layout, |raw| super::codec::encode_frame(codec, raw))?;
+        let mut encoder = super::codec::FrameEncoder::new(codec)?;
+        let store = writer.finish_partitioned(layout, |raw| encoder.encode(raw))?;
         Ok(Cooked {
             identity,
             store,
@@ -598,4 +594,29 @@ impl Audit {
             .iter()
             .map(|(id, (path, issue))| (id.kind(), path.as_str(), issue.as_deref()))
     }
+}
+
+/// Canonical content digest for a bundle-encoded asset (metadata + aligned bulk frames).
+fn asset_content_digest<T: Asset>(asset: &T) -> Result<[u8; 32]> {
+    let mut meta = Vec::new();
+    let mut bulk = gemdota2_assets::aligned::BulkBuilder::new();
+    asset.write_to_bundle(&mut meta, &mut bulk)?;
+    let frames = bulk.into_frames();
+    let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+    Ok(gemdota2_assets::pack::bundle_raw_digest(&meta, &refs))
+}
+
+/// Normalize a mounted VPK archive path into a machine-independent relative label so
+/// `Plan::identity_with_codec` produces identical digests regardless of install location.
+fn canonical_archive_label(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let path = std::path::Path::new(&normalized);
+    if path.is_absolute() {
+        let comps: Vec<&str> = normalized.split('/').filter(|c| !c.is_empty()).collect();
+        if comps.len() >= 2 {
+            return format!("{}/{}", comps[comps.len() - 2], comps[comps.len() - 1]);
+        }
+        return comps.last().copied().unwrap_or_default().to_owned();
+    }
+    normalized
 }

@@ -2,7 +2,8 @@
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     closure::{
-        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_SETTINGS, WORLD_HEALTHBAR_IMAGE_PATHS,
+        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_HERO_PICK, ROOT_HUD, ROOT_SETTINGS,
+        WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
     hud::{MapOverview, cook_ability_specials_and_fx, cook_keymap, cook_shop_catalog},
@@ -676,23 +677,19 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .collect();
         for (img_path, ids) in &image_ids_by_path {
             let mask = closure.image_roots.get(img_path).copied().unwrap_or(0);
-            let is_seasonal_or_arcana_ui = img_path.contains("/events/")
-                || img_path.contains("/battlepass/")
-                || img_path.contains("/battle_pass/")
-                || img_path.contains("/compendium/")
-                || img_path.contains("/arcana/")
-                || img_path.contains("/ability_draft/")
-                || img_path.contains("/versus/");
+            // Classify strictly by Panorama graph reachability (`ROOT_EXTRAS` is only set on
+            // images reached exclusively through inactive seasonal/event/versus/ability_draft
+            // sub-layouts/stylesheets, never overriding active Dashboard/Core/Settings/HUD art).
             let target = if hud_icon_paths.contains(img_path.as_str()) {
                 &mut roots.hud_icons
-            } else if is_seasonal_or_arcana_ui {
-                &mut roots.ui_extras
-            } else if (mask & (ROOT_DASHBOARD | ROOT_CORE)) != 0 {
+            } else if (mask & (ROOT_DASHBOARD | ROOT_CORE | ROOT_HERO_PICK)) != 0 {
                 &mut roots.menu
             } else if mask == ROOT_SETTINGS {
                 &mut roots.settings
-            } else {
+            } else if (mask & ROOT_HUD) != 0 {
                 &mut roots.match_core
+            } else {
+                &mut roots.ui_extras
             };
             target.extend(ids.iter().copied());
         }
@@ -700,7 +697,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let (discovered_maps, discovered_particles) =
             discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
         let mut overlaid_scene_vpks = 0usize;
-        for (map_name, dashboard_reachable) in discovered_maps {
+        for (map_name, _dashboard_reachable) in discovered_maps {
             if overlaid_scene_vpks >= 32 {
                 break;
             }
@@ -732,7 +729,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 map_name.clone(),
                 ScenePartitionInput {
                     name: map_name.clone(),
-                    dashboard_reachable,
                     roots: scene_roots,
                 },
             );
@@ -1258,9 +1254,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         Some(cooked.store.root_b3),
         Some(cooked.identity),
     )?;
-    let audit = partition::audit_partition(&pack, &cooked.store);
-    if audit.orphan_entries != 0 {
-        return Err(Error::Invalid("partition: orphan entries"));
+    let audit = partition::audit_partition(&pack, &cooked.store, Some(&roots));
+    if audit.unassigned_entries != 0 {
+        return Err(Error::Invalid("partition: unassigned entries"));
     }
     if audit.unreachable_buckets != 0 {
         return Err(Error::Invalid("partition: unreachable buckets"));
@@ -1268,14 +1264,20 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     if audit.cross_hero_dep_edges != 0 {
         return Err(Error::Invalid("partition: cross-hero dep edges"));
     }
-    if audit.cross_map_dep_edges != 0 {
-        return Err(Error::Invalid("partition: cross-map dep edges"));
+    if audit.cross_map_bleed_buckets != 0 {
+        return Err(Error::Invalid("partition: cross-map bleed"));
+    }
+    if audit.hero_map_bleed_buckets != 0 {
+        return Err(Error::Invalid("partition: hero->map bleed"));
     }
     if audit.menu_match_bleed_edges != 0 {
         return Err(Error::Invalid("partition: menu->match bleed"));
     }
-    if audit.max_fetch_amplification_milli != 1000 {
-        return Err(Error::Invalid("partition: fetch amplification > 1.0x"));
+    if audit.unclosed_plan_buckets != 0 {
+        return Err(Error::Invalid("partition: unclosed screen plan"));
+    }
+    if audit.uncovered_lookup_roots != 0 {
+        return Err(Error::Invalid("partition: uncovered lookup root"));
     }
 
     let mut kind_counts = BTreeMap::new();

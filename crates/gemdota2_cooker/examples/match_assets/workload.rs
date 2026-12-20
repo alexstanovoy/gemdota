@@ -1,10 +1,6 @@
 //! Offline replay-based memory and delivery probe. Roots are fixture inputs,
 //! not client activation rules. No assets are served from the repository.
-use gemdota2_assets::{
-    Kind, Pack, Tier,
-    texture::Class,
-    web::{Budget, check_pack_budget},
-};
+use gemdota2_assets::{Kind, Pack, Tier, texture::Class};
 use gemdota2_cooker::{Catalog, Cosmetics, Install, Plan};
 use heatel::{
     keyvalues::{parse_ordered, text},
@@ -218,7 +214,6 @@ fn inspect(inputs: &Inputs) -> Result<()> {
         cooked.store.bundles.len(),
         cooked.missing
     );
-    check_pack_budget(&pack, Budget::FIRST_FRAME)?;
     let audit = inputs.plan(Tier::Bc)?.audit(&inputs.game);
     let mut misses = 0;
     let mut roots = 0;

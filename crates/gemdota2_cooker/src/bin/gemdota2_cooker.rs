@@ -106,7 +106,7 @@ mod cli {
             };
             match arg.as_str() {
                 "--dota-dir" => dota_dir = Some(PathBuf::from(next("--dota-dir")?)),
-                "--store" | "--out" => store = Some(PathBuf::from(next(&arg)?)),
+                "--store" => store = Some(PathBuf::from(next("--store")?)),
                 "--replay" => replay = Some(PathBuf::from(next("--replay")?)),
                 "--map" => {
                     map = match next("--map")?.as_str() {
@@ -347,14 +347,16 @@ mod cli {
             report.sound_count
         );
         println!(
-            "partition audit: orphans={} unreachable={} cross_hero={} cross_map={} menu_bleed={} amp={}.{:03}x hero_p50={} KiB hero_max={} KiB",
-            report.audit.orphan_entries,
+            "partition audit: unassigned={} unreachable={} cross_hero={} cross_map={} hero_map={} menu_bleed={} unclosed_plans={} uncovered_roots={} extra_kib={} hero_p50={} KiB hero_max={} KiB",
+            report.audit.unassigned_entries,
             report.audit.unreachable_buckets,
             report.audit.cross_hero_dep_edges,
-            report.audit.cross_map_dep_edges,
+            report.audit.cross_map_bleed_buckets,
+            report.audit.hero_map_bleed_buckets,
             report.audit.menu_match_bleed_edges,
-            report.audit.max_fetch_amplification_milli / 1000,
-            report.audit.max_fetch_amplification_milli % 1000,
+            report.audit.unclosed_plan_buckets,
+            report.audit.uncovered_lookup_roots,
+            report.audit.extra_duplicated_bytes / 1024,
             report.audit.hero_p50_stored / 1024,
             report.audit.hero_max_stored / 1024,
         );

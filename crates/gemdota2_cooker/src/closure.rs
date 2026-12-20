@@ -335,6 +335,38 @@ pub const ROOT_SETTINGS: u8 = 1 << 1;
 pub const ROOT_HUD: u8 = 1 << 2;
 pub const ROOT_CORE: u8 = 1 << 3;
 pub const ROOT_HERO_PICK: u8 = 1 << 4;
+/// Inactive seasonal/event/battlepass/compendium/versus/ability_draft sub-layouts and styles.
+pub const ROOT_EXTRAS: u8 = 1 << 5;
+
+fn is_extras_css_image(path: &str) -> bool {
+    path.contains("/events/")
+        || path.contains("/battlepass/")
+        || path.contains("/battle_pass/")
+        || path.contains("/compendium/")
+        || path.contains("/arcana/")
+        || path.contains("/ability_draft/")
+        || path.contains("/versus/")
+}
+
+fn is_extras_subtree(path: &str) -> bool {
+    path.contains("/events/")
+        || path.contains("/battlepass/")
+        || path.contains("/battle_pass/")
+        || path.contains("/compendium/")
+        || path.contains("/arcana/")
+        || path.contains("/ability_draft/")
+        || path.contains("/versus/")
+        || path.contains("battle_pass")
+        || path.contains("battlepass")
+        || path.contains("compendium")
+        || path.contains("crownfall")
+        || path.contains("diretide")
+        || path.contains("frostivus")
+        || path.contains("international_20")
+        || path.contains("dashboard_page_event")
+        || path.contains("dashboard_page_versus")
+        || path.contains("hud_versus")
+}
 
 fn static_root_mask(tag: &str) -> u8 {
     match tag {
@@ -558,17 +590,27 @@ impl PanoramaClosure {
             }
             for include in &entry.layout.styles {
                 let st_path = normalize_stylesheet_path(&include.path);
+                let style_delta = if is_extras_subtree(&st_path) || is_extras_subtree(&path) {
+                    ROOT_EXTRAS
+                } else {
+                    delta
+                };
                 style_queue
                     .entry(st_path)
-                    .and_modify(|(m, _)| *m |= delta)
-                    .or_insert_with(|| (delta, path.clone()));
+                    .and_modify(|(m, _)| *m |= style_delta)
+                    .or_insert_with(|| (style_delta, path.clone()));
             }
+            let img_delta = if is_extras_subtree(&path) {
+                ROOT_EXTRAS
+            } else {
+                delta
+            };
             for image in &entry.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
                     image_origins
                         .entry(norm.clone())
-                        .and_modify(|(m, _)| *m |= delta)
-                        .or_insert_with(|| (delta, path.clone()));
+                        .and_modify(|(m, _)| *m |= img_delta)
+                        .or_insert_with(|| (img_delta, path.clone()));
                     if prev == 0 && norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0
                     {
                         record_svg_size(
@@ -597,8 +639,8 @@ impl PanoramaClosure {
                 {
                     image_origins
                         .entry(norm.clone())
-                        .and_modify(|(m, _)| *m |= delta)
-                        .or_insert_with(|| (delta, path.clone()));
+                        .and_modify(|(m, _)| *m |= img_delta)
+                        .or_insert_with(|| (img_delta, path.clone()));
                     if prev == 0
                         && norm.ends_with(".vsvg_c")
                         && let Some(dims) = parse_xml_svg_size(
@@ -616,9 +658,16 @@ impl PanoramaClosure {
                                 .entry(panel.kind.clone())
                                 .or_insert_with(|| child_layout.clone());
                         }
-                        if (layout_roots.get(&child_layout).copied().unwrap_or(0) & delta) != delta
+                        let child_delta =
+                            if is_extras_subtree(&child_layout) || is_extras_subtree(&path) {
+                                ROOT_EXTRAS
+                            } else {
+                                delta
+                            };
+                        if (layout_roots.get(&child_layout).copied().unwrap_or(0) & child_delta)
+                            != child_delta
                         {
-                            layout_queue.push((child_layout, delta, path.clone()));
+                            layout_queue.push((child_layout, child_delta, path.clone()));
                         }
                     }
                     Some(Ok(None)) => {}
@@ -666,21 +715,36 @@ impl PanoramaClosure {
                 parsed_styles.insert(st_path.clone(), css);
             }
             let css = &parsed_styles[&st_path];
+            let css_img_delta = if is_extras_subtree(&st_path) {
+                ROOT_EXTRAS
+            } else {
+                delta
+            };
             for imp in &css.imports {
                 let target = normalize_stylesheet_path(imp);
-                if (style_roots.get(&target).copied().unwrap_or(0) & delta) != delta {
+                let imp_delta = if is_extras_subtree(&target) || is_extras_subtree(&st_path) {
+                    ROOT_EXTRAS
+                } else {
+                    delta
+                };
+                if (style_roots.get(&target).copied().unwrap_or(0) & imp_delta) != imp_delta {
                     style_queue
                         .entry(target)
-                        .and_modify(|(m, _)| *m |= delta)
-                        .or_insert_with(|| (delta, st_path.clone()));
+                        .and_modify(|(m, _)| *m |= imp_delta)
+                        .or_insert_with(|| (imp_delta, st_path.clone()));
                 }
             }
             for image in &css.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
+                    let eff_delta = if is_extras_css_image(&norm) {
+                        ROOT_EXTRAS
+                    } else {
+                        css_img_delta
+                    };
                     image_origins
                         .entry(norm.clone())
-                        .and_modify(|(m, _)| *m |= delta)
-                        .or_insert_with(|| (delta, st_path.clone()));
+                        .and_modify(|(m, _)| *m |= eff_delta)
+                        .or_insert_with(|| (eff_delta, st_path.clone()));
                     if prev == 0 && norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0
                     {
                         record_svg_size(

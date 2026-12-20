@@ -16,47 +16,81 @@ pub const DEFAULT_ZSTD_LEVEL: i32 = 9;
 /// Maximum Zstd window log matching runtime `MAX_ZSTD_WINDOW = 8 MiB` (`2^23`).
 pub const MAX_ZSTD_WINDOW_LOG: u32 = 23;
 
-/// Deterministic frame encoder respecting Pack v13 codec contracts and 0.97 raw-fallback ratio.
-pub fn encode_frame(codec: Codec, raw: &[u8]) -> Result<(Codec, Vec<u8>)> {
-    match codec {
-        Codec::Raw => Ok((Codec::Raw, raw.to_vec())),
-        Codec::Lz4 => compress_frame_lz4(raw),
-        Codec::Zstd => compress_frame_zstd(raw, DEFAULT_ZSTD_LEVEL),
+/// Reusable deterministic frame encoder (avoids per-frame zstd `CCtx` allocation across bundles).
+pub struct FrameEncoder {
+    codec: Codec,
+    zstd: Option<zstd::bulk::Compressor<'static>>,
+}
+
+impl FrameEncoder {
+    pub fn new(codec: Codec) -> Result<Self> {
+        Self::with_zstd_level(codec, DEFAULT_ZSTD_LEVEL)
     }
+
+    pub fn with_zstd_level(codec: Codec, level: i32) -> Result<Self> {
+        let zstd = if codec == Codec::Zstd {
+            let mut compressor = zstd::bulk::Compressor::new(level)
+                .map_err(|_| Error::Invalid("zstd compressor init"))?;
+            compressor
+                .set_parameter(CParameter::WindowLog(MAX_ZSTD_WINDOW_LOG))
+                .map_err(|_| Error::Invalid("zstd window log"))?;
+            compressor
+                .set_parameter(CParameter::ContentSizeFlag(true))
+                .map_err(|_| Error::Invalid("zstd content size flag"))?;
+            compressor
+                .set_parameter(CParameter::ChecksumFlag(false))
+                .map_err(|_| Error::Invalid("zstd checksum flag"))?;
+            compressor
+                .set_parameter(CParameter::NbWorkers(0))
+                .map_err(|_| Error::Invalid("zstd workers"))?;
+            Some(compressor)
+        } else {
+            None
+        };
+        Ok(Self { codec, zstd })
+    }
+
+    /// Encode `raw` deterministically with 0.97 raw-fallback ratio and 1024x zip-bomb cap.
+    pub fn encode(&mut self, raw: &[u8]) -> Result<(Codec, Vec<u8>)> {
+        match self.codec {
+            Codec::Raw => Ok((Codec::Raw, raw.to_vec())),
+            Codec::Lz4 => compress_frame_lz4(raw),
+            Codec::Zstd => {
+                if raw.len() < 64 {
+                    return Ok((Codec::Raw, raw.to_vec()));
+                }
+                let compressor = self
+                    .zstd
+                    .as_mut()
+                    .ok_or(Error::Invalid("zstd compressor missing"))?;
+                let compressed = compressor
+                    .compress(raw)
+                    .map_err(|_| Error::Invalid("zstd compress"))?;
+                if compressed.len().saturating_mul(100) > raw.len().saturating_mul(97) {
+                    return Ok((Codec::Raw, raw.to_vec()));
+                }
+                // Keep every emitted frame strictly within the runtime's 1024x zip-bomb cap
+                // (ultra-sparse RLE textures compress >1024x in Zstd; LZ4 is <= ~256x).
+                if (compressed.len() as u64).saturating_mul(MAX_FRAME_EXPANSION_RATIO)
+                    < raw.len() as u64
+                {
+                    return compress_frame_lz4(raw);
+                }
+                Ok((Codec::Zstd, compressed))
+            }
+        }
+    }
+}
+
+/// One-shot deterministic frame encoder respecting Pack v13 codec contracts.
+pub fn encode_frame(codec: Codec, raw: &[u8]) -> Result<(Codec, Vec<u8>)> {
+    FrameEncoder::new(codec)?.encode(raw)
 }
 
 /// Encode `raw` with deterministic single-threaded Zstd (`window <= 8 MiB`, explicit FCS,
 /// no dict/checksum). Falls back to `Codec::Raw` when compression saves `< 3%`.
 pub fn compress_frame_zstd(raw: &[u8], level: i32) -> Result<(Codec, Vec<u8>)> {
-    if raw.len() < 64 {
-        return Ok((Codec::Raw, raw.to_vec()));
-    }
-    let mut compressor =
-        zstd::bulk::Compressor::new(level).map_err(|_| Error::Invalid("zstd compressor init"))?;
-    compressor
-        .set_parameter(CParameter::WindowLog(MAX_ZSTD_WINDOW_LOG))
-        .map_err(|_| Error::Invalid("zstd window log"))?;
-    compressor
-        .set_parameter(CParameter::ContentSizeFlag(true))
-        .map_err(|_| Error::Invalid("zstd content size flag"))?;
-    compressor
-        .set_parameter(CParameter::ChecksumFlag(false))
-        .map_err(|_| Error::Invalid("zstd checksum flag"))?;
-    compressor
-        .set_parameter(CParameter::NbWorkers(0))
-        .map_err(|_| Error::Invalid("zstd workers"))?;
-    let compressed = compressor
-        .compress(raw)
-        .map_err(|_| Error::Invalid("zstd compress"))?;
-    if compressed.len().saturating_mul(100) > raw.len().saturating_mul(97) {
-        return Ok((Codec::Raw, raw.to_vec()));
-    }
-    // Keep every emitted frame strictly within the runtime's 1024x zip-bomb expansion cap
-    // (ultra-sparse RLE textures compress >1024x in Zstd; LZ4 is mathematically <= ~256x).
-    if (compressed.len() as u64).saturating_mul(MAX_FRAME_EXPANSION_RATIO) < raw.len() as u64 {
-        return compress_frame_lz4(raw);
-    }
-    Ok((Codec::Zstd, compressed))
+    FrameEncoder::with_zstd_level(Codec::Zstd, level)?.encode(raw)
 }
 
 /// Self-check helper verifying an encoded frame round-trips through the runtime decoder.
@@ -80,11 +114,15 @@ mod tests {
         let sample: Vec<u8> = (0..131_072)
             .map(|i| ((i * 13 + (i >> 6)) % 23) as u8)
             .collect();
-        let (codec_a, bytes_a) = encode_frame(Codec::Zstd, &sample).expect("zstd encode A");
-        let (codec_b, bytes_b) = encode_frame(Codec::Zstd, &sample).expect("zstd encode B");
+        let mut enc = FrameEncoder::new(Codec::Zstd).expect("encoder");
+        let (codec_a, bytes_a) = enc.encode(&sample).expect("zstd encode A");
+        let (codec_b, bytes_b) = enc.encode(&sample).expect("zstd encode B");
         assert_eq!(codec_a, Codec::Zstd);
         assert_eq!(codec_a, codec_b);
-        assert_eq!(bytes_a, bytes_b, "zstd framing must be bit-deterministic");
+        assert_eq!(
+            bytes_a, bytes_b,
+            "reused zstd encoder must be bit-deterministic"
+        );
         assert!(bytes_a.len() < sample.len() / 4);
         verify_frame_roundtrip(Codec::Zstd, &sample).expect("zstd runtime decode");
         verify_frame_roundtrip(Codec::Lz4, &sample).expect("lz4 runtime decode");
@@ -97,13 +135,13 @@ mod tests {
                 (state >> 56) as u8
             })
             .collect();
-        let (codec_r, bytes_r) = encode_frame(Codec::Zstd, &random).expect("raw fallback");
+        let (codec_r, bytes_r) = enc.encode(&random).expect("raw fallback");
         assert_eq!(codec_r, Codec::Raw);
         assert_eq!(bytes_r, random);
 
         // Ultra-sparse 2 MiB solid mask exceeds 1024x in Zstd -> falls back to Lz4 (<= 256x).
         let sparse = vec![0_u8; 2 << 20];
-        let (codec_s, bytes_s) = encode_frame(Codec::Zstd, &sparse).expect("sparse fallback");
+        let (codec_s, bytes_s) = enc.encode(&sparse).expect("sparse fallback");
         assert_eq!(codec_s, Codec::Lz4);
         gemdota2_assets::FrameRow {
             codec: codec_s,

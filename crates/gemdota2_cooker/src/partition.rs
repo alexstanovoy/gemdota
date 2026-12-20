@@ -15,7 +15,7 @@ use crate::{Error, Result};
 /// 4–8 native threads or 4 Web Workers can pipeline fetch/verify/decode cleanly.
 pub const SUB_BUNDLE_RAW_TARGET: u64 = 36 << 20;
 
-/// Maximum raw size of a sub-closure shared by 2–3 heroes that is duplicated via `extra`
+/// Maximum raw size of a sub-closure shared by 2–5 heroes that is duplicated via `extra`
 /// into each hero bucket instead of promoted into `match_core`.
 pub const HERO_DUP_MAX_BYTES: u64 = 1 << 20;
 
@@ -33,7 +33,6 @@ pub struct HeroPartitionInput {
 #[derive(Clone, Debug, Default)]
 pub struct ScenePartitionInput {
     pub name: String,
-    pub dashboard_reachable: bool,
     pub roots: BTreeSet<Id>,
 }
 
@@ -89,13 +88,25 @@ pub struct PartitionAudit {
     pub hero_p50_stored: u64,
     pub hero_max_stored: u64,
     pub hero_max_raw: u64,
-    pub orphan_entries: usize,
+    /// Present entries in `.gd2m` not owned as a primary slot by any bucket (must be `0`).
+    pub unassigned_entries: usize,
+    /// Non-on-demand buckets unreachable from cooked plans or lookup tables (must be `0`).
     pub unreachable_buckets: usize,
+    /// Transitive dependency edges from one hero bucket into a different hero's bucket (`0`).
     pub cross_hero_dep_edges: usize,
-    pub cross_map_dep_edges: usize,
+    /// Transitive `MapDota` buckets reachable from `map_buckets(DEMO)` or `MapDemo` from `DOTA` (`0`).
+    pub cross_map_bleed_buckets: usize,
+    /// Transitive `Map*` buckets reachable from any `hero_buckets(h)` (`0`).
+    pub hero_map_bleed_buckets: usize,
+    /// Transitive bleed from Menu/Boot/Settings/Scene/Selection into forbidden Match/Map/Hero/UiExtras roles (`0`).
     pub menu_match_bleed_edges: usize,
-    /// Numerator / denominator in thousandths (`1000` == exact `1.000x` fetch amplification).
-    pub max_fetch_amplification_milli: u64,
+    /// Cooked `ScreenPlan` buckets missing a declared dep or entry `ref` in their slot cover (`0`).
+    pub unclosed_plan_buckets: usize,
+    /// Present roots in hero/unit/scene/ui_particle/map/screen lookup tables missing from `expand(buckets)` (`0`).
+    pub uncovered_lookup_roots: usize,
+    /// Total duplicated `extra_slots` across all buckets (and raw bytes when known at cook time).
+    pub total_extra_slots: usize,
+    pub extra_duplicated_bytes: u64,
 }
 
 /// Classify all standard Dota unit templates into logical unit buckets purely from `dotaoss_core`
@@ -585,7 +596,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     // 100% present in the store for on-demand lookup without bloating `menu`/`settings`/`match_core`).
     let ui_extras_entries = graph.closure_excluding(roots.ui_extras.iter().copied(), &claimed);
     claimed.extend(ui_extras_entries.iter().copied());
-    let ui_extras_bids = emit_group(
+    let _ui_extras_bids = emit_group(
         BucketRole::UiExtras,
         "ui_extras",
         ui_extras_entries,
@@ -654,12 +665,24 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         hero_raw_closures.insert(hero_id, closure);
     }
 
+    // Pre-scan map closures BEFORE finalizing `match_core` so:
+    // - any entry shared between heroes and either map (`demo`/`dota`) promotes into `match_core`
+    //   (eliminating all hero->map* bleed edges, P1-3), and
+    // - any remaining entry shared between core units and either map promotes into `map_common`
+    //   (eliminating all unit->map_demo/map_dota cross-map bleed without bloating `match_core`).
+    let pre_demo_closure =
+        graph.closure_excluding(roots.map_demo.iter().copied(), &pre_hero_claimed);
+    let pre_dota_closure =
+        graph.closure_excluding(roots.map_dota.iter().copied(), &pre_hero_claimed);
+    let all_map_entries: BTreeSet<Id> =
+        pre_demo_closure.union(&pre_dota_closure).copied().collect();
+
     let mut promote_to_match_core: BTreeSet<Id> = BTreeSet::new();
     for (&id, &count) in &hero_ref_count {
         if promote_to_match_core.contains(&id) {
             continue;
         }
-        if core_unit_ids.contains(&id) {
+        if core_unit_ids.contains(&id) || all_map_entries.contains(&id) {
             let sub = graph.closure_excluding([id], &pre_hero_claimed);
             promote_to_match_core.extend(sub);
             continue;
@@ -684,7 +707,10 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         Some(SUB_BUNDLE_RAW_TARGET),
     );
 
-    // 7. `map_common`, `map_demo`, `map_dota`
+    // 7. `map_common` (demo ∩ dota), then core unit buckets BEFORE `map_demo`/`map_dota` so
+    // NO unit bucket can EVER depend on `map_demo` or `map_dota` (structurally eliminating
+    // transitive `Demo -> units_* -> MapDota` and `Dota -> units_* -> MapDemo` bleed while
+    // keeping `map_common + map_demo` slim!).
     let demo_closure = graph.closure_excluding(roots.map_demo.iter().copied(), &claimed);
     let dota_closure = graph.closure_excluding(roots.map_dota.iter().copied(), &claimed);
     let map_common_entries: BTreeSet<Id> =
@@ -698,35 +724,10 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         Some(SUB_BUNDLE_RAW_TARGET),
     );
 
-    let map_demo_entries: BTreeSet<Id> = demo_closure
-        .into_iter()
-        .filter(|id| !claimed.contains(id))
-        .collect();
-    claimed.extend(map_demo_entries.iter().copied());
-    let map_demo_bids = emit_group(
-        BucketRole::MapDemo,
-        "map_demo",
-        map_demo_entries,
-        BTreeSet::new(),
-        Some(SUB_BUNDLE_RAW_TARGET),
-    );
-
-    let map_dota_entries: BTreeSet<Id> = dota_closure
-        .into_iter()
-        .filter(|id| !claimed.contains(id))
-        .collect();
-    claimed.extend(map_dota_entries.iter().copied());
-    let map_dota_bids = emit_group(
-        BucketRole::MapDota,
-        "map_dota",
-        map_dota_entries,
-        BTreeSet::new(),
-        Some(SUB_BUNDLE_RAW_TARGET),
-    );
-
     // 8. Core gameplay non-hero unit buckets (`units_common`, `units_lane`, `units_neutrals`,
-    // `units_roshan`). `units_extras` is emitted AFTER heroes so unused event variants never
-    // drag core unit or hero models into `units_common` or `match_core`.
+    // `units_roshan`) claimed before map-specific buckets (`map_demo`, `map_dota`).
+    // `units_extras` is emitted AFTER heroes so unused event variants never drag core unit or
+    // hero models into `units_common` or `match_core`.
     let core_unit_roles = [
         (BucketRole::UnitsCommon, "units_common"),
         (BucketRole::UnitsLane, "units_lane"),
@@ -754,7 +755,6 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             units_common_entries.insert(id);
         }
     }
-    // Ensure `units_common` is closed under dependencies so no other unit bucket pulls it into a cycle.
     let units_common_entries = graph.closure_excluding(units_common_entries, &claimed);
     claimed.extend(units_common_entries.iter().copied());
 
@@ -789,10 +789,38 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         );
     }
 
-    // 9. Per-hero buckets (`hero_<slug>`), duplicating small (`< 1 MiB`) 2–3 hero shared entries
+    // 8b. Map-specific buckets (`map_demo`, `map_dota`): strictly disjoint from each other
+    // because `demo ∩ dota` is in `map_common` and shared unit assets are in `units_*`.
+    let map_demo_entries: BTreeSet<Id> = demo_closure
+        .into_iter()
+        .filter(|id| !claimed.contains(id))
+        .collect();
+    claimed.extend(map_demo_entries.iter().copied());
+    let map_demo_bids = emit_group(
+        BucketRole::MapDemo,
+        "map_demo",
+        map_demo_entries,
+        BTreeSet::new(),
+        Some(SUB_BUNDLE_RAW_TARGET),
+    );
+
+    let map_dota_entries: BTreeSet<Id> = dota_closure
+        .into_iter()
+        .filter(|id| !claimed.contains(id))
+        .collect();
+    claimed.extend(map_dota_entries.iter().copied());
+    let map_dota_bids = emit_group(
+        BucketRole::MapDota,
+        "map_dota",
+        map_dota_entries,
+        BTreeSet::new(),
+        Some(SUB_BUNDLE_RAW_TARGET),
+    );
+
+    // 9. Per-hero buckets (`hero_<slug>`), duplicating small (`< 1 MiB`) 2–5 hero shared entries
     // via `extra` so loading one hero NEVER pulls another hero's bundle!
     let mut hero_claimed: BTreeSet<Id> = BTreeSet::new();
-    let mut hero_buckets_out: Vec<HeroBuckets> = Vec::new();
+    let mut hero_buckets_by_id: BTreeMap<u16, Vec<BucketId>> = BTreeMap::new();
     for (&hero_id, hero) in &roots.heroes {
         let full_unclaimed: BTreeSet<Id> = hero_raw_closures
             .remove(&hero_id)
@@ -818,10 +846,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             extra,
             Some(SUB_BUNDLE_RAW_TARGET),
         );
-        hero_buckets_out.push(HeroBuckets {
-            hero_id,
-            buckets: bids,
-        });
+        hero_buckets_by_id.insert(hero_id, bids);
     }
     let pre_extras_claimed = claimed.clone();
     claimed.extend(hero_claimed.iter().copied());
@@ -855,8 +880,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
 
     // 10. Per-scene buckets (`scene_<name>`), self-contained against `boot`/`menu` via `extra`
     // so Menu scenes NEVER pull `match_core`, `map_*`, `units_*`, or `hero_*`!
-    let mut scene_buckets_out: Vec<SceneBuckets> = Vec::new();
-    let mut dashboard_scene_bids: Vec<BucketId> = Vec::new();
+    let mut scene_buckets_by_name: BTreeMap<String, Vec<BucketId>> = BTreeMap::new();
     for (name, scene) in &roots.scenes {
         let full_c = graph.closure_excluding(scene.roots.iter().copied(), &menu_safe_set);
         let mut primary = BTreeSet::new();
@@ -877,13 +901,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             extra,
             Some(SUB_BUNDLE_RAW_TARGET),
         );
-        if scene.dashboard_reachable {
-            dashboard_scene_bids.extend(bids.iter().copied());
-        }
-        scene_buckets_out.push(SceneBuckets {
-            name: name.clone(),
-            buckets: bids,
-        });
+        scene_buckets_by_name.insert(name.clone(), bids);
     }
 
     // 11. Zero-orphan assertion: every present entry in `writer` MUST be claimed.
@@ -951,37 +969,103 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         out.into_iter().collect()
     };
 
-    // 13. Build unit lookup table (`template_name -> BucketId`) and UI particle lookup table.
-    // Always resolve each template to the exact bucket owning its `Appearance` root (which
-    // transitively depends on all earlier sub-buckets).
+    // Helper collecting the full set of entry IDs covered by `expand_closed(seeds)`.
+    let covered_ids = |seeds: &[BucketId]| -> BTreeSet<Id> {
+        let mut ids = BTreeSet::new();
+        for bid in expand_closed(seeds) {
+            let d = &drafts[bid.index()];
+            ids.extend(d.primary.iter().copied());
+            ids.extend(d.extra.iter().copied());
+        }
+        ids
+    };
+
+    // 13a. Finalize `HeroBuckets`, ensuring every root of every hero (+ summons) is covered
+    // by `expand(hero_buckets(h))` without ever pulling another Hero or Map* bucket.
+    let mut hero_buckets_out: Vec<HeroBuckets> = Vec::new();
+    for (&hero_id, hero) in &roots.heroes {
+        let mut bids: BTreeSet<BucketId> = hero_buckets_by_id
+            .remove(&hero_id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let seed_vec: Vec<BucketId> = bids.iter().copied().collect();
+        let covered = covered_ids(&seed_vec);
+        let all_hero_roots = hero.roots.iter().copied().chain(
+            hero.summon_templates
+                .iter()
+                .filter_map(|s| roots.units.get(s))
+                .flat_map(|s| s.iter().copied()),
+        );
+        for root_id in all_hero_roots {
+            if !covered.contains(&root_id)
+                && let Some(&owner) = primary_owner.get(&root_id)
+            {
+                bids.insert(owner);
+            }
+        }
+        hero_buckets_out.push(HeroBuckets {
+            hero_id,
+            buckets: bids.into_iter().collect(),
+        });
+    }
+
+    // 13b. Finalize `SceneBuckets`, ensuring every root of every scene is covered by
+    // `expand(scene_buckets(name))` (only adding `Boot`/`Menu` owners when a scene root
+    // lived in `menu_safe_set`, preserving zero match/map/hero bleed).
+    let mut scene_buckets_out: Vec<SceneBuckets> = Vec::new();
+    for (name, scene) in &roots.scenes {
+        let mut bids: BTreeSet<BucketId> = scene_buckets_by_name
+            .remove(name)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let seed_vec: Vec<BucketId> = bids.iter().copied().collect();
+        let covered = covered_ids(&seed_vec);
+        for &root_id in &scene.roots {
+            if !covered.contains(&root_id)
+                && let Some(&owner) = primary_owner.get(&root_id)
+            {
+                bids.insert(owner);
+            }
+        }
+        scene_buckets_out.push(SceneBuckets {
+            name: name.clone(),
+            buckets: bids.into_iter().collect(),
+        });
+    }
+
+    // 13c. Build multi-bucket unit lookup table (`template_name -> Vec<BucketId>`) covering
+    // EVERY root of each template (Appearance + projectile ParticleSet + any other root!).
     let mut units_out: Vec<UnitBucket> = Vec::new();
     for (tpl, tpl_roots) in &roots.units {
-        let bucket = tpl_roots
-            .iter()
-            .max_by_key(|id| id.kind())
-            .and_then(|id| primary_owner.get(id).copied());
-        if let Some(bucket) = bucket {
+        let mut bids = BTreeSet::new();
+        for &root_id in tpl_roots {
+            if let Some(&owner) = primary_owner.get(&root_id) {
+                bids.insert(owner);
+            }
+        }
+        if !bids.is_empty() {
             units_out.push(UnitBucket {
                 template: TemplateId::named(tpl),
-                bucket,
+                buckets: bids.into_iter().collect(),
             });
         }
     }
-    // Also register hero templates in `units` lookup so `pack.unit_bucket(name)` works uniformly.
-    for hero in roots.heroes.values() {
+    // Also register hero templates in `units` lookup so `pack.unit_buckets(name)` works uniformly.
+    let hero_map_lookup: BTreeMap<u16, &[BucketId]> = hero_buckets_out
+        .iter()
+        .map(|h| (h.hero_id, h.buckets.as_slice()))
+        .collect();
+    for (&hero_id, hero) in &roots.heroes {
         let tpl_id = TemplateId::named(&hero.template_name);
-        let bucket = hero
-            .roots
-            .iter()
-            .filter(|id| id.kind() == gemdota2_assets::Kind::Appearance)
-            .chain(hero.roots.iter())
-            .find_map(|id| primary_owner.get(id).copied());
-        if let Some(bucket) = bucket
+        if let Some(&bids) = hero_map_lookup.get(&hero_id)
+            && !bids.is_empty()
             && !units_out.iter().any(|u| u.template == tpl_id)
         {
             units_out.push(UnitBucket {
                 template: tpl_id,
-                bucket,
+                buckets: bids.to_vec(),
             });
         }
     }
@@ -998,45 +1082,62 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         }
     }
 
-    // 14. Build per-map bucket sets (`map_common + map_<choice> + required spawnable unit buckets`).
+    // 14. Build per-map bucket sets (`map_common + map_<choice> + required spawnable unit buckets`),
+    // strictly guaranteeing Demo never includes `MapDota` and Dota never includes `MapDemo`.
     let mut maps_out: Vec<MapBuckets> = Vec::new();
     for (&map_id, unit_tpls) in &roots.map_unit_templates {
-        let mut seeds: Vec<BucketId> = Vec::new();
         let is_demo = map_id == dotaoss_core::DEMO_ID.0;
         let map_specific = if is_demo {
             &map_demo_bids
         } else {
             &map_dota_bids
         };
+        let map_roots = if is_demo {
+            &roots.map_demo
+        } else {
+            &roots.map_dota
+        };
         if map_specific.is_empty() && map_common_bids.is_empty() {
             continue;
         }
-        seeds.extend_from_slice(&map_common_bids);
-        seeds.extend_from_slice(map_specific);
+        let mut unique: BTreeSet<BucketId> = BTreeSet::new();
+        unique.extend(map_common_bids.iter().copied());
+        unique.extend(map_specific.iter().copied());
+        for &root_id in map_roots {
+            if let Some(&owner) = primary_owner.get(&root_id) {
+                unique.insert(owner);
+            }
+        }
         for tpl in unit_tpls {
             let tpl_id = TemplateId::named(tpl);
             if let Ok(idx) = units_out.binary_search_by_key(&tpl_id, |u| u.template) {
-                seeds.push(units_out[idx].bucket);
+                unique.extend(units_out[idx].buckets.iter().copied());
             }
         }
-        // Keep map buckets focused on map + unit buckets (boot/menu/hud_icons/match_core come from Screen::MatchCore).
-        let mut unique: BTreeSet<BucketId> = seeds.into_iter().collect();
-        // Include any unit/map dep transitively (e.g. units_common when units_lane depends on it).
+        // Close map + unit deps transitively (excluding unrelated cross-map roles; the audit
+        // verifies no cross-map dep edge ever exists in the graph!).
+        let forbidden_role = if is_demo {
+            BucketRole::MapDota
+        } else {
+            BucketRole::MapDemo
+        };
         let mut stack: Vec<BucketId> = unique.iter().copied().collect();
         while let Some(bid) = stack.pop() {
             for &dep in &drafts[bid.index()].deps {
                 let role = drafts[dep.index()].role;
-                if matches!(
-                    role,
-                    BucketRole::MapCommon
-                        | BucketRole::MapDemo
-                        | BucketRole::MapDota
-                        | BucketRole::UnitsCommon
-                        | BucketRole::UnitsLane
-                        | BucketRole::UnitsNeutrals
-                        | BucketRole::UnitsRoshan
-                        | BucketRole::UnitsExtras
-                ) && unique.insert(dep)
+                if role != forbidden_role
+                    && matches!(
+                        role,
+                        BucketRole::MapCommon
+                            | BucketRole::MapDemo
+                            | BucketRole::MapDota
+                            | BucketRole::UnitsCommon
+                            | BucketRole::UnitsLane
+                            | BucketRole::UnitsNeutrals
+                            | BucketRole::UnitsRoshan
+                            | BucketRole::UnitsExtras
+                    )
+                    && unique.insert(dep)
                 {
                     stack.push(dep);
                 }
@@ -1048,7 +1149,9 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         });
     }
 
-    // 15. Build cooked closed `ScreenPlan`s.
+    // 15. Build cooked closed `ScreenPlan`s:
+    // - `Selection` = `boot + menu + hud_icons` (NO `match_core` blocking on hero pick!)
+    // - `MatchCore` = `boot + hud_icons + match_core` (only pulls `menu_*` deps actually referenced!)
     let mut plans_out: Vec<ScreenPlan> = Vec::new();
     let mut push_plan = |screen: Screen, seeds: &[BucketId]| {
         let buckets = expand_closed(seeds);
@@ -1057,6 +1160,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         }
     };
     push_plan(Screen::Boot, &boot_bids);
+
     let mut menu_plan_seeds = boot_bids.clone();
     menu_plan_seeds.extend_from_slice(&menu_bids);
     push_plan(Screen::Menu, &menu_plan_seeds);
@@ -1065,28 +1169,22 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     settings_plan_seeds.extend_from_slice(&settings_bids);
     push_plan(Screen::Settings, &settings_plan_seeds);
 
-    push_plan(Screen::Heroes, &menu_plan_seeds);
-
     let mut hud_icons_seeds = boot_bids.clone();
     hud_icons_seeds.extend_from_slice(&hud_icons_bids);
     push_plan(Screen::HudIcons, &hud_icons_seeds);
 
-    let mut selection_seeds = menu_plan_seeds.clone();
+    let mut selection_seeds = menu_plan_seeds;
     selection_seeds.extend_from_slice(&hud_icons_bids);
-    selection_seeds.extend_from_slice(&match_core_bids);
     push_plan(Screen::Selection, &selection_seeds);
 
-    push_plan(Screen::MatchCore, &selection_seeds);
+    let mut match_core_plan_seeds = boot_bids;
+    match_core_plan_seeds.extend_from_slice(&hud_icons_bids);
+    match_core_plan_seeds.extend_from_slice(&match_core_bids);
+    push_plan(Screen::MatchCore, &match_core_plan_seeds);
 
     if !fonts_fallback_bids.is_empty() {
         push_plan(Screen::FallbackFonts, &fonts_fallback_bids);
     }
-    if !ui_extras_bids.is_empty() {
-        push_plan(Screen::UiExtras, &ui_extras_bids);
-    }
-
-    // Suppress unused warning on `dashboard_scene_bids` (used by audit/logging).
-    let _ = dashboard_scene_bids;
 
     let buckets = drafts
         .into_iter()
@@ -1112,13 +1210,45 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
     })
 }
 
-/// Audit an encoded Pack v13 store against every structural invariant (0 orphans, 0 cross-hero
-/// deps, 0 cross-map deps, 0 menu->match bleed, 1.0x fetch amplification) and compute byte stats.
-pub fn audit_partition(pack: &Pack, store: &EncodedStore) -> PartitionAudit {
+/// Audit an encoded Pack v13 store against every structural invariant (0 unassigned entries,
+/// 0 unreachable buckets, 0 cross-hero deps, 0 transitive cross-map/hero->map bleed,
+/// 0 menu/selection->match/ui_extras bleed, pre-closed plans with full ref cover, and 100%
+/// lookup-row root coverage when `roots` is provided).
+pub fn audit_partition(
+    pack: &Pack,
+    store: &EncodedStore,
+    roots: Option<&PartitionRoots>,
+) -> PartitionAudit {
     let mut audit = PartitionAudit::default();
     let mut hero_stored: BTreeMap<String, u64> = BTreeMap::new();
     let mut hero_raw: BTreeMap<String, u64> = BTreeMap::new();
 
+    let expand_bids = |seeds: &[BucketId]| -> BTreeSet<BucketId> {
+        let mut out = BTreeSet::new();
+        let mut stack: Vec<BucketId> = seeds.to_vec();
+        while let Some(bid) = stack.pop() {
+            if bid.index() < pack.bucket_count() && out.insert(bid) {
+                for &dep in &pack.buckets()[bid.index()].deps {
+                    if !out.contains(&dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+        }
+        out
+    };
+
+    let covered_slots = |bids: &BTreeSet<BucketId>| -> BTreeSet<usize> {
+        let mut slots = BTreeSet::new();
+        for &bid in bids {
+            let b = &pack.buckets()[bid.index()];
+            slots.extend(b.slots());
+            slots.extend(b.extra_slots.iter().map(|&s| s as usize));
+        }
+        slots
+    };
+
+    let mut assigned_primary = 0usize;
     for (ord, bucket) in pack.buckets().iter().enumerate() {
         let bid = BucketId(ord as u16);
         let stored_len = store
@@ -1126,6 +1256,11 @@ pub fn audit_partition(pack: &Pack, store: &EncodedStore) -> PartitionAudit {
             .get(ord)
             .map_or(u64::from(bucket.stored_len), |b| b.bytes.len() as u64);
         let raw_len = u64::from(bucket.raw_len);
+        assigned_primary += bucket.slots().len();
+        audit.total_extra_slots += bucket.extra_slots.len();
+        if bucket.slots().is_empty() && !bucket.extra_slots.is_empty() {
+            audit.extra_duplicated_bytes += raw_len;
+        }
         audit.bucket_stats.push(BucketStats {
             id: bid,
             name: bucket.name.clone(),
@@ -1140,43 +1275,115 @@ pub fn audit_partition(pack: &Pack, store: &EncodedStore) -> PartitionAudit {
         *audit.role_raw_bytes.entry(bucket.role).or_insert(0) += raw_len;
 
         if bucket.role == BucketRole::Hero {
-            // Group sub-bundles (`hero_foo_0`, `hero_foo_1`) back under logical hero key.
             let base = strip_numeric_suffix(&bucket.name).to_owned();
             *hero_stored.entry(base.clone()).or_insert(0) += stored_len;
             *hero_raw.entry(base).or_insert(0) += raw_len;
         }
+    }
 
-        // Check forbidden dependency bleed edges.
-        for &dep in &bucket.deps {
-            let dep_bucket = &pack.buckets()[dep.index()];
-            if bucket.role == BucketRole::Hero && dep_bucket.role == BucketRole::Hero {
-                let a = strip_numeric_suffix(&bucket.name);
-                let b = strip_numeric_suffix(&dep_bucket.name);
-                if a != b {
-                    audit.cross_hero_dep_edges += 1;
+    let present_entries = pack.slots().filter(|&(_, present)| present).count();
+    audit.unassigned_entries = present_entries.abs_diff(assigned_primary);
+
+    // Transitive hero isolation: no hero may pull another hero OR any Map* bucket.
+    for h in pack.heroes() {
+        let expanded = expand_bids(&h.buckets);
+        let own_slugs: BTreeSet<&str> = h
+            .buckets
+            .iter()
+            .filter_map(|b| {
+                let bucket = &pack.buckets()[b.index()];
+                (bucket.role == BucketRole::Hero).then(|| strip_numeric_suffix(&bucket.name))
+            })
+            .collect();
+        for &bid in &expanded {
+            let b = &pack.buckets()[bid.index()];
+            if matches!(
+                b.role,
+                BucketRole::MapCommon | BucketRole::MapDemo | BucketRole::MapDota
+            ) {
+                audit.hero_map_bleed_buckets += 1;
+            }
+            if b.role == BucketRole::Hero && !own_slugs.contains(strip_numeric_suffix(&b.name)) {
+                audit.cross_hero_dep_edges += 1;
+            }
+        }
+    }
+
+    // Transitive cross-map isolation: Demo must never pull MapDota, Dota must never pull MapDemo.
+    for &bid in &expand_bids(pack.map_buckets(dotaoss_core::DEMO_ID.0)) {
+        if pack.buckets()[bid.index()].role == BucketRole::MapDota {
+            audit.cross_map_bleed_buckets += 1;
+        }
+    }
+    for &bid in &expand_bids(pack.map_buckets(dotaoss_core::DOTA_ID.0)) {
+        if pack.buckets()[bid.index()].role == BucketRole::MapDemo {
+            audit.cross_map_bleed_buckets += 1;
+        }
+    }
+
+    // Transitive Menu/Boot/Settings/Selection/Scene bleed checks + non-tautological plan closure check.
+    let is_match_or_extra = |role: BucketRole| {
+        matches!(
+            role,
+            BucketRole::MatchCore
+                | BucketRole::MapCommon
+                | BucketRole::MapDemo
+                | BucketRole::MapDota
+                | BucketRole::UnitsLane
+                | BucketRole::UnitsNeutrals
+                | BucketRole::UnitsRoshan
+                | BucketRole::UnitsCommon
+                | BucketRole::UnitsExtras
+                | BucketRole::Hero
+                | BucketRole::UiExtras
+        )
+    };
+    for plan in pack.plans() {
+        let declared: BTreeSet<BucketId> = plan.buckets.iter().copied().collect();
+        let expanded = expand_bids(&plan.buckets);
+        audit.unclosed_plan_buckets += expanded.len().saturating_sub(declared.len());
+        let cover = covered_slots(&declared);
+        // Verify every entry in the plan's buckets has ALL of its dependency refs inside `cover`!
+        for &slot in &cover {
+            if let Some(refs) = pack.entry_refs(slot) {
+                for &ref_id in refs {
+                    if let Some(child_slot) = pack.slot_of(ref_id)
+                        && !cover.contains(&child_slot)
+                    {
+                        audit.unclosed_plan_buckets += 1;
+                    }
                 }
             }
-            if (bucket.role == BucketRole::MapDemo && dep_bucket.role == BucketRole::MapDota)
-                || (bucket.role == BucketRole::MapDota && dep_bucket.role == BucketRole::MapDemo)
-            {
-                audit.cross_map_dep_edges += 1;
+        }
+        match plan.screen {
+            Screen::Boot | Screen::Menu | Screen::Settings | Screen::Selection => {
+                for &bid in &expanded {
+                    if is_match_or_extra(pack.buckets()[bid.index()].role) {
+                        audit.menu_match_bleed_edges += 1;
+                    }
+                }
             }
-            if matches!(
-                bucket.role,
-                BucketRole::Boot | BucketRole::Menu | BucketRole::Settings | BucketRole::Scene
-            ) && matches!(
-                dep_bucket.role,
-                BucketRole::MatchCore
-                    | BucketRole::MapCommon
-                    | BucketRole::MapDemo
-                    | BucketRole::MapDota
-                    | BucketRole::UnitsLane
-                    | BucketRole::UnitsNeutrals
-                    | BucketRole::UnitsRoshan
-                    | BucketRole::UnitsCommon
-                    | BucketRole::UnitsExtras
-                    | BucketRole::Hero
-            ) {
+            Screen::MatchCore => {
+                for &bid in &expanded {
+                    if matches!(
+                        pack.buckets()[bid.index()].role,
+                        BucketRole::UiExtras
+                            | BucketRole::Settings
+                            | BucketRole::MapCommon
+                            | BucketRole::MapDemo
+                            | BucketRole::MapDota
+                            | BucketRole::Hero
+                    ) {
+                        audit.menu_match_bleed_edges += 1;
+                    }
+                }
+            }
+            Screen::HudIcons | Screen::FallbackFonts => {}
+        }
+    }
+    for scene in pack.scenes() {
+        for &bid in &expand_bids(&scene.buckets) {
+            if is_match_or_extra(pack.buckets()[bid.index()].role) {
                 audit.menu_match_bleed_edges += 1;
             }
         }
@@ -1193,85 +1400,133 @@ pub fn audit_partition(pack: &Pack, store: &EncodedStore) -> PartitionAudit {
     audit.hero_stored_bytes = hero_stored;
     audit.hero_raw_bytes = hero_raw;
 
-    // Check reachability of all buckets from cooked plans + lookup tables.
+    // Reachability of all non-on-demand buckets from `pack.plans()` + lookup tables.
     let mut reachable: BTreeSet<BucketId> = BTreeSet::new();
-    let mut mark_with_deps = |bids: &[BucketId]| {
-        let mut stack: Vec<BucketId> = bids.to_vec();
-        while let Some(bid) = stack.pop() {
-            if reachable.insert(bid) {
-                for &dep in &pack.buckets()[bid.index()].deps {
-                    if !reachable.contains(&dep) {
-                        stack.push(dep);
-                    }
-                }
-            }
-        }
-    };
-    for screen in [
-        Screen::Boot,
-        Screen::Menu,
-        Screen::Settings,
-        Screen::Heroes,
-        Screen::HudIcons,
-        Screen::Selection,
-        Screen::MatchCore,
-        Screen::FallbackFonts,
-        Screen::UiExtras,
-    ] {
-        mark_with_deps(pack.plan_buckets(screen));
+    for plan in pack.plans() {
+        reachable.extend(expand_bids(&plan.buckets));
     }
     for m in pack.maps() {
-        mark_with_deps(&m.buckets);
+        reachable.extend(expand_bids(&m.buckets));
     }
     for h in pack.heroes() {
-        mark_with_deps(&h.buckets);
+        reachable.extend(expand_bids(&h.buckets));
     }
     for u in pack.units() {
-        mark_with_deps(&[u.bucket]);
+        reachable.extend(expand_bids(&u.buckets));
     }
     for s in pack.scenes() {
-        mark_with_deps(&s.buckets);
+        reachable.extend(expand_bids(&s.buckets));
     }
     for p in pack.ui_particles() {
-        mark_with_deps(&[p.bucket]);
+        reachable.extend(expand_bids(&[p.bucket]));
     }
-    audit.unreachable_buckets = pack.bucket_count().saturating_sub(reachable.len());
+    audit.unreachable_buckets = (0..pack.bucket_count())
+        .filter(|&ord| {
+            let bid = BucketId(ord as u16);
+            pack.buckets()[ord].role != BucketRole::UiExtras && !reachable.contains(&bid)
+        })
+        .count();
 
-    // Verify fetch amplification == 1.000x on every cooked screen plan:
-    // expanded bucket bytes / declared plan bucket bytes == 1000 milli.
-    let mut max_amp_milli = 1000_u64;
-    for screen in [
-        Screen::Boot,
-        Screen::Menu,
-        Screen::Settings,
-        Screen::Heroes,
-        Screen::HudIcons,
-        Screen::Selection,
-        Screen::MatchCore,
-        Screen::FallbackFonts,
-        Screen::UiExtras,
-    ] {
-        let plan_bids = pack.plan_buckets(screen);
-        if plan_bids.is_empty() {
-            continue;
+    // Lookup-row root coverage check (when `roots` is supplied at cook time): every present
+    // root of every hero, unit, scene, ui_particle, map, and screen MUST lie inside
+    // `expand(its buckets)` (primary + extra slots).
+    if let Some(roots) = roots {
+        let check_roots = |bids: &[BucketId], root_ids: &BTreeSet<Id>, uncovered: &mut usize| {
+            let cover = covered_slots(&expand_bids(bids));
+            for &id in root_ids {
+                if let Some(slot) = pack.slot_of(id)
+                    && !cover.contains(&slot)
+                {
+                    *uncovered += 1;
+                }
+            }
+        };
+        for (&hero_id, hero) in &roots.heroes {
+            let mut all_roots = hero.roots.clone();
+            for summon in &hero.summon_templates {
+                if let Some(s_roots) = roots.units.get(summon) {
+                    all_roots.extend(s_roots.iter().copied());
+                }
+            }
+            check_roots(
+                pack.hero_buckets(hero_id),
+                &all_roots,
+                &mut audit.uncovered_lookup_roots,
+            );
         }
-        let declared_bytes: u64 = plan_bids
-            .iter()
-            .map(|b| u64::from(pack.buckets()[b.index()].stored_len))
-            .sum();
-        let expanded = pack.expand_bucket_requests(plan_bids, gemdota2_assets::Epoch::new(1));
-        let expanded_bytes: u64 = expanded
-            .iter()
-            .map(|r| u64::from(pack.buckets()[r.ordinal()].stored_len))
-            .sum();
-        if let Some(amp) = expanded_bytes
-            .saturating_mul(1000)
-            .checked_div(declared_bytes)
-        {
-            max_amp_milli = max_amp_milli.max(amp);
+        for (tpl, tpl_roots) in &roots.units {
+            check_roots(
+                pack.unit_buckets(TemplateId::named(tpl)),
+                tpl_roots,
+                &mut audit.uncovered_lookup_roots,
+            );
         }
+        for (name, scene) in &roots.scenes {
+            check_roots(
+                pack.scene_buckets(name),
+                &scene.roots,
+                &mut audit.uncovered_lookup_roots,
+            );
+        }
+        for (path, &(_, set_id)) in &roots.ui_particles {
+            let bids: Vec<BucketId> = pack.ui_particle_bucket(path).into_iter().collect();
+            let set = BTreeSet::from([set_id]);
+            check_roots(&bids, &set, &mut audit.uncovered_lookup_roots);
+        }
+        for (&map_id, unit_tpls) in &roots.map_unit_templates {
+            let mut all_map_roots = if map_id == dotaoss_core::DEMO_ID.0 {
+                roots.map_demo.clone()
+            } else {
+                roots.map_dota.clone()
+            };
+            for tpl in unit_tpls {
+                if let Some(u_roots) = roots.units.get(tpl) {
+                    all_map_roots.extend(u_roots.iter().copied());
+                }
+            }
+            if !pack.map_buckets(map_id).is_empty() {
+                check_roots(
+                    pack.map_buckets(map_id),
+                    &all_map_roots,
+                    &mut audit.uncovered_lookup_roots,
+                );
+            }
+        }
+        let mut boot_roots = roots.boot.clone();
+        if let Some(bd) = roots.boot_descriptor {
+            boot_roots.insert(bd.id());
+        }
+        check_roots(
+            pack.plan_buckets(Screen::Boot),
+            &boot_roots,
+            &mut audit.uncovered_lookup_roots,
+        );
+        check_roots(
+            pack.plan_buckets(Screen::Menu),
+            &roots.menu,
+            &mut audit.uncovered_lookup_roots,
+        );
+        check_roots(
+            pack.plan_buckets(Screen::Settings),
+            &roots.settings,
+            &mut audit.uncovered_lookup_roots,
+        );
+        check_roots(
+            pack.plan_buckets(Screen::HudIcons),
+            &roots.hud_icons,
+            &mut audit.uncovered_lookup_roots,
+        );
+        let mut match_roots = roots.match_core.clone();
+        if let Some(md) = roots.match_descriptor {
+            match_roots.insert(md.id());
+        }
+        check_roots(
+            pack.plan_buckets(Screen::MatchCore),
+            &match_roots,
+            &mut audit.uncovered_lookup_roots,
+        );
     }
-    audit.max_fetch_amplification_milli = max_amp_milli;
+
     audit
 }
 

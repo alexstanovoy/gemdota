@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use gemdota2_assets::{
     BootDescriptor, BucketRole, Cache, Codec, Epoch, Identity, Link, MatchDescriptor, Material,
-    Pack, SourcePanorama, SourceSound, Texture, TextureParts, Tier, Writer,
+    Pack, Screen, SourcePanorama, SourceSound, TemplateId, Texture, TextureParts, Tier, Writer,
     material::{Parameter, Value},
     texture::{Format, Packing},
 };
@@ -59,6 +59,12 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     let map_dota_only = Link::<Texture>::from_digest([13; 16]);
     let scene_tex = Link::<Texture>::from_digest([14; 16]);
     let hero1_sfx = Link::<SourceSound>::from_digest([15; 16]);
+    // P1-3: texture shared by hero 1 AND map_dota MUST promote to match_core (zero hero->map bleed!).
+    let hero_dota_shared = Link::<Texture>::from_digest([18; 16]);
+    let mat_dota_map = Link::<Material>::from_digest([19; 16]);
+    // P2: unit with two roots across different buckets must be fully covered by `unit_buckets`.
+    let unit_body_tex = Link::<Texture>::from_digest([20; 16]);
+    let unit_proj_tex = Link::<Texture>::from_digest([21; 16]);
 
     writer
         .insert(
@@ -86,6 +92,35 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
             hero1_sfx,
             &SourceSound {
                 bytes: vec![0x55; 1024].into(),
+            },
+        )
+        .unwrap();
+    writer
+        .insert(hero_dota_shared, &solid_bc3_tex(10, 64))
+        .unwrap();
+    writer
+        .insert(unit_body_tex, &solid_bc3_tex(11, 64))
+        .unwrap();
+    writer
+        .insert(unit_proj_tex, &solid_bc3_tex(12, 64))
+        .unwrap();
+    writer
+        .insert(
+            mat_dota_map,
+            &Material {
+                shader: "world.vfx".into(),
+                parameters: vec![
+                    Parameter {
+                        name: "g_tMain".into(),
+                        value: Value::Texture(map_dota_only),
+                    },
+                    Parameter {
+                        name: "g_tShared".into(),
+                        value: Value::Texture(hero_dota_shared),
+                    },
+                ],
+                attributes: Vec::new(),
+                render_attributes: Vec::new(),
             },
         )
         .unwrap();
@@ -152,23 +187,41 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     roots.map_demo.insert(map_shared.id());
     roots.map_demo.insert(map_demo_only.id());
     roots.map_dota.insert(map_shared.id());
-    roots.map_dota.insert(map_dota_only.id());
-    roots.map_unit_templates.insert(0, BTreeSet::new());
-    roots.map_unit_templates.insert(1, BTreeSet::new());
+    roots.map_dota.insert(mat_dota_map.id());
+    roots.match_core.insert(unit_proj_tex.id());
+    roots.units.insert(
+        "npc_dota_creep_goodguys_melee".into(),
+        BTreeSet::from([unit_body_tex.id(), unit_proj_tex.id()]),
+    );
+    roots.unit_groups.insert(
+        "npc_dota_creep_goodguys_melee".into(),
+        BucketRole::UnitsLane,
+    );
+    roots.map_unit_templates.insert(
+        0,
+        BTreeSet::from(["npc_dota_creep_goodguys_melee".to_owned()]),
+    );
+    roots.map_unit_templates.insert(
+        1,
+        BTreeSet::from(["npc_dota_creep_goodguys_melee".to_owned()]),
+    );
 
-    for (hid, slug, mat, extra_sfx) in [
-        (1, "alpha", mat_h1, Some(hero1_sfx.id())),
-        (2, "beta", mat_h2, None),
-        (3, "gamma", mat_h3, None),
-        (4, "delta", mat_h4, None),
-        (5, "epsilon", mat_h5, None),
-        (6, "zeta", mat_h6, None),
+    for (hid, slug, mat, extra_roots) in [
+        (
+            1,
+            "alpha",
+            mat_h1,
+            vec![hero1_sfx.id(), hero_dota_shared.id()],
+        ),
+        (2, "beta", mat_h2, Vec::new()),
+        (3, "gamma", mat_h3, Vec::new()),
+        (4, "delta", mat_h4, Vec::new()),
+        (5, "epsilon", mat_h5, Vec::new()),
+        (6, "zeta", mat_h6, Vec::new()),
     ] {
         let mut hroots = BTreeSet::new();
         hroots.insert(mat.id());
-        if let Some(sfx) = extra_sfx {
-            hroots.insert(sfx);
-        }
+        hroots.extend(extra_roots);
         roots.heroes.insert(
             hid,
             HeroPartitionInput {
@@ -187,7 +240,6 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
         "dash_bg".into(),
         ScenePartitionInput {
             name: "dash_bg".into(),
-            dashboard_reachable: true,
             roots: sroots,
         },
     );
@@ -197,14 +249,46 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
         .finish_partitioned(layout, |raw| encode_frame(Codec::Zstd, raw))
         .expect("encode Zstd partitioned store");
     let pack = Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(id)).unwrap();
-    let audit = audit_partition(&pack, &store);
+    let audit = audit_partition(&pack, &store, Some(&roots));
 
-    assert_eq!(audit.orphan_entries, 0);
+    assert_eq!(audit.unassigned_entries, 0);
     assert_eq!(audit.unreachable_buckets, 0);
     assert_eq!(audit.cross_hero_dep_edges, 0);
-    assert_eq!(audit.cross_map_dep_edges, 0);
+    assert_eq!(audit.cross_map_bleed_buckets, 0);
+    assert_eq!(audit.hero_map_bleed_buckets, 0);
     assert_eq!(audit.menu_match_bleed_edges, 0);
-    assert_eq!(audit.max_fetch_amplification_milli, 1000);
+    assert_eq!(audit.unclosed_plan_buckets, 0);
+    assert_eq!(audit.uncovered_lookup_roots, 0);
+
+    // P1-3: hero∩map_dota shared texture promoted to `match_core`; hero 1 has ZERO Map* deps.
+    let shared_hm_req = pack
+        .request(pack.key(hero_dota_shared).unwrap(), Epoch::new(1))
+        .unwrap();
+    assert_eq!(
+        pack.buckets()[shared_hm_req.ordinal()].role,
+        BucketRole::MatchCore
+    );
+    let h1_expanded = pack.expand_bucket_requests(pack.hero_buckets(1), Epoch::new(1));
+    assert!(h1_expanded.iter().all(|r| !matches!(
+        pack.buckets()[r.ordinal()].role,
+        BucketRole::MapCommon | BucketRole::MapDemo | BucketRole::MapDota
+    )));
+
+    // P2: multi-bucket unit covers BOTH `units_lane` body and `match_core` projectile.
+    let creep_buckets = pack.unit_buckets(TemplateId::named("npc_dota_creep_goodguys_melee"));
+    assert_eq!(creep_buckets.len(), 2);
+
+    // P2: `Screen::Selection` never blocks on `MatchCore`; `Screen::MatchCore` omits unrelated `Menu`.
+    assert!(
+        pack.plan_buckets(Screen::Selection)
+            .iter()
+            .all(|b| pack.buckets()[b.index()].role != BucketRole::MatchCore)
+    );
+    assert!(
+        pack.plan_buckets(Screen::MatchCore)
+            .iter()
+            .all(|b| pack.buckets()[b.index()].role != BucketRole::Menu)
+    );
 
     // 6-hero shared texture promoted to `match_core`, 2-hero small texture duplicated in hero_beta `extra`.
     let shared6_req = pack
@@ -259,7 +343,7 @@ fn g45_real_install_pack_budgets() {
                 manifest: Vec::new(),
                 bundles: Vec::new(),
             };
-            let audit = audit_partition(&pack, &synthetic_store);
+            let audit = audit_partition(&pack, &synthetic_store, None);
             (pack, audit)
         } else {
             let report = cook_pack(&opts).expect("cook full 128-hero Pack v13 store");
@@ -322,14 +406,28 @@ fn g45_real_install_pack_budgets() {
         audit.hero_max_raw as f64 / MIB as f64,
     );
 
-    assert_eq!(audit.orphan_entries, 0, "G45: orphans must be 0");
-    assert_eq!(audit.unreachable_buckets, 0, "G45: unreachable must be 0");
-    assert_eq!(audit.cross_hero_dep_edges, 0, "G45: 0 cross-hero deps");
-    assert_eq!(audit.cross_map_dep_edges, 0, "G45: 0 cross-map deps");
-    assert_eq!(audit.menu_match_bleed_edges, 0, "G45: 0 menu->match bleed");
     assert_eq!(
-        audit.max_fetch_amplification_milli, 1000,
-        "G45: fetch amplification must be exact 1.000x"
+        audit.unassigned_entries, 0,
+        "G45: unassigned entries must be 0"
+    );
+    assert_eq!(
+        audit.unreachable_buckets, 0,
+        "G45: unreachable buckets must be 0"
+    );
+    assert_eq!(audit.cross_hero_dep_edges, 0, "G45: 0 cross-hero deps");
+    assert_eq!(audit.cross_map_bleed_buckets, 0, "G45: 0 cross-map bleed");
+    assert_eq!(audit.hero_map_bleed_buckets, 0, "G45: 0 hero->map bleed");
+    assert_eq!(
+        audit.menu_match_bleed_edges, 0,
+        "G45: 0 menu/selection->match/ui_extras bleed"
+    );
+    assert_eq!(
+        audit.unclosed_plan_buckets, 0,
+        "G45: all plans must be closed"
+    );
+    assert_eq!(
+        audit.uncovered_lookup_roots, 0,
+        "G45: all lookup roots covered"
     );
 
     assert!(
@@ -344,12 +442,12 @@ fn g45_real_install_pack_budgets() {
         stored(BucketRole::Menu),
         raw(BucketRole::Menu)
     );
-    // Stock `PopupSettingsReborn` includes one unmodified 3839x1441 BC3 hotkey preview image
-    // (`settings_ability_bar_background_png.vtex_c`: 5.29 MiB raw, 4.52 MiB zstd-6, 4.31 MiB zstd-19
-    // physical lower bound without lossy downscaling); all other 26 Settings textures total 1.01 MiB.
+    // Stock `PopupSettingsReborn` includes one unmodified 3839x1441 BC3 hotkey background image
+    // (`settings_ability_bar_background_png.vtex_c`: 5.29 MiB raw, ~4.5 MiB zstd); Settings is
+    // prefetched off the critical path on Menu.
     assert!(
         stored(BucketRole::Settings) <= 6 * MIB,
-        "G45 settings budget exceeded (4.52 MiB single stock 4K hotkey bg + <= 1.48 MiB rest): stored={}",
+        "G45 settings budget exceeded: stored={}",
         stored(BucketRole::Settings)
     );
     assert!(
@@ -371,6 +469,29 @@ fn g45_real_install_pack_budgets() {
         stored(BucketRole::MapDota) + stored(BucketRole::MapCommon) <= 200 * MIB,
         "G45 map_dota budget exceeded: stored={}",
         stored(BucketRole::MapDota) + stored(BucketRole::MapCommon)
+    );
+    let core_units_stored = stored(BucketRole::UnitsCommon)
+        + stored(BucketRole::UnitsLane)
+        + stored(BucketRole::UnitsNeutrals)
+        + stored(BucketRole::UnitsRoshan);
+    assert!(
+        core_units_stored <= 160 * MIB,
+        "G45 core units budget exceeded: stored={core_units_stored}"
+    );
+    assert!(
+        stored(BucketRole::UnitsExtras) <= 128 * MIB,
+        "G45 units_extras budget exceeded: stored={}",
+        stored(BucketRole::UnitsExtras)
+    );
+    assert!(
+        stored(BucketRole::Scene) <= 200 * MIB,
+        "G45 scenes total budget exceeded: stored={}",
+        stored(BucketRole::Scene)
+    );
+    assert!(
+        stored(BucketRole::UiExtras) <= 220 * MIB,
+        "G45 ui_extras budget exceeded: stored={}",
+        stored(BucketRole::UiExtras)
     );
     assert!(
         audit.hero_p50_stored <= 12 * MIB,
