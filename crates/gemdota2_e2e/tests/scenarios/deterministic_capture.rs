@@ -1987,14 +1987,14 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
     // Regression check: late pack shard arrival propagates newly resident texture dimensions into
     // already-mounted Menu/Settings UI surfaces without remounting.
     let cache = gemdota2_assets::Cache::new(&fx.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open capture descriptor");
+    let pack = cache.open_current().expect("open capture pack store");
     let pack = std::sync::Arc::new(pack);
     let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
     let t0 = clock.now().expect("t0");
     let mut cpu_client =
         gemdota2_client::Client::new(gemdota2_feed::Match::network(), t0, cases::DEFAULT_VIEWPORT);
     let epoch = cpu_client
-        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .mount_pack(t0, std::sync::Arc::clone(&pack))
         .expect("mount pack");
     let probe_path = "panorama/images/textures/playtabbg_bots_psd.vtex_c";
     let probe_link =

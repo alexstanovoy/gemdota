@@ -46,7 +46,7 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
@@ -60,7 +60,7 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
         )
         .expect("attach GPU");
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
 
     // 1. Finish Menu boot so Dashboard is live and presented, leaving match shards Pending.
@@ -76,8 +76,8 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
         .client()
         .session()
         .app()
-        .descriptor()
-        .and_then(|d| d.map_assets(Some(dotaoss_proto::MapId(1).0)))
+        .boot_descriptor()
+        .and_then(|d| d.map_assets(Some(dotaoss_proto::MapId(1).0), None))
         .expect("demo map assets in playable pack")
         .world;
     let demo_world_key = pack.key(demo_world_link).expect("demo world key");
@@ -212,7 +212,7 @@ fn menu_click_does_not_mount_settings_and_menu_demo_roundtrip_retains_gpu_scene_
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
@@ -226,7 +226,7 @@ fn menu_click_does_not_mount_settings_and_menu_demo_roundtrip_retains_gpu_scene_
         )
         .expect("attach GPU");
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
 
@@ -326,12 +326,12 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut client = Client::new(Match::network(), at(0), VIEWPORT);
     let epoch = client
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
 
     // Build set of SourceSound shard ordinals in the pack.
@@ -362,10 +362,15 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         .count();
 
     // Check unused scene worlds (ti2026_effigy_preview / spectate_background_default) closures were
-    // NOT requested or resolved in Menu (in Pack v12, World headers share one shard, while each
-    // scene world's geometry/texture closure spans its own shards).
+    // NOT requested or resolved in Menu.
+    let boot_desc = client
+        .session()
+        .app()
+        .boot_descriptor()
+        .expect("boot descriptor")
+        .clone();
     let assets = client.session().app().assets().expect("assets");
-    let unused_scenes_ready: Vec<String> = desc
+    let unused_scenes_ready: Vec<String> = boot_desc
         .scene_worlds
         .iter()
         .filter(|sw| {
@@ -378,7 +383,7 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         })
         .map(|sw| sw.name.clone())
         .collect();
-    let dashboard_scenes_ready = desc
+    let dashboard_scenes_ready = boot_desc
         .scene_worlds
         .iter()
         .filter(|sw| {
@@ -391,12 +396,12 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
 
     // Check lazy fallback fonts: vgui/* fallback fonts (including 28.5 MiB arialuni.ttf + xarialuni.ttf)
     // must NOT be loaded in Menu Fonts before Frame 1.
-    let primary_font_count = desc
+    let primary_font_count = boot_desc
         .fonts
         .iter()
         .filter(|p| !p.starts_with("vgui/"))
         .count();
-    let vgui_font_count = desc.fonts.len().saturating_sub(primary_font_count);
+    let vgui_font_count = boot_desc.fonts.len().saturating_sub(primary_font_count);
     let menu_loaded_fonts = client.active_ui().map_or(usize::MAX, |ui| ui.fonts().len());
 
     // Now launch 1-hero Demo (Shadow Fiend) and load only Demo's desired shards.
@@ -417,12 +422,17 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         .copied()
         .chain(sf_kit.visible_abilities.iter().map(|&(_, key)| key))
         .collect();
-    let sf_pack_ability_particles = desc
+    let match_desc = client
+        .session()
+        .app()
+        .match_descriptor()
+        .expect("match descriptor hydrated");
+    let sf_pack_ability_particles = match_desc
         .ability_particles
         .iter()
         .filter(|b| sf_ability_keys.contains(b.ability.as_str()))
         .count();
-    let total_pack_ability_particles = desc.ability_particles.len();
+    let total_pack_ability_particles = match_desc.ability_particles.len();
     let demo_compiled_ability_particles = client.mount_stats().particle_defs;
     eprintln!(
         "P2_METRICS menu_shards={}/{} menu_sound_shards={} unused_scenes_ready={:?} dashboard_scenes_ready={} menu_fonts={}/{} demo_ability_fx={}/{} (sf_pack={}) selection_fx={}",
@@ -432,7 +442,7 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         unused_scenes_ready,
         dashboard_scenes_ready,
         menu_loaded_fonts,
-        desc.fonts.len(),
+        boot_desc.fonts.len(),
         demo_compiled_ability_particles,
         total_pack_ability_particles,
         sf_pack_ability_particles,
@@ -462,12 +472,12 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut client = Client::new(Match::network(), at(0), VIEWPORT);
     let epoch = client
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
 
     // Pick a SourcePanorama shard requested on Menu boot (Dashboard layout/CSS/scripts) and reject it.
@@ -528,7 +538,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     // 1. Retargeted presenter: start Practice (dota world), upload partway (3 frames while Waiting),
@@ -544,7 +554,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
         )
         .expect("attach retarget GPU");
     retargeted
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount retarget pack");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -599,7 +609,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
         )
         .expect("attach fresh GPU");
     fresh
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount fresh pack");
     let fresh_target = create_target(native.device());
     let fresh_view = fresh_target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -670,7 +680,7 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     // Record a real server-driven Lobby -> Selecting -> LockIn -> Playing wire stream.
@@ -706,7 +716,7 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
         )
         .expect("attach GPU");
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -854,7 +864,7 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
@@ -868,7 +878,7 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
         )
         .expect("attach GPU");
     let _epoch = presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -923,7 +933,7 @@ fn chunked_commit_digest_equals_instant_digest() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     // 1. Chunked path: present Menu first, then launch_demo and step bounded chunked upload until commit.
@@ -938,7 +948,7 @@ fn chunked_commit_digest_equals_instant_digest() {
         )
         .expect("attach chunked GPU");
     chunked
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount chunked pack");
     let chunked_target = create_target(native.device());
     let chunked_view = chunked_target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -978,7 +988,7 @@ fn chunked_commit_digest_equals_instant_digest() {
         )
         .expect("attach instant GPU");
     instant
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount instant pack");
     let instant_target = create_target(native.device());
     let instant_view = instant_target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1023,7 +1033,7 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
@@ -1037,7 +1047,7 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
         )
         .expect("attach GPU");
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1085,7 +1095,7 @@ fn demo_practice_map_cycle_reclaims_world_geometry_with_zero_growth() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
@@ -1099,7 +1109,7 @@ fn demo_practice_map_cycle_reclaims_world_geometry_with_zero_growth() {
         )
         .expect("attach GPU");
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1209,7 +1219,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     // Record a real short server match into a `.drp` byte buffer.
@@ -1244,7 +1254,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         )
         .expect("attach menu->replay GPU");
     from_menu
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack on menu");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1264,7 +1274,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         .input(at(32_000_000), Input::Transport(Control::Pause))
         .expect("pause menu->replay");
     let _ = from_menu
-        .mount_pack(at(32_000_000), Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(at(32_000_000), Arc::clone(&pack))
         .expect("remount same pack for replay");
 
     // Before replay shards arrive, Dashboard MUST stay held (no ActiveSurface::None blank frame!).
@@ -1317,7 +1327,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         )
         .expect("attach fresh replay GPU");
     fresh
-        .mount_pack(at(32_000_000), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(32_000_000), Arc::clone(&pack))
         .expect("mount fresh replay pack");
     let fresh_target = create_target(native.device());
     let fresh_view = fresh_target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1398,7 +1408,7 @@ fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
@@ -1412,7 +1422,7 @@ fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
         )
         .expect("attach GPU");
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     let target = create_target(native.device());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());

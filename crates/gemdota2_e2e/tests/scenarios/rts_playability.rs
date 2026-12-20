@@ -851,39 +851,46 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     opts.extra_templates
         .insert("npc_dota_goodguys_tower1_mid".to_owned());
     opts.skip_mips = 1;
-    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&opts);
-    let cooked_meta_ok = [
-        "npc_dota_hero_nevermore",
-        "npc_dota_creep_goodguys_ranged",
-        "npc_dota_goodguys_tower1_mid",
-    ]
-    .iter()
-    .all(|name| {
-        desc.unit_combat_meta.iter().any(|m| {
-            m.name == *name
-                && m.projectile_set.is_some()
-                && m.ring_radius.is_some_and(|r| r > 0)
-                && (m.attack_attach_z.is_some() || m.bounds_height.is_some())
-        })
-    });
-    expect(
-        (cooked_meta_ok, desc.selection_particles.len() == 2),
-        Expected::contract(
-            "Descriptor cooks projectile_set, RingRadius, model attachments/bounds, and both stock selection .vpcf particles (selected_ring + select_unit)",
-            (true, true),
-        ),
-    );
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&opts);
 
     let mut clock = Clock::new(Manual::default());
     let t0 = clock.now().expect("t0");
     let mut client = Client::new(Match::network(), t0, [1280, 720]);
     client
-        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .mount_pack(t0, std::sync::Arc::clone(&pack))
         .expect("mount pack");
     client
         .launch_demo(t0, HeroId::SHADOW_FIEND)
         .expect("launch SF demo");
     super::pack_cache::pump_client_needed(&mut client, &cache, &pack, t0);
+    {
+        let desc = client
+            .session()
+            .app()
+            .match_descriptor()
+            .expect("match descriptor hydrated");
+        let cooked_meta_ok = [
+            "npc_dota_hero_nevermore",
+            "npc_dota_creep_goodguys_ranged",
+            "npc_dota_goodguys_tower1_mid",
+        ]
+        .iter()
+        .all(|name| {
+            desc.unit_combat_meta.iter().any(|m| {
+                m.name == *name
+                    && m.projectile_set.is_some()
+                    && m.ring_radius.is_some_and(|r| r > 0)
+                    && (m.attack_attach_z.is_some() || m.bounds_height.is_some())
+            })
+        });
+        expect(
+            (cooked_meta_ok, desc.selection_particles.len() == 2),
+            Expected::contract(
+                "MatchDescriptor cooks projectile_set, RingRadius, model attachments/bounds, and both stock selection .vpcf particles (selected_ring + select_unit)",
+                (true, true),
+            ),
+        );
+    }
 
     // Prove Dota 7029 stock steady ring (`selected_ring.vpcf`) stays alive at t=0.1s, 1.0s, AND 5.0s
     // with 144 rope vertices (72 core + 72 shadow), fading far side for heroes (`CP2.z = 0.0`) and
@@ -917,7 +924,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         let app = client.session().app();
         let pack_ref = app.pack().unwrap();
         let assets_ref = app.assets().unwrap();
-        let desc_ref = app.descriptor().unwrap();
+        let desc_ref = app.match_descriptor().unwrap();
         let mut compiled = BTreeMap::new();
         let mut tex = std::collections::BTreeSet::new();
         gemdota2_client::hydrate::compile_selection_particles(
@@ -1149,22 +1156,26 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         .extra_templates
         .insert("npc_dota_roshan".to_owned());
     hud_opts.skip_mips = 1;
-    let (_r_dir, r_cache, r_desc, r_pack) = super::pack_cache::open_cached_pack(&hud_opts);
-    let roshan_meta_ok = r_desc
-        .unit_combat_meta
-        .iter()
-        .any(|m| m.name == "npc_dota_roshan" && m.health_bar_offset.is_some_and(|v| v > 200));
+    let (_r_dir, r_cache, r_pack) = super::pack_cache::open_cached_pack(&hud_opts);
 
     let mut r_clock = Clock::new(Manual::default());
     let rt0 = r_clock.now().expect("rt0");
     let mut r_client = Client::new(Match::network(), rt0, [1280, 720]);
     r_client
-        .mount_pack(rt0, std::sync::Arc::clone(&r_pack), Some(r_desc.clone()))
+        .mount_pack(rt0, std::sync::Arc::clone(&r_pack))
         .expect("mount demo HUD pack");
     r_client
         .launch_demo(rt0, HeroId::SHADOW_FIEND)
         .expect("launch SF demo");
     super::pack_cache::pump_client_needed(&mut r_client, &r_cache, &r_pack, rt0);
+    let roshan_meta_ok = r_client
+        .session()
+        .app()
+        .match_descriptor()
+        .expect("match descriptor hydrated")
+        .unit_combat_meta
+        .iter()
+        .any(|m| m.name == "npc_dota_roshan" && m.health_bar_offset.is_some_and(|v| v > 200));
     r_client.advance_frame(rt0).expect("advance initial");
     let (sf_pos_r, stamp_r0) = {
         let snap = r_client.session().snapshot(rt0);
@@ -1317,9 +1328,14 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
             BTreeMap::new(),
         )
         .expect("mount WorldOverlayStage");
-    let combat_map: BTreeMap<String, gemdota2_assets::UnitCombatMeta> = r_desc
+    let combat_map: BTreeMap<String, gemdota2_assets::UnitCombatMeta> = r_client
+        .session()
+        .app()
+        .match_descriptor()
+        .expect("match descriptor hydrated")
         .unit_combat_meta
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|m| (m.name.clone(), m))
         .collect();
     let _ = rosh_stage

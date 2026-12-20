@@ -234,13 +234,9 @@ fn entity_id_keyed_actors_do_not_clobber() {
     let actor_pack = ActorPack::cook([shared_template]);
     let pack = actor_pack.index();
     let shards = actor_pack.shards();
-    feed_all_shards(
-        presenter.client_mut(),
-        at(2_000_000),
-        pack,
-        None,
-        |p, req| p.decode(req, &shards[req.ordinal()]),
-    )
+    feed_all_shards(presenter.client_mut(), at(2_000_000), pack, |p, req| {
+        p.decode(req, &shards[req.ordinal()])
+    })
     .unwrap();
 
     let ctx = pollster::block_on(gpu::request_headless(Some("wave-a2-actors"), true)).unwrap();
@@ -448,7 +444,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
             },
         )
         .unwrap();
-    feed_all_shards(presenter.client_mut(), at(0), pack, None, |p, req| {
+    feed_all_shards(presenter.client_mut(), at(0), pack, |p, req| {
         p.decode(req, &shards[req.ordinal()])
     })
     .unwrap();

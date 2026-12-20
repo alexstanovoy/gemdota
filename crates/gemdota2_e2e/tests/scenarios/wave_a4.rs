@@ -3,7 +3,7 @@
 //! pure-CPU `gemdota2_client::Client` instances with a full cooked Descriptor + Pack produce
 //! bit-exact `DrawFrame` and `FrameDigest`, and verifies shard-order determinism and parse errors.
 use dotaoss_proto::{AbilitySlot, HeroId, Role, SlotId, Target, Team, Vec2};
-use gemdota2_assets::{Cache, Descriptor, Pack, Tier};
+use gemdota2_assets::{Cache, Pack, Tier};
 use gemdota2_client::{Client as PureCpuClient, feed_all_shards};
 use gemdota2_cooker::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{
@@ -17,15 +17,15 @@ fn require_dota_dir() -> PathBuf {
     PathBuf::from(env::var_os("DOTA_DIR").expect("DOTA_DIR must be set to game/dota"))
 }
 
-fn cook_full_scoped_pack(replay_path: &std::path::Path) -> (Cache, Arc<Pack>, Descriptor) {
+fn cook_full_scoped_pack(replay_path: &std::path::Path) -> (Cache, Arc<Pack>) {
     let dota_dir = require_dota_dir();
     let summary = inspect_replay(replay_path).expect("inspect recorded replay");
     let mut options = options_from_replay(dota_dir, &summary);
     options.tier = Tier::Bc;
     options.skip_mips = 1;
     options.include_all_units = false;
-    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
-    (cache, pack, desc)
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
+    (cache, pack)
 }
 
 pub(super) fn find_exact_tick_boundary(
@@ -134,7 +134,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         trace
     };
 
-    let (cache, pack, desc) = cook_full_scoped_pack(&replay_path);
+    let (cache, pack) = cook_full_scoped_pack(&replay_path);
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
 
@@ -143,14 +143,8 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     let base = clock.now().expect("base clock");
 
     let mount_common = |client: &mut PureCpuClient| {
-        feed_all_shards(
-            client,
-            base,
-            Arc::clone(&pack),
-            Some(desc.clone()),
-            |p, req| cache.load(p, req),
-        )
-        .expect("mount full cooked pack with descriptor on CPU client");
+        feed_all_shards(client, base, Arc::clone(&pack), |p, req| cache.load(p, req))
+            .expect("mount full cooked pack on CPU client");
     };
 
     // Two independent pure-CPU clients: one live network, one .drp recording.
@@ -447,7 +441,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
 
-    let (cache, pack, desc) = cook_full_scoped_pack(&replay_path);
+    let (cache, pack) = cook_full_scoped_pack(&replay_path);
 
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
@@ -480,13 +474,9 @@ fn shard_arrival_order_and_remount_are_deterministic() {
 
     // 1. All shards fed at once before the first prepare_frame (native path).
     let mut bulk = prepare_recording(replay_bytes.clone());
-    feed_all_shards(
-        &mut bulk,
-        eval_at,
-        Arc::clone(&pack),
-        Some(desc.clone()),
-        |p, req| cache.load(p, req),
-    )
+    feed_all_shards(&mut bulk, eval_at, Arc::clone(&pack), |p, req| {
+        cache.load(p, req)
+    })
     .expect("feed all shards at once");
     let bulk_frame = bulk
         .prepare_frame(eval_at)
@@ -497,7 +487,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
     // 2. Shards fed in reverse order with prepare_frame called after every single shard (web race).
     let mut streamed = prepare_recording(replay_bytes);
     let epoch = streamed
-        .mount_pack(eval_at, Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(eval_at, Arc::clone(&pack))
         .expect("mount pack on streamed client");
     let mut requests: Vec<_> = pack.requests(epoch).collect();
     requests.reverse();
@@ -556,13 +546,9 @@ fn shard_arrival_order_and_remount_are_deterministic() {
     );
 
     // 3. Remounting a pack cleanly resets and re-hydrates HUD, audio, rigs, and overlay pages.
-    feed_all_shards(
-        &mut bulk,
-        eval_at,
-        Arc::clone(&pack),
-        Some(desc.clone()),
-        |p, req| cache.load(p, req),
-    )
+    feed_all_shards(&mut bulk, eval_at, Arc::clone(&pack), |p, req| {
+        cache.load(p, req)
+    })
     .expect("remount pack");
     let remounted_frame = bulk
         .prepare_frame(eval_at)
@@ -581,13 +567,9 @@ fn shard_arrival_order_and_remount_are_deterministic() {
     err_client
         .select_keymap("MISSING_TEMPLATE")
         .expect("select template before mount");
-    feed_all_shards(
-        &mut err_client,
-        base,
-        Arc::clone(&pack),
-        Some(desc),
-        |p, req| cache.load(p, req),
-    )
+    feed_all_shards(&mut err_client, base, Arc::clone(&pack), |p, req| {
+        cache.load(p, req)
+    })
     .expect("mount pack with unknown keymap template");
     err_client.hydrate_pack(base);
     let err_stats = err_client.mount_stats();

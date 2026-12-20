@@ -1,4 +1,8 @@
-use gemdota2_assets::{AssetState, Identity, Link, Pack, SourceModel, Tier, Writer};
+use gemdota2_assets::{
+    AssetState, BulkBytes, Identity, Link, Pack, SourceModel, Tier, Writer,
+    pack::bundle::{decode_bundle_wire, pack_decoded_bundle_flat},
+    web::{Budget, check_bundle_http_headers, check_pack_budget},
+};
 use gemdota2_engine::api::{AssetEvent, ClientApp, Clock, Duration};
 use gemdota2_feed::Session;
 use gemdota2_testkit::{Expected, Manual, expect};
@@ -13,41 +17,31 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
         .insert(
             link,
             &SourceModel {
-                bytes: vec![1, 3, 5],
+                bytes: BulkBytes::from_bytes(&[1, 3, 5]),
             },
         )
         .unwrap();
-    let encoded = writer.finish().unwrap();
-    let pack = Arc::new(Pack::open(&encoded.index, identity).unwrap());
+    let store = writer.finish().unwrap();
+    let pack = Arc::new(
+        Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(identity)).unwrap(),
+    );
     let key = pack.key(link).unwrap();
     let mut app = ClientApp::new(Session::default());
     let now = Clock::new(Manual::default()).now().unwrap();
     let at = |n| now.after(Duration::from_nanos(n)).unwrap();
-    app.push_asset(
-        now,
-        AssetEvent::Mount {
-            pack: pack.clone(),
-            descriptor: None,
-        },
-    )
-    .unwrap();
+    app.push_asset(now, AssetEvent::Mount { pack: pack.clone() })
+        .unwrap();
     app.advance_to(now, |_| {}).unwrap();
     let decode = |app: &ClientApp<Session>| {
         let epoch = app.assets().unwrap().epoch();
         let request = pack.request(key, epoch).unwrap();
-        pack.decode(request, &encoded.shards[request.ordinal()])
+        pack.decode(request, &store.bundles[request.ordinal()].bytes)
             .unwrap()
     };
     let stale = decode(&app);
     app.push_asset(at(3), AssetEvent::Ready(stale)).unwrap();
-    app.push_asset(
-        at(1),
-        AssetEvent::Mount {
-            pack: pack.clone(),
-            descriptor: None,
-        },
-    )
-    .unwrap();
+    app.push_asset(at(1), AssetEvent::Mount { pack: pack.clone() })
+        .unwrap();
     app.advance_to(at(1), |_| {}).unwrap();
     let fresh = decode(&app);
     app.push_asset(at(5), AssetEvent::Ready(fresh)).unwrap();
@@ -75,8 +69,7 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
 }
 
 #[test]
-fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
-    use gemdota2_assets::web::{Budget, Manifest};
+fn cas_bundle_responses_share_the_verified_manifest_and_publish_only_at_completion() {
     let identity = Identity::new([9; 32], [3; 32], [7; 32], Tier::Bc);
     let link = Link::<SourceModel>::from_digest([9; 16]);
     let mut writer = Writer::new(identity, 4096).unwrap();
@@ -84,43 +77,38 @@ fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
         .insert(
             link,
             &SourceModel {
-                bytes: vec![5, 8, 13],
+                bytes: BulkBytes::from_bytes(&[5, 8, 13]),
             },
         )
         .unwrap();
-    let bytes = writer.finish().unwrap();
-    let mut file = Vec::new();
-    let manifest = bytes.write_web(identity, &mut file).unwrap();
-    let manifest = Manifest::decode(&manifest.encode(), identity, Budget::FIRST_FRAME).unwrap();
-    let range = manifest.index();
-    let web = manifest
-        .open(206, &range.content_range(), &file[..range.byte_len()])
-        .unwrap();
+    let store = writer.finish().unwrap();
+    let pack = Arc::new(
+        Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(identity)).unwrap(),
+    );
+    check_pack_budget(&pack, Budget::FIRST_FRAME).unwrap();
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.push_asset(
-        at,
-        AssetEvent::Mount {
-            pack: web.shared(),
-            descriptor: None,
-        },
-    )
-    .unwrap();
+    app.push_asset(at, AssetEvent::Mount { pack: pack.clone() })
+        .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     expect(
-        std::ptr::eq(app.pack().unwrap(), web.pack()),
+        std::ptr::eq(app.pack().unwrap(), pack.as_ref()),
         Expected::contract("one validated graph on host and engine", true),
     );
-    let key = web.pack().key(link).unwrap();
-    let request = web
-        .pack()
-        .request(key, app.assets().unwrap().epoch())
-        .unwrap();
-    let range = web.range(request).unwrap();
-    let payload = &file[range.offset() as usize..];
-    let completion = web
-        .decode(request, 206, &range.content_range(), payload)
-        .unwrap();
+    let key = pack.key(link).unwrap();
+    let request = pack.request(key, app.assets().unwrap().epoch()).unwrap();
+    let wire = &store.bundles[request.ordinal()].bytes;
+    check_bundle_http_headers(request, 200, wire.len()).unwrap();
+    let decoded = decode_bundle_wire(
+        request.ordinal() as u16,
+        Some(request.digest()),
+        request.raw_len(),
+        request.raw_digest(),
+        wire,
+    )
+    .unwrap();
+    let flat = pack_decoded_bundle_flat(request.ordinal() as u16, &decoded).unwrap();
+    let completion = pack.decode_flat(request, &flat).unwrap();
     let ready = at.after(Duration::from_nanos(37)).unwrap();
     app.push_asset(ready, AssetEvent::Ready(completion))
         .unwrap();

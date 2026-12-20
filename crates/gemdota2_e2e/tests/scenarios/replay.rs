@@ -425,20 +425,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     options.tier = asset_tier;
     options.skip_mips = 1;
     options.include_all_units = false;
-    let (pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
-    expect(
-        (
-            summary.heroes.len(),
-            desc.appearances.len() >= 2 && !desc.hero_meta.is_empty(),
-            !desc.hud_layouts.is_empty(),
-            !desc.fonts.is_empty(),
-            desc.sound_bank.is_some(),
-        ),
-        Expected::contract(
-            "scoped replay cook produces heroes, HUD layouts, fonts, and sounds",
-            (2, true, true, true, true),
-        ),
-    );
+    let (pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
 
     // 3. Mount onto Presenter + headless Vulkan device and render into an offscreen target.
     let size = [320, 180];
@@ -451,10 +438,27 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         presenter.client_mut(),
         at(0),
         Arc::clone(&pack),
-        Some(desc),
         |p, req| cache.load(p, req),
     )
     .expect("feed all shards");
+    {
+        let app = presenter.session().app();
+        let boot = app.boot_descriptor().expect("boot descriptor hydrated");
+        let _match_desc = app.match_descriptor().expect("match descriptor hydrated");
+        expect(
+            (
+                summary.heroes.len(),
+                boot.appearances.len() >= 2 && !boot.hero_meta.is_empty(),
+                !boot.hud_layouts.is_empty(),
+                !boot.fonts.is_empty(),
+                boot.sound_bank.is_some(),
+            ),
+            Expected::contract(
+                "scoped replay cook produces heroes, HUD layouts, fonts, and sounds",
+                (2, true, true, true, true),
+            ),
+        );
+    }
     presenter
         .attach_gpu(
             device.clone(),
@@ -625,38 +629,78 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         ),
     );
 
-    // 6. Verify WebClient HTTP 206 streaming against the cached dual pack web bundle.
-    let desc_bytes = std::fs::read(pack_dir.join("pack.desc")).expect("read pack.desc");
-    let manifest_bytes = std::fs::read(pack_dir.join("pack.manifest")).expect("read pack.manifest");
-    let web_bin = std::fs::read(pack_dir.join("pack.bin")).expect("read pack.bin");
+    // 6. Verify WebClient Pack v13 CAS streaming + off-thread worker decode against the store.
+    let current = cache.read_current().expect("read current.json");
+    let root_b3 = *current
+        .roots
+        .get(&asset_tier)
+        .or_else(|| current.roots.values().next())
+        .expect("root_b3 in current.json");
+    let root_hex: String = root_b3.iter().map(|b| format!("{b:02x}")).collect();
+    let manifest_bytes =
+        std::fs::read(pack_dir.join(format!("roots/{root_hex}.gd2m"))).expect("read .gd2m");
     let mut web_client =
         WebClient::open_recording(&replay_bytes, 0, "spectator").expect("web recording");
-    let idx_range = web_client
-        .begin_pack(&desc_bytes, &manifest_bytes)
-        .expect("begin_pack");
-    let (idx_off, idx_len, total) = (idx_range[0] as usize, idx_range[1] as usize, idx_range[2]);
-    let idx_hdr = format!("bytes {}-{}/{}", idx_off, idx_off + idx_len - 1, total);
-    let shard_ranges = web_client
-        .mount_pack_index(206, &idx_hdr, &web_bin[idx_off..idx_off + idx_len])
-        .expect("mount_pack_index");
-    let mut done = false;
-    for chunk in shard_ranges.as_chunks::<3>().0 {
-        let ordinal = chunk[0] as u32;
-        let off = chunk[1] as usize;
-        let len = chunk[2] as usize;
-        let hdr = format!("bytes {}-{}/{}", off, off + len - 1, total);
-        done = web_client
-            .push_pack_shard(ordinal, 206, &hdr, &web_bin[off..off + len])
-            .expect("push_pack_shard");
-    }
     web_client
-        .hydrate_pack(1_000_000)
-        .expect("hydrate web pack");
+        .mount_pack_manifest(&root_hex, &manifest_bytes)
+        .expect("mount_pack_manifest");
+    let extract_u64 = |obj: &str, key: &str| -> u64 {
+        let pat = format!("\"{key}\":");
+        let rest = &obj[obj.find(&pat).expect("json u64 key") + pat.len()..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end].parse::<u64>().expect("json u64 value")
+    };
+    let extract_hex = |obj: &str, key: &str| -> String {
+        let pat = format!("\"{key}\":\"");
+        let rest = &obj[obj.find(&pat).expect("json str key") + pat.len()..];
+        rest[..64].to_owned()
+    };
+    let mut loaded_buckets = 0usize;
+    for _ in 0..64 {
+        let jobs_json = web_client.desired_pack_jobs().expect("desired_pack_jobs");
+        let trimmed = jobs_json
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if trimmed.is_empty() {
+            break;
+        }
+        for obj in trimmed.split("},{") {
+            let job_id = extract_u64(obj, "job_id");
+            let epoch = extract_u64(obj, "epoch");
+            let bucket = extract_u64(obj, "bucket") as u32;
+            let bundle_b3 = extract_hex(obj, "bundle_b3");
+            let stored_len = extract_u64(obj, "stored_len") as u32;
+            let raw_len = extract_u64(obj, "raw_len") as u32;
+            let raw_digest = extract_hex(obj, "raw_digest");
+            let wire_bytes = std::fs::read(pack_dir.join(format!("blobs/{bundle_b3}.gd2b")))
+                .expect("read .gd2b");
+            let flat = gemdota2_web::worker_decode_bundle(
+                bucket as u16,
+                &bundle_b3,
+                stored_len,
+                raw_len,
+                &raw_digest,
+                true,
+                &wire_bytes,
+            )
+            .expect("worker_decode_bundle");
+            web_client
+                .push_decoded_bundle(job_id, epoch, bucket, &flat)
+                .expect("push_decoded_bundle");
+            loaded_buckets += 1;
+        }
+        web_client
+            .hydrate_pack(1_000_000)
+            .expect("hydrate web pack");
+    }
     let web_pack_json = web_client.pack_status();
     let web_phase = web_client.phase();
     expect(
         (
-            done,
+            loaded_buckets > 0,
             web_pack_json.contains("\"mounted\":true"),
             web_pack_json.contains("\"world\":true"),
             web_pack_json.contains("\"terrain\":true"),
@@ -665,7 +709,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
             web_phase == "Playing",
         ),
         Expected::contract(
-            "WebClient streams HTTP 206 pack shards and hydrates world, terrain, HUD, and audio",
+            "WebClient streams Pack v13 CAS bundles via worker_decode_bundle and hydrates world, terrain, HUD, and audio",
             (true, true, true, true, true, true, true),
         ),
     );

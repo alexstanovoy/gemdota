@@ -153,14 +153,21 @@ impl ActorPack {
         }
         // Memory-only fixture. No synthetic identity reaches the shared cache.
         let cooked = plan.cook(&install, [0; 32]).unwrap();
-        let index = Arc::new(Pack::open(&cooked.bytes.index, cooked.identity).unwrap());
+        let index = Arc::new(
+            Pack::open_manifest(
+                &cooked.store.manifest,
+                Some(cooked.store.root_b3),
+                Some(cooked.identity),
+            )
+            .unwrap(),
+        );
         let keys = links
             .into_iter()
             .map(|(id, link, template)| (id, index.key(link).unwrap(), template))
             .collect();
         Self {
             index,
-            shards: cooked.bytes.shards,
+            shards: cooked.store.bundles.into_iter().map(|b| b.bytes).collect(),
             keys,
         }
     }
@@ -187,7 +194,6 @@ impl ActorPack {
     pub(super) fn deliver(self, player: &mut gemdota2_testkit::Client) {
         player.asset(AssetEvent::Mount {
             pack: self.index.clone(),
-            descriptor: None,
         });
         let epoch = player.app().assets().unwrap().epoch();
         self.publish(epoch, |event| player.asset(event));
@@ -220,7 +226,6 @@ pub(super) fn mount(
         at,
         AssetEvent::Mount {
             pack: fixture.index.clone(),
-            descriptor: None,
         },
     )
     .unwrap();

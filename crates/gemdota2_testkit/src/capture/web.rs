@@ -1,14 +1,14 @@
 //! Headless Chromium WebGPU capture backend (`WebHarness`).
-//! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `.drp` replays, and
-//! HTTP-206 range-streamable cooked packs over an in-process localhost HTTP/1.1
-//! keep-alive server driving a persistent headless Chromium WebGPU worker.
+//! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `pack_worker.js`,
+//! `.drp` replays, and unified Pack v13 CAS stores over an in-process localhost
+//! HTTP/1.1 keep-alive server driving a persistent headless Chromium WebGPU worker.
 use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -22,13 +22,14 @@ use std::{
 };
 
 const MAX_POST_BYTES: usize = 64 << 20;
-const MAX_RANGE_BYTES: u64 = 64 << 20;
 const CHROMIUM_TIMEOUT_MS: u64 = 180_000;
 const CHROMIUM_PER_JOB_TIMEOUT_MS: u64 = 12_000;
 const CHROMIUM_STALL_TIMEOUT_MS: u64 = 60_000;
 const POLL_STEP_MS: u64 = 200;
 
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const PACK_WORKER_JS: &str = include_str!("../../../gemdota2_web/pack_worker.js");
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
@@ -52,96 +53,138 @@ console.error = (...args) => {
     logToHost("console.error: " + args.map(String).join(" "));
 };
 
-async function fetchRange(url, offset, len) {
-    const start = BigInt(offset);
-    const end = start + BigInt(len) - 1n;
-    const resp = await fetch(url, {
-        headers: { Range: `bytes=${start}-${end}` },
-        cache: "no-store",
-    });
-    const contentRange = resp.headers.get("Content-Range") ?? "";
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    return { status: resp.status, contentRange, bytes };
-}
-
-async function loadPack(runner, baseUrl) {
-    const [descResp, manifestResp] = await Promise.all([
-        fetch(`${baseUrl}/pack.desc`, { cache: "no-store" }),
-        fetch(`${baseUrl}/pack.manifest`, { cache: "no-store" }),
-    ]);
-    if (!descResp.ok) throw new Error(`pack.desc HTTP ${descResp.status}`);
-    if (!manifestResp.ok) throw new Error(`pack.manifest HTTP ${manifestResp.status}`);
-    const descBytes = new Uint8Array(await descResp.arrayBuffer());
-    const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
-    const [idxOff, idxLen] = runner.begin_pack(descBytes, manifestBytes);
-    const binUrl = `${baseUrl}/pack.bin`;
-    const idx = await fetchRange(binUrl, idxOff, idxLen);
-    const flat = runner.mount_pack_index(idx.status, idx.contentRange, idx.bytes);
-    const count = Math.floor(flat.length / 3);
-    let next = 0;
-    async function worker() {
-        while (next < count) {
-            const i = next++;
-            const ord = Number(flat[i * 3]);
-            const off = flat[i * 3 + 1];
-            const len = flat[i * 3 + 2];
-            const shard = await fetchRange(binUrl, off, len);
-            if (shard.status !== 206) throw new Error(`shard ${ord} HTTP ${shard.status}`);
-            runner.push_pack_shard(ord, shard.status, shard.contentRange, shard.bytes);
-        }
+async function loadPackWithWorkers(runner, baseUrl, workers) {
+    const absBase = new URL(baseUrl, window.location.href).href.replace(/\/+$/, "");
+    const curResp = await fetch(`${absBase}/current.json`, { cache: "no-cache" });
+    if (!curResp.ok) throw new Error(`current.json HTTP ${curResp.status}`);
+    const cur = await curResp.json();
+    const roots = cur?.roots ?? {};
+    const rootB3 = roots.bc ?? roots.astc ?? Object.values(roots)[0];
+    if (typeof rootB3 !== "string" || rootB3.length !== 64) {
+        throw new Error("current.json missing valid root_b3");
     }
-    const lanes = Math.min(6, Math.max(1, count));
-    await Promise.all(Array.from({ length: lanes }, () => worker()));
+    const manifestResp = await fetch(`${absBase}/roots/${rootB3}.gd2m`, { cache: "force-cache" });
+    if (!manifestResp.ok) throw new Error(`manifest HTTP ${manifestResp.status}`);
+    const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
+    const jobs = JSON.parse(runner.mount_pack_manifest(rootB3, manifestBytes));
+    if (jobs.length === 0) return;
+
+    let nextIdx = 0;
+    let completed = 0;
+    await new Promise((resolve, reject) => {
+        let failed = false;
+        function dispatch(worker) {
+            if (failed) return;
+            if (nextIdx >= jobs.length) {
+                if (completed >= jobs.length) resolve();
+                return;
+            }
+            const item = jobs[nextIdx++];
+            worker.postMessage({
+                job_id: item.bucket + 1,
+                epoch: 1,
+                bucket: item.bucket,
+                bundle_b3: item.bundle_b3,
+                codec: item.codec,
+                stored_len: item.stored_len,
+                raw_len: item.raw_len,
+                raw_digest: item.raw_digest,
+                store_base: absBase,
+                transcode_lz4: false,
+            });
+        }
+        for (const worker of workers) {
+            worker.onmessage = (ev) => {
+                if (failed) return;
+                const msg = ev.data;
+                if (!msg || !msg.ok) {
+                    failed = true;
+                    reject(new Error(`worker bucket ${msg?.bucket}: ${msg?.error ?? "failed"}`));
+                    return;
+                }
+                try {
+                    runner.push_decoded_bundle(msg.bucket, new Uint8Array(msg.flat));
+                } catch (err) {
+                    failed = true;
+                    reject(err);
+                    return;
+                }
+                completed++;
+                if (completed >= jobs.length) {
+                    resolve();
+                } else {
+                    dispatch(worker);
+                }
+            };
+            worker.onerror = (ev) => {
+                if (failed) return;
+                failed = true;
+                reject(new Error(`pack_worker error: ${ev.message ?? ev}`));
+            };
+        }
+        for (const worker of workers) {
+            dispatch(worker);
+        }
+    });
 }
 
 try {
     await init();
     const runner = await WebCaptureRunner.init();
     await fetch("/adapter", { method: "POST", body: runner.adapter_info() });
+    const workerCount = Math.min(4, Math.max(1, navigator.hardwareConcurrency || 4));
+    const workers = Array.from(
+        { length: workerCount },
+        () => new Worker("/pack_worker.js", { type: "module" }),
+    );
     let mountedPack = null;
     const replayCache = new Map();
     const emptyBytes = new Uint8Array(0);
-    while (true) {
-        const batchResp = await fetch("/next-batch", { cache: "no-store" });
-        if (batchResp.status === 204) break;
-        if (!batchResp.ok) throw new Error(`next-batch HTTP ${batchResp.status}`);
-        const batch = await batchResp.json();
-        for (const job of batch.jobs) {
-            if (mountedPack !== job.pack_url) {
-                await loadPack(runner, job.pack_url);
-                mountedPack = job.pack_url;
-            }
-            let replayBytes = emptyBytes;
-            if (job.replay_url) {
-                replayBytes = replayCache.get(job.replay_url);
-                if (!replayBytes) {
-                    const replayResp = await fetch(job.replay_url, { cache: "no-store" });
-                    if (!replayResp.ok) throw new Error(`replay HTTP ${replayResp.status}`);
-                    replayBytes = new Uint8Array(await replayResp.arrayBuffer());
-                    replayCache.set(job.replay_url, replayBytes);
+    try {
+        while (true) {
+            const batchResp = await fetch("/next-batch", { cache: "no-store" });
+            if (batchResp.status === 204) break;
+            if (!batchResp.ok) throw new Error(`next-batch HTTP ${batchResp.status}`);
+            const batch = await batchResp.json();
+            for (const job of batch.jobs) {
+                if (mountedPack !== job.pack_url) {
+                    await loadPackWithWorkers(runner, job.pack_url, workers);
+                    mountedPack = job.pack_url;
                 }
+                let replayBytes = emptyBytes;
+                if (job.replay_url) {
+                    replayBytes = replayCache.get(job.replay_url);
+                    if (!replayBytes) {
+                        const replayResp = await fetch(job.replay_url, { cache: "no-store" });
+                        if (!replayResp.ok) throw new Error(`replay HTTP ${replayResp.status}`);
+                        replayBytes = new Uint8Array(await replayResp.arrayBuffer());
+                        replayCache.set(job.replay_url, replayBytes);
+                    }
+                }
+                const specJson = JSON.stringify(job.spec);
+                const out = job.cold
+                    ? await runner.capture_cold(specJson, replayBytes)
+                    : await runner.capture(specJson, replayBytes);
+                const jsonBytes = new TextEncoder().encode(out.json);
+                const rgba = out.rgba8;
+                out.free();
+                const payload = new Uint8Array(4 + jsonBytes.length + rgba.length);
+                new DataView(payload.buffer).setUint32(0, jsonBytes.length, true);
+                payload.set(jsonBytes, 4);
+                payload.set(rgba, 4 + jsonBytes.length);
+                const post = await fetch(`/result/${batch.id}/${job.index}`, {
+                    method: "POST",
+                    body: payload,
+                });
+                if (!post.ok) throw new Error(`POST /result/${batch.id}/${job.index} HTTP ${post.status}`);
             }
-            const specJson = JSON.stringify(job.spec);
-            const out = job.cold
-                ? await runner.capture_cold(specJson, replayBytes)
-                : await runner.capture(specJson, replayBytes);
-            const jsonBytes = new TextEncoder().encode(out.json);
-            const rgba = out.rgba8;
-            out.free();
-            const payload = new Uint8Array(4 + jsonBytes.length + rgba.length);
-            new DataView(payload.buffer).setUint32(0, jsonBytes.length, true);
-            payload.set(jsonBytes, 4);
-            payload.set(rgba, 4 + jsonBytes.length);
-            const post = await fetch(`/result/${batch.id}/${job.index}`, {
-                method: "POST",
-                body: payload,
-            });
-            if (!post.ok) throw new Error(`POST /result/${batch.id}/${job.index} HTTP ${post.status}`);
+            const done = await fetch(`/batch-done/${batch.id}`, { method: "POST", body: "ok" });
+            if (!done.ok) throw new Error(`POST /batch-done/${batch.id} HTTP ${done.status}`);
         }
-        const done = await fetch(`/batch-done/${batch.id}`, { method: "POST", body: "ok" });
-        if (!done.ok) throw new Error(`POST /batch-done/${batch.id} HTTP ${done.status}`);
+    } finally {
+        for (const w of workers) w.terminate();
+        runner.free();
     }
-    runner.free();
 } catch (err) {
     const msg = err && err.stack ? String(err.stack) : String(err);
     await fetch("/error", { method: "POST", body: msg });
@@ -279,21 +322,20 @@ impl ServerState {
         let canonical = fs::canonicalize(pack_dir).map_err(|e| {
             CaptureError::Pack(format!("canonicalize pack dir {}: {e}", pack_dir.display()))
         })?;
-        for required in ["pack.desc", "pack.manifest", "pack.bin"] {
-            if !canonical.join(required).is_file() {
-                return Err(CaptureError::Pack(format!(
-                    "web bundle missing {required} in {}",
-                    canonical.display()
-                )));
-            }
+        let current_path = canonical.join("current.json");
+        if !current_path.is_file() {
+            return Err(CaptureError::Pack(format!(
+                "Pack v13 store missing current.json in {}",
+                canonical.display()
+            )));
         }
-        let desc_bytes = fs::read(canonical.join("pack.desc"))?;
-        let desc_hash = *blake3::hash(&desc_bytes).as_bytes();
+        let cur_bytes = fs::read(&current_path)?;
+        let cur_hash = *blake3::hash(&cur_bytes).as_bytes();
         let mut guard = self
             .packs
             .lock()
             .map_err(|_| CaptureError::Web("packs lock poisoned".into()))?;
-        let key = (canonical.clone(), desc_hash);
+        let key = (canonical.clone(), cur_hash);
         if let Some(&id) = guard.0.get(&key) {
             return Ok(id);
         }
@@ -703,7 +745,6 @@ fn handle_connection(
         let path = raw_target.split('?').next().unwrap_or("/");
 
         let mut content_length: usize = 0;
-        let mut range_header: Option<String> = None;
         let mut want_close = false;
         loop {
             let mut line = String::new();
@@ -717,8 +758,6 @@ fn handle_connection(
             if let Some((name, val)) = trimmed.split_once(':') {
                 if name.eq_ignore_ascii_case("content-length") {
                     content_length = val.trim().parse().unwrap_or(0);
-                } else if name.eq_ignore_ascii_case("range") {
-                    range_header = Some(val.trim().to_owned());
                 } else if name.eq_ignore_ascii_case("connection")
                     && val.trim().eq_ignore_ascii_case("close")
                 {
@@ -731,14 +770,7 @@ fn handle_connection(
         let should_continue = match method {
             "GET" | "HEAD" => {
                 let head_only = method == "HEAD";
-                serve_get(
-                    &mut stream,
-                    state,
-                    path,
-                    range_header.as_deref(),
-                    head_only,
-                    keep_alive,
-                )?
+                serve_get(&mut stream, state, path, head_only, keep_alive)?
             }
             "POST" => {
                 if content_length > MAX_POST_BYTES {
@@ -780,7 +812,6 @@ fn serve_get(
     stream: &mut TcpStream,
     state: &ServerState,
     path: &str,
-    range: Option<&str>,
     head_only: bool,
     keep_alive: bool,
 ) -> std::io::Result<bool> {
@@ -789,6 +820,16 @@ fn serve_get(
             stream,
             "text/html; charset=utf-8",
             DRIVER_HTML.as_bytes(),
+            head_only,
+            keep_alive,
+        )?;
+        return Ok(keep_alive);
+    }
+    if path == "/pack_worker.js" {
+        send_bytes(
+            stream,
+            "text/javascript; charset=utf-8",
+            PACK_WORKER_JS.as_bytes(),
             head_only,
             keep_alive,
         )?;
@@ -836,7 +877,7 @@ fn serve_get(
             )?;
             return Ok(keep_alive);
         };
-        send_file(stream, &target, range, head_only, keep_alive)?;
+        send_file(stream, &target, head_only, keep_alive)?;
         return Ok(keep_alive);
     }
     if let Some(rest) = path.strip_prefix("/replays/")
@@ -864,7 +905,7 @@ fn serve_get(
         && let Some(pack_root) = state.pack_root(id)
         && let Some(target) = safe_join(&pack_root, rel)
     {
-        send_file(stream, &target, range, head_only, keep_alive)?;
+        send_file(stream, &target, head_only, keep_alive)?;
         return Ok(keep_alive);
     }
     send_simple(
@@ -1030,7 +1071,7 @@ fn send_bytes(
     let conn = conn_header(keep_alive);
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: {conn}\r\n\r\n",
         body.len()
     )?;
     if !head_only && !body.is_empty() {
@@ -1039,63 +1080,37 @@ fn send_bytes(
     Ok(())
 }
 
+fn cache_control_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("gd2m" | "gd2b") => "public, max-age=31536000, immutable",
+        _ => "no-cache",
+    }
+}
+
 fn send_file(
     stream: &mut TcpStream,
     path: &Path,
-    range: Option<&str>,
     head_only: bool,
     keep_alive: bool,
 ) -> std::io::Result<()> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let ctype = mime_for(path);
+    let cache = cache_control_for(path);
     let conn = conn_header(keep_alive);
-    if let Some(hdr) = range {
-        let Some((start, end)) = parse_byte_range(hdr) else {
-            return send_simple(
-                stream,
-                416,
-                "Range Not Satisfiable",
-                "text/plain",
-                b"bad range",
-                keep_alive,
-            );
-        };
-        let len = end.saturating_sub(start).saturating_add(1);
-        if start > end || end >= size || len == 0 || len > MAX_RANGE_BYTES {
-            return send_simple(
-                stream,
-                416,
-                "Range Not Satisfiable",
-                "text/plain",
-                b"range",
-                keep_alive,
-            );
-        }
-        write!(
-            stream,
-            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Range: bytes {start}-{end}/{size}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n"
-        )?;
-        if !head_only {
-            file.seek(SeekFrom::Start(start))?;
-            stream_exact(&mut file, stream, len)?;
-        }
-        return Ok(());
-    }
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Length: {size}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {size}\r\nCache-Control: {cache}\r\nConnection: {conn}\r\n\r\n"
     )?;
     if !head_only {
         stream_exact(&mut file, stream, size)?;
     }
     Ok(())
-}
-
-fn parse_byte_range(header: &str) -> Option<(u64, u64)> {
-    let rest = header.trim().strip_prefix("bytes=")?;
-    let (s, e) = rest.split_once('-')?;
-    Some((s.parse().ok()?, e.parse().ok()?))
 }
 
 fn stream_exact(

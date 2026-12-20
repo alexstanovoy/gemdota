@@ -44,6 +44,9 @@ PRODUCT_DENY = {
     "texture2ddecoder",
     "meshoptimizer-rs",
     "serde_json",
+    "zstd",
+    "zstd-safe",
+    "zstd-sys",
 }
 PRODUCT_DENY_PREFIXES = ("ctt-",)
 ASSETS_FORBIDDEN_FEATURES = {"cook", "match-data"}
@@ -53,7 +56,8 @@ ASSETS_ALLOWED_DEPS = {
     "bytemuck",
     "gemdota2_wire",
     "libm",
-    "miniz_oxide",
+    "lz4_flex",
+    "ruzstd",
     "thiserror",
     "wasm-bindgen",
 }
@@ -61,11 +65,14 @@ ASSETS_LAYER_DENY = {
     "gemdota2_cooker",
     "heatel",
     "heatel_dota",
+    "miniz_oxide",
     "png",
     "texture2ddecoder",
     "zune-jpeg",
     "resvg",
-    "ruzstd",
+    "zstd",
+    "zstd-safe",
+    "zstd-sys",
     "ctt-astcenc",
     "ctt-etcpak",
     "dotaoss_core",
@@ -110,7 +117,6 @@ REQUIRED_DISALLOWED_MATH = {
 # Only standalone measurement workers read a JS clock. Count each call.
 PROBE_CLOCKS = {
     "crates/gemdota2_web/audio/probe/worker.js": 6,
-    "crates/gemdota2_assets/tools/worker.js": 6,
     "crates/gemdota2_render/examples/web_match.html": 2,
 }
 FRAME_PROBES = {
@@ -388,11 +394,12 @@ ALLOWED_WEB_EXPORTS = {
     "key_event",
     "pointer_event",
     "wheel_event",
-    "begin_pack",
-    "mount_pack_index",
-    "desired_pack_shards",
-    "push_pack_shard",
-    "pack_shard_failed",
+    "mount_pack_manifest",
+    "desired_pack_jobs",
+    "push_decoded_bundle",
+    "pack_bundle_failed",
+    "worker_decode_bundle",
+    "worker_transcode_bundle_lz4",
     "hydrate_pack",
     "pack_status",
     "attach_canvas",

@@ -157,7 +157,7 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
         let app = client.session().app();
         let pack = app.pack().expect("pack mounted");
         let assets = app.assets().expect("assets mounted");
-        let desc = app.descriptor().expect("descriptor mounted");
+        let desc = app.match_descriptor().expect("match descriptor mounted");
         stage.hydrate_scoped(
             pack,
             assets,

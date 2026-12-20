@@ -148,7 +148,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     options.tier = asset_tier;
     options.skip_mips = if capture_dir.is_some() { 0 } else { 1 };
     options.include_all_units = false;
-    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
 
     let size = if capture_dir.is_some() {
         [1280, 720]
@@ -164,7 +164,6 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         presenter.client_mut(),
         at(0),
         Arc::clone(&pack),
-        Some(desc),
         |p, req| cache.load(p, req),
     )
     .expect("feed shards");
@@ -174,9 +173,9 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         let app = presenter.session().app();
         let pack = app.pack().expect("mounted pack");
         let assets = app.assets().expect("mounted assets");
-        let desc = app.descriptor().expect("mounted descriptor");
+        let desc = app.boot_descriptor().expect("mounted boot descriptor");
         let world_key = desc
-            .map_assets(None)
+            .map_assets(None, None)
             .and_then(|m| pack.key(m.world))
             .expect("cooked world key");
         let AssetState::Ready(world) = assets.get(world_key) else {

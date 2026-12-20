@@ -147,7 +147,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         1
     };
     options.include_all_units = false;
-    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
 
     let size = [1280, 720];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -158,7 +158,6 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         presenter.client_mut(),
         at(0),
         Arc::clone(&pack),
-        Some(desc),
         |p, req| cache.load(p, req),
     )
     .expect("feed shards");

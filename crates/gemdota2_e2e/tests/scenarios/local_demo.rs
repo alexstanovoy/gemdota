@@ -310,13 +310,13 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     opts.include_audio = false;
     opts.include_all_units = false;
     opts.skip_mips = 1;
-    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&opts);
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&opts);
 
     let mut clock = Clock::new(Manual::default());
     let t0 = clock.now().expect("t0");
     let mut client = Client::new(Match::network(), t0, [1280, 720]);
     client
-        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .mount_pack(t0, std::sync::Arc::clone(&pack))
         .expect("mount HUD pack");
     let reqs = client.desired_shard_requests();
     for req in reqs {
@@ -606,8 +606,15 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         ),
     );
 
-    // 3. Escape with no overlay open opens Settings over HUD; Escape again closes it.
+    // 3. Escape with no overlay open opens Settings over HUD (streaming the dedicated
+    //    Pack v13 `settings` bucket on demand when not yet prefetched); Escape again closes it.
     tap_key(&mut client, &mut clock, "Escape");
+    super::pack_cache::pump_client_needed(
+        &mut client,
+        &cache,
+        &pack,
+        clock.now().expect("t_settings_pump"),
+    );
     expect(
         client.settings_open(),
         Expected::contract("Escape with no overlay open opens Settings over HUD", true),
@@ -1017,7 +1024,7 @@ fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
     opts.include_audio = false;
     opts.include_all_units = false;
     opts.skip_mips = 1;
-    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&opts);
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&opts);
 
     let mut clock = Clock::new(Manual::default());
     clock.port_mut().nanos = 1_000_000_000;
@@ -1025,7 +1032,7 @@ fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
     let viewport = [1920, 1080];
     let mut client = Client::new(Match::network(), t0, viewport);
     client
-        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .mount_pack(t0, std::sync::Arc::clone(&pack))
         .expect("mount HUD pack");
     for req in client.desired_shard_requests() {
         if let Ok(completion) = cache.load(&pack, req) {

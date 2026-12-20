@@ -1,9 +1,6 @@
 //! Headless Vulkan native capture backend (`NativeHarness`).
 use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec};
-use gemdota2_assets::{
-    Cache, Completion, Descriptor, Pack, Request,
-    web::{Budget, Manifest},
-};
+use gemdota2_assets::{Cache, Completion, Pack, Request};
 use gemdota2_engine::api::{Clock, Instant, Manual};
 use gemdota2_feed::Match;
 use gemdota2_present::{
@@ -16,8 +13,7 @@ use gemdota2_present::{
 };
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -28,10 +24,9 @@ const MAX_PREP_WORKERS: usize = 12;
 const PREP_CHUNK_SIZE: usize = 12;
 
 struct LoadedPack {
-    desc_hash: [u8; 32],
-    descriptor: Descriptor,
+    current_hash: [u8; 32],
     pack: Arc<Pack>,
-    shards: Vec<Completion>,
+    bundles: Vec<Completion>,
 }
 
 /// Headless native Vulkan deterministic capture harness.
@@ -141,15 +136,15 @@ impl NativeHarness {
 
     fn load_pack_cached(&self, pack_dir: &Path) -> Result<Arc<LoadedPack>, CaptureError> {
         let canonical = fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
-        let desc_bytes = fs::read(canonical.join("pack.desc"))?;
-        let desc_hash = *blake3::hash(&desc_bytes).as_bytes();
+        let cur_bytes = fs::read(canonical.join("current.json"))?;
+        let current_hash = *blake3::hash(&cur_bytes).as_bytes();
         if let Ok(guard) = self.packs.lock()
             && let Some(cached) = guard.get(&canonical)
-            && cached.desc_hash == desc_hash
+            && cached.current_hash == current_hash
         {
             return Ok(Arc::clone(cached));
         }
-        let loaded = Arc::new(decode_pack_any(&canonical, desc_hash)?);
+        let loaded = Arc::new(decode_pack_any(&canonical, current_hash)?);
         if let Ok(mut guard) = self.packs.lock() {
             if guard.len() >= MAX_CACHED_PACKS {
                 guard.clear();
@@ -324,98 +319,55 @@ fn mount_loaded_pack(
     loaded: &LoadedPack,
 ) -> Result<(), CaptureError> {
     let epoch = client
-        .mount_pack(
-            at,
-            Arc::clone(&loaded.pack),
-            Some(loaded.descriptor.clone()),
-        )
+        .mount_pack(at, Arc::clone(&loaded.pack))
         .map_err(|e| CaptureError::Pack(format!("mount cached pack: {e}")))?;
     let requests: Vec<Request> = loaded.pack.requests(epoch).collect();
-    if requests.len() != loaded.shards.len() {
-        return Err(CaptureError::Pack("cached shard count mismatch".into()));
+    if requests.len() != loaded.bundles.len() {
+        return Err(CaptureError::Pack("cached bundle count mismatch".into()));
     }
-    for (req, stored) in requests.into_iter().zip(&loaded.shards) {
+    for (req, stored) in requests.into_iter().zip(&loaded.bundles) {
         let completion = stored
             .rebind(req)
-            .map_err(|e| CaptureError::Pack(format!("rebind shard {}: {e}", req.ordinal())))?;
+            .map_err(|e| CaptureError::Pack(format!("rebind bucket {}: {e}", req.ordinal())))?;
         client
             .on_pack_ready(at, completion)
-            .map_err(|e| CaptureError::Pack(format!("publish shard {}: {e}", req.ordinal())))?;
+            .map_err(|e| CaptureError::Pack(format!("publish bucket {}: {e}", req.ordinal())))?;
     }
     Ok(())
 }
 
-/// Mount either a native `Cache` directory (`pack.desc` + `.index` + `.shard`)
-/// or an HTTP-206 web bundle directory (`pack.desc` + `pack.manifest` + `pack.bin`).
+/// Mount a unified Pack v13 CAS store directory (`current.json`, `roots/<b3>.gd2m`, `blobs/<b3>.gd2b`).
 pub fn mount_pack_any(
     client: &mut Client,
     at: Instant,
     pack_dir: &Path,
 ) -> Result<(), CaptureError> {
-    let desc_bytes = fs::read(pack_dir.join("pack.desc"))?;
-    let desc_hash = *blake3::hash(&desc_bytes).as_bytes();
-    let loaded = decode_pack_any(pack_dir, desc_hash)?;
+    let cur_bytes = fs::read(pack_dir.join("current.json"))?;
+    let current_hash = *blake3::hash(&cur_bytes).as_bytes();
+    let loaded = decode_pack_any(pack_dir, current_hash)?;
     mount_loaded_pack(client, at, &loaded)
 }
 
-fn decode_pack_any(pack_dir: &Path, desc_hash: [u8; 32]) -> Result<LoadedPack, CaptureError> {
+fn decode_pack_any(pack_dir: &Path, current_hash: [u8; 32]) -> Result<LoadedPack, CaptureError> {
     let cache = Cache::new(pack_dir);
-    if let Ok((desc, pack)) = cache.open_descriptor() {
-        let pack = Arc::new(pack);
-        let requests: Vec<Request> = pack.requests(gemdota2_assets::Epoch::new(1)).collect();
-        let shards = decode_shards_parallel(&requests, |req| {
-            cache.load(&pack, req).map_err(|e| {
-                CaptureError::Pack(format!("decode native shard {}: {e}", req.ordinal()))
-            })
-        })?;
-        return Ok(LoadedPack {
-            desc_hash,
-            descriptor: desc,
-            pack,
-            shards,
-        });
-    }
-    let desc_bytes = fs::read(pack_dir.join("pack.desc"))?;
-    let manifest_bytes = fs::read(pack_dir.join("pack.manifest"))?;
-    let desc = Descriptor::decode(&desc_bytes)
-        .map_err(|e| CaptureError::Pack(format!("decode pack.desc: {e}")))?;
-    let manifest = Manifest::decode(&manifest_bytes, desc.identity, Budget::MATCH)
-        .map_err(|e| CaptureError::Pack(format!("decode pack.manifest: {e}")))?;
-    let bin_path = pack_dir.join("pack.bin");
-    let mut bin = File::open(&bin_path)?;
-    let idx_range = manifest.index();
-    let idx_bytes = read_file_range(&mut bin, idx_range.offset(), idx_range.byte_len())?;
-    let web_pack = manifest
-        .open(206, &idx_range.content_range(), &idx_bytes)
-        .map_err(|e| CaptureError::Pack(format!("open web pack index: {e}")))?;
-    if web_pack.pack().graph() != desc.graph {
-        return Err(CaptureError::Pack(
-            "pack graph mismatch with descriptor".into(),
-        ));
-    }
-    let requests: Vec<Request> = web_pack
-        .pack()
-        .requests(gemdota2_assets::Epoch::new(1))
-        .collect();
-    let shards = decode_shards_parallel(&requests, |req| {
-        let range = web_pack
-            .range(req)
-            .map_err(|e| CaptureError::Pack(format!("shard range: {e}")))?;
-        let mut file = File::open(&bin_path)?;
-        let bytes = read_file_range(&mut file, range.offset(), range.byte_len())?;
-        web_pack
-            .decode(req, 206, &range.content_range(), &bytes)
-            .map_err(|e| CaptureError::Pack(format!("decode web shard: {e}")))
+    let pack = cache
+        .open_current()
+        .map_err(|e| CaptureError::Pack(format!("open pack store {}: {e}", pack_dir.display())))?;
+    let pack = Arc::new(pack);
+    let requests: Vec<Request> = pack.requests(gemdota2_assets::Epoch::new(1)).collect();
+    let bundles = decode_bundles_parallel(&requests, |req| {
+        cache
+            .load(&pack, req)
+            .map_err(|e| CaptureError::Pack(format!("decode bundle {}: {e}", req.ordinal())))
     })?;
     Ok(LoadedPack {
-        desc_hash,
-        descriptor: desc,
-        pack: web_pack.shared(),
-        shards,
+        current_hash,
+        pack,
+        bundles,
     })
 }
 
-fn decode_shards_parallel<F>(
+fn decode_bundles_parallel<F>(
     requests: &[Request],
     decode: F,
 ) -> Result<Vec<Completion>, CaptureError>
@@ -450,20 +402,13 @@ where
     });
     let mut guard = results
         .into_inner()
-        .map_err(|_| CaptureError::Pack("shard decode results poisoned".into()))?;
+        .map_err(|_| CaptureError::Pack("bundle decode results poisoned".into()))?;
     let mut out = Vec::with_capacity(requests.len());
     for slot in &mut guard {
         let res = slot
             .take()
-            .ok_or_else(|| CaptureError::Pack("missing decoded shard".into()))?;
+            .ok_or_else(|| CaptureError::Pack("missing decoded bundle".into()))?;
         out.push(res?);
     }
     Ok(out)
-}
-
-fn read_file_range(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, CaptureError> {
-    file.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0_u8; len];
-    file.read_exact(&mut buf)?;
-    Ok(buf)
 }

@@ -886,11 +886,13 @@ class Gates(unittest.TestCase):
                 "bytemuck": {"workspace": True},
                 "gemdota2_wire": {"workspace": True},
                 "libm": {"workspace": True},
-                "miniz_oxide": {"workspace": True},
+                "lz4_flex": {"workspace": True},
+                "ruzstd": {"workspace": True},
                 "thiserror": {"workspace": True},
             },
             "target": {
                 'cfg(target_arch = "wasm32")': {
+                    "dependencies": {"blake3": {"workspace": True}},
                     "dev-dependencies": {"wasm-bindgen": {"workspace": True}},
                 },
             },
@@ -917,13 +919,16 @@ class Gates(unittest.TestCase):
             "image",
             "heatel",
             "heatel_dota",
+            "miniz_oxide",
             "png",
             "resvg",
             "ctt-astcenc",
             "ctt-etcpak",
             "zune-jpeg",
             "texture2ddecoder",
-            "ruzstd",
+            "zstd",
+            "zstd-safe",
+            "zstd-sys",
             "dotaoss_core",
             "serde_json",
         ):
@@ -944,8 +949,8 @@ class Gates(unittest.TestCase):
             )
             with self.subTest(scope="target", dep=bad_dep), self.assertRaisesRegex(SystemExit, "G43"):
                 gates.cooker_isolation_manifest(bad_target)
-        # Transitive assets layer rule rejects cooker and indirect heavy deps.
-        for bad in ("gemdota2_cooker", "heatel", "heatel_dota", "ruzstd", "resvg", "ctt-astcenc", "wgpu"):
+        # Transitive assets layer rule rejects cooker, miniz_oxide, C zstd, and indirect heavy deps.
+        for bad in ("gemdota2_cooker", "heatel", "heatel_dota", "miniz_oxide", "zstd", "zstd-sys", "resvg", "ctt-astcenc", "wgpu"):
             def assets_graph(c, _t, dep=bad):
                 if c == "assets":
                     yield dep, set()

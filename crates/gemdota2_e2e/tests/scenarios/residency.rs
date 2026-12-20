@@ -133,7 +133,7 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
     let tier = ctx.tier.expect("compression tier");
     let fix = residency_fixture(tier);
     let cache = Cache::new(&fix.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
     let probe_epoch = gemdota2_assets::Epoch::new(1);
@@ -167,7 +167,7 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
             )
             .expect("attach GPU");
         let epoch = presenter
-            .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+            .mount_pack(at(0), Arc::clone(&pack))
             .expect("mount pack");
         let reqs: Vec<_> = pack.requests(epoch).collect();
         let target = create_readback_target(&ctx.device, VIEWPORT);
@@ -241,7 +241,7 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     let tier = ctx1.tier.expect("compression tier");
     let fix = residency_fixture(tier);
     let cache = Cache::new(&fix.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
     let session = Match::recording(
@@ -252,7 +252,7 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     .expect("open recording");
     let mut presenter = Presenter::new(session, at(0), VIEWPORT);
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     super::pack_cache::feed_needed_shards(&mut presenter, at(0), &pack, |p, req| {
         cache.load(p, req)
@@ -332,13 +332,13 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     let tier = ctx.tier.expect("compression tier");
     let fix = residency_fixture(tier);
     let cache = Cache::new(&fix.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
     // 1. Offline menu phase only pulls UI/audio/menu-background shards, leaving match hero shards Pending.
     let mut menu_presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     menu_presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack on menu");
     let menu_loaded =
         super::pack_cache::feed_needed_shards(&mut menu_presenter, at(0), &pack, |p, req| {
@@ -356,7 +356,7 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     .expect("open recording");
     let mut match_presenter = Presenter::new(session, at(0), VIEWPORT);
     match_presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack on match");
     super::pack_cache::feed_needed_shards(&mut match_presenter, at(0), &pack, |p, req| {
         cache.load(p, req)
@@ -424,7 +424,7 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
     let tier = ctx.tier.expect("compression tier");
     let fix = residency_fixture(tier);
     let cache = Cache::new(&fix.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
     let run_at_tick = |tick: u32| {
@@ -436,9 +436,7 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
         .expect("open recording");
         let mut presenter = Presenter::new(session, at(0), VIEWPORT);
         presenter
-            .feed_all_shards(at(0), Arc::clone(&pack), Some(desc.clone()), |p, req| {
-                cache.load(p, req)
-            })
+            .feed_all_shards(at(0), Arc::clone(&pack), |p, req| cache.load(p, req))
             .expect("feed shards");
         presenter
             .attach_gpu(
@@ -564,7 +562,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
     let tier = ctx.tier.expect("compression tier");
     let fix = residency_fixture(tier);
     let cache = Cache::new(&fix.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
     let session = Match::recording(
@@ -577,9 +575,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
     // Tight GPU budget: fits viewport targets + offscreen atlases + HUD overlay, overflows full 3D world.
     presenter.set_gpu_max_bytes(160 << 20);
     presenter
-        .feed_all_shards(at(0), Arc::clone(&pack), Some(desc), |p, req| {
-            cache.load(p, req)
-        })
+        .feed_all_shards(at(0), Arc::clone(&pack), |p, req| cache.load(p, req))
         .expect("feed shards");
     presenter
         .attach_gpu(
@@ -641,12 +637,12 @@ fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
     let tier = ctx.tier.expect("compression tier");
     let fix = residency_fixture(tier);
     let cache = Cache::new(&fix.pack_dir);
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
     super::pack_cache::feed_needed_shards(&mut presenter, at(0), &pack, |p, req| {
         cache.load(p, req)

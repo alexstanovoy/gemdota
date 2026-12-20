@@ -7,7 +7,7 @@
 //! and published atomically under a per-key cross-process `flock` via a same-filesystem
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.
-use gemdota2_assets::{Cache, Completion, Descriptor, Pack, Request};
+use gemdota2_assets::{Cache, Completion, Pack, Request};
 use gemdota2_client::Client;
 use gemdota2_cooker::{CookOptions, cook_cache_key_hex, cook_pack};
 use gemdota2_engine::api::Instant;
@@ -144,14 +144,12 @@ pub(super) fn cache_root() -> PathBuf {
         .join("target/gemdota2-pack-cache")
 }
 
-/// Verify that `dir` contains a complete, `.ready`-marked, BLAKE3-valid dual pack
-/// (native `Cache` + `pack.desc` + `pack.manifest` + `pack.bin`).
+/// Verify that `dir` contains a complete, `.ready`-marked, BLAKE3-valid Pack v13 CAS store
+/// (`current.json`, `roots/<b3>.gd2m`, `blobs/<b3>.gd2b`).
 pub(super) fn is_ready_dual_pack(dir: &Path) -> bool {
     dir.join(".ready").is_file()
-        && dir.join("pack.desc").is_file()
-        && dir.join("pack.manifest").is_file()
-        && dir.join("pack.bin").is_file()
-        && Cache::new(dir).open_descriptor().is_ok()
+        && dir.join("current.json").is_file()
+        && Cache::new(dir).open_current().is_ok()
 }
 
 /// Sweep orphaned `.tmp-*` staging directories and `.corrupt-*` trash directories whose
@@ -281,15 +279,15 @@ pub(super) fn ensure_dual_pack(options: &CookOptions) -> PathBuf {
     ensure_dual_pack_in(&root, options)
 }
 
-/// Open a cached (or freshly atomically cooked) dual pack ready for native `Cache::load`
-/// and web HTTP-206 (`pack.desc` / `pack.manifest` / `pack.bin`) reads.
-pub(super) fn open_cached_pack(options: &CookOptions) -> (PathBuf, Cache, Descriptor, Arc<Pack>) {
+/// Open a cached (or freshly atomically cooked) unified Pack v13 CAS store ready for
+/// native `Cache::load` and browser HTTP 200 (`current.json` / `roots/` / `blobs/`) reads.
+pub(super) fn open_cached_pack(options: &CookOptions) -> (PathBuf, Cache, Arc<Pack>) {
     let dir = ensure_dual_pack(options);
     let cache = Cache::new(&dir);
-    let (desc, pack) = cache
-        .open_descriptor()
-        .expect("open verified cached pack descriptor");
-    (dir, cache, desc, Arc::new(pack))
+    let pack = cache
+        .open_current()
+        .expect("open verified cached Pack v13 store");
+    (dir, cache, Arc::new(pack))
 }
 
 fn ensure_dual_pack_in(root: &Path, options: &CookOptions) -> PathBuf {
@@ -300,26 +298,11 @@ fn ensure_dual_pack_in(root: &Path, options: &CookOptions) -> PathBuf {
         MAX_CACHE_ENTRIES,
         is_ready_dual_pack,
         |stage_dir| {
-            let report = cook_pack(options).expect("cook scoped dual pack");
+            let report = cook_pack(options).expect("cook Pack v13 CAS store");
             let stage_cache = Cache::new(stage_dir);
             stage_cache
-                .store(report.cooked.identity, &report.cooked.bytes)
-                .expect("store native cache shards");
-            stage_cache
-                .store_descriptor(&report.descriptor)
-                .expect("store pack.desc");
-
-            let bin_file = File::create(stage_dir.join("pack.bin")).expect("create pack.bin");
-            let manifest = report
-                .cooked
-                .bytes
-                .write_web(report.cooked.identity, bin_file)
-                .expect("write pack.bin");
-            let mut mf =
-                File::create(stage_dir.join("pack.manifest")).expect("create pack.manifest");
-            mf.write_all(&manifest.encode())
-                .expect("write pack.manifest");
-            mf.sync_all().expect("sync pack.manifest");
+                .store_encoded(&report.cooked.store)
+                .expect("store unified Pack v13 CAS store");
         },
     )
 }
@@ -398,7 +381,7 @@ fn ensure_entry_in(
 
 #[test]
 fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker() {
-    use gemdota2_assets::{DESCRIPTOR_VERSION, PACK_VERSION, Tier};
+    use gemdota2_assets::{FORMAT_VERSION, SCHEMA_SHAPE, SCHEMA_VERSION, Tier};
     use gemdota2_cooker::{COOK_FINGERPRINT, HeroSelection, MapChoice, cook_cache_key_with};
     use gemdota2_testkit::{Expected, expect};
 
@@ -421,8 +404,9 @@ fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker()
     );
     let k0 = cook_cache_key_with(
         &opts,
-        PACK_VERSION,
-        DESCRIPTOR_VERSION,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         rules_id,
     )
@@ -431,8 +415,9 @@ fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker()
     opts_mips.skip_mips = 1;
     let k_mips = cook_cache_key_with(
         &opts_mips,
-        PACK_VERSION,
-        DESCRIPTOR_VERSION,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         rules_id,
     )
@@ -441,38 +426,60 @@ fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker()
     opts_tier.tier = Tier::Etc2;
     let k_tier = cook_cache_key_with(
         &opts_tier,
-        PACK_VERSION,
-        DESCRIPTOR_VERSION,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         rules_id,
     )
     .expect("tier key");
-    let k_pack_ver = cook_cache_key_with(
+    let k_fmt_ver = cook_cache_key_with(
         &opts,
-        PACK_VERSION.wrapping_add(1),
-        DESCRIPTOR_VERSION,
+        FORMAT_VERSION.wrapping_add(1),
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         rules_id,
     )
-    .expect("pack version key");
-    let k_desc_ver = cook_cache_key_with(
+    .expect("format version key");
+    let k_schema_ver = cook_cache_key_with(
         &opts,
-        PACK_VERSION,
-        DESCRIPTOR_VERSION.wrapping_add(1),
+        FORMAT_VERSION,
+        SCHEMA_VERSION.wrapping_add(1),
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         rules_id,
     )
-    .expect("descriptor version key");
+    .expect("schema version key");
+    let mut alt_shape = SCHEMA_SHAPE;
+    alt_shape[0] ^= 0xff;
+    let k_shape = cook_cache_key_with(
+        &opts,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        alt_shape,
+        COOK_FINGERPRINT,
+        rules_id,
+    )
+    .expect("schema shape key");
     let mut alt_fp = COOK_FINGERPRINT;
     alt_fp[0] ^= 0xff;
-    let k_fp = cook_cache_key_with(&opts, PACK_VERSION, DESCRIPTOR_VERSION, alt_fp, rules_id)
-        .expect("cooker fingerprint key");
+    let k_fp = cook_cache_key_with(
+        &opts,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
+        alt_fp,
+        rules_id,
+    )
+    .expect("cooker fingerprint key");
     let mut alt_rules = rules_id;
     alt_rules[0] ^= 0xff;
     let k_rules = cook_cache_key_with(
         &opts,
-        PACK_VERSION,
-        DESCRIPTOR_VERSION,
+        FORMAT_VERSION,
+        SCHEMA_VERSION,
+        SCHEMA_SHAPE,
         COOK_FINGERPRINT,
         alt_rules,
     )
@@ -481,23 +488,22 @@ fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker()
     // Incomplete directory without .ready marker must never be treated as a cache hit.
     let incomplete = tmp.join("incomplete");
     fs::create_dir_all(&incomplete).expect("create incomplete dir");
-    fs::write(incomplete.join("pack.desc"), b"stub").expect("stub desc");
-    fs::write(incomplete.join("pack.manifest"), b"stub").expect("stub manifest");
-    fs::write(incomplete.join("pack.bin"), b"stub").expect("stub bin");
+    fs::write(incomplete.join("current.json"), b"{}").expect("stub current.json");
 
     expect(
         (
             k0 != k_mips,
             k0 != k_tier,
-            k0 != k_pack_ver,
-            k0 != k_desc_ver,
+            k0 != k_fmt_ver,
+            k0 != k_schema_ver,
+            k0 != k_shape,
             k0 != k_fp,
             k0 != k_rules,
             !is_ready_dual_pack(&incomplete),
         ),
         Expected::contract(
-            "pack cache key invalidates on options/pack_version/descriptor_version/cook_fingerprint/rules_build_id and rejects dirs without .ready",
-            (true, true, true, true, true, true, true),
+            "pack cache key invalidates on options/format/schema/shape/cook_fingerprint/rules_build_id and rejects dirs without .ready",
+            (true, true, true, true, true, true, true, true),
         ),
     );
     super::remove_dir_if_exists(&tmp);

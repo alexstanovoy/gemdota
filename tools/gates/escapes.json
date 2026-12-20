@@ -9,5 +9,6 @@
   {"file":"crates/gemdota2_audio/tests/engine.rs","id":"expect:clippy::disallowed_methods","reason":"host timing of the scenario only, outside audio logic"},
   {"file":"crates/gemdota2_particles/examples/teamfight.rs","id":"expect:clippy::disallowed_methods","reason":"headless teamfight timing harness"},
   {"file":"crates/gemdota2_particles/examples/teamfight.rs","id":"expect:clippy::disallowed_methods","reason":"CPU time in the headless particle measurement only"},
-  {"file":"crates/gemdota2_particles/examples/census/frame_cost.rs","id":"expect:clippy::disallowed_methods","reason":"headless particle timing harness"}
+  {"file":"crates/gemdota2_particles/examples/census/frame_cost.rs","id":"expect:clippy::disallowed_methods","reason":"headless particle timing harness"},
+  {"file":"crates/gemdota2_cooker/examples/g49_perf_probe.rs","id":"expect:clippy::disallowed_methods","reason":"G49 native throughput benchmark harness"}
 ]
