@@ -1476,6 +1476,32 @@ impl MenuStage {
     }
 
     #[must_use]
+    pub fn surface_publication(&self, which: MenuSurfaceKind) -> Option<&Publication> {
+        match which {
+            MenuSurfaceKind::Dashboard => self.dashboard.as_ref().map(|(_, s)| &s.publication),
+            MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| &s.publication),
+            MenuSurfaceKind::Selection => self.selection.as_ref().map(|(_, s)| &s.publication),
+        }
+    }
+
+    #[must_use]
+    pub fn surface_fresh_atlas_baseline(&self, which: MenuSurfaceKind) -> bool {
+        match which {
+            MenuSurfaceKind::Dashboard => self
+                .dashboard
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+            MenuSurfaceKind::Settings => self
+                .settings
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+            MenuSurfaceKind::Selection => self
+                .selection
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
+        }
+    }
+
     pub fn publication(&self, phase: Phase) -> Option<&Publication> {
         if self.settings_open() {
             return self.settings.as_ref().map(|(_, s)| &s.publication);

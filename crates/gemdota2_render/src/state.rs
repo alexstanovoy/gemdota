@@ -94,14 +94,34 @@ impl State {
         self.dirty_slots[start..end].fill(true);
     }
 
-    pub(crate) fn release_static_slots(&mut self, ranges: &[std::ops::Range<u32>], new_len: u32) {
+    pub(crate) fn release_static_slots(
+        &mut self,
+        queue: &wgpu::Queue,
+        slots_buf: &wgpu::Buffer,
+        ranges: &[std::ops::Range<u32>],
+        new_len: u32,
+    ) {
         let len = self.slots.len();
+        let gpu_cap = (slots_buf.size() / size_of::<GpuSlot>() as u64) as usize;
         for range in ranges {
             let start = (range.start as usize).min(len);
             let end = (range.end as usize).min(len);
             if start < end {
                 self.slots[start..end].fill(GpuSlot::default());
-                self.dirty_slots[start..end].fill(true);
+                // Zero the GPU slot buffer before truncating so future `append_pool` allocations
+                // reusing tail buffer capacity never observe stale static world slots.
+                let gpu_end = end.min(gpu_cap);
+                if start < gpu_end {
+                    queue.write_buffer(
+                        slots_buf,
+                        (start * size_of::<GpuSlot>()) as u64,
+                        bytemuck::cast_slice(&self.slots[start..gpu_end]),
+                    );
+                    self.dirty_slots[start..gpu_end].fill(false);
+                }
+                if gpu_end < end {
+                    self.dirty_slots[gpu_end..end].fill(true);
+                }
             }
         }
         let target_len = new_len as usize;

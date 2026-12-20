@@ -503,7 +503,8 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
         .is_some_and(|m| !m.starts_with("Disconnected:"));
     let index_html = include_str!("../../../gemdota2_web/index.html");
     let web_keeps_error_notice = index_html.contains("fatalAssetError")
-        && index_html.contains("status.error")
+        && index_html.contains("status.boot_error")
+        && !index_html.contains("if (status.error)")
         && !index_html.contains(
             "if (host.present(event.timeStamp) && notice.classList.contains(\"visible\"))",
         );
@@ -516,7 +517,7 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
             web_keeps_error_notice,
         ),
         Expected::contract(
-            "rejected Dashboard SourcePanorama shard reaches terminal Ready, surfaces neutral boot_error, and Web keeps #notice visible while status.error is set",
+            "rejected Dashboard SourcePanorama shard reaches terminal Ready, surfaces neutral boot_error, and Web latches #notice strictly on fatal status.boot_error",
             (0usize, ScreenReadiness::Ready, true, true, true),
         ),
     );
@@ -553,7 +554,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
         .expect("retarget menu");
 
     retargeted
-        .launch_practice(at(32_000_000), HeroId::SHADOW_FIEND)
+        .launch_practice(at(32_000_000), HeroId::LINA)
         .expect("start practice");
     pump_client_needed(retargeted.client_mut(), &cache, &pack, at(48_000_000));
     let mut t_ns = 48_000_000_u64;
@@ -890,8 +891,9 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
         .present(at(64_000_000), &view)
         .expect("present after rejected blocking shard");
 
-    // P1-1 + N3: Rejected Blocking shard MUST abort transition cleanly back to Idle / Phase::Offline
-    // with a visible neutral menu error (NOT "Disconnected:") rather than committing a broken match.
+    // P1-1 + N3 + P2 #6: Rejected Blocking shard MUST abort transition cleanly back to Idle /
+    // Phase::Offline with a visible neutral menu error (NOT "Disconnected:") and set recoverable
+    // `last_load_error()` while keeping fatal `boot_error()` None so Web hides `#notice`.
     let status = presenter.client().menu_status_message();
     expect(
         (
@@ -899,10 +901,19 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
             presenter.transition_state(),
             status.is_some(),
             status.is_some_and(|m| !m.starts_with("Disconnected:")),
+            presenter.boot_error().is_none(),
+            presenter.last_load_error().is_some(),
         ),
         Expected::contract(
-            "rejected Blocking Demo shard aborts transition to Idle / Phase::Offline with visible neutral error instead of committing broken match",
-            (Phase::Offline, TransitionState::Idle, true, true),
+            "rejected Blocking Demo shard aborts transition to Idle / Phase::Offline with neutral recoverable error and boot_error=None",
+            (
+                Phase::Offline,
+                TransitionState::Idle,
+                true,
+                true,
+                true,
+                true,
+            ),
         ),
     );
 }
@@ -1378,6 +1389,120 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         Expected::contract(
             "same-pack Menu -> Replay holds Dashboard with 0 blank frames, preserves overlay pages with section-digest and pixel-exact parity against fresh replay, 0 GpuScene rebuilds, and returns cleanly to Dashboard",
             (true, 0usize, 1_u64, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut t_ns = 1_000_000_u64;
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+    t_ns += 16_000_000;
+    let _ = presenter.present(at(t_ns), &view).expect("boot menu");
+
+    // 1. Enter Demo so MatchHud is mounted with DEMO_ID, then return cleanly to idle Menu.
+    t_ns += 16_000_000;
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    for _ in 0..256 {
+        t_ns += 16_000_000;
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let _ = presenter.present(at(t_ns), &view).expect("step demo");
+        if presenter.phase() == Phase::Playing && presenter.last_world_upload_stats().is_some() {
+            break;
+        }
+    }
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    // Present twice on idle Menu so Dashboard's glyph atlas is warm and animations are settled.
+    let _ = presenter.present(at(t_ns), &view).expect("idle menu 1");
+    t_ns += 16_000_000;
+    let _ = presenter.present(at(t_ns), &view).expect("idle menu 2");
+    let idle_menu_snap =
+        pollster::block_on(presenter.snapshot(&target)).expect("idle menu snapshot");
+
+    // 2. Launch Practice (switches map DEMO_ID -> DOTA_ID) at the exact same timestamp `t_ns` so
+    //    Dashboard's animated `<DOTAParticleScenePanel>` stays frozen at the same microsecond as
+    //    `idle_menu_snap`. Hydrating Practice swaps MatchHud's minimap in place while Dashboard
+    //    is still held in `TransitionState::Waiting`.
+    let atlas_gen_before = presenter.client().overlay_atlas_generation();
+    presenter
+        .launch_practice(at(t_ns), HeroId::LINA)
+        .expect("launch practice");
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+    let mut waiting_frames_checked = 0usize;
+    let mut atlas_gen_bumped_while_holding = false;
+    let mut held_dashboard_pixels_match = true;
+    for _ in 0..4 {
+        let _ = presenter
+            .present(at(t_ns), &view)
+            .expect("waiting practice frame");
+        if matches!(
+            presenter.transition_state(),
+            TransitionState::Waiting { .. }
+        ) {
+            waiting_frames_checked += 1;
+            if presenter.client().overlay_atlas_generation() != atlas_gen_before {
+                atlas_gen_bumped_while_holding = true;
+            }
+            let wait_snap =
+                pollster::block_on(presenter.snapshot(&target)).expect("waiting menu snapshot");
+            if wait_snap.color != idle_menu_snap.color {
+                held_dashboard_pixels_match = false;
+            }
+        }
+    }
+
+    // Finish Practice commit so the surface switch cleanly bumps `overlay_atlas_generation`
+    // and passes the fresh-baseline `debug_assert!` on commit.
+    for _ in 0..256 {
+        t_ns += 16_000_000;
+        let _ = presenter
+            .present(at(t_ns), &view)
+            .expect("commit practice after hold");
+        if presenter.phase() == Phase::Playing && presenter.last_world_upload_stats().is_some() {
+            break;
+        }
+    }
+    let committed_with_atlas_refresh = presenter.phase() == Phase::Playing
+        && presenter.client().overlay_atlas_generation() > atlas_gen_before;
+
+    // R3-1: In-place minimap swap during Waiting MUST NOT clear the live Dashboard's glyph atlas;
+    // Dashboard text and solid panels must remain pixel-exact while Practice streams/uploads, and
+    // committing Practice must cleanly bump the atlas generation on the HUD switch.
+    expect(
+        (
+            waiting_frames_checked > 0,
+            atlas_gen_bumped_while_holding,
+            held_dashboard_pixels_match,
+            committed_with_atlas_refresh,
+        ),
+        Expected::contract(
+            "map-changing Demo -> Menu -> Practice hold preserves held Dashboard glyph atlas and pixels across Waiting frames, then refreshes atlas cleanly on commit",
+            (true, false, true, true),
         ),
     );
 }

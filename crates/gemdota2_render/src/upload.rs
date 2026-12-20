@@ -648,7 +648,7 @@ fn precheck_remaining_world_budget(
 ) -> Result<(), Error> {
     let graph = pack.graph();
     let mut needed_buckets = 0usize;
-    let mut needed_slots = 0u64;
+    let mut needed_group_slots = Vec::<u32>::new();
     let mut needed_visible = 0u64;
     let mut needed_payload = 0u64;
     let mut seen_groups = BTreeSet::<ResidencyKey>::new();
@@ -717,7 +717,7 @@ fn precheck_remaining_world_budget(
             let casts_shadow = material_casts_shadow(pack, assets, chunk.material);
             let cost = 1 + usize::from(casts_shadow);
             needed_buckets = needed_buckets.saturating_add(cost);
-            needed_slots = needed_slots.saturating_add(1);
+            needed_group_slots.push(1);
             needed_visible = needed_visible.saturating_add(cost as u64);
             needed_payload = needed_payload
                 .saturating_add(chunk.byte_len() as u64)
@@ -761,7 +761,7 @@ fn precheck_remaining_world_budget(
                 needed_payload = needed_payload.saturating_add(chunk.byte_len() as u64);
             }
             needed_buckets = needed_buckets.saturating_add(group_buckets);
-            needed_slots = needed_slots.saturating_add(inst_count);
+            needed_group_slots.push(u32::try_from(inst_count).unwrap_or(u32::MAX));
             needed_visible =
                 needed_visible.saturating_add((group_buckets as u64).saturating_mul(inst_count));
             needed_payload = needed_payload
@@ -776,7 +776,7 @@ fn precheck_remaining_world_budget(
     if needed_buckets > avail.remaining_buckets {
         return Err(Error::DrawBudget("surface draw buckets"));
     }
-    renderer.check_world_table_capacity(needed_slots, needed_buckets, needed_visible)
+    renderer.check_world_table_capacity(&needed_group_slots, needed_buckets, needed_visible)
 }
 
 fn material_casts_shadow(pack: &Pack, assets: &Assets, mat_link: Link<asset::Material>) -> bool {

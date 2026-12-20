@@ -1120,6 +1120,21 @@ class Gates(unittest.TestCase):
                 "crates/gemdota2_native/src/main.rs",
                 "impl ApplicationHandler for WindowHost { fn open(&mut self, p: &str) { let _ = read_recording_sync(p); } }\n",
             ),
+            # 7. Method-form Path::exists()
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(p: &std::path::Path) -> bool { p.exists() }\n",
+            ),
+            # 8. Method-form Path::is_file()
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(p: &std::path::Path) -> bool { p.is_file() }\n",
+            ),
+            # 9. Method-form Path::canonicalize()
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(p: &std::path::Path) { let _ = p.canonicalize(); }\n",
+            ),
         ]
         for idx, (path, snippet) in enumerate(probes, 1):
             with self.subTest(probe=idx, path=path), self.assertRaisesRegex(SystemExit, "G44"):

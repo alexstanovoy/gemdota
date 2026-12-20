@@ -701,23 +701,15 @@ impl Resident {
 
     pub(crate) fn check_world_table_capacity(
         &self,
-        added_slots: u64,
+        added_group_slots: &[u32],
         added_buckets: usize,
         added_visible: u64,
         limits: &Limits,
     ) -> Result<(), Error> {
         let storage = limits.storage_cap();
-        let reusable_slots: u64 = self
-            .free_slot_ranges
-            .iter()
-            .map(|r| u64::from(r.end.saturating_sub(r.start)))
-            .sum();
-        let net_new_slots = added_slots.saturating_sub(reusable_slots);
-        let _ = bounded::<GpuSlot>(
-            u64::from(self.slots_count).saturating_add(net_new_slots),
-            storage,
-            "instance table",
-        )?;
+        let next_tail =
+            simulate_static_slot_tail(self.slots_count, &self.free_slot_ranges, added_group_slots);
+        let _ = bounded::<GpuSlot>(next_tail, storage, "instance table")?;
         self.check_budget_counts(added_buckets, added_visible, storage)
     }
 
@@ -1552,4 +1544,56 @@ pub(crate) fn remap_material_pages(
         }
     }
     material
+}
+
+/// Simulate exact first-fit contiguous static-slot placement across `free_ranges` so the
+/// world-admission precheck never under-estimates slot demand under fragmentation (P2 #4).
+fn simulate_static_slot_tail(
+    slots_count: u32,
+    free_ranges: &[Range<u32>],
+    group_slots: &[u32],
+) -> u64 {
+    let mut free = free_ranges.to_vec();
+    let mut tail = u64::from(slots_count);
+    for &count in group_slots {
+        if count == 0 {
+            continue;
+        }
+        if let Some(pos) = free
+            .iter()
+            .position(|r| r.end.saturating_sub(r.start) >= count)
+        {
+            free[pos].start += count;
+            if free[pos].start == free[pos].end {
+                free.remove(pos);
+            }
+        } else {
+            tail = tail.saturating_add(u64::from(count));
+        }
+    }
+    tail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simulate_static_slot_tail;
+
+    #[test]
+    fn contiguous_slot_precheck_accounts_for_fragmentation() {
+        // Two non-adjacent 1-slot holes cannot satisfy a single 2-slot contiguous group.
+        let free = [2..3, 5..6];
+        assert_eq!(simulate_static_slot_tail(10, &free, &[2]), 12);
+        // Two separate 1-slot groups DO fit into the two 1-slot holes with zero tail growth.
+        assert_eq!(simulate_static_slot_tail(10, &free, &[1, 1]), 10);
+        // One 2-slot group fits inside a 3-slot hole, leaving 1 slot for a subsequent 1-slot group.
+        let bigger = 2..5;
+        assert_eq!(
+            simulate_static_slot_tail(10, std::slice::from_ref(&bigger), &[2, 1]),
+            10
+        );
+        assert_eq!(
+            simulate_static_slot_tail(10, std::slice::from_ref(&bigger), &[2, 2]),
+            12
+        );
+    }
 }

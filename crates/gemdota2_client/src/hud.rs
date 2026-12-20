@@ -78,6 +78,8 @@ pub struct UiSurface {
     prev_blur_uvs: Vec<Option<[u32; 4]>>,
     prev_scene_uvs: Vec<(PanelId, [u32; 4])>,
     prev_particle_uvs: Vec<(PanelId, [u32; 4])>,
+    atlas_fresh_baseline: bool,
+    last_refresh_was_fresh_baseline: bool,
 }
 
 impl UiSurface {
@@ -110,6 +112,8 @@ impl UiSurface {
             prev_blur_uvs: Vec::new(),
             prev_scene_uvs: Vec::new(),
             prev_particle_uvs: Vec::new(),
+            atlas_fresh_baseline: true,
+            last_refresh_was_fresh_baseline: false,
         })
     }
 
@@ -117,6 +121,8 @@ impl UiSurface {
         self.list = ui.draw_list();
         self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE)?;
         self.publication = Publication::default();
+        self.atlas_fresh_baseline = true;
+        self.last_refresh_was_fresh_baseline = false;
         Ok(())
     }
 
@@ -147,8 +153,15 @@ impl UiSurface {
         if reset {
             self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE)?;
             self.publication = Publication::default();
+            self.atlas_fresh_baseline = true;
+            self.last_refresh_was_fresh_baseline = false;
         }
         self.finish_refresh_offscreen(available, true)
+    }
+
+    #[must_use]
+    pub fn last_refresh_was_fresh_baseline(&self) -> bool {
+        self.last_refresh_was_fresh_baseline
     }
 
     fn finish_refresh_offscreen(
@@ -249,6 +262,7 @@ impl UiSurface {
         )?;
         self.publication
             .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
+        self.last_refresh_was_fresh_baseline = std::mem::take(&mut self.atlas_fresh_baseline);
         if self.raw.complex_clip_fallbacks > 0 {
             self.complex_clip_fallbacks = self
                 .complex_clip_fallbacks
@@ -419,6 +433,13 @@ impl HudStage {
     #[must_use]
     pub fn publication(&self) -> Option<&Publication> {
         self.hud.as_ref().map(|(_, s)| &s.publication)
+    }
+
+    #[must_use]
+    pub fn last_refresh_was_fresh_baseline(&self) -> bool {
+        self.hud
+            .as_ref()
+            .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline())
     }
 
     #[must_use]

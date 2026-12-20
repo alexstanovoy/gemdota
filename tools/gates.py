@@ -938,7 +938,7 @@ def no_frame_path_io(path, text):
         r"|\bfs\s*::\s*\w+"
         r"|\bFile\s*::\s*(?:open|create|options)\b"
         r"|\bOpenOptions\b"
-        r"|\.(?:read_dir|metadata|is_dir)\s*\("
+        r"|\.(?:read_dir|metadata|is_dir|is_file|exists|canonicalize)\s*\("
         r"|(?<!\.)\b(?:read_dir|metadata)\s*\(",
     )
     if in_native_main:

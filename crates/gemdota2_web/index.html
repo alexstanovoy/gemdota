@@ -127,9 +127,9 @@ async function boot(eventMs) {
         }
     }
     const status = JSON.parse(client.pack_status());
-    if (status.error) {
+    if (status.boot_error) {
         fatalAssetError = true;
-        showNotice(status.error);
+        showNotice(status.boot_error);
     } else if (client.is_screen_ready()) {
         hideNotice();
     }
@@ -145,9 +145,9 @@ pump.addEventListener("animationiteration", event => {
         const presented = host.present(event.timeStamp);
         if (presented && notice.classList.contains("visible") && !fatalAssetError) {
             const status = JSON.parse(client.pack_status());
-            if (status.error) {
+            if (status.boot_error) {
                 fatalAssetError = true;
-                showNotice(status.error);
+                showNotice(status.boot_error);
             } else {
                 hideNotice();
             }

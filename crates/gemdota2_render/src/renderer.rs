@@ -898,7 +898,8 @@ impl Renderer {
         if ranges.is_empty() {
             return 0;
         }
-        self.state.release_static_slots(&ranges, new_slots);
+        self.state
+            .release_static_slots(&self.queue, &self.buffers.slots, &ranges, new_slots);
         let after_bytes = self.resident.geometry_and_slot_bytes();
         let freed_bytes = before_bytes.saturating_sub(after_bytes);
         self.resident_bytes = self.resident_bytes.saturating_sub(freed_bytes);
@@ -944,13 +945,17 @@ impl Renderer {
 
     pub(crate) fn check_world_table_capacity(
         &self,
-        added_slots: u64,
+        added_group_slots: &[u32],
         added_buckets: usize,
         added_visible: u64,
     ) -> Result<(), Error> {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
-        self.resident
-            .check_world_table_capacity(added_slots, added_buckets, added_visible, &limits)
+        self.resident.check_world_table_capacity(
+            added_group_slots,
+            added_buckets,
+            added_visible,
+            &limits,
+        )
     }
 
     /// Remaining GPU residency capacity available for subsequent world/model/page admissions.

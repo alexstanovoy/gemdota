@@ -516,19 +516,21 @@ impl WebClient {
     /// Compact JSON snapshot of mounted pack hydration state and any boot/load error.
     pub fn pack_status(&self) -> String {
         let stats = self.presenter.mount_stats();
-        let error_json = match self
-            .presenter
-            .boot_error()
-            .or_else(|| self.presenter.last_load_error())
-        {
+        let json_opt = |opt: Option<&str>| match opt {
             Some(msg) => {
                 let escaped = msg.replace('\\', "\\\\").replace('"', "\\\"");
                 format!("\"{escaped}\"")
             }
             None => "null".to_owned(),
         };
+        let boot_error_json = json_opt(self.presenter.boot_error());
+        let error_json = json_opt(
+            self.presenter
+                .boot_error()
+                .or_else(|| self.presenter.last_load_error()),
+        );
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"error\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"boot_error\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
@@ -539,6 +541,7 @@ impl WebClient {
             stats.has_audio,
             stats.actor_count,
             stats.particle_defs,
+            boot_error_json,
             error_json,
         )
     }

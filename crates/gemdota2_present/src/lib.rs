@@ -1620,14 +1620,21 @@ impl Presenter {
             size: patch.size,
             visibility: &patch.bytes,
         });
-        let atlas_gen = self.client.overlay_atlas_generation();
-        if scene.has_overlay && scene.overlay_atlas_generation != atlas_gen {
-            scene.renderer.clear_overlay_glyph_atlas();
-            scene.overlay_atlas_generation = atlas_gen;
-        }
         let ui_pub = (prepared.ui_ready && scene.has_overlay)
             .then(|| self.client.active_publication(prepared.phase))
             .flatten();
+        let atlas_gen = self.client.overlay_atlas_generation();
+        if scene.has_overlay && scene.overlay_atlas_generation != atlas_gen {
+            debug_assert!(
+                prepared.overlay_atlas_fresh_baseline
+                    && ui_pub.is_some_and(|p| p
+                        .changes()
+                        .any(|d| matches!(d, Delta::Atlas { origin: [0, 0], .. }))),
+                "overlay glyph atlas clear requires the published surface to emit a fresh Panorama baseline"
+            );
+            scene.renderer.clear_overlay_glyph_atlas();
+            scene.overlay_atlas_generation = atlas_gen;
+        }
         let extra = fog_delta
             .into_iter()
             .chain(ui_pub.into_iter().flat_map(|p| p.changes()));
@@ -2319,6 +2326,7 @@ impl GpuScene {
                 self.has_overlay = true;
                 self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
                 self.overlay_page_generation = client.overlay_page_generation();
+                self.overlay_atlas_generation = client.overlay_atlas_generation();
                 enabled = true;
             }
             if client.has_world_overlay() && !self.has_underlay {

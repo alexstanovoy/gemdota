@@ -158,6 +158,7 @@ pub struct PreparedFrame {
     pub phase: Phase,
     pub fog_patch: Option<fog::FogPatch>,
     pub ui_ready: bool,
+    pub overlay_atlas_fresh_baseline: bool,
     pub world_overlay_ready: bool,
     pub camera: Camera,
 }
@@ -173,15 +174,6 @@ enum ActiveSurface {
     ModalOverHud,
     Selection,
     Hud,
-}
-
-impl ActiveSurface {
-    const fn is_composed_modal(self) -> bool {
-        matches!(
-            self,
-            Self::ModalOverDashboard | Self::ModalOverSelection | Self::ModalOverHud
-        )
-    }
 }
 
 /// Offscreen portrait actor instance generation tag (distinct from live match entities).
@@ -1160,7 +1152,6 @@ impl Client {
             if self.hud.invalidate().is_err() {
                 self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
             }
-            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
             self.loaded_hud_map_id = Some(target_map);
             hud_mounted = true;
         }
@@ -1601,9 +1592,6 @@ impl Client {
         }
         self.hydrated.last_residency_version = version;
         self.check_missing_glyphs();
-        if fonts_upgraded {
-            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
-        }
         if hud_mounted || menu_mounted || particles_changed || ui_sizes_updated || fonts_upgraded {
             self.bump_scene_revision();
         }
@@ -1728,15 +1716,47 @@ impl Client {
 
     #[must_use]
     pub fn active_publication(&self, phase: Phase) -> Option<&Publication> {
-        if self.last_active_surface.is_composed_modal()
-            && let Some(surface) = &self.modal_surface
-        {
-            return Some(&surface.publication);
+        match self.last_active_surface {
+            ActiveSurface::ModalOverDashboard
+            | ActiveSurface::ModalOverSelection
+            | ActiveSurface::ModalOverHud => self.modal_surface.as_ref().map(|s| &s.publication),
+            ActiveSurface::Settings => self
+                .menu
+                .surface_publication(menu::MenuSurfaceKind::Settings),
+            ActiveSurface::Selection => self
+                .menu
+                .surface_publication(menu::MenuSurfaceKind::Selection),
+            ActiveSurface::Dashboard => self
+                .menu
+                .surface_publication(menu::MenuSurfaceKind::Dashboard),
+            ActiveSurface::Hud => self.hud.publication(),
+            ActiveSurface::None => self
+                .menu
+                .publication(phase)
+                .or_else(|| self.hud.publication()),
         }
-        if let Some(pub_ref) = self.menu.publication(phase) {
-            return Some(pub_ref);
+    }
+
+    fn active_surface_fresh_atlas_baseline(&self, surface: ActiveSurface) -> bool {
+        match surface {
+            ActiveSurface::ModalOverDashboard
+            | ActiveSurface::ModalOverSelection
+            | ActiveSurface::ModalOverHud => self
+                .modal_surface
+                .as_ref()
+                .is_some_and(hud::UiSurface::last_refresh_was_fresh_baseline),
+            ActiveSurface::Settings => self
+                .menu
+                .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::Settings),
+            ActiveSurface::Selection => self
+                .menu
+                .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::Selection),
+            ActiveSurface::Dashboard => self
+                .menu
+                .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::Dashboard),
+            ActiveSurface::Hud => self.hud.last_refresh_was_fresh_baseline(),
+            ActiveSurface::None => false,
         }
-        self.hud.publication()
     }
 
     #[must_use]
@@ -3598,7 +3618,6 @@ impl Client {
         self.world_overlay.reset_incremental()?;
         self.menu.invalidate()?;
         self.modal_surface = None;
-        self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
         self.ui_particle_sims.clear();
         Ok(())
     }
@@ -3760,7 +3779,6 @@ impl Client {
                 | ActiveSurface::None => {}
             }
             self.last_active_surface = target_surface;
-            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
         }
         if matches!(
             target_surface,
@@ -3900,8 +3918,6 @@ impl Client {
                             s.texture_links = tex_links;
                             s.texture_regions = tex_regions;
                             let detected = s.refresh_current_with_offscreen(offscreen_avail)?;
-                            self.overlay_atlas_generation =
-                                self.overlay_atlas_generation.wrapping_add(1);
                             (slot.insert(s), detected)
                         }
                     };
@@ -3931,6 +3947,15 @@ impl Client {
                 hud::DetectedOffscreen::default(),
             ),
         };
+        // Bump `overlay_atlas_generation` IF AND ONLY IF the actually published surface just
+        // emitted a fresh `Panorama::new` baseline (including the `(0, 0) = 255` solid texel and
+        // all active glyphs), so hidden-surface invalidations (e.g. minimap swap during Waiting)
+        // never wipe the live held surface's glyph atlas (R3-1).
+        let overlay_atlas_fresh_baseline =
+            ui_ready && self.active_surface_fresh_atlas_baseline(target_surface);
+        if overlay_atlas_fresh_baseline {
+            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
+        }
         let mut active_portrait_panels = BTreeSet::new();
         if ui_ready {
             let app = self.session.app();
@@ -4287,6 +4312,7 @@ impl Client {
             phase,
             fog_patch,
             ui_ready,
+            overlay_atlas_fresh_baseline,
             world_overlay_ready,
             camera,
         }))
