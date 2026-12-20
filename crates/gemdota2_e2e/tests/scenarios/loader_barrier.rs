@@ -1290,7 +1290,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
 
     // Stream remaining replay shards and let chunked GPU upload finish cleanly.
     let mut t_ns = 64_000_000_u64;
-    let mut commit_ns = t_ns;
+    let mut commit_ns = None;
     for _ in 0..256 {
         pump_client_needed(from_menu.client_mut(), &cache, &pack, at(t_ns));
         let _ = from_menu
@@ -1300,11 +1300,27 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
             blank_during_hold += 1;
         }
         if from_menu.is_presenting_match_hud() && from_menu.last_world_upload_stats().is_some() {
-            commit_ns = t_ns;
+            commit_ns = Some(t_ns);
             break;
         }
         t_ns += 16_000_000;
     }
+    let commit_ns = commit_ns.unwrap_or_else(|| {
+        panic!(
+            "menu->replay never committed in 256 frames: phase={:?} screen_ready={:?} presenting_hud={} hud_mounted={} holding={} shards_ready={} world_stats={} res_fail={} pending={:?} boot_err={:?} load_err={:?}",
+            from_menu.phase(),
+            from_menu.screen_ready(),
+            from_menu.is_presenting_match_hud(),
+            from_menu.hud_ui().is_some(),
+            from_menu.client().holding_live_match_surface(),
+            from_menu.client().live_match_shards_ready(),
+            from_menu.last_world_upload_stats().is_some(),
+            from_menu.residency_failures(),
+            from_menu.desired_shard_requests().iter().map(|r| r.ordinal()).collect::<Vec<_>>(),
+            from_menu.boot_error(),
+            from_menu.client().last_load_error(),
+        )
+    });
     let eval_ns = commit_ns + 16_000_000;
     from_menu.client_mut().center_on_hero(at(eval_ns));
     let _ = from_menu
@@ -1517,16 +1533,17 @@ fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
     );
 }
 
-#[test]
-fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_without_commit() {
+fn make_synthetic_multi_screen_pack() -> (
+    Arc<gemdota2_assets::Pack>,
+    gemdota2_assets::EncodedStore,
+    gemdota2_assets::Link<gemdota2_assets::SourceSound>,
+) {
     use gemdota2_assets::{
-        AssetState, BootDescriptor, BucketId, BucketRole, BucketSpec, HeroBuckets, Identity,
-        JobOutcome, Link, Loader, MapAssets, MapBuckets, MatchDescriptor, Pack, PartitionLayout,
-        Screen, ScreenPlan, SourceSound, Tier, World, Writer, pack::bundle::compress_frame_lz4,
+        BootDescriptor, BucketId, BucketRole, BucketSpec, HeroBuckets, Identity, Link, MapAssets,
+        MapBuckets, MatchDescriptor, Pack, PartitionLayout, Screen, ScreenPlan, SourceSound, Tier,
+        World, Writer, pack::bundle::compress_frame_lz4,
     };
 
-    // Build a synthetic multi-screen partitioned pack (no Dota install required!) exercising
-    // per-screen planning (Boot, Menu, Settings, Selection, MatchCore, MapDemo, Hero).
     let id = Identity::new([7; 32], [8; 32], [9; 32], Tier::Bc);
     let mut writer = Writer::new(id, 1 << 20).unwrap();
 
@@ -1686,6 +1703,14 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
         .finish_partitioned(layout, compress_frame_lz4)
         .unwrap();
     let pack = Arc::new(Pack::open(&encoded.manifest, id).unwrap());
+    (pack, encoded, sf_snd)
+}
+
+#[test]
+fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_without_commit() {
+    use gemdota2_assets::{AssetState, BucketId, JobOutcome, Loader};
+
+    let (pack, encoded, sf_snd) = make_synthetic_multi_screen_pack();
 
     let mut client = Client::new(Match::network(), at(0), VIEWPORT);
     let epoch = client.mount_pack(at(0), Arc::clone(&pack)).unwrap();
@@ -1716,7 +1741,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
 
     // 2. Simulate transient failure on hero_sf (bucket 5) during earlier Prefetch.
     let sf_req = pack.request_for_bucket(BucketId(5), epoch).unwrap();
-    loader.sync_wants(&[], &[sf_req]);
+    loader.sync_wants(0, &[], &[sf_req]);
     let mut prefetch_attempts = 0_usize;
     for _ in 0..=gemdota2_assets::MAX_TRANSIENT_RETRIES {
         let mut jobs = Vec::new();
@@ -1736,7 +1761,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
     let phase_before_recovery = client.phase();
 
     // Loader promotes failed bucket 5 back to Queued and completes all Demo buckets cleanly.
-    loader.sync_wants(&blocking, &prefetch);
+    loader.sync_wants(4_000_000, &blocking, &prefetch);
     for _ in 0..16 {
         let mut jobs = Vec::new();
         loader.poll_jobs(&mut jobs);
@@ -1753,7 +1778,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
         }
         client.hydrate_pack(at(6_000_000));
         let (b, p) = client.desired_shard_requests_prioritized();
-        loader.sync_wants(&b, &p);
+        loader.sync_wants(6_000_000, &b, &p);
     }
     let phase_after_recovery = client.phase();
     let sf_key = pack.key(sf_snd).unwrap();
@@ -1796,6 +1821,165 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
                 Phase::Offline,
                 true,
             ),
+        ),
+    );
+}
+
+#[test]
+fn n_p0_1_cold_boot_rejected_menu_bucket_surfaces_boot_error_not_hang() {
+    use gemdota2_assets::BucketId;
+
+    let (pack, encoded, _) = make_synthetic_multi_screen_pack();
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client.mount_pack(at(0), Arc::clone(&pack)).unwrap();
+
+    // Load bucket 0 (boot) cleanly, then permanently reject bucket 1 (menu).
+    let boot_req = pack.request_for_bucket(BucketId(0), epoch).unwrap();
+    let boot_comp = pack.decode(boot_req, &encoded.bundles[0].bytes).unwrap();
+    client.on_pack_ready(at(1_000_000), boot_comp).unwrap();
+    client.hydrate_pack(at(1_000_000));
+
+    let menu_req = pack.request_for_bucket(BucketId(1), epoch).unwrap();
+    client
+        .on_pack_failed(at(2_000_000), menu_req, true)
+        .unwrap();
+    client.hydrate_pack(at(2_000_000));
+
+    let index_html = include_str!("../../../gemdota2_web/index.html");
+    let web_renders_recoverable_error =
+        index_html.contains("error-banner") && index_html.contains("status.error");
+
+    expect(
+        (
+            client.boot_error().is_some(),
+            client.screen_ready(),
+            client.desired_shard_requests().is_empty(),
+            web_renders_recoverable_error,
+        ),
+        Expected::contract(
+            "N-P0-1 permanently rejected Menu bucket on cold boot surfaces boot_error, reaches terminal Ready without hanging, and Web index.html renders both boot_error and status.error",
+            (true, ScreenReadiness::Ready, true, true),
+        ),
+    );
+}
+
+#[test]
+fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_backoff() {
+    use gemdota2_assets::{BLOCKING_RETRY_BASE_NS, BucketId, CompleteOutcome, JobOutcome, Loader};
+
+    let (pack, encoded, _) = make_synthetic_multi_screen_pack();
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client.mount_pack(at(0), Arc::clone(&pack)).unwrap();
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 2);
+
+    let (b0, p0) = client.desired_shard_requests_prioritized();
+    loader.sync_wants(0, &b0, &p0);
+
+    // Deliver bucket 1 (menu) cleanly, while bucket 0 (boot) exhausts all 3 transient retries.
+    let mut boot_exhausted = false;
+    for _ in 0..16 {
+        let mut jobs = Vec::new();
+        loader.poll_jobs(&mut jobs);
+        if jobs.is_empty() {
+            break;
+        }
+        for job in jobs {
+            if job.request.ordinal() == 1 {
+                let comp = pack.decode(job.request, &encoded.bundles[1].bytes).unwrap();
+                let _ = loader.complete(job.id, JobOutcome::Ready);
+                client.on_pack_ready(at(1_000_000), comp).unwrap();
+            } else if let Some(CompleteOutcome::Failed { request, rejected }) =
+                loader.complete(job.id, JobOutcome::Failed { rejected: false })
+            {
+                boot_exhausted = !rejected;
+                client
+                    .on_pack_failed(at(2_000_000), request, rejected)
+                    .unwrap();
+            }
+        }
+    }
+    client.hydrate_pack(at(2_000_000));
+
+    // Exhausted cold-boot failure surfaces boot_error & reaches terminal Ready (no silent hang!),
+    // while scheduling a host-time backoff retry anchored to `now_ns = 0` (`BLOCKING_RETRY_BASE_NS`).
+    let (b_mid, p_mid) = client.desired_shard_requests_prioritized();
+    loader.sync_wants(10_000_000, &b_mid, &p_mid);
+    let error_surfaced = client.boot_error().is_some();
+    let terminal_not_hung = client.screen_ready() == ScreenReadiness::Ready;
+    let scheduled_retry_at = loader.next_retry_at_ns();
+
+    // Before backoff expires, zero jobs dispatch.
+    loader.sync_wants(BLOCKING_RETRY_BASE_NS - 1, &b_mid, &p_mid);
+    let mut early = Vec::new();
+    loader.poll_jobs(&mut early);
+
+    // Once host time advances past backoff, bucket 0 automatically re-queues while staying blocking!
+    let retry_now = scheduled_retry_at.unwrap_or(BLOCKING_RETRY_BASE_NS);
+    loader.sync_wants(retry_now, &b_mid, &p_mid);
+    let mut recovered_jobs = Vec::new();
+    loader.poll_jobs(&mut recovered_jobs);
+    let retried_boot = recovered_jobs.len() == 1 && recovered_jobs[0].request.ordinal() == 0;
+    let mut boot_error_cleared_on_recovery = false;
+    if let Some(job) = recovered_jobs.into_iter().next() {
+        let comp = pack.decode(job.request, &encoded.bundles[0].bytes).unwrap();
+        let _ = loader.complete(job.id, JobOutcome::Ready);
+        client.on_pack_ready(at(retry_now), comp).unwrap();
+        boot_error_cleared_on_recovery = client.boot_error().is_none();
+        client.hydrate_pack(at(retry_now));
+    }
+    let boot_ready = pack
+        .request_for_bucket(BucketId(0), epoch)
+        .is_some_and(|_| client.desired_shard_requests().is_empty());
+
+    expect(
+        (
+            boot_exhausted,
+            error_surfaced,
+            terminal_not_hung,
+            scheduled_retry_at,
+            early.is_empty(),
+            retried_boot,
+            boot_ready,
+            boot_error_cleared_on_recovery,
+            client.last_load_error().is_none(),
+        ),
+        Expected::contract(
+            "N-P0-1 exhausted cold-boot transient failure surfaces boot_error without hanging, then recovers cleanly after host-time backoff while staying blocking",
+            (
+                true,
+                true,
+                true,
+                Some(BLOCKING_RETRY_BASE_NS),
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let report = gemdota2_testkit::capture::run_end_user_web_boot_checks(pack_dir)
+        .expect("run real headless Chromium end-user index.html boot checks");
+
+    expect(
+        (
+            report.cold_boot_404_notice.is_some(),
+            report.cold_boot_503_exhaust_notice.is_some(),
+            report.cold_boot_503_recovered_hidden,
+            report.broken_worker_notice.is_some(),
+            (4..=12).contains(&report.broken_worker_hits),
+            report.broken_worker_hits_stable_after_pause,
+            report.cross_origin_notice.is_some(),
+        ),
+        Expected::contract(
+            "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, no respawn storm), and cross-origin ?pack=",
+            (true, true, true, true, true, true, true),
         ),
     );
 }

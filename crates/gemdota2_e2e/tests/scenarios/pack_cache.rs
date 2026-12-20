@@ -48,6 +48,7 @@ pub(super) fn pump_client_needed(
 /// Test-only helper pulling shards currently requested by `Presenter::desired_shard_requests`
 /// across dependency waves (production hosts load shards off-thread via `NativePackLoader` /
 /// `client.js`, never synchronously on the render path — Gate G44).
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 pub(super) fn feed_needed_shards(
     presenter: &mut Presenter,
     at: Instant,

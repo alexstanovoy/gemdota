@@ -21,7 +21,7 @@ pub use gemdota2_present::capture::{
     WorldSnapshot,
 };
 pub use native::NativeHarness;
-pub use web::WebHarness;
+pub use web::{EndUserWebBootReport, WebHarness, run_end_user_web_boot_checks};
 
 use serde::{Deserialize, Serialize};
 use std::{

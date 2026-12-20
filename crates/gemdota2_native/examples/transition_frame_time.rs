@@ -6,8 +6,9 @@
 //!   3. `menu_to_all_pick` — 1st cold transition from fresh Menu -> Full 5v5 10-Hero All Pick on the full `dota` 1,027-chunk map
 //!
 //! Usage:
-//!   cargo run --release -p gemdota2_native --example transition_frame_time -- [PACK_DIR] [--json] [--assert-budgets]
+//!   cargo run --release -p gemdota2_native --example transition_frame_time -- [PACK_DIR] [--scenario all|boot_to_menu|menu_to_demo|menu_to_all_pick] [--json] [--assert-budgets]
 
+use gemdota2_assets::Compression;
 use gemdota2_native::loader::NativePackLoader;
 use gemdota2_present::api::{
     Batching, Clock, HeroId, HostTime, Instant as EngineInstant, Match, Phase, Presenter,
@@ -36,13 +37,14 @@ const ALL_PICK_ROSTER: [&str; 10] = [
     "lion",
 ];
 
-// Pinned Wave P3 Native Vulkan regression ceilings (~25-35% above measured P3 baseline;
+// Pinned Wave P3 Native Vulkan regression ceilings (uniform ~+25% above 3-run median
+// isolated-subprocess P3 baseline, including synchronous launch_*;
 // Wave P4 tightens all 3 transitions strictly to < 1,000 ms).
-const P3_BUDGET_BOOT_TO_MENU_MS: f64 = 500.0;
-const P3_BUDGET_MENU_TO_DEMO_MS: f64 = 2_500.0;
-const P3_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 4_000.0;
-const P3_BUDGET_RETURN_TO_MENU_MS: f64 = 300.0;
-const P3_BUDGET_SETTINGS_OPEN_MS: f64 = 150.0;
+const P3_BUDGET_BOOT_TO_MENU_MS: f64 = 310.0;
+const P3_BUDGET_MENU_TO_DEMO_MS: f64 = 2_150.0;
+const P3_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 3_000.0;
+const P3_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
+const P3_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
 
 struct SimClock {
     clock: Clock<HostTime>,
@@ -62,6 +64,18 @@ impl SimClock {
         *self.clock.port_mut() = HostTime::measured(Duration::from_millis(self.sim_ms));
         self.clock.now().expect("monotonic clock")
     }
+
+    fn now_ns(&self) -> u64 {
+        self.sim_ms.saturating_mul(1_000_000)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchScenario {
+    All,
+    BootToMenu,
+    MenuToDemo,
+    MenuToAllPick,
 }
 
 struct BootMetrics {
@@ -123,7 +137,7 @@ fn pump_one(presenter: &mut Presenter, loader: &mut NativePackLoader, sim: &mut 
         presenter.hydrate_pack(sim.next());
     }
     let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
-    loader.sync_wants(&blocking, &prefetch);
+    loader.sync_wants(sim.now_ns(), &blocking, &prefetch);
     count
 }
 
@@ -139,8 +153,15 @@ fn boot_fresh_menu(
     let origin = Instant::now();
     let mut sim = SimClock::new();
 
+    let features = ctx.device.features();
+    let compression = Compression {
+        bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+        astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+        etc2: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+    };
     let open_start = Instant::now();
-    let (mut loader, pack) = NativePackLoader::open(pack_dir).expect("open pack");
+    let (mut loader, pack) =
+        NativePackLoader::open_for_compression(pack_dir, compression).expect("open pack");
     let open_manifest_ms = open_start.elapsed().as_secs_f64() * 1000.0;
 
     let mut presenter = Presenter::new(Match::network(), sim.next(), VIEWPORT);
@@ -156,9 +177,9 @@ fn boot_fresh_menu(
     let epoch = presenter
         .mount_pack(sim.next(), std::sync::Arc::clone(&pack))
         .expect("mount pack");
-    loader.bind_epoch(epoch);
+    let _ = loader.rebind_epoch(epoch);
     let init_reqs = presenter.desired_shard_requests();
-    loader.sync_wants(&init_reqs, &[]);
+    loader.sync_wants(sim.now_ns(), &init_reqs, &[]);
 
     let boot_start = Instant::now();
     let mut pop_in = 0_u32;
@@ -225,15 +246,15 @@ fn measure_transition(
     hero_count: usize,
     launch: impl FnOnce(&mut Presenter, EngineInstant),
 ) -> TransitionMetrics {
-    let t_launch = Instant::now();
+    // Include synchronous launch_* cost inside the measured & budgeted transition window.
+    let total_start = Instant::now();
     launch(presenter, sim.next());
-    let launch_ms = t_launch.elapsed().as_secs_f64() * 1000.0;
+    let launch_ms = total_start.elapsed().as_secs_f64() * 1000.0;
     let mut waiting_ms = Vec::<f64>::new();
     let mut commit_ms = 0.0_f64;
     let mut transition_ms = 0.0_f64;
     let mut steady_ms = Vec::<f64>::new();
     let mut pop_in = 0_u32;
-    let total_start = Instant::now();
     let mut committed = false;
 
     for _ in 0..1200 {
@@ -373,14 +394,47 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
     )
 }
 
+fn boot_to_json(boot: &BootMetrics) -> String {
+    format!(
+        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2}}}",
+        boot.open_manifest_ms,
+        boot.menu_ready_ms,
+        boot.menu_frame1_ms,
+        boot.total_ms,
+        boot.rebuilds,
+        boot.pop_in,
+        boot.residency_failures,
+        boot.settings_open_ms,
+        boot.settings_close_ms,
+    )
+}
+
 fn main() -> ExitCode {
     let mut json_mode = false;
     let mut assert_budgets = false;
+    let mut scenario = BenchScenario::All;
     let mut positional_pack: Option<PathBuf> = None;
-    for arg in env::args().skip(1) {
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json_mode = true,
             "--assert-budgets" => assert_budgets = true,
+            "--scenario" => {
+                let Some(val) = args.next() else {
+                    eprintln!("--scenario requires a value");
+                    return ExitCode::FAILURE;
+                };
+                scenario = match val.as_str() {
+                    "all" => BenchScenario::All,
+                    "boot_to_menu" => BenchScenario::BootToMenu,
+                    "menu_to_demo" => BenchScenario::MenuToDemo,
+                    "menu_to_all_pick" => BenchScenario::MenuToAllPick,
+                    other => {
+                        eprintln!("unknown --scenario value: {other}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             other if !other.starts_with('-') && positional_pack.is_none() => {
                 positional_pack = Some(PathBuf::from(other));
             }
@@ -416,39 +470,91 @@ fn main() -> ExitCode {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    // Scenario 1: Isolated Cold Boot -> Main Menu.
-    let (mut p_demo, mut l_demo, mut s_demo, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
+    let mut boot_opt: Option<BootMetrics> = None;
+    let mut demo_opt: Option<TransitionMetrics> = None;
+    let mut all_pick_opt: Option<TransitionMetrics> = None;
 
-    // Scenario 2: 1st cold transition from fresh Menu -> Hero Demo (Shadow Fiend).
-    let demo = measure_transition(
-        &ctx.device,
-        &view,
-        &mut p_demo,
-        &mut l_demo,
-        &mut s_demo,
-        1,
-        |p, at| {
-            p.launch_demo(at, HeroId::SHADOW_FIEND)
-                .expect("launch demo")
-        },
-    );
-    drop(p_demo);
-    drop(l_demo);
+    match scenario {
+        BenchScenario::BootToMenu => {
+            let (p, l, _, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
+            drop(p);
+            drop(l);
+            boot_opt = Some(boot);
+        }
+        BenchScenario::MenuToDemo => {
+            let (mut p_demo, mut l_demo, mut s_demo, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
+            let demo = measure_transition(
+                &ctx.device,
+                &view,
+                &mut p_demo,
+                &mut l_demo,
+                &mut s_demo,
+                1,
+                |p, at| {
+                    p.launch_demo(at, HeroId::SHADOW_FIEND)
+                        .expect("launch demo")
+                },
+            );
+            drop(p_demo);
+            drop(l_demo);
+            demo_opt = Some(demo);
+        }
+        BenchScenario::MenuToAllPick => {
+            let (mut p_ap, mut l_ap, mut s_ap, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
+            let all_pick = measure_transition(
+                &ctx.device,
+                &view,
+                &mut p_ap,
+                &mut l_ap,
+                &mut s_ap,
+                10,
+                |p, at| {
+                    p.launch_all_pick_5v5(at, all_pick_heroes)
+                        .expect("launch 5v5 all pick")
+                },
+            );
+            drop(p_ap);
+            drop(l_ap);
+            all_pick_opt = Some(all_pick);
+        }
+        BenchScenario::All => {
+            let (mut p_demo, mut l_demo, mut s_demo, boot) =
+                boot_fresh_menu(&pack_dir, &ctx, &view);
+            let demo = measure_transition(
+                &ctx.device,
+                &view,
+                &mut p_demo,
+                &mut l_demo,
+                &mut s_demo,
+                1,
+                |p, at| {
+                    p.launch_demo(at, HeroId::SHADOW_FIEND)
+                        .expect("launch demo")
+                },
+            );
+            drop(p_demo);
+            drop(l_demo);
 
-    // Scenario 3: Completely fresh Menu -> Full 5v5 10-Hero All Pick on full `dota` map.
-    let (mut p_ap, mut l_ap, mut s_ap, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
-    let all_pick = measure_transition(
-        &ctx.device,
-        &view,
-        &mut p_ap,
-        &mut l_ap,
-        &mut s_ap,
-        10,
-        |p, at| {
-            p.launch_all_pick_5v5(at, all_pick_heroes)
-                .expect("launch 5v5 all pick")
-        },
-    );
+            let (mut p_ap, mut l_ap, mut s_ap, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
+            let all_pick = measure_transition(
+                &ctx.device,
+                &view,
+                &mut p_ap,
+                &mut l_ap,
+                &mut s_ap,
+                10,
+                |p, at| {
+                    p.launch_all_pick_5v5(at, all_pick_heroes)
+                        .expect("launch 5v5 all pick")
+                },
+            );
+            drop(p_ap);
+            drop(l_ap);
+            boot_opt = Some(boot);
+            demo_opt = Some(demo);
+            all_pick_opt = Some(all_pick);
+        }
+    }
 
     if json_mode {
         let pack_escaped = pack_dir
@@ -459,120 +565,160 @@ fn main() -> ExitCode {
         let adapter_escaped = format!("{} ({:?})", ctx.info.name, ctx.info.backend)
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
-        println!(
-            "{{\"backend\":\"native-vulkan\",\"adapter\":\"{adapter_escaped}\",\"pack_dir\":\"{pack_escaped}\",\"boot_to_menu\":{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2}}},\"menu_to_demo\":{},\"menu_to_all_pick\":{}}}",
-            boot.open_manifest_ms,
-            boot.menu_ready_ms,
-            boot.menu_frame1_ms,
-            boot.total_ms,
-            boot.rebuilds,
-            boot.pop_in,
-            boot.residency_failures,
-            boot.settings_open_ms,
-            boot.settings_close_ms,
-            transition_to_json(&demo),
-            transition_to_json(&all_pick),
-        );
+        let mut fields = vec![
+            "\"backend\":\"native-vulkan\"".to_owned(),
+            format!("\"adapter\":\"{adapter_escaped}\""),
+            format!("\"pack_dir\":\"{pack_escaped}\""),
+        ];
+        if let Some(boot) = &boot_opt {
+            fields.push(format!("\"boot_to_menu\":{}", boot_to_json(boot)));
+        }
+        if let Some(demo) = &demo_opt {
+            fields.push(format!("\"menu_to_demo\":{}", transition_to_json(demo)));
+        }
+        if let Some(all_pick) = &all_pick_opt {
+            fields.push(format!(
+                "\"menu_to_all_pick\":{}",
+                transition_to_json(all_pick)
+            ));
+        }
+        println!("{{{}}}", fields.join(","));
     } else {
         println!("probe_pack={}", pack_dir.display());
-        println!(
-            "BOOT_TO_MENU open_manifest_ms={:.2} menu_ready_ms={:.2} menu_frame1_ms={:.2} total_ms={:.2} settings_open_ms={:.2} pop_in={} rebuilds={} res_fail={}",
-            boot.open_manifest_ms,
-            boot.menu_ready_ms,
-            boot.menu_frame1_ms,
-            boot.total_ms,
-            boot.settings_open_ms,
-            boot.pop_in,
-            boot.rebuilds,
-            boot.residency_failures,
-        );
-        println!(
-            "MENU_TO_DEMO transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
-            demo.transition_ms,
-            demo.wait_frames,
-            demo.wait_p95_ms,
-            demo.commit_ms,
-            demo.return_to_menu_ms,
-            demo.pop_in,
-            demo.rebuilds,
-            demo.world_chunks,
-            demo.residency_failures,
-        );
-        println!(
-            "MENU_TO_ALL_PICK_5V5 heroes={} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
-            all_pick.hero_count,
-            all_pick.transition_ms,
-            all_pick.wait_frames,
-            all_pick.wait_p95_ms,
-            all_pick.commit_ms,
-            all_pick.return_to_menu_ms,
-            all_pick.pop_in,
-            all_pick.rebuilds,
-            all_pick.world_chunks,
-            all_pick.residency_failures,
-        );
+        if let Some(boot) = &boot_opt {
+            println!(
+                "BOOT_TO_MENU open_manifest_ms={:.2} menu_ready_ms={:.2} menu_frame1_ms={:.2} total_ms={:.2} settings_open_ms={:.2} pop_in={} rebuilds={} res_fail={}",
+                boot.open_manifest_ms,
+                boot.menu_ready_ms,
+                boot.menu_frame1_ms,
+                boot.total_ms,
+                boot.settings_open_ms,
+                boot.pop_in,
+                boot.rebuilds,
+                boot.residency_failures,
+            );
+        }
+        if let Some(demo) = &demo_opt {
+            println!(
+                "MENU_TO_DEMO launch_ms={:.2} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
+                demo.launch_ms,
+                demo.transition_ms,
+                demo.wait_frames,
+                demo.wait_p95_ms,
+                demo.commit_ms,
+                demo.return_to_menu_ms,
+                demo.pop_in,
+                demo.rebuilds,
+                demo.world_chunks,
+                demo.residency_failures,
+            );
+        }
+        if let Some(all_pick) = &all_pick_opt {
+            println!(
+                "MENU_TO_ALL_PICK_5V5 heroes={} launch_ms={:.2} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
+                all_pick.hero_count,
+                all_pick.launch_ms,
+                all_pick.transition_ms,
+                all_pick.wait_frames,
+                all_pick.wait_p95_ms,
+                all_pick.commit_ms,
+                all_pick.return_to_menu_ms,
+                all_pick.pop_in,
+                all_pick.rebuilds,
+                all_pick.world_chunks,
+                all_pick.residency_failures,
+            );
+        }
     }
 
     if assert_budgets {
         let mut violations = Vec::new();
-        if boot.pop_in != 0 || demo.pop_in != 0 || all_pick.pop_in != 0 {
-            violations.push(format!(
-                "pop_in must be 0 (boot={}, demo={}, all_pick={})",
-                boot.pop_in, demo.pop_in, all_pick.pop_in
-            ));
+        if let Some(boot) = &boot_opt {
+            if boot.pop_in != 0 {
+                violations.push(format!("boot_to_menu pop_in={} != 0", boot.pop_in));
+            }
+            if boot.rebuilds != 1 {
+                violations.push(format!("boot_to_menu rebuilds={} != 1", boot.rebuilds));
+            }
+            if boot.residency_failures != 0 {
+                violations.push(format!(
+                    "boot_to_menu residency_failures={} != 0",
+                    boot.residency_failures
+                ));
+            }
+            if boot.total_ms > P3_BUDGET_BOOT_TO_MENU_MS {
+                violations.push(format!(
+                    "boot_to_menu total_ms {:.2} > P3 budget {:.2}",
+                    boot.total_ms, P3_BUDGET_BOOT_TO_MENU_MS
+                ));
+            }
+            if boot.settings_open_ms > P3_BUDGET_SETTINGS_OPEN_MS {
+                violations.push(format!(
+                    "settings_open_ms {:.2} > P3 budget {:.2}",
+                    boot.settings_open_ms, P3_BUDGET_SETTINGS_OPEN_MS
+                ));
+            }
         }
-        if boot.rebuilds != 1 || demo.rebuilds != 1 || all_pick.rebuilds != 1 {
-            violations.push(format!(
-                "rebuilds must be 1 (boot={}, demo={}, all_pick={})",
-                boot.rebuilds, demo.rebuilds, all_pick.rebuilds
-            ));
+        if let Some(demo) = &demo_opt {
+            if demo.pop_in != 0 {
+                violations.push(format!("menu_to_demo pop_in={} != 0", demo.pop_in));
+            }
+            if demo.rebuilds != 1 {
+                violations.push(format!("menu_to_demo rebuilds={} != 1", demo.rebuilds));
+            }
+            if demo.residency_failures != 0 {
+                violations.push(format!(
+                    "menu_to_demo residency_failures={} != 0",
+                    demo.residency_failures
+                ));
+            }
+            if demo.transition_ms > P3_BUDGET_MENU_TO_DEMO_MS {
+                violations.push(format!(
+                    "menu_to_demo transition_ms {:.2} > P3 budget {:.2}",
+                    demo.transition_ms, P3_BUDGET_MENU_TO_DEMO_MS
+                ));
+            }
+            if demo.return_to_menu_ms > P3_BUDGET_RETURN_TO_MENU_MS {
+                violations.push(format!(
+                    "menu_to_demo return_to_menu_ms {:.2} > P3 budget {:.2}",
+                    demo.return_to_menu_ms, P3_BUDGET_RETURN_TO_MENU_MS
+                ));
+            }
         }
-        if boot.residency_failures != 0
-            || demo.residency_failures != 0
-            || all_pick.residency_failures != 0
-        {
-            violations.push(format!(
-                "residency_failures must be 0 (boot={}, demo={}, all_pick={})",
-                boot.residency_failures, demo.residency_failures, all_pick.residency_failures
-            ));
-        }
-        if all_pick.world_chunks < 500 {
-            violations.push(format!(
-                "menu_to_all_pick must load full dota map chunks (got {})",
-                all_pick.world_chunks
-            ));
-        }
-        if boot.total_ms > P3_BUDGET_BOOT_TO_MENU_MS {
-            violations.push(format!(
-                "boot_to_menu total_ms {:.2} > P3 budget {:.2}",
-                boot.total_ms, P3_BUDGET_BOOT_TO_MENU_MS
-            ));
-        }
-        if demo.transition_ms > P3_BUDGET_MENU_TO_DEMO_MS {
-            violations.push(format!(
-                "menu_to_demo transition_ms {:.2} > P3 budget {:.2}",
-                demo.transition_ms, P3_BUDGET_MENU_TO_DEMO_MS
-            ));
-        }
-        if all_pick.transition_ms > P3_BUDGET_MENU_TO_ALL_PICK_MS {
-            violations.push(format!(
-                "menu_to_all_pick transition_ms {:.2} > P3 budget {:.2}",
-                all_pick.transition_ms, P3_BUDGET_MENU_TO_ALL_PICK_MS
-            ));
-        }
-        if boot.settings_open_ms > P3_BUDGET_SETTINGS_OPEN_MS {
-            violations.push(format!(
-                "settings_open_ms {:.2} > P3 budget {:.2}",
-                boot.settings_open_ms, P3_BUDGET_SETTINGS_OPEN_MS
-            ));
-        }
-        if demo.return_to_menu_ms > P3_BUDGET_RETURN_TO_MENU_MS
-            || all_pick.return_to_menu_ms > P3_BUDGET_RETURN_TO_MENU_MS
-        {
-            violations.push(format!(
-                "return_to_menu_ms (demo={:.2}, all_pick={:.2}) > P3 budget {:.2}",
-                demo.return_to_menu_ms, all_pick.return_to_menu_ms, P3_BUDGET_RETURN_TO_MENU_MS
-            ));
+        if let Some(all_pick) = &all_pick_opt {
+            if all_pick.pop_in != 0 {
+                violations.push(format!("menu_to_all_pick pop_in={} != 0", all_pick.pop_in));
+            }
+            if all_pick.rebuilds != 1 {
+                violations.push(format!(
+                    "menu_to_all_pick rebuilds={} != 1",
+                    all_pick.rebuilds
+                ));
+            }
+            if all_pick.residency_failures != 0 {
+                violations.push(format!(
+                    "menu_to_all_pick residency_failures={} != 0",
+                    all_pick.residency_failures
+                ));
+            }
+            if all_pick.world_chunks < 500 {
+                violations.push(format!(
+                    "menu_to_all_pick must load full dota map chunks (got {})",
+                    all_pick.world_chunks
+                ));
+            }
+            if all_pick.transition_ms > P3_BUDGET_MENU_TO_ALL_PICK_MS {
+                violations.push(format!(
+                    "menu_to_all_pick transition_ms {:.2} > P3 budget {:.2}",
+                    all_pick.transition_ms, P3_BUDGET_MENU_TO_ALL_PICK_MS
+                ));
+            }
+            if all_pick.return_to_menu_ms > P3_BUDGET_RETURN_TO_MENU_MS {
+                violations.push(format!(
+                    "menu_to_all_pick return_to_menu_ms {:.2} > P3 budget {:.2}",
+                    all_pick.return_to_menu_ms, P3_BUDGET_RETURN_TO_MENU_MS
+                ));
+            }
         }
         if !violations.is_empty() {
             for v in &violations {

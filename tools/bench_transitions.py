@@ -2,31 +2,39 @@
 """Committed reproducible transition benchmark & worker-pool verifier (Native Vulkan + Chromium WebGPU).
 
 Measures 3 isolated fresh-start user scenarios against a warm local Pack v13 CAS store / warm OPFS
-with zero network blob fetches during measured transitions, 0 pop-in, and rebuilds == 1:
+with zero network blob fetches during measured transitions, 0 pop-in, rebuilds == 1, and
+residency_failures == 0 (including synchronous `launch_*` inside the budgeted transition window):
   1. boot_to_menu     — Cold Boot -> Main Menu
   2. menu_to_demo     — 1st cold transition from fresh Menu -> Hero Demo (Shadow Fiend)
   3. menu_to_all_pick — 1st cold transition from fresh Menu -> Full 5v5 10-Hero All Pick
-                        on the full `dota` 1,027-chunk map
+                        on the full `dota` 1,027-chunk map (separate fresh subprocess on Native!)
 
-Also verifies the browser Web Worker pool resilience paths in real headless Chromium:
-  - Worker `error` crash -> respawn & transient recovery (P1-2)
-  - Per-job watchdog timeout -> terminate hung worker, respawn & retry (P1-2)
-  - HTTP 429 / 503 transient failure -> exponential backoff retry & recovery (P0-2)
-  - In-flight `cancel` -> AbortController abort & clean retarget (P1-6)
-  - OPFS GC sweeps stale unreferenced blobs + same-origin `?pack=` rejection (P1-5)
+Runs `--runs N` (default 3) samples per scenario on both backends and reports/budgets medians.
+
+Also verifies 8 genuine browser Web Worker pool resilience paths in real headless Chromium:
+  1. `same_origin_guard` — real imported `resolveSameOriginUrl` rejects cross-origin/protocol-relative/JS/data URLs and accepts `/pack` (N-P1-3)
+  2. `http_429_503_transient_retry` — HTTP 429 -> 503 -> 200 retry with server hit proof & `blocking_pending == 0 && missing == 0` (P0-2)
+  3. `opfs_gc_sweeps_stale` — requires OPFS supported & verifies stale blob deleted (P1-5)
+  4. `worker_crash_respawn_recovered` — injected worker `onerror` -> respawn & full readiness (P1-2)
+  5. `worker_watchdog_recovered` — injected hung worker -> watchdog terminate, respawn & full readiness (P1-2)
+  6. `respawn_storm_capped_and_surfaces_error` — 404 broken worker caps at 3 failures/slot & surfaces fatal error (N-P1-1)
+  7. `slow_stream_heartbeats_and_idle_stall_recovered` — idle stall aborts/retries AND slow chunked stream > watchdogMs succeeds via progress heartbeats (N-P1-2)
+  8. `in_flight_cancel_aborts_and_retargets` — real in-flight `AbortController` cancel observed on server & clean retarget (P1-6 + P2-1)
 
 Usage:
-  heavy.py --bench -- python3 tools/bench_transitions.py --assert-budgets [--json]
+  heavy.py --bench -- python3 tools/bench_transitions.py --runs 3 --assert-budgets [--json]
 """
 
 import argparse
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import signal
 import socketserver
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -41,31 +49,64 @@ ALL_PICK_HEROES = (
     "pudge,invoker,sven,phantom_assassin,lion"
 )
 
-# Pinned Wave P3 regression budgets (~25-35% above measured P3 baseline;
+# Pinned Wave P3 regression budgets (uniform ~+25% ceiling over median-of-3 P3 baseline,
+# including synchronous launch_* and isolated fresh-process Native Scenario 3;
 # Wave P4 tightens ALL 3 scenarios strictly to < 1,000 ms).
 P3_BUDGETS = {
     "native": {
-        "boot_to_menu_ms": 500.0,
-        "menu_to_demo_ms": 2500.0,
-        "menu_to_all_pick_ms": 4000.0,
-        "settings_open_ms": 150.0,
-        "return_to_menu_ms": 300.0,
+        "boot_to_menu_ms": 310.0,
+        "menu_to_demo_ms": 2150.0,
+        "menu_to_all_pick_ms": 3000.0,
+        "settings_open_ms": 100.0,
+        "return_to_menu_ms": 150.0,
     },
     "web": {
-        "boot_to_menu_ms": 1600.0,
-        "menu_to_demo_ms": 4200.0,
-        "menu_to_all_pick_ms": 6500.0,
+        "boot_to_menu_ms": 1275.0,
+        "menu_to_demo_ms": 3200.0,
+        "menu_to_all_pick_ms": 4500.0,
     },
 }
 
 
-def expected_schema_shape() -> str | None:
-    tests_rs = ROOT / "crates" / "gemdota2_assets" / "src" / "pack" / "tests.rs"
-    if not tests_rs.is_file():
-        return None
-    import re
-    m = re.search(r'GOLDEN_SCHEMA_SHAPE_HEX:\s*&str\s*=\s*"([0-9a-f]{64})"', tests_rs.read_text())
-    return m.group(1) if m else None
+def target_dir() -> Path:
+    env_dir = os.environ.get("CARGO_TARGET_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if Path("/build/target").is_dir():
+        return Path("/build/target")
+    return ROOT / "target"
+
+
+def expected_schema_shape() -> str:
+    """Query the live compiled Pack v13 SCHEMA_SHAPE directly from `gemdota2_cooker abi --shape` (Trim #6)."""
+    for profile in ("release", "test-release", "debug"):
+        bin_path = target_dir() / profile / "gemdota2_cooker"
+        if bin_path.is_file():
+            out = subprocess.check_output([str(bin_path), "abi", "--shape"], cwd=ROOT, text=True).strip()
+            if len(out) == 64 and all(c in "0123456789abcdef" for c in out):
+                return out
+    out = subprocess.check_output(
+        [
+            "cargo",
+            "run",
+            "--locked",
+            "--profile",
+            "test-release",
+            "-q",
+            "-p",
+            "gemdota2_cooker",
+            "--bin",
+            "gemdota2_cooker",
+            "--",
+            "abi",
+            "--shape",
+        ],
+        cwd=ROOT,
+        text=True,
+    ).strip()
+    if len(out) != 64 or not all(c in "0123456789abcdef" for c in out):
+        raise SystemExit(f"unexpected output from `gemdota2_cooker abi --shape`: {out!r}")
+    return out
 
 
 def discover_pack_dir(explicit: str | None) -> Path:
@@ -95,7 +136,7 @@ def discover_pack_dir(explicit: str | None) -> Path:
                 continue
             if meta.get("format") != 13 or meta.get("schema") != 13:
                 continue
-            if want_shape and meta.get("shape") != want_shape:
+            if meta.get("shape") != want_shape:
                 continue
             blobs = child / "blobs"
             if not blobs.is_dir():
@@ -116,17 +157,14 @@ def discover_web_pkg(explicit: str | None) -> Path:
         if (p / "gemdota2_web.js").is_file():
             return p
         raise SystemExit(f"web pkg missing gemdota2_web.js: {p}")
-    candidates = []
-    target_dir = os.environ.get("CARGO_TARGET_DIR")
-    if target_dir:
-        candidates.append(Path(target_dir) / "web-pkg")
-        candidates.append(Path(target_dir) / "web-pkg-capture")
-    candidates.extend([
+    candidates = [
+        target_dir() / "web-pkg",
+        target_dir() / "web-pkg-capture",
         Path("/build/target/web-pkg"),
         Path("/build/target/web-pkg-capture"),
         ROOT / "target" / "web-pkg",
         WEB_DIR / "pkg",
-    ])
+    ]
     for cand in candidates:
         if (cand / "gemdota2_web.js").is_file() and (cand / "gemdota2_web_bg.wasm").is_file():
             return cand
@@ -160,7 +198,7 @@ BENCH_HTML = f"""<!doctype html>
 <canvas id="canvas" width="1280" height="720"></canvas>
 <script type="module">
 import init, {{ WebClient }} from "/pkg/gemdota2_web.js";
-import {{ loadWebPack, toMicros }} from "/client.js";
+import {{ loadWebPack, resolveSameOriginUrl, toMicros }} from "/client.js";
 
 const ALL_PICK_HEROES = "{ALL_PICK_HEROES}";
 const canvas = document.getElementById("canvas");
@@ -183,7 +221,8 @@ function pct(arr, p) {{
 }}
 
 async function waitForReadyMenu(client, loader, simMsRef) {{
-    while (!client.is_screen_ready()) {{
+    for (let i = 0; i < 2400; i++) {{
+        if (client.is_screen_ready()) return;
         const pending = loader.pumpNeeded(true);
         if (pending) await pending;
         simMsRef.ms += 16;
@@ -192,15 +231,42 @@ async function waitForReadyMenu(client, loader, simMsRef) {{
             await new Promise(r => setTimeout(r, 1));
         }}
     }}
+    throw new Error(`waitForReadyMenu timed out (status=${{client.pack_status()}})`);
 }}
 
-async function stepFramesUntilPlaying(client, loader, simMsRef) {{
+function isCleanlyReady(client, st) {{
+    return (
+        client.is_screen_ready() &&
+        st.ready > 0 &&
+        st.blocking_pending === 0 &&
+        st.missing === 0 &&
+        st.boot_error === null &&
+        st.error === null
+    );
+}}
+
+async function waitCleanReady(client, loader, maxIters = 1000) {{
+    const sim = {{ ms: 0 }};
+    for (let i = 0; i < maxIters; i++) {{
+        const pending = loader.pumpNeeded(false);
+        if (pending) await pending;
+        sim.ms += 16;
+        client.hydrate_pack(toMicros(sim.ms));
+        const st = JSON.parse(client.pack_status());
+        if (isCleanlyReady(client, st)) return st;
+        await new Promise(r => setTimeout(r, 5));
+    }}
+    return JSON.parse(client.pack_status());
+}}
+
+async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs) {{
     const waitingMs = [];
+    const steadyMs = [];
     let commitMs = 0;
+    let transitionMs = 0;
     let popIn = 0;
     let committed = false;
-    const tStart = performance.now();
-    for (let i = 0; i < 1200; i++) {{
+    for (let i = 0; i < 1600; i++) {{
         const fStart = performance.now();
         loader.pumpNeeded(false);
         simMsRef.ms += 16;
@@ -208,24 +274,37 @@ async function stepFramesUntilPlaying(client, loader, simMsRef) {{
         client.present(toMicros(simMsRef.ms));
         const dt = performance.now() - fStart;
         const nowPlaying = client.phase() === "Playing";
-        if (nowPlaying) {{
-            if (!client.is_screen_ready()) popIn++;
-            commitMs = dt;
-            const transitionMs = performance.now() - tStart;
-            committed = true;
-            return {{
-                committed,
-                transition_ms: Number(transitionMs.toFixed(2)),
-                wait_frames: waitingMs.length,
-                wait_p50_ms: Number(pct(waitingMs, 50).toFixed(2)),
-                wait_p95_ms: Number(pct(waitingMs, 95).toFixed(2)),
-                wait_max_ms: Number(pct(waitingMs, 100).toFixed(2)),
-                commit_ms: Number(commitMs.toFixed(2)),
-                pop_in: popIn,
-            }};
+        if (nowPlaying && !client.is_screen_ready()) {{
+            popIn++;
         }}
-        waitingMs.push(dt);
-        await new Promise(r => setTimeout(r, 1));
+        if (!committed && nowPlaying) {{
+            commitMs = dt;
+            transitionMs = performance.now() - tStart;
+            committed = true;
+        }} else if (!committed) {{
+            waitingMs.push(dt);
+            await new Promise(r => setTimeout(r, 1));
+        }} else {{
+            steadyMs.push(dt);
+            if (steadyMs.length >= 8) {{
+                const status = JSON.parse(client.pack_status());
+                return {{
+                    committed,
+                    launch_ms: Number(launchMs.toFixed(2)),
+                    transition_ms: Number(transitionMs.toFixed(2)),
+                    wait_frames: waitingMs.length,
+                    wait_p50_ms: Number(pct(waitingMs, 50).toFixed(2)),
+                    wait_p95_ms: Number(pct(waitingMs, 95).toFixed(2)),
+                    wait_max_ms: Number(pct(waitingMs, 100).toFixed(2)),
+                    commit_ms: Number(commitMs.toFixed(2)),
+                    steady_max_ms: Number(pct(steadyMs, 100).toFixed(2)),
+                    pop_in: popIn,
+                    rebuilds: status.rebuilds,
+                    residency_failures: status.residency_failures,
+                    status,
+                }};
+            }}
+        }}
     }}
     throw new Error(`scenario ${{scenario}} never committed to Phase::Playing (status=${{client.pack_status()}})`);
 }}
@@ -242,9 +321,10 @@ async function runWarmup() {{
     client.present(toMicros(sim.ms));
 
     // Warm Demo (Shadow Fiend) blobs into OPFS.
+    const tDemo = performance.now();
     sim.ms += 16;
     client.launch_demo("nevermore", toMicros(sim.ms));
-    await stepFramesUntilPlaying(client, loader, sim);
+    await stepFramesUntilPlaying(client, loader, sim, tDemo, performance.now() - tDemo);
     await loader.flushOpfs();
     loader.close();
 
@@ -255,9 +335,10 @@ async function runWarmup() {{
     client2.resize(1280, 720);
     const loader2 = await loadWebPack(client2, "/pack", null, 4, {{ transcodeLz4: true }});
     await waitForReadyMenu(client2, loader2, sim2);
+    const tAp = performance.now();
     sim2.ms += 16;
     client2.launch_practice(ALL_PICK_HEROES, toMicros(sim2.ms));
-    await stepFramesUntilPlaying(client2, loader2, sim2);
+    await stepFramesUntilPlaying(client2, loader2, sim2, tAp, performance.now() - tAp);
     await loader2.flushOpfs();
     loader2.close();
     return {{ ok: true, warmed: true }};
@@ -278,14 +359,23 @@ async function runBootToMenu() {{
     const presented = client.present(toMicros(sim.ms));
     const frame1Ms = performance.now() - f0;
     const totalMs = performance.now() - t0;
-    const popIn = (presented && client.is_screen_ready()) ? 0 : 1;
+    let popIn = (presented && client.is_screen_ready()) ? 0 : 1;
+    // Verify post-boot steady Menu frames remain free of pop-in.
+    for (let i = 0; i < 4; i++) {{
+        sim.ms += 16;
+        const ok = client.present(toMicros(sim.ms));
+        if (!ok || !client.is_screen_ready()) popIn++;
+    }}
+    const status = JSON.parse(client.pack_status());
     loader.close();
     return {{
         menu_ready_ms: Number(readyMs.toFixed(2)),
         menu_frame1_ms: Number(frame1Ms.toFixed(2)),
         total_ms: Number(totalMs.toFixed(2)),
         pop_in: popIn,
-        status: JSON.parse(client.pack_status()),
+        rebuilds: status.rebuilds,
+        residency_failures: status.residency_failures,
+        status,
     }};
 }}
 
@@ -301,44 +391,61 @@ async function runTransition(kind) {{
         sim.ms += 16;
         client.present(toMicros(sim.ms));
     }}
+    // Include synchronous launch_* inside the measured & budgeted transition window.
+    const tStart = performance.now();
     sim.ms += 16;
     if (kind === "demo") {{
         client.launch_demo("nevermore", toMicros(sim.ms));
     }} else {{
         client.launch_practice(ALL_PICK_HEROES, toMicros(sim.ms));
     }}
-    const res = await stepFramesUntilPlaying(client, loader, sim);
-    const status = JSON.parse(client.pack_status());
+    const launchMs = performance.now() - tStart;
+    const res = await stepFramesUntilPlaying(client, loader, sim, tStart, launchMs);
     loader.close();
-    return {{ ...res, hero_count: kind === "demo" ? 1 : 10, status }};
+    return {{ ...res, hero_count: kind === "demo" ? 1 : 10 }};
 }}
 
 async function runWorkerPoolTests() {{
     await init();
     const results = {{}};
 
-    // 1. P1-5: Same-origin ?pack= check.
-    let crossOriginBlocked = false;
-    try {{
-        const resolved = new URL("https://evil.example/pack", window.location.href);
-        if (resolved.origin !== window.location.origin) {{
-            throw new Error("cross-origin rejected");
+    // 1. N-P1-3: Exercise the REAL exported `resolveSameOriginUrl` from `/client.js`.
+    const badUrls = [
+        "//evil.example/pack",
+        "\\\\evil.example/pack",
+        "https://evil.example/pack",
+        "javascript:alert(1)",
+        "data:text/html,x",
+    ];
+    let allBadRejected = true;
+    for (const bad of badUrls) {{
+        let threw = false;
+        try {{
+            resolveSameOriginUrl(bad, "pack", window.location.href);
+        }} catch {{
+            threw = true;
         }}
-    }} catch {{
-        crossOriginBlocked = true;
+        if (!threw) allBadRejected = false;
     }}
-    results.same_origin_guard = crossOriginBlocked;
+    let goodAccepted = false;
+    try {{
+        const resolved = resolveSameOriginUrl("/pack", "pack", window.location.href);
+        goodAccepted = resolved === `${{window.location.origin}}/pack`;
+    }} catch {{
+        goodAccepted = false;
+    }}
+    results.same_origin_guard = allBadRejected && goodAccepted;
 
-    // 2. P0-2: HTTP 429 -> 503 -> 200 transient retry works on real pack_worker.js (run first while OPFS is empty!).
+    // 2. P0-2: HTTP 429 -> 503 -> 200 transient retry on real pack_worker.js (clean OPFS).
     const clientRetry = WebClient.open_menu(0n);
     const retryLoader = await loadWebPack(clientRetry, "/flaky_pack", null, 2, {{
         transcodeLz4: false,
     }});
-    const retryStatus = JSON.parse(clientRetry.pack_status());
+    const retryStatus = await waitCleanReady(clientRetry, retryLoader);
     retryLoader.close();
-    results.http_429_503_transient_retry = retryStatus.ready > 0 && retryStatus.boot_error === null;
+    results.http_429_503_transient_retry = isCleanlyReady(clientRetry, retryStatus);
 
-    // 3. P1-5: OPFS GC sweeps unreferenced stale blob while keeping live blobs.
+    // 3. P1-5: OPFS GC MUST be supported AND delete planted stale unreferenced blob.
     const staleName = "f".repeat(64) + ".gd2b";
     let opfsSupported = false;
     let staleDeletedByGc = false;
@@ -356,8 +463,9 @@ async function runWorkerPoolTests() {{
     }}
     const clientGc = WebClient.open_menu(0n);
     const gcLoader = await loadWebPack(clientGc, "/pack", null, 2, {{ transcodeLz4: true }});
+    const gcStatus = await waitCleanReady(clientGc, gcLoader);
     if (opfsSupported) {{
-        for (let attempt = 0; attempt < 40; attempt++) {{
+        for (let attempt = 0; attempt < 60; attempt++) {{
             try {{
                 const root = await navigator.storage.getDirectory();
                 const gd2 = await root.getDirectoryHandle("gd2");
@@ -372,28 +480,127 @@ async function runWorkerPoolTests() {{
         }}
     }}
     gcLoader.close();
-    results.opfs_gc_sweeps_stale = !opfsSupported || staleDeletedByGc;
+    results.opfs_gc_sweeps_stale = opfsSupported && staleDeletedByGc && isCleanlyReady(clientGc, gcStatus);
 
-    // 4. P1-2: Worker crash (`onerror`) respawns replacement worker & completes bucket cleanly.
+    // 4. P1-2: Worker crash (`onerror`) respawns replacement worker & reaches full readiness.
     const clientCrash = WebClient.open_menu(0n);
     const crashLoader = await loadWebPack(clientCrash, "/pack", null, 1, {{
         workerUrl: new URL("/test_crash_once_worker.js", window.location.href),
         transcodeLz4: false,
     }});
-    const crashStatus = JSON.parse(clientCrash.pack_status());
+    const crashStatus = await waitCleanReady(clientCrash, crashLoader);
     crashLoader.close();
-    results.worker_crash_respawn_recovered = crashStatus.ready > 0 && crashStatus.boot_error === null;
+    results.worker_crash_respawn_recovered = isCleanlyReady(clientCrash, crashStatus);
 
-    // 5. P1-2: Hung worker triggers per-job watchdog, terminates, respawns, retries & succeeds.
+    // 5. P1-2: Hung worker triggers per-job watchdog, terminates, respawns, retries & reaches full readiness.
     const clientWd = WebClient.open_menu(0n);
     const wdLoader = await loadWebPack(clientWd, "/pack", null, 1, {{
         workerUrl: new URL("/test_hang_once_worker.js", window.location.href),
         jobWatchdogMs: 1500,
         transcodeLz4: false,
     }});
-    const wdStatus = JSON.parse(clientWd.pack_status());
+    const wdStatus = await waitCleanReady(clientWd, wdLoader);
     wdLoader.close();
-    results.worker_watchdog_recovered = wdStatus.ready > 0 && wdStatus.boot_error === null;
+    results.worker_watchdog_recovered = isCleanlyReady(clientWd, wdStatus);
+
+    // 6. N-P1-1: Broken 404 worker caps respawns at 3 consecutive failures/slot & surfaces fatal error.
+    let fatalPoolMsg = null;
+    const clientDead = WebClient.open_menu(0n);
+    const deadLoader = await loadWebPack(clientDead, "/pack", null, 2, {{
+        workerUrl: new URL("/broken_404_worker.js", window.location.href),
+        transcodeLz4: false,
+        onFatalError: msg => {{ fatalPoolMsg = msg; }},
+    }});
+    for (let i = 0; i < 60 && fatalPoolMsg === null; i++) {{
+        await new Promise(r => setTimeout(r, 50));
+    }}
+    const deadStatus = JSON.parse(clientDead.pack_status());
+    deadLoader.close();
+    results.respawn_storm_capped_and_surfaces_error =
+        typeof fatalPoolMsg === "string" &&
+        fatalPoolMsg.includes("3 consecutive failures") &&
+        deadStatus.boot_error !== null;
+
+    // 7. N-P1-2: Clear OPFS blobs, then fetch via `/stream_pack` where attempt 1 stalls > idleTimeoutMs
+    //    (abort + retry) and attempt 2 streams slowly over ~1.5s > jobWatchdogMs=1000ms (kept alive by heartbeats!).
+    try {{
+        const root = await navigator.storage.getDirectory();
+        const gd2 = await root.getDirectoryHandle("gd2");
+        await gd2.removeEntry("blobs", {{ recursive: true }});
+    }} catch {{}}
+    const clientStream = WebClient.open_menu(0n);
+    const streamLoader = await loadWebPack(clientStream, "/stream_pack", null, 2, {{
+        jobWatchdogMs: 1000,
+        idleTimeoutMs: 600,
+        transcodeLz4: false,
+    }});
+    const streamStatus = await waitCleanReady(clientStream, streamLoader, 1500);
+    streamLoader.close();
+    results.slow_stream_heartbeats_and_idle_stall_recovered = isCleanlyReady(clientStream, streamStatus);
+
+    // 8. P1-6 + P2-1: Real in-flight `AbortController` cancel & clean retarget.
+    //    First warm shared Demo buckets via `lina`, then arm server hold on `/cancel_pack`,
+    //    launch `nevermore` (holds ONLY hero_nevermore in-flight), verify server sees active GET,
+    //    retarget to `axe` -> worker aborts `nevermore` fetch via AbortController & `axe` commits cleanly!
+    try {{
+        const root = await navigator.storage.getDirectory();
+        const gd2 = await root.getDirectoryHandle("gd2");
+        await gd2.removeEntry("blobs", {{ recursive: true }});
+    }} catch {{}}
+    const simC = {{ ms: 0 }};
+    const clientCancel = WebClient.open_menu(0n);
+    await clientCancel.attach_canvas(canvas);
+    clientCancel.resize(1280, 720);
+    const cancelLoader = await loadWebPack(clientCancel, "/cancel_pack", null, 4, {{
+        transcodeLz4: false,
+    }});
+    await waitForReadyMenu(clientCancel, cancelLoader, simC);
+    simC.ms += 16;
+    clientCancel.launch_demo("lina", toMicros(simC.ms));
+    const tLina = performance.now();
+    await stepFramesUntilPlaying(clientCancel, cancelLoader, simC, tLina, 0);
+    // Return cleanly to Offline while keeping shared Demo buckets resident in Assets,
+    // so launching `nevermore` requests ONLY `hero_nevermore`!
+    simC.ms += 16;
+    clientCancel.disconnect(toMicros(simC.ms));
+
+    // Arm hold on next blob fetch, then request `nevermore` (which only needs hero_nevermore).
+    await fetch("/cancel_arm", {{ method: "POST" }});
+    simC.ms += 16;
+    clientCancel.launch_demo("nevermore", toMicros(simC.ms));
+    cancelLoader.pumpNeeded(false);
+    let sawInFlight = false;
+    for (let i = 0; i < 100; i++) {{
+        const r = await (await fetch("/cancel_status")).json();
+        if (r.held_active >= 1) {{
+            sawInFlight = true;
+            break;
+        }}
+        await new Promise(r2 => setTimeout(r2, 20));
+    }}
+    // Disarm future fetches (existing held fetch stays dripping until AbortController kills it!),
+    // then retarget immediately to `axe` and drive to Phase::Playing.
+    await fetch("/cancel_retarget", {{ method: "POST" }});
+    simC.ms += 16;
+    const tAxe = performance.now();
+    clientCancel.launch_demo("axe", toMicros(simC.ms));
+    cancelLoader.pumpNeeded(false);
+    const axeRes = await stepFramesUntilPlaying(clientCancel, cancelLoader, simC, tAxe, performance.now() - tAxe);
+    // Give server thread a brief tick to observe TCP reset from AbortController.
+    let cancelAborts = 0;
+    for (let i = 0; i < 40; i++) {{
+        const r = await (await fetch("/cancel_status")).json();
+        cancelAborts = r.aborts;
+        if (cancelAborts >= 1) break;
+        await new Promise(r2 => setTimeout(r2, 25));
+    }}
+    cancelLoader.close();
+    results.in_flight_cancel_aborts_and_retargets =
+        sawInFlight &&
+        cancelAborts >= 1 &&
+        axeRes.committed &&
+        axeRes.pop_in === 0 &&
+        isCleanlyReady(clientCancel, axeRes.status);
 
     return results;
 }}
@@ -415,7 +622,6 @@ try {{
 </html>
 """
 
-# Synchronous crashing worker served on the first fetch; respawn fetches the real pack_worker.js.
 TEST_CRASH_ONCE_WORKER = """
 self.addEventListener("message", ev => {
     if (ev.data && typeof ev.data.job_id === "number") {
@@ -424,7 +630,6 @@ self.addEventListener("message", ev => {
 });
 """
 
-# Synchronous hanging worker served on the first fetch; respawn fetches the real pack_worker.js.
 TEST_HANG_ONCE_WORKER = """
 self.addEventListener("message", () => {
     // Deliberately ignore job so client.js watchdog terminates & respawns this slot.
@@ -436,9 +641,17 @@ class BenchServerState:
     def __init__(self, pack_dir: Path, web_pkg: Path):
         self.pack_dir = pack_dir
         self.web_pkg = web_pkg
+        self.lock = threading.Lock()
         self.block_blob_network = False
         self.blob_network_hits = 0
         self.flaky_counts = {}
+        self.stream_counts = {}
+        self.stream_stall_aborted = 0
+        self.stream_slow_completed = 0
+        self.broken_worker_hits = 0
+        self.cancel_hold_new = False
+        self.cancel_held_active = 0
+        self.cancel_aborts_observed = 0
         self.flags = {"crash_once": True, "hang_once": True}
         self.crash_injected = 0
         self.hang_injected = 0
@@ -469,6 +682,16 @@ def make_handler(state: BenchServerState):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
+            if self.path == "/cancel_arm":
+                with state.lock:
+                    state.cancel_hold_new = True
+                self._send(200, b"ok", "text/plain", "no-store")
+                return
+            if self.path == "/cancel_retarget":
+                with state.lock:
+                    state.cancel_hold_new = False
+                self._send(200, b"ok", "text/plain", "no-store")
+                return
             data = json.loads(raw.decode("utf-8"))
             if self.path == "/result":
                 state.result_payload = data
@@ -484,29 +707,36 @@ def make_handler(state: BenchServerState):
             if path == "/bench.html":
                 self._send(200, BENCH_HTML.encode("utf-8"), "text/html; charset=utf-8")
                 return
+            if path == "/cancel_status":
+                with state.lock:
+                    payload = json.dumps({
+                        "held_active": state.cancel_held_active,
+                        "aborts": state.cancel_aborts_observed,
+                    }).encode("utf-8")
+                self._send(200, payload, "application/json", "no-store")
+                return
+            if path == "/broken_404_worker.js":
+                with state.lock:
+                    state.broken_worker_hits += 1
+                self._send(404, b"missing worker script", "text/plain", "no-store")
+                return
             if path == "/test_crash_once_worker.js":
-                if state.flags.get("crash_once"):
-                    state.flags["crash_once"] = False
-                    state.crash_injected += 1
-                    body = TEST_CRASH_ONCE_WORKER.encode("utf-8")
-                else:
-                    body = (WEB_DIR / "pack_worker.js").read_bytes()
+                with state.lock:
+                    inject = state.flags.get("crash_once", False)
+                    if inject:
+                        state.flags["crash_once"] = False
+                        state.crash_injected += 1
+                body = TEST_CRASH_ONCE_WORKER.encode("utf-8") if inject else (WEB_DIR / "pack_worker.js").read_bytes()
                 self._send(200, body, "application/javascript", "no-store")
                 return
             if path == "/test_hang_once_worker.js":
-                if state.flags.get("hang_once"):
-                    state.flags["hang_once"] = False
-                    state.hang_injected += 1
-                    body = TEST_HANG_ONCE_WORKER.encode("utf-8")
-                else:
-                    body = (WEB_DIR / "pack_worker.js").read_bytes()
+                with state.lock:
+                    inject = state.flags.get("hang_once", False)
+                    if inject:
+                        state.flags["hang_once"] = False
+                        state.hang_injected += 1
+                body = TEST_HANG_ONCE_WORKER.encode("utf-8") if inject else (WEB_DIR / "pack_worker.js").read_bytes()
                 self._send(200, body, "application/javascript", "no-store")
-                return
-            if path.startswith("/test_flag/"):
-                key = path.split("/", 2)[2]
-                val = state.flags.get(key, False)
-                state.flags[key] = False
-                self._send(200, b"1" if val else b"0", "text/plain", "no-store")
                 return
             if path in ("/client.js", "/pack_worker.js", "/index.html"):
                 fp = WEB_DIR / path.lstrip("/")
@@ -528,39 +758,125 @@ def make_handler(state: BenchServerState):
                 )
                 self._send(200, fp.read_bytes(), ctype)
                 return
-            if path.startswith("/pack/") or path.startswith("/flaky_pack/"):
-                is_flaky = path.startswith("/flaky_pack/")
-                rel = path[len("/flaky_pack/"):] if is_flaky else path[len("/pack/"):]
-                fp = state.pack_dir / rel
-                if not fp.is_file():
-                    self._send(404, b"not found", "text/plain")
-                    return
-                if rel.startswith("blobs/"):
-                    if is_flaky:
-                        hits = state.flaky_counts.get(rel, 0) + 1
-                        state.flaky_counts[rel] = hits
-                        if hits == 1:
-                            self._send(429, b"rate limited", "text/plain", "no-store")
-                            return
-                        if hits == 2:
-                            self._send(503, b"service unavailable", "text/plain", "no-store")
-                            return
-                    elif state.block_blob_network:
-                        state.blob_network_hits += 1
-                        self._send(503, b"network disabled for warm OPFS bench", "text/plain", "no-store")
+            for prefix in ("/pack/", "/flaky_pack/", "/stream_pack/", "/cancel_pack/"):
+                if path.startswith(prefix):
+                    rel = path[len(prefix):]
+                    fp = state.pack_dir / rel
+                    if not fp.is_file():
+                        self._send(404, b"not found", "text/plain")
                         return
-                    self._send(
-                        200,
-                        fp.read_bytes(),
-                        "application/octet-stream",
-                        "public, max-age=31536000, immutable",
-                    )
+                    if rel.startswith("blobs/"):
+                        self._serve_blob(prefix, rel, fp)
+                        return
+                    cc = "no-cache" if rel == "current.json" else "public, max-age=31536000, immutable"
+                    ctype = "application/json" if rel == "current.json" else "application/octet-stream"
+                    self._send(200, fp.read_bytes(), ctype, cc)
                     return
-                cc = "no-cache" if rel == "current.json" else "public, max-age=31536000, immutable"
-                ctype = "application/json" if rel == "current.json" else "application/octet-stream"
-                self._send(200, fp.read_bytes(), ctype, cc)
-                return
             self._send(404, b"not found", "text/plain")
+
+        def _serve_blob(self, prefix: str, rel: str, fp: Path):
+            data = fp.read_bytes()
+            if prefix == "/flaky_pack/":
+                with state.lock:
+                    hits = state.flaky_counts.get(rel, 0) + 1
+                    state.flaky_counts[rel] = hits
+                if hits == 1:
+                    self._send(429, b"rate limited", "text/plain", "no-store")
+                    return
+                if hits == 2:
+                    self._send(503, b"service unavailable", "text/plain", "no-store")
+                    return
+                self._send(200, data, "application/octet-stream", "no-store")
+                return
+
+            if prefix == "/stream_pack/" and len(data) >= (1 << 20):
+                with state.lock:
+                    hits = state.stream_counts.get(rel, 0) + 1
+                    state.stream_counts[rel] = hits
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if hits == 1:
+                    # Attempt 1: send first 1 KiB then stall > idleTimeoutMs (600ms) so worker aborts & retries.
+                    try:
+                        self.wfile.write(data[:1024])
+                        self.wfile.flush()
+                        time.sleep(0.85)
+                        # On localhost TCP, a first write after peer close triggers RST and a second
+                        # write 50ms later reliably raises BrokenPipeError/ConnectionResetError.
+                        off = 1024
+                        for _ in range(12):
+                            self.wfile.write(data[off : off + 64])
+                            self.wfile.flush()
+                            off += 64
+                            time.sleep(0.05)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        with state.lock:
+                            state.stream_stall_aborted += 1
+                    return
+                # Attempt 2: stream 6 chunks spaced 250ms apart (~1.5s > jobWatchdogMs=1000ms)
+                # so worker progress heartbeats prove they re-arm the watchdog!
+                chunks = 6
+                chunk_size = max(1, (len(data) + chunks - 1) // chunks)
+                try:
+                    for off in range(0, len(data), chunk_size):
+                        if off > 0:
+                            time.sleep(0.25)
+                        self.wfile.write(data[off : off + chunk_size])
+                        self.wfile.flush()
+                    with state.lock:
+                        state.stream_slow_completed += 1
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
+
+            if prefix == "/cancel_pack/":
+                with state.lock:
+                    should_hold = state.cancel_hold_new
+                    if should_hold:
+                        state.cancel_held_active += 1
+                if should_hold:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    aborted = False
+                    off = 0
+                    try:
+                        # Drip 64-byte chunks every 40ms until AbortController closes the socket.
+                        for _ in range(250):
+                            if off >= len(data):
+                                break
+                            end = min(len(data), off + 64)
+                            self.wfile.write(data[off:end])
+                            self.wfile.flush()
+                            off = end
+                            time.sleep(0.04)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        aborted = True
+                    finally:
+                        with state.lock:
+                            state.cancel_held_active = max(0, state.cancel_held_active - 1)
+                            if aborted:
+                                state.cancel_aborts_observed += 1
+                    return
+                self._send(200, data, "application/octet-stream", "no-store")
+                return
+
+            if state.block_blob_network:
+                with state.lock:
+                    state.blob_network_hits += 1
+                self._send(503, b"network disabled for warm OPFS bench", "text/plain", "no-store")
+                return
+            self._send(
+                200,
+                data,
+                "application/octet-stream",
+                "public, max-age=31536000, immutable",
+            )
 
     return Handler
 
@@ -568,6 +884,12 @@ def make_handler(state: BenchServerState):
 class ReusableTCPServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def run_chromium_scenario(
@@ -621,33 +943,96 @@ def run_chromium_scenario(
             pass
 
 
-def run_native_bench(pack_dir: Path, assert_budgets: bool) -> dict:
-    cmd = [
-        "cargo",
-        "run",
-        "--release",
-        "-p",
-        "gemdota2_native",
-        "--example",
-        "transition_frame_time",
-        "--",
-        str(pack_dir),
-        "--json",
+def aggregate_samples(samples: list[dict]) -> dict:
+    """Compute elementwise medians across N isolated runs while taking worst-case (max) for error/pop-in counts."""
+    if not samples:
+        raise ValueError("no samples to aggregate")
+    max_keys = {"pop_in", "residency_failures", "blob_network_fetches"}
+    out = {}
+    for k in samples[0]:
+        vals = [s.get(k) for s in samples]
+        if k == "status":
+            out[k] = samples[-1][k]
+        elif k in max_keys and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+            out[k] = max(vals)
+        elif k == "rebuilds" and all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
+            # Surface any non-1 rebuild count instead of hiding it behind a median!
+            out[k] = next((v for v in vals if v != 1), 1)
+        elif all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
+            out[k] = int(round(statistics.median(vals)))
+        elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+            out[k] = round(float(statistics.median(vals)), 2)
+        else:
+            out[k] = samples[-1][k]
+    out["runs"] = len(samples)
+    out["samples_ms"] = [
+        s.get("transition_ms", s.get("total_ms"))
+        for s in samples
     ]
-    if assert_budgets:
-        cmd.append("--assert-budgets")
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"native transition_frame_time failed (exit {proc.returncode}):\n{proc.stderr}\n{proc.stdout}"
-        )
-    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
-    if not lines:
-        raise RuntimeError(f"no JSON line from transition_frame_time:\n{proc.stdout}")
-    return json.loads(lines[-1])
+    return out
 
 
-def run_web_bench(pack_dir: Path, web_pkg: Path, run_worker_tests: bool) -> dict:
+def build_native_bench_binary() -> Path:
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "--release",
+            "-p",
+            "gemdota2_native",
+            "--example",
+            "transition_frame_time",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    bin_path = target_dir() / "release" / "examples" / "transition_frame_time"
+    if not bin_path.is_file():
+        raise RuntimeError(f"built transition_frame_time binary missing at {bin_path}")
+    return bin_path
+
+
+def run_native_bench(pack_dir: Path, runs: int) -> dict:
+    bin_path = build_native_bench_binary()
+    adapter = None
+    per_scenario: dict[str, list[dict]] = {
+        "boot_to_menu": [],
+        "menu_to_demo": [],
+        "menu_to_all_pick": [],
+    }
+    for _ in range(runs):
+        for scen in ("boot_to_menu", "menu_to_demo", "menu_to_all_pick"):
+            proc = subprocess.run(
+                [str(bin_path), str(pack_dir), "--scenario", scen, "--json"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"native transition_frame_time --scenario {scen} failed (exit {proc.returncode}):\n{proc.stderr}\n{proc.stdout}"
+                )
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+            if not lines:
+                raise RuntimeError(f"no JSON line from transition_frame_time --scenario {scen}:\n{proc.stdout}")
+            parsed = json.loads(lines[-1])
+            adapter = parsed.get("adapter", adapter)
+            if scen not in parsed:
+                raise RuntimeError(f"missing {scen!r} key in transition_frame_time output: {parsed}")
+            per_scenario[scen].append(parsed[scen])
+    return {
+        "backend": "native-vulkan-isolated-subprocesses",
+        "adapter": adapter,
+        "pack_dir": str(pack_dir),
+        "runs": runs,
+        "boot_to_menu": aggregate_samples(per_scenario["boot_to_menu"]),
+        "menu_to_demo": aggregate_samples(per_scenario["menu_to_demo"]),
+        "menu_to_all_pick": aggregate_samples(per_scenario["menu_to_all_pick"]),
+    }
+
+
+def run_web_bench(pack_dir: Path, web_pkg: Path, runs: int, run_worker_tests: bool) -> dict:
     chromium = find_chromium()
     state = BenchServerState(pack_dir, web_pkg)
     profile_dir = Path(tempfile.mkdtemp(prefix="gd2-bench-web-"))
@@ -658,26 +1043,35 @@ def run_web_bench(pack_dir: Path, web_pkg: Path, run_worker_tests: bool) -> dict
     try:
         # Warm OPFS with Boot + Menu + Demo + 10-Hero All Pick (transcodeLz4=true).
         run_chromium_scenario(chromium, profile_dir, port, state, "warmup", block_blob_network=False, timeout_secs=180.0)
-        # Measure all 3 isolated fresh-start scenarios strictly from warm OPFS (0 network blobs!).
-        boot = run_chromium_scenario(chromium, profile_dir, port, state, "boot_to_menu", block_blob_network=True)
-        demo = run_chromium_scenario(chromium, profile_dir, port, state, "menu_to_demo", block_blob_network=True)
-        all_pick = run_chromium_scenario(chromium, profile_dir, port, state, "menu_to_all_pick", block_blob_network=True)
+        # Measure all 3 isolated fresh-start scenarios `runs` times from warm OPFS (0 network blobs!).
+        boot_samples = []
+        demo_samples = []
+        all_pick_samples = []
+        for _ in range(runs):
+            boot_samples.append(run_chromium_scenario(chromium, profile_dir, port, state, "boot_to_menu", block_blob_network=True))
+            demo_samples.append(run_chromium_scenario(chromium, profile_dir, port, state, "menu_to_demo", block_blob_network=True))
+            all_pick_samples.append(run_chromium_scenario(chromium, profile_dir, port, state, "menu_to_all_pick", block_blob_network=True))
         result = {
             "backend": "chromium-webgpu-opfs",
-            "boot_to_menu": boot,
-            "menu_to_demo": demo,
-            "menu_to_all_pick": all_pick,
+            "runs": runs,
+            "boot_to_menu": aggregate_samples(boot_samples),
+            "menu_to_demo": aggregate_samples(demo_samples),
+            "menu_to_all_pick": aggregate_samples(all_pick_samples),
         }
         if run_worker_tests:
-            # Run worker-pool resilience suite on a clean fresh profile so OPFS doesn't mask network tests.
             test_profile = Path(tempfile.mkdtemp(prefix="gd2-bench-pool-"))
             try:
                 pool_res = run_chromium_scenario(
-                    chromium, test_profile, port, state, "worker_pool_tests", block_blob_network=False
+                    chromium, test_profile, port, state, "worker_pool_tests", block_blob_network=False, timeout_secs=180.0
                 )
                 pool_res["flaky_429_503_exercised"] = any(v >= 3 for v in state.flaky_counts.values())
                 pool_res["crash_fault_injected"] = state.crash_injected >= 1
                 pool_res["hang_fault_injected"] = state.hang_injected >= 1
+                pool_res["respawn_storm_hits_bounded"] = 2 <= state.broken_worker_hits <= 8
+                pool_res["stream_stall_and_slow_exercised"] = (
+                    state.stream_stall_aborted >= 1 and state.stream_slow_completed >= 1
+                )
+                pool_res["cancel_abort_observed_on_server"] = state.cancel_aborts_observed >= 1
                 result["worker_pool_tests"] = pool_res
             finally:
                 shutil.rmtree(test_profile, ignore_errors=True)
@@ -688,88 +1082,135 @@ def run_web_bench(pack_dir: Path, web_pkg: Path, run_worker_tests: bool) -> dict
         shutil.rmtree(profile_dir, ignore_errors=True)
 
 
+def _lookup(obj, keys: tuple[str, ...]):
+    cur = obj
+    for k in keys:
+        if not isinstance(cur, dict) or k not in cur:
+            return None, False
+        cur = cur[k]
+    return cur, True
+
+
+def _require_le(failures: list[str], obj: dict, keys: tuple[str, ...], limit: float, label: str):
+    val, present = _lookup(obj, keys)
+    if not present or val is None:
+        failures.append(f"{label}: missing/null metric ({'.'.join(keys)})")
+        return
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        failures.append(f"{label}: non-finite metric {val!r} ({'.'.join(keys)})")
+        return
+    if val > limit:
+        failures.append(f"{label}: {val:.2f}ms > P3 budget {limit:.2f}ms")
+
+
+def _require_eq(failures: list[str], obj: dict, keys: tuple[str, ...], expected, label: str):
+    val, present = _lookup(obj, keys)
+    if not present or val is None:
+        failures.append(f"{label}: missing/null invariant ({'.'.join(keys)})")
+        return
+    if val != expected:
+        failures.append(f"{label}: {val!r} != {expected!r}")
+
+
+def _require_ge(failures: list[str], obj: dict, keys: tuple[str, ...], minimum: float, label: str):
+    val, present = _lookup(obj, keys)
+    if not present or val is None or isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        failures.append(f"{label}: missing/non-finite metric {val!r} ({'.'.join(keys)})")
+        return
+    if val < minimum:
+        failures.append(f"{label}: {val} < minimum {minimum}")
+
+
 def check_budgets(report: dict) -> list[str]:
-    failures = []
+    failures: list[str] = []
     if "native" in report:
         n = report["native"]
         bn = P3_BUDGETS["native"]
-        if n["boot_to_menu"]["total_ms"] > bn["boot_to_menu_ms"]:
-            failures.append(f"native boot_to_menu {n['boot_to_menu']['total_ms']}ms > {bn['boot_to_menu_ms']}ms")
-        if n["menu_to_demo"]["transition_ms"] > bn["menu_to_demo_ms"]:
-            failures.append(f"native menu_to_demo {n['menu_to_demo']['transition_ms']}ms > {bn['menu_to_demo_ms']}ms")
-        if n["menu_to_all_pick"]["transition_ms"] > bn["menu_to_all_pick_ms"]:
-            failures.append(f"native menu_to_all_pick {n['menu_to_all_pick']['transition_ms']}ms > {bn['menu_to_all_pick_ms']}ms")
+        _require_le(failures, n, ("boot_to_menu", "total_ms"), bn["boot_to_menu_ms"], "native boot_to_menu")
+        _require_le(failures, n, ("boot_to_menu", "settings_open_ms"), bn["settings_open_ms"], "native settings_open")
+        _require_le(failures, n, ("menu_to_demo", "transition_ms"), bn["menu_to_demo_ms"], "native menu_to_demo")
+        _require_le(failures, n, ("menu_to_demo", "return_to_menu_ms"), bn["return_to_menu_ms"], "native demo return_to_menu")
+        _require_le(failures, n, ("menu_to_all_pick", "transition_ms"), bn["menu_to_all_pick_ms"], "native menu_to_all_pick")
+        _require_le(failures, n, ("menu_to_all_pick", "return_to_menu_ms"), bn["return_to_menu_ms"], "native all_pick return_to_menu")
+        _require_ge(failures, n, ("menu_to_all_pick", "world_chunks"), 500, "native menu_to_all_pick world_chunks")
+        for scen in ("boot_to_menu", "menu_to_demo", "menu_to_all_pick"):
+            _require_eq(failures, n, (scen, "pop_in"), 0, f"native {scen} pop_in")
+            _require_eq(failures, n, (scen, "rebuilds"), 1, f"native {scen} rebuilds")
+            _require_eq(failures, n, (scen, "residency_failures"), 0, f"native {scen} residency_failures")
     if "web" in report:
         w = report["web"]
         bw = P3_BUDGETS["web"]
-        for key, metric, limit in (
+        for scen, metric, limit in (
             ("boot_to_menu", "total_ms", bw["boot_to_menu_ms"]),
             ("menu_to_demo", "transition_ms", bw["menu_to_demo_ms"]),
             ("menu_to_all_pick", "transition_ms", bw["menu_to_all_pick_ms"]),
         ):
-            val = w[key][metric]
-            if val > limit:
-                failures.append(f"web {key} {metric}={val}ms > {limit}ms")
-            if w[key]["pop_in"] != 0:
-                failures.append(f"web {key} pop_in={w[key]['pop_in']} != 0")
-            if w[key]["blob_network_fetches"] != 0:
-                failures.append(
-                    f"web {key} made {w[key]['blob_network_fetches']} network blob fetches (must be 0 from warm OPFS!)"
-                )
+            _require_le(failures, w, (scen, metric), limit, f"web {scen} {metric}")
+            _require_eq(failures, w, (scen, "pop_in"), 0, f"web {scen} pop_in")
+            _require_eq(failures, w, (scen, "rebuilds"), 1, f"web {scen} rebuilds")
+            _require_eq(failures, w, (scen, "residency_failures"), 0, f"web {scen} residency_failures")
+            _require_eq(failures, w, (scen, "blob_network_fetches"), 0, f"web {scen} blob_network_fetches")
         if "worker_pool_tests" in w:
-            for k, v in w["worker_pool_tests"].items():
-                if k == "blob_network_fetches":
-                    continue
-                if v is not True:
-                    failures.append(f"web worker_pool_tests.{k} = {v!r} (expected True)")
+            tests = w["worker_pool_tests"]
+            if not isinstance(tests, dict):
+                failures.append(f"web worker_pool_tests invalid payload: {tests!r}")
+            else:
+                for k, v in tests.items():
+                    if k == "blob_network_fetches":
+                        continue
+                    if v is not True:
+                        failures.append(f"web worker_pool_tests.{k} = {v!r} (expected True)")
     return failures
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Gemdota2 Pack v13 Native + Web transition benchmark")
-    ap.add_argument("--pack-dir", help="Pack v13 CAS store directory (defaults to largest in GEMDOTA_PACK_CACHE)")
+    ap.add_argument("--pack-dir", help="Pack v13 CAS store directory (defaults to ABI-matching store in GEMDOTA_PACK_CACHE)")
     ap.add_argument("--web-pkg", help="Built gemdota2_web wasm-bindgen pkg directory")
+    ap.add_argument("--runs", type=int, default=3, help="Isolated samples per scenario for median calculation (default: 3)")
     ap.add_argument("--native-only", action="store_true")
     ap.add_argument("--web-only", action="store_true")
     ap.add_argument("--skip-worker-tests", action="store_true")
     ap.add_argument("--json", action="store_true", help="Print structured JSON output")
     ap.add_argument("--assert-budgets", action="store_true", help="Exit non-zero if any P3 budget or invariant fails")
     args = ap.parse_args()
+    if args.runs < 1:
+        raise SystemExit("--runs must be >= 1")
 
     pack_dir = discover_pack_dir(args.pack_dir)
-    report = {"pack_dir": str(pack_dir), "budgets": P3_BUDGETS}
+    report = {"pack_dir": str(pack_dir), "runs": args.runs, "budgets": P3_BUDGETS}
 
     if not args.web_only:
-        report["native"] = run_native_bench(pack_dir, args.assert_budgets)
+        report["native"] = run_native_bench(pack_dir, args.runs)
     if not args.native_only:
         web_pkg = discover_web_pkg(args.web_pkg)
-        report["web"] = run_web_bench(pack_dir, web_pkg, run_worker_tests=not args.skip_worker_tests)
+        report["web"] = run_web_bench(pack_dir, web_pkg, args.runs, run_worker_tests=not args.skip_worker_tests)
 
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print(f"Pack v13 store: {pack_dir}")
+        print(f"Pack v13 store: {pack_dir} (median of {args.runs} isolated runs)")
         if "native" in report:
             n = report["native"]
             print(
-                f"Native Vulkan ({n['adapter']}):\n"
+                f"Native Vulkan ({n['adapter']}, isolated subprocesses):\n"
                 f"  1. Cold Boot -> Main Menu:       {n['boot_to_menu']['total_ms']:.2f} ms "
-                f"(ready={n['boot_to_menu']['menu_ready_ms']:.2f}, frame1={n['boot_to_menu']['menu_frame1_ms']:.2f}, pop_in={n['boot_to_menu']['pop_in']}, rebuilds={n['boot_to_menu']['rebuilds']})\n"
+                f"(ready={n['boot_to_menu']['menu_ready_ms']:.2f}, frame1={n['boot_to_menu']['menu_frame1_ms']:.2f}, pop_in={n['boot_to_menu']['pop_in']}, rebuilds={n['boot_to_menu']['rebuilds']}, res_fail={n['boot_to_menu']['residency_failures']})\n"
                 f"  2. Menu -> Demo (SF):            {n['menu_to_demo']['transition_ms']:.2f} ms "
-                f"(wait_p95={n['menu_to_demo']['wait_p95_ms']:.2f}, commit={n['menu_to_demo']['commit_ms']:.2f}, return={n['menu_to_demo']['return_to_menu_ms']:.2f}, pop_in={n['menu_to_demo']['pop_in']}, rebuilds={n['menu_to_demo']['rebuilds']})\n"
+                f"(launch={n['menu_to_demo']['launch_ms']:.2f}, wait_p95={n['menu_to_demo']['wait_p95_ms']:.2f}, commit={n['menu_to_demo']['commit_ms']:.2f}, return={n['menu_to_demo']['return_to_menu_ms']:.2f}, pop_in={n['menu_to_demo']['pop_in']}, rebuilds={n['menu_to_demo']['rebuilds']}, res_fail={n['menu_to_demo']['residency_failures']})\n"
                 f"  3. Menu -> Full 5v5 All Pick:    {n['menu_to_all_pick']['transition_ms']:.2f} ms "
-                f"(heroes={n['menu_to_all_pick']['hero_count']}, chunks={n['menu_to_all_pick']['world_chunks']}, wait_p95={n['menu_to_all_pick']['wait_p95_ms']:.2f}, commit={n['menu_to_all_pick']['commit_ms']:.2f}, return={n['menu_to_all_pick']['return_to_menu_ms']:.2f}, pop_in={n['menu_to_all_pick']['pop_in']}, rebuilds={n['menu_to_all_pick']['rebuilds']})"
+                f"(heroes={n['menu_to_all_pick']['hero_count']}, chunks={n['menu_to_all_pick']['world_chunks']}, launch={n['menu_to_all_pick']['launch_ms']:.2f}, wait_p95={n['menu_to_all_pick']['wait_p95_ms']:.2f}, commit={n['menu_to_all_pick']['commit_ms']:.2f}, return={n['menu_to_all_pick']['return_to_menu_ms']:.2f}, pop_in={n['menu_to_all_pick']['pop_in']}, rebuilds={n['menu_to_all_pick']['rebuilds']}, res_fail={n['menu_to_all_pick']['residency_failures']})"
             )
         if "web" in report:
             w = report["web"]
             print(
                 "Chromium WebGPU (warm OPFS, 0 network blob downloads):\n"
                 f"  1. Cold Boot -> Main Menu:       {w['boot_to_menu']['total_ms']:.2f} ms "
-                f"(ready={w['boot_to_menu']['menu_ready_ms']:.2f}, frame1={w['boot_to_menu']['menu_frame1_ms']:.2f}, pop_in={w['boot_to_menu']['pop_in']}, net_blobs={w['boot_to_menu']['blob_network_fetches']})\n"
+                f"(ready={w['boot_to_menu']['menu_ready_ms']:.2f}, frame1={w['boot_to_menu']['menu_frame1_ms']:.2f}, pop_in={w['boot_to_menu']['pop_in']}, rebuilds={w['boot_to_menu']['rebuilds']}, res_fail={w['boot_to_menu']['residency_failures']}, net_blobs={w['boot_to_menu']['blob_network_fetches']})\n"
                 f"  2. Menu -> Demo (SF):            {w['menu_to_demo']['transition_ms']:.2f} ms "
-                f"(wait_p95={w['menu_to_demo']['wait_p95_ms']:.2f}, commit={w['menu_to_demo']['commit_ms']:.2f}, pop_in={w['menu_to_demo']['pop_in']}, net_blobs={w['menu_to_demo']['blob_network_fetches']})\n"
+                f"(launch={w['menu_to_demo']['launch_ms']:.2f}, wait_p95={w['menu_to_demo']['wait_p95_ms']:.2f}, commit={w['menu_to_demo']['commit_ms']:.2f}, steady_max={w['menu_to_demo']['steady_max_ms']:.2f}, pop_in={w['menu_to_demo']['pop_in']}, rebuilds={w['menu_to_demo']['rebuilds']}, res_fail={w['menu_to_demo']['residency_failures']}, net_blobs={w['menu_to_demo']['blob_network_fetches']})\n"
                 f"  3. Menu -> Full 5v5 All Pick:    {w['menu_to_all_pick']['transition_ms']:.2f} ms "
-                f"(heroes={w['menu_to_all_pick']['hero_count']}, wait_p95={w['menu_to_all_pick']['wait_p95_ms']:.2f}, commit={w['menu_to_all_pick']['commit_ms']:.2f}, pop_in={w['menu_to_all_pick']['pop_in']}, net_blobs={w['menu_to_all_pick']['blob_network_fetches']})"
+                f"(heroes={w['menu_to_all_pick']['hero_count']}, launch={w['menu_to_all_pick']['launch_ms']:.2f}, wait_p95={w['menu_to_all_pick']['wait_p95_ms']:.2f}, commit={w['menu_to_all_pick']['commit_ms']:.2f}, steady_max={w['menu_to_all_pick']['steady_max_ms']:.2f}, pop_in={w['menu_to_all_pick']['pop_in']}, rebuilds={w['menu_to_all_pick']['rebuilds']}, res_fail={w['menu_to_all_pick']['residency_failures']}, net_blobs={w['menu_to_all_pick']['blob_network_fetches']})"
             )
             if "worker_pool_tests" in w:
                 print(f"  Worker pool resilience tests:    {w['worker_pool_tests']}")

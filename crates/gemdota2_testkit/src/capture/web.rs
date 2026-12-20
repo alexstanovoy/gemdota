@@ -30,6 +30,8 @@ const POLL_STEP_MS: u64 = 200;
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const PACK_WORKER_JS: &str = include_str!("../../../gemdota2_web/pack_worker.js");
+const CLIENT_JS: &str = include_str!("../../../gemdota2_web/client.js");
+const INDEX_HTML: &str = include_str!("../../../gemdota2_web/index.html");
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
@@ -92,7 +94,7 @@ async function loadPackWithWorkers(runner, baseUrl, workers) {
             worker.onmessage = (ev) => {
                 if (failed) return;
                 const msg = ev.data;
-                if (msg && (msg.type === "gc_done" || msg.type === "bg_flushed")) return;
+                if (msg && (msg.type === "gc_done" || msg.type === "bg_flushed" || msg.type === "progress")) return;
                 if (!msg || !msg.ok) {
                     failed = true;
                     reject(new Error(`worker bucket ${msg?.bucket}: ${msg?.error ?? "failed"}`));
@@ -1256,4 +1258,494 @@ fn find_chromium() -> Result<PathBuf, CaptureError> {
     Err(CaptureError::Web(
         "working Chromium binary not found (set GEMDOTA_CHROMIUM)".into(),
     ))
+}
+
+/// Results of real end-user headless Chromium E2E tests against unmodified `index.html` +
+/// `client.js` + `pack_worker.js` + built `gemdota2_web` WASM (N-P0-1, N-P1-1, N-P1-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndUserWebBootReport {
+    /// Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket surfaces visible error notice (no hang).
+    pub cold_boot_404_notice: Option<String>,
+    /// Case 2a (N-P0-1): Cold boot with 12x HTTP 503 menu failures surfaces visible failure notice.
+    pub cold_boot_503_exhaust_notice: Option<String>,
+    /// Case 2b (N-P0-1): After host-time backoff & HTTP 200 recovery, Dashboard mounts and hides `#notice`.
+    pub cold_boot_503_recovered_hidden: bool,
+    /// Case 3a (N-P1-1): Broken 404 `pack_worker.js` surfaces visible worker-pool fatal notice.
+    pub broken_worker_notice: Option<String>,
+    /// Case 3b (N-P1-1): Total `/pack_worker.js` 404 requests stay strictly bounded (`<= 12`, no storm).
+    pub broken_worker_hits: u64,
+    pub broken_worker_hits_stable_after_pause: bool,
+    /// Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
+    pub cross_origin_notice: Option<String>,
+}
+
+const E2E_NOTICE_OBSERVER_SCRIPT: &str = r#"<script>
+(() => {
+    const notice = document.getElementById("notice");
+    if (!notice) return;
+    const post = () => {
+        fetch("/e2e_notice", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                visible: notice.classList.contains("visible"),
+                text: (notice.textContent || "").trim(),
+            }),
+        }).catch(() => {});
+    };
+    new MutationObserver(post).observe(notice, {
+        attributes: true,
+        attributeFilter: ["class"],
+        childList: true,
+        characterData: true,
+        subtree: true,
+    });
+    post();
+})();
+</script>
+</body>"#;
+
+#[derive(Clone, Copy)]
+enum EndUserFaultMode {
+    Menu404,
+    Menu503ExhaustThenRecover,
+    BrokenWorker404,
+    CrossOriginReject,
+}
+
+struct EndUserServerState {
+    pack_dir: PathBuf,
+    pkg_dir: PathBuf,
+    menu_blob_rel: String,
+    mode: EndUserFaultMode,
+    menu_503_hits: AtomicU64,
+    worker_404_hits: AtomicU64,
+    events: Mutex<Vec<(bool, String)>>,
+    cv: Condvar,
+}
+
+fn resolve_any_web_pkg() -> Result<PathBuf, CaptureError> {
+    let target_dir = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .expect("workspace root")
+                .join("target")
+        });
+    let prod_pkg = target_dir.join("web-pkg");
+    if prod_pkg.join("gemdota2_web.js").is_file() && prod_pkg.join("gemdota2_web_bg.wasm").is_file()
+    {
+        return Ok(prod_pkg);
+    }
+    resolve_web_pkg()
+}
+
+fn handle_end_user_conn(
+    mut stream: TcpStream,
+    state: &EndUserServerState,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut req_line = String::new();
+        let read = match reader.read_line(&mut req_line) {
+            Ok(n) => n,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if read == 0 {
+            return Ok(());
+        }
+        let parts: Vec<&str> = req_line.split_whitespace().collect();
+        if parts.len() < 2 {
+            return Ok(());
+        }
+        let method = parts[0];
+        let raw_target = parts[1];
+        let path = raw_target.split('?').next().unwrap_or(raw_target);
+        let mut content_length = 0usize;
+        let mut want_close = false;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, val)) = trimmed.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                } else if name.eq_ignore_ascii_case("connection")
+                    && val.trim().eq_ignore_ascii_case("close")
+                {
+                    want_close = true;
+                }
+            }
+        }
+        let keep_alive = !want_close && !stop.load(Ordering::Relaxed);
+        if method == "POST" {
+            let mut body = vec![0_u8; content_length.min(65536)];
+            reader.read_exact(&mut body)?;
+            if path == "/e2e_notice"
+                && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body)
+            {
+                let visible = val
+                    .get("visible")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let text = val
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                if let Ok(mut guard) = state.events.lock() {
+                    guard.push((visible, text));
+                    state.cv.notify_all();
+                }
+            }
+            send_simple(&mut stream, 200, "OK", "text/plain", b"ok", keep_alive)?;
+            stream.flush()?;
+            if !keep_alive {
+                return Ok(());
+            }
+            continue;
+        }
+        let head_only = method == "HEAD";
+        if path == "/" || path == "/index.html" {
+            let observed = INDEX_HTML.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
+            send_bytes(
+                &mut stream,
+                "text/html; charset=utf-8",
+                observed.as_bytes(),
+                head_only,
+                keep_alive,
+            )?;
+        } else if path == "/client.js" {
+            send_bytes(
+                &mut stream,
+                "text/javascript; charset=utf-8",
+                CLIENT_JS.as_bytes(),
+                head_only,
+                keep_alive,
+            )?;
+        } else if path == "/pack_worker.js" {
+            if matches!(state.mode, EndUserFaultMode::BrokenWorker404) {
+                state.worker_404_hits.fetch_add(1, Ordering::Relaxed);
+                send_simple(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain",
+                    b"broken deploy 404",
+                    keep_alive,
+                )?;
+            } else {
+                send_bytes(
+                    &mut stream,
+                    "text/javascript; charset=utf-8",
+                    PACK_WORKER_JS.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            }
+        } else if let Some(rel) = path.strip_prefix("/pkg/") {
+            let file_path = state.pkg_dir.join(rel);
+            if file_path.is_file() {
+                send_file(&mut stream, &file_path, head_only, keep_alive)?;
+            } else {
+                send_simple(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain",
+                    b"missing",
+                    keep_alive,
+                )?;
+            }
+        } else if let Some(rel) = path.strip_prefix("/pack/") {
+            if rel == state.menu_blob_rel {
+                match state.mode {
+                    EndUserFaultMode::Menu404 => {
+                        send_simple(
+                            &mut stream,
+                            404,
+                            "Not Found",
+                            "text/plain",
+                            b"menu blob 404",
+                            keep_alive,
+                        )?;
+                        stream.flush()?;
+                        if !keep_alive {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    EndUserFaultMode::Menu503ExhaustThenRecover => {
+                        // Exhaust all 4 Loader attempts x 3 worker fetch attempts = 12 HTTP 503s,
+                        // then return HTTP 200 on attempt 13 (after host-time backoff!).
+                        let hit = state.menu_503_hits.fetch_add(1, Ordering::Relaxed) + 1;
+                        if hit <= 12 {
+                            send_simple(
+                                &mut stream,
+                                503,
+                                "Service Unavailable",
+                                "text/plain",
+                                b"transient 503",
+                                keep_alive,
+                            )?;
+                            stream.flush()?;
+                            if !keep_alive {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                    }
+                    EndUserFaultMode::BrokenWorker404 | EndUserFaultMode::CrossOriginReject => {}
+                }
+            }
+            let file_path = state.pack_dir.join(rel);
+            if file_path.is_file() {
+                send_file(&mut stream, &file_path, head_only, keep_alive)?;
+            } else {
+                send_simple(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain",
+                    b"missing",
+                    keep_alive,
+                )?;
+            }
+        } else {
+            send_simple(
+                &mut stream,
+                404,
+                "Not Found",
+                "text/plain",
+                b"missing",
+                keep_alive,
+            )?;
+        }
+        stream.flush()?;
+        if !keep_alive {
+            return Ok(());
+        }
+    }
+}
+
+struct EndUserCaseCtx<'a> {
+    chromium: &'a Path,
+    pack_dir: &'a Path,
+    pkg_dir: &'a Path,
+    menu_blob_rel: &'a str,
+}
+
+fn run_one_end_user_case(
+    ctx: &EndUserCaseCtx<'_>,
+    mode: EndUserFaultMode,
+    query: &str,
+    timeout: Duration,
+    mut done: impl FnMut(&[(bool, String)], &EndUserServerState) -> bool,
+) -> Result<(Vec<(bool, String)>, u64), CaptureError> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let state = Arc::new(EndUserServerState {
+        pack_dir: ctx.pack_dir.to_path_buf(),
+        pkg_dir: ctx.pkg_dir.to_path_buf(),
+        menu_blob_rel: ctx.menu_blob_rel.to_owned(),
+        mode,
+        menu_503_hits: AtomicU64::new(0),
+        worker_404_hits: AtomicU64::new(0),
+        events: Mutex::new(Vec::new()),
+        cv: Condvar::new(),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let srv_state = Arc::clone(&state);
+    let srv_stop = Arc::clone(&stop);
+    let server_handle = thread::spawn(move || {
+        let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
+        while !srv_stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    drop(stream.set_nonblocking(false));
+                    drop(stream.set_nodelay(true));
+                    workers.retain(|h| !h.is_finished());
+                    let s = Arc::clone(&srv_state);
+                    let st = Arc::clone(&srv_stop);
+                    workers.push(thread::spawn(move || {
+                        drop(handle_end_user_conn(stream, &s, &st));
+                    }));
+                }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        for w in workers {
+            drop(w.join());
+        }
+    });
+
+    let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let profile = env::temp_dir().join(format!(
+        "gemdota2-end-user-web-{}-{seq}",
+        std::process::id()
+    ));
+    drop(fs::remove_dir_all(&profile));
+    fs::create_dir_all(&profile)?;
+
+    let url = format!("http://127.0.0.1:{port}/index.html{query}");
+    let mut child = ChildGuard::spawn(ctx.chromium, &profile, &url)?;
+    let mut elapsed = Duration::ZERO;
+    let step = Duration::from_millis(50);
+    let events_out = loop {
+        let guard = state
+            .events
+            .lock()
+            .map_err(|_| CaptureError::Web("end-user event mutex poisoned".into()))?;
+        if done(&guard, &state) || elapsed >= timeout {
+            break guard.clone();
+        }
+        drop(state.cv.wait_timeout(guard, step));
+        elapsed += step;
+    };
+    let hits = state.worker_404_hits.load(Ordering::Relaxed);
+    let _ = child.stop_and_read_stderr();
+    stop.store(true, Ordering::Relaxed);
+    drop(server_handle.join());
+    drop(fs::remove_dir_all(&profile));
+    Ok((events_out, hits))
+}
+
+/// Run real end-user headless Chromium failure & recovery E2E scenarios against the real
+/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + `gemdota2_web` WASM.
+pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootReport, CaptureError> {
+    let chromium = find_chromium()?;
+    let pkg_dir = resolve_any_web_pkg()?;
+    let cache = gemdota2_assets::Cache::new(pack_dir);
+    let pack = cache
+        .open_current()
+        .map_err(|e| CaptureError::Pack(e.to_string()))?;
+    let menu_bucket = pack
+        .buckets()
+        .iter()
+        .find(|b| b.role == gemdota2_assets::BucketRole::Menu)
+        .ok_or_else(|| CaptureError::Pack("pack missing Menu bucket".into()))?;
+    let menu_blob_rel = format!("blobs/{}.gd2b", blake3::Hash::from(menu_bucket.bundle_b3));
+    let ctx = EndUserCaseCtx {
+        chromium: &chromium,
+        pack_dir,
+        pkg_dir: &pkg_dir,
+        menu_blob_rel: &menu_blob_rel,
+    };
+
+    // Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
+    let (ev_404, _) = run_one_end_user_case(
+        &ctx,
+        EndUserFaultMode::Menu404,
+        "?pack=/pack",
+        Duration::from_secs(20),
+        |evs, _| {
+            evs.iter()
+                .any(|(vis, txt)| *vis && txt.contains("Asset load error"))
+        },
+    )?;
+    let cold_boot_404_notice = ev_404
+        .iter()
+        .rev()
+        .find(|(vis, txt)| *vis && txt.contains("Asset load error"))
+        .map(|(_, txt)| txt.clone());
+
+    // Case 2 (N-P0-1): Cold boot with 12x HTTP 503 exhaustion MUST surface error notice, then
+    // automatically recover via host-time backoff on attempt 13 and hide `#notice`!
+    let (ev_503, _) = run_one_end_user_case(
+        &ctx,
+        EndUserFaultMode::Menu503ExhaustThenRecover,
+        "?pack=/pack",
+        Duration::from_secs(30),
+        |evs, _| {
+            let saw_err_idx = evs
+                .iter()
+                .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
+            saw_err_idx.is_some_and(|idx| evs[idx + 1..].iter().any(|(vis, _)| !*vis))
+        },
+    )?;
+    let err_pos = ev_503
+        .iter()
+        .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
+    let cold_boot_503_exhaust_notice = err_pos.map(|idx| ev_503[idx].1.clone());
+    let cold_boot_503_recovered_hidden =
+        err_pos.is_some_and(|idx| ev_503[idx + 1..].iter().any(|(vis, _)| !*vis));
+
+    // Case 3 (N-P1-1): Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
+    // and surface visible fatal error in `#notice` (zero unbounded respawn storm!).
+    let mut observed_fatal_hits: Option<u64> = None;
+    let mut post_pause_ticks = 0u32;
+    let (ev_worker, broken_worker_hits) = run_one_end_user_case(
+        &ctx,
+        EndUserFaultMode::BrokenWorker404,
+        "?pack=/pack",
+        Duration::from_secs(20),
+        |evs, st| {
+            let has_fatal = evs
+                .iter()
+                .any(|(vis, txt)| *vis && txt.contains("3 consecutive failures"));
+            if has_fatal {
+                if observed_fatal_hits.is_none() {
+                    observed_fatal_hits = Some(st.worker_404_hits.load(Ordering::Relaxed));
+                }
+                post_pause_ticks += 1;
+                // Wait 500ms (10 x 50ms) after fatal notice to verify zero further worker spawns!
+                post_pause_ticks >= 10
+            } else {
+                false
+            }
+        },
+    )?;
+    let broken_worker_notice = ev_worker
+        .iter()
+        .rev()
+        .find(|(vis, txt)| *vis && txt.contains("3 consecutive failures"))
+        .map(|(_, txt)| txt.clone());
+    let broken_worker_hits_stable_after_pause =
+        observed_fatal_hits.is_some_and(|at_fatal| broken_worker_hits == at_fatal);
+
+    // Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
+    let (ev_xorig, _) = run_one_end_user_case(
+        &ctx,
+        EndUserFaultMode::CrossOriginReject,
+        "?pack=https://evil.example/pack",
+        Duration::from_secs(15),
+        |evs, _| {
+            evs.iter()
+                .any(|(vis, txt)| *vis && txt.contains("cross-origin"))
+        },
+    )?;
+    let cross_origin_notice = ev_xorig
+        .iter()
+        .rev()
+        .find(|(vis, txt)| *vis && txt.contains("cross-origin"))
+        .map(|(_, txt)| txt.clone());
+
+    Ok(EndUserWebBootReport {
+        cold_boot_404_notice,
+        cold_boot_503_exhaust_notice,
+        cold_boot_503_recovered_hidden,
+        broken_worker_notice,
+        broken_worker_hits,
+        broken_worker_hits_stable_after_pause,
+        cross_origin_notice,
+    })
 }
