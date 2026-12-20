@@ -22,7 +22,8 @@ pub use gemdota2_present::capture::{
 };
 pub use native::NativeHarness;
 pub use web::{
-    EndUserWebBootReport, EndUserWebLifecycleReport, WebHarness, run_end_user_web_boot_checks,
+    EndUserWebBootReport, EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebHarness,
+    run_end_user_web_boot_checks, run_end_user_web_late_spawn_check,
     run_end_user_web_lifecycle_check,
 };
 

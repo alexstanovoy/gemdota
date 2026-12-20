@@ -1501,12 +1501,17 @@ fn release_blobs_drops_80pct_cpu_ram_and_lru_eviction_rehydrates_cleanly() {
     }
 
     let before_bytes = assets.census().resident_bytes;
-    let freed = assets.release_blobs([BucketId(0), BucketId(1)]);
-    let after_release = assets.census().resident_bytes;
+    let slot_tex_a = pack.lookup(tex_a.id()).unwrap();
+    let slot_tex_b = pack.lookup(tex_b.id()).unwrap();
+    let slot_sm_b = pack.lookup(sm_b.id()).unwrap();
+    // Phase 1: Release ONLY the consumed textures (`tex_a`, `tex_b`); leave `sm_b` unconsumed!
+    let (freed, touched) = assets.release_consumed_entries(&pack, &[slot_tex_a, slot_tex_b]);
+    let after_phase1 = assets.census().resident_bytes;
     assert!(freed > 0);
+    assert_eq!(touched, vec![BucketId(0), BucketId(1)]);
     assert!(
-        after_release * 5 < before_bytes,
-        "release_blobs must cut resident CPU RAM by >80% (before={before_bytes}, after={after_release})"
+        after_phase1 * 4 < before_bytes,
+        "partial per-entry release must free consumed textures immediately (before={before_bytes}, after={after_phase1})"
     );
     assert!(assets.is_bucket_blob_released(BucketId(0)));
     assert!(assets.is_bucket_blob_released(BucketId(1)));
@@ -1519,12 +1524,31 @@ fn release_blobs_drops_80pct_cpu_ram_and_lru_eviction_rehydrates_cleanly() {
         panic!("snd_a must remain Ready");
     };
     assert_eq!(s_a.bytes.as_slice(), &[0x55; 1024]);
+    // Unconsumed SourceModel in bucket 1 MUST stay completely intact for late spawns!
+    let AssetState::Ready(sm) = assets.get(pack.key(sm_b).unwrap()) else {
+        panic!("unconsumed sm_b must remain Ready");
+    };
+    assert!(!sm.is_blob_released());
+    assert_eq!(sm.bytes.as_slice(), &[0x77; 128 * 1024]);
+
+    // Phase 2: Once sm_b is consumed by a late rig decode, releasing it compacts further (>80% drop).
+    let (freed2, touched2) = assets.release_consumed_entries(&pack, &[slot_sm_b]);
+    let after_release = assets.census().resident_bytes;
+    assert!(freed2 > 0);
+    assert_eq!(touched2, vec![BucketId(1)]);
+    assert!(
+        after_release * 5 < before_bytes,
+        "release_consumed_entries must cut resident CPU RAM by >80% once consumed (before={before_bytes}, after={after_release})"
+    );
 
     assets.touch_buckets([BucketId(0)]);
     let pinned = BTreeSet::new();
     let tight_budget = assets.census().resident_bytes.saturating_sub(1);
-    let evicted = assets.evict_lru_to_budget(&pack, &pinned, tight_budget);
+    let evicted = assets.plan_lru_evictions(&pinned, tight_budget);
     assert_eq!(evicted, vec![BucketId(1)]);
+    for bid in &evicted {
+        let _ = assets.evict_bucket(&pack, *bid);
+    }
     assert!(!assets.is_bucket_ready(BucketId(1)));
     assert!(matches!(
         assets.get(pack.key(tex_b).unwrap()),

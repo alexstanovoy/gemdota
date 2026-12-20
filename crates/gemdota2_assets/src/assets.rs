@@ -1,7 +1,12 @@
 //! Worker completions enter the engine at the instant supplied by the host.
 //! Supports per-bucket publication, shared-entry deduplication by `Id`, and retryable
 //! transient bucket failures (`MissingReason::FetchFailed` -> `Ready`).
-use std::{collections::BTreeSet, marker::PhantomData, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    marker::PhantomData,
+    ops::Range,
+    sync::Arc,
+};
 
 use crate::{
     Asset, BootDescriptor, BucketId, Error, MatchDescriptor, Pack, Request, Result,
@@ -221,24 +226,6 @@ impl Assets {
         )
     }
 
-    #[must_use]
-    pub fn bucket_resident_bytes(&self, bucket: BucketId) -> u64 {
-        match self.buckets.get(bucket.index()) {
-            Some(BucketResidency::Ready { heap_bytes, .. }) => *heap_bytes as u64,
-            _ => 0,
-        }
-    }
-
-    #[must_use]
-    pub fn ready_bucket_ids(&self) -> Vec<BucketId> {
-        self.buckets
-            .iter()
-            .enumerate()
-            .filter(|(_, st)| matches!(st, BucketResidency::Ready { .. }))
-            .map(|(i, _)| BucketId(i as u16))
-            .collect()
-    }
-
     /// Borrow the hydrated `BootDescriptor` once the `boot` bucket is published.
     #[must_use]
     pub fn boot_descriptor(&self, pack: &Pack) -> Option<&BootDescriptor> {
@@ -272,50 +259,70 @@ impl Assets {
         }
     }
 
-    /// Release GPU/rig bulk arenas (`Texture`, `WorldChunk`, `Model`, `SourceModel`) for one
-    /// uploaded `Ready` bucket, compacting any retained audio/particle/Panorama blobs into a
-    /// fresh tiny `AlignedBuf` so the original multi-MiB arena drops immediately.
-    pub fn release_bucket_blobs(&mut self, bucket: BucketId) -> u64 {
-        let Some(BucketResidency::Ready {
-            pages,
-            meta_heap_bytes,
-            heap_bytes,
-            blobs_released,
-            ..
-        }) = self.buckets.get_mut(bucket.index())
-        else {
-            return 0;
-        };
-        if *blobs_released {
-            return 0;
+    /// Release CPU bulk payloads ONLY for individual consumed entry slots whose GPU upload or
+    /// rig/graph decode has completed, repacking all remaining unconsumed GPU/rig entries and
+    /// retained non-GPU payloads into a fresh compact `AlignedBuf` so the original multi-MiB
+    /// bundle arena drops immediately without breaking late-spawned summons, neutrals, or creeps.
+    ///
+    /// Returns `(freed_bytes, touched_buckets)`.
+    pub fn release_consumed_entries(
+        &mut self,
+        pack: &Pack,
+        consumed_slots: &[usize],
+    ) -> (u64, Vec<BucketId>) {
+        if pack.graph() != self.graph || consumed_slots.is_empty() {
+            return (0, Vec::new());
         }
-        let mut cleared = 0usize;
-        for page in pages.iter_mut() {
-            cleared = cleared.saturating_add(page.release_gpu_blobs());
+        let mut by_bucket: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &slot_idx in consumed_slots {
+            let Some(Slot::Ready { bucket, index }) = self.slots.get(slot_idx) else {
+                continue;
+            };
+            if let Some(BucketResidency::Ready { pages, .. }) = self.buckets.get(*bucket)
+                && pages.get(*index).is_some_and(Page::has_unreleased_gpu_blob)
+            {
+                by_bucket.entry(*bucket).or_default().push(*index);
+            }
         }
-        let mut retained = Vec::new();
-        for page in pages.iter_mut() {
-            page.collect_retained_bulk(&mut retained);
+        let mut total_freed = 0u64;
+        let mut touched = Vec::with_capacity(by_bucket.len());
+        for (b_idx, mut page_indices) in by_bucket {
+            page_indices.sort_unstable();
+            page_indices.dedup();
+            let Some(BucketResidency::Ready {
+                pages,
+                meta_heap_bytes,
+                heap_bytes,
+                blobs_released,
+                ..
+            }) = self.buckets.get_mut(b_idx)
+            else {
+                continue;
+            };
+            let mut cleared = 0usize;
+            for idx in page_indices {
+                if let Some(page) = pages.get_mut(idx) {
+                    cleared = cleared.saturating_add(page.release_gpu_blobs());
+                }
+            }
+            if cleared == 0 {
+                continue;
+            }
+            let mut retained = Vec::new();
+            for page in pages.iter_mut() {
+                page.collect_retained_bulk(&mut retained);
+            }
+            let retained_bulk_bytes = repack_bulk_bytes(&mut retained);
+            let new_heap = meta_heap_bytes.saturating_add(retained_bulk_bytes);
+            let old_heap = *heap_bytes;
+            let freed = old_heap.saturating_sub(new_heap) as u64;
+            *heap_bytes = new_heap;
+            *blobs_released = true;
+            self.census.resident_bytes = self.census.resident_bytes.saturating_sub(freed);
+            total_freed = total_freed.saturating_add(freed);
+            touched.push(BucketId(b_idx as u16));
         }
-        let retained_bulk_bytes = repack_bulk_bytes(&mut retained);
-        let new_heap = meta_heap_bytes.saturating_add(retained_bulk_bytes);
-        let old_heap = *heap_bytes;
-        let freed = old_heap.saturating_sub(new_heap) as u64;
-        *heap_bytes = new_heap;
-        *blobs_released = true;
-        self.census.resident_bytes = self.census.resident_bytes.saturating_sub(freed);
-        let _ = cleared;
-        freed
-    }
-
-    /// Release GPU/rig bulk arenas across multiple uploaded `Ready` buckets, returning total
-    /// freed CPU RAM bytes.
-    pub fn release_blobs(&mut self, buckets: impl IntoIterator<Item = BucketId>) -> u64 {
-        let mut freed = 0u64;
-        for bid in buckets {
-            freed = freed.saturating_add(self.release_bucket_blobs(bid));
-        }
-        freed
+        (total_freed, touched)
     }
 
     /// Evict a `Ready` bucket completely, returning freed CPU RAM bytes and resetting any
@@ -431,42 +438,6 @@ impl Assets {
             out.push(bid);
         }
         out
-    }
-
-    /// Evict least-recently-used unpinned `Ready` buckets deterministically until
-    /// `census.resident_bytes <= max_resident_bytes` (or no unpinned buckets remain).
-    /// Returns the list of evicted [`BucketId`]s so the host can call `Loader::mark_evicted`.
-    pub fn evict_lru_to_budget(
-        &mut self,
-        pack: &Pack,
-        pinned: &BTreeSet<BucketId>,
-        max_resident_bytes: u64,
-    ) -> Vec<BucketId> {
-        let mut evicted = Vec::new();
-        while self.census.resident_bytes > max_resident_bytes {
-            let candidate = self
-                .buckets
-                .iter()
-                .enumerate()
-                .filter_map(|(i, st)| {
-                    let bid = BucketId(i as u16);
-                    if pinned.contains(&bid) {
-                        return None;
-                    }
-                    match st {
-                        BucketResidency::Ready { last_used, .. } => Some((*last_used, i, bid)),
-                        _ => None,
-                    }
-                })
-                .min_by_key(|&(stamp, idx, _)| (stamp, idx))
-                .map(|(_, _, bid)| bid);
-            let Some(bid) = candidate else {
-                break;
-            };
-            let _ = self.evict_bucket(pack, bid);
-            evicted.push(bid);
-        }
-        evicted
     }
 
     /// Call in the engine's event handler, after the recorded completion instant.

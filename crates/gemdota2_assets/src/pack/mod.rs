@@ -349,7 +349,6 @@ pub struct Pack {
     buckets: Vec<Bucket>,
     entries: Vec<Entry>,
     by_id: Vec<u32>,
-    id_index: Vec<u32>,
     plans: Vec<ScreenPlan>,
     heroes: Vec<HeroBuckets>,
     units: Vec<UnitBucket>,
@@ -467,7 +466,6 @@ impl Pack {
             buckets: body.buckets,
             entries: body.entries,
             by_id: body.by_id,
-            id_index: Vec::new(),
             plans: body.plans,
             heroes: body.heroes,
             units: body.units,
@@ -516,7 +514,6 @@ impl Pack {
             }
             prev_id = Some(entry.id);
         }
-        self.build_id_index();
 
         // Validate contiguous bucket slot ranges, bucket deps, sizes, and entry membership.
         let mut cursor = 0usize;
@@ -662,50 +659,13 @@ impl Pack {
         Ok(())
     }
 
-    fn id_hash(id: Id) -> usize {
-        let low = u64::from_le_bytes(id.digest()[0..8].try_into().expect("8 bytes"));
-        let mixed = low ^ ((id.kind as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        (mixed ^ (mixed >> 32)) as usize
-    }
-
-    fn build_id_index(&mut self) {
-        if self.entries.is_empty() {
-            self.id_index.clear();
-            return;
-        }
-        let cap = (self.entries.len().saturating_mul(2))
-            .next_power_of_two()
-            .max(16);
-        let mask = cap - 1;
-        let mut table = vec![u32::MAX; cap];
-        for (slot, entry) in self.entries.iter().enumerate() {
-            let mut idx = Self::id_hash(entry.id) & mask;
-            while table[idx] != u32::MAX {
-                idx = (idx + 1) & mask;
-            }
-            table[idx] = slot as u32;
-        }
-        self.id_index = table;
-    }
-
     #[must_use]
     pub fn lookup(&self, id: Id) -> Option<usize> {
-        if self.id_index.is_empty() {
-            return None;
-        }
-        let mask = self.id_index.len() - 1;
-        let mut idx = Self::id_hash(id) & mask;
-        loop {
-            let slot = self.id_index[idx];
-            if slot == u32::MAX {
-                return None;
-            }
-            let slot_usize = slot as usize;
-            if self.entries[slot_usize].id == id {
-                return Some(slot_usize);
-            }
-            idx = (idx + 1) & mask;
-        }
+        let pos = self
+            .by_id
+            .binary_search_by_key(&id, |&slot| self.entries[slot as usize].id)
+            .ok()?;
+        Some(self.by_id[pos] as usize)
     }
 
     #[must_use]
@@ -991,11 +951,17 @@ impl Pack {
         Ok(true)
     }
 
+    #[must_use]
+    pub fn entry_id(&self, slot: usize) -> Option<Id> {
+        self.entries.get(slot).map(|e| e.id)
+    }
+
     pub(crate) fn entry_kind(&self, slot: usize) -> Option<crate::Kind> {
         self.entries.get(slot).map(|e| e.id.kind)
     }
 
-    pub(crate) fn entry_bucket(&self, slot: usize) -> Option<BucketId> {
+    #[must_use]
+    pub fn entry_bucket(&self, slot: usize) -> Option<BucketId> {
         self.entries.get(slot).and_then(|e| e.bucket)
     }
 

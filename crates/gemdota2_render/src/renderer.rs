@@ -907,6 +907,37 @@ impl Renderer {
         self.resident.cube_page_id(key).is_some()
     }
 
+    /// Whether a cooked pack 2D or cubemap material texture is already GPU-resident.
+    #[must_use]
+    pub fn has_pack_texture_resident(
+        &self,
+        graph: [u8; 32],
+        link: gemdota2_assets::Link<gemdota2_assets::Texture>,
+    ) -> bool {
+        self.has_page(crate::material::pack_texture_residency_key(graph, link))
+            || self.has_cube_page(crate::material::pack_cube_residency_key(graph, link))
+    }
+
+    /// Whether a cooked pack world environment or sky cubemap texture is already GPU-resident.
+    #[must_use]
+    pub fn has_pack_env_or_sky_resident(
+        &self,
+        graph: [u8; 32],
+        link: gemdota2_assets::Link<gemdota2_assets::Texture>,
+    ) -> bool {
+        self.has_page(crate::material::env_texture_residency_key(graph, link))
+            || self.has_cube_page(crate::material::sky_cube_residency_key(graph, link))
+    }
+
+    /// Count of resident 2D + cubemap GPU pages (cheap steady-frame watermark).
+    #[must_use]
+    pub fn resident_page_count(&self) -> usize {
+        self.resident
+            .page_index()
+            .len()
+            .saturating_add(self.resident.cube_page_count())
+    }
+
     pub(crate) fn has_material(&self, key: ResidencyKey) -> bool {
         self.resident.materials.contains(key)
     }

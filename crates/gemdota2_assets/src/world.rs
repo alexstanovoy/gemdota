@@ -149,10 +149,26 @@ impl WorldChunk {
             .saturating_add(self.indices.byte_len())
     }
 
-    /// Whether this chunk's CPU vertex/index buffers have been released after GPU upload.
-    #[must_use]
-    pub fn is_blob_released(&self) -> bool {
-        self.vertices.is_empty() || self.indices.is_empty()
+    pub(crate) fn has_unreleased_blob(&self) -> bool {
+        !self.vertices.is_empty() || !self.indices.is_empty()
+    }
+
+    pub(crate) fn collect_bulk<'a>(&'a mut self, out: &mut Vec<&'a mut crate::aligned::BulkBytes>) {
+        match &mut self.vertices {
+            WorldChunkVertices::Static(v) => {
+                if !v.is_empty() {
+                    out.push(v.bulk_mut());
+                }
+            }
+            WorldChunkVertices::Terrain(v) => {
+                if !v.is_empty() {
+                    out.push(v.bulk_mut());
+                }
+            }
+        }
+        if !self.indices.is_empty() {
+            out.push(self.indices.bulk_mut());
+        }
     }
 
     /// Release CPU vertex and index bulk spans after GPU upload.

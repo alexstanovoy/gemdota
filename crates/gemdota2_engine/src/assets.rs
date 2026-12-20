@@ -17,9 +17,9 @@ pub enum AssetEvent {
     Ready(Completion),
     FetchFailed(Request),
     Rejected(Request),
-    /// Release CPU GPU/rig bulk arenas (`Texture`, `WorldChunk`, `Model`, `SourceModel`) for
-    /// uploaded buckets while retaining metadata, audio, particles, and Panorama bytes.
-    ReleaseBlobs(alloc::vec::Vec<BucketId>),
+    /// Release CPU GPU/rig bulk payloads strictly for individual consumed pack entry slots whose
+    /// GPU upload or rig decode has completed.
+    ReleaseBlobs(alloc::vec::Vec<usize>),
     /// Advance the deterministic LRU clock and mark active buckets as recently used.
     TouchBuckets(alloc::vec::Vec<BucketId>),
     /// Evict buckets back to `Pending` so `Loader` can cleanly re-fetch them on re-entry.
@@ -204,8 +204,10 @@ impl Resources {
                 .assets
                 .failed(&mounted.pack, request, true)
                 .map(|()| true),
-            AssetEvent::ReleaseBlobs(buckets) => {
-                let _ = mounted.assets.release_blobs(buckets);
+            AssetEvent::ReleaseBlobs(slots) => {
+                let _ = mounted
+                    .assets
+                    .release_consumed_entries(&mounted.pack, &slots);
                 Ok(false)
             }
             AssetEvent::TouchBuckets(buckets) => {

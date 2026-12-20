@@ -2382,3 +2382,263 @@ fn web_end_user_release_blobs_and_lru_multi_transition_cycle() {
         ),
     );
 }
+
+pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
+    native: &gemdota2_testkit::capture::NativeHarness,
+) -> (&'static [u8], &'static std::path::PathBuf) {
+    use dotaoss_proto::{AbilitySlot, Cheat, Target};
+    use gemdota2_cooker::{inspect_replay, options_from_replay};
+    use gemdota2_engine::api::{Action, Input};
+    use std::sync::OnceLock;
+
+    static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
+    let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
+        let path =
+            std::env::temp_dir().join(format!("gemdota2_p4_late_spawn_{}.drp", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::LYCAN, HeroId::BEASTMASTER]);
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::AllVision { on: true }),
+            ));
+            // Hold ~3.5 s (105 ticks) at t=0 with zero summons and zero neutrals so clients
+            // run >= 64 steady frames and trigger blob release well before late spawns occur.
+            for _ in 0..105 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+            // Spawn Lycan wolves + Beastmaster boar via cheat levels + real ability casts.
+            let rs = radiant.frame().presented();
+            let ds = dire.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 6 })));
+            dire.act(Input::Play(ds, Action::Setup(Cheat::Levels { count: 6 })));
+            gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            let rs = radiant.frame().presented();
+            let ds = dire.frame().presented();
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(0))));
+            dire.act(Input::Play(ds, Action::Learn(AbilitySlot(1))));
+            gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            let rs = radiant.frame().presented();
+            let ds = dire.frame().presented();
+            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            dire.act(Input::Play(ds, Action::Cast(AbilitySlot(1), Target::None)));
+            for _ in 0..30 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+            // Start game clock and advance past the 1:00 neutral camp spawn tick.
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::StartGame)));
+            for _ in 0..1830 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+        }
+        let bytes = std::fs::read(&path).expect("read late-spawn replay");
+        let summary = inspect_replay(&path).expect("inspect late-spawn replay");
+        super::remove_if_exists(&path);
+        let dota_dir = gemdota2_testkit::resolve_dota_dir();
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = native.asset_tier();
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        let pack_dir = super::pack_cache::ensure_dual_pack(&options);
+        (bytes, pack_dir)
+    });
+    (bytes.as_slice(), pack_dir)
+}
+
+#[test]
+fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
+    use dotaoss_proto::UnitTemplateId;
+    use gemdota2_assets::{JobOutcome, Loader};
+    use gemdota2_engine::api::Perspective;
+    use std::collections::BTreeMap;
+
+    let native = super::deterministic_capture::native_harness();
+    let (drp_bytes, pack_dir) = late_spawn_summons_and_neutrals_replay_and_pack(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open late-spawn Pack v14"));
+
+    let mut presenter = Presenter::new(
+        Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
+            .expect("open late-spawn replay"),
+        at(0),
+        VIEWPORT,
+    );
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    let epoch = presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack");
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 4);
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut t_ns = 1_000_000_u64;
+    let pump_and_present =
+        |presenter: &mut Presenter, loader: &mut Loader, t_ns: &mut u64, dt_ns: u64| {
+            let mut jobs = Vec::new();
+            for bid in presenter.take_evicted_buckets() {
+                loader.mark_evicted(bid.index());
+            }
+            let _ = presenter.take_released_blob_buckets();
+            let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
+            loader.sync_wants(*t_ns, &blocking, &prefetch);
+            loader.poll_jobs(&mut jobs);
+            for job in jobs {
+                let comp = cache
+                    .load(&pack, job.request)
+                    .expect("load late-spawn pack bucket");
+                let _ = loader.complete(job.id, *t_ns, JobOutcome::Ready);
+                presenter
+                    .on_pack_ready(at(*t_ns), comp)
+                    .expect("publish pack bucket");
+            }
+            presenter.hydrate_pack(at(*t_ns));
+            let _ = presenter.present(at(*t_ns), &view).expect("present frame");
+            *t_ns += dt_ns;
+            presenter.mount_stats().census.resident_bytes
+        };
+
+    // 1. Wait for initial t=0 world & heroes to commit and run >= 64 steady frames (before
+    //    tick 105 = 3.5 s) so blob release triggers and drops CPU RAM > 50%.
+    let mut peak_bytes = 0_u64;
+    let mut steady_bytes = 0_u64;
+    for _ in 0..96 {
+        let bytes = pump_and_present(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+        peak_bytes = peak_bytes.max(bytes);
+        if presenter.is_screen_ready() && presenter.phase() == Phase::Playing {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let bytes = pump_and_present(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+        peak_bytes = peak_bytes.max(bytes);
+        steady_bytes = bytes;
+    }
+
+    // 2. Advance playback past tick 105 (Lycan wolves + Beastmaster boar) and past the 1:00
+    //    neutral spawn clock (~65 s total), collecting every spawned summon & neutral template.
+    let mut observed_wolves: BTreeMap<String, UnitTemplateId> = BTreeMap::new();
+    let mut observed_boars: BTreeMap<String, UnitTemplateId> = BTreeMap::new();
+    let mut observed_neutrals: BTreeMap<String, UnitTemplateId> = BTreeMap::new();
+    let mut all_late_rigs_and_gpu_ok = true;
+    for step in 0..180 {
+        let dt_ns = if step < 40 {
+            100_000_000 // 100 ms steps across summon window (t = 1..5 s)
+        } else {
+            500_000_000 // 500 ms steps across 1:00 neutral spawn (t = 5..75 s)
+        };
+        let _ = pump_and_present(&mut presenter, &mut loader, &mut t_ns, dt_ns);
+        let snap = presenter.client().match_snapshot(at(t_ns));
+        if let Some(frame) = snap.frame {
+            for unit in frame.units() {
+                let Some(tpl) = unit.observation().template else {
+                    continue;
+                };
+                let Some(key) = tpl.key() else {
+                    continue;
+                };
+                if key.contains("lycan_wolf") {
+                    observed_wolves.insert(key.to_owned(), tpl);
+                } else if key.contains("beastmaster_boar") {
+                    observed_boars.insert(key.to_owned(), tpl);
+                } else if key.starts_with("npc_dota_neutral_") {
+                    observed_neutrals.insert(key.to_owned(), tpl);
+                }
+            }
+        }
+    }
+    // Pump 16 more frames so any just-arrived UnitsNeutrals prefetch shards hydrate & upload.
+    for _ in 0..16 {
+        let _ = pump_and_present(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+    }
+
+    let built_rigs: BTreeMap<UnitTemplateId, (gemdota2_assets::Link<gemdota2_assets::Model>, u16)> =
+        presenter
+            .client()
+            .cast()
+            .ordered_rigs()
+            .map(|(tpl, rig)| (tpl, (rig.model, rig.skin)))
+            .collect();
+    let mut missing_rigs = Vec::new();
+    let mut missing_gpu = Vec::new();
+    for (key, tpl) in observed_wolves
+        .iter()
+        .chain(observed_boars.iter())
+        .chain(observed_neutrals.iter())
+    {
+        match built_rigs.get(tpl) {
+            Some(&(model, skin)) => {
+                if !presenter.has_gpu_actor_model(model, skin) {
+                    all_late_rigs_and_gpu_ok = false;
+                    missing_gpu.push(key.clone());
+                }
+            }
+            None => {
+                all_late_rigs_and_gpu_ok = false;
+                missing_rigs.push(key.clone());
+            }
+        }
+    }
+
+    let stats = presenter.mount_stats();
+    let dropped_cpu_ram = peak_bytes > 0 && steady_bytes * 2 < peak_bytes;
+    assert!(
+        missing_rigs.is_empty() && missing_gpu.is_empty(),
+        "late-spawned units failed to build rig or upload GPU model after blob release: missing_rigs={missing_rigs:?} missing_gpu={missing_gpu:?} errors.rig={} residency_failures={}",
+        stats.errors.rig,
+        presenter.residency_failures()
+    );
+    expect(
+        (
+            dropped_cpu_ram,
+            !observed_wolves.is_empty(),
+            !observed_boars.is_empty(),
+            !observed_neutrals.is_empty(),
+            all_late_rigs_and_gpu_ok,
+            stats.errors.rig,
+            presenter.residency_failures(),
+        ),
+        Expected::contract(
+            "After >= 64 steady frames with >50% CPU RAM release, late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps all build rigs and GPU models with 0 rig errors and 0 residency failures",
+            (true, true, true, true, true, 0_u32, 0_u64),
+        ),
+    );
+}
+
+#[test]
+fn web_end_user_late_spawn_summons_and_neutrals_after_blob_release() {
+    let native = super::deterministic_capture::native_harness();
+    let (drp_bytes, pack_dir) = late_spawn_summons_and_neutrals_replay_and_pack(native);
+    let report = gemdota2_testkit::capture::run_end_user_web_late_spawn_check(pack_dir, drp_bytes)
+        .expect("run headless Chromium WebGPU late-spawn P0-1 check");
+
+    let dropped_cpu_ram = report.peak_resident_bytes > 0
+        && report.steady_resident_bytes * 2 < report.peak_resident_bytes;
+    let built_late_actors = report.actors_after >= report.actors_before.saturating_add(4);
+
+    expect(
+        (
+            report.ok,
+            report.error.is_none(),
+            dropped_cpu_ram,
+            built_late_actors,
+            report.rig_errors,
+            report.residency_failures,
+            report.missing,
+        ),
+        Expected::contract(
+            "Headless Chromium WebGPU replay drops >50% CPU RAM after >=64 steady frames and cleanly builds rigs & GPU models for late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps with 0 rig errors and 0 residency failures",
+            (true, true, true, true, 0_u64, 0_u64, 0_u64),
+        ),
+    );
+}

@@ -246,6 +246,7 @@ pub fn sequence_graph(
         return None;
     };
     if raw.is_blob_released() {
+        hydrated.errors.rig = hydrated.errors.rig.saturating_add(1);
         return None;
     }
     let parsed = match heatel::Resource::parse(&raw.bytes)

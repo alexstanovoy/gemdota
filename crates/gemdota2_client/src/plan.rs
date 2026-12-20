@@ -111,133 +111,16 @@ impl CachedShardPlan {
     }
 }
 
-/// Exact `t = 0:00` initial match unit templates derived strictly from `dotaoss_core::map_of`
-/// (heroes, active map structures/objectives, couriers, wards, base lane creeps, Roshan, and
-/// Hero Demo target dummy). Late-spawning variants (neutral camps at 1:00, flagbearers at 2:00,
-/// siege creeps at 5:00, super/mega creeps) remain in `all_planned_templates` and hydrate on demand
-/// without blocking match launch.
-fn initial_spawn_templates_for_map(map_id: MapId, heroes: &[HeroId]) -> BTreeSet<String> {
-    use dotaoss_proto::Team;
-    let mut names = BTreeSet::new();
-    let map = dotaoss_core::map_of(map_id);
-    for &(lane, tier, _) in map.radiant_towers {
-        if let Some(key) = dotaoss_core::tower_key(Team::Radiant, lane, tier) {
-            names.insert(key.to_owned());
-        }
-    }
-    for &(lane, tier, _) in map.dire_towers {
-        if let Some(key) = dotaoss_core::tower_key(Team::Dire, lane, tier) {
-            names.insert(key.to_owned());
-        }
-    }
-    for &(lane, ranged, _) in map.barracks[0] {
-        if let Some(key) = dotaoss_core::barracks_key(Team::Radiant, lane, ranged) {
-            names.insert(key.to_owned());
-        }
-    }
-    for &(lane, ranged, _) in map.barracks[1] {
-        if let Some(key) = dotaoss_core::barracks_key(Team::Dire, lane, ranged) {
-            names.insert(key.to_owned());
-        }
-    }
-    let insert_teams = |out: &mut BTreeSet<String>, def: &dotaoss_core::UnitDef, teams: &[Team]| {
-        for &team in teams {
-            if let Some(key) = dotaoss_core::template_key(def, team) {
-                out.insert(key.to_owned());
-            }
-        }
-    };
-    if map.ancients[0].is_some() {
-        insert_teams(&mut names, &dotaoss_core::RADIANT_ANCIENT, &[Team::Radiant]);
-    }
-    if map.ancients[1].is_some() {
-        insert_teams(&mut names, &dotaoss_core::DIRE_ANCIENT, &[Team::Dire]);
-    }
-    insert_teams(&mut names, &dotaoss_core::FOUNTAIN, &[Team::Radiant]);
-    insert_teams(&mut names, &dotaoss_core::DIRE_FOUNTAIN, &[Team::Dire]);
-    if !map.fillers[0].is_empty() {
-        insert_teams(&mut names, &dotaoss_core::FILLER, &[Team::Radiant]);
-    }
-    if !map.fillers[1].is_empty() {
-        insert_teams(&mut names, &dotaoss_core::FILLER, &[Team::Dire]);
-    }
-    let both_sides = [Team::Radiant, Team::Dire];
-    if map.lanes > 0 {
-        for def in [&dotaoss_core::MELEE_CREEP, &dotaoss_core::RANGED_CREEP] {
-            insert_teams(&mut names, def, &both_sides);
-        }
-    }
-    for lair in map.lairs {
-        names.insert(lair.neutral.neutral().unit.to_owned());
-    }
-    if !map.outposts.is_empty() {
-        insert_teams(
-            &mut names,
-            &dotaoss_core::OUTPOST,
-            &[Team::Radiant, Team::Dire, Team::Neutral],
-        );
-    }
-    if !map.watchers.is_empty() {
-        insert_teams(
-            &mut names,
-            &dotaoss_core::WATCHER,
-            &[Team::Radiant, Team::Dire, Team::Neutral],
-        );
-    }
-    if !map.shrines.is_empty() {
-        insert_teams(
-            &mut names,
-            &dotaoss_core::SHRINE,
-            &[Team::Radiant, Team::Dire, Team::Neutral],
-        );
-    }
-    if !map.lotus_pools.is_empty() {
-        insert_teams(&mut names, &dotaoss_core::LOTUS_POOL, &[Team::Neutral]);
-    }
-    if !map.twin_gates.is_empty() {
-        insert_teams(&mut names, &dotaoss_core::TWIN_GATE, &[Team::Neutral]);
-    }
-    for def in [
-        &dotaoss_core::COURIER,
-        &dotaoss_core::OBSERVER_WARD,
-        &dotaoss_core::SENTRY_WARD,
-    ] {
-        insert_teams(&mut names, def, &both_sides);
-    }
-    if map_id == dotaoss_core::DEMO_ID {
-        insert_teams(
-            &mut names,
-            &dotaoss_core::TARGET_DUMMY,
-            &[Team::Dire, Team::Neutral],
-        );
-    }
-    for &hero in heroes {
-        if let Some(def) = dotaoss_core::hero_def(hero) {
-            names.insert(def.key.to_owned());
-        }
-    }
-    names
-}
-
-/// Derive the spawnable template keys for `map_id` and picked `heroes` directly from the
+/// Derive every spawnable template key for `map_id` and picked `heroes` directly from the
 /// cooked manifest (`pack.map_buckets(map_id)` ∩ `pack.unit_buckets(name)`), eliminating
 /// runtime duplication of the cooker's unit enumeration.
-///
-/// Returns `(blocking_templates, all_planned_templates)`:
-/// - `blocking_templates` holds `t = 0:00` spawned unit templates (heroes, active map structures,
-///   base lane creeps, couriers, wards, Roshan, Demo dummy) so late-spawning creeps/neutrals never
-///   stall match launch.
-/// - `all_planned_templates` covers every spawnable template on the map so reactive template
-///   accounting stays exact when neutral camps or late creeps spawn later.
 pub(crate) fn planned_templates_for_map(
     pack: &Pack,
     boot_desc: Option<&BootDescriptor>,
     map_id: MapId,
     heroes: &[HeroId],
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut blocking = BTreeSet::new();
+) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
-    let initial_spawn = initial_spawn_templates_for_map(map_id, heroes);
     let map_buckets = pack.map_buckets(map_id.0);
     let mut root_buckets = Vec::new();
     root_buckets.extend_from_slice(pack.plan_buckets(Screen::Boot));
@@ -251,16 +134,10 @@ pub(crate) fn planned_templates_for_map(
         .into_iter()
         .map(|r| r.bucket())
         .collect();
-    let is_neutral_bucket = |bid: BucketId| {
-        pack.buckets()
-            .get(bid.index())
-            .is_some_and(|b| b.role == gemdota2_assets::BucketRole::UnitsNeutrals)
-    };
     if let Some(desc) = boot_desc {
         if map_buckets.is_empty() {
             // Minimal synthetic pack without cooked maps: prewarm all declared appearances.
             for app in &desc.appearances {
-                blocking.insert(app.name.clone());
                 all.insert(app.name.clone());
             }
         } else {
@@ -268,22 +145,16 @@ pub(crate) fn planned_templates_for_map(
                 let unit_bids = pack.unit_buckets(TemplateId::named(&app.name));
                 if !unit_bids.is_empty() && unit_bids.iter().all(|b| covered_buckets.contains(b)) {
                     all.insert(app.name.clone());
-                    if initial_spawn.contains(&app.name)
-                        && !unit_bids.iter().any(|&b| is_neutral_bucket(b))
-                    {
-                        blocking.insert(app.name.clone());
-                    }
                 }
             }
         }
     }
     for &hero in heroes {
         if let Some(def) = dotaoss_core::hero_def(hero) {
-            blocking.insert(def.key.to_owned());
             all.insert(def.key.to_owned());
         }
     }
-    (blocking, all)
+    all
 }
 
 pub(crate) struct PlanInputs<'a> {

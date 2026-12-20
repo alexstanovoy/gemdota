@@ -587,12 +587,6 @@ impl Client {
             .map(gemdota2_assets::Assets::census)
     }
 
-    /// Configure the bounded CPU residency budget (bytes) enforced by LRU eviction across
-    /// screen transitions (default: 256 MiB).
-    pub fn set_cpu_residency_budget(&mut self, max_bytes: u64) {
-        self.cpu_residency_budget = max_bytes;
-    }
-
     /// Drain evicted [`gemdota2_assets::BucketId`]s so native/web hosts reset them in `Loader`
     /// via `Loader::mark_evicted` before the next `sync_wants`.
     pub fn take_evicted_buckets(&mut self) -> Vec<gemdota2_assets::BucketId> {
@@ -605,14 +599,32 @@ impl Client {
         std::mem::take(&mut self.pending_cache_drops)
     }
 
-    /// Release GPU/rig bulk arenas (`Texture`, `WorldChunk`, `Model`, `SourceModel`) for
-    /// uploaded buckets, returning freed CPU RAM bytes.
-    pub fn release_uploaded_blobs(
+    /// Iterate every [`gemdota2_assets::SourceModel`] link whose [`SequenceGraph`] is already
+    /// hydrated and cached in CPU memory (safe for per-entry CPU source blob release).
+    pub fn cached_sequence_graph_sources(
+        &self,
+    ) -> impl Iterator<Item = gemdota2_assets::Link<gemdota2_assets::SourceModel>> + '_ {
+        self.hydrated
+            .sequence_graphs
+            .iter()
+            .filter_map(|(&link, graph)| graph.is_some().then_some(link))
+    }
+
+    /// Count of hydrated `SequenceGraph`s (used as a cheap steady-frame watermark).
+    #[must_use]
+    pub fn cached_sequence_graph_count(&self) -> usize {
+        self.hydrated.sequence_graphs.len()
+    }
+
+    /// Release GPU/rig bulk payloads strictly for individual consumed pack entry slots whose
+    /// GPU upload or rig decode has completed, returning freed CPU RAM bytes.
+    pub fn release_consumed_blobs(
         &mut self,
         at: Instant,
-        buckets: Vec<gemdota2_assets::BucketId>,
+        consumed_slots: Vec<usize>,
+        touched_buckets: Vec<gemdota2_assets::BucketId>,
     ) -> u64 {
-        if buckets.is_empty() {
+        if consumed_slots.is_empty() {
             return 0;
         }
         let before = self
@@ -624,15 +636,14 @@ impl Client {
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let terrain = &self.terrain;
-        let tracked = buckets.clone();
         if self
             .session
-            .asset_with(at, AssetEvent::ReleaseBlobs(buckets), |ctx| {
+            .asset_with(at, AssetEvent::ReleaseBlobs(consumed_slots), |ctx| {
                 observe_tick(audio, effects, terrain, &ctx);
             })
             .is_ok()
         {
-            self.pending_cache_drops.extend(tracked);
+            self.pending_cache_drops.extend(touched_buckets);
         }
         let after = self
             .session
@@ -756,9 +767,13 @@ impl Client {
 
     /// Evict blob-released match/map/unit/hero buckets when leaving a match or switching maps
     /// so re-entry cleanly streams fresh CPU vertex/texture/rig blobs with zero pop-in.
-    pub fn evict_blob_released_match_buckets(
+    /// Evict `Ready` buckets whose CPU GPU/rig blobs were already released (`include_all = true`
+    /// on GPU device loss so UI/Menu/Scene buckets re-upload cleanly; `false` on match leave so
+    /// persistent GPU-resident Menu/Scene assets stay hot).
+    pub fn evict_blob_released_buckets(
         &mut self,
         at: Instant,
+        include_all: bool,
     ) -> Vec<gemdota2_assets::BucketId> {
         let to_evict = {
             let app = self.session.app();
@@ -770,20 +785,21 @@ impl Client {
                 .enumerate()
                 .filter_map(|(i, spec)| {
                     let bid = gemdota2_assets::BucketId(i as u16);
-                    let is_match_role = matches!(
-                        spec.role,
-                        gemdota2_assets::BucketRole::MatchCore
-                            | gemdota2_assets::BucketRole::MapCommon
-                            | gemdota2_assets::BucketRole::MapDemo
-                            | gemdota2_assets::BucketRole::MapDota
-                            | gemdota2_assets::BucketRole::UnitsCommon
-                            | gemdota2_assets::BucketRole::UnitsLane
-                            | gemdota2_assets::BucketRole::UnitsNeutrals
-                            | gemdota2_assets::BucketRole::UnitsRoshan
-                            | gemdota2_assets::BucketRole::UnitsExtras
-                            | gemdota2_assets::BucketRole::Hero
-                    );
-                    (is_match_role && assets.is_bucket_blob_released(bid)).then_some(bid)
+                    let eligible = include_all
+                        || matches!(
+                            spec.role,
+                            gemdota2_assets::BucketRole::MatchCore
+                                | gemdota2_assets::BucketRole::MapCommon
+                                | gemdota2_assets::BucketRole::MapDemo
+                                | gemdota2_assets::BucketRole::MapDota
+                                | gemdota2_assets::BucketRole::UnitsCommon
+                                | gemdota2_assets::BucketRole::UnitsLane
+                                | gemdota2_assets::BucketRole::UnitsNeutrals
+                                | gemdota2_assets::BucketRole::UnitsRoshan
+                                | gemdota2_assets::BucketRole::UnitsExtras
+                                | gemdota2_assets::BucketRole::Hero
+                        );
+                    (eligible && assets.is_bucket_blob_released(bid)).then_some(bid)
                 })
                 .collect()
         };

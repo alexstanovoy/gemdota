@@ -226,6 +226,16 @@ impl Texture {
         self.data.clear()
     }
 
+    pub(crate) fn has_unreleased_blob(&self) -> bool {
+        !self.data.is_empty()
+    }
+
+    pub(crate) fn collect_bulk<'a>(&'a mut self, out: &mut Vec<&'a mut BulkBytes>) {
+        if !self.data.is_empty() {
+            out.push(&mut self.data);
+        }
+    }
+
     fn layout(&self, level: usize) -> (usize, usize) {
         let [x, y] = self
             .storage()

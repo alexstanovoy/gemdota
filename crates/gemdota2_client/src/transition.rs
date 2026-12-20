@@ -46,6 +46,7 @@ pub(crate) struct PendingLocalMatch {
     pub templates_planned: bool,
     pub rigs_prewarmed: bool,
     pub prepared_local: Option<gemdota2_feed::PreparedLocalMatch>,
+    pub prepared_local_failed: bool,
 }
 
 impl Client {
@@ -96,8 +97,15 @@ impl Client {
             return self.commit_local_match(at, at, cfg, None);
         };
         let boot_desc = self.session.app().boot_descriptor();
-        let (planned_templates, all_planned_templates) =
-            plan::planned_templates_for_map(pack, boot_desc, map, &heroes);
+        let all_planned_templates = plan::planned_templates_for_map(pack, boot_desc, map, &heroes);
+        let planned_templates = if pack.map_buckets(map.0).is_empty() {
+            all_planned_templates.clone()
+        } else {
+            heroes
+                .iter()
+                .filter_map(|&h| dotaoss_core::hero_def(h).map(|d| d.key.to_owned()))
+                .collect()
+        };
         let target_buckets: Vec<gemdota2_assets::BucketId> = {
             let mut seeds = Vec::new();
             seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::MatchCore));
@@ -127,9 +135,10 @@ impl Client {
             since: at,
             planned_templates,
             all_planned_templates,
-            templates_planned: boot_desc.is_some(),
+            templates_planned: false,
             rigs_prewarmed: false,
             prepared_local: None,
+            prepared_local_failed: false,
         });
         if !released_targets.is_empty() {
             let _ = self.evict_buckets(at, released_targets);
@@ -170,10 +179,12 @@ impl Client {
     pub fn prewarm_transition_rigs(&mut self, max_rigs: usize) -> bool {
         if let Some(pending) = &mut self.pending_transition
             && pending.prepared_local.is_none()
-            && let Ok(prepared) =
-                gemdota2_feed::PreparedLocalMatch::build(pending.cfg.clone(), pending.since)
+            && !pending.prepared_local_failed
         {
-            pending.prepared_local = Some(prepared);
+            match gemdota2_feed::PreparedLocalMatch::build(pending.cfg.clone(), pending.since) {
+                Ok(prepared) => pending.prepared_local = Some(prepared),
+                Err(_) => pending.prepared_local_failed = true,
+            }
         }
         if let Some(pending) = &mut self.pending_transition
             && !pending.templates_planned
@@ -181,8 +192,33 @@ impl Client {
             && let Some(boot) = self.session.app().boot_descriptor()
         {
             let heroes = pending.cfg.all_heroes();
-            let (blocking, all) =
-                plan::planned_templates_for_map(pack, Some(boot), pending.cfg.map, &heroes);
+            let all = plan::planned_templates_for_map(pack, Some(boot), pending.cfg.map, &heroes);
+            let blocking = if pack.map_buckets(pending.cfg.map.0).is_empty() {
+                all.clone()
+            } else if let Some(prepared) = &pending.prepared_local {
+                let mut initial = prepared.initial_spawn_templates();
+                for &h in &heroes {
+                    if let Some(def) = dotaoss_core::hero_def(h) {
+                        initial.insert(def.key.to_owned());
+                    }
+                }
+                initial
+                    .into_iter()
+                    .filter(|name| {
+                        all.contains(name)
+                            && !pack
+                                .unit_buckets(gemdota2_assets::TemplateId::named(name))
+                                .iter()
+                                .any(|b| {
+                                    pack.buckets().get(b.index()).is_some_and(|spec| {
+                                        spec.role == gemdota2_assets::BucketRole::UnitsNeutrals
+                                    })
+                                })
+                    })
+                    .collect()
+            } else {
+                all.clone()
+            };
             pending.planned_templates = blocking;
             pending.all_planned_templates = all;
             pending.templates_planned = true;

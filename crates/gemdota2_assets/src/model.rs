@@ -184,6 +184,12 @@ impl Positions {
             Self::Wide(v) => v.clear(),
         }
     }
+    pub(crate) fn bulk_mut(&mut self) -> &mut crate::aligned::BulkBytes {
+        match self {
+            Self::Compact(v) => v.bulk_mut(),
+            Self::Wide(v) => v.bulk_mut(),
+        }
+    }
     pub fn get(&self, index: usize) -> Option<[i64; 3]> {
         match self {
             Self::Compact(v) => v.get(index).map(|v| v.map(i64::from)),
@@ -279,13 +285,47 @@ impl Model {
             .sum()
     }
 
-    /// Whether this model's GPU vertex/index bulk buffers have been released after upload.
-    #[must_use]
-    pub fn is_blob_released(&self) -> bool {
+    pub(crate) fn has_unreleased_blob(&self) -> bool {
         self.meshes.iter().any(|mesh| {
-            mesh.buffers.iter().any(|vb| vb.positions.is_empty())
-                || mesh.primitives.iter().any(|p| p.indices.is_empty())
+            mesh.buffers.iter().any(|vb| {
+                !vb.positions.is_empty()
+                    || !vb.normals.is_empty()
+                    || !vb.tangents.is_empty()
+                    || !vb.skin.is_empty()
+                    || !vb.secondary.is_empty()
+                    || vb.attributes.iter().any(|a| !a.values.is_empty())
+            }) || mesh.primitives.iter().any(|p| !p.indices.is_empty())
         })
+    }
+
+    pub(crate) fn collect_bulk<'a>(&'a mut self, out: &mut Vec<&'a mut crate::aligned::BulkBytes>) {
+        for mesh in &mut self.meshes {
+            for vb in &mut mesh.buffers {
+                for slice in [
+                    vb.positions.bulk_mut(),
+                    vb.normals.bulk_mut(),
+                    vb.tangents.bulk_mut(),
+                    vb.skin.bulk_mut(),
+                    vb.secondary.bulk_mut(),
+                ] {
+                    if !slice.is_empty() {
+                        out.push(slice);
+                    }
+                }
+                for attr in &mut vb.attributes {
+                    let s = attr.values.bulk_mut();
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
+                }
+            }
+            for prim in &mut mesh.primitives {
+                let s = prim.indices.bulk_mut();
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+        }
     }
 
     /// Release CPU vertex and index bulk spans across all meshes while preserving bones,

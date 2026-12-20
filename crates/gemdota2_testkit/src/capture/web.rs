@@ -1295,6 +1295,120 @@ pub struct EndUserWebLifecycleReport {
     pub residency_failures: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct EndUserWebLateSpawnReport {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub peak_resident_bytes: u64,
+    pub steady_resident_bytes: u64,
+    pub actors_before: u64,
+    pub actors_after: u64,
+    pub rig_errors: u64,
+    pub residency_failures: u64,
+    pub missing: u64,
+}
+
+const E2E_LATE_SPAWN_HTML: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>P4 Late Spawn</title></head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+import init, { WebClient } from "/pkg/gemdota2_web.js";
+import { loadWebPack } from "/client.js";
+
+const toMicros = (ms) => BigInt(Math.max(0, Math.round(ms * 1000)));
+const report = async (payload) => {
+    await fetch("/e2e_notice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visible: true, text: JSON.stringify(payload) }),
+    });
+};
+
+(async () => {
+    try {
+        await init();
+        const drpResp = await fetch("/replay.drp");
+        if (!drpResp.ok) throw new Error(`replay HTTP ${drpResp.status}`);
+        const drpBytes = new Uint8Array(await drpResp.arrayBuffer());
+
+        const canvas = document.getElementById("c");
+        const sim = { ms: 0 };
+        const client = WebClient.open_recording(drpBytes, 0n, "spectator");
+        await client.attach_canvas(canvas);
+        client.resize(1280, 720);
+        const loader = await loadWebPack(client, "/pack", null, 4, { transcodeLz4: true });
+
+        let peakBytes = 0;
+        let ready = false;
+        for (let i = 0; i < 1200; i++) {
+            loader.pumpNeeded(true);
+            sim.ms += 16;
+            client.present(toMicros(sim.ms));
+            const st = JSON.parse(client.pack_status());
+            if (st.resident_bytes > peakBytes) peakBytes = st.resident_bytes;
+            if (client.is_screen_ready() && client.phase() === "Playing" && st.blocking_pending === 0) {
+                ready = true;
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 4));
+        }
+        if (!ready) throw new Error(`replay never became ready: ${client.pack_status()}`);
+
+        // Run >= 64 steady frames before tick 105 (3.5s) to trigger per-entry blob release.
+        for (let i = 0; i < 64; i++) {
+            loader.pumpNeeded(true);
+            sim.ms += 16;
+            client.present(toMicros(sim.ms));
+            const st = JSON.parse(client.pack_status());
+            if (st.resident_bytes > peakBytes) peakBytes = st.resident_bytes;
+            await new Promise((r) => setTimeout(r, 2));
+        }
+        const steady = JSON.parse(client.pack_status());
+        const actorsBefore = steady.actors;
+
+        // Play past Lycan wolves + Beastmaster boar casts and the 1:00 neutral camp spawn.
+        for (let step = 0; step < 180; step++) {
+            loader.pumpNeeded(true);
+            sim.ms += step < 40 ? 100 : 500;
+            client.present(toMicros(sim.ms));
+            if (step % 8 === 0) await new Promise((r) => setTimeout(r, 4));
+        }
+        for (let i = 0; i < 32; i++) {
+            loader.pumpNeeded(true);
+            sim.ms += 16;
+            client.present(toMicros(sim.ms));
+            await new Promise((r) => setTimeout(r, 4));
+        }
+        const finalSt = JSON.parse(client.pack_status());
+        loader.close();
+
+        await report({
+            ok: true,
+            error: null,
+            peak_resident_bytes: peakBytes,
+            steady_resident_bytes: steady.resident_bytes,
+            actors_before: actorsBefore,
+            actors_after: finalSt.actors,
+            rig_errors: finalSt.rig_errors,
+            residency_failures: finalSt.residency_failures,
+            missing: finalSt.missing,
+        });
+    } catch (err) {
+        await report({
+            ok: false,
+            error: String(err && err.stack ? err.stack : err),
+            peak_resident_bytes: 0,
+            steady_resident_bytes: 0,
+            actors_before: 0,
+            actors_after: 0,
+            rig_errors: 999,
+            residency_failures: 999,
+            missing: 999,
+        });
+    }
+})();
+</script></body></html>"#;
+
 const E2E_LIFECYCLE_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>P4 Lifecycle</title></head>
 <body><canvas id="c" width="1280" height="720"></canvas>
@@ -1458,12 +1572,14 @@ enum EndUserFaultMode {
     BrokenWorker404,
     CrossOriginReject,
     LifecycleCycle,
+    LateSpawnReplay,
 }
 
 struct EndUserServerState {
     pack_dir: PathBuf,
     pkg_dir: PathBuf,
     menu_blob_rel: String,
+    replay_bytes: Vec<u8>,
     mode: EndUserFaultMode,
     menu_503_hits: AtomicU64,
     worker_404_hits: AtomicU64,
@@ -1559,6 +1675,14 @@ fn handle_end_user_conn(
                     head_only,
                     keep_alive,
                 )?;
+            } else if matches!(state.mode, EndUserFaultMode::LateSpawnReplay) {
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    E2E_LATE_SPAWN_HTML.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
             } else {
                 let observed = INDEX_HTML.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
                 send_bytes(
@@ -1569,6 +1693,14 @@ fn handle_end_user_conn(
                     keep_alive,
                 )?;
             }
+        } else if path == "/replay.drp" && !state.replay_bytes.is_empty() {
+            send_bytes(
+                &mut stream,
+                "application/octet-stream",
+                &state.replay_bytes,
+                head_only,
+                keep_alive,
+            )?;
         } else if path == "/client.js" {
             send_bytes(
                 &mut stream,
@@ -1651,7 +1783,8 @@ fn handle_end_user_conn(
                     }
                     EndUserFaultMode::BrokenWorker404
                     | EndUserFaultMode::CrossOriginReject
-                    | EndUserFaultMode::LifecycleCycle => {}
+                    | EndUserFaultMode::LifecycleCycle
+                    | EndUserFaultMode::LateSpawnReplay => {}
                 }
             }
             let file_path = state.pack_dir.join(rel);
@@ -1689,6 +1822,7 @@ struct EndUserCaseCtx<'a> {
     pack_dir: &'a Path,
     pkg_dir: &'a Path,
     menu_blob_rel: &'a str,
+    replay_bytes: &'a [u8],
 }
 
 struct EndUserCaseResult {
@@ -1711,6 +1845,7 @@ fn run_one_end_user_case(
         pack_dir: ctx.pack_dir.to_path_buf(),
         pkg_dir: ctx.pkg_dir.to_path_buf(),
         menu_blob_rel: ctx.menu_blob_rel.to_owned(),
+        replay_bytes: ctx.replay_bytes.to_vec(),
         mode,
         menu_503_hits: AtomicU64::new(0),
         worker_404_hits: AtomicU64::new(0),
@@ -1816,6 +1951,7 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
         pack_dir,
         pkg_dir: &pkg_dir,
         menu_blob_rel: &menu_blob_rel,
+        replay_bytes: &[],
     };
 
     // Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
@@ -1935,6 +2071,7 @@ pub fn run_end_user_web_lifecycle_check(
         pack_dir,
         pkg_dir: &pkg_dir,
         menu_blob_rel: "",
+        replay_bytes: &[],
     };
     let result = run_one_end_user_case(
         &ctx,
@@ -1948,4 +2085,35 @@ pub fn run_end_user_web_lifecycle_check(
     })?;
     serde_json::from_str::<EndUserWebLifecycleReport>(raw_json)
         .map_err(|e| CaptureError::Web(format!("parse lifecycle report ({raw_json}): {e}")))
+}
+
+/// Run real headless Chromium WebGPU late-spawn verification after >= 64 steady frames of
+/// per-entry consumed blob release: plays a recorded Lycan + Beastmaster + 1:00 neutral spawn
+/// `.drp` replay and proves summons and neutrals build rigs cleanly with 0 rig errors and
+/// 0 residency failures.
+pub fn run_end_user_web_late_spawn_check(
+    pack_dir: &Path,
+    replay_bytes: &[u8],
+) -> Result<EndUserWebLateSpawnReport, CaptureError> {
+    let chromium = find_chromium()?;
+    let pkg_dir = resolve_web_pkg()?;
+    let ctx = EndUserCaseCtx {
+        chromium: &chromium,
+        pack_dir,
+        pkg_dir: &pkg_dir,
+        menu_blob_rel: "",
+        replay_bytes,
+    };
+    let result = run_one_end_user_case(
+        &ctx,
+        EndUserFaultMode::LateSpawnReplay,
+        "",
+        Duration::from_secs(90),
+        |evs, _, _| !evs.is_empty(),
+    )?;
+    let (_, raw_json) = result.events.last().ok_or_else(|| {
+        CaptureError::Web("headless Chromium late-spawn check timed out without reporting".into())
+    })?;
+    serde_json::from_str::<EndUserWebLateSpawnReport>(raw_json)
+        .map_err(|e| CaptureError::Web(format!("parse late-spawn report ({raw_json}): {e}")))
 }

@@ -679,6 +679,10 @@ impl Resident {
         self.cube_index.get(&key).copied()
     }
 
+    pub(crate) fn cube_page_count(&self) -> usize {
+        self.cube_index.len()
+    }
+
     #[must_use]
     pub fn model_id(&self, key: ResidencyKey) -> Option<ModelId> {
         self.model_index.get(&key).copied()

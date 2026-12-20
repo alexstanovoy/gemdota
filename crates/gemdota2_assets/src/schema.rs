@@ -299,6 +299,17 @@ macro_rules! assets {
                 Ok((page, heap_bytes))
             }
 
+            /// Whether this page still retains an unreleased GPU/rig bulk payload.
+            pub(crate) fn has_unreleased_gpu_blob(&self) -> bool {
+                match self {
+                    Self::Texture(v) => v.has_unreleased_blob(),
+                    Self::WorldChunk(v) => v.has_unreleased_blob(),
+                    Self::Model(v) => v.has_unreleased_blob(),
+                    Self::SourceModel(v) => !v.bytes.is_empty(),
+                    _ => false,
+                }
+            }
+
             /// Clear large GPU/rig bulk payloads (`Texture`, `WorldChunk`, `Model`, `SourceModel`)
             /// while keeping metadata, audio, particles, and Panorama payloads intact.
             pub(crate) fn release_gpu_blobs(&mut self) -> usize {
@@ -311,10 +322,19 @@ macro_rules! assets {
                 }
             }
 
-            /// Collect mutable references to retained non-GPU [`BulkBytes`] spans so a bucket
-            /// can compact them into a fresh tiny [`AlignedBuf`] and free the original multi-MiB arena.
+            /// Collect mutable references to all retained [`BulkBytes`] spans (both non-GPU
+            /// assets and any still-unconsumed GPU/rig assets) so a bucket can compact them into
+            /// a fresh tiny [`AlignedBuf`] and free the original multi-MiB arena immediately.
             pub(crate) fn collect_retained_bulk<'a>(&'a mut self, out: &mut Vec<&'a mut BulkBytes>) {
                 match self {
+                    Self::Texture(v) => v.collect_bulk(out),
+                    Self::WorldChunk(v) => v.collect_bulk(out),
+                    Self::Model(v) => v.collect_bulk(out),
+                    Self::SourceModel(v) => {
+                        if !v.bytes.is_empty() {
+                            out.push(&mut v.bytes);
+                        }
+                    }
                     Self::SourceParticle(v) => out.push(&mut v.bytes),
                     Self::SourceSound(v) => out.push(&mut v.bytes),
                     Self::SourcePanorama(v) => out.push(&mut v.bytes),
@@ -356,15 +376,6 @@ macro_rules! sources {
                 if self.bytes.is_empty() { return Err(Error::Invalid(stringify!($ty))); }
                 Ok(Vec::new())
             }
-            /// Whether this opaque source blob has been released after CPU hydration.
-            #[must_use]
-            pub const fn is_blob_released(&self) -> bool {
-                self.bytes.is_empty()
-            }
-            /// Release the backing bulk bytes.
-            pub fn release_blobs(&mut self) -> usize {
-                self.bytes.clear()
-            }
         })+
     }
 }
@@ -377,6 +388,19 @@ sources!(
     SourceMap,
     SoundBank
 );
+
+impl SourceModel {
+    /// Whether this source model's CPU bytes have been released after rig/graph hydration.
+    #[must_use]
+    pub const fn is_blob_released(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Release the backing bulk bytes.
+    pub fn release_blobs(&mut self) -> usize {
+        self.bytes.clear()
+    }
+}
 
 assets! {
     SourceModel = 1 => bulk,

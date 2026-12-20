@@ -164,6 +164,18 @@ impl PreparedLocalMatch {
             step_period_ns,
         })
     }
+
+    /// Exact authoritative `t = 0` unit template keys spawned by `dotaoss_world` for this match.
+    #[must_use]
+    pub fn initial_spawn_templates(&self) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for unit in &self.local.full_view().units {
+            if let Some(key) = unit.template.and_then(|t| t.key()) {
+                names.insert(key.to_owned());
+            }
+        }
+        names
+    }
 }
 
 pub(crate) struct LocalSession {

@@ -867,10 +867,7 @@ fn precheck_remaining_world_budget(
                 && let Some(tk) = pack.key(tlink)
                 && let AssetState::Ready(tex) = assets.get(tk)
             {
-                let mut buf = [0u8; 48];
-                buf[..32].copy_from_slice(&graph);
-                buf[32..].copy_from_slice(&tlink.digest());
-                let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
+                let key = crate::material::env_texture_residency_key(graph, tlink);
                 if !renderer.has_page(key) {
                     needed_payload = needed_payload.saturating_add(tex.data().len() as u64);
                 }
@@ -888,10 +885,7 @@ fn precheck_remaining_world_budget(
             && let Some(sk) = pack.key(sky_link)
             && let AssetState::Ready(tex) = assets.get(sk)
         {
-            let mut buf = [0u8; 48];
-            buf[..32].copy_from_slice(&graph);
-            buf[32..].copy_from_slice(&sky_link.digest());
-            let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
+            let key = crate::material::sky_cube_residency_key(graph, sky_link);
             if !renderer.has_cube_page(key) {
                 needed_payload = needed_payload.saturating_add(tex.data().len() as u64);
             }
@@ -1060,10 +1054,7 @@ fn admit_world_environment(
         let Some(link) = link else {
             return Ok(None);
         };
-        let mut buf = [0u8; 48];
-        buf[..32].copy_from_slice(&graph);
-        buf[32..].copy_from_slice(&link.digest());
-        let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
+        let key = crate::material::env_texture_residency_key(graph, link);
         if let Some(&existing) = r.resident_pages().get(&key) {
             return Ok(Some(existing));
         }
@@ -1094,10 +1085,7 @@ fn admit_world_environment(
     }
     if let Some(sky_link) = world.sky {
         if let Ok(page) = cube_texture_page(pack, assets, sky_link) {
-            let mut buf = [0u8; 48];
-            buf[..32].copy_from_slice(&graph);
-            buf[32..].copy_from_slice(&sky_link.digest());
-            let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
+            let key = crate::material::sky_cube_residency_key(graph, sky_link);
             renderer.set_world_sky_cubemap(Some(key), &page)?;
         } else {
             cursor.stats.dropped_env_assets += 1;

@@ -709,8 +709,9 @@ impl WebClient {
         let blocking_pending = self.presenter.desired_shard_requests().len();
         let resident_bytes = stats.census.resident_bytes;
         let gpu_bytes = self.presenter.gpu_resident_bytes();
+        let rig_errors = stats.errors.rig;
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
@@ -724,6 +725,7 @@ impl WebClient {
             stats.particle_defs,
             rebuilds,
             residency_failures,
+            rig_errors,
             resident_bytes,
             gpu_bytes,
             boot_error_json,

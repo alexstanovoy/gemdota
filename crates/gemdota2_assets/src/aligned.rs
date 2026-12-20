@@ -549,8 +549,7 @@ impl fmt::Debug for BulkBytes {
 /// Zero-copy 16-byte-aligned typed `Pod` slice backed by a decoded bundle's [`AlignedBuf`].
 #[derive(Clone)]
 pub struct BulkSlice<T: bytemuck::Pod> {
-    buf: AlignedBuf,
-    span: ByteSpan,
+    inner: BulkBytes,
     _marker: PhantomData<[T]>,
 }
 
@@ -558,8 +557,7 @@ impl<T: bytemuck::Pod> BulkSlice<T> {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            buf: AlignedBuf::empty(),
-            span: ByteSpan { offset: 0, len: 0 },
+            inner: BulkBytes::empty(),
             _marker: PhantomData,
         }
     }
@@ -567,10 +565,8 @@ impl<T: bytemuck::Pod> BulkSlice<T> {
     #[must_use]
     pub fn from_slice(values: &[T]) -> Self {
         let bytes = bytemuck::cast_slice(values);
-        let len = u32::try_from(bytes.len()).expect("bulk slice byte length fits u32");
         Self {
-            buf: AlignedBuf::from_bytes(bytes),
-            span: ByteSpan { offset: 0, len },
+            inner: BulkBytes::from_bytes(bytes),
             _marker: PhantomData,
         }
     }
@@ -578,30 +574,28 @@ impl<T: bytemuck::Pod> BulkSlice<T> {
     pub fn from_aligned(buf: AlignedBuf, span: ByteSpan) -> Result<Self> {
         let _ = buf.cast_slice::<T>(span)?;
         Ok(Self {
-            buf,
-            span,
+            inner: BulkBytes { buf, span },
             _marker: PhantomData,
         })
     }
 
     #[must_use]
     pub fn as_slice(&self) -> &[T] {
-        if self.span.len == 0 {
+        let bytes = self.inner.as_slice();
+        if bytes.is_empty() {
             return &[];
         }
-        let start = self.span.offset as usize;
-        let end = start + self.span.len as usize;
-        bytemuck::cast_slice(&self.buf.as_bytes()[start..end])
+        bytemuck::cast_slice(bytes)
     }
 
     #[must_use]
     pub const fn byte_len(&self) -> usize {
-        self.span.len as usize
+        self.inner.len()
     }
 
     #[must_use]
     pub const fn len(&self) -> usize {
-        match (self.span.len as usize).checked_div(size_of::<T>()) {
+        match self.inner.len().checked_div(size_of::<T>()) {
             Some(n) => n,
             None => 0,
         }
@@ -609,15 +603,16 @@ impl<T: bytemuck::Pod> BulkSlice<T> {
 
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.span.len == 0
+        self.inner.is_empty()
     }
 
     /// Drop the reference to the backing [`AlignedBuf`] and return the previous span byte length.
     pub fn clear(&mut self) -> usize {
-        let len = self.span.len as usize;
-        self.buf = AlignedBuf::empty();
-        self.span = ByteSpan { offset: 0, len: 0 };
-        len
+        self.inner.clear()
+    }
+
+    pub(crate) fn bulk_mut(&mut self) -> &mut BulkBytes {
+        &mut self.inner
     }
 }
 

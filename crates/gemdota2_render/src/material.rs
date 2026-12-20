@@ -80,11 +80,31 @@ enum Input<'a> {
     Solid([u8; 4]),
 }
 
-pub(crate) fn pack_texture_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+pub(crate) fn pack_tagged_residency_key(
+    tag: &[u8],
+    graph: [u8; 32],
+    link: Link<Texture>,
+) -> ResidencyKey {
     let mut buf = [0u8; 48];
     buf[..32].copy_from_slice(&graph);
     buf[32..].copy_from_slice(&link.digest());
-    ResidencyKey::from_tagged(b"render.pack_tex.", &buf)
+    ResidencyKey::from_tagged(tag, &buf)
+}
+
+pub(crate) fn pack_texture_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+    pack_tagged_residency_key(b"render.pack_tex.", graph, link)
+}
+
+pub(crate) fn pack_cube_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+    pack_tagged_residency_key(b"render.pack_cube.", graph, link)
+}
+
+pub(crate) fn env_texture_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+    pack_tagged_residency_key(b"render.env_tex.", graph, link)
+}
+
+pub(crate) fn sky_cube_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+    pack_tagged_residency_key(b"render.sky_cube.", graph, link)
 }
 
 /// Metadata for a cooked 2D pack texture without concatenating mip payload bytes.
@@ -264,12 +284,7 @@ impl<'a> Surfaces<'a> {
         let graph = self.pack.graph();
         self.cubes
             .iter()
-            .map(|(link, _)| {
-                let mut buf = [0u8; 48];
-                buf[..32].copy_from_slice(&graph);
-                buf[32..].copy_from_slice(&link.digest());
-                crate::ResidencyKey::from_tagged(b"render.pack_cube.", &buf)
-            })
+            .map(|(link, _)| pack_cube_residency_key(graph, *link))
             .collect()
     }
 
