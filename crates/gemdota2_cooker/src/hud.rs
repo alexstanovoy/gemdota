@@ -248,3 +248,64 @@ pub fn cook_keymap(bytes: &[u8]) -> Result<DefaultKeymap> {
     keymap.validate()?;
     Ok(keymap)
 }
+
+/// Merge ordered raw Valve localization tables into one compact sorted binary
+/// `GD2LOC\0\x01` table (stripping `#|gender|#` prefixes identically to `Locale::extend`).
+pub(super) fn cook_locale_table<'a>(
+    tables: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<(Vec<u8>, usize)> {
+    use heatel::keyvalues::{decode_text, ordered_localization_table};
+
+    const COOKED_LOCALE_MAGIC: &[u8; 8] = b"GD2LOC\0\x01";
+    let mut merged: BTreeMap<String, String> = BTreeMap::new();
+    for raw in tables {
+        let decoded = decode_text(raw)?;
+        for (key, mut value) in ordered_localization_table(&decoded) {
+            if let Some((gender, _)) = value.strip_prefix("#|").and_then(|s| s.split_once("|#"))
+                && gender.bytes().all(|c| c.is_ascii_alphabetic())
+            {
+                value.drain(..4 + gender.len());
+            }
+            merged.insert(key, value);
+        }
+    }
+    let count = u32::try_from(merged.len()).map_err(|_| Error::Limit("cooked locale entries"))?;
+    let keys_len: usize = merged.keys().map(String::len).sum();
+    let vals_len: usize = merged.values().map(String::len).sum();
+    let (Ok(keys_len_u32), Ok(vals_len_u32)) =
+        (u32::try_from(keys_len), u32::try_from(vals_len))
+    else {
+        return Err(Error::Limit("cooked locale payload size"));
+    };
+    let write_varint = |mut val: u32, out: &mut Vec<u8>| {
+        loop {
+            let byte = (val & 0x7f) as u8;
+            val >>= 7;
+            if val == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
+        }
+    };
+    let mut out = Vec::with_capacity(20 + merged.len() * 3 + keys_len + vals_len);
+    out.extend_from_slice(COOKED_LOCALE_MAGIC);
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&keys_len_u32.to_le_bytes());
+    out.extend_from_slice(&vals_len_u32.to_le_bytes());
+    for key in merged.keys() {
+        let len = u32::try_from(key.len()).map_err(|_| Error::Limit("cooked locale key"))?;
+        write_varint(len, &mut out);
+    }
+    for val in merged.values() {
+        let len = u32::try_from(val.len()).map_err(|_| Error::Limit("cooked locale val"))?;
+        write_varint(len, &mut out);
+    }
+    for key in merged.keys() {
+        out.extend_from_slice(key.as_bytes());
+    }
+    for val in merged.values() {
+        out.extend_from_slice(val.as_bytes());
+    }
+    Ok((out, merged.len()))
+}

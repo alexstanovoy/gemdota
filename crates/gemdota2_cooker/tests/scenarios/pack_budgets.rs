@@ -240,6 +240,7 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
         "dash_bg".into(),
         ScenePartitionInput {
             name: "dash_bg".into(),
+            dashboard_reachable: true,
             roots: sroots,
         },
     );
@@ -329,7 +330,7 @@ fn g45_real_install_pack_budgets() {
         && let Ok(key_hex) = cook_cache_key_hex(&opts)
     {
         let store_dir = std::path::PathBuf::from(&cache_root)
-            .join("v13-g45")
+            .join("v14-g45")
             .join(&key_hex);
         let ready = store_dir.join(".ready");
         let audit_file = store_dir.join("g45_audit.json");
@@ -356,9 +357,9 @@ fn g45_real_install_pack_budgets() {
             audit.uncovered_lookup_roots = saved_uncovered as usize;
             (pack, audit)
         } else {
-            let report = cook_pack(&opts).expect("cook full 128-hero Pack v13 store");
+            let report = cook_pack(&opts).expect("cook full 128-hero Pack v14 store");
             let tmp_dir = std::path::PathBuf::from(&cache_root)
-                .join("v13-g45")
+                .join("v14-g45")
                 .join(format!(".tmp-{key_hex}-{}", std::process::id()));
             drop(std::fs::remove_dir_all(&tmp_dir));
             if std::fs::create_dir_all(&tmp_dir).is_ok() {
@@ -406,7 +407,7 @@ fn g45_real_install_pack_budgets() {
     let raw = |role: BucketRole| audit.role_raw_bytes.get(&role).copied().unwrap_or(0);
 
     println!(
-        "=== G45 Pack v13 Budgets (buckets={}, entries={}, total_stored={:.2} MiB, total_raw={:.2} MiB) ===",
+        "=== G45 Pack v14 Budgets (buckets={}, entries={}, total_stored={:.2} MiB, total_raw={:.2} MiB) ===",
         pack.bucket_count(),
         pack.entry_count(),
         pack.stored_bytes() as f64 / MIB as f64,
@@ -449,14 +450,22 @@ fn g45_real_install_pack_budgets() {
         "G45: all lookup roots covered"
     );
 
+    // Tightened Wave P4 Content Diet budgets (locking in QOA audio, stripped SourceModel,
+    // collapsed constant textures, and compact binary CookedLocale).
     assert!(
-        stored(BucketRole::Boot) <= 8 * MIB && raw(BucketRole::Boot) <= 24 * MIB,
+        pack.stored_bytes() <= 1450 * MIB && pack.raw_bytes() <= 3050 * MIB,
+        "G45 total pack diet budget exceeded: stored={} raw={}",
+        pack.stored_bytes(),
+        pack.raw_bytes()
+    );
+    assert!(
+        stored(BucketRole::Boot) <= 7 * MIB && raw(BucketRole::Boot) <= 21 * MIB,
         "G45 boot budget exceeded: stored={} raw={}",
         stored(BucketRole::Boot),
         raw(BucketRole::Boot)
     );
     assert!(
-        stored(BucketRole::Menu) <= 24 * MIB && raw(BucketRole::Menu) <= 72 * MIB,
+        stored(BucketRole::Menu) <= 25 * MIB && raw(BucketRole::Menu) <= 72 * MIB,
         "G45 menu budget exceeded: stored={} raw={}",
         stored(BucketRole::Menu),
         raw(BucketRole::Menu)
@@ -475,17 +484,17 @@ fn g45_real_install_pack_budgets() {
         stored(BucketRole::HudIcons)
     );
     assert!(
-        stored(BucketRole::MatchCore) <= 80 * MIB,
+        stored(BucketRole::MatchCore) <= 72 * MIB,
         "G45 match_core budget exceeded: stored={}",
         stored(BucketRole::MatchCore)
     );
     assert!(
-        stored(BucketRole::MapDemo) + stored(BucketRole::MapCommon) <= 80 * MIB,
+        stored(BucketRole::MapDemo) + stored(BucketRole::MapCommon) <= 74 * MIB,
         "G45 map_demo budget exceeded: stored={}",
         stored(BucketRole::MapDemo) + stored(BucketRole::MapCommon)
     );
     assert!(
-        stored(BucketRole::MapDota) + stored(BucketRole::MapCommon) <= 200 * MIB,
+        stored(BucketRole::MapDota) + stored(BucketRole::MapCommon) <= 175 * MIB,
         "G45 map_dota budget exceeded: stored={}",
         stored(BucketRole::MapDota) + stored(BucketRole::MapCommon)
     );
@@ -494,31 +503,31 @@ fn g45_real_install_pack_budgets() {
         + stored(BucketRole::UnitsNeutrals)
         + stored(BucketRole::UnitsRoshan);
     assert!(
-        core_units_stored <= 160 * MIB,
+        core_units_stored <= 130 * MIB,
         "G45 core units budget exceeded: stored={core_units_stored}"
     );
     assert!(
-        stored(BucketRole::UnitsExtras) <= 128 * MIB,
+        stored(BucketRole::UnitsExtras) <= 80 * MIB,
         "G45 units_extras budget exceeded: stored={}",
         stored(BucketRole::UnitsExtras)
     );
     assert!(
-        stored(BucketRole::Scene) <= 200 * MIB,
+        stored(BucketRole::Scene) <= 130 * MIB,
         "G45 scenes total budget exceeded: stored={}",
         stored(BucketRole::Scene)
     );
     assert!(
-        stored(BucketRole::UiExtras) <= 220 * MIB,
+        stored(BucketRole::UiExtras) <= 32 * MIB,
         "G45 ui_extras budget exceeded: stored={}",
         stored(BucketRole::UiExtras)
     );
     assert!(
-        audit.hero_p50_stored <= 12 * MIB,
+        audit.hero_p50_stored <= 6 * MIB,
         "G45 hero p50 stored exceeded: {}",
         audit.hero_p50_stored
     );
     assert!(
-        audit.hero_max_stored <= 96 * MIB && audit.hero_max_raw <= 160 * MIB,
+        audit.hero_max_stored <= 80 * MIB && audit.hero_max_raw <= 150 * MIB,
         "G45 hero max exceeded: stored={} raw={}",
         audit.hero_max_stored,
         audit.hero_max_raw

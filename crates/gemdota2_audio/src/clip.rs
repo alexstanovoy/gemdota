@@ -49,10 +49,14 @@ impl Clip {
         })
     }
 
-    /// Decode the original compiled VSND, honoring the source format and gapless trim.
+    /// Decode either a cooked `GD2AUD\0\x01` QOA container or an original compiled VSND,
+    /// honoring the source format, loop bounds, and lipsync metadata.
     pub fn decode(bytes: &[u8]) -> Result<Self, AudioError> {
         if bytes.len() > MAX_ENCODED_BYTES {
             return Err(AudioError::LimitExceeded("encoded clip too large"));
+        }
+        if crate::qoa::is_cooked_audio(bytes) {
+            return crate::qoa::decode_cooked(bytes);
         }
         let mut budget = Budget::new(64 << 20);
         let sound =
@@ -125,6 +129,10 @@ impl Clip {
         }
         self.looping = Some(range);
         Ok(self)
+    }
+    pub(crate) fn with_lips(mut self, lips: Arc<Lipsync>) -> Self {
+        self.lips = Some(lips);
+        self
     }
     pub fn loop_range(&self) -> Option<Range<u32>> {
         self.looping.clone()

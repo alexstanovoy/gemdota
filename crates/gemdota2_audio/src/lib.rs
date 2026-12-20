@@ -10,6 +10,7 @@ mod time;
 pub use time::{AudioTime, Clock, Rate, Sample, Time};
 
 mod clip;
+pub mod qoa;
 mod stream;
 pub use clip::{Clip, Media};
 

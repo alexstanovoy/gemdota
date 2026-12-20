@@ -504,12 +504,19 @@ impl Plan {
             ),
             Task::Addon(key, ref clip) => writer.insert(key, clip),
             Task::SoundBank(key, ref bank) => writer.insert(key, bank),
-            Task::Sound(key) => writer.insert(
-                key,
-                &SourceSound {
-                    bytes: install.read(&job.path)?.into(),
-                },
-            ),
+            Task::Sound(key) => {
+                let raw = install.read(&job.path)?;
+                let cooked = gemdota2_audio::qoa::transcode_vsnd_wav(&raw)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(raw);
+                writer.insert(
+                    key,
+                    &SourceSound {
+                        bytes: cooked.into(),
+                    },
+                )
+            }
             Task::Particle(key) => writer.insert(
                 key,
                 &SourceParticle {
@@ -523,12 +530,16 @@ impl Plan {
                 },
             ),
             Task::PanoramaBytes(key, ref payload) => writer.insert(key, payload),
-            Task::Original(key) => writer.insert(
-                key,
-                &SourceModel {
-                    bytes: install.read(&job.path)?.into(),
-                },
-            ),
+            Task::Original(key) => {
+                let raw = install.read(&job.path)?;
+                let stripped = super::models::strip_source_model(&raw);
+                writer.insert(
+                    key,
+                    &SourceModel {
+                        bytes: stripped.into(),
+                    },
+                )
+            }
             Task::Model {
                 key,
                 class,

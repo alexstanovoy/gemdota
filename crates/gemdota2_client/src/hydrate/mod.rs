@@ -773,6 +773,7 @@ pub fn build_panorama_shared(
     let saw_pending = Cell::new(false);
     let mut locale = Locale::new("en");
     let mut loc_ready = Vec::new();
+    let mut cooked_loaded = false;
     for path in &desc.locales {
         if let Ok(link) = Link::<SourcePanorama>::panorama_file(path)
             && let Some(key) = pack.key(link)
@@ -780,7 +781,16 @@ pub fn build_panorama_shared(
             match assets.get(key) {
                 AssetState::Pending => return None,
                 AssetState::Missing(_) => continue,
-                AssetState::Ready(_) => loc_ready.push(path.clone()),
+                AssetState::Ready(pano) => {
+                    if path.ends_with(".gd2loc") {
+                        if locale.extend_cooked(pano.bytes.as_slice()).is_err() {
+                            local_errors.locale = local_errors.locale.saturating_add(1);
+                        }
+                        cooked_loaded = true;
+                    } else {
+                        loc_ready.push(path.clone());
+                    }
+                }
             }
         }
     }
@@ -796,6 +806,7 @@ pub fn build_panorama_shared(
         }
         local_errors.locale = local_errors.locale.saturating_add(1);
     }
+    let _ = cooked_loaded;
     if saw_pending.get() {
         return None;
     }

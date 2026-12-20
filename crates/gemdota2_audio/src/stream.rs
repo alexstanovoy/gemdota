@@ -130,6 +130,15 @@ impl Media {
         if bytes.len() > crate::clip::MAX_ENCODED_BYTES {
             return Err(AudioError::LimitExceeded("encoded clip too large"));
         }
+        if crate::qoa::is_cooked_audio(bytes) {
+            let bytes_needed = crate::qoa::header_pcm_bytes(bytes)?;
+            if bytes_needed > (self.limit - self.used) as u64 {
+                return Err(AudioError::BudgetExceeded("resident PCM budget exhausted"));
+            }
+            return self
+                .insert(id, Clip::decode(bytes)?)
+                .map_err(AudioError::InvalidFormat);
+        }
         let sound = Sound::parse(bytes, &mut Budget::new(16 << 20))
             .map_err(|e| AudioError::Resource(e.to_string()))?;
         let bytes_needed = sound

@@ -140,6 +140,13 @@ impl Texture {
     pub fn display(&self) -> [u32; 2] {
         self.display
     }
+    /// Display dimensions clamped to GPU texture storage so 1-block collapsed
+    /// constant textures sample across `[0, 1]` while preserving authored CSS dimensions.
+    #[must_use]
+    pub fn gpu_display(&self) -> [u32; 2] {
+        let storage = self.storage();
+        [self.display[0].min(storage[0]), self.display[1].min(storage[1])]
+    }
     pub fn storage(&self) -> [u32; 2] {
         self.format.storage(self.extent)
     }
@@ -226,16 +233,26 @@ impl Texture {
         {
             return Err(Error::Invalid("texture tier or transfer"));
         }
+        let is_collapsed_solid = self.extent == [self.format.block(), self.format.block()]
+            && self.mip_count == 1
+            && self.layers == 1
+            && !self.cube
+            && !self.volume
+            && self.sequences.is_empty();
+        let display_ok = if is_collapsed_solid {
+            self.display.iter().all(|v| (1..=16384).contains(v))
+        } else {
+            self.display
+                .into_iter()
+                .zip(self.extent)
+                .all(|(d, s)| d > 0 && d <= s)
+        };
         if self.layers == 0
             || self.layers > 2048
             || self.volume && self.cube
             || self.cube && (!self.layers.is_multiple_of(6) || self.extent[0] != self.extent[1])
             || self.extent.iter().any(|v| !(1..=16384).contains(v))
-            || self
-                .display
-                .into_iter()
-                .zip(self.extent)
-                .any(|(d, s)| d == 0 || d > s)
+            || !display_ok
             || self.mip_count == 0
         {
             return Err(Error::Invalid("texture dimensions"));

@@ -33,6 +33,7 @@ pub struct HeroPartitionInput {
 #[derive(Clone, Debug, Default)]
 pub struct ScenePartitionInput {
     pub name: String,
+    pub dashboard_reachable: bool,
     pub roots: BTreeSet<Id>,
 }
 
@@ -1161,6 +1162,15 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
 
     let mut menu_plan_seeds = boot_bids.clone();
     menu_plan_seeds.extend_from_slice(&menu_bids);
+    for scene in &scene_buckets_out {
+        if roots
+            .scenes
+            .get(&scene.name)
+            .is_some_and(|s| s.dashboard_reachable)
+        {
+            menu_plan_seeds.extend_from_slice(&scene.buckets);
+        }
+    }
     push_plan(Screen::Menu, &menu_plan_seeds);
 
     let mut settings_plan_seeds = menu_plan_seeds.clone();

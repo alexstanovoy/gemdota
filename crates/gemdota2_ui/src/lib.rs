@@ -31,7 +31,10 @@ pub use text::{FontId, Fonts, Glyph, Label, Line};
 pub use transform::{Affine, Transform};
 pub use uifont::{PackageFace, UiFontPackage};
 
-pub use dialog::{DialogVar, LocKey, Locale, PlayerText, SpecialValue, TextRun, UiText};
+pub use dialog::{
+    COOKED_LOCALE_MAGIC, CookedLocale, DialogVar, LocKey, Locale, PlayerText, SpecialValue,
+    TextRun, UiText,
+};
 use std::{num::NonZeroU32, sync::Arc};
 
 pub use cascade::PanelPlacement;

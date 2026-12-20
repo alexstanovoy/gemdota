@@ -6,7 +6,7 @@ use super::{
         WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
-    hud::{MapOverview, cook_keymap, cook_shop_catalog},
+    hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
     install::{compiled, mount_digest},
     partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
     world::{read_map_overview, resolve_map_frame},
@@ -697,7 +697,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let (discovered_maps, discovered_particles) =
             discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
         let mut overlaid_scene_vpks = 0usize;
-        for (map_name, _dashboard_reachable) in discovered_maps {
+        for (map_name, dashboard_reachable) in discovered_maps {
             if overlaid_scene_vpks >= 32 {
                 break;
             }
@@ -729,6 +729,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 map_name.clone(),
                 ScenePartitionInput {
                     name: map_name.clone(),
+                    dashboard_reachable,
                     roots: scene_roots,
                 },
             );
@@ -812,25 +813,31 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
 
         // English localization tables (dota VPK + core panorama_english.txt).
+        // English localization tables merged at cook time into one compact sorted binary
+        // `GD2LOC\0\x01` table (replaces 14 raw KV1 `.txt` files for <1 ms boot mount).
         let mut loc_paths: Vec<String> = install
             .entries()
             .filter(|e| e.dir() == "resource/localization" && e.name().ends_with("_english"))
             .map(|e| e.path())
             .collect();
         loc_paths.sort();
-        for path in loc_paths {
-            let link = plan.panorama_file(&path)?;
-            roots.boot.insert(link.id());
-            locales.push(path);
+        let mut raw_locale_tables: Vec<Vec<u8>> = Vec::with_capacity(loc_paths.len() + 1);
+        for path in &loc_paths {
+            raw_locale_tables.push(install.read(path)?);
         }
         let core_pano_loc = core_dir.join("panorama/localization/panorama_english.txt");
         if core_pano_loc.is_file() {
             let logical = "panorama/localization/panorama_english.txt".to_owned();
-            let bytes = fs::read(&core_pano_loc)?;
-            let link = plan.panorama_bytes(&logical, bytes)?;
-            roots.boot.insert(link.id());
-            locales.push(logical.clone());
+            raw_locale_tables.push(fs::read(&core_pano_loc)?);
             digest_files.push((logical, core_pano_loc));
+        }
+        if !raw_locale_tables.is_empty() {
+            let (cooked_loc, _) =
+                cook_locale_table(raw_locale_tables.iter().map(Vec::as_slice))?;
+            let logical = "resource/localization/cooked_english.gd2loc".to_owned();
+            let link = plan.panorama_bytes(&logical, cooked_loc)?;
+            roots.boot.insert(link.id());
+            locales.push(logical);
         }
 
         // Cooked ShopCatalog from `scripts/shops.txt` + `scripts/npc/items.txt` + `neutral_items.txt`.

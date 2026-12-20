@@ -94,13 +94,35 @@ pub fn texture_with_svg_size(
     let format = target(tier, class, original);
     let sequences = sheet(meta)?;
     let base_storage = format.storage(extent);
-    let mut levels = Vec::new();
     let mut encoder = Encoder::new(format, srgb)?;
     let end = if role == Role::Lookup {
         1
     } else {
         meta.mip_count
     };
+    if let Some(collapsed) = try_collapse_vtex(
+        &VtexCollapse {
+            vtex: &vtex,
+            first,
+            end,
+            extent,
+            display,
+            faces,
+            layers,
+            volume: meta.flags.is_volume(),
+            class,
+            role,
+            original,
+            format,
+            packing,
+            srgb,
+            sequences: &sequences,
+        },
+        &mut encoder,
+    )? {
+        return Ok(collapsed);
+    }
+    let mut levels = Vec::new();
     for level in first..end {
         let mip = vtex.mip(level).ok_or(Error::Invalid("missing VTEX mip"))?;
         let storage = base_storage.map(|v| (v >> (level - first)).max(1));
@@ -119,6 +141,257 @@ pub fn texture_with_svg_size(
         levels,
         sequences,
     })
+}
+
+struct VtexCollapse<'a> {
+    vtex: &'a VTex,
+    first: u8,
+    end: u8,
+    extent: [u32; 2],
+    display: [u32; 2],
+    faces: u32,
+    layers: u32,
+    volume: bool,
+    class: Class,
+    role: Role,
+    original: Option<Format>,
+    format: Format,
+    packing: Packing,
+    srgb: bool,
+    sequences: &'a [gemdota2_assets::texture::Sequence],
+}
+
+fn try_collapse_vtex(ctx: &VtexCollapse<'_>, encoder: &mut Encoder) -> Result<Option<Texture>> {
+    let VtexCollapse {
+        vtex,
+        first,
+        end,
+        extent,
+        display,
+        faces,
+        layers,
+        volume,
+        class,
+        role,
+        original,
+        format,
+        packing,
+        srgb,
+        sequences,
+    } = *ctx;
+    let block = format.block();
+    if volume
+        || faces != 1
+        || layers != 1
+        || role == Role::Lookup
+        || !sequences.is_empty()
+        || format == Format::Bc6h
+        || (extent[0] <= block && extent[1] <= block)
+        || u64::from(extent[0]).saturating_mul(u64::from(extent[1])) > 4096 * 4096
+    {
+        return Ok(None);
+    }
+    let mip0 = vtex.mip(first).ok_or(Error::Invalid("missing VTEX mip"))?;
+    let [w, h, depth] = mip0.dimensions();
+    if depth != 1 {
+        return Ok(None);
+    }
+    let max_delta = collapse_threshold(class);
+    let block_bytes = format.block_bytes();
+    let base_storage = format.storage(extent);
+    let expected_mip0_bytes = usize::try_from(
+        u64::from(base_storage[0].div_ceil(block))
+            * u64::from(base_storage[1].div_ceil(block))
+            * block_bytes as u64,
+    )
+    .ok();
+
+    let allow_transparent_collapse =
+        class == Class::Interface && role == Role::Colour && packing == Packing::Plain;
+    // Fast path for native block passthrough (covers BC1/BC3/BC4/BC5/BC7 + packed normals/YCoCg
+    // without re-encoding).
+    if original == Some(format)
+        && expected_mip0_bytes == Some(mip0.data().len())
+        && mip0.data().len() >= block_bytes
+    {
+        let raw = mip0.data();
+        let all_blocks_identical = raw
+            .chunks_exact(block_bytes)
+            .all(|chunk| chunk == &raw[..block_bytes]);
+        let color = if all_blocks_identical {
+            let one = unpack(&raw[..block_bytes], format, block as usize, block as usize)?;
+            collapsed_solid_color(&one, max_delta, allow_transparent_collapse)
+        } else {
+            let rgba = unpack(raw, format, w as usize, h as usize)?;
+            collapsed_solid_color(&rgba, max_delta, allow_transparent_collapse)
+        };
+        let Some(mean) = color else {
+            return Ok(None);
+        };
+        if !tail_mip_matches(
+            vtex,
+            first,
+            end,
+            original,
+            mean,
+            max_delta,
+            allow_transparent_collapse && mean[3] == 0,
+        )? {
+            return Ok(None);
+        }
+        let single_block = if allow_transparent_collapse && mean[3] == 0 && format == Format::Bc3 {
+            encoder.encode(solid_rgba_tile([0, 0, 0, 0], block), [block, block], [block, block])?
+        } else {
+            let bx = (base_storage[0] / block) as usize;
+            let by = (base_storage[1] / block) as usize;
+            let pick_x = ((w / 2) / block).min((bx as u32).saturating_sub(1)) as usize;
+            let pick_y = ((h / 2) / block).min((by as u32).saturating_sub(1)) as usize;
+            let off = (pick_y * bx + pick_x) * block_bytes;
+            raw[off..off + block_bytes].to_vec()
+        };
+        return Ok(Some(Texture::new(TextureParts {
+            format,
+            packing,
+            srgb,
+            extent: [block, block],
+            display,
+            layers: 1,
+            cube: false,
+            volume: false,
+            levels: vec![single_block],
+            sequences: Vec::new(),
+        })?));
+    }
+
+    // Transcoded / uncompressed VTEX path (RGBA8 -> BC3 / ETC2 / ASTC).
+    let rgba = match original {
+        Some(src_fmt) => {
+            let data = mip0.image(0, 0).ok_or(Error::Invalid("VTEX face"))?;
+            unpack(data, src_fmt, w as usize, h as usize)?
+        }
+        None => mip0.decode_rgba8(0, 0, Rgba8Options::default())?,
+    };
+    let Some(mean) = collapsed_solid_color(&rgba, max_delta, allow_transparent_collapse) else {
+        return Ok(None);
+    };
+    if !tail_mip_matches(
+        vtex,
+        first,
+        end,
+        original,
+        mean,
+        max_delta,
+        allow_transparent_collapse && mean[3] == 0,
+    )? {
+        return Ok(None);
+    }
+    let tile = solid_rgba_tile(mean, block);
+    let encoded = encoder.encode(tile, [block, block], [block, block])?;
+    let tex = Texture::new(TextureParts {
+        format: if format == Format::Etc2Rgba && mean[3] == 255 {
+            Format::Etc2Rgb
+        } else {
+            format
+        },
+        packing,
+        srgb,
+        extent: [block, block],
+        display,
+        layers: 1,
+        cube: false,
+        volume: false,
+        levels: vec![if format == Format::Etc2Rgba && mean[3] == 255 {
+            encoded[8..].to_vec()
+        } else {
+            encoded
+        }],
+        sequences: Vec::new(),
+    })?;
+    Ok(Some(tex))
+}
+
+fn tail_mip_matches(
+    vtex: &VTex,
+    first: u8,
+    end: u8,
+    original: Option<Format>,
+    mean: [u8; 4],
+    max_delta: u8,
+    transparent_only: bool,
+) -> Result<bool> {
+    if end <= first + 1 {
+        return Ok(true);
+    }
+    let tail_idx = end - 1;
+    let Some(tail) = vtex.mip(tail_idx) else {
+        return Ok(true);
+    };
+    let [tw, th, _] = tail.dimensions();
+    let rgba = match original {
+        Some(src_fmt) => {
+            let Some(data) = tail.image(0, 0) else {
+                return Ok(true);
+            };
+            unpack(data, src_fmt, tw as usize, th as usize)?
+        }
+        None => tail.decode_rgba8(0, 0, Rgba8Options::default())?,
+    };
+    let slack = max_delta.saturating_add(2);
+    if transparent_only {
+        return Ok(rgba.as_chunks::<4>().0.iter().all(|px| px[3] <= slack));
+    }
+    Ok(rgba.as_chunks::<4>().0.iter().all(|px| {
+        px.iter()
+            .zip(mean)
+            .all(|(&a, b)| a.abs_diff(b) <= slack)
+    }))
+}
+
+fn collapse_threshold(class: Class) -> u8 {
+    match class {
+        Class::Interface => 1,
+        Class::Hero | Class::World => 2,
+    }
+}
+
+fn collapsed_solid_color(
+    rgba: &[u8],
+    max_delta: u8,
+    allow_all_transparent: bool,
+) -> Option<[u8; 4]> {
+    let (pixels, rem) = rgba.as_chunks::<4>();
+    if pixels.is_empty() || !rem.is_empty() {
+        return None;
+    }
+    if allow_all_transparent && pixels.iter().all(|px| px[3] == 0) {
+        return Some([0, 0, 0, 0]);
+    }
+    let mut lo = pixels[0];
+    let mut hi = pixels[0];
+    for &px in &pixels[1..] {
+        for c in 0..4 {
+            lo[c] = lo[c].min(px[c]);
+            hi[c] = hi[c].max(px[c]);
+            if hi[c] - lo[c] > max_delta {
+                return None;
+            }
+        }
+    }
+    Some([
+        ((u16::from(lo[0]) + u16::from(hi[0])) / 2) as u8,
+        ((u16::from(lo[1]) + u16::from(hi[1])) / 2) as u8,
+        ((u16::from(lo[2]) + u16::from(hi[2])) / 2) as u8,
+        ((u16::from(lo[3]) + u16::from(hi[3])) / 2) as u8,
+    ])
+}
+
+fn solid_rgba_tile(color: [u8; 4], block: u32) -> Vec<u8> {
+    let count = (block * block) as usize;
+    let mut out = Vec::with_capacity(count * 4);
+    for _ in 0..count {
+        out.extend_from_slice(&color);
+    }
+    out
 }
 
 fn blocks(pixel: PixelFormat) -> Option<Format> {
@@ -312,19 +585,46 @@ fn single_image(
 ) -> Result<Texture> {
     let format = target(tier, class, None);
     let srgb = role == Role::Colour;
+    let sequences = meta.map(sheet).transpose()?.unwrap_or_default();
+    let display = meta.and_then(|m| m.display_rect).unwrap_or(extent);
+    let block = format.block();
     let mut encoder = Encoder::new(format, srgb)?;
+    if role != Role::Lookup
+        && sequences.is_empty()
+        && (extent[0] > block || extent[1] > block)
+        && let Some(mean) = collapsed_solid_color(
+            &rgba,
+            collapse_threshold(class),
+            class == Class::Interface && role == Role::Colour,
+        )
+    {
+        let tile = solid_rgba_tile(mean, block);
+        let image = encoder.encode(tile, [block, block], [block, block])?;
+        return encoder.finish(TextureParts {
+            format,
+            packing: Packing::Plain,
+            srgb,
+            extent: [block, block],
+            display,
+            layers: 1,
+            cube: false,
+            volume: false,
+            levels: vec![image],
+            sequences,
+        });
+    }
     let image = encoder.encode(rgba, extent, format.storage(extent))?;
     encoder.finish(TextureParts {
         format,
         packing: Packing::Plain,
         srgb,
         extent,
-        display: meta.and_then(|m| m.display_rect).unwrap_or(extent),
+        display,
         layers: 1,
         cube: false,
         volume: false,
         levels: vec![image],
-        sequences: meta.map(sheet).transpose()?.unwrap_or_default(),
+        sequences,
     })
 }
 
@@ -590,6 +890,25 @@ mod tests {
         let cooked = texture(&file, Tier::Bc, Class::Hero, Role::Lookup, 0)
             .expect("valid VTEX with ASCII DATA block must cook as VTEX, not SVG");
         assert_eq!(cooked.extent(), [4, 4]);
+    }
+
+    #[test]
+    fn near_constant_texture_collapses_preserving_display_while_gradient_stays_full() {
+        let solid = vec![64u8; 64 * 64 * 4];
+        let collapsed = single_image(solid, [64, 64], None, Tier::Bc, Class::World, Role::Colour)
+            .expect("collapsed solid texture");
+        assert_eq!(collapsed.extent(), [4, 4]);
+        assert_eq!(collapsed.display(), [64, 64]);
+        assert_eq!(collapsed.gpu_display(), [4, 4]);
+        assert_eq!(collapsed.mip_count(), 1);
+        assert_eq!(collapsed.gpu_bytes(), 16);
+
+        let mut grad = vec![64u8; 64 * 64 * 4];
+        grad[0] = 200;
+        let full = single_image(grad, [64, 64], None, Tier::Bc, Class::World, Role::Colour)
+            .expect("non-constant texture stays full size");
+        assert_eq!(full.extent(), [64, 64]);
+        assert_eq!(full.gpu_bytes(), 16 * 16 * 16);
     }
 
     #[test]

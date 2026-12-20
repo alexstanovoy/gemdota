@@ -114,7 +114,7 @@ pub fn texture_page_meta(
     }
     Ok(TexturePageMeta {
         size: t.storage(),
-        display: t.display(),
+        display: t.gpu_display(),
         layers: u32::from(t.layers()),
         mips: t.mip_count() as u32,
         format: format(t),
@@ -138,7 +138,7 @@ pub fn texture_page<'a>(
     }
     Ok(Page {
         size: t.storage(),
-        display: t.display(),
+        display: t.gpu_display(),
         layers: u32::from(t.layers()),
         mips: t.mip_count() as u32,
         format: format(t),
@@ -163,7 +163,7 @@ pub fn cube_texture_page<'a>(
     }
     Ok(Page {
         size: t.storage(),
-        display: t.display(),
+        display: t.gpu_display(),
         layers: u32::from(t.layers()),
         mips: t.mip_count() as u32,
         format: format(t),
@@ -279,7 +279,7 @@ impl<'a> Surfaces<'a> {
             },
             Input::Texture(_, t) => Page {
                 size: t.storage(),
-                display: t.display(),
+                display: t.gpu_display(),
                 layers: u32::from(t.layers()),
                 mips: t.mip_count() as u32,
                 format: format(t),
@@ -287,7 +287,7 @@ impl<'a> Surfaces<'a> {
             },
             Input::Resident(_, t, _) => Page {
                 size: t.storage(),
-                display: t.display(),
+                display: t.gpu_display(),
                 layers: u32::from(t.layers()),
                 mips: t.mip_count() as u32,
                 format: format(t),
@@ -336,7 +336,7 @@ impl<'a> Surfaces<'a> {
                     let key = pack_texture_residency_key(graph, *link);
                     let page = Page {
                         size: t.storage(),
-                        display: t.display(),
+                        display: t.gpu_display(),
                         layers: u32::from(t.layers()),
                         mips: t.mip_count() as u32,
                         format: format(t),

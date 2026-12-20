@@ -7,10 +7,216 @@ use heatel::keyvalues::{decode_text, ordered_localization_table};
 use crate::{Case, Error, PanelId, TextStyle, Ui, Work};
 
 const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_LOCALE_ENTRIES: usize = 1 << 20;
+const COOKED_LOCALE_PREFIX: &[u8; 7] = b"GD2LOC\0";
+pub const COOKED_LOCALE_MAGIC: &[u8; 8] = b"GD2LOC\0\x01";
+const COOKED_LOCALE_HEADER: usize = 20;
+
+/// Compact, sorted, flat binary localization table (`GD2LOC\0\x01`) with O(log N) lookup
+/// and zero per-entry heap allocations. Lengths are LEB128-varint delta-encoded on disk
+/// for tight Zstd compression and expanded once into contiguous `u32` offset tables on open.
+pub struct CookedLocale {
+    keys_slab: Box<str>,
+    vals_slab: Box<str>,
+    key_offsets: Box<[u32]>,
+    val_offsets: Box<[u32]>,
+    count: usize,
+}
+
+fn read_varint_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, Error> {
+    let mut val = 0u32;
+    let mut shift = 0u32;
+    for _ in 0..5 {
+        let b = *bytes
+            .get(*pos)
+            .ok_or(Error::InvalidBinding("cooked locale varint eof"))?;
+        *pos += 1;
+        val |= u32::from(b & 0x7f)
+            .checked_shl(shift)
+            .ok_or(Error::InvalidBinding("cooked locale varint overflow"))?;
+        if b & 0x80 == 0 {
+            return Ok(val);
+        }
+        shift += 7;
+    }
+    Err(Error::InvalidBinding("cooked locale varint too long"))
+}
+
+fn write_varint_u32(mut val: u32, out: &mut Vec<u8>) {
+    loop {
+        let byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+impl CookedLocale {
+    /// Parse and validate a `GD2LOC\0\x01` binary localization blob.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() < COOKED_LOCALE_HEADER || !bytes.starts_with(COOKED_LOCALE_PREFIX) {
+            return Err(Error::InvalidBinding("invalid cooked locale header"));
+        }
+        if bytes[7] != COOKED_LOCALE_MAGIC[7] {
+            return Err(Error::InvalidBinding("unsupported cooked locale version"));
+        }
+        let u32_at =
+            |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().expect("4 bytes"));
+        let count = u32_at(8) as usize;
+        let keys_len = u32_at(12) as usize;
+        let vals_len = u32_at(16) as usize;
+        if count > MAX_LOCALE_ENTRIES {
+            return Err(Error::Limit("cooked locale entries"));
+        }
+        let mut pos = COOKED_LOCALE_HEADER;
+        let mut key_offsets = Vec::with_capacity(count + 1);
+        let mut acc_k = 0u32;
+        key_offsets.push(0);
+        for _ in 0..count {
+            let len = read_varint_u32(bytes, &mut pos)?;
+            acc_k = acc_k
+                .checked_add(len)
+                .filter(|&v| v as usize <= keys_len)
+                .ok_or(Error::InvalidBinding("cooked locale key offset bounds"))?;
+            key_offsets.push(acc_k);
+        }
+        if acc_k as usize != keys_len {
+            return Err(Error::InvalidBinding("cooked locale key slab mismatch"));
+        }
+        let mut val_offsets = Vec::with_capacity(count + 1);
+        let mut acc_v = 0u32;
+        val_offsets.push(0);
+        for _ in 0..count {
+            let len = read_varint_u32(bytes, &mut pos)?;
+            acc_v = acc_v
+                .checked_add(len)
+                .filter(|&v| v as usize <= vals_len)
+                .ok_or(Error::InvalidBinding("cooked locale val offset bounds"))?;
+            val_offsets.push(acc_v);
+        }
+        if acc_v as usize != vals_len {
+            return Err(Error::InvalidBinding("cooked locale val slab mismatch"));
+        }
+        let vals_pos = pos
+            .checked_add(keys_len)
+            .ok_or(Error::InvalidBinding("cooked locale offset overflow"))?;
+        let total = vals_pos
+            .checked_add(vals_len)
+            .ok_or(Error::InvalidBinding("cooked locale offset overflow"))?;
+        if total != bytes.len() {
+            return Err(Error::InvalidBinding("cooked locale length mismatch"));
+        }
+        let keys_str = std::str::from_utf8(&bytes[pos..vals_pos])
+            .map_err(|_| Error::InvalidBinding("cooked locale keys UTF-8"))?;
+        let vals_str = std::str::from_utf8(&bytes[vals_pos..total])
+            .map_err(|_| Error::InvalidBinding("cooked locale values UTF-8"))?;
+        let mut prev_key: Option<&str> = None;
+        for i in 0..count {
+            let k0 = key_offsets[i] as usize;
+            let k1 = key_offsets[i + 1] as usize;
+            let v1 = val_offsets[i + 1] as usize;
+            if !keys_str.is_char_boundary(k1) || !vals_str.is_char_boundary(v1) {
+                return Err(Error::InvalidBinding("cooked locale char boundary"));
+            }
+            let key = &keys_str[k0..k1];
+            if let Some(prev) = prev_key
+                && prev >= key
+            {
+                return Err(Error::InvalidBinding("cooked locale keys unsorted"));
+            }
+            prev_key = Some(key);
+        }
+        Ok(Self {
+            keys_slab: keys_str.into(),
+            vals_slab: vals_str.into(),
+            key_offsets: key_offsets.into_boxed_slice(),
+            val_offsets: val_offsets.into_boxed_slice(),
+            count,
+        })
+    }
+
+    /// Encode a sorted `BTreeMap` of lowercased keys -> strings into `GD2LOC\0\x01`.
+    pub fn encode(entries: &BTreeMap<String, String>) -> Result<Vec<u8>, Error> {
+        let count = u32::try_from(entries.len())
+            .ok()
+            .filter(|&n| (n as usize) <= MAX_LOCALE_ENTRIES)
+            .ok_or(Error::Limit("cooked locale entries"))?;
+        let keys_len: usize = entries.keys().map(String::len).sum();
+        let vals_len: usize = entries.values().map(String::len).sum();
+        let (Ok(keys_len_u32), Ok(vals_len_u32)) =
+            (u32::try_from(keys_len), u32::try_from(vals_len))
+        else {
+            return Err(Error::Limit("cooked locale payload size"));
+        };
+        let mut out = Vec::with_capacity(COOKED_LOCALE_HEADER + entries.len() * 3 + keys_len + vals_len);
+        out.extend_from_slice(COOKED_LOCALE_MAGIC);
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&keys_len_u32.to_le_bytes());
+        out.extend_from_slice(&vals_len_u32.to_le_bytes());
+        for key in entries.keys() {
+            let len = u32::try_from(key.len()).map_err(|_| Error::Limit("cooked locale key"))?;
+            write_varint_u32(len, &mut out);
+        }
+        for val in entries.values() {
+            let len = u32::try_from(val.len()).map_err(|_| Error::Limit("cooked locale val"))?;
+            write_varint_u32(len, &mut out);
+        }
+        for key in entries.keys() {
+            out.extend_from_slice(key.as_bytes());
+        }
+        for val in entries.values() {
+            out.extend_from_slice(val.as_bytes());
+        }
+        Ok(out)
+    }
+
+    #[inline]
+    fn key_at(&self, idx: usize) -> &str {
+        let start = self.key_offsets[idx] as usize;
+        let end = self.key_offsets[idx + 1] as usize;
+        &self.keys_slab[start..end]
+    }
+
+    #[inline]
+    fn val_at(&self, idx: usize) -> &str {
+        let start = self.val_offsets[idx] as usize;
+        let end = self.val_offsets[idx + 1] as usize;
+        &self.vals_slab[start..end]
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let mut lo = 0usize;
+        let mut hi = self.count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.key_at(mid).cmp(key) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(self.val_at(mid)),
+            }
+        }
+        None
+    }
+}
 
 #[derive(Default)]
 pub struct Locale {
     language: String,
+    cooked: Vec<Arc<CookedLocale>>,
     entries: BTreeMap<String, String>,
     fallback: Option<Arc<Self>>,
 }
@@ -20,6 +226,7 @@ impl Locale {
     pub fn new(language: &str) -> Self {
         Self {
             language: language.to_owned(),
+            cooked: Vec::new(),
             entries: ordered_localization_table(include_str!("menu/english.txt")),
             fallback: None,
         }
@@ -27,6 +234,7 @@ impl Locale {
     pub fn with_fallback(language: &str, fallback: Arc<Self>) -> Self {
         Self {
             language: language.into(),
+            cooked: Vec::new(),
             entries: BTreeMap::new(),
             fallback: Some(fallback),
         }
@@ -36,6 +244,11 @@ impl Locale {
         while let Some(locale) = source {
             if let Some(text) = locale.entries.get(key) {
                 return Some(text);
+            }
+            for table in locale.cooked.iter().rev() {
+                if let Some(text) = table.get(key) {
+                    return Some(text);
+                }
             }
             source = locale.fallback.as_deref();
         }
@@ -55,7 +268,18 @@ impl Locale {
     pub fn language(&self) -> &str {
         &self.language
     }
+
+    /// Mount a pre-cooked binary `GD2LOC\0\x01` localization table with zero per-entry heap allocs.
+    pub fn extend_cooked(&mut self, table: &[u8]) -> Result<(), Error> {
+        let parsed = CookedLocale::parse(table)?;
+        self.cooked.push(Arc::new(parsed));
+        Ok(())
+    }
+
     pub fn extend(&mut self, table: &[u8]) -> Result<(), Error> {
+        if table.starts_with(COOKED_LOCALE_PREFIX) {
+            return self.extend_cooked(table);
+        }
         for (key, mut value) in ordered_localization_table(&decode_text(table)?) {
             // Grammatical gender metadata precedes localized entity names.
             if let Some((gender, _)) = value.strip_prefix("#|").and_then(|s| s.split_once("|#"))
@@ -776,7 +1000,9 @@ impl Locale {
         }
         let mut tables = Vec::new();
         for path in paths {
-            if path.starts_with("resource/localization/") && path.ends_with("_english.txt") {
+            if path.starts_with("resource/localization/")
+                && (path.ends_with("_english.txt") || path.ends_with("_english.gd2loc"))
+            {
                 if path.contains("..") || path.contains(['\\', ':']) {
                     return Err(Error::InvalidPath(path));
                 }
@@ -790,8 +1016,11 @@ impl Locale {
         }
         if language != "english" {
             for path in tables {
-                let translation =
-                    format!("{}_{language}.txt", path.trim_end_matches("_english.txt"));
+                let translation = if let Some(stem) = path.strip_suffix("_english.gd2loc") {
+                    format!("{stem}_{language}.gd2loc")
+                } else {
+                    format!("{}_{language}.txt", path.trim_end_matches("_english.txt"))
+                };
                 if let Some(table) = read(&translation) {
                     self.extend(&table)?;
                 }
@@ -1229,5 +1458,38 @@ mod tests {
         );
         assert_eq!(parse("bare % and %!bad%"), vec!["L:bare % and %!bad%"]);
         assert_eq!(parse("α%val%Ω"), vec!["L:α", "S:val", "L:Ω"]);
+    }
+
+    #[test]
+    fn cooked_locale_roundtrip_lookup_and_corruption_guards() {
+        use super::{CookedLocale, Locale};
+        use std::collections::BTreeMap;
+
+        let mut map = BTreeMap::new();
+        map.insert("dota_play".to_owned(), "PLAY DOTA".to_owned());
+        map.insert("sample_label_a".to_owned(), "Label A".to_owned());
+        map.insert("sample_noun_b:n".to_owned(), "Noun B".to_owned());
+        let blob = CookedLocale::encode(&map).expect("encode cooked locale");
+
+        let parsed = CookedLocale::parse(&blob).expect("parse cooked locale");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed.get("dota_play"), Some("PLAY DOTA"));
+        assert_eq!(parsed.get("sample_label_a"), Some("Label A"));
+        assert_eq!(parsed.get("missing"), None);
+
+        let mut locale = Locale::new("en");
+        locale.extend(&blob).expect("mount cooked locale via extend");
+        let tok = locale.token("#DOTA_Play").expect("case-insensitive lookup");
+        assert_eq!(locale.get(&tok), Some("PLAY DOTA"));
+        let noun = locale
+            .token("sample_noun_b")
+            .expect(":n noun suffix lookup");
+        assert_eq!(locale.get(&noun), Some("Noun B"));
+
+        // Reject unsupported version and truncated payload.
+        let mut bad_ver = blob.clone();
+        bad_ver[7] = 2;
+        assert!(CookedLocale::parse(&bad_ver).is_err());
+        assert!(CookedLocale::parse(&blob[..blob.len() - 1]).is_err());
     }
 }
