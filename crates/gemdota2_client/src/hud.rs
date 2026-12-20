@@ -371,6 +371,25 @@ impl HudStage {
     }
 
     #[must_use]
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.hud
+            .as_ref()
+            .is_some_and(|(hud, _)| hud.ui().has_missing_glyphs())
+    }
+
+    pub fn set_fonts(
+        &mut self,
+        fonts: std::sync::Arc<gemdota2_ui::Fonts>,
+    ) -> Result<(), ClientError> {
+        if let Some((hud, surface)) = &mut self.hud {
+            hud.ui_mut().set_fonts(fonts);
+            hud.ui_mut().flush();
+            surface.invalidate(hud.ui())?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
     pub fn publication(&self) -> Option<&Publication> {
         self.hud.as_ref().map(|(_, s)| &s.publication)
     }

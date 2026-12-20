@@ -43,23 +43,27 @@ export async function loadWebPack(client, baseUrl, onProgress = null, concurrenc
     const index = await fetchRange(binUrl, indexOffset, indexLen);
     const allFlat = client.mount_pack_index(index.status, index.contentRange, index.bytes);
     const shardCount = Math.floor(allFlat.length / 3);
-    const attempted = new Set();
     let loaded = 0;
     let failed = 0;
     let scheduledTotal = 0;
     let activePump = null;
 
-    async function runPumpWaves() {
-        for (let pass = 0; pass < 4; pass++) {
-            const desired = client.desired_pack_shards();
-            const batch = [];
-            for (let i = 0; i + 2 < desired.length; i += 3) {
-                const ordinal = Number(desired[i]);
-                if (attempted.has(ordinal)) continue;
-                attempted.add(ordinal);
-                batch.push({ ordinal, offset: desired[i + 1], len: desired[i + 2] });
-            }
-            if (batch.length === 0) break;
+    function collectBatch() {
+        const desired = client.desired_pack_shards();
+        const batch = [];
+        for (let i = 0; i + 2 < desired.length; i += 3) {
+            batch.push({
+                ordinal: Number(desired[i]),
+                offset: desired[i + 1],
+                len: desired[i + 2],
+            });
+        }
+        return batch;
+    }
+
+    async function runPumpWaves(initialBatch = null) {
+        let batch = initialBatch ?? collectBatch();
+        for (let pass = 0; pass < 16 && batch.length > 0; pass++) {
             scheduledTotal += batch.length;
             let next = 0;
             async function worker() {
@@ -89,22 +93,16 @@ export async function loadWebPack(client, baseUrl, onProgress = null, concurrenc
             const lanes = Math.max(1, Math.min(concurrency, batch.length));
             await Promise.all(Array.from({ length: lanes }, () => worker()));
             client.hydrate_pack(0n);
+            batch = collectBatch();
         }
         return { shards: shardCount, loaded, failed, totalBytes: Number(totalBytes) };
     }
 
     function pumpNeeded() {
         if (activePump) return activePump;
-        const desired = client.desired_pack_shards();
-        let hasNew = false;
-        for (let i = 0; i + 2 < desired.length; i += 3) {
-            if (!attempted.has(Number(desired[i]))) {
-                hasNew = true;
-                break;
-            }
-        }
-        if (!hasNew) return null;
-        activePump = runPumpWaves().finally(() => {
+        const batch = collectBatch();
+        if (batch.length === 0) return null;
+        activePump = runPumpWaves(batch).finally(() => {
             activePump = null;
         });
         return activePump;

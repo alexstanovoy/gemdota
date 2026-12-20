@@ -100,6 +100,25 @@ impl WorldOverlayStage {
     }
 
     #[must_use]
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.surface
+            .as_ref()
+            .is_some_and(|(bars, _)| bars.ui().has_missing_glyphs())
+    }
+
+    pub fn set_fonts(
+        &mut self,
+        fonts: std::sync::Arc<gemdota2_ui::Fonts>,
+    ) -> Result<(), ClientError> {
+        if let Some((bars, surface)) = &mut self.surface {
+            bars.ui_mut().set_fonts(fonts);
+            bars.ui_mut().flush();
+            surface.invalidate(bars.ui())?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
     pub fn publication(&self) -> Option<&gemdota2_draw::overlay::Publication> {
         self.surface.as_ref().map(|(_, s)| &s.publication)
     }

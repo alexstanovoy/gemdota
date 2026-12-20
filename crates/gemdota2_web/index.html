@@ -71,7 +71,11 @@ function syncCanvasSize() {
 async function mountPack(packUrl, explicit) {
     if (!packUrl) return null;
     try {
-        const loader = await loadWebPack(client, packUrl);
+        const loader = await loadWebPack(client, packUrl, ({ loaded, total }) => {
+            if (!client.is_screen_ready()) {
+                showNotice(`Loading assets (${loaded}/${total})...`);
+            }
+        });
         host.setPackLoader(loader);
         client.hydrate_pack(host.stamp(lastMs));
         return loader;
@@ -83,6 +87,7 @@ async function mountPack(packUrl, explicit) {
 }
 
 async function boot(eventMs) {
+    showNotice("Loading...");
     const params = new URLSearchParams(window.location.search);
     const replayUrl = params.get("replay");
     const mode = (params.get("mode") ?? "").toLowerCase();
@@ -121,7 +126,9 @@ async function boot(eventMs) {
             client.hydrate_pack(host.stamp(lastMs));
         }
     }
-    hideNotice();
+    if (client.is_screen_ready()) {
+        hideNotice();
+    }
 }
 
 const resizeObserver = new ResizeObserver(() => syncCanvasSize());
@@ -130,7 +137,9 @@ resizeObserver.observe(canvas);
 pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
-        host.present(event.timeStamp);
+        if (host.present(event.timeStamp) && notice.classList.contains("visible")) {
+            hideNotice();
+        }
     } catch (err) {
         console.error("Render error:", err);
     }

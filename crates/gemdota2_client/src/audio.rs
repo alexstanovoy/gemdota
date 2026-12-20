@@ -99,6 +99,22 @@ impl AudioStage {
         self.gains
     }
 
+    /// Sound clip paths currently requested by queued or waiting cues whose decoded PCM is not
+    /// yet resident in `self.media`.
+    #[must_use]
+    pub(crate) fn needed_clip_paths(&self) -> Vec<&str> {
+        let Some(track) = &self.soundtrack else {
+            return Vec::new();
+        };
+        let catalog = track.catalog();
+        track
+            .needed_clips(&self.media)
+            .into_iter()
+            .filter(|id| !self.failed_clips.contains(id))
+            .map(|id| catalog.path(id))
+            .collect()
+    }
+
     pub(crate) fn clear(&mut self) {
         let at = self.horizon;
         let epoch = self.next_epoch(0);

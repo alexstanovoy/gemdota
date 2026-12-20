@@ -972,6 +972,49 @@ class Gates(unittest.TestCase):
             ):
                 gates.graphs()
 
+    def test_g44_forbids_frame_path_io(self):
+        # Clean native main.rs using NativePackLoader and clean present/src/lib.rs pass.
+        clean_native = (
+            "use gemdota2_native::loader::NativePackLoader;\n"
+            "impl ApplicationHandler for WindowHost {\n"
+            "    fn window_event(&mut self, event: WindowEvent) {\n"
+            "        self.pump_pack_loader();\n"
+            "    }\n"
+            "}\n"
+        )
+        gates.no_frame_path_io("crates/gemdota2_native/src/main.rs", clean_native)
+        gates.no_frame_path_io(
+            "crates/gemdota2_present/src/lib.rs",
+            "pub fn desired_shard_requests(&self) -> Vec<Request> { self.client.desired_shard_requests() }\n",
+        )
+        # Native loader.rs itself is explicitly allowed to use Cache::load.
+        gates.no_frame_path_io(
+            "crates/gemdota2_native/src/loader.rs",
+            "use gemdota2_assets::Cache;\nfn f(c: &Cache, p: &Pack, req: Request) { let _ = c.load(p, req); }\n",
+        )
+        # Negative controls: Cache::*, feed_needed_shards, and frame-path File::open/fs::read fail G44.
+        for bad in (
+            "use gemdota2_assets::{Cache, Pack};\n",
+            "let cache = Cache::new(dir);\n",
+            "let _ = Cache::load(&cache, &pack, req);\n",
+            "let _ = presenter.feed_needed_shards(at, &pack, f);\n",
+            "let _ = cache.load(&pack, req);\n",
+            'let _ = fs::read("pack.bin");\n',
+            'let _ = File::open("pack.desc");\n',
+            "impl ApplicationHandler for WindowHost { fn window_event(&mut self) { let _ = fs::read(p); } }\n",
+            "impl ApplicationHandler for WindowHost { fn window_event(&mut self) { let _ = File::open(p); } }\n",
+        ):
+            with self.subTest(native_bad=bad), self.assertRaisesRegex(SystemExit, "G44"):
+                gates.no_frame_path_io("crates/gemdota2_native/src/main.rs", bad)
+        for bad in (
+            "pub fn feed_needed_shards(&mut self) {}\n",
+            "let _ = Cache::load(&c, &p, req);\n",
+            "let _ = std::fs::read(path);\n",
+            "let _ = File::open(path);\n",
+        ):
+            with self.subTest(present_bad=bad), self.assertRaisesRegex(SystemExit, "G44"):
+                gates.no_frame_path_io("crates/gemdota2_present/src/lib.rs", bad)
+
 
 if __name__ == "__main__":
     unittest.main()

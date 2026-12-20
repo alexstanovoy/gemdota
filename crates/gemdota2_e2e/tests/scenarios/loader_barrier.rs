@@ -1,0 +1,476 @@
+//! Wave P2 RED -> GREEN reproduction & verification suite:
+//! 1. Hard transition barrier (zero pop-in / zero premature simulation on launch_demo & launch_practice)
+//! 2. Zero synchronous PopupSettingsReborn mount on arbitrary Dashboard click & zero Menu <-> Match teardown
+//! 3. Stop-gap request hygiene (0 combat SourceSound in Menu, Dashboard-only scene_worlds, lazy vgui fallback fonts,
+//!    and single-hero ability_particles / observed projectiles in 1-hero Demo)
+use dotaoss_proto::HeroId;
+use gemdota2_assets::{Cache, Pack, SourceSound};
+use gemdota2_client::{Client, HostEvent, ScreenReadiness, TransitionState};
+use gemdota2_engine::api::{Clock, Gesture, Instant, Phase};
+use gemdota2_feed::Match;
+use gemdota2_present::Presenter;
+use gemdota2_render::Batching;
+use gemdota2_testkit::{Expected, Manual, expect};
+use gemdota2_ui::Pointer;
+use std::{collections::BTreeSet, sync::Arc};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const VIEWPORT: [u32; 2] = [1280, 720];
+
+fn at(nanos: u64) -> Instant {
+    Clock::new(Manual { nanos }).now().expect("manual clock")
+}
+
+fn create_target(device: &wgpu::Device) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("p2-loader-target"),
+        size: wgpu::Extent3d {
+            width: VIEWPORT[0],
+            height: VIEWPORT[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn pump_client_needed(client: &mut Client, cache: &Cache, pack: &Pack, stamp: Instant) -> usize {
+    let mut loaded = 0usize;
+    for _ in 0..8 {
+        let reqs = client.desired_shard_requests();
+        if reqs.is_empty() {
+            break;
+        }
+        for req in reqs {
+            if let Ok(completion) = cache.load(pack, req) {
+                client
+                    .on_pack_ready(stamp, completion)
+                    .expect("publish needed shard");
+                loaded += 1;
+            } else {
+                client
+                    .on_pack_failed(stamp, req, false)
+                    .expect("mark shard failed");
+            }
+        }
+        client.hydrate_pack(stamp);
+    }
+    loaded
+}
+
+#[test]
+fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+
+    // 1. Finish Menu boot so Dashboard is live and presented, leaving match shards Pending.
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let menu_presented = presenter
+        .present(at(16_000_000), &view)
+        .expect("present live Dashboard");
+
+    // Verify Demo world closure is still unresolved before launching Demo.
+    let demo_world_link = presenter
+        .client()
+        .session()
+        .app()
+        .descriptor()
+        .and_then(|d| d.map_assets(Some(dotaoss_proto::MapId(1).0)))
+        .expect("demo map assets in playable pack")
+        .world;
+    let demo_world_key = pack.key(demo_world_link).expect("demo world key");
+    let demo_world_pending_before = !presenter
+        .client()
+        .session()
+        .app()
+        .assets()
+        .expect("assets")
+        .is_closure_resolved(&pack, demo_world_key);
+
+    // 2. Request Demo Hero while Demo world/hero/HUD shards are still Pending.
+    presenter
+        .launch_demo(at(32_000_000), HeroId::SHADOW_FIEND)
+        .expect("request launch_demo");
+
+    // While shards are Pending: must stay TransitionState::Waiting (Phase::Offline, 0 match ticks)
+    // and presenting must keep Dashboard live with 0 unready match frames!
+    let waiting_state = matches!(
+        presenter.transition_state(),
+        TransitionState::Waiting { ready, total, .. } if ready < total
+    );
+    let screen_loading_while_waiting =
+        matches!(presenter.screen_ready(), ScreenReadiness::Loading { .. });
+    let phase_while_waiting = presenter.phase();
+    let frame_while_waiting = presenter.match_snapshot(at(48_000_000)).frame.is_some();
+    let mut unready_match_frames = 0usize;
+    let _ = presenter
+        .present(at(48_000_000), &view)
+        .expect("present while waiting");
+    if presenter.phase() == Phase::Playing && presenter.last_world_upload_stats().is_none() {
+        unready_match_frames += 1;
+    }
+
+    // 3. Feed all Demo plan shards incrementally and step frames until committed.
+    let mut t_ns = 64_000_000_u64;
+    for _ in 0..96 {
+        let reqs = presenter.desired_shard_requests();
+        for req in reqs.into_iter().take(4) {
+            if let Ok(comp) = cache.load(&pack, req) {
+                presenter
+                    .on_pack_ready(at(t_ns), comp)
+                    .expect("publish demo shard");
+            }
+        }
+        presenter.hydrate_pack(at(t_ns));
+        let _ = presenter
+            .present(at(t_ns), &view)
+            .expect("present during transition");
+        if presenter.phase() == Phase::Playing
+            && (presenter.last_world_upload_stats().is_none()
+                || presenter.hud_ui().is_none()
+                || presenter.resident_model_count() == 0)
+        {
+            unready_match_frames += 1;
+        }
+        t_ns += 16_000_000;
+        if presenter.phase() == Phase::Playing && presenter.desired_shard_requests().is_empty() {
+            break;
+        }
+    }
+
+    let committed_state = presenter.transition_state();
+    let committed_ready = presenter.is_screen_ready();
+    let committed_phase = presenter.phase();
+    let committed_world = presenter.last_world_upload_stats().is_some();
+    let committed_hud = presenter.hud_ui().is_some();
+    let committed_models = presenter.resident_model_count() > 0;
+
+    // 4. Leave Demo back to Menu, then request Practice (Dota map, Lina) while Dota world is Pending.
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    t_ns += 16_000_000;
+    let _ = presenter.present(at(t_ns), &view).expect("present menu");
+    t_ns += 16_000_000;
+    presenter
+        .launch_practice(at(t_ns), HeroId::LINA)
+        .expect("request launch_practice");
+    let practice_phase_while_waiting = presenter.phase();
+    let practice_waiting_state = matches!(
+        presenter.transition_state(),
+        TransitionState::Waiting { .. }
+    );
+
+    expect(
+        (
+            menu_presented.is_some(),
+            demo_world_pending_before,
+            waiting_state,
+            screen_loading_while_waiting,
+            phase_while_waiting,
+            frame_while_waiting,
+            unready_match_frames,
+        ),
+        Expected::contract(
+            "launch_demo holds TransitionState::Waiting (Phase::Offline, 0 match ticks, 0 unready match frames) while plan shards are pending",
+            (true, true, true, true, Phase::Offline, false, 0usize),
+        ),
+    );
+    expect(
+        (
+            committed_state,
+            committed_ready,
+            committed_phase,
+            committed_world,
+            committed_hud,
+            committed_models,
+            practice_phase_while_waiting,
+            practice_waiting_state,
+        ),
+        Expected::contract(
+            "Demo commits atomically once 100% ready (world, HUD, models) and launch_practice waits while Dota world is pending",
+            (
+                TransitionState::Committed,
+                true,
+                Phase::Playing,
+                true,
+                true,
+                true,
+                Phase::Offline,
+                true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn menu_click_does_not_mount_settings_and_menu_demo_roundtrip_retains_gpu_scene_and_hud() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let _ = presenter
+        .present(at(16_000_000), &view)
+        .expect("initial Dashboard present");
+    let rebuilds_menu_1 = presenter.scene_rebuild_count();
+
+    // 1. Clicking an arbitrary non-Settings pixel on Dashboard must NOT synchronously mount
+    //    PopupSettingsReborn inside on_pointer(Gesture::Up).
+    let rev_before_click = presenter.client().scene_revision();
+    let pages_before_click = presenter.client().overlay_page_entries().len();
+    for (dt, gesture) in [
+        (32_000_000_u64, Gesture::Move),
+        (33_000_000, Gesture::Down),
+        (34_000_000, Gesture::Up),
+    ] {
+        presenter
+            .on_event(
+                at(dt),
+                HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture,
+                    pixel: [10, 10],
+                    shift: false,
+                },
+            )
+            .expect("neutral dashboard click");
+    }
+    let rev_after_click = presenter.client().scene_revision();
+    let pages_after_click = presenter.client().overlay_page_entries().len();
+    let settings_mounted_after_click = presenter.has_settings_mounted();
+
+    // 2. Menu -> Demo -> Menu -> Demo must retain GpuScene (0 extra rebuilds) AND MatchHud!
+    presenter
+        .launch_demo(at(50_000_000), HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    let mut t_ns = 66_000_000_u64;
+    for _ in 0..96 {
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let _ = presenter.present(at(t_ns), &view).expect("present demo");
+        t_ns += 16_000_000;
+        if presenter.phase() == Phase::Playing && presenter.last_world_upload_stats().is_some() {
+            break;
+        }
+    }
+    let rebuilds_demo_1 = presenter.scene_rebuild_count();
+    let hud_in_demo_1 = presenter.has_hud_mounted();
+
+    // Leave Demo -> Menu.
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    t_ns += 16_000_000;
+    let _ = presenter
+        .present(at(t_ns), &view)
+        .expect("present menu after leave");
+    let rebuilds_menu_2 = presenter.scene_rebuild_count();
+    let hud_retained_in_menu = presenter.has_hud_mounted();
+
+    // Re-enter Demo (Demo world & HUD already resident -> commits on frame 1 with 0 rebuilds!).
+    t_ns += 16_000_000;
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("relaunch demo");
+    t_ns += 16_000_000;
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+    let _ = presenter.present(at(t_ns), &view).expect("present demo 2");
+    let rebuilds_demo_2 = presenter.scene_rebuild_count();
+    let demo_2_playing = presenter.phase() == Phase::Playing;
+
+    expect(
+        (
+            rev_after_click == rev_before_click,
+            pages_after_click == pages_before_click,
+            settings_mounted_after_click,
+            rebuilds_menu_1,
+            rebuilds_demo_1,
+            rebuilds_menu_2,
+            rebuilds_demo_2,
+            hud_in_demo_1,
+            hud_retained_in_menu,
+            demo_2_playing,
+        ),
+        Expected::contract(
+            "arbitrary Dashboard click does not mount PopupSettingsReborn (0 revision/page bump) and Menu -> Demo -> Menu -> Demo keeps 1 GpuScene init (0 rebuilds) and retains MatchHud",
+            (
+                true, true, false, 1_u64, 1_u64, 1_u64, 1_u64, true, true, true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_hero_fx() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .expect("mount pack");
+
+    // Build set of SourceSound shard ordinals in the pack.
+    let sound_ordinals: BTreeSet<usize> = pack
+        .keys::<SourceSound>()
+        .filter_map(|k| pack.request(k, epoch))
+        .map(|r| r.ordinal())
+        .collect();
+
+    // Collect every shard requested across all Menu boot waves.
+    let mut menu_requested_ordinals = BTreeSet::new();
+    for _ in 0..8 {
+        let reqs = client.desired_shard_requests();
+        if reqs.is_empty() {
+            break;
+        }
+        for req in reqs {
+            menu_requested_ordinals.insert(req.ordinal());
+            if let Ok(comp) = cache.load(&pack, req) {
+                client.on_pack_ready(at(1_000_000), comp).expect("ready");
+            }
+        }
+        client.hydrate_pack(at(1_000_000));
+    }
+
+    let menu_sound_shards = menu_requested_ordinals
+        .intersection(&sound_ordinals)
+        .count();
+
+    // Check unused scene worlds (ti2026_effigy_preview / spectate_background_default) closures were
+    // NOT requested or resolved in Menu (in Pack v12, World headers share one shard, while each
+    // scene world's geometry/texture closure spans its own shards).
+    let assets = client.session().app().assets().expect("assets");
+    let unused_scenes_ready: Vec<String> = desc
+        .scene_worlds
+        .iter()
+        .filter(|sw| {
+            sw.name.contains("ti2026_effigy_preview")
+                || sw.name.contains("spectate_background_default")
+        })
+        .filter(|sw| {
+            pack.key(sw.world)
+                .is_some_and(|k| assets.is_closure_resolved(&pack, k))
+        })
+        .map(|sw| sw.name.clone())
+        .collect();
+    let dashboard_scenes_ready = desc
+        .scene_worlds
+        .iter()
+        .filter(|sw| {
+            sw.name.contains("dashboard_parallax_test") || sw.name.contains("play_searching")
+        })
+        .all(|sw| {
+            pack.key(sw.world)
+                .is_some_and(|k| assets.is_closure_resolved(&pack, k))
+        });
+
+    // Check lazy fallback fonts: vgui/* fallback fonts (including 28.5 MiB arialuni.ttf + xarialuni.ttf)
+    // must NOT be loaded in Menu Fonts before Frame 1.
+    let primary_font_count = desc
+        .fonts
+        .iter()
+        .filter(|p| !p.starts_with("vgui/"))
+        .count();
+    let vgui_font_count = desc.fonts.len().saturating_sub(primary_font_count);
+    let menu_loaded_fonts = client.active_ui().map_or(usize::MAX, |ui| ui.fonts().len());
+
+    // Now launch 1-hero Demo (Shadow Fiend) and load only Demo's desired shards.
+    client
+        .launch_demo(at(16_000_000), HeroId::SHADOW_FIEND)
+        .expect("launch SF demo");
+    pump_client_needed(&mut client, &cache, &pack, at(32_000_000));
+
+    // In 1-hero Demo, compiled ability particle defs MUST compile ONLY Shadow Fiend's abilities
+    // (0 other heroes' ability particles compiled from the multi-hero pack!).
+    let sf_kit = gemdota2_testkit::all_hero_kits()
+        .into_iter()
+        .find(|k| k.id == HeroId::SHADOW_FIEND)
+        .expect("SF kit");
+    let sf_ability_keys: BTreeSet<&str> = sf_kit
+        .core_abilities
+        .iter()
+        .copied()
+        .chain(sf_kit.visible_abilities.iter().map(|&(_, key)| key))
+        .collect();
+    let sf_pack_ability_particles = desc
+        .ability_particles
+        .iter()
+        .filter(|b| sf_ability_keys.contains(b.ability.as_str()))
+        .count();
+    let total_pack_ability_particles = desc.ability_particles.len();
+    let demo_compiled_ability_particles = client.mount_stats().particle_defs;
+    eprintln!(
+        "P2_METRICS menu_shards={}/{} menu_sound_shards={} unused_scenes_ready={:?} dashboard_scenes_ready={} menu_fonts={}/{} demo_ability_fx={}/{} (sf_pack={}) selection_fx={}",
+        menu_requested_ordinals.len(),
+        pack.requests(epoch).len(),
+        menu_sound_shards,
+        unused_scenes_ready,
+        dashboard_scenes_ready,
+        menu_loaded_fonts,
+        desc.fonts.len(),
+        demo_compiled_ability_particles,
+        total_pack_ability_particles,
+        sf_pack_ability_particles,
+        client.selection_particle_def_count(),
+    );
+
+    expect(
+        (
+            !sound_ordinals.is_empty(),
+            menu_sound_shards,
+            unused_scenes_ready.is_empty() && dashboard_scenes_ready,
+            vgui_font_count > 0 && menu_loaded_fonts <= primary_font_count,
+            total_pack_ability_particles > sf_pack_ability_particles,
+            demo_compiled_ability_particles > 0
+                && demo_compiled_ability_particles <= sf_pack_ability_particles,
+            client.selection_particle_def_count() >= 2,
+        ),
+        Expected::contract(
+            "Menu requests 0 SourceSound shards, excludes ti2026_effigy_preview/spectate_background_default, defers vgui/* fallback fonts, and 1-hero Demo compiles only that hero's ability particles + selection particles",
+            (true, 0usize, true, true, true, true, true),
+        ),
+    );
+}

@@ -7,8 +7,41 @@
 //! and published atomically under a per-key cross-process `flock` via a same-filesystem
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.
-use gemdota2_assets::{Cache, Descriptor, Pack};
+use gemdota2_assets::{Cache, Completion, Descriptor, Pack, Request};
 use gemdota2_cooker::{CookOptions, cook_cache_key_hex, cook_pack};
+use gemdota2_engine::api::Instant;
+use gemdota2_present::{PresentError, Presenter};
+
+/// Test-only helper pulling shards currently requested by `Presenter::desired_shard_requests`
+/// across dependency waves (production hosts load shards off-thread via `NativePackLoader` /
+/// `client.js`, never synchronously on the render path — Gate G44).
+pub(super) fn feed_needed_shards(
+    presenter: &mut Presenter,
+    at: Instant,
+    pack: &Pack,
+    mut load_shard: impl FnMut(&Pack, Request) -> Result<Completion, gemdota2_assets::Error>,
+) -> Result<usize, PresentError> {
+    let mut loaded = 0usize;
+    for _ in 0..8 {
+        let reqs = presenter.desired_shard_requests();
+        if reqs.is_empty() {
+            break;
+        }
+        for req in reqs {
+            match load_shard(pack, req) {
+                Ok(completion) => {
+                    presenter.on_pack_ready(at, completion)?;
+                    loaded += 1;
+                }
+                Err(_) => {
+                    presenter.on_pack_failed(at, req, false)?;
+                }
+            }
+        }
+        presenter.hydrate_pack(at);
+    }
+    Ok(loaded)
+}
 use std::{
     collections::BTreeMap,
     env,

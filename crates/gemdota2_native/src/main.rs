@@ -1,8 +1,11 @@
 include!("../../../tools/product_guard.rs");
 
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
-use gemdota2_assets::{Cache, Pack};
-use gemdota2_native::NativeDevice;
+use gemdota2_assets::Priority;
+use gemdota2_native::{
+    NativeDevice,
+    loader::{NativePackLoader, ShardResult},
+};
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
     Instant as EngineInstant, LocalRecording, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE,
@@ -332,7 +335,8 @@ struct WindowHost {
     modifiers: ModifiersState,
     cursor: [u32; 2],
     pack_dir: Option<String>,
-    pack_source: Option<(Cache, Arc<Pack>)>,
+    pack_loader: Option<NativePackLoader>,
+    has_presented_ready: bool,
     recordings_dir: Option<PathBuf>,
     local_server: Option<String>,
     fullscreen: bool,
@@ -378,16 +382,36 @@ impl WindowHost {
         self.flush_net();
     }
 
-    fn pump_needed_shards(&mut self) {
-        let Some((cache, pack)) = &self.pack_source else {
+    fn pump_pack_loader(&mut self) {
+        let Some(loader) = &mut self.pack_loader else {
             return;
         };
-        let at = engine_now(self.origin, &mut self.clock);
-        if let Err(err) = self
-            .presenter
-            .feed_needed_shards(at, pack, |p, req| cache.load(p, req))
+        let completed = loader.drain();
+        let any_completed = !completed.is_empty();
+        for item in completed {
+            let at = engine_now(self.origin, &mut self.clock);
+            match item {
+                ShardResult::Ready(completion) => {
+                    if let Err(err) = self.presenter.on_pack_ready(at, completion) {
+                        tracing::warn!(error = %err, "pack shard completion error");
+                    }
+                }
+                ShardResult::Failed { request, rejected } => {
+                    if let Err(err) = self.presenter.on_pack_failed(at, request, rejected) {
+                        tracing::warn!(error = %err, "pack shard failure error");
+                    }
+                }
+            }
+        }
+        if any_completed || !self.has_presented_ready {
+            let at = engine_now(self.origin, &mut self.clock);
+            self.presenter.hydrate_pack(at);
+        }
+        let reqs = self.presenter.desired_shard_requests();
+        if !reqs.is_empty()
+            && let Some(loader) = &mut self.pack_loader
         {
-            tracing::warn!(error = %err, "on-demand shard load error");
+            loader.submit(Priority::Blocking, &reqs);
         }
     }
 
@@ -483,7 +507,10 @@ impl WindowHost {
         self.net = None;
         if let Some(dir) = self.pack_dir.clone() {
             match mount_pack_dir(&mut self.presenter, &dir, at) {
-                Ok(source) => self.pack_source = Some(source),
+                Ok(loader) => {
+                    self.pack_loader = Some(loader);
+                    self.has_presented_ready = false;
+                }
                 Err(err) => {
                     tracing::warn!(dir, error = %err, "remount pack after opening recording failed")
                 }
@@ -723,11 +750,14 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::RedrawRequested => {
                 self.sync_net();
                 self.process_host_commands(event_loop);
-                self.pump_needed_shards();
-                if let Some(surface) = &self.surface {
+                self.pump_pack_loader();
+                let can_present = self.has_presented_ready || self.presenter.is_screen_ready();
+                if can_present && let Some(surface) = &self.surface {
                     let at = engine_now(self.origin, &mut self.clock);
-                    if let Err(err) = self.presenter.present_to_surface(at, surface) {
-                        tracing::warn!(error = %err, "present error");
+                    match self.presenter.present_to_surface(at, surface) {
+                        Ok(true) => self.has_presented_ready = true,
+                        Ok(false) => {}
+                        Err(err) => tracing::warn!(error = %err, "present error"),
                     }
                 }
                 if let Some(audio) = &mut self.audio
@@ -748,34 +778,24 @@ fn mount_pack_dir(
     presenter: &mut Presenter,
     dir: &str,
     at: EngineInstant,
-) -> io::Result<(Cache, Arc<Pack>)> {
-    let cache = Cache::new(dir);
-    let (desc, pack) = cache
-        .open_descriptor()
-        .map_err(|e| io::Error::other(format!("open pack {dir}: {e}")))?;
-    let pack = Arc::new(pack);
-    presenter
-        .mount_pack(at, Arc::clone(&pack), Some(desc))
+) -> io::Result<NativePackLoader> {
+    let (mut loader, pack, desc) = NativePackLoader::open(dir)?;
+    let epoch = presenter
+        .mount_pack(at, pack, Some(desc))
         .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
-    presenter
-        .feed_needed_shards(at, &pack, |p, req| cache.load(p, req))
-        .map_err(|e| io::Error::other(format!("load initial shards {dir}: {e}")))?;
-    presenter.hydrate_pack(at);
+    loader.bind_epoch(epoch);
+    let initial_reqs = presenter.desired_shard_requests();
+    loader.submit(Priority::Blocking, &initial_reqs);
     if let Some(census) = presenter.pack_census() {
-        let stats = presenter.mount_stats();
         tracing::info!(
+            workers = loader.worker_count(),
+            queued = initial_reqs.len(),
             ready = census.ready,
             pending = census.pending,
-            missing = census.missing,
-            world = stats.has_world,
-            terrain = stats.has_terrain_grid,
-            hud = stats.has_hud,
-            audio = stats.has_audio,
-            particles = stats.particle_defs,
-            "pack mounted (on-demand)"
+            "pack mounted (off-thread worker pool)"
         );
     }
-    Ok((cache, pack))
+    Ok(loader)
 }
 
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
@@ -790,7 +810,7 @@ fn main() -> io::Result<()> {
     let launch = parse_args()?;
     let mut clock = Clock::new(stamp(origin));
     let start = engine_now(origin, &mut clock);
-    let (presenter, net, pack_dir, pack_source, recordings_dir, local_server, windowed) =
+    let (presenter, net, pack_dir, pack_loader, recordings_dir, local_server, windowed) =
         match launch {
             Launch::Probe { address, name } => return run_probe(origin, &address, name),
             Launch::Live {
@@ -814,7 +834,7 @@ fn main() -> io::Result<()> {
                     )
                     .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
                 let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-                let pack_source = match &pack {
+                let pack_loader = match &pack {
                     Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
                     None => None,
                 };
@@ -827,7 +847,7 @@ fn main() -> io::Result<()> {
                     presenter,
                     Some(net),
                     pack,
-                    pack_source,
+                    pack_loader,
                     recordings_dir,
                     local_server,
                     windowed,
@@ -850,7 +870,7 @@ fn main() -> io::Result<()> {
                 if let Some(addr) = server {
                     presenter.set_connect_target(addr, "Player".to_owned());
                 }
-                let pack_source = match &pack {
+                let pack_loader = match &pack {
                     Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
                     None => None,
                 };
@@ -863,7 +883,7 @@ fn main() -> io::Result<()> {
                     presenter,
                     None,
                     pack,
-                    pack_source,
+                    pack_loader,
                     recordings_dir,
                     local_server,
                     windowed,
@@ -887,18 +907,16 @@ fn main() -> io::Result<()> {
                 if let Some(addr) = server {
                     presenter.set_connect_target(addr, "Player".to_owned());
                 }
-                let pack_source = match &pack {
+                let mut pack_loader = match &pack {
                     Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
                     None => None,
                 };
                 presenter
                     .launch_demo(start, hero_id)
                     .map_err(|e| io::Error::other(format!("launch demo failed: {e}")))?;
-                if let Some((cache, mounted_pack)) = &pack_source {
-                    presenter
-                        .feed_needed_shards(start, mounted_pack, |p, req| cache.load(p, req))
-                        .map_err(|e| io::Error::other(format!("load demo shards failed: {e}")))?;
-                    presenter.hydrate_pack(start);
+                if let Some(loader) = &mut pack_loader {
+                    let reqs = presenter.desired_shard_requests();
+                    loader.submit(Priority::Blocking, &reqs);
                 }
                 if let Some(template) = keymap {
                     presenter
@@ -909,7 +927,7 @@ fn main() -> io::Result<()> {
                     presenter,
                     None,
                     pack,
-                    pack_source,
+                    pack_loader,
                     recordings_dir,
                     local_server,
                     windowed,
@@ -927,7 +945,7 @@ fn main() -> io::Result<()> {
                 if let Some(addr) = server {
                     presenter.set_connect_target(addr, "Player".to_owned());
                 }
-                let pack_source = match &pack {
+                let pack_loader = match &pack {
                     Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
                     None => None,
                 };
@@ -940,7 +958,7 @@ fn main() -> io::Result<()> {
                     presenter,
                     None,
                     pack,
-                    pack_source,
+                    pack_loader,
                     recordings_dir,
                     local_server,
                     windowed,
@@ -959,7 +977,8 @@ fn main() -> io::Result<()> {
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
         pack_dir,
-        pack_source,
+        pack_loader,
+        has_presented_ready: false,
         recordings_dir,
         local_server,
         fullscreen: !windowed,

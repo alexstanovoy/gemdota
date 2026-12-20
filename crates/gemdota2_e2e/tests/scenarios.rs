@@ -25,6 +25,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;
     mod keys;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod loader_barrier;
     mod local_demo;
     mod local_lobby;
     mod menu;

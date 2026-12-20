@@ -245,6 +245,14 @@ pub struct EffectStage {
     evicted_effects: u64,
 }
 
+/// Filter scope for [`EffectStage::hydrate_scoped`] so 1-hero Demo / Match compiles only
+/// active/planned heroes' abilities and observed/planned units' projectiles.
+#[derive(Clone, Copy, Default)]
+pub struct EffectHydrationScope<'a> {
+    pub abilities: Option<&'a BTreeSet<AbilityId>>,
+    pub units: Option<&'a BTreeSet<&'a str>>,
+}
+
 impl EffectStage {
     pub fn reset_compiled(&mut self) {
         self.stream.clear();
@@ -366,14 +374,44 @@ impl EffectStage {
         cache: Option<&hydrate::HydrationCache>,
         textures_out: &mut BTreeSet<Link<Texture>>,
     ) -> bool {
-        let saw_pending = hydrate::compile_ability_particles_cached(
+        self.hydrate_scoped(
             pack,
             assets,
             desc,
             cache,
-            &mut self.compiled,
+            EffectHydrationScope::default(),
             textures_out,
-        );
+        )
+    }
+
+    pub fn hydrate_scoped(
+        &mut self,
+        pack: &Pack,
+        assets: &Assets,
+        desc: &Descriptor,
+        cache: Option<&hydrate::HydrationCache>,
+        scope: EffectHydrationScope<'_>,
+        textures_out: &mut BTreeSet<Link<Texture>>,
+    ) -> bool {
+        let saw_pending = if let Some(allowed) = scope.abilities {
+            hydrate::compile_ability_particles_scoped(
+                pack,
+                assets,
+                desc,
+                allowed,
+                &mut self.compiled,
+                textures_out,
+            )
+        } else {
+            hydrate::compile_ability_particles_cached(
+                pack,
+                assets,
+                desc,
+                cache,
+                &mut self.compiled,
+                textures_out,
+            )
+        };
         for (&ab_id, def) in &self.compiled {
             if !self.fx_params.contains_key(&ab_id)
                 && let Some(ab_def) = dotaoss_core::ability_def(ab_id)
@@ -390,13 +428,24 @@ impl EffectStage {
                 sprites
             });
         }
-        let proj_pending = hydrate::compile_unit_projectiles(
-            pack,
-            assets,
-            desc,
-            &mut self.unit_projectiles,
-            textures_out,
-        );
+        let proj_pending = if let Some(allowed) = scope.units {
+            hydrate::compile_unit_projectiles_scoped(
+                pack,
+                assets,
+                desc,
+                allowed,
+                &mut self.unit_projectiles,
+                textures_out,
+            )
+        } else {
+            hydrate::compile_unit_projectiles(
+                pack,
+                assets,
+                desc,
+                &mut self.unit_projectiles,
+                textures_out,
+            )
+        };
         for (name, def) in &self.unit_projectiles {
             self.unit_projectile_sprites
                 .entry(name.clone())

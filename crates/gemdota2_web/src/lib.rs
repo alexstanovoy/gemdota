@@ -3,20 +3,20 @@
 include!("../../../tools/product_guard.rs");
 
 use gemdota2_assets::{
-    Descriptor, Request,
+    Descriptor, JobId, JobOutcome, LoadJob, Loader, Priority, Request,
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
     AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
     MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
-    resolve_hero_name,
+    TransitionState, resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
     Batching,
     gpu::{self, SurfaceState},
 };
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -30,6 +30,8 @@ enum PackStage {
     Mounted {
         web_pack: WebPack,
         requests: Vec<Request>,
+        loader: Loader,
+        in_flight: BTreeMap<u32, JobId>,
     },
 }
 
@@ -39,6 +41,8 @@ pub struct WebClient {
     last_micros: u64,
     presenter: Presenter,
     pack: Option<PackStage>,
+    #[cfg(target_arch = "wasm32")]
+    has_presented_ready: bool,
     #[cfg(target_arch = "wasm32")]
     surface: Option<SurfaceState<'static>>,
 }
@@ -59,6 +63,8 @@ impl WebClient {
             last_micros: micros,
             presenter,
             pack: None,
+            #[cfg(target_arch = "wasm32")]
+            has_presented_ready: false,
             #[cfg(target_arch = "wasm32")]
             surface: None,
         })
@@ -134,6 +140,18 @@ impl WebClient {
 
     pub fn phase(&self) -> String {
         format!("{:?}", self.presenter.phase())
+    }
+
+    pub fn is_screen_ready(&self) -> bool {
+        self.presenter.is_screen_ready()
+    }
+
+    pub fn transition_state(&self) -> String {
+        match self.presenter.transition_state() {
+            TransitionState::Idle => "Idle".to_owned(),
+            TransitionState::Waiting { .. } => "Waiting".to_owned(),
+            TransitionState::Committed => "Committed".to_owned(),
+        }
     }
 
     pub fn on_disconnect(&mut self, reason: Option<String>) {
@@ -357,23 +375,45 @@ impl WebClient {
             ranges.push(range.offset());
             ranges.push(range.byte_len() as u64);
         }
-        self.pack = Some(PackStage::Mounted { web_pack, requests });
+        let loader = Loader::new(web_pack.pack(), epoch, 64);
+        self.pack = Some(PackStage::Mounted {
+            web_pack,
+            requests,
+            loader,
+            in_flight: BTreeMap::new(),
+        });
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.has_presented_ready = false;
+        }
         Ok(ranges)
     }
 
     /// Return flattened `[ordinal, offset, len, ...]` HTTP 206 ranges strictly for shards
-    /// currently needed by the active phase, UI, audio, map, and observed/inspected units.
-    pub fn desired_pack_shards(&self) -> Result<Vec<u64>, String> {
-        let Some(PackStage::Mounted { web_pack, .. }) = &self.pack else {
+    /// currently needed by the active phase, UI, audio, map, and observed/inspected units,
+    /// deduplicated through the deterministic `Loader`.
+    pub fn desired_pack_shards(&mut self) -> Result<Vec<u64>, String> {
+        let reqs = self.presenter.desired_shard_requests();
+        let Some(PackStage::Mounted {
+            web_pack,
+            loader,
+            in_flight,
+            ..
+        }) = &mut self.pack
+        else {
             return Ok(Vec::new());
         };
-        let reqs = self.presenter.desired_shard_requests();
-        let mut ranges = Vec::with_capacity(reqs.len() * 3);
-        for req in reqs {
+        loader.want(reqs, Priority::Blocking);
+        let mut jobs: Vec<LoadJob> = Vec::new();
+        loader.poll_jobs(&mut jobs);
+        let mut ranges = Vec::with_capacity(jobs.len() * 3);
+        for job in jobs {
+            let ordinal = job.request.ordinal() as u32;
             let range = web_pack
-                .range(req)
+                .range(job.request)
                 .map_err(|e| format!("desired shard range: {e}"))?;
-            ranges.push(req.ordinal() as u64);
+            in_flight.insert(ordinal, job.id);
+            ranges.push(u64::from(ordinal));
             ranges.push(range.offset());
             ranges.push(range.byte_len() as u64);
         }
@@ -388,15 +428,32 @@ impl WebClient {
         content_range: &str,
         bytes: &[u8],
     ) -> Result<bool, String> {
-        let Some(PackStage::Mounted { web_pack, requests }) = &self.pack else {
-            return Err("pack index not mounted".into());
+        let completion = {
+            let Some(PackStage::Mounted {
+                web_pack,
+                requests,
+                loader,
+                in_flight,
+            }) = &mut self.pack
+            else {
+                return Err("pack index not mounted".into());
+            };
+            let req = *requests
+                .get(ordinal as usize)
+                .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
+            let completion = web_pack
+                .decode(req, status, content_range, bytes)
+                .map_err(|e| format!("shard {ordinal}: {e}"))?;
+            if let Some(job_id) = in_flight.remove(&ordinal) {
+                match loader.complete(job_id, JobOutcome::Ready(completion)) {
+                    Some((_, JobOutcome::Ready(verified))) => verified,
+                    _ => return Err(format!("shard {ordinal}: loader rejected completion")),
+                }
+            } else {
+                loader.mark_ready(req);
+                completion
+            }
         };
-        let req = *requests
-            .get(ordinal as usize)
-            .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
-        let completion = web_pack
-            .decode(req, status, content_range, bytes)
-            .map_err(|e| format!("shard {ordinal}: {e}"))?;
         let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         self.presenter
             .on_pack_ready(at, completion)
@@ -405,12 +462,26 @@ impl WebClient {
     }
 
     pub fn pack_shard_failed(&mut self, ordinal: u32, rejected: bool) -> Result<(), String> {
-        let Some(PackStage::Mounted { requests, .. }) = &self.pack else {
-            return Err("pack index not mounted".into());
+        let req = {
+            let Some(PackStage::Mounted {
+                requests,
+                loader,
+                in_flight,
+                ..
+            }) = &mut self.pack
+            else {
+                return Err("pack index not mounted".into());
+            };
+            let req = *requests
+                .get(ordinal as usize)
+                .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
+            if let Some(job_id) = in_flight.remove(&ordinal) {
+                let _ = loader.complete(job_id, JobOutcome::Failed { rejected });
+            } else {
+                loader.mark_failed(req, rejected);
+            }
+            req
         };
-        let req = *requests
-            .get(ordinal as usize)
-            .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
         let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         self.presenter
             .on_pack_failed(at, req, rejected)
@@ -473,12 +544,23 @@ impl WebClient {
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
         let at = self.stamp(micros)?;
+        if !self.has_presented_ready && !self.presenter.is_screen_ready() {
+            self.presenter.hydrate_pack(at);
+            if !self.presenter.is_screen_ready() {
+                return Ok(false);
+            }
+        }
         let Some(surface) = &self.surface else {
             return Ok(false);
         };
-        self.presenter
+        let presented = self
+            .presenter
             .present_to_surface(at, surface)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if presented {
+            self.has_presented_ready = true;
+        }
+        Ok(presented)
     }
 
     pub fn attach_audio(&mut self, rate: u32) -> Result<BrowserDevice, String> {

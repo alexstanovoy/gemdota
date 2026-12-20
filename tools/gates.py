@@ -377,6 +377,8 @@ ALLOWED_WEB_EXPORTS = {
     "incoming",
     "outgoing",
     "phase",
+    "is_screen_ready",
+    "transition_state",
     "on_disconnect",
     "take_host_commands",
     "begin_connect",
@@ -866,6 +868,60 @@ def custom_ui_assets(asset_files, css_contents=None, xml_contents=None):
                     raise SystemExit(
                         f"{rel}:{line}: G41 hardcoded English text in custom Panorama XML (use #DOTA_* or #DotaOSS_* token): {match[0]}"
                     )
+
+
+def no_frame_path_io(path, text):
+    """G44: Interactive frame/event handlers in `gemdota2_present` and `gemdota2_native/src/main.rs`
+    must never call `Cache::load`, `Cache::new`, `feed_needed_shards`, or direct pack `File::open`
+    / `fs::read`; native pack disk I/O lives strictly inside `crates/gemdota2_native/src/loader.rs`.
+    """
+    if path not in ("crates/gemdota2_present/src/lib.rs", "crates/gemdota2_native/src/main.rs"):
+        return
+    prod = strip_cfg_test(text)
+    forbid(
+        path,
+        prod,
+        "G44 no frame-path pack I/O (native pack I/O lives strictly in crates/gemdota2_native/src/loader.rs)",
+        r"\bCache\s*::\s*(?:new|load|open_descriptor)\b"
+        r"|\buse\s+gemdota2_assets\s*::\s*(?:\{[^}]*\bCache\b|Cache\b)"
+        r"|\bfeed_needed_shards\b"
+        r"|\.load\s*\(\s*[^,)\n]+,\s*[^)\n]*req\b",
+    )
+    if path == "crates/gemdota2_present/src/lib.rs":
+        forbid(
+            path,
+            prod,
+            "G44 no direct file I/O in gemdota2_present",
+            r"\b(?:std\s*::\s*)?fs\s*::\s*(?:read|read_to_string|File\s*::\s*open)\b|\bFile\s*::\s*open\b",
+        )
+        return
+    forbid(
+        path,
+        prod,
+        "G44 no direct pack file I/O in gemdota2_native/src/main.rs",
+        r"(?:File\s*::\s*open|fs\s*::\s*read)\s*\([^;\n]*(?:pack\.bin|pack\.desc|pack\.manifest)",
+    )
+    handler_match = re.search(r"\bimpl\s+ApplicationHandler\b[^{]*\{", prod)
+    if handler_match:
+        start = handler_match.end() - 1
+        depth = 0
+        end = len(prod)
+        for idx in range(start, len(prod)):
+            ch = prod[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        handler_body = prod[start:end]
+        forbid(
+            path,
+            handler_body,
+            "G44 no direct File::open or fs::read in WindowHost event/render handler",
+            r"\b(?:std\s*::\s*)?fs\s*::\s*(?:read|read_to_string|File\s*::\s*open)\b|\bFile\s*::\s*open\b",
+        )
 
 
 def no_per_entity_literals(name, path, text):
@@ -1544,6 +1600,7 @@ def sources():
             no_inline_wgsl(name, path, text)
             no_raw_ui_painters(name, path, text)
             no_per_entity_literals(name, path, text)
+            no_frame_path_io(path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

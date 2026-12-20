@@ -247,6 +247,21 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
         })
         .is_some_and(|bank| bank.bound_abilities.len() == 567);
 
+    // Offline Menu keeps combat ability particles uncompiled (`mount_stats.particle_defs == 0`);
+    // explicitly compile all 715 cooked ability ParticleSets here to verify full-roster parity.
+    let mut all_ability_particles = std::collections::BTreeMap::new();
+    let mut all_particle_textures = std::collections::BTreeSet::new();
+    let particles_pending = gemdota2_client::hydrate::compile_ability_particles(
+        pack,
+        assets,
+        desc,
+        &mut all_ability_particles,
+        &mut all_particle_textures,
+    );
+    let particle_defs_ok = mount_stats.particle_defs == 0
+        && !particles_pending
+        && all_ability_particles.len() == desc.ability_particles.len();
+
     expect(
         RosterSweepSummary {
             total_heroes: kits.len(),
@@ -255,7 +270,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             mount_errors: mount_stats.errors.total(),
             rig_errors: mount_stats.errors.rig,
             has_menu: mount_stats.has_menu,
-            particle_defs_ok: mount_stats.particle_defs == desc.ability_particles.len(),
+            particle_defs_ok,
             sound_bank_ok,
             failures,
         },

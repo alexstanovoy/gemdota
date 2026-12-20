@@ -11,8 +11,8 @@ pub mod gpu;
 
 pub use gemdota2_client::{
     AudioGains, Client, ClientError, DashboardView, HostCommand, HostEvent, LocalRecording,
-    MenuCapabilities, Modifiers, MountStats, PreparedFrame, PresentModeSetting, TransportStatus,
-    feed_all_shards, fog, view,
+    MenuCapabilities, Modifiers, MountStats, PreparedFrame, PresentModeSetting, ScreenReadiness,
+    TransitionState, TransportStatus, feed_all_shards, fog, view,
 };
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
@@ -41,7 +41,9 @@ use gemdota2_render::{
     LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
     OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
     OffscreenScenePanel, Page, PageId, Projection, RenderDevice, Renderer, Scene,
-    StaticWorldHandle, Upload, WearableMerge, WorldUploadStats, from_wgpu_format, texture_page,
+    StaticWorldHandle, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
+    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format, texture_page,
+    texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -141,6 +143,7 @@ pub(crate) struct GpuScene {
     last_synced_assets: usize,
     world_admitted: bool,
     admitted_world_link: Option<Link<World>>,
+    world_upload_cursor: Option<(Option<Link<World>>, WorldUploadCursor)>,
     failed_world: bool,
     last_world_stats: Option<WorldUploadStats>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
@@ -402,35 +405,29 @@ impl Presenter {
         self.client.desired_shard_requests()
     }
 
-    /// Pull and hydrate only the shards currently needed by `desired_shard_requests`, repeating
-    /// across dependency waves (UI -> layouts/images/scene worlds -> active hero models) without
-    /// eagerly loading every hero in the pack.
-    pub fn feed_needed_shards(
-        &mut self,
-        at: Instant,
-        pack: &Pack,
-        mut load_shard: impl FnMut(&Pack, Request) -> Result<Completion, gemdota2_assets::Error>,
-    ) -> Result<usize, PresentError> {
-        let mut loaded = 0usize;
-        for _ in 0..4 {
-            let reqs = self.client.desired_shard_requests();
-            if reqs.is_empty() {
-                break;
-            }
-            for req in reqs {
-                match load_shard(pack, req) {
-                    Ok(completion) => {
-                        self.client.on_pack_ready(at, completion)?;
-                        loaded += 1;
-                    }
-                    Err(_) => {
-                        self.client.on_pack_failed(at, req, false)?;
-                    }
-                }
-            }
-            self.client.hydrate_pack(at);
-        }
-        Ok(loaded)
+    #[must_use]
+    pub fn transition_state(&self) -> TransitionState {
+        self.client.transition_state()
+    }
+
+    #[must_use]
+    pub fn screen_ready(&self) -> ScreenReadiness {
+        self.client.screen_ready()
+    }
+
+    #[must_use]
+    pub fn is_screen_ready(&self) -> bool {
+        self.client.is_screen_ready()
+    }
+
+    #[must_use]
+    pub fn has_settings_mounted(&self) -> bool {
+        self.client.has_settings_mounted()
+    }
+
+    #[must_use]
+    pub fn has_hud_mounted(&self) -> bool {
+        self.client.has_hud_mounted()
     }
 
     #[must_use]
@@ -1172,33 +1169,28 @@ impl Presenter {
             (gpu.size, gpu.render_device.clone())
         };
 
-        // Release stale GPU arenas when switching packs or entering a match from menu scene worlds.
+        // Release stale GPU arenas ONLY when switching packs or switching between two different
+        // concrete match maps; keep `Renderer`, overlay pages, and glyph atlas alive across
+        // Menu <-> Match roundtrips (zero teardown on `Menu -> Demo -> Menu`).
         let current_pack_graph = self.client.session().app().pack().map(Pack::graph);
-        let current_phase = self.client.phase();
         if let Some(scene) = &self.scene {
             let pack_changed = matches!(
                 (scene.pack_graph, current_pack_graph),
                 (Some(prev), Some(curr)) if prev != curr
             );
-            let desired_world_link = self
+            let target_match_world = self
                 .client
-                .session()
-                .app()
-                .descriptor()
-                .and_then(|d| {
-                    gemdota2_client::hydrate::active_map_assets(
-                        Some(d),
-                        self.client.active_map_id(),
-                    )
+                .target_match_map_id()
+                .and_then(|map_id| {
+                    self.client.session().app().descriptor().and_then(|d| {
+                        gemdota2_client::hydrate::active_map_assets(Some(d), Some(map_id))
+                    })
                 })
                 .map(|m| m.world);
-            let map_world_changed =
-                scene.world_admitted && scene.admitted_world_link != desired_world_link;
-            let entering_match_with_menu_worlds =
-                matches!(current_phase, Phase::Starting | Phase::Playing)
-                    && !scene.world_admitted
-                    && !scene.scene_worlds.is_empty();
-            if pack_changed || map_world_changed || entering_match_with_menu_worlds {
+            let map_world_changed = scene.world_admitted
+                && target_match_world.is_some()
+                && scene.admitted_world_link != target_match_world;
+            if pack_changed || map_world_changed {
                 self.scene = None;
             }
         }
@@ -1237,6 +1229,50 @@ impl Presenter {
             #[cfg(feature = "snapshot")]
             if outcome.mutated_3d {
                 scene.signature = None;
+            }
+        }
+        // Enable bounded chunked GPU uploads for any future transitions while a live GPU scene
+        // is active, keeping the previous screen interactive and smooth.
+        self.client.set_gpu_upload_barrier(true);
+        if let Some(target) = self.client.pending_transition_target()
+            && target.shards_ready
+        {
+            let mut counters = ResidencyCounters {
+                overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                particle_upload_failures: &mut self.particle_upload_failures,
+                residency_failures: &mut self.residency_failures,
+            };
+            let gpu_done = {
+                let scene = self.scene.as_mut().expect("scene built above");
+                let (done, overlay_enabled, mutated_3d) =
+                    scene.admit_transition_gpu_step(&self.client, target.map_id, &mut counters)?;
+                if overlay_enabled {
+                    reset_client_gpu_state = true;
+                }
+                #[cfg(feature = "snapshot")]
+                if mutated_3d {
+                    scene.signature = None;
+                }
+                #[cfg(not(feature = "snapshot"))]
+                let _ = mutated_3d;
+                done
+            };
+            if gpu_done && self.client.mark_transition_gpu_ready(at)? {
+                let _ = self.client.sync_scene_state(at)?;
+                let mut counters = ResidencyCounters {
+                    overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                    particle_upload_failures: &mut self.particle_upload_failures,
+                    residency_failures: &mut self.residency_failures,
+                };
+                let scene = self.scene.as_mut().expect("scene built above");
+                let outcome = scene.sync_residency(&self.client, &mut counters)?;
+                if outcome.overlay_enabled {
+                    reset_client_gpu_state = true;
+                }
+                #[cfg(feature = "snapshot")]
+                if outcome.mutated_3d {
+                    scene.signature = None;
+                }
             }
         }
         if reset_client_gpu_state {
@@ -1846,6 +1882,7 @@ impl GpuScene {
             last_synced_assets: usize::MAX,
             world_admitted: false,
             admitted_world_link: None,
+            world_upload_cursor: None,
             failed_world: false,
             last_world_stats: None,
             actor_models: BTreeMap::new(),
@@ -1995,37 +2032,10 @@ impl GpuScene {
             outcome.overlay_enabled = true;
         }
 
-        // 2. Append any newly registered static/owned overlay pages.
+        // 2. Append any newly registered static/owned overlay pages, short-circuiting on
+        //    `RenderDevice` texture cache hits to avoid redundant `levels().concat()` copies.
         if self.has_overlay {
-            let entries = client.overlay_page_entries();
-            if entries.len() > self.uploaded_overlay_pages {
-                let keys = client.overlay_page_keys();
-                for (idx, entry) in entries.iter().enumerate().skip(self.uploaded_overlay_pages) {
-                    let (owned, cache_key) = stage_overlay_page(
-                        entry,
-                        keys.get(idx).copied(),
-                        pack_opt,
-                        assets_opt,
-                        counters.overlay_upload_fallbacks,
-                    );
-                    let added = match self
-                        .renderer
-                        .add_overlay_page_cached(cache_key, &owned.as_page())
-                    {
-                        Ok(id) => id,
-                        Err(err) if is_recoverable_residency_error(&err) => {
-                            *counters.overlay_upload_fallbacks =
-                                counters.overlay_upload_fallbacks.saturating_add(1);
-                            *counters.residency_failures =
-                                counters.residency_failures.saturating_add(1);
-                            self.renderer.add_overlay_page_placeholder()?
-                        }
-                        Err(err) => return Err(err.into()),
-                    };
-                    debug_assert_eq!(added.get() as usize, self.uploaded_overlay_pages);
-                    self.uploaded_overlay_pages += 1;
-                }
-            }
+            self.upload_pending_overlay_pages(client, pack_opt, assets_opt, usize::MAX, counters)?;
         }
 
         let (Some(pack), Some(assets)) = (pack_opt, assets_opt) else {
@@ -2072,9 +2082,17 @@ impl GpuScene {
             }
         }
 
-        // 4. Admit the main map world once its dependency closure + water flow are resolved,
-        //    directly into `<= 64 MiB` compact `Static`/`Terrain` arenas and static GPU slots.
-        if !self.world_admitted && !self.failed_world {
+        // 4. Admit the main map world once in a match (or for descriptorless packs) — never
+        //    during idle Menu or while a chunked transition upload is staging asynchronously.
+        let active_match_phase = matches!(
+            client.phase(),
+            Phase::Starting | Phase::Playing | Phase::Ended(_)
+        );
+        if !self.world_admitted
+            && !self.failed_world
+            && client.pending_transition_target().is_none()
+            && (active_match_phase || desc.is_none())
+        {
             let active_map = client.active_map_id();
             let map_assets = gemdota2_client::hydrate::active_map_assets(desc, active_map);
             let desc_world = map_assets.as_ref().map(|m| m.world);
@@ -2127,6 +2145,7 @@ impl GpuScene {
                             self.last_world_stats = Some(handle.stats);
                             self.world_admitted = true;
                             self.admitted_world_link = desc_world;
+                            self.world_upload_cursor = None;
                             outcome.mutated_3d = true;
                         }
                         Err(err) if is_recoverable_residency_error(&err) => {
@@ -2142,7 +2161,269 @@ impl GpuScene {
         }
 
         // 5. Admit newly-ready particle sprite textures.
+        if client.pending_transition_target().is_none() {
+            for &link in client.particle_texture_links() {
+                if self.admit_particle_texture(
+                    pack,
+                    assets,
+                    graph,
+                    link,
+                    counters.particle_upload_failures,
+                    counters.residency_failures,
+                )? {
+                    outcome.mutated_3d = true;
+                }
+            }
+        }
+
+        self.renderer.prepare()?;
+        self.last_synced_revision = revision;
+        self.last_synced_assets = assets_resolved;
+        Ok(outcome)
+    }
+
+    fn upload_pending_overlay_pages(
+        &mut self,
+        client: &Client,
+        pack_opt: Option<&Pack>,
+        assets_opt: Option<&Assets>,
+        max_uncached: usize,
+        counters: &mut ResidencyCounters<'_>,
+    ) -> Result<bool, PresentError> {
+        let entries = client.overlay_page_entries();
+        if entries.len() <= self.uploaded_overlay_pages {
+            return Ok(true);
+        }
+        let keys = client.overlay_page_keys();
+        let mut uncached_uploaded = 0usize;
+        for (idx, entry) in entries.iter().enumerate().skip(self.uploaded_overlay_pages) {
+            let cached_page = match entry {
+                OverlayPageSource::Pack(link) => {
+                    pack_opt.zip(assets_opt).and_then(|(pack, assets)| {
+                        let cache_key = pack_texture_cache_key(pack.graph(), *link);
+                        if !self.renderer.has_cached_texture(cache_key) {
+                            return None;
+                        }
+                        let meta = texture_page_meta(pack, assets, *link).ok()?;
+                        Some((cache_key, meta))
+                    })
+                }
+                OverlayPageSource::Owned(page) => keys.get(idx).copied().and_then(|cache_key| {
+                    self.renderer.has_cached_texture(cache_key).then_some((
+                        cache_key,
+                        TexturePageMeta {
+                            size: page.size,
+                            display: page.display,
+                            layers: page.layers,
+                            mips: page.mips,
+                            format: page.format,
+                        },
+                    ))
+                }),
+                OverlayPageSource::GlyphAtlas | OverlayPageSource::Dynamic(_) => None,
+            };
+            if let Some((cache_key, meta)) = cached_page
+                && let Some(added) = self.renderer.add_overlay_page_from_cache(cache_key, meta)?
+            {
+                debug_assert_eq!(added.get() as usize, self.uploaded_overlay_pages);
+                self.uploaded_overlay_pages += 1;
+                continue;
+            }
+            if uncached_uploaded >= max_uncached {
+                return Ok(false);
+            }
+            let (owned, cache_key) = stage_overlay_page(
+                entry,
+                keys.get(idx).copied(),
+                pack_opt,
+                assets_opt,
+                counters.overlay_upload_fallbacks,
+            );
+            let added = match self
+                .renderer
+                .add_overlay_page_cached(cache_key, &owned.as_page())
+            {
+                Ok(id) => id,
+                Err(err) if is_recoverable_residency_error(&err) => {
+                    *counters.overlay_upload_fallbacks =
+                        counters.overlay_upload_fallbacks.saturating_add(1);
+                    *counters.residency_failures = counters.residency_failures.saturating_add(1);
+                    self.renderer.add_overlay_page_placeholder()?
+                }
+                Err(err) => return Err(err.into()),
+            };
+            debug_assert_eq!(added.get() as usize, self.uploaded_overlay_pages);
+            self.uploaded_overlay_pages += 1;
+            uncached_uploaded += 1;
+        }
+        Ok(self.uploaded_overlay_pages >= entries.len())
+    }
+
+    /// Execute one bounded GPU staging step for a pending local-match transition while the
+    /// previous screen stays live (`<= 16 MiB` / `24` world chunks + bounded overlay/particle
+    /// uploads per frame). Returns `(all_done, overlay_enabled, mutated_3d)`.
+    fn admit_transition_gpu_step(
+        &mut self,
+        client: &Client,
+        target_map: dotaoss_proto::MapId,
+        counters: &mut ResidencyCounters<'_>,
+    ) -> Result<(bool, bool, bool), PresentError> {
+        const MAX_TRANSITION_OVERLAY_PAGES_PER_FRAME: usize = 16;
+        const MAX_TRANSITION_PARTICLES_PER_FRAME: usize = 16;
+
+        let mut overlay_enabled = false;
+        let mut mutated_3d = false;
+        if client.has_overlay() && !self.has_overlay {
+            let glyph_side = gemdota2_client::hud::GLYPH_ATLAS_SIDE;
+            let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
+            let glyph_atlas = Page {
+                size: [glyph_side; 2],
+                display: [glyph_side; 2],
+                layers: 1,
+                mips: 1,
+                format: PageFormat::R8Unorm,
+                data: &glyph_bytes,
+            };
+            self.renderer
+                .ensure_overlay(&glyph_atlas, gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY)?;
+            self.has_overlay = true;
+            self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
+            overlay_enabled = true;
+        }
+        if client.has_world_overlay() && !self.has_underlay {
+            let glyph_side = gemdota2_client::hud::GLYPH_ATLAS_SIDE;
+            let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
+            let glyph_atlas = Page {
+                size: [glyph_side; 2],
+                display: [glyph_side; 2],
+                layers: 1,
+                mips: 1,
+                format: PageFormat::R8Unorm,
+                data: &glyph_bytes,
+            };
+            self.renderer.ensure_underlay(&glyph_atlas, 4096)?;
+            self.has_underlay = true;
+            overlay_enabled = true;
+        }
+
+        let app = client.session().app();
+        let (pack_opt, assets_opt) = (app.pack(), app.assets());
+        let overlays_done = if self.has_overlay {
+            self.upload_pending_overlay_pages(
+                client,
+                pack_opt,
+                assets_opt,
+                MAX_TRANSITION_OVERLAY_PAGES_PER_FRAME,
+                counters,
+            )?
+        } else {
+            true
+        };
+
+        let (Some(pack), Some(assets)) = (pack_opt, assets_opt) else {
+            return Ok((overlays_done, overlay_enabled, mutated_3d));
+        };
+        let graph = pack.graph();
+        self.pack_graph = Some(graph);
+        let desc = app.descriptor();
+
+        // Bounded chunked world admission.
+        let mut world_done = true;
+        if !self.failed_world {
+            let map_assets = gemdota2_client::hydrate::active_map_assets(desc, Some(target_map));
+            let desc_world = map_assets.as_ref().map(|m| m.world);
+            let already_resident = self.world_admitted && self.admitted_world_link == desc_world;
+            if !already_resident {
+                let world_key = if desc.is_some() {
+                    desc_world.and_then(|link| pack.key(link))
+                } else {
+                    pack.keys::<World>().next()
+                };
+                if let Some(wkey) = world_key
+                    && let AssetState::Ready(world) = assets.get(wkey)
+                    && assets.is_closure_resolved(pack, wkey)
+                {
+                    let avail = self.renderer.available_budget();
+                    let staging_bytes =
+                        UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
+                    if avail.remaining_buckets == 0 || staging_bytes == 0 {
+                        self.failed_world = true;
+                        *counters.residency_failures =
+                            counters.residency_failures.saturating_add(1);
+                    } else {
+                        if self
+                            .world_upload_cursor
+                            .as_ref()
+                            .is_none_or(|(link, _)| *link != desc_world)
+                        {
+                            self.world_upload_cursor =
+                                Some((desc_world, WorldUploadCursor::new(world, desc_world)));
+                        }
+                        let (_, cursor) = self
+                            .world_upload_cursor
+                            .as_mut()
+                            .expect("cursor initialized above");
+                        let mut upload = Upload::new(pack, assets, staging_bytes);
+                        if let Some(flow) = gemdota2_client::hydrate::ready_water_flow(
+                            pack,
+                            assets,
+                            desc,
+                            Some(target_map),
+                        ) {
+                            upload = upload.with_water_flow(flow);
+                        }
+                        let sim_offset_q16 = world
+                            .map_frame
+                            .or_else(|| map_assets.as_ref().and_then(|m| m.map_frame))
+                            .map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
+                        match upload.admit_world_step(
+                            &mut self.renderer,
+                            world,
+                            WorldAdmissionSpec {
+                                world_tag: b"world.chunk.",
+                                world_link: desc_world,
+                                sim_offset_q16,
+                                offscreen: false,
+                            },
+                            cursor,
+                            WorldUploadBudget::TRANSITION_STEP,
+                        ) {
+                            Ok(Some(handle)) => {
+                                mutated_3d = true;
+                                self.last_world_stats = Some(handle.stats);
+                                self.world_admitted = true;
+                                self.admitted_world_link = desc_world;
+                                self.world_upload_cursor = None;
+                            }
+                            Ok(None) => {
+                                mutated_3d = true;
+                                world_done = false;
+                            }
+                            Err(err) if is_recoverable_residency_error(&err) => {
+                                tracing::warn!(error = %err, "chunked world admission failed");
+                                self.failed_world = true;
+                                self.world_upload_cursor = None;
+                                *counters.residency_failures =
+                                    counters.residency_failures.saturating_add(1);
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bounded particle sprite texture admission.
+        let mut particles_done = true;
+        let mut particles_uploaded = 0usize;
         for &link in client.particle_texture_links() {
+            if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
+                continue;
+            }
+            if particles_uploaded >= MAX_TRANSITION_PARTICLES_PER_FRAME {
+                particles_done = false;
+                break;
+            }
             if self.admit_particle_texture(
                 pack,
                 assets,
@@ -2151,14 +2432,17 @@ impl GpuScene {
                 counters.particle_upload_failures,
                 counters.residency_failures,
             )? {
-                outcome.mutated_3d = true;
+                mutated_3d = true;
+                particles_uploaded += 1;
             }
         }
 
         self.renderer.prepare()?;
-        self.last_synced_revision = revision;
-        self.last_synced_assets = assets_resolved;
-        Ok(outcome)
+        Ok((
+            overlays_done && world_done && particles_done,
+            overlay_enabled,
+            mutated_3d,
+        ))
     }
 
     fn admit_particle_texture(

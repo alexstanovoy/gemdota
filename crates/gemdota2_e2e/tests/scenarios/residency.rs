@@ -254,9 +254,10 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     presenter
         .mount_pack(at(0), Arc::clone(&pack), Some(desc))
         .expect("mount pack");
-    presenter
-        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
-        .expect("initial needed shards");
+    super::pack_cache::feed_needed_shards(&mut presenter, at(0), &pack, |p, req| {
+        cache.load(p, req)
+    })
+    .expect("initial needed shards");
     presenter
         .input(
             at(1_000_000),
@@ -278,9 +279,10 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     let target1 = create_readback_target(&ctx1.device, VIEWPORT);
     let view1 = target1.create_view(&wgpu::TextureViewDescriptor::default());
     presenter.present(frame_at, &view1).expect("warmup present");
-    presenter
-        .feed_needed_shards(frame_at, &pack, |p, req| cache.load(p, req))
-        .expect("match needed shards");
+    super::pack_cache::feed_needed_shards(&mut presenter, frame_at, &pack, |p, req| {
+        cache.load(p, req)
+    })
+    .expect("match needed shards");
     presenter.center_on_hero(frame_at);
     presenter
         .present(frame_at, &view1)
@@ -338,8 +340,10 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     menu_presenter
         .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
         .expect("mount pack on menu");
-    let menu_loaded = menu_presenter
-        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
+    let menu_loaded =
+        super::pack_cache::feed_needed_shards(&mut menu_presenter, at(0), &pack, |p, req| {
+            cache.load(p, req)
+        })
         .expect("menu needed shards");
     let menu_census = menu_presenter.pack_census().expect("menu census");
 
@@ -354,9 +358,10 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     match_presenter
         .mount_pack(at(0), Arc::clone(&pack), Some(desc))
         .expect("mount pack on match");
-    match_presenter
-        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
-        .expect("initial match shards");
+    super::pack_cache::feed_needed_shards(&mut match_presenter, at(0), &pack, |p, req| {
+        cache.load(p, req)
+    })
+    .expect("initial match shards");
     match_presenter
         .attach_gpu(
             ctx.device.clone(),
@@ -378,9 +383,13 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     match_presenter
         .present(at(2_000_000), &view)
         .expect("first match present");
-    let match_extra = match_presenter
-        .feed_needed_shards(at(18_000_000), &pack, |p, req| cache.load(p, req))
-        .expect("on-demand hero shards");
+    let match_extra = super::pack_cache::feed_needed_shards(
+        &mut match_presenter,
+        at(18_000_000),
+        &pack,
+        |p, req| cache.load(p, req),
+    )
+    .expect("on-demand hero shards");
     match_presenter
         .present(at(34_000_000), &view)
         .expect("second match present");
@@ -639,9 +648,10 @@ fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
     presenter
         .mount_pack(at(0), Arc::clone(&pack), Some(desc))
         .expect("mount pack");
-    presenter
-        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
-        .expect("feed dashboard shards");
+    super::pack_cache::feed_needed_shards(&mut presenter, at(0), &pack, |p, req| {
+        cache.load(p, req)
+    })
+    .expect("feed dashboard shards");
     presenter
         .attach_gpu(
             ctx.device.clone(),

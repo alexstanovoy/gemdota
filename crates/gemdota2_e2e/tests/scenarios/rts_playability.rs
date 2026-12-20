@@ -883,13 +883,18 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     client
         .launch_demo(t0, HeroId::SHADOW_FIEND)
         .expect("launch SF demo");
-    let reqs = client.desired_shard_requests();
-    for req in reqs {
-        if let Ok(completion) = cache.load(&pack, req) {
-            client.on_pack_ready(t0, completion).expect("shard ready");
+    for _ in 0..8 {
+        let reqs = client.desired_shard_requests();
+        if reqs.is_empty() {
+            break;
         }
+        for req in reqs {
+            if let Ok(completion) = cache.load(&pack, req) {
+                client.on_pack_ready(t0, completion).expect("shard ready");
+            }
+        }
+        client.hydrate_pack(t0);
     }
-    client.hydrate_pack(t0);
 
     // Prove Dota 7029 stock steady ring (`selected_ring.vpcf`) stays alive at t=0.1s, 1.0s, AND 5.0s
     // with 144 rope vertices (72 core + 72 shadow), fading far side for heroes (`CP2.z = 0.0`) and
@@ -1170,12 +1175,18 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
     r_client
         .launch_demo(rt0, HeroId::SHADOW_FIEND)
         .expect("launch SF demo");
-    for req in r_client.desired_shard_requests() {
-        if let Ok(comp) = r_cache.load(&r_pack, req) {
-            r_client.on_pack_ready(rt0, comp).expect("shard ready");
+    for _ in 0..8 {
+        let reqs = r_client.desired_shard_requests();
+        if reqs.is_empty() {
+            break;
         }
+        for req in reqs {
+            if let Ok(comp) = r_cache.load(&r_pack, req) {
+                r_client.on_pack_ready(rt0, comp).expect("shard ready");
+            }
+        }
+        r_client.hydrate_pack(rt0);
     }
-    r_client.hydrate_pack(rt0);
     r_client.advance_frame(rt0).expect("advance initial");
     let (sf_pos_r, stamp_r0) = {
         let snap = r_client.session().snapshot(rt0);

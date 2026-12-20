@@ -84,7 +84,34 @@ pub struct PanoramaShared {
     pub fonts: Arc<Fonts>,
     pub locale: Arc<Locale>,
     pub errors: HydrationErrors,
+    pub fallback_fonts_loaded: bool,
     pub image_dimensions: Mutex<BTreeMap<String, [u16; 2]>>,
+    pub pending_textures: Mutex<BTreeSet<Link<Texture>>>,
+}
+
+impl PanoramaShared {
+    pub fn record_pending_texture(&self, link: Link<Texture>) {
+        if let Ok(mut pending) = self.pending_textures.lock() {
+            pending.insert(link);
+        }
+    }
+
+    pub fn take_pending_textures(&self) -> Vec<Link<Texture>> {
+        if let Ok(mut pending) = self.pending_textures.lock() {
+            let drained: Vec<Link<Texture>> = pending.iter().copied().collect();
+            pending.clear();
+            drained
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Returns `true` for large fallback Unicode font faces (`vgui/*`) that are deferred until a
+/// mounted UI reports a missing glyph (keeping primary `panorama/fonts/*` fast at boot).
+#[must_use]
+pub fn is_fallback_font_path(path: &str) -> bool {
+    path.starts_with("vgui/")
 }
 
 /// Immutable pack-derived pre-cooked audio catalog and bindings (clips decode lazily on demand).
@@ -154,14 +181,22 @@ pub struct Hydrated {
     pub settings_hydrated: bool,
     pub selection_hydrated: bool,
     pub audio_hydrated: bool,
+    pub compiled_audio_attempted: bool,
     pub particles_hydrated: bool,
+    pub compiled_fx_rev: u64,
+    pub fallback_fonts_requested: bool,
+    pub fallback_fonts_applied: bool,
     pub errors: HydrationErrors,
     pub shared_cache: Option<Arc<HydrationCache>>,
     pub panorama_shared: Option<Arc<PanoramaShared>>,
+    pub compiled_audio: Option<Arc<CompiledAudio>>,
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
     pub menu_texture_links: Vec<Link<Texture>>,
+    pub pending_ui_textures: BTreeSet<Link<Texture>>,
+    pub needed_scene_worlds: BTreeSet<String>,
+    pub needed_ui_particles: BTreeSet<String>,
     pub hud_links_rev: u64,
     pub particle_textures: BTreeSet<Link<Texture>>,
 }
@@ -571,12 +606,58 @@ fn read_panorama_entry_checked(
     None
 }
 
-fn stock_texture_is_pending(pack: &Pack, assets: &Assets, raw: &str) -> bool {
+fn stock_texture_is_pending(
+    pack: &Pack,
+    assets: &Assets,
+    raw: &str,
+    shared: Option<&PanoramaShared>,
+) -> bool {
     let norm = panorama_image_path(raw);
-    Link::<Texture>::interface_texture(&norm)
-        .ok()
-        .and_then(|link| pack.key(link))
-        .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+    let Ok(link) = Link::<Texture>::interface_texture(&norm) else {
+        return false;
+    };
+    let Some(key) = pack.key(link) else {
+        return false;
+    };
+    if matches!(assets.get(key), AssetState::Pending) {
+        if let Some(shared) = shared {
+            shared.record_pending_texture(link);
+        }
+        return true;
+    }
+    false
+}
+
+/// Scan mounted panels in `ui` for `<DOTAScenePanel>` / `<DOTAParticleScenePanel>` references
+/// (`map`, `particleName`, `particle`) so only scene worlds and UI particles actually referenced
+/// by mounted screens are requested from the pack.
+pub fn collect_ui_scene_refs(
+    ui: &Ui,
+    scene_worlds: &mut BTreeSet<String>,
+    ui_particles: &mut BTreeSet<String>,
+) -> bool {
+    let mut changed = false;
+    for panel in ui.panels() {
+        if panel.kind != "DOTAScenePanel" && panel.kind != "DOTAParticleScenePanel" {
+            continue;
+        }
+        if let Some(raw_map) = panel.attr("map")
+            && let Some(norm) = gemdota2_assets::descriptor::normalize_scene_map_name(raw_map)
+        {
+            changed |= scene_worlds.insert(norm);
+        }
+        for attr in ["particleName", "particle"] {
+            if let Some(raw) = panel.attr(attr) {
+                if let Some(norm_p) = gemdota2_assets::descriptor::normalize_ui_particle_path(raw) {
+                    changed |= ui_particles.insert(norm_p);
+                }
+                if let Some(norm_m) = gemdota2_assets::descriptor::normalize_scene_map_name(raw) {
+                    changed |= scene_worlds.insert(norm_m);
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// Parse shared immutable Panorama metadata (`LayoutIndex`, `Fonts`, `Locale`) once per pack.
@@ -639,9 +720,13 @@ pub fn build_panorama_shared(
         return Some(Err(local_errors));
     }
 
+    let has_primary_fonts = desc.fonts.iter().any(|p| !is_fallback_font_path(p));
     let mut fonts = Fonts::default();
     let mut loaded_fonts = 0usize;
     for path in &desc.fonts {
+        if has_primary_fonts && is_fallback_font_path(path) {
+            continue;
+        }
         let Ok(link) = Link::<SourcePanorama>::panorama_file(path) else {
             local_errors.font = local_errors.font.saturating_add(1);
             continue;
@@ -699,8 +784,59 @@ pub fn build_panorama_shared(
         fonts: Arc::new(fonts),
         locale: Arc::new(locale),
         errors: local_errors,
+        fallback_fonts_loaded: !has_primary_fonts,
         image_dimensions: Mutex::new(BTreeMap::new()),
+        pending_textures: Mutex::new(BTreeSet::new()),
     })))
+}
+
+/// Append deferred `vgui/*` fallback fonts into a cloned `PanoramaShared` once every fallback
+/// font shard in `desc.fonts` is resolved (returns `None` while any fallback font is `Pending`).
+pub fn append_fallback_fonts(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    shared: &PanoramaShared,
+    errors: &mut HydrationErrors,
+) -> Option<Arc<PanoramaShared>> {
+    let mut fonts = (*shared.fonts).clone();
+    let mut extra = Fonts::default();
+    for path in &desc.fonts {
+        if !is_fallback_font_path(path) {
+            continue;
+        }
+        let Ok(link) = Link::<SourcePanorama>::panorama_file(path) else {
+            errors.font = errors.font.saturating_add(1);
+            continue;
+        };
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
+        match assets.get(key) {
+            AssetState::Pending => return None,
+            AssetState::Missing(_) => continue,
+            AssetState::Ready(src) => {
+                if extra.add_opentype(src.bytes.clone().into()).is_err() {
+                    errors.font = errors.font.saturating_add(1);
+                }
+            }
+        }
+    }
+    fonts.append(extra);
+    let image_dimensions = shared
+        .image_dimensions
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    Some(Arc::new(PanoramaShared {
+        index: Arc::clone(&shared.index),
+        fonts: Arc::new(fonts),
+        locale: Arc::clone(&shared.locale),
+        errors: shared.errors,
+        fallback_fonts_loaded: true,
+        image_dimensions: Mutex::new(image_dimensions),
+        pending_textures: Mutex::new(BTreeSet::new()),
+    }))
 }
 
 /// Resolve `PanoramaShared` from the per-client cache or shared `HydrationCache`, building
@@ -956,17 +1092,18 @@ pub fn build_hud_with_shared(
     match_hud.set_ability_specials(desc.ability_specials.clone());
 
     let stock_paths = match_hud.stock_image_paths();
-    if stock_paths
-        .iter()
-        .any(|raw| stock_texture_is_pending(pack, assets, raw))
-    {
+    let mut any_pending_stock = false;
+    for raw in &stock_paths {
+        any_pending_stock |= stock_texture_is_pending(pack, assets, raw, Some(shared));
+    }
+    if any_pending_stock {
         return None;
     }
     if register_ui_stock_image_sizes(pack, assets, match_hud.ui_mut(), Some(shared)) {
         match_hud.ui_mut().flush();
     }
     let initial_list = match_hud.ui().draw_list();
-    if draw_list_has_pending_stock_images(pack, assets, &initial_list) {
+    if draw_list_has_pending_stock_images(pack, assets, &initial_list, Some(shared)) {
         return None;
     }
 
@@ -1119,7 +1256,7 @@ pub fn build_dashboard_with_shared(
         return None;
     }
     let list = dashboard.ui.draw_list();
-    if draw_list_has_pending_stock_images(pack, assets, &list) {
+    if draw_list_has_pending_stock_images(pack, assets, &list, Some(shared)) {
         return None;
     }
     let sizes_changed =
@@ -1283,10 +1420,11 @@ pub fn build_world_bars_with_shared(
     };
 
     let stock_paths = bars.ui().stock_image_paths();
-    if stock_paths
-        .iter()
-        .any(|raw| stock_texture_is_pending(pack, assets, raw))
-    {
+    let mut any_pending_stock = false;
+    for raw in &stock_paths {
+        any_pending_stock |= stock_texture_is_pending(pack, assets, raw, Some(shared));
+    }
+    if any_pending_stock {
         return None;
     }
     if register_ui_stock_image_sizes(pack, assets, bars.ui_mut(), Some(shared)) {
@@ -1347,7 +1485,7 @@ pub fn build_settings_with_shared(
         return None;
     }
     let list = settings.ui.draw_list();
-    if draw_list_has_pending_stock_images(pack, assets, &list) {
+    if draw_list_has_pending_stock_images(pack, assets, &list, Some(shared)) {
         return None;
     }
     let sizes_changed = register_ui_stock_image_sizes(pack, assets, &mut settings.ui, Some(shared));
@@ -1500,7 +1638,7 @@ pub fn build_selection_with_shared(
         return None;
     }
     let list = selection.ui().draw_list();
-    if draw_list_has_pending_stock_images(pack, assets, &list) {
+    if draw_list_has_pending_stock_images(pack, assets, &list, Some(shared)) {
         return None;
     }
     let sizes_changed =
@@ -1688,24 +1826,26 @@ fn register_stock_image_link(
     }
 }
 
-fn draw_list_has_pending_stock_images(pack: &Pack, assets: &Assets, list: &DrawList) -> bool {
+fn draw_list_has_pending_stock_images(
+    pack: &Pack,
+    assets: &Assets,
+    list: &DrawList,
+    shared: Option<&PanoramaShared>,
+) -> bool {
+    let mut any_pending = false;
     for quad in list
         .quads()
         .iter()
         .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
     {
-        if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source
-            && stock_texture_is_pending(pack, assets, raw)
-        {
-            return true;
+        if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source {
+            any_pending |= stock_texture_is_pending(pack, assets, raw, shared);
         }
-        if let Some((mask_path, _, _)) = &quad.opacity_mask
-            && stock_texture_is_pending(pack, assets, mask_path)
-        {
-            return true;
+        if let Some((mask_path, _, _)) = &quad.opacity_mask {
+            any_pending |= stock_texture_is_pending(pack, assets, mask_path, shared);
         }
     }
-    false
+    any_pending
 }
 
 pub fn collect_stock_image_links(
@@ -1716,7 +1856,7 @@ pub fn collect_stock_image_links(
     ui: Option<&mut Ui>,
     shared: Option<&PanoramaShared>,
 ) -> bool {
-    if draw_list_has_pending_stock_images(pack, assets, list) {
+    if draw_list_has_pending_stock_images(pack, assets, list, shared) {
         return false;
     }
     let before = out.len();
@@ -1831,6 +1971,52 @@ pub fn build_audio_cached(
     }
     errors.merge(local_errors);
     compiled.and_then(|c| instantiate_audio(&c, init))
+}
+
+/// Resolve and cache `CompiledAudio` (`Catalog` + `Bindings`) as soon as `SoundBank` is `Ready`,
+/// independent of `SourceSound` clip residency. Returns `None` only while `SoundBank` is `Pending`.
+pub fn resolve_compiled_audio(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+) -> Option<Option<Arc<CompiledAudio>>> {
+    if hydrated.compiled_audio_attempted {
+        return Some(hydrated.compiled_audio.clone());
+    }
+    let cached_hit = if assets.census().pending == 0 {
+        hydrated
+            .cache_for(pack)
+            .and_then(|cache| cache.state.lock().ok()?.audio.clone())
+    } else {
+        None
+    };
+    let (compiled, local_errors) = match cached_hit {
+        Some(hit) => hit,
+        None => {
+            let pair = compile_audio_from_pack(pack, assets, desc)?;
+            if assets.census().pending == 0
+                && let Some(cache) = hydrated.cache_for(pack)
+                && let Ok(mut state) = cache.state.lock()
+            {
+                state.audio = Some(pair.clone());
+            }
+            pair
+        }
+    };
+    hydrated.errors.merge(local_errors);
+    hydrated.compiled_audio = compiled.clone();
+    hydrated.compiled_audio_attempted = true;
+    Some(compiled)
+}
+
+/// Instantiate `Routing`, `Media`, and `Soundtrack` directly from pre-decoded `CompiledAudio`
+/// without blocking on `SourceSound` clip shards (clips decode lazily on demand).
+pub fn instantiate_soundtrack(
+    compiled: &CompiledAudio,
+    init: AudioInit,
+) -> Option<(Arc<Routing>, Media, Soundtrack)> {
+    instantiate_audio(compiled, init)
 }
 
 fn compile_audio_from_pack(
@@ -2167,6 +2353,81 @@ pub fn compile_ability_particles_cached(
             defs: compiled.clone(),
             textures: textures_out.clone(),
         }));
+    }
+    any_pending
+}
+
+/// Compile cooked ability `ParticleSet`s strictly for `allowed_abilities` (e.g. active/picked
+/// heroes in Demo or Match), avoiding compiling all 715 heroes' abilities up front.
+pub fn compile_ability_particles_scoped(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    allowed_abilities: &BTreeSet<AbilityId>,
+    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) -> bool {
+    if allowed_abilities.is_empty() {
+        return false;
+    }
+    let ability_by_key: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
+        .iter()
+        .filter(|def| !def.retired && !def.key.is_empty() && allowed_abilities.contains(&def.id))
+        .map(|def| (def.key, def.id))
+        .collect();
+    let mut any_pending = false;
+    for binding in &desc.ability_particles {
+        let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {
+            continue;
+        };
+        if compiled.contains_key(&ab_id) {
+            continue;
+        }
+        let (def, pending) =
+            compile_particle_set(pack, assets, &binding.path, binding.set, textures_out);
+        if pending {
+            any_pending = true;
+            continue;
+        }
+        if let Some(def) = def {
+            compiled.insert(ab_id, def);
+        }
+    }
+    any_pending
+}
+
+/// Compile cooked per-template auto-attack `ProjectileModel` `.vpcf` particle sets strictly for
+/// `allowed_units` (planned/observed templates in the active match).
+pub fn compile_unit_projectiles_scoped(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    allowed_units: &BTreeSet<&str>,
+    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) -> bool {
+    if allowed_units.is_empty() {
+        return false;
+    }
+    let mut any_pending = false;
+    for meta in &desc.unit_combat_meta {
+        if !allowed_units.contains(meta.name.as_str()) {
+            continue;
+        }
+        let (Some(path), Some(set)) = (meta.projectile_path.as_deref(), meta.projectile_set) else {
+            continue;
+        };
+        if compiled.contains_key(&meta.name) {
+            continue;
+        }
+        let (def, pending) = compile_particle_set(pack, assets, path, set, textures_out);
+        if pending {
+            any_pending = true;
+            continue;
+        }
+        if let Some(def) = def {
+            compiled.insert(meta.name.clone(), def);
+        }
     }
     any_pending
 }

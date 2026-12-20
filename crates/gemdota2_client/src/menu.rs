@@ -146,6 +146,7 @@ pub enum HostCommand {
 #[derive(Debug)]
 pub enum DashboardOutcome {
     None,
+    OpenSettings,
     ResetOffline,
     ResetAndConnect { name: String, role: Role },
     LaunchDemo { hero: HeroId },
@@ -410,6 +411,7 @@ pub struct MenuStage {
     capabilities: MenuCapabilities,
     present_mode: PresentModeSetting,
     settings_open: bool,
+    pending_settings_open: bool,
     dashboard_over_match: bool,
     popup_blur: bool,
     settings_needs_remount: bool,
@@ -451,6 +453,7 @@ impl Default for MenuStage {
             capabilities: MenuCapabilities::default(),
             present_mode: PresentModeSetting::Fifo,
             settings_open: false,
+            pending_settings_open: false,
             dashboard_over_match: false,
             popup_blur: false,
             settings_needs_remount: false,
@@ -519,6 +522,44 @@ impl MenuStage {
     #[must_use]
     pub fn settings_open(&self) -> bool {
         self.settings_open && self.settings.is_some()
+    }
+
+    pub fn take_pending_settings_open(&mut self) -> bool {
+        std::mem::take(&mut self.pending_settings_open)
+    }
+
+    #[must_use]
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.dashboard
+            .as_ref()
+            .is_some_and(|(d, _)| d.ui.has_missing_glyphs())
+            || self
+                .settings
+                .as_ref()
+                .is_some_and(|(s, _)| s.ui.has_missing_glyphs())
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|(s, _)| s.ui().has_missing_glyphs())
+    }
+
+    pub fn set_fonts(&mut self, fonts: Arc<gemdota2_ui::Fonts>) -> Result<(), ClientError> {
+        if let Some((dash, surface)) = &mut self.dashboard {
+            dash.ui.set_fonts(Arc::clone(&fonts));
+            dash.ui.flush();
+            surface.invalidate(&dash.ui)?;
+        }
+        if let Some((settings, surface)) = &mut self.settings {
+            settings.ui.set_fonts(Arc::clone(&fonts));
+            settings.ui.flush();
+            surface.invalidate(&settings.ui)?;
+        }
+        if let Some((selection, surface)) = &mut self.selection {
+            selection.ui_mut().set_fonts(fonts);
+            selection.ui_mut().flush();
+            surface.invalidate(selection.ui())?;
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -821,6 +862,7 @@ impl MenuStage {
         self.selection = None;
         self.locale = None;
         self.settings_open = false;
+        self.pending_settings_open = false;
         self.popup_blur = false;
         self.settings_needs_remount = false;
         self.listening_key = None;
@@ -1871,7 +1913,12 @@ impl MenuStage {
             }
             MenuAction::Back => self.navigate_back(),
             MenuAction::Forward => self.navigate_forward(),
-            MenuAction::Settings => self.open_settings(true),
+            MenuAction::Settings => {
+                if self.settings.is_some() {
+                    self.open_settings(true);
+                }
+                return Ok(DashboardOutcome::OpenSettings);
+            }
             MenuAction::Quit => {
                 if self.capabilities.can_quit {
                     self.push_command(HostCommand::Quit);
@@ -2117,7 +2164,11 @@ impl MenuStage {
         match screen.pointer(at, lobby, source, event)? {
             Some(SelectionAction::Submit(input)) => Ok(Some(input)),
             Some(SelectionAction::Settings) => {
-                self.open_settings(true);
+                if self.settings.is_some() {
+                    self.open_settings(true);
+                } else {
+                    self.pending_settings_open = true;
+                }
                 Ok(None)
             }
             Some(SelectionAction::Dashboard) => {

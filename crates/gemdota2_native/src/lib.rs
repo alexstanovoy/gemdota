@@ -1,5 +1,7 @@
 //! CPAL runs just the final converter. Recovery runs on the host, outside
 //! the callback. A suspended or failed route never owns the engine.
+pub mod loader;
+
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamError, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
