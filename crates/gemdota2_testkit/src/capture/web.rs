@@ -1342,7 +1342,7 @@ async function driveToMatch(client, loader, sim) {
         await new Promise((r) => setTimeout(r, 4));
     }
     if (!committed) throw new Error(`match never committed: ${client.pack_status()}`);
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 24; i++) {
         loader.pumpNeeded(false);
         sim.ms += 16;
         client.present(toMicros(sim.ms));

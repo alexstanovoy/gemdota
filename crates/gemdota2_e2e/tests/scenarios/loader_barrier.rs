@@ -2188,7 +2188,7 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
                 }
             }
             let mut steady = 0_u64;
-            for _ in 0..16 {
+            for _ in 0..24 {
                 let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
                 peak = peak.max(bytes);
                 steady = bytes;
@@ -2285,9 +2285,12 @@ fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
     let role_of = |ord: usize| pack.buckets().get(ord).map(|b| b.role);
 
     // Step 5 idle frames (< 10): Tier 0 -> MatchCore & MapDemo must NOT be prefetched yet.
+    // Pump blocking requests (e.g. idle Settings pre-mount at frame 3) just like a live host;
+    // prefetch requests are never pumped here so we can observe Tier 1 / Tier 2 queues directly.
     let mut t_ns = 16_000_000_u64;
     for _ in 0..5 {
         client.advance_frame(at(t_ns)).expect("idle menu frame");
+        pump_client_needed(&mut client, &cache, &pack, at(t_ns));
         t_ns += 16_000_000;
     }
     let (_, prefetch_t0) = client.desired_shard_requests_prioritized();
@@ -2301,6 +2304,7 @@ fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
     // Advance to >= 10 idle frames: Tier 1 -> MatchCore MUST appear in prefetch, MapDemo still absent.
     for _ in 0..6 {
         client.advance_frame(at(t_ns)).expect("idle menu frame t1");
+        pump_client_needed(&mut client, &cache, &pack, at(t_ns));
         t_ns += 16_000_000;
     }
     let (_, prefetch_t1) = client.desired_shard_requests_prioritized();
@@ -2314,6 +2318,7 @@ fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
     // Advance to >= 30 idle frames: Tier 2 -> MapDemo MUST also appear in prefetch.
     for _ in 0..20 {
         client.advance_frame(at(t_ns)).expect("idle menu frame t2");
+        pump_client_needed(&mut client, &cache, &pack, at(t_ns));
         t_ns += 16_000_000;
     }
     let (_, prefetch_t2) = client.desired_shard_requests_prioritized();
