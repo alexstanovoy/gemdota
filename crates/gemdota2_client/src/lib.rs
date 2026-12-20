@@ -1701,22 +1701,49 @@ impl Client {
                 }
             }
             if need_settings {
-                match hydrate::build_settings_with_shared(
-                    pack,
-                    assets,
-                    shared,
-                    self.viewport,
-                    at,
-                    |k| menu::accept_setting_key(k, &caps),
-                    &mut self.hydrated.errors,
-                ) {
+                let settings_hidden_premount =
+                    !self.settings_requested && !self.menu.settings_open();
+                if settings_hidden_premount {
+                    // Flush any pending textures recorded by earlier visible UI mounts so
+                    // speculative hidden Settings pre-mount never promotes Screen::Settings
+                    // prefetch textures into blocking `pending_ui_textures` (which would drop
+                    // Menu `is_screen_ready()` to false on steady idle frames).
+                    let _ = drain_pending_ui(shared, &mut self.hydrated);
+                }
+                let built_settings = if settings_hidden_premount {
+                    hydrate::build_settings_hidden_premount_with_shared(
+                        pack,
+                        assets,
+                        shared,
+                        self.viewport,
+                        at,
+                        |k| menu::accept_setting_key(k, &caps),
+                        &mut self.hydrated.errors,
+                    )
+                } else {
+                    hydrate::build_settings_with_shared(
+                        pack,
+                        assets,
+                        shared,
+                        self.viewport,
+                        at,
+                        |k| menu::accept_setting_key(k, &caps),
+                        &mut self.hydrated.errors,
+                    )
+                };
+                match built_settings {
                     Some(Some(built)) => {
+                        if settings_hidden_premount {
+                            let _ = shared.take_pending_textures();
+                        }
                         self.hydrated.hud_image_links.extend(built.image_links);
-                        let _ = hydrate::collect_ui_scene_refs(
-                            &built.settings.ui,
-                            &mut self.hydrated.needed_scene_worlds,
-                            &mut self.hydrated.needed_ui_particles,
-                        );
+                        if !settings_hidden_premount {
+                            let _ = hydrate::collect_ui_scene_refs(
+                                &built.settings.ui,
+                                &mut self.hydrated.needed_scene_worlds,
+                                &mut self.hydrated.needed_ui_particles,
+                            );
+                        }
                         self.hydrated.bump_hud_links_rev();
                         let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
@@ -1756,15 +1783,24 @@ impl Client {
                         self.hydrated.settings_hydrated = true;
                     }
                     Some(None) => {
-                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
-                        if !newly_pending && blocking_shards_resolved {
-                            self.hydrated.settings_hydrated = true;
-                        } else {
+                        if settings_hidden_premount {
+                            let _ = shared.take_pending_textures();
                             self.hydrated.settings_attempt_version = Some(version);
+                        } else {
+                            let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                            if !newly_pending && blocking_shards_resolved {
+                                self.hydrated.settings_hydrated = true;
+                            } else {
+                                self.hydrated.settings_attempt_version = Some(version);
+                            }
                         }
                     }
                     None => {
-                        let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        if settings_hidden_premount {
+                            let _ = shared.take_pending_textures();
+                        } else {
+                            let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        }
                         self.hydrated.settings_attempt_version = Some(version);
                     }
                 }

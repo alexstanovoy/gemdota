@@ -1661,6 +1661,12 @@ pub fn build_world_bars_with_shared(
 /// Mount stock `Settings` reusing pre-parsed `PanoramaShared`.
 /// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
 /// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
+struct SettingsBuildOpts {
+    viewport: [u32; 2],
+    at: Instant,
+    allow_pending_images: bool,
+}
+
 pub fn build_settings_with_shared(
     pack: &Pack,
     assets: &Assets,
@@ -1670,8 +1676,56 @@ pub fn build_settings_with_shared(
     accept_setting: impl Fn(&str) -> bool,
     errors: &mut HydrationErrors,
 ) -> Option<Option<BuiltSettings>> {
-    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
-    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    build_settings_inner(
+        pack,
+        assets,
+        shared,
+        SettingsBuildOpts {
+            viewport,
+            at,
+            allow_pending_images: false,
+        },
+        accept_setting,
+        errors,
+    )
+}
+
+pub(crate) fn build_settings_hidden_premount_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+    accept_setting: impl Fn(&str) -> bool,
+    errors: &mut HydrationErrors,
+) -> Option<Option<BuiltSettings>> {
+    build_settings_inner(
+        pack,
+        assets,
+        shared,
+        SettingsBuildOpts {
+            viewport,
+            at,
+            allow_pending_images: true,
+        },
+        accept_setting,
+        errors,
+    )
+}
+
+fn build_settings_inner(
+    pack: &Pack,
+    assets: &Assets,
+    shared: &PanoramaShared,
+    opts: SettingsBuildOpts,
+    accept_setting: impl Fn(&str) -> bool,
+    errors: &mut HydrationErrors,
+) -> Option<Option<BuiltSettings>> {
+    let vp = Viewport::new(
+        opts.viewport[0].max(1) as i32,
+        opts.viewport[1].max(1) as i32,
+    )?;
+    let ui_time = UiTime::from_micros(opts.at.nanos() / 1000);
     if shared.index.path("PopupSettingsReborn").is_err() {
         return Some(None);
     }
@@ -1700,7 +1754,9 @@ pub fn build_settings_with_shared(
         return None;
     }
     let list = settings.ui.draw_list();
-    if draw_list_has_pending_stock_images(pack, assets, &list, Some(shared)) {
+    if !opts.allow_pending_images
+        && draw_list_has_pending_stock_images(pack, assets, &list, Some(shared))
+    {
         return None;
     }
     let sizes_changed = register_ui_stock_image_sizes(pack, assets, &mut settings.ui, Some(shared));
@@ -1710,14 +1766,35 @@ pub fn build_settings_with_shared(
         list
     };
     let mut image_links = BTreeMap::new();
-    collect_stock_image_links(
-        pack,
-        assets,
-        &list,
-        &mut image_links,
-        Some(&mut settings.ui),
-        Some(shared),
-    );
+    if opts.allow_pending_images {
+        for quad in list
+            .quads()
+            .iter()
+            .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
+        {
+            if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source {
+                register_stock_image_link(pack, assets, raw, &mut image_links, &mut settings.ui);
+            }
+            if let Some((mask_path, _, _)) = &quad.opacity_mask {
+                register_stock_image_link(
+                    pack,
+                    assets,
+                    mask_path,
+                    &mut image_links,
+                    &mut settings.ui,
+                );
+            }
+        }
+    } else {
+        collect_stock_image_links(
+            pack,
+            assets,
+            &list,
+            &mut image_links,
+            Some(&mut settings.ui),
+            Some(shared),
+        );
+    }
     Some(Some(BuiltSettings {
         settings,
         locale: Arc::clone(&shared.locale),

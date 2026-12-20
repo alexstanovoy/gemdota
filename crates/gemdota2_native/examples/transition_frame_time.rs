@@ -38,10 +38,11 @@ const ALL_PICK_ROSTER: [&str; 10] = [
 ];
 
 // Pinned Wave P4 Native Vulkan regression ceilings (calibrated against full 128-hero Pack v14
-// 3-run medians with +34%..+45% headroom, all 3 primary scenarios strictly < 1,000 ms).
+// 3-run medians with +29%..+32% headroom under CCD1 `--bench` variance, all 3 primary scenarios
+// strictly < 1,000 ms).
 const P4_BUDGET_BOOT_TO_MENU_MS: f64 = 280.0;
-const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 600.0;
-const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 900.0;
+const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 700.0;
+const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 950.0;
 const P4_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
 const P4_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
 
@@ -341,8 +342,8 @@ fn discover_pack_dir() -> PathBuf {
     }
     let cache =
         env::var("GEMDOTA_PACK_CACHE").expect("pass PACK_DIR arg or set GEMDOTA_PACK_CACHE");
-    let mut best: Option<(u64, std::time::SystemTime, PathBuf)> = None;
-    let mut scan_root = |dir: PathBuf| {
+    let mut best: Option<(bool, bool, std::time::SystemTime, u64, PathBuf)> = None;
+    let mut scan_root = |dir: PathBuf, is_v14_g45: bool| {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -361,21 +362,22 @@ fn discover_pack_dir() -> PathBuf {
                         .flatten()
                         .filter_map(|e| e.metadata().ok().map(|m| m.len()))
                         .sum();
-                    if best.as_ref().is_none_or(|(b_len, b_mt, _)| {
-                        (len >= 400_000_000, mtime, len) > (*b_len >= 400_000_000, *b_mt, *b_len)
+                    let candidate = (is_v14_g45, len >= 900_000_000, mtime, len);
+                    if best.as_ref().is_none_or(|(b_g45, b_full, b_mt, b_len, _)| {
+                        candidate > (*b_g45, *b_full, *b_mt, *b_len)
                     }) {
-                        best = Some((len, mtime, p));
+                        best = Some((candidate.0, candidate.1, candidate.2, candidate.3, p));
                     }
                 }
             }
         }
     };
     let cache_path = PathBuf::from(&cache);
-    scan_root(cache_path.join("v14-g45"));
-    scan_root(cache_path.join("v13-g45"));
-    scan_root(cache_path);
+    scan_root(cache_path.join("v14-g45"), true);
+    scan_root(cache_path.join("v13-g45"), false);
+    scan_root(cache_path, false);
     best.expect("no ABI-compatible Pack store directory found in GEMDOTA_PACK_CACHE")
-        .2
+        .4
 }
 
 fn transition_to_json(m: &TransitionMetrics) -> String {

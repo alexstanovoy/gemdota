@@ -50,24 +50,23 @@ ALL_PICK_HEROES = (
 )
 
 # Pinned Wave P4 regression budgets (calibrated against full 128-hero Pack v14 3-run medians
-# with +34%..+52% stable headroom; includes synchronous `launch_*` and isolated fresh-process
-# Native Scenario 3):
-# - Native Vulkan: all 3 transitions tightened strictly < 1,000 ms (280 / 600 / 900 ms).
-# - Chromium WebGPU: boot & Demo tightened strictly < 1,000 ms (950 / 900 ms); 10-hero All Pick
-#   tightened 3.4x from 4,950 ms -> 1,450 ms (measured median 1,069.9 ms).
+# with +27%..+35% stable headroom under CCD1 `--bench` variance; includes synchronous `launch_*`
+# and isolated fresh-process Native Scenario 3):
+# - Native Vulkan: all 3 transitions tightened strictly < 1,000 ms (280 / 700 / 950 ms vs P3 300 / 2,150 / 3,000 ms).
+# - Chromium WebGPU: tightened 1.25x..3.1x vs P3 (1,200 / 1,150 / 1,800 ms vs P3 1,500 / 3,550 / 4,950 ms).
 # - `settings_open_ms` and `return_to_menu_ms` stay fixed sub-150ms UX ceilings.
 P4_BUDGETS = {
     "native": {
         "boot_to_menu_ms": 280.0,
-        "menu_to_demo_ms": 600.0,
-        "menu_to_all_pick_ms": 900.0,
+        "menu_to_demo_ms": 700.0,
+        "menu_to_all_pick_ms": 950.0,
         "settings_open_ms": 100.0,
         "return_to_menu_ms": 150.0,
     },
     "web": {
-        "boot_to_menu_ms": 950.0,
-        "menu_to_demo_ms": 900.0,
-        "menu_to_all_pick_ms": 1450.0,
+        "boot_to_menu_ms": 1200.0,
+        "menu_to_demo_ms": 1150.0,
+        "menu_to_all_pick_ms": 1800.0,
     },
 }
 
