@@ -662,6 +662,49 @@ impl RenderDevice {
         });
     }
 
+    /// True if `RenderDevice` already holds a cached immutable GPU texture view for `key`.
+    #[must_use]
+    pub fn has_cached_texture(&self, key: ResidencyKey) -> bool {
+        let probe = TextureCacheKey {
+            key,
+            domain: 0,
+            format: 0,
+            size: [0, 0],
+            layers: 0,
+            mips: 0,
+        };
+        self.caches
+            .with(|caches| {
+                caches
+                    .textures
+                    .range(probe..)
+                    .next()
+                    .is_some_and(|(k, _)| k.key == key)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn cached_overlay_texture(
+        &self,
+        key: ResidencyKey,
+        format: PageFormat,
+        size: [u32; 2],
+        layers: u32,
+        mips: u32,
+    ) -> Option<(wgpu::TextureView, u64)> {
+        let cache_key = TextureCacheKey {
+            key,
+            domain: 1,
+            format: format as u8,
+            size,
+            layers,
+            mips,
+        };
+        self.caches
+            .with(|caches| caches.textures.get(&cache_key).cloned())
+            .flatten()
+    }
+
     fn cached_map<K: Ord + Copy, V: Clone>(
         &self,
         map: impl Fn(&DeviceCaches) -> &BTreeMap<K, V>,

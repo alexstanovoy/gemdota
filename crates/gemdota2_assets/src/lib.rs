@@ -10,6 +10,7 @@ pub mod deform;
 pub mod descriptor;
 pub mod dota_7029_constants;
 pub mod hud;
+pub mod loader;
 pub mod material;
 pub mod model;
 mod pack;
@@ -37,6 +38,7 @@ pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
     KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
 };
+pub use loader::{JobId, JobOutcome, LoadJob, Loader, Priority};
 pub use material::Material;
 pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, VERSION as PACK_VERSION, Writer};

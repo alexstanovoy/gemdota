@@ -77,6 +77,40 @@ enum Input<'a> {
 }
 
 /// Convert one cooked 2D texture asset into a CPU-ready `OwnedPage`.
+/// Metadata for a cooked 2D pack texture without concatenating mip payload bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexturePageMeta {
+    pub size: [u32; 2],
+    pub display: [u32; 2],
+    pub layers: u32,
+    pub mips: u32,
+    pub format: crate::PageFormat,
+}
+
+/// Read cooked 2D texture page metadata without copying or concatenating mip bytes.
+pub fn texture_page_meta(
+    pack: &assets::Pack,
+    assets: &assets::Assets,
+    link: Link<Texture>,
+) -> Result<TexturePageMeta, Error> {
+    let key = pack
+        .key(link)
+        .ok_or(Error::Invalid("unknown texture link"))?;
+    let AssetState::Ready(t) = assets.get(key) else {
+        return Err(Error::Invalid("texture unavailable"));
+    };
+    if t.cube() || t.volume() {
+        return Err(Error::Invalid("expected a 2D texture"));
+    }
+    Ok(TexturePageMeta {
+        size: t.storage(),
+        display: t.display(),
+        layers: u32::from(t.layers()),
+        mips: t.levels().len() as u32,
+        format: format(t),
+    })
+}
+
 pub fn texture_page(
     pack: &assets::Pack,
     assets: &assets::Assets,

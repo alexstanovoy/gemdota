@@ -732,6 +732,7 @@ dependencies = [
  "dotaoss_proto",
  "ruzstd",
  "serde",
+ "tracing",
  "zstd",
 ]
 
@@ -777,6 +778,7 @@ dependencies = [
  "dotaoss_derive",
  "dotaoss_proto",
  "rand_chacha",
+ "tracing",
 ]
 
 [[package]]

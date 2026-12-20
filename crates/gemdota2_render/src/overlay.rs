@@ -466,6 +466,30 @@ impl Paint {
         id
     }
 
+    /// Bind an already-cached `RenderDevice` overlay `TextureView` without staging CPU mip bytes.
+    pub fn add_cached_page_view(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        meta: crate::TexturePageMeta,
+        bytes: u64,
+        view: wgpu::TextureView,
+    ) -> OverlayPageId {
+        let id = OverlayPageId::new(self.pages.len() as u32);
+        self.pages.push(Sheet {
+            scale: std::array::from_fn(|i| meta.display[i] as f32 / meta.size[i] as f32),
+            layers: meta.layers,
+        });
+        self.page_bytes.push(bytes);
+        let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
+        self.mask_groups.push(mask_group);
+        self.views.push(view);
+
+        let chunk_index = (self.views.len() - 1) / GROUP;
+        self.rebind_chunk(device, frame, chunk_index);
+        id
+    }
+
     pub fn add_page(
         &mut self,
         rd: &RenderDevice,

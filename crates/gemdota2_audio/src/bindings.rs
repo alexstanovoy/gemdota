@@ -705,6 +705,17 @@ impl Bindings {
             .flatten()
             .map(|b| b.event.as_str())
     }
+    /// Every soundevent bound to `subject` across all triggers.
+    pub fn events_for_subject<'a>(
+        &'a self,
+        subject: &'a str,
+    ) -> impl Iterator<Item = &'a str> + 'a {
+        self.rows
+            .values()
+            .filter_map(move |table| table.get(subject))
+            .flatten()
+            .map(|b| b.event.as_str())
+    }
     /// Distinguish unbound definitions from missing simulation edges. Never
     /// manufacture an event from the spelling of a skill or item.
     pub fn unbound(&self, kind: Definition, trigger: Trigger) -> impl Iterator<Item = &str> {

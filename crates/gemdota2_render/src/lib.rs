@@ -55,7 +55,7 @@ pub use gemdota2_draw::{
     SpriteDraw, SpriteOrientation, Style, Surface, Transform, Vertex, VertexFamily, View, Water,
     overlay as panorama,
 };
-pub use material::texture_page;
+pub use material::{TexturePageMeta, texture_page, texture_page_meta};
 pub use offscreen::{
     OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
     OffscreenPortraitBg, OffscreenScenePanel,
@@ -69,7 +69,9 @@ pub use renderer::Renderer;
 pub use resident::{ResidencyBudget, StaticWorldHandle};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
-pub use upload::{Upload, WorldUploadStats};
+pub use upload::{
+    Upload, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
+};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

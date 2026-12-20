@@ -233,3 +233,20 @@ fn changing_intrinsic_digits_reflows_only_if_the_measured_extent_changes() {
     ui.flush();
     assert_eq!(ui.panels()[0].geometry.rect.size[0], U::from_raw(1400));
 }
+
+#[test]
+fn shaper_data_initializes_lazily_only_for_faces_that_shape_glyphs() {
+    let mut fonts = Fonts::default();
+    fonts.add_opentype(font("radiance-regular")).unwrap();
+    fonts.add_opentype(font("radiance-bold")).unwrap();
+    assert_eq!(fonts.len(), 2);
+    assert_eq!(fonts.shaper_initialized_count(), 0);
+
+    let shared = Arc::new(fonts);
+    let mut ui = label("Hello", "font-family:Radiance;font-size:20px;");
+    ui.set_fonts(Arc::clone(&shared));
+    ui.flush();
+
+    assert_eq!(shared.shaper_initialized_count(), 1);
+    assert!(!ui.has_missing_glyphs());
+}

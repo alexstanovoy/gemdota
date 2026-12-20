@@ -1341,6 +1341,48 @@ impl Renderer {
         Ok(())
     }
 
+    /// True if the underlying `RenderDevice` already caches an immutable GPU texture view for `key`.
+    #[must_use]
+    pub fn has_cached_texture(&self, key: ResidencyKey) -> bool {
+        self.render_device.has_cached_texture(key)
+    }
+
+    /// Incrementally append one overlay page directly from `RenderDevice`'s immutable texture
+    /// cache when `key` is already resident, avoiding CPU mip concatenation (`levels().concat()`).
+    pub fn add_overlay_page_from_cache(
+        &mut self,
+        key: ResidencyKey,
+        meta: crate::TexturePageMeta,
+    ) -> Result<Option<OverlayPageId>, Error> {
+        let Some((view, bytes)) = self.render_device.cached_overlay_texture(
+            key,
+            meta.format,
+            meta.size,
+            meta.layers,
+            meta.mips,
+        ) else {
+            return Ok(None);
+        };
+        if self.state.paint.is_none() {
+            return Err(Error::Invalid("no overlay"));
+        }
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let paint = self
+            .state
+            .paint
+            .as_mut()
+            .expect("validated overlay present");
+        let id = paint.add_cached_page_view(&self.device, &self.buffers.frame, meta, bytes, view);
+        let shared = paint.page_entry(id.get() as usize);
+        if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
+            underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+        }
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        Ok(Some(id))
+    }
+
     /// Incrementally append one overlay texture page without rebuilding the GPU scene.
     pub fn add_overlay_page(&mut self, page: &Page<'_>) -> Result<OverlayPageId, Error> {
         self.add_overlay_page_cached(None, page)

@@ -1,6 +1,9 @@
 //! Shape in font units, then convert each advance and offset once. No system
 //! font enumeration, device metrics or pixel rounding enters layout.
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use harfrust::{Direction, FontRef, Language, ShapeOptions, ShaperData, UnicodeBuffer};
 use read_fonts::TableProvider;
@@ -21,12 +24,13 @@ impl FontId {
     }
 }
 
+#[derive(Clone)]
 struct Face {
     family: String,
     weight: u16,
     italic: bool,
     bytes: Arc<[u8]>,
-    data: ShaperData,
+    data: Arc<OnceLock<ShaperData>>,
     em: i32,
     ascent: i32,
     height: i32,
@@ -58,10 +62,14 @@ impl Face {
     fn font(&self) -> FontRef<'_> {
         FontRef::new(&self.bytes).expect("validated immutable font")
     }
+
+    fn shaper_data(&self) -> &ShaperData {
+        self.data.get_or_init(|| ShaperData::new(&self.font()))
+    }
 }
 
 /// Immutable once mounted. Order breaks ties and sets the fallback order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Fonts(Vec<Face>);
 
 impl Fonts {
@@ -88,18 +96,26 @@ impl Fonts {
         let height = ascent - i32::from(metrics.descender().to_i16())
             + i32::from(metrics.line_gap().to_i16());
         font.cmap().map_err(|_| Error::Font("cmap"))?;
-        let data = ShaperData::new(&font);
         self.0.push(Face {
             family: family.into(),
             weight,
             italic,
             bytes,
-            data,
+            data: Arc::new(OnceLock::new()),
             em,
             ascent,
             height,
         });
         Ok(id)
+    }
+
+    /// Number of registered font faces whose `harfrust::ShaperData` has been lazily initialized.
+    #[must_use]
+    pub fn shaper_initialized_count(&self) -> usize {
+        self.0
+            .iter()
+            .filter(|face| face.data.get().is_some())
+            .count()
     }
 
     pub fn bytes(&self, id: FontId) -> Option<&[u8]> {
@@ -247,7 +263,7 @@ impl Shaper<'_> {
                 continue;
             }
             let face = &self.fonts.0[usize::from(id.0)];
-            let shaper = face.data.shaper(&face.font()).build();
+            let shaper = face.shaper_data().shaper(&face.font()).build();
             let mut buf = std::mem::take(&mut self.buffer);
             buf.set_flags(harfrust::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
             buf.push_str(&text[span.clone()]);
@@ -477,6 +493,14 @@ impl Ui {
     pub fn font_set(&self) -> &Arc<Fonts> {
         &self.fonts
     }
+    /// True if any shaped label in this document currently reports missing glyphs (`missing > 0`),
+    /// signaling that deferred fallback font faces should be loaded.
+    #[must_use]
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|row| row.label.as_ref().is_some_and(|label| label.missing > 0))
+    }
     pub fn set_fonts(&mut self, fonts: Arc<Fonts>) {
         if Arc::ptr_eq(&fonts, &self.fonts) {
             return;
@@ -626,7 +650,7 @@ impl FontId {
     }
 }
 impl Fonts {
-    pub(crate) fn append(&mut self, other: Self) {
+    pub fn append(&mut self, other: Self) {
         self.0.extend(other.0);
     }
 }
