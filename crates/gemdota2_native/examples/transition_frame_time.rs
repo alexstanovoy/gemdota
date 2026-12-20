@@ -37,12 +37,16 @@ const ALL_PICK_ROSTER: [&str; 10] = [
     "lion",
 ];
 
-// Pinned Wave P4 Native Vulkan regression ceilings (calibrated against full 128-hero Pack v14
-// 3-run medians with +29%..+32% headroom under CCD1 `--bench` variance, all 3 primary scenarios
-// strictly < 1,000 ms).
-const P4_BUDGET_BOOT_TO_MENU_MS: f64 = 280.0;
-const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 700.0;
-const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 950.0;
+// Pinned Wave P4 Native Vulkan regression ceilings calibrated from 5-run isolated CCD1
+// `--bench` samples on full 128-hero Pack v14 (`p90 * 1.15` rounded up to clean bounds):
+//   - boot_to_menu:     median 187.1 ms, p90 200.2 ms -> 250 ms
+//   - menu_to_demo:     median 401.0 ms, p90 422.6 ms -> 520 ms
+//   - menu_to_all_pick: median 665.6 ms, p90 680.3 ms -> 820 ms
+//   - moved-cost UX:    settings_open <= 100 ms (0 pending images), first_shop_open <= 50 ms,
+//                       in_match_pipeline_compiles == 0, return_to_menu <= 150 ms.
+const P4_BUDGET_BOOT_TO_MENU_MS: f64 = 250.0;
+const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 520.0;
+const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 820.0;
 const P4_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
 const P4_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
 const P4_BUDGET_FIRST_SHOP_OPEN_MS: f64 = 50.0;

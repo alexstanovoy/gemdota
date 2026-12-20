@@ -141,16 +141,23 @@ async function mountPack(packUrl, explicit, prefetchedCurrent = null) {
     }
 }
 
-async function boot(eventMs) {
+async function compileWasmModule(url) {
+    try {
+        return await WebAssembly.compileStreaming(fetch(url));
+    } catch {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${url}`);
+        return await WebAssembly.compile(await resp.arrayBuffer());
+    }
+}
+
+async function boot(eventMs, packUrl, explicitPack, prefetchedCurrent) {
     showNotice("Loading...");
     const params = new URLSearchParams(window.location.search);
     const rawReplayUrl = params.get("replay");
     const replayUrl = rawReplayUrl ? resolveSameOriginUrl(rawReplayUrl, "replay") : null;
     const mode = (params.get("mode") ?? "").toLowerCase();
     const hero = params.get("hero") ?? "";
-    const explicitPack = params.has("pack");
-    const rawPackUrl = explicitPack ? (params.get("pack") ?? "") : "/pack";
-    const packUrl = rawPackUrl ? resolveSameOriginUrl(rawPackUrl, "pack") : "";
     const perspective = params.get("perspective") ?? "spectator";
 
     syncCanvasSize();
@@ -163,14 +170,6 @@ async function boot(eventMs) {
     } else {
         next = WebClient.open_menu(stamp(eventMs));
     }
-
-    const prefetchedCurrent = packUrl
-        ? fetch(`${packUrl.replace(/\/+$/, "")}/current.json`, { cache: "no-cache" }).then(r => {
-              if (!r.ok) throw new Error(`current.json HTTP ${r.status}`);
-              return r.text();
-          })
-        : null;
-    if (prefetchedCurrent) prefetchedCurrent.catch(() => {});
 
     await next.attach_canvas(canvas);
     client = next;
@@ -242,10 +241,24 @@ window.addEventListener("load", async event => {
             showNotice("WebGPU is unavailable in this browser.");
             return;
         }
-        wasmModule = await WebAssembly.compileStreaming(fetch("./pkg/gemdota2_web_bg.wasm"));
+        // Start same-origin `current.json` fetch in parallel with Wasm streaming compilation
+        // (matching `bench_transitions.py` boot overlap) with a MIME fallback for non-`application/wasm` hosts.
+        const params = new URLSearchParams(window.location.search);
+        const explicitPack = params.has("pack");
+        const rawPackUrl = explicitPack ? (params.get("pack") ?? "") : "/pack";
+        const packUrl = rawPackUrl ? resolveSameOriginUrl(rawPackUrl, "pack") : "";
+        const prefetchedCurrent = packUrl
+            ? fetch(`${packUrl.replace(/\/+$/, "")}/current.json`, { cache: "no-cache" }).then(r => {
+                  if (!r.ok) throw new Error(`current.json HTTP ${r.status}`);
+                  return r.text();
+              })
+            : null;
+        if (prefetchedCurrent) prefetchedCurrent.catch(() => {});
+
+        wasmModule = await compileWasmModule("./pkg/gemdota2_web_bg.wasm");
         await init({ module_or_path: wasmModule });
         ready = true;
-        await boot(event.timeStamp);
+        await boot(event.timeStamp, packUrl, explicitPack, prefetchedCurrent);
     } catch (err) {
         showNotice(`Failed to initialize: ${err}`);
     }

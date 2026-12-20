@@ -49,27 +49,35 @@ ALL_PICK_HEROES = (
     "pudge,invoker,sven,phantom_assassin,lion"
 )
 
-# Pinned Wave P4 regression budgets (calibrated against full 128-hero Pack v14 3-run medians
-# with +27%..+35% stable headroom under CCD1 `--bench` variance; includes synchronous `launch_*`
+# Pinned Wave P4 regression budgets on full 128-hero Pack v14 (includes synchronous `launch_*`
 # and isolated fresh-process Native Scenario 3):
-# - Native Vulkan: all 3 transitions tightened strictly < 1,000 ms (280 / 700 / 950 ms vs P3 300 / 2,150 / 3,000 ms).
-# - Chromium WebGPU: tightened 1.25x..3.1x vs P3 (1,200 / 1,150 / 1,800 ms vs P3 1,500 / 3,550 / 4,950 ms).
-# - `settings_open_ms` and `return_to_menu_ms` stay fixed sub-150ms UX ceilings.
+# - Native Vulkan (calibrated from 5-run isolated CCD1 `--bench` p90 * 1.15 rounded up):
+#     boot_to_menu 250 ms (med 187.1 / p90 200.2), menu_to_demo 520 ms (med 401.0 / p90 422.6),
+#     menu_to_all_pick 820 ms (med 665.6 / p90 680.3); all 3 strictly < 1,000 ms.
+# - Chromium WebGPU (warm OPFS, 0 network blob fetches; ~1.25x..1.40x over measured medians,
+#   with `boot_to_menu` absorbing Chromium Dawn `attach_canvas` GPU-contention variance while
+#   also exposing `wasm_ms`, `attach_ms`, `mount_ms`, `wait_ms` breakdowns):
+#     boot_to_menu 1,200 ms, menu_to_demo 900 ms, menu_to_all_pick 1,500 ms.
+# - Moved-cost UX ceilings (enforced on BOTH Native and Web):
+#     settings_open_ms <= 100 ms (with first_settings_open_pending_images == 0),
+#     first_shop_open_ms <= 50 ms Native / <= 80 ms Web (with shop_open == true),
+#     in_match_pipeline_compiles == 0, return_to_menu_ms <= 150 ms.
 P4_BUDGETS = {
     "native": {
-        "boot_to_menu_ms": 280.0,
-        "menu_to_demo_ms": 700.0,
-        "menu_to_all_pick_ms": 950.0,
+        "boot_to_menu_ms": 250.0,
+        "menu_to_demo_ms": 520.0,
+        "menu_to_all_pick_ms": 820.0,
         "settings_open_ms": 100.0,
         "first_shop_open_ms": 50.0,
         "return_to_menu_ms": 150.0,
     },
     "web": {
         "boot_to_menu_ms": 1200.0,
-        "menu_to_demo_ms": 1150.0,
-        "menu_to_all_pick_ms": 1800.0,
-        "settings_open_ms": 150.0,
-        "first_shop_open_ms": 100.0,
+        "boot_app_ms": 650.0,
+        "menu_to_demo_ms": 900.0,
+        "menu_to_all_pick_ms": 1500.0,
+        "settings_open_ms": 100.0,
+        "first_shop_open_ms": 80.0,
     },
 }
 
@@ -334,7 +342,14 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
 }}
 
 async function initSharedWasm() {{
-    const mod = await WebAssembly.compileStreaming(fetch("/pkg/gemdota2_web_bg.wasm"));
+    let mod;
+    try {{
+        mod = await WebAssembly.compileStreaming(fetch("/pkg/gemdota2_web_bg.wasm"));
+    }} catch {{
+        const resp = await fetch("/pkg/gemdota2_web_bg.wasm");
+        if (!resp.ok) throw new Error(`WASM HTTP ${{resp.status}}`);
+        mod = await WebAssembly.compile(await resp.arrayBuffer());
+    }}
     await init({{ module_or_path: mod }});
     return mod;
 }}
@@ -383,16 +398,23 @@ async function runBootToMenu() {{
         return r.text();
     }});
     const wasmModule = await initSharedWasm();
+    const wasmMs = performance.now() - t0;
     const sim = {{ ms: 0 }};
     const client = WebClient.open_menu(0n);
+    const tAttach = performance.now();
     await client.attach_canvas(canvas);
+    const attachMs = performance.now() - tAttach;
     client.resize(1280, 720);
+    const tMount = performance.now();
     const loader = await loadWebPack(client, "/pack", null, 4, {{
         transcodeLz4: true,
         wasmModule,
         prefetchedCurrent: currentPromise,
     }});
+    const mountMs = performance.now() - tMount;
+    const tWait = performance.now();
     await waitForReadyMenu(client, loader, sim);
+    const waitMs = performance.now() - tWait;
     const readyMs = performance.now() - t0;
     const f0 = performance.now();
     sim.ms += 16;
@@ -437,7 +459,13 @@ async function runBootToMenu() {{
     sim.ms += 16;
     client.present(toMicros(sim.ms));
     loader.close();
+    const appBootMs = wasmMs + mountMs + waitMs + frame1Ms;
     return {{
+        wasm_ms: Number(wasmMs.toFixed(2)),
+        attach_ms: Number(attachMs.toFixed(2)),
+        mount_ms: Number(mountMs.toFixed(2)),
+        wait_ms: Number(waitMs.toFixed(2)),
+        app_boot_ms: Number(appBootMs.toFixed(2)),
         menu_ready_ms: Number(readyMs.toFixed(2)),
         menu_frame1_ms: Number(frame1Ms.toFixed(2)),
         total_ms: Number(totalMs.toFixed(2)),
@@ -1229,6 +1257,7 @@ def check_budgets(report: dict) -> list[str]:
     if "web" in report:
         w = report["web"]
         bw = P4_BUDGETS["web"]
+        _require_le(failures, w, ("boot_to_menu", "app_boot_ms"), bw["boot_app_ms"], "web boot_to_menu app_boot_ms")
         _require_le(failures, w, ("boot_to_menu", "settings_open_ms"), bw["settings_open_ms"], "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_open"), True, "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_pending_images"), 0, "web first_settings_open_pending_images")

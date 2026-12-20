@@ -259,12 +259,7 @@ function resolveBgFlushWaitersIfIdle() {
 // P1-4: Persist/transcode lazily AFTER posting decoded result to main thread so cold
 // transitions never stall on OPFS fsync or LZ4 compression.
 function scheduleBgPersist() {
-    if (
-        bgDraining ||
-        activeForegroundJobs > 0 ||
-        jobQueue.length > 0 ||
-        bgPersistQueue.length === 0
-    ) {
+    if (bgDraining || activeForegroundJobs > 0 || bgPersistQueue.length === 0) {
         resolveBgFlushWaitersIfIdle();
         return;
     }
