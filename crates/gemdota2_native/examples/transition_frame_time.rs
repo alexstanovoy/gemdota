@@ -37,15 +37,13 @@ const ALL_PICK_ROSTER: [&str; 10] = [
     "lion",
 ];
 
-// Pinned Wave P3 Native Vulkan regression ceilings:
-// - The 3 primary scenarios sit at >= 1.25x (+25%..+29%) above the 3-run median isolated-subprocess
-//   P3 baseline (including synchronous launch_*); Wave P4 tightens all 3 strictly to < 1,000 ms.
-// - Settings open and Return to Menu use fixed sub-150ms UX ceilings.
-const P3_BUDGET_BOOT_TO_MENU_MS: f64 = 300.0;
-const P3_BUDGET_MENU_TO_DEMO_MS: f64 = 2_150.0;
-const P3_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 3_000.0;
-const P3_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
-const P3_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
+// Pinned Wave P4 Native Vulkan regression ceilings (calibrated against full 128-hero Pack v14
+// 3-run medians with +34%..+45% headroom, all 3 primary scenarios strictly < 1,000 ms).
+const P4_BUDGET_BOOT_TO_MENU_MS: f64 = 280.0;
+const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 600.0;
+const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 900.0;
+const P4_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
+const P4_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
 
 struct SimClock {
     clock: Clock<HostTime>,
@@ -616,16 +614,16 @@ fn main() -> ExitCode {
                     boot.residency_failures
                 ));
             }
-            if boot.total_ms > P3_BUDGET_BOOT_TO_MENU_MS {
+            if boot.total_ms > P4_BUDGET_BOOT_TO_MENU_MS {
                 violations.push(format!(
-                    "boot_to_menu total_ms {:.2} > P3 budget {:.2}",
-                    boot.total_ms, P3_BUDGET_BOOT_TO_MENU_MS
+                    "boot_to_menu total_ms {:.2} > P4 budget {:.2}",
+                    boot.total_ms, P4_BUDGET_BOOT_TO_MENU_MS
                 ));
             }
-            if boot.settings_open_ms > P3_BUDGET_SETTINGS_OPEN_MS {
+            if boot.settings_open_ms > P4_BUDGET_SETTINGS_OPEN_MS {
                 violations.push(format!(
-                    "settings_open_ms {:.2} > P3 budget {:.2}",
-                    boot.settings_open_ms, P3_BUDGET_SETTINGS_OPEN_MS
+                    "settings_open_ms {:.2} > P4 budget {:.2}",
+                    boot.settings_open_ms, P4_BUDGET_SETTINGS_OPEN_MS
                 ));
             }
         }
@@ -642,16 +640,16 @@ fn main() -> ExitCode {
                     demo.residency_failures
                 ));
             }
-            if demo.transition_ms > P3_BUDGET_MENU_TO_DEMO_MS {
+            if demo.transition_ms > P4_BUDGET_MENU_TO_DEMO_MS {
                 violations.push(format!(
-                    "menu_to_demo transition_ms {:.2} > P3 budget {:.2}",
-                    demo.transition_ms, P3_BUDGET_MENU_TO_DEMO_MS
+                    "menu_to_demo transition_ms {:.2} > P4 budget {:.2}",
+                    demo.transition_ms, P4_BUDGET_MENU_TO_DEMO_MS
                 ));
             }
-            if demo.return_to_menu_ms > P3_BUDGET_RETURN_TO_MENU_MS {
+            if demo.return_to_menu_ms > P4_BUDGET_RETURN_TO_MENU_MS {
                 violations.push(format!(
-                    "menu_to_demo return_to_menu_ms {:.2} > P3 budget {:.2}",
-                    demo.return_to_menu_ms, P3_BUDGET_RETURN_TO_MENU_MS
+                    "menu_to_demo return_to_menu_ms {:.2} > P4 budget {:.2}",
+                    demo.return_to_menu_ms, P4_BUDGET_RETURN_TO_MENU_MS
                 ));
             }
         }
@@ -677,16 +675,16 @@ fn main() -> ExitCode {
                     all_pick.world_chunks
                 ));
             }
-            if all_pick.transition_ms > P3_BUDGET_MENU_TO_ALL_PICK_MS {
+            if all_pick.transition_ms > P4_BUDGET_MENU_TO_ALL_PICK_MS {
                 violations.push(format!(
-                    "menu_to_all_pick transition_ms {:.2} > P3 budget {:.2}",
-                    all_pick.transition_ms, P3_BUDGET_MENU_TO_ALL_PICK_MS
+                    "menu_to_all_pick transition_ms {:.2} > P4 budget {:.2}",
+                    all_pick.transition_ms, P4_BUDGET_MENU_TO_ALL_PICK_MS
                 ));
             }
-            if all_pick.return_to_menu_ms > P3_BUDGET_RETURN_TO_MENU_MS {
+            if all_pick.return_to_menu_ms > P4_BUDGET_RETURN_TO_MENU_MS {
                 violations.push(format!(
-                    "menu_to_all_pick return_to_menu_ms {:.2} > P3 budget {:.2}",
-                    all_pick.return_to_menu_ms, P3_BUDGET_RETURN_TO_MENU_MS
+                    "menu_to_all_pick return_to_menu_ms {:.2} > P4 budget {:.2}",
+                    all_pick.return_to_menu_ms, P4_BUDGET_RETURN_TO_MENU_MS
                 ));
             }
         }

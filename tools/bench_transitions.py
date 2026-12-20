@@ -49,23 +49,25 @@ ALL_PICK_HEROES = (
     "pudge,invoker,sven,phantom_assassin,lion"
 )
 
-# Pinned Wave P3 regression budgets (R3-4):
-# - All 6 primary transition/boot ceilings sit at >= 1.25x (+25%..+29%) above the 3-run median
-#   P3 baseline (including synchronous launch_* and isolated fresh-process Native Scenario 3);
-#   Wave P4 tightens ALL 3 scenarios strictly to < 1,000 ms.
-# - `settings_open_ms` and `return_to_menu_ms` are fixed sub-150ms UX ceilings (not +25% bands).
-P3_BUDGETS = {
+# Pinned Wave P4 regression budgets (calibrated against full 128-hero Pack v14 3-run medians
+# with +34%..+52% stable headroom; includes synchronous `launch_*` and isolated fresh-process
+# Native Scenario 3):
+# - Native Vulkan: all 3 transitions tightened strictly < 1,000 ms (280 / 600 / 900 ms).
+# - Chromium WebGPU: boot & Demo tightened strictly < 1,000 ms (950 / 900 ms); 10-hero All Pick
+#   tightened 3.4x from 4,950 ms -> 1,450 ms (measured median 1,069.9 ms).
+# - `settings_open_ms` and `return_to_menu_ms` stay fixed sub-150ms UX ceilings.
+P4_BUDGETS = {
     "native": {
-        "boot_to_menu_ms": 300.0,
-        "menu_to_demo_ms": 2150.0,
-        "menu_to_all_pick_ms": 3000.0,
+        "boot_to_menu_ms": 280.0,
+        "menu_to_demo_ms": 600.0,
+        "menu_to_all_pick_ms": 900.0,
         "settings_open_ms": 100.0,
         "return_to_menu_ms": 150.0,
     },
     "web": {
-        "boot_to_menu_ms": 1500.0,
-        "menu_to_demo_ms": 3550.0,
-        "menu_to_all_pick_ms": 4950.0,
+        "boot_to_menu_ms": 950.0,
+        "menu_to_demo_ms": 900.0,
+        "menu_to_all_pick_ms": 1450.0,
     },
 }
 
@@ -145,7 +147,8 @@ def discover_pack_dir(explicit: str | None) -> Path:
                 continue
             total = sum(f.stat().st_size for f in blobs.iterdir() if f.is_file())
             mtime = cur.stat().st_mtime
-            key = (total >= 400_000_000, mtime, total)
+            # Prefer full 128-hero G45 stores (`v14-g45` / >= 900 MB) over smaller scoped E2E packs.
+            key = (parent.name == "v14-g45", total >= 900_000_000, mtime, total)
             if best is None or key > best[0]:
                 best = (key, child)
     if best is None:
@@ -1146,7 +1149,7 @@ def check_budgets(report: dict) -> list[str]:
     failures: list[str] = []
     if "native" in report:
         n = report["native"]
-        bn = P3_BUDGETS["native"]
+        bn = P4_BUDGETS["native"]
         _require_le(failures, n, ("boot_to_menu", "total_ms"), bn["boot_to_menu_ms"], "native boot_to_menu")
         _require_le(failures, n, ("boot_to_menu", "settings_open_ms"), bn["settings_open_ms"], "native settings_open")
         _require_le(failures, n, ("menu_to_demo", "transition_ms"), bn["menu_to_demo_ms"], "native menu_to_demo")
@@ -1160,7 +1163,7 @@ def check_budgets(report: dict) -> list[str]:
             _require_eq(failures, n, (scen, "residency_failures"), 0, f"native {scen} residency_failures")
     if "web" in report:
         w = report["web"]
-        bw = P3_BUDGETS["web"]
+        bw = P4_BUDGETS["web"]
         for scen, metric, limit in (
             ("boot_to_menu", "total_ms", bw["boot_to_menu_ms"]),
             ("menu_to_demo", "transition_ms", bw["menu_to_demo_ms"]),
@@ -1193,13 +1196,13 @@ def main() -> int:
     ap.add_argument("--web-only", action="store_true")
     ap.add_argument("--skip-worker-tests", action="store_true")
     ap.add_argument("--json", action="store_true", help="Print structured JSON output")
-    ap.add_argument("--assert-budgets", action="store_true", help="Exit non-zero if any P3 budget or invariant fails")
+    ap.add_argument("--assert-budgets", action="store_true", help="Exit non-zero if any P4 budget or invariant fails")
     args = ap.parse_args()
     if args.runs < 1:
         raise SystemExit("--runs must be >= 1")
 
     pack_dir = discover_pack_dir(args.pack_dir)
-    report = {"pack_dir": str(pack_dir), "runs": args.runs, "budgets": P3_BUDGETS}
+    report = {"pack_dir": str(pack_dir), "runs": args.runs, "budgets": P4_BUDGETS}
 
     if not args.web_only:
         report["native"] = run_native_bench(pack_dir, args.runs)
