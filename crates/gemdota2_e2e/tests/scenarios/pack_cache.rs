@@ -8,6 +8,8 @@
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.
 use gemdota2_assets::{Cache, Pack};
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+use gemdota2_assets::{Completion, Request};
 use gemdota2_client::Client;
 use gemdota2_cooker::{CookOptions, cook_cache_key_hex, cook_pack};
 use gemdota2_engine::api::Instant;

@@ -1281,6 +1281,150 @@ pub struct EndUserWebBootReport {
     pub cross_origin_notice: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct EndUserWebLifecycleReport {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub demo1_peak_resident_bytes: u64,
+    pub demo1_steady_resident_bytes: u64,
+    pub practice_peak_resident_bytes: u64,
+    pub practice_steady_resident_bytes: u64,
+    pub demo2_steady_resident_bytes: u64,
+    pub total_pop_in: u32,
+    pub rebuilds: u64,
+    pub residency_failures: u64,
+}
+
+const E2E_LIFECYCLE_HTML: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>P4 Lifecycle</title></head>
+<body><canvas id="c" width="1280" height="720"></canvas>
+<script type="module">
+import init, { WebClient } from "/pkg/gemdota2_web.js";
+import { loadWebPack } from "/client.js";
+
+const toMicros = (ms) => BigInt(Math.max(0, Math.round(ms * 1000)));
+const report = async (payload) => {
+    await fetch("/e2e_notice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visible: true, text: JSON.stringify(payload) }),
+    });
+};
+
+async function waitForReadyMenu(client, loader, sim) {
+    for (let i = 0; i < 600; i++) {
+        loader.pumpNeeded(false);
+        sim.ms += 16;
+        client.present(toMicros(sim.ms));
+        if (client.is_screen_ready() && JSON.parse(client.pack_status()).blocking_pending === 0) {
+            return;
+        }
+        await new Promise((r) => setTimeout(r, 4));
+    }
+    throw new Error(`menu not ready: ${client.pack_status()}`);
+}
+
+async function driveToMatch(client, loader, sim) {
+    let popIn = 0;
+    let peakBytes = 0;
+    let committed = false;
+    for (let i = 0; i < 1200; i++) {
+        loader.pumpNeeded(false);
+        sim.ms += 16;
+        client.present(toMicros(sim.ms));
+        const st = JSON.parse(client.pack_status());
+        if (st.resident_bytes > peakBytes) peakBytes = st.resident_bytes;
+        if (client.phase() === "Playing") {
+            if (!client.is_screen_ready()) popIn += 1;
+            committed = true;
+            break;
+        }
+        await new Promise((r) => setTimeout(r, 4));
+    }
+    if (!committed) throw new Error(`match never committed: ${client.pack_status()}`);
+    for (let i = 0; i < 16; i++) {
+        loader.pumpNeeded(false);
+        sim.ms += 16;
+        client.present(toMicros(sim.ms));
+        const st = JSON.parse(client.pack_status());
+        if (st.resident_bytes > peakBytes) peakBytes = st.resident_bytes;
+        if (!client.is_screen_ready()) popIn += 1;
+        await new Promise((r) => setTimeout(r, 4));
+    }
+    const steady = JSON.parse(client.pack_status());
+    return { popIn, peakBytes, steady };
+}
+
+(async () => {
+    try {
+        await init();
+        const canvas = document.getElementById("c");
+        const sim = { ms: 0 };
+        const client = WebClient.open_menu(0n);
+        await client.attach_canvas(canvas);
+        client.resize(1280, 720);
+        const loader = await loadWebPack(client, "/pack", null, 4, { transcodeLz4: true });
+        await waitForReadyMenu(client, loader, sim);
+
+        // 1. Menu -> Demo (Shadow Fiend) -> steady frames trigger Assets::release_blobs().
+        sim.ms += 16;
+        client.launch_demo("nevermore", toMicros(sim.ms));
+        const demo1 = await driveToMatch(client, loader, sim);
+
+        // 2. Demo -> Menu -> Practice (Lina on full Dota map; evicts Demo map & hero blobs).
+        sim.ms += 16;
+        client.disconnect(toMicros(sim.ms));
+        for (let i = 0; i < 3; i++) {
+            loader.pumpNeeded(false);
+            sim.ms += 16;
+            client.present(toMicros(sim.ms));
+        }
+        sim.ms += 16;
+        client.launch_practice("lina", toMicros(sim.ms));
+        const practice = await driveToMatch(client, loader, sim);
+
+        // 3. Practice -> Menu -> Demo (Shadow Fiend) re-entry after eviction.
+        sim.ms += 16;
+        client.disconnect(toMicros(sim.ms));
+        for (let i = 0; i < 3; i++) {
+            loader.pumpNeeded(false);
+            sim.ms += 16;
+            client.present(toMicros(sim.ms));
+        }
+        sim.ms += 16;
+        client.launch_demo("nevermore", toMicros(sim.ms));
+        const demo2 = await driveToMatch(client, loader, sim);
+        loader.close();
+
+        await report({
+            ok: true,
+            error: null,
+            demo1_peak_resident_bytes: demo1.peakBytes,
+            demo1_steady_resident_bytes: demo1.steady.resident_bytes,
+            practice_peak_resident_bytes: practice.peakBytes,
+            practice_steady_resident_bytes: practice.steady.resident_bytes,
+            demo2_steady_resident_bytes: demo2.steady.resident_bytes,
+            total_pop_in: demo1.popIn + practice.popIn + demo2.popIn,
+            rebuilds: demo2.steady.rebuilds,
+            residency_failures: demo2.steady.residency_failures,
+        });
+    } catch (err) {
+        await report({
+            ok: false,
+            error: String(err && err.stack ? err.stack : err),
+            demo1_peak_resident_bytes: 0,
+            demo1_steady_resident_bytes: 0,
+            practice_peak_resident_bytes: 0,
+            practice_steady_resident_bytes: 0,
+            demo2_steady_resident_bytes: 0,
+            total_pop_in: 999,
+            rebuilds: 0,
+            residency_failures: 999,
+        });
+    }
+})();
+</script></body></html>"#;
+
 const E2E_NOTICE_OBSERVER_SCRIPT: &str = r#"<script>
 (() => {
     const notice = document.getElementById("notice");
@@ -1313,6 +1457,7 @@ enum EndUserFaultMode {
     Menu503ExhaustThenRecover,
     BrokenWorker404,
     CrossOriginReject,
+    LifecycleCycle,
 }
 
 struct EndUserServerState {
@@ -1406,14 +1551,24 @@ fn handle_end_user_conn(
         }
         let head_only = method == "HEAD";
         if path == "/" || path == "/index.html" {
-            let observed = INDEX_HTML.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
-            send_bytes(
-                &mut stream,
-                "text/html; charset=utf-8",
-                observed.as_bytes(),
-                head_only,
-                keep_alive,
-            )?;
+            if matches!(state.mode, EndUserFaultMode::LifecycleCycle) {
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    E2E_LIFECYCLE_HTML.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            } else {
+                let observed = INDEX_HTML.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    observed.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            }
         } else if path == "/client.js" {
             send_bytes(
                 &mut stream,
@@ -1494,7 +1649,9 @@ fn handle_end_user_conn(
                             continue;
                         }
                     }
-                    EndUserFaultMode::BrokenWorker404 | EndUserFaultMode::CrossOriginReject => {}
+                    EndUserFaultMode::BrokenWorker404
+                    | EndUserFaultMode::CrossOriginReject
+                    | EndUserFaultMode::LifecycleCycle => {}
                 }
             }
             let file_path = state.pack_dir.join(rel);
@@ -1762,4 +1919,33 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
         broken_worker_hits_stable_after_pause,
         cross_origin_notice,
     })
+}
+
+/// Run real headless Chromium WebGPU multi-transition residency lifecycle E2E check:
+/// `Menu -> Demo(nevermore) -> Menu -> Practice(lina, Dota map) -> Menu -> Demo(nevermore)`
+/// proving `Assets::release_blobs()`, bounded LRU eviction, clean re-entry, 0 pop-in,
+/// 0 residency failures, and 1 GpuScene init (0 rebuilds).
+pub fn run_end_user_web_lifecycle_check(
+    pack_dir: &Path,
+) -> Result<EndUserWebLifecycleReport, CaptureError> {
+    let chromium = find_chromium()?;
+    let pkg_dir = resolve_web_pkg()?;
+    let ctx = EndUserCaseCtx {
+        chromium: &chromium,
+        pack_dir,
+        pkg_dir: &pkg_dir,
+        menu_blob_rel: "",
+    };
+    let result = run_one_end_user_case(
+        &ctx,
+        EndUserFaultMode::LifecycleCycle,
+        "",
+        Duration::from_secs(90),
+        |evs, _, _| !evs.is_empty(),
+    )?;
+    let (_, raw_json) = result.events.last().ok_or_else(|| {
+        CaptureError::Web("headless Chromium lifecycle check timed out without reporting".into())
+    })?;
+    serde_json::from_str::<EndUserWebLifecycleReport>(raw_json)
+        .map_err(|e| CaptureError::Web(format!("parse lifecycle report ({raw_json}): {e}")))
 }

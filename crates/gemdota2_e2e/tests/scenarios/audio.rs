@@ -824,3 +824,177 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn cooked_pack_v14_qoa_clips_preserve_metadata_and_snr_across_sound_bank() {
+    use gemdota2_assets::{AssetState, Assets, BootDescriptor, Cache, Epoch, Link, SourceSound};
+    use gemdota2_audio::{SoundBank as AudioSoundBank, Clip as AudioClip};
+    use std::collections::BTreeSet;
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let pack = cache.open_current().expect("open playable Pack v14");
+    let epoch = Epoch::new(1);
+    let mut assets = Assets::new(&pack, epoch);
+
+    // Load BootDescriptor + SoundBank + all buckets that contain SourceSound entries.
+    let mut sound_buckets = BTreeSet::new();
+    let boot_key = pack
+        .key(Link::<BootDescriptor>::boot_descriptor())
+        .expect("pack boot key");
+    if let Some(req) = pack.request(boot_key, epoch) {
+        sound_buckets.insert(req.ordinal());
+    }
+    for key in pack.keys::<SourceSound>() {
+        if let Some(req) = pack.request(key, epoch) {
+            sound_buckets.insert(req.ordinal());
+        }
+    }
+    for ord in sound_buckets {
+        let req = pack
+            .request_for_bucket(gemdota2_assets::BucketId(ord as u16), epoch)
+            .expect("bucket request");
+        let comp = cache.load(&pack, req).expect("load sound bucket");
+        assets.publish(comp).expect("publish sound bucket");
+    }
+
+    let boot = match assets.get(boot_key) {
+        AssetState::Ready(boot) => boot,
+        other => panic!("boot descriptor not ready: {other:?}"),
+    };
+    let bank_link = boot.sound_bank.expect("playable pack has sound_bank");
+    let bank_key = pack.key(bank_link).expect("sound_bank key");
+    if let Some(req) = pack.request(bank_key, epoch) {
+        if !matches!(assets.get(bank_key), AssetState::Ready(_)) {
+            let comp = cache.load(&pack, req).expect("load sound_bank bucket");
+            assets.publish(comp).expect("publish sound_bank bucket");
+        }
+    }
+    let bank_asset = match assets.get(bank_key) {
+        AssetState::Ready(a) => a,
+        other => panic!("sound_bank not ready: {other:?}"),
+    };
+    let bank = AudioSoundBank::decode(&bank_asset.bytes).expect("decode SoundBank");
+    let install = gemdota2_testkit::Install::open();
+
+    let mut qoa_count = 0usize;
+    let mut checked_clips = 0usize;
+    let mut checked_looping = 0usize;
+    let mut min_snr_db = f64::INFINITY;
+    let mut snr_sum_db = 0.0_f64;
+    let mut snr_count = 0usize;
+    let mut metadata_mismatches = 0usize;
+    let mut decode_errors = 0usize;
+    let mut checked_qoa_bytes = 0u64;
+    let mut total_orig_bytes = 0u64;
+    let mut playable_clip: Option<(gemdota2_audio::ClipId, AudioClip)> = None;
+
+    for clip_id in bank.catalog.clips() {
+        let path = bank.catalog.path(clip_id);
+        let Ok(link) = Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path)) else {
+            continue;
+        };
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
+        let AssetState::Ready(sound) = assets.get(key) else {
+            continue;
+        };
+        let cooked_bytes: &[u8] = &sound.bytes;
+        if !cooked_bytes.starts_with(b"GD2AUD\0\x01") {
+            continue;
+        }
+        qoa_count += 1;
+        let cooked_clip = match AudioClip::decode(cooked_bytes) {
+            Ok(c) => c,
+            Err(_) => {
+                decode_errors += 1;
+                continue;
+            }
+        };
+        let is_loop = cooked_clip.loop_range().is_some();
+        if playable_clip.is_none() && cooked_clip.peak_millionths() > 10_000 {
+            playable_clip = Some((clip_id, cooked_clip.clone()));
+        }
+        let should_verify = checked_clips < 20 || (is_loop && checked_looping < 4);
+        if !should_verify {
+            continue;
+        }
+        let Ok(orig_bytes) = install.read(path) else {
+            continue;
+        };
+        let Ok(orig_clip) = AudioClip::decode(&orig_bytes) else {
+            continue;
+        };
+        checked_qoa_bytes += cooked_bytes.len() as u64;
+        total_orig_bytes += orig_bytes.len() as u64;
+        checked_clips += 1;
+        if is_loop {
+            checked_looping += 1;
+        }
+        let orig_lips_len = orig_clip.lips().map(|l| l.phonemes.len());
+        let cooked_lips_len = cooked_clip.lips().map(|l| l.phonemes.len());
+        if cooked_clip.rate() != orig_clip.rate()
+            || cooked_clip.channels() != orig_clip.channels()
+            || cooked_clip.frames() != orig_clip.frames()
+            || cooked_clip.loop_range() != orig_clip.loop_range()
+            || cooked_lips_len != orig_lips_len
+            || cooked_clip.samples().len() != orig_clip.samples().len()
+        {
+            metadata_mismatches += 1;
+            continue;
+        }
+        let mut sig_pow = 0.0_f64;
+        let mut err_pow = 0.0_f64;
+        for (&orig, &qoa) in orig_clip.samples().iter().zip(cooked_clip.samples().iter()) {
+            let o = f64::from(orig);
+            let d = o - f64::from(qoa);
+            sig_pow += o * o;
+            err_pow += d * d;
+        }
+        if sig_pow > 1e-4 {
+            let snr = if err_pow <= 1e-18 {
+                96.0
+            } else {
+                10.0 * (sig_pow / err_pow).log10()
+            };
+            min_snr_db = min_snr_db.min(snr);
+            snr_sum_db += snr;
+            snr_count += 1;
+        }
+    }
+    let mean_snr_db = if snr_count > 0 {
+        snr_sum_db / snr_count as f64
+    } else {
+        0.0
+    };
+
+    // Insert a real cooked QOA clip into Media and verify audible non-silent PCM.
+    let (sample_clip_id, sample_clip) = playable_clip.expect("playable cooked QOA clip in Pack v14");
+    let playable_peak = sample_clip
+        .samples()
+        .iter()
+        .fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+    let mut media = Media::new(16 << 20);
+    media
+        .insert(sample_clip_id, sample_clip)
+        .expect("insert cooked QOA clip");
+
+    expect(
+        (
+            qoa_count >= 10,
+            checked_clips >= 10,
+            decode_errors,
+            metadata_mismatches,
+            min_snr_db >= 20.0 && mean_snr_db >= 28.0,
+            total_orig_bytes > 0 && checked_qoa_bytes * 2 < total_orig_bytes,
+            media.pcm_bytes() > 0 && playable_peak > 0.01,
+        ),
+        Expected::contract(
+            "Cooked Pack v14 QOA clips (GD2AUD\\0\\x01) decode with 0 errors, preserve exact rate/channels/frames/loop/lipsync metadata, achieve >=20 dB min / >=28 dB mean SNR, shrink raw PCM WAV bytes by >2x, and yield audible PCM",
+            (true, true, 0, 0, true, true, true),
+        ),
+    );
+}

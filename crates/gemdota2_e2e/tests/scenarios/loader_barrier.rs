@@ -2103,3 +2103,277 @@ fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_v
         ),
     );
 }
+
+#[test]
+fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
+    use gemdota2_assets::{BucketRole, JobOutcome, Loader};
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open playable Pack v14"));
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    let epoch = presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack");
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 4);
+
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut t_ns = 16_000_000_u64;
+
+    let pump_and_present = |presenter: &mut Presenter,
+                            loader: &mut Loader,
+                            t_ns: &mut u64|
+     -> (u64, bool) {
+        let mut jobs = Vec::new();
+        for bid in presenter.take_evicted_buckets() {
+            loader.mark_evicted(bid.index());
+        }
+        let _ = presenter.take_released_blob_buckets();
+        let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
+        loader.sync_wants(*t_ns, &blocking, &prefetch);
+        loader.poll_jobs(&mut jobs);
+        for job in jobs {
+            let comp = cache
+                .load(&pack, job.request)
+                .expect("load playable pack bucket");
+            let _ = loader.complete(job.id, *t_ns, JobOutcome::Ready);
+            presenter
+                .on_pack_ready(at(*t_ns), comp)
+                .expect("publish pack bucket");
+        }
+        presenter.hydrate_pack(at(*t_ns));
+        let _ = presenter.present(at(*t_ns), &view).expect("present");
+        let pop = presenter.phase() == Phase::Playing && !presenter.is_screen_ready();
+        let res_bytes = presenter
+            .pack_census()
+            .map_or(0, |c| c.resident_bytes);
+        *t_ns += 16_000_000;
+        (res_bytes, pop)
+    };
+
+    // 1. Cold Boot -> Menu.
+    for _ in 0..96 {
+        let _ = pump_and_present(&mut presenter, &mut loader, &mut t_ns);
+        if presenter.is_screen_ready() && presenter.desired_shard_requests().is_empty() {
+            break;
+        }
+    }
+
+    let drive_match = |presenter: &mut Presenter,
+                       loader: &mut Loader,
+                       t_ns: &mut u64|
+     -> (u64, u64, u32, bool) {
+        let mut peak = 0_u64;
+        let mut pop_in = 0_u32;
+        let mut committed = false;
+        for _ in 0..240 {
+            let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
+            peak = peak.max(bytes);
+            if pop {
+                pop_in += 1;
+            }
+            if presenter.phase() == Phase::Playing {
+                committed = true;
+                break;
+            }
+        }
+        let mut steady = 0_u64;
+        for _ in 0..16 {
+            let (bytes, pop) = pump_and_present(presenter, loader, t_ns);
+            peak = peak.max(bytes);
+            steady = bytes;
+            if pop {
+                pop_in += 1;
+            }
+        }
+        (peak, steady, pop_in, committed)
+    };
+
+    // 2. Menu -> Demo (Shadow Fiend): verify steady frames trigger Assets::release_blobs()
+    //    and drop CPU resident_bytes significantly.
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("launch demo 1");
+    let (demo1_peak, demo1_steady, demo1_pop, demo1_ok) =
+        drive_match(&mut presenter, &mut loader, &mut t_ns);
+
+    // 3. Demo -> Menu -> Practice (Lina on full Dota map): verifies Demo map/hero buckets
+    //    evict cleanly, Dota map loads & releases blobs, and CPU RAM stays bounded.
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    for _ in 0..3 {
+        let _ = pump_and_present(&mut presenter, &mut loader, &mut t_ns);
+    }
+    presenter
+        .launch_practice(at(t_ns), HeroId::LINA)
+        .expect("launch practice");
+    let (practice_peak, practice_steady, practice_pop, practice_ok) =
+        drive_match(&mut presenter, &mut loader, &mut t_ns);
+
+    // Confirm MapDemo was evicted when switching to MapDota!
+    let map_demo_evicted_during_practice = pack.buckets().iter().enumerate().any(|(i, spec)| {
+        spec.role == BucketRole::MapDemo
+            && presenter
+                .client()
+                .session()
+                .app()
+                .assets()
+                .is_some_and(|a| !a.is_bucket_ready(gemdota2_assets::BucketId(i as u16)))
+    });
+
+    // 4. Practice -> Menu -> Demo (Shadow Fiend) re-entry: evicted MapDemo & Hero(SF) must
+    //    cleanly re-request via Loader, re-hydrate, upload, and commit with 0 pop-in!
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    for _ in 0..3 {
+        let _ = pump_and_present(&mut presenter, &mut loader, &mut t_ns);
+    }
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("relaunch demo 2");
+    let (_demo2_peak, demo2_steady, demo2_pop, demo2_ok) =
+        drive_match(&mut presenter, &mut loader, &mut t_ns);
+
+    let demo1_dropped_cpu_ram = demo1_peak > 0 && demo1_steady * 2 < demo1_peak;
+    let practice_dropped_cpu_ram = practice_peak > 0 && practice_steady * 2 < practice_peak;
+    // Steady CPU RAM after Demo 2 must stay bounded (no cumulative growth across cycles).
+    let steady_bounded = demo2_steady <= demo1_steady.saturating_add(16 << 20);
+
+    expect(
+        (
+            demo1_ok,
+            practice_ok,
+            demo2_ok,
+            demo1_dropped_cpu_ram,
+            practice_dropped_cpu_ram,
+            map_demo_evicted_during_practice,
+            steady_bounded,
+            demo1_pop + practice_pop + demo2_pop,
+            presenter.scene_rebuild_count(),
+            presenter.residency_failures(),
+        ),
+        Expected::contract(
+            "Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), evicts MapDemo on map switch, re-hydrates Demo cleanly with bounded RAM, 0 pop-in, 1 GpuScene init, and 0 residency failures",
+            (true, true, true, true, true, true, true, 0_u32, 1_u64, 0_u64),
+        ),
+    );
+}
+
+#[test]
+fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
+    use gemdota2_assets::BucketRole;
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open playable Pack v14"));
+
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let _epoch = client.mount_pack(at(0), Arc::clone(&pack)).expect("mount");
+    pump_client_needed(&mut client, &cache, &pack, at(1_000_000));
+
+    let role_of = |ord: usize| pack.buckets().get(ord).map(|b| b.role);
+
+    // Step 5 idle frames (< 10): Tier 0 -> MatchCore & MapDemo must NOT be prefetched yet.
+    let mut t_ns = 16_000_000_u64;
+    for _ in 0..5 {
+        client.advance_frame(at(t_ns)).expect("idle menu frame");
+        t_ns += 16_000_000;
+    }
+    let (_, prefetch_t0) = client.desired_shard_requests_prioritized();
+    let t0_has_match_core = prefetch_t0
+        .iter()
+        .any(|r| role_of(r.ordinal()) == Some(BucketRole::MatchCore));
+    let t0_has_map_demo = prefetch_t0
+        .iter()
+        .any(|r| role_of(r.ordinal()) == Some(BucketRole::MapDemo));
+
+    // Advance to >= 10 idle frames: Tier 1 -> MatchCore MUST appear in prefetch, MapDemo still absent.
+    for _ in 0..6 {
+        client.advance_frame(at(t_ns)).expect("idle menu frame t1");
+        t_ns += 16_000_000;
+    }
+    let (_, prefetch_t1) = client.desired_shard_requests_prioritized();
+    let t1_has_match_core = prefetch_t1
+        .iter()
+        .any(|r| role_of(r.ordinal()) == Some(BucketRole::MatchCore));
+    let t1_has_map_demo = prefetch_t1
+        .iter()
+        .any(|r| role_of(r.ordinal()) == Some(BucketRole::MapDemo));
+
+    // Advance to >= 30 idle frames: Tier 2 -> MapDemo MUST also appear in prefetch.
+    for _ in 0..20 {
+        client.advance_frame(at(t_ns)).expect("idle menu frame t2");
+        t_ns += 16_000_000;
+    }
+    let (_, prefetch_t2) = client.desired_shard_requests_prioritized();
+    let t2_has_map_demo = prefetch_t2
+        .iter()
+        .any(|r| role_of(r.ordinal()) == Some(BucketRole::MapDemo));
+
+    // Immediately launch Practice (Dota map): prefetch MUST be immediately preempted/cleared
+    // while Blocking requests carry the Practice match plan!
+    client
+        .launch_practice(at(t_ns), HeroId::LINA)
+        .expect("launch practice");
+    let (blocking_after_launch, prefetch_after_launch) =
+        client.desired_shard_requests_prioritized();
+
+    expect(
+        (
+            t0_has_match_core,
+            t0_has_map_demo,
+            t1_has_match_core,
+            t1_has_map_demo,
+            t2_has_map_demo,
+            !blocking_after_launch.is_empty(),
+            prefetch_after_launch.is_empty(),
+        ),
+        Expected::contract(
+            "Menu idle prefetch stays silent at <10 frames, queues MatchCore at >=10 frames, queues MapDemo at >=30 frames, and immediately preempts prefetch on match launch",
+            (false, false, true, false, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn web_end_user_release_blobs_and_lru_multi_transition_cycle() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let report = gemdota2_testkit::capture::run_end_user_web_lifecycle_check(pack_dir)
+        .expect("run real headless Chromium WebGPU P4 lifecycle check");
+
+    let demo1_dropped = report.demo1_peak_resident_bytes > 0
+        && report.demo1_steady_resident_bytes * 2 < report.demo1_peak_resident_bytes;
+    let practice_dropped = report.practice_peak_resident_bytes > 0
+        && report.practice_steady_resident_bytes * 2 < report.practice_peak_resident_bytes;
+    let steady_bounded = report.demo2_steady_resident_bytes
+        <= report.demo1_steady_resident_bytes.saturating_add(16 << 20);
+
+    expect(
+        (
+            report.ok,
+            report.error.is_none(),
+            demo1_dropped,
+            practice_dropped,
+            steady_bounded,
+            report.total_pop_in,
+            report.rebuilds,
+            report.residency_failures,
+        ),
+        Expected::contract(
+            "Headless Chromium WebGPU Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), keeps steady RAM bounded across map switch & re-entry, 0 pop-in, 1 GpuScene init, and 0 residency failures",
+            (true, true, true, true, true, 0_u32, 1_u64, 0_u64),
+        ),
+    );
+}
