@@ -87,6 +87,24 @@ impl CachedShardPlan {
             .find(|&req| assets.request_failure(req) == Some(MissingReason::Rejected))
     }
 
+    /// True when every unready blocking request is already in a failed state (permanent
+    /// `Rejected` or transient-exhausted `FetchFailed`) so cold boot reaches terminal error
+    /// state rather than hanging forever in `Loading` (N-P0-1).
+    pub(crate) fn all_unready_blocking_failed(&self, assets: &Assets) -> bool {
+        let mut any_failed = false;
+        for &req in &self.blocking {
+            if assets.is_request_ready(req) {
+                continue;
+            }
+            if assets.request_failure(req).is_some() {
+                any_failed = true;
+            } else {
+                return false;
+            }
+        }
+        any_failed
+    }
+
     pub(crate) fn contains_blocking_ordinal(&self, ordinal: usize) -> bool {
         self.blocking
             .binary_search_by_key(&ordinal, |r| r.ordinal())

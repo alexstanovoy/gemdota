@@ -42,6 +42,7 @@ pub(crate) struct PendingLocalMatch {
     pub cfg: gemdota2_feed::LocalConfig,
     pub since: Instant,
     pub planned_templates: BTreeSet<String>,
+    pub templates_planned: bool,
     pub rigs_prewarmed: bool,
 }
 
@@ -92,16 +93,13 @@ impl Client {
         let Some(pack) = self.session.app().pack() else {
             return self.commit_local_match(at, cfg);
         };
-        let planned_templates = plan::planned_templates_for_map(
-            pack,
-            self.session.app().boot_descriptor(),
-            map,
-            &heroes,
-        );
+        let boot_desc = self.session.app().boot_descriptor();
+        let planned_templates = plan::planned_templates_for_map(pack, boot_desc, map, &heroes);
         self.pending_transition = Some(PendingLocalMatch {
             cfg,
             since: at,
             planned_templates,
+            templates_planned: boot_desc.is_some(),
             rigs_prewarmed: false,
         });
         self.transition_committed = false;
@@ -132,13 +130,14 @@ impl Client {
     /// templates have been attempted or built.
     pub fn prewarm_transition_rigs(&mut self, max_rigs: usize) -> bool {
         if let Some(pending) = &mut self.pending_transition
-            && pending.planned_templates.len() <= pending.cfg.extra_picks.len() + 1
+            && !pending.templates_planned
             && let Some(pack) = self.session.app().pack()
             && let Some(boot) = self.session.app().boot_descriptor()
         {
             let heroes = pending.cfg.all_heroes();
             pending.planned_templates =
                 plan::planned_templates_for_map(pack, Some(boot), pending.cfg.map, &heroes);
+            pending.templates_planned = true;
         }
         let Some(planned) = self
             .pending_transition
@@ -288,8 +287,8 @@ impl Client {
             return ScreenReadiness::Ready;
         }
         let (ready, total) = self.desired_shard_progress();
-        if ready < total && !(self.boot_error.is_some() && self.desired_shard_requests().is_empty())
-        {
+        let terminal_boot_failure = self.boot_error.is_some() && self.all_unready_blocking_failed();
+        if ready < total && !terminal_boot_failure {
             return ScreenReadiness::Loading { ready, total };
         }
         let phase = app.phase();

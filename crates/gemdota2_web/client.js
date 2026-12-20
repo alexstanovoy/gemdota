@@ -9,7 +9,29 @@ export function toMicros(ms) {
 const FETCH_TIMEOUT_MS = 30_000;
 const DEFAULT_JOB_WATCHDOG_MS = 35_000;
 const MAX_WORKER_POOL = 4;
+const MAX_CONSECUTIVE_SPAWN_FAILURES = 3;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+
+// N-P1-3: Single shared same-origin URL validator used by index.html AND verified by tests.
+// Rejects cross-origin hosts (`//evil`, `\\evil`, `https://evil`), non-HTTP(S) schemes
+// (`javascript:`, `data:`), and control characters while preserving valid same-origin paths.
+export function resolveSameOriginUrl(raw, label = "resource", baseHref = globalThis.location?.href) {
+    if (typeof raw !== "string" || raw.trim().length === 0) {
+        throw new Error(`empty ${label} URL rejected`);
+    }
+    if (/[\u0000-\u001f\u007f]/.test(raw) || raw.startsWith("\\")) {
+        throw new Error(`invalid ${label} URL rejected`);
+    }
+    const base = new URL(baseHref ?? "http://127.0.0.1/");
+    const resolved = new URL(raw, base);
+    if (
+        (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
+        resolved.origin !== base.origin
+    ) {
+        throw new Error(`cross-origin ${label} URL rejected: ${resolved.origin}`);
+    }
+    return resolved.href;
+}
 
 function fetchWithTimeout(url, cacheMode) {
     const init = { cache: cacheMode };
@@ -36,6 +58,8 @@ export async function loadWebPack(
     const root = new URL(baseUrl.replace(/\/+$/, ""), globalThis.location?.href ?? "http://127.0.0.1/").href.replace(/\/+$/, "");
     const transcodeLz4 = Boolean(options.transcodeLz4 ?? true);
     const watchdogMs = Number(options.jobWatchdogMs ?? DEFAULT_JOB_WATCHDOG_MS);
+    const idleTimeoutMs = options.idleTimeoutMs ? Number(options.idleTimeoutMs) : null;
+    const onFatalError = typeof options.onFatalError === "function" ? options.onFatalError : null;
     const workerUrl = options.workerUrl ?? new URL("./pack_worker.js", import.meta.url);
 
     // P1-5: Request persistent storage early on mount so browser doesn't evict OPFS mid-session.
@@ -73,6 +97,7 @@ export async function loadWebPack(
     let scheduledTotal = 0;
     let reportedCount = 0;
     let closed = false;
+    let poolFatalError = null;
     let drainResolvers = [];
 
     function maybeReportProgress(force = false) {
@@ -80,7 +105,7 @@ export async function loadWebPack(
         const done = loaded + failed;
         if (force || done - reportedCount >= 2) {
             reportedCount = done;
-            onProgress({ loaded, failed, total: scheduledTotal });
+            onProgress({ loaded, failed, total: scheduledTotal, fatalError: poolFatalError });
         }
     }
 
@@ -96,16 +121,33 @@ export async function loadWebPack(
                     loaded,
                     failed,
                     totalBytes: meta.stored_bytes,
+                    fatalError: poolFatalError,
                 });
             }
         }
     }
 
-    function clearSlotJob(slot) {
-        if (slot.clearWatchdog !== null) {
-            slot.clearWatchdog();
-            slot.clearWatchdog = null;
+    function clearWatchdog(slot) {
+        if (slot.watchdog !== null) {
+            clearTimeout(slot.watchdog);
+            slot.watchdog = null;
         }
+    }
+
+    // N-P1-2: Idle watchdog armed on dispatch AND re-armed on every worker progress heartbeat.
+    function armWatchdog(slot, job) {
+        clearWatchdog(slot);
+        if (watchdogMs > 0) {
+            slot.watchdog = setTimeout(() => {
+                if (slot.activeJob && slot.activeJob.job_id === job.job_id) {
+                    respawnSlot(slot, `watchdog stall (${watchdogMs}ms) on bucket ${job.bucket}`);
+                }
+            }, watchdogMs);
+        }
+    }
+
+    function clearSlotJob(slot) {
+        clearWatchdog(slot);
         const job = slot.activeJob;
         slot.activeJob = null;
         if (job) {
@@ -115,13 +157,38 @@ export async function loadWebPack(
         return job;
     }
 
-    // P1-2: Fail the dead worker's active job as transient, terminate, and respawn cleanly.
+    function failAllPendingOnPoolDeath(reason) {
+        const queued = pendingJobs.splice(0, pendingJobs.length);
+        for (const job of queued) {
+            try {
+                client.pack_bundle_failed(
+                    BigInt(job.job_id),
+                    BigInt(job.epoch),
+                    job.bucket,
+                    false,
+                );
+            } catch {}
+            failed++;
+        }
+        poolFatalError = `Asset worker pool unavailable after ${MAX_CONSECUTIVE_SPAWN_FAILURES} consecutive failures (${reason})`;
+        console.error(poolFatalError);
+        if (onFatalError) {
+            try {
+                onFatalError(poolFatalError);
+            } catch {}
+        }
+        resolveDrainIfIdle();
+    }
+
+    // P1-2 + N-P1-1: Fail the dead worker's active job as transient, terminate, and respawn up to
+    // MAX_CONSECUTIVE_SPAWN_FAILURES consecutive failures (preventing unbounded respawn storms).
     function respawnSlot(slot, reason) {
         if (closed) return;
         const failedJob = clearSlotJob(slot);
         try {
-            slot.worker.terminate();
+            slot.worker?.terminate();
         } catch {}
+        slot.worker = null;
         const idx = idleSlots.indexOf(slot);
         if (idx >= 0) idleSlots.splice(idx, 1);
 
@@ -138,6 +205,21 @@ export async function loadWebPack(
             }
             failed++;
         }
+
+        slot.consecutiveSpawnFailures++;
+        if (slot.consecutiveSpawnFailures >= MAX_CONSECUTIVE_SPAWN_FAILURES) {
+            slot.dead = true;
+            console.error(`pack worker slot retired after ${slot.consecutiveSpawnFailures} consecutive failures:`, reason);
+            const anyAlive = slots.some(s => !s.dead);
+            if (!anyAlive) {
+                failAllPendingOnPoolDeath(reason);
+                return;
+            }
+            maybeReportProgress(false);
+            enqueueDesired(true);
+            return;
+        }
+
         console.warn("pack worker respawned:", reason);
         attachWorkerToSlot(slot);
         idleSlots.push(slot);
@@ -149,13 +231,22 @@ export async function loadWebPack(
         const worker = new Worker(workerUrl, { type: "module" });
         slot.worker = worker;
         slot.activeJob = null;
-        slot.clearWatchdog = null;
+        slot.watchdog = null;
 
         worker.addEventListener("message", event => {
             if (closed || slot.worker !== worker) return;
             const msg = event.data;
             if (!msg) return;
+            // Worker produced a valid message -> reset consecutive spawn failure counter (N-P1-1).
+            slot.consecutiveSpawnFailures = 0;
             if (msg.type === "gc_done") return;
+            if (msg.type === "progress") {
+                // N-P1-2: Re-arm idle watchdog on every live download progress heartbeat.
+                if (slot.activeJob && slot.activeJob.job_id === msg.job_id) {
+                    armWatchdog(slot, slot.activeJob);
+                }
+                return;
+            }
             if (msg.type === "bg_flushed") {
                 const res = bgFlushResolvers.get(msg.req_id);
                 if (res) {
@@ -166,24 +257,7 @@ export async function loadWebPack(
             }
             const finishedJob = clearSlotJob(slot);
             if (msg.fatalWorker) {
-                try {
-                    worker.terminate();
-                } catch {}
-                if (finishedJob) {
-                    try {
-                        client.pack_bundle_failed(
-                            BigInt(finishedJob.job_id),
-                            BigInt(finishedJob.epoch),
-                            finishedJob.bucket,
-                            false,
-                        );
-                    } catch {}
-                    failed++;
-                }
-                attachWorkerToSlot(slot);
-                idleSlots.push(slot);
-                maybeReportProgress(false);
-                enqueueDesired(true);
+                respawnSlot(slot, msg.error ?? "wasm trap");
                 return;
             }
             idleSlots.push(slot);
@@ -236,14 +310,23 @@ export async function loadWebPack(
     }
 
     function enqueueDesired(force = false) {
-        if (closed) return;
+        if (closed || poolFatalError !== null) {
+            resolveDrainIfIdle();
+            return;
+        }
         if (!force && !client.pack_work_dirty()) {
             resolveDrainIfIdle();
             return;
         }
         const plan = JSON.parse(client.desired_pack_jobs());
-        // P1-6: Abort cancelled/preempted in-flight fetches in their owning workers immediately.
-        if (Array.isArray(plan.cancel)) {
+        // P1-6 + P2-1: Purge cancelled IDs from pendingJobs AND abort active workers immediately.
+        if (Array.isArray(plan.cancel) && plan.cancel.length > 0) {
+            const cancelSet = new Set(plan.cancel);
+            for (let i = pendingJobs.length - 1; i >= 0; i--) {
+                if (cancelSet.has(pendingJobs[i].job_id)) {
+                    pendingJobs.splice(i, 1);
+                }
+            }
             for (const cancelId of plan.cancel) {
                 const slot = jobToSlot.get(cancelId);
                 if (slot && slot.worker) {
@@ -261,45 +344,46 @@ export async function loadWebPack(
     }
 
     function dispatchAvailable() {
-        if (closed) return;
+        if (closed || poolFatalError !== null) {
+            resolveDrainIfIdle();
+            return;
+        }
         while (idleSlots.length > 0 && pendingJobs.length > 0) {
             const slot = idleSlots.pop();
+            if (slot.dead || !slot.worker) continue;
             const job = pendingJobs.shift();
             slot.activeJob = job;
             jobToSlot.set(job.job_id, slot);
             inFlight++;
-            if (
-                watchdogMs > 0 &&
-                typeof AbortSignal !== "undefined" &&
-                typeof AbortSignal.timeout === "function"
-            ) {
-                const watchdogSignal = AbortSignal.timeout(watchdogMs);
-                const onTimeout = () => {
-                    if (slot.activeJob && slot.activeJob.job_id === job.job_id) {
-                        respawnSlot(slot, `watchdog timeout (${watchdogMs}ms) on bucket ${job.bucket}`);
-                    }
-                };
-                watchdogSignal.addEventListener("abort", onTimeout, { once: true });
-                slot.clearWatchdog = () => watchdogSignal.removeEventListener("abort", onTimeout);
-            }
-            slot.worker.postMessage({
+            armWatchdog(slot, job);
+            const payload = {
                 ...job,
                 store_base: root,
                 transcode_lz4: transcodeLz4,
-            });
+            };
+            if (idleTimeoutMs !== null) {
+                payload.idle_timeout_ms = idleTimeoutMs;
+            }
+            slot.worker.postMessage(payload);
         }
         resolveDrainIfIdle();
     }
 
     for (let i = 0; i < poolSize; i++) {
-        const slot = { worker: null, activeJob: null, clearWatchdog: null };
+        const slot = {
+            worker: null,
+            activeJob: null,
+            watchdog: null,
+            consecutiveSpawnFailures: 0,
+            dead: false,
+        };
         attachWorkerToSlot(slot);
         slots.push(slot);
         idleSlots.push(slot);
     }
 
     // P1-5: Sweep stale unreferenced OPFS blobs on worker 0 within a bounded budget.
-    if (slots.length > 0 && Array.isArray(meta.live_blobs) && meta.live_blobs.length > 0) {
+    if (slots.length > 0 && slots[0].worker && Array.isArray(meta.live_blobs) && meta.live_blobs.length > 0) {
         slots[0].worker.postMessage({
             type: "gc",
             live: meta.live_blobs,
@@ -308,7 +392,7 @@ export async function loadWebPack(
     }
 
     function pumpNeeded(force = false) {
-        if (closed) return null;
+        if (closed || poolFatalError !== null) return null;
         if (!force && inFlight === 0 && pendingJobs.length === 0 && !client.pack_work_dirty()) {
             return null;
         }
@@ -327,7 +411,7 @@ export async function loadWebPack(
             slots.map(
                 slot =>
                     new Promise(resolve => {
-                        if (!slot.worker) {
+                        if (!slot.worker || slot.dead) {
                             resolve();
                             return;
                         }
@@ -346,6 +430,7 @@ export async function loadWebPack(
             try {
                 slot.worker?.terminate();
             } catch {}
+            slot.worker = null;
         }
         slots.length = 0;
         idleSlots.length = 0;
@@ -364,8 +449,15 @@ export async function loadWebPack(
             loaded,
             failed,
             totalBytes: meta.stored_bytes,
+            fatalError: poolFatalError,
         };
-    return { ...summary, pumpNeeded, flushOpfs, close };
+    return {
+        ...summary,
+        fatalError: () => poolFatalError,
+        pumpNeeded,
+        flushOpfs,
+        close,
+    };
 }
 
 function canvasPixel(canvas, event) {
@@ -546,8 +638,10 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
         present(timeStampMs) {
             processHostCommands(timeStampMs);
             flush();
+            // Advance WebClient host clock first so pack_work_dirty() observes expired backoff retries (N-P0-1).
+            const presented = client.present(stamp(timeStampMs));
             if (activePackLoader) activePackLoader.pumpNeeded(false);
-            return client.present(stamp(timeStampMs));
+            return presented;
         },
         flush,
         close() {

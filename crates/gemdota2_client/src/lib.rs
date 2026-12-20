@@ -479,6 +479,15 @@ impl Client {
             })?;
         if self.session.app().residency_version() != before {
             self.bump_scene_revision();
+            // N-P0-1: Clear transient boot/load error automatically once every blocking bucket
+            // recovers to `Ready` via host-time backoff retry.
+            if self.boot_error.is_some() || self.last_load_error.is_some() {
+                let (ready, total) = self.desired_shard_progress();
+                if ready == total {
+                    self.boot_error = None;
+                    self.last_load_error = None;
+                }
+            }
         }
         Ok(())
     }
@@ -518,10 +527,14 @@ impl Client {
             ));
         } else if is_blocking {
             let kind = if rejected { "rejected" } else { "failed" };
-            self.last_load_error = Some(format!(
-                "Asset load error: Asset shard {} {kind}",
-                request.ordinal()
-            ));
+            let msg = format!("Asset load error: Asset shard {} {kind}", request.ordinal());
+            self.last_load_error = Some(msg.clone());
+            // N-P0-1: A rejected or retry-exhausted Boot/Menu blocking bucket surfaces `boot_error`
+            // once so cold boot terminates cleanly instead of hanging forever in `Loading`.
+            if self.menu.shows_dashboard(self.phase()) && self.boot_error.is_none() {
+                self.boot_error = Some(msg.clone());
+                self.menu.report_host_error(msg);
+            }
         }
         Ok(())
     }
@@ -632,8 +645,9 @@ impl Client {
         })
     }
 
-    /// Cheap O(1) signature capturing every state bit that could change desired pack jobs so
-    /// web/native hosts skip `desired_pack_jobs` + JSON serialization on idle frames (P2).
+    /// Lightweight fingerprint capturing every state bit that could change desired pack jobs
+    /// (`O(active_clips log active_clips)`, zero BLAKE3/JSON work) so web/native hosts skip
+    /// `desired_pack_jobs` + JSON serialization on idle frames (P2-10).
     #[must_use]
     pub fn pack_work_signature(&self) -> u64 {
         let app = self.session.app();
@@ -761,6 +775,14 @@ impl Client {
         };
         self.with_shard_plan(|p| p.blocking_progress(assets))
             .unwrap_or((0, 0))
+    }
+
+    pub(crate) fn all_unready_blocking_failed(&self) -> bool {
+        let Some(assets) = self.session.app().assets() else {
+            return false;
+        };
+        self.with_shard_plan(|p| p.all_unready_blocking_failed(assets))
+            .unwrap_or(false)
     }
 
     #[must_use]

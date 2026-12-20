@@ -1,13 +1,17 @@
 // Dedicated Pack v13 fetch + OPFS/Cache + BLAKE3 verify + decompress Web Worker.
-// Runs 100% off the main thread, posts decoded flat buffers BEFORE lazy background OPFS
-// persistence/LZ4 transcoding, supports AbortController cancellation, HTTP backoff, and OPFS GC.
+// Runs 100% off the main thread, posts decoded flat buffers BEFORE bounded lazy background OPFS
+// persistence/LZ4 transcoding, uses per-chunk idle stall detection + progress heartbeats,
+// supports AbortController cancellation, HTTP backoff, and OPFS GC.
 import init, {
     worker_decode_bundle,
     worker_transcode_bundle_lz4,
 } from "./pkg/gemdota2_web.js";
 
-const FETCH_TIMEOUT_MS = 30_000;
+const HEADERS_TIMEOUT_MS = 30_000;
+const DEFAULT_IDLE_STALL_MS = 15_000;
+const HEARTBEAT_BYTES = 512 * 1024;
 const MAX_FETCH_ATTEMPTS = 3;
+const MAX_BG_PERSIST_BYTES = 64 * 1024 * 1024; // P2-3: cap queued OPFS persist heap at 64 MiB/worker
 const CACHE_NAME = "gd2-v13-blobs";
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 503]);
 
@@ -18,6 +22,7 @@ let cacheApi = null;
 
 const activeControllers = new Map();
 const bgPersistQueue = [];
+let bgPersistBytes = 0;
 const bgFlushWaiters = [];
 let activeForegroundJobs = 0;
 let bgDraining = false;
@@ -51,26 +56,22 @@ function yieldMacrotask() {
     });
 }
 
+// Reviewed G1 loader I/O deadline helper (off-simulation network backoff only).
 function sleepAbortable(ms, signal) {
     if (ms <= 0) return Promise.resolve();
-    if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
-        return Promise.resolve();
-    }
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
             reject(new DOMException("aborted", "AbortError"));
             return;
         }
-        const timerSignal = AbortSignal.timeout(ms);
-        const onTimer = () => {
+        const timer = setTimeout(() => {
             signal?.removeEventListener("abort", onAbort);
             resolve();
-        };
+        }, ms);
         const onAbort = () => {
-            timerSignal.removeEventListener("abort", onTimer);
+            clearTimeout(timer);
             reject(new DOMException("aborted", "AbortError"));
         };
-        timerSignal.addEventListener("abort", onTimer, { once: true });
         signal?.addEventListener("abort", onAbort, { once: true });
     });
 }
@@ -230,6 +231,16 @@ async function runGc(liveList, maxDeletes = 128) {
     return deleted;
 }
 
+function enqueueBgPersist(task) {
+    const size = task.wireBytes?.byteLength ?? 0;
+    if (size === 0 || bgPersistBytes + size > MAX_BG_PERSIST_BYTES) {
+        // P2-3: Bounded worker heap cap — drop excess persistence work (can always be re-fetched).
+        return;
+    }
+    bgPersistQueue.push(task);
+    bgPersistBytes += size;
+}
+
 function resolveBgFlushWaitersIfIdle() {
     if (bgDraining || bgPersistQueue.length > 0) return;
     const waiters = bgFlushWaiters.splice(0, bgFlushWaiters.length);
@@ -252,6 +263,7 @@ function scheduleBgPersist() {
             while (activeForegroundJobs === 0 && bgPersistQueue.length > 0) {
                 const task = bgPersistQueue.shift();
                 if (!task) break;
+                bgPersistBytes = Math.max(0, bgPersistBytes - (task.wireBytes?.byteLength ?? 0));
                 const rawName = `${task.bundle_b3}.gd2b`;
                 if (task.transcode_lz4 && task.codec === 2) {
                     try {
@@ -270,7 +282,6 @@ function scheduleBgPersist() {
                 } else {
                     await writeCachedBlob(rawName, task.wireBytes);
                 }
-                // Yield between items so any newly arrived foreground job runs immediately.
                 await yieldMacrotask();
             }
         } finally {
@@ -284,18 +295,84 @@ function scheduleBgPersist() {
     })();
 }
 
-function buildFetchSignal(jobSignal) {
-    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-        const timeoutSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-        if (jobSignal && typeof AbortSignal.any === "function") {
-            return AbortSignal.any([jobSignal, timeoutSignal]);
+// N-P1-2: Read response body with a per-chunk idle/stall deadline (NOT a whole-transfer cap)
+// and emit progress heartbeats to re-arm the main-thread watchdog on slow-but-steady downloads.
+async function readBodyWithIdleTimeout(resp, expectedStoredLen, jobId, fetchController, idleMs) {
+    if (!resp.body || typeof resp.body.getReader !== "function") {
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        if (bytes.byteLength !== expectedStoredLen) {
+            return {
+                ok: false,
+                rejected: true,
+                error: `body length ${bytes.byteLength} != expected ${expectedStoredLen}`,
+            };
         }
-        return jobSignal ?? timeoutSignal;
+        return { ok: true, bytes };
     }
-    return jobSignal;
+    const reader = resp.body.getReader();
+    const out = new Uint8Array(expectedStoredLen);
+    let offset = 0;
+    let sinceHeartbeat = 0;
+    let stallTimer = null;
+    let stalled = false;
+    const armIdle = () => {
+        if (stallTimer !== null) clearTimeout(stallTimer);
+        if (idleMs > 0) {
+            stallTimer = setTimeout(() => {
+                stalled = true;
+                fetchController.abort();
+            }, idleMs);
+        }
+    };
+    try {
+        armIdle();
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            armIdle();
+            if (!value || value.byteLength === 0) continue;
+            if (offset + value.byteLength > expectedStoredLen) {
+                try {
+                    await reader.cancel();
+                } catch {}
+                return {
+                    ok: false,
+                    rejected: true,
+                    error: `body exceeded expected ${expectedStoredLen} bytes`,
+                };
+            }
+            out.set(value, offset);
+            offset += value.byteLength;
+            sinceHeartbeat += value.byteLength;
+            if (sinceHeartbeat >= HEARTBEAT_BYTES) {
+                sinceHeartbeat = 0;
+                self.postMessage({
+                    type: "progress",
+                    job_id: jobId,
+                    loaded: offset,
+                    total: expectedStoredLen,
+                });
+            }
+        }
+        if (offset !== expectedStoredLen) {
+            return {
+                ok: false,
+                rejected: true,
+                error: `body length ${offset} != expected ${expectedStoredLen}`,
+            };
+        }
+        return { ok: true, bytes: out };
+    } catch (err) {
+        if (stalled) {
+            return { ok: false, rejected: false, error: `download stalled (${idleMs}ms idle)` };
+        }
+        throw err;
+    } finally {
+        if (stallTimer !== null) clearTimeout(stallTimer);
+    }
 }
 
-async function fetchWireBundle(url, expectedStoredLen, jobSignal, cacheMode) {
+async function fetchWireBundle(url, expectedStoredLen, jobId, jobSignal, cacheMode, idleMs) {
     let lastError = "fetch failed";
     for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt++) {
         if (jobSignal?.aborted) {
@@ -309,11 +386,23 @@ async function fetchWireBundle(url, expectedStoredLen, jobSignal, cacheMode) {
                 return { ok: false, cancelled: true, rejected: false, error: "cancelled" };
             }
         }
+        const fetchController = new AbortController();
+        const onJobAbort = () => fetchController.abort();
+        jobSignal?.addEventListener("abort", onJobAbort, { once: true });
+        let headerTimer = null;
+        let headersTimedOut = false;
         try {
-            const initObj = { cache: cacheMode };
-            const sig = buildFetchSignal(jobSignal);
-            if (sig) initObj.signal = sig;
-            const resp = await fetch(url, initObj);
+            headerTimer = setTimeout(() => {
+                headersTimedOut = true;
+                fetchController.abort();
+            }, HEADERS_TIMEOUT_MS);
+            const resp = await fetch(url, {
+                cache: cacheMode,
+                signal: fetchController.signal,
+            });
+            clearTimeout(headerTimer);
+            headerTimer = null;
+
             if (resp.status >= 400 && resp.status < 500 && !TRANSIENT_HTTP_STATUSES.has(resp.status)) {
                 try {
                     await resp.body?.cancel();
@@ -327,7 +416,6 @@ async function fetchWireBundle(url, expectedStoredLen, jobSignal, cacheMode) {
                 lastError = `HTTP ${resp.status} for ${url}`;
                 continue;
             }
-            // Skip Content-Length pre-check when transfer Content-Encoding is active (P2).
             const contentEncoding = resp.headers.get("Content-Encoding");
             const contentLength = resp.headers.get("Content-Length");
             if (!contentEncoding && contentLength !== null && Number(contentLength) !== expectedStoredLen) {
@@ -340,23 +428,76 @@ async function fetchWireBundle(url, expectedStoredLen, jobSignal, cacheMode) {
                     error: `Content-Length ${contentLength} != expected ${expectedStoredLen}`,
                 };
             }
-            const bytes = new Uint8Array(await resp.arrayBuffer());
-            if (bytes.byteLength !== expectedStoredLen) {
-                return {
-                    ok: false,
-                    rejected: true,
-                    error: `body length ${bytes.byteLength} != expected ${expectedStoredLen}`,
-                };
+            // Emit initial progress heartbeat once response headers arrive so watchdog resets.
+            self.postMessage({
+                type: "progress",
+                job_id: jobId,
+                loaded: 0,
+                total: expectedStoredLen,
+            });
+            const bodyRes = await readBodyWithIdleTimeout(
+                resp,
+                expectedStoredLen,
+                jobId,
+                fetchController,
+                idleMs,
+            );
+            if (!bodyRes.ok) {
+                if (bodyRes.rejected) return bodyRes;
+                lastError = bodyRes.error;
+                continue;
             }
-            return { ok: true, bytes };
+            return bodyRes;
         } catch (err) {
             if (jobSignal?.aborted) {
                 return { ok: false, cancelled: true, rejected: false, error: "cancelled" };
             }
-            lastError = String(err);
+            lastError = headersTimedOut ? `headers timed out (${HEADERS_TIMEOUT_MS}ms)` : String(err);
+        } finally {
+            if (headerTimer !== null) clearTimeout(headerTimer);
+            jobSignal?.removeEventListener("abort", onJobAbort);
         }
     }
     return { ok: false, rejected: false, error: lastError };
+}
+
+function postCancelled(job) {
+    self.postMessage({
+        ok: false,
+        cancelled: true,
+        job_id: job.job_id,
+        epoch: job.epoch,
+        bucket: job.bucket,
+    });
+}
+
+// Trim #1: Single shared verify + decode + Transferable handoff helper used by OPFS & HTTP paths.
+function decodeAndPost(job, wireBytes, verifyStored, cacheHit, signal) {
+    const flat = worker_decode_bundle(
+        job.bucket,
+        job.bundle_b3,
+        job.stored_len,
+        job.raw_len,
+        job.raw_digest,
+        verifyStored,
+        wireBytes,
+    );
+    if (signal.aborted) {
+        postCancelled(job);
+        return false;
+    }
+    self.postMessage(
+        {
+            ok: true,
+            job_id: job.job_id,
+            epoch: job.epoch,
+            bucket: job.bucket,
+            flat,
+            cacheHit,
+        },
+        [flat.buffer],
+    );
+    return true;
 }
 
 async function processJob(job) {
@@ -372,6 +513,7 @@ async function processJob(job) {
         attempt = 0,
         store_base,
         transcode_lz4 = true,
+        idle_timeout_ms = DEFAULT_IDLE_STALL_MS,
     } = job;
 
     const controller = new AbortController();
@@ -381,7 +523,6 @@ async function processJob(job) {
         try {
             await ensureInit();
         } catch (err) {
-            // Init failures (e.g. transient wasm fetch error) are transient, not permanent.
             self.postMessage({
                 ok: false,
                 job_id,
@@ -398,92 +539,59 @@ async function processJob(job) {
             try {
                 await sleepAbortable(retryBackoffMs, controller.signal);
             } catch {
-                self.postMessage({ ok: false, cancelled: true, job_id, epoch, bucket });
+                postCancelled(job);
                 return;
             }
         }
         if (controller.signal.aborted) {
-            self.postMessage({ ok: false, cancelled: true, job_id, epoch, bucket });
+            postCancelled(job);
             return;
         }
 
         // 1. Check OPFS / Cache API warm local cache first.
+        const cacheCandidates = [];
         if (transcode_lz4 && codec === 2) {
-            const lz4Name = `${bundle_b3}.lz4`;
-            const cachedLz4 = await readCachedBlob(lz4Name);
-            if (cachedLz4) {
-                try {
-                    const flat = worker_decode_bundle(
-                        bucket,
-                        bundle_b3,
-                        stored_len,
-                        raw_len,
-                        raw_digest,
-                        false,
-                        cachedLz4,
-                    );
-                    if (controller.signal.aborted) {
-                        self.postMessage({ ok: false, cancelled: true, job_id, epoch, bucket });
-                        return;
-                    }
-                    self.postMessage(
-                        { ok: true, job_id, epoch, bucket, flat, cacheHit: true },
-                        [flat.buffer],
-                    );
-                    return;
-                } catch (err) {
-                    if (isWasmTrap(err)) throw err;
-                    await deleteCachedBlob(lz4Name);
-                }
-            }
+            cacheCandidates.push({ name: `${bundle_b3}.lz4`, verifyStored: false, upgradeLz4: false });
         }
-
-        const rawName = `${bundle_b3}.gd2b`;
-        const cachedRaw = await readCachedBlob(rawName);
-        if (cachedRaw) {
+        cacheCandidates.push({
+            name: `${bundle_b3}.gd2b`,
+            verifyStored: true,
+            upgradeLz4: transcode_lz4 && codec === 2,
+        });
+        for (const cand of cacheCandidates) {
+            const cached = await readCachedBlob(cand.name);
+            if (!cached) continue;
             try {
-                const flat = worker_decode_bundle(
-                    bucket,
-                    bundle_b3,
-                    stored_len,
-                    raw_len,
-                    raw_digest,
-                    true,
-                    cachedRaw,
-                );
-                if (controller.signal.aborted) {
-                    self.postMessage({ ok: false, cancelled: true, job_id, epoch, bucket });
-                    return;
-                }
-                self.postMessage(
-                    { ok: true, job_id, epoch, bucket, flat, cacheHit: true },
-                    [flat.buffer],
-                );
-                // Lazily upgrade cached zstd blob to LZ4 in background if requested.
-                if (transcode_lz4 && codec === 2) {
-                    bgPersistQueue.push({
+                if (decodeAndPost(job, cached, cand.verifyStored, true, controller.signal) && cand.upgradeLz4) {
+                    enqueueBgPersist({
                         bundle_b3,
                         bucket,
                         codec,
                         stored_len,
                         raw_len,
                         raw_digest,
-                        wireBytes: cachedRaw,
+                        wireBytes: cached,
                         transcode_lz4: true,
                     });
                 }
                 return;
             } catch (err) {
                 if (isWasmTrap(err)) throw err;
-                await deleteCachedBlob(rawName);
+                await deleteCachedBlob(cand.name);
             }
         }
 
-        // 2. Cache miss: HTTP 200 immutable CAS fetch (`no-store` when OPFS is active to avoid
-        //    double-storing in browser HTTP cache + OPFS; retry once with `reload` on bad digest).
+        // 2. Cache miss: HTTP 200 immutable CAS fetch with per-chunk stall timeout + progress heartbeats.
         const url = `${store_base}/blobs/${bundle_b3}.gd2b`;
         const initialCacheMode = hasLocalCache() ? "no-store" : "force-cache";
-        let fetched = await fetchWireBundle(url, stored_len, controller.signal, initialCacheMode);
+        let fetched = await fetchWireBundle(
+            url,
+            stored_len,
+            job_id,
+            controller.signal,
+            initialCacheMode,
+            idle_timeout_ms,
+        );
         if (!fetched.ok) {
             self.postMessage({
                 ok: false,
@@ -497,56 +605,49 @@ async function processJob(job) {
             return;
         }
 
-        // 3. Off-thread BLAKE3 + decompression (skipping redundant raw hash when stored digest verified).
-        let flat;
+        // 3. Off-thread BLAKE3 + decompression + zero-copy Transferable handoff BEFORE OPFS persist.
         try {
-            flat = worker_decode_bundle(
-                bucket,
-                bundle_b3,
-                stored_len,
-                raw_len,
-                raw_digest,
-                true,
-                fetched.bytes,
-            );
+            if (!decodeAndPost(job, fetched.bytes, true, false, controller.signal)) {
+                return;
+            }
         } catch (firstErr) {
             if (isWasmTrap(firstErr)) throw firstErr;
-            // Retry once with cache:"reload" in case an intermediary/HTTP cache served a corrupt 200.
             if (initialCacheMode !== "reload" && !controller.signal.aborted) {
-                const reloaded = await fetchWireBundle(url, stored_len, controller.signal, "reload");
-                if (reloaded.ok) {
-                    try {
-                        fetched = reloaded;
-                        flat = worker_decode_bundle(
-                            bucket,
-                            bundle_b3,
-                            stored_len,
-                            raw_len,
-                            raw_digest,
-                            true,
-                            fetched.bytes,
-                        );
-                    } catch (secondErr) {
-                        if (isWasmTrap(secondErr)) throw secondErr;
-                        self.postMessage({
-                            ok: false,
-                            job_id,
-                            epoch,
-                            bucket,
-                            rejected: true,
-                            error: String(secondErr),
-                        });
-                        return;
-                    }
-                } else {
+                const reloaded = await fetchWireBundle(
+                    url,
+                    stored_len,
+                    job_id,
+                    controller.signal,
+                    "reload",
+                    idle_timeout_ms,
+                );
+                if (!reloaded.ok) {
+                    // P2-4: Preserve transient failure classification on reload retry (never force rejected:true).
                     self.postMessage({
                         ok: false,
                         cancelled: Boolean(reloaded.cancelled),
                         job_id,
                         epoch,
                         bucket,
+                        rejected: Boolean(reloaded.rejected),
+                        error: reloaded.error ?? String(firstErr),
+                    });
+                    return;
+                }
+                fetched = reloaded;
+                try {
+                    if (!decodeAndPost(job, fetched.bytes, true, false, controller.signal)) {
+                        return;
+                    }
+                } catch (secondErr) {
+                    if (isWasmTrap(secondErr)) throw secondErr;
+                    self.postMessage({
+                        ok: false,
+                        job_id,
+                        epoch,
+                        bucket,
                         rejected: true,
-                        error: String(firstErr),
+                        error: String(secondErr),
                     });
                     return;
                 }
@@ -563,20 +664,9 @@ async function processJob(job) {
             }
         }
 
-        if (controller.signal.aborted) {
-            self.postMessage({ ok: false, cancelled: true, job_id, epoch, bucket });
-            return;
-        }
-
-        // 4. Zero-copy Transferable handoff to main thread FIRST (before any OPFS write/transcode!).
-        self.postMessage(
-            { ok: true, job_id, epoch, bucket, flat, cacheHit: false },
-            [flat.buffer],
-        );
-
-        // 5. Queue lazy background persistence/LZ4 transcode using the compact wire bytes.
+        // 4. Queue bounded lazy background OPFS persistence / LZ4 transcode.
         if (hasLocalCache()) {
-            bgPersistQueue.push({
+            enqueueBgPersist({
                 bundle_b3,
                 bucket,
                 codec,

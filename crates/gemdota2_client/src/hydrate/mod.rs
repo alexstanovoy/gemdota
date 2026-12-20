@@ -482,6 +482,7 @@ pub fn ready_world<'a>(
 fn register_ui_texture(
     pack: &Pack,
     assets: &Assets,
+    shared: &PanoramaShared,
     texture_links: &mut Vec<Link<Texture>>,
     seen_links: &mut BTreeMap<Link<Texture>, (TextureId, [u16; 2])>,
     link: Link<Texture>,
@@ -494,7 +495,10 @@ fn register_ui_texture(
     };
     let tex = match assets.get(key) {
         AssetState::Ready(tex) => tex,
-        AssetState::Pending => return Err(()),
+        AssetState::Pending => {
+            shared.record_pending_texture(link);
+            return Err(());
+        }
         AssetState::Missing(_) => return Ok(None),
     };
     let display = tex
@@ -975,7 +979,14 @@ pub fn build_hud_with_shared(
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
     let mut register_texture = |link: Link<Texture>| {
-        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
+        register_ui_texture(
+            pack,
+            assets,
+            shared,
+            &mut texture_links,
+            &mut seen_links,
+            link,
+        )
     };
 
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
@@ -1265,7 +1276,14 @@ pub fn build_dashboard_with_shared(
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
     let mut register_texture = |link: Link<Texture>| {
-        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
+        register_ui_texture(
+            pack,
+            assets,
+            shared,
+            &mut texture_links,
+            &mut seen_links,
+            link,
+        )
     };
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     for entry in &desc.hero_art {
@@ -1388,7 +1406,14 @@ pub fn build_world_bars_with_shared(
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
     let mut register_texture = |link: Link<Texture>| {
-        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
+        register_ui_texture(
+            pack,
+            assets,
+            shared,
+            &mut texture_links,
+            &mut seen_links,
+            link,
+        )
     };
 
     let mut hero_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
@@ -1623,7 +1648,14 @@ pub fn build_selection_with_shared(
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
     let mut register_texture = |link: Link<Texture>| {
-        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
+        register_ui_texture(
+            pack,
+            assets,
+            shared,
+            &mut texture_links,
+            &mut seen_links,
+            link,
+        )
     };
 
     let mut selection_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();

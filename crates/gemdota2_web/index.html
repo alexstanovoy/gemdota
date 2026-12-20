@@ -21,6 +21,22 @@
     text-align: center;
   }
   #notice.visible { display: flex; }
+  #error-banner {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: none;
+    max-width: 80vw;
+    padding: 8px 16px;
+    border-radius: 4px;
+    background: rgba(120, 24, 24, 0.92);
+    color: #fff;
+    font: 13px/1.4 system-ui, sans-serif;
+    pointer-events: none;
+    z-index: 20;
+  }
+  #error-banner.visible { display: block; }
   #pump { position: fixed; width: 1px; height: 1px; pointer-events: none; animation: frame-pump 16ms linear infinite; }
   @keyframes frame-pump { from { opacity: 0.99; } to { opacity: 1; } }
 </style>
@@ -28,19 +44,23 @@
 <body>
 <canvas id="canvas" width="1280" height="720"></canvas>
 <div id="notice" role="alert"></div>
+<div id="error-banner" role="status"></div>
 <div id="pump" aria-hidden="true"></div>
 <script type="module">
 import init, { WebClient } from "./pkg/gemdota2_web.js";
-import { bindWebClient, loadWebPack, toMicros } from "./client.js";
+import { bindWebClient, loadWebPack, resolveSameOriginUrl, toMicros } from "./client.js";
 
 const canvas = document.getElementById("canvas");
 const notice = document.getElementById("notice");
+const errorBanner = document.getElementById("error-banner");
 const pump = document.getElementById("pump");
 
 let client = null;
 let host = null;
 let ready = false;
 let lastMs = 0;
+let fatalAssetError = false;
+let poolFatalError = null;
 
 const stamp = ms => {
     if (ms > lastMs) lastMs = ms;
@@ -57,6 +77,19 @@ function hideNotice() {
     notice.textContent = "";
 }
 
+function syncErrorBanner(status) {
+    // N-P0-1: Render non-boot `status.error` (e.g. live match bucket failure) in a non-blocking
+    // banner without latching full-screen `fatalAssetError` over an interactive Dashboard.
+    const recoverableError = !status.boot_error ? status.error : null;
+    if (recoverableError) {
+        errorBanner.textContent = recoverableError;
+        errorBanner.classList.add("visible");
+    } else if (errorBanner.classList.contains("visible")) {
+        errorBanner.classList.remove("visible");
+        errorBanner.textContent = "";
+    }
+}
+
 function syncCanvasSize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
@@ -71,11 +104,23 @@ function syncCanvasSize() {
 async function mountPack(packUrl, explicit) {
     if (!packUrl) return null;
     try {
-        const loader = await loadWebPack(client, packUrl, ({ loaded, total }) => {
-            if (!client.is_screen_ready()) {
-                showNotice(`Loading assets (${loaded}/${total})...`);
-            }
-        });
+        const loader = await loadWebPack(
+            client,
+            packUrl,
+            ({ loaded, total }) => {
+                if (!client.is_screen_ready() && !poolFatalError) {
+                    showNotice(`Loading assets (${loaded}/${total})...`);
+                }
+            },
+            4,
+            {
+                onFatalError: msg => {
+                    poolFatalError = msg;
+                    fatalAssetError = true;
+                    showNotice(msg);
+                },
+            },
+        );
         host.setPackLoader(loader);
         client.hydrate_pack(host.stamp(lastMs));
         return loader;
@@ -84,14 +129,6 @@ async function mountPack(packUrl, explicit) {
         console.warn("Default pack unavailable:", err);
         return null;
     }
-}
-
-function resolveSameOriginUrl(raw, label) {
-    const resolved = new URL(raw, window.location.href);
-    if (resolved.origin !== window.location.origin) {
-        throw new Error(`cross-origin ${label} URL rejected: ${resolved.origin}`);
-    }
-    return resolved.href;
 }
 
 async function boot(eventMs) {
@@ -137,7 +174,11 @@ async function boot(eventMs) {
         }
     }
     const status = JSON.parse(client.pack_status());
-    if (status.boot_error) {
+    syncErrorBanner(status);
+    if (poolFatalError) {
+        fatalAssetError = true;
+        showNotice(poolFatalError);
+    } else if (status.boot_error) {
         fatalAssetError = true;
         showNotice(status.boot_error);
     } else if (client.is_screen_ready()) {
@@ -145,7 +186,6 @@ async function boot(eventMs) {
     }
 }
 
-let fatalAssetError = false;
 const resizeObserver = new ResizeObserver(() => syncCanvasSize());
 resizeObserver.observe(canvas);
 
@@ -153,12 +193,17 @@ pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
         const presented = host.present(event.timeStamp);
-        if (presented && notice.classList.contains("visible") && !fatalAssetError) {
-            const status = JSON.parse(client.pack_status());
-            if (status.boot_error) {
-                fatalAssetError = true;
-                showNotice(status.boot_error);
-            } else {
+        const status = JSON.parse(client.pack_status());
+        syncErrorBanner(status);
+        if (poolFatalError) {
+            fatalAssetError = true;
+            showNotice(poolFatalError);
+        } else if (status.boot_error) {
+            fatalAssetError = true;
+            showNotice(status.boot_error);
+        } else {
+            fatalAssetError = false;
+            if (presented && notice.classList.contains("visible") && client.is_screen_ready()) {
                 hideNotice();
             }
         }

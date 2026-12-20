@@ -60,6 +60,17 @@ class Gates(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "probe clock count changed"):
                 gates.check_non_rust(path, prefix + source * (count + 1))
 
+    def test_abort_signal_timeout_and_extra_loader_io_deadlines_fail(self):
+        with self.assertRaisesRegex(SystemExit, "G1 host time"):
+            gates.check_non_rust("unreviewed.js", "AbortSignal.timeout(1000);")
+        for path, count in gates.LOADER_IO_DEADLINES.items():
+            source = "setTimeout(cb, 100);"
+            gates.check_non_rust(path, source * count)
+            with self.assertRaisesRegex(SystemExit, "loader I/O deadline count changed"):
+                gates.check_non_rust(path, source * (count + 1))
+            with self.assertRaisesRegex(SystemExit, "G1 host time"):
+                gates.check_non_rust(path, source * count + "Date.now();")
+
     def test_modifier_edge_labels_are_not_registry_keys(self):
         path = "crates/gemdota2_audio/src/bindings.rs"
         for edge, role in (("add", "Applied"), ("remove", "Removed")):

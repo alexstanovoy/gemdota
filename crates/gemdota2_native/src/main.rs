@@ -1,10 +1,12 @@
 include!("../../../tools/product_guard.rs");
 
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
-use gemdota2_assets::Priority;
 use gemdota2_native::{
     NativeDevice,
-    loader::{NativePackLoader, read_recording_sync, spawn_recording_load, spawn_recordings_scan},
+    loader::{
+        NativePackLoader, read_recording_sync, spawn_pack_open, spawn_recording_load,
+        spawn_recordings_scan,
+    },
 };
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
@@ -263,6 +265,9 @@ fn run_probe(origin: Instant, address: &str, name: String) -> io::Result<()> {
     Err(io::Error::other("lobby message limit exceeded"))
 }
 
+type PackOpenReceiver =
+    mpsc::Receiver<Result<(NativePackLoader, Arc<gemdota2_assets::Pack>), String>>;
+
 struct WindowHost {
     origin: Instant,
     clock: Clock<HostTime>,
@@ -273,7 +278,10 @@ struct WindowHost {
     surface: Option<SurfaceState<'static>>,
     modifiers: ModifiersState,
     cursor: [u32; 2],
+    pack_dir: Option<String>,
+    initial_demo_hero: Option<HeroId>,
     pack_loader: Option<NativePackLoader>,
+    pending_pack_open: Option<PackOpenReceiver>,
     pending_recording: Option<mpsc::Receiver<Result<Match, String>>>,
     pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
     has_presented_ready: bool,
@@ -326,7 +334,82 @@ impl WindowHost {
         self.flush_net();
     }
 
+    fn poll_pending_pack_open(&mut self) {
+        let outcome = {
+            let Some(rx) = &self.pending_pack_open else {
+                return;
+            };
+            if !self.has_presented_ready {
+                match rx.recv_timeout(Duration::from_millis(4)) {
+                    Ok(outcome) => outcome,
+                    Err(mpsc::RecvTimeoutError::Timeout) => return,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        self.pending_pack_open = None;
+                        self.presenter
+                            .report_host_error("Asset pack opener terminated unexpectedly".into());
+                        return;
+                    }
+                }
+            } else {
+                match rx.try_recv() {
+                    Ok(outcome) => outcome,
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.pending_pack_open = None;
+                        self.presenter
+                            .report_host_error("Asset pack opener terminated unexpectedly".into());
+                        return;
+                    }
+                }
+            }
+        };
+        self.pending_pack_open = None;
+        let at = self.now();
+        match outcome {
+            Ok((mut loader, pack)) => match self.presenter.mount_pack(at, pack) {
+                Ok(epoch) => {
+                    let rebound = loader.rebind_epoch(epoch);
+                    for comp in rebound {
+                        if let Err(err) = self.presenter.on_pack_ready(at, comp) {
+                            tracing::warn!(error = %err, "rebound shard error");
+                        }
+                    }
+                    if let Some(hero_id) = self.initial_demo_hero.take()
+                        && let Err(err) = self.presenter.launch_demo(at, hero_id)
+                    {
+                        tracing::error!(error = %err, "launch demo failed");
+                        self.presenter
+                            .report_host_error(format!("Launch demo failed: {err}"));
+                    }
+                    let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
+                    loader.sync_wants(at.nanos(), &blocking, &prefetch);
+                    if let Some(census) = self.presenter.pack_census() {
+                        tracing::info!(
+                            workers = loader.worker_count(),
+                            queued = blocking.len() + prefetch.len(),
+                            ready = census.ready,
+                            pending = census.pending,
+                            "pack mounted (off-thread worker pool)"
+                        );
+                    }
+                    self.pack_loader = Some(loader);
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "mount pack failed");
+                    self.presenter
+                        .report_host_error(format!("Asset pack mount failed: {err}"));
+                }
+            },
+            Err(err) => {
+                tracing::error!(error = %err, "failed to open pack for GPU tier");
+                self.presenter
+                    .report_host_error(format!("Asset pack unavailable: {err}"));
+            }
+        }
+    }
+
     fn pump_pack_loader(&mut self) {
+        self.poll_pending_pack_open();
         let Some(loader) = &mut self.pack_loader else {
             return;
         };
@@ -357,7 +440,8 @@ impl WindowHost {
         }
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         if let Some(loader) = &mut self.pack_loader {
-            loader.sync_wants(&blocking, &prefetch);
+            let now_ns = engine_now(self.origin, &mut self.clock).nanos();
+            loader.sync_wants(now_ns, &blocking, &prefetch);
         }
     }
 
@@ -393,7 +477,7 @@ impl WindowHost {
                             self.presenter.hydrate_pack(at);
                             let (blocking, prefetch) =
                                 self.presenter.desired_shard_requests_prioritized();
-                            loader.sync_wants(&blocking, &prefetch);
+                            loader.sync_wants(at.nanos(), &blocking, &prefetch);
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "remount pack after opening recording failed");
@@ -582,6 +666,21 @@ impl ApplicationHandler for WindowHost {
                 Batching::Indirect,
             )
             .expect("attach GPU surface");
+        // P2-7: Select the Pack v13 texture tier strictly from the attached GPU adapter's
+        // advertised compression features (`Bc` -> `Astc` -> `Etc2`), opening the manifest
+        // off-thread so `WindowHost` stays free of synchronous filesystem I/O (G44).
+        if self.pack_loader.is_none()
+            && self.pending_pack_open.is_none()
+            && let Some(dir) = self.pack_dir.clone()
+        {
+            let features = state.device().features();
+            let compression = gemdota2_assets::Compression {
+                bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+                etc2: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+            };
+            self.pending_pack_open = Some(spawn_pack_open(dir, compression));
+        }
         match NativeDevice::open(self.presenter.supervisor_mut()) {
             Ok(audio) => {
                 if let Err(err) = audio.play() {
@@ -728,7 +827,8 @@ impl ApplicationHandler for WindowHost {
                 self.surface_host_errors();
                 let boot_failed_without_ui =
                     self.presenter.boot_error().is_some() && self.presenter.active_ui().is_none();
-                let can_present = self.has_presented_ready || self.presenter.is_screen_ready();
+                let can_present = self.has_presented_ready
+                    || (self.pending_pack_open.is_none() && self.presenter.is_screen_ready());
                 if boot_failed_without_ui && let Some(surface) = &self.surface {
                     let _ = surface.present_error_clear();
                 } else if can_present && let Some(surface) = &self.surface {
@@ -758,30 +858,6 @@ impl ApplicationHandler for WindowHost {
     }
 }
 
-fn mount_pack_dir(
-    presenter: &mut Presenter,
-    dir: &str,
-    at: EngineInstant,
-) -> io::Result<NativePackLoader> {
-    let (mut loader, pack) = NativePackLoader::open(dir)?;
-    let epoch = presenter
-        .mount_pack(at, pack)
-        .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
-    loader.bind_epoch(epoch);
-    let initial_reqs = presenter.desired_shard_requests();
-    loader.sync_wants(&initial_reqs, &[]);
-    if let Some(census) = presenter.pack_census() {
-        tracing::info!(
-            workers = loader.worker_count(),
-            queued = initial_reqs.len(),
-            ready = census.ready,
-            pending = census.pending,
-            "pack mounted (off-thread worker pool)"
-        );
-    }
-    Ok(loader)
-}
-
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
 fn main() -> io::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -794,154 +870,141 @@ fn main() -> io::Result<()> {
     let launch = parse_args()?;
     let mut clock = Clock::new(stamp(origin));
     let start = engine_now(origin, &mut clock);
-    let (presenter, net, pack_loader, recordings_dir, local_server, windowed) = match launch {
-        Launch::Probe { address, name } => return run_probe(origin, &address, name),
-        Launch::Live {
-            address,
-            name,
-            keymap,
-            pack,
-            recordings_dir,
-            local_server,
-            windowed,
-        } => {
-            let net = Net::connect_with(&address, Redial::OFF)?;
-            let mut session = Match::network();
-            session
-                .input(
-                    start,
-                    Input::Connect {
-                        name,
-                        role: Role::Player,
-                    },
+    let (presenter, net, pack_dir, initial_demo_hero, recordings_dir, local_server, windowed) =
+        match launch {
+            Launch::Probe { address, name } => return run_probe(origin, &address, name),
+            Launch::Live {
+                address,
+                name,
+                keymap,
+                pack,
+                recordings_dir,
+                local_server,
+                windowed,
+            } => {
+                let net = Net::connect_with(&address, Redial::OFF)?;
+                let mut session = Match::network();
+                session
+                    .input(
+                        start,
+                        Input::Connect {
+                            name,
+                            role: Role::Player,
+                        },
+                    )
+                    .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
+                let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+                if let Some(template) = keymap {
+                    presenter
+                        .select_keymap(&template)
+                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
+                }
+                (
+                    presenter,
+                    Some(net),
+                    pack,
+                    None,
+                    recordings_dir,
+                    local_server,
+                    windowed,
                 )
-                .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
-            let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-            let pack_loader = match &pack {
-                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
-                None => None,
-            };
-            if let Some(template) = keymap {
-                presenter
-                    .select_keymap(&template)
-                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
             }
-            (
-                presenter,
-                Some(net),
-                pack_loader,
+            Launch::Recording {
+                path,
+                perspective,
+                keymap,
+                pack,
                 recordings_dir,
+                server,
                 local_server,
                 windowed,
-            )
-        }
-        Launch::Recording {
-            path,
-            perspective,
-            keymap,
-            pack,
-            recordings_dir,
-            server,
-            local_server,
-            windowed,
-        } => {
-            let session = read_recording_sync(&path, start, perspective)?;
-            let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-            if let Some(addr) = server {
-                presenter.set_connect_target(addr, "Player".to_owned());
+            } => {
+                let session = read_recording_sync(&path, start, perspective)?;
+                let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+                if let Some(addr) = server {
+                    presenter.set_connect_target(addr, "Player".to_owned());
+                }
+                if let Some(template) = keymap {
+                    presenter
+                        .select_keymap(&template)
+                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
+                }
+                (
+                    presenter,
+                    None,
+                    pack,
+                    None,
+                    recordings_dir,
+                    local_server,
+                    windowed,
+                )
             }
-            let pack_loader = match &pack {
-                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
-                None => None,
-            };
-            if let Some(template) = keymap {
-                presenter
-                    .select_keymap(&template)
-                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-            }
-            (
-                presenter,
-                None,
-                pack_loader,
+            Launch::Demo {
+                hero,
+                keymap,
+                pack,
                 recordings_dir,
+                server,
                 local_server,
                 windowed,
-            )
-        }
-        Launch::Demo {
-            hero,
-            keymap,
-            pack,
-            recordings_dir,
-            server,
-            local_server,
-            windowed,
-        } => {
-            let hero_id = match hero.as_deref() {
-                Some(name) => resolve_hero_name(name)
-                    .ok_or_else(|| io::Error::other(format!("unknown hero: {name}")))?,
-                None => HeroId(0),
-            };
-            let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
-            if let Some(addr) = server {
-                presenter.set_connect_target(addr, "Player".to_owned());
+            } => {
+                let hero_id = match hero.as_deref() {
+                    Some(name) => resolve_hero_name(name)
+                        .ok_or_else(|| io::Error::other(format!("unknown hero: {name}")))?,
+                    None => HeroId(0),
+                };
+                let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
+                if let Some(addr) = server {
+                    presenter.set_connect_target(addr, "Player".to_owned());
+                }
+                if pack.is_none() {
+                    presenter
+                        .launch_demo(start, hero_id)
+                        .map_err(|e| io::Error::other(format!("launch demo failed: {e}")))?;
+                }
+                if let Some(template) = keymap {
+                    presenter
+                        .select_keymap(&template)
+                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
+                }
+                (
+                    presenter,
+                    None,
+                    pack,
+                    Some(hero_id),
+                    recordings_dir,
+                    local_server,
+                    windowed,
+                )
             }
-            let mut pack_loader = match &pack {
-                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
-                None => None,
-            };
-            presenter
-                .launch_demo(start, hero_id)
-                .map_err(|e| io::Error::other(format!("launch demo failed: {e}")))?;
-            if let Some(loader) = &mut pack_loader {
-                let reqs = presenter.desired_shard_requests();
-                loader.submit(Priority::Blocking, &reqs);
-            }
-            if let Some(template) = keymap {
-                presenter
-                    .select_keymap(&template)
-                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-            }
-            (
-                presenter,
-                None,
-                pack_loader,
+            Launch::Menu {
+                keymap,
+                pack,
                 recordings_dir,
+                server,
                 local_server,
                 windowed,
-            )
-        }
-        Launch::Menu {
-            keymap,
-            pack,
-            recordings_dir,
-            server,
-            local_server,
-            windowed,
-        } => {
-            let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
-            if let Some(addr) = server {
-                presenter.set_connect_target(addr, "Player".to_owned());
+            } => {
+                let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
+                if let Some(addr) = server {
+                    presenter.set_connect_target(addr, "Player".to_owned());
+                }
+                if let Some(template) = keymap {
+                    presenter
+                        .select_keymap(&template)
+                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
+                }
+                (
+                    presenter,
+                    None,
+                    pack,
+                    None,
+                    recordings_dir,
+                    local_server,
+                    windowed,
+                )
             }
-            let pack_loader = match &pack {
-                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
-                None => None,
-            };
-            if let Some(template) = keymap {
-                presenter
-                    .select_keymap(&template)
-                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-            }
-            (
-                presenter,
-                None,
-                pack_loader,
-                recordings_dir,
-                local_server,
-                windowed,
-            )
-        }
-    };
+        };
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
     let mut host = WindowHost {
         origin,
@@ -953,7 +1016,10 @@ fn main() -> io::Result<()> {
         surface: None,
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
-        pack_loader,
+        pack_dir,
+        initial_demo_hero,
+        pack_loader: None,
+        pending_pack_open: None,
         pending_recording: None,
         pending_recordings_scan: None,
         has_presented_ready: false,

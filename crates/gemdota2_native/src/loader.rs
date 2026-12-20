@@ -14,7 +14,7 @@ use gemdota2_present::api::{
     inspect_recording_preamble,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -265,6 +265,37 @@ pub fn spawn_recording_load(
     rx
 }
 
+/// Open a Pack v13 store and spawn its worker pool on a background thread once the GPU
+/// adapter's texture compression tier is known, keeping `WindowHost` free of synchronous
+/// filesystem I/O (G44, P2-7).
+#[must_use]
+pub fn spawn_pack_open(
+    dir: String,
+    compression: Compression,
+) -> mpsc::Receiver<Result<(NativePackLoader, Arc<Pack>), String>> {
+    let (tx, rx) = mpsc::channel();
+    let spawn = thread::Builder::new()
+        .name("gemdota-pack-open".to_owned())
+        .spawn(move || {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                NativePackLoader::open_for_compression(&dir, compression).map_err(|e| e.to_string())
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    tracing::warn!(dir, "pack open thread panicked");
+                    Err(format!("internal error opening pack {dir}"))
+                }
+            };
+            if tx.send(outcome).is_err() {
+                tracing::debug!(dir, "pack open receiver dropped before completion");
+            }
+        });
+    if let Err(err) = spawn {
+        tracing::warn!(error = %err, "failed to spawn pack open thread");
+    }
+    rx
+}
+
 /// Persistent pure-`std::thread` worker pool driven by the deterministic `gemdota2_assets::Loader`.
 pub struct NativePackLoader {
     pack: Arc<Pack>,
@@ -274,6 +305,7 @@ pub struct NativePackLoader {
     max_inflight: usize,
     worker_count: usize,
     decoded_cache: DecodedLru,
+    cancelled: Arc<Mutex<BTreeSet<JobId>>>,
     pending_done: Vec<CompletedJob>,
     job_tx: Option<mpsc::Sender<WorkItem>>,
     done_rx: mpsc::Receiver<CompletedJob>,
@@ -286,8 +318,8 @@ impl NativePackLoader {
         Self::with_worker_count(dir, default_worker_count())
     }
 
-    /// Open a Pack v13 CAS store selecting the texture tier compatible with the GPU adapter's
-    /// advertised compression formats (`Bc` -> `Astc` -> `Etc2`, falling back to `open_current`).
+    /// Open a Pack v13 CAS store strictly selecting the texture tier compatible with the GPU
+    /// adapter's advertised compression formats (`Bc` -> `Astc` -> `Etc2`, P2-7: no silent BC fallback).
     pub fn open_for_compression(
         dir: impl Into<PathBuf>,
         compression: Compression,
@@ -297,7 +329,6 @@ impl NativePackLoader {
         let cache = Cache::new(&dir);
         let pack = cache
             .open_for_compression(compression)
-            .or_else(|_| cache.open_current())
             .map_err(|e| io::Error::other(format!("open pack {}: {e}", dir.display())))?;
         let pack = Arc::new(pack);
         let cache = Arc::new(cache);
@@ -329,11 +360,13 @@ impl NativePackLoader {
         let (job_tx, job_rx) = mpsc::channel::<WorkItem>();
         let (done_tx, done_rx) = mpsc::channel::<CompletedJob>();
         let shared_rx = Arc::new(Mutex::new(job_rx));
+        let cancelled = Arc::new(Mutex::new(BTreeSet::<JobId>::new()));
 
         let mut workers = Vec::with_capacity(worker_count);
         for idx in 0..worker_count {
             let rx = Arc::clone(&shared_rx);
             let tx = done_tx.clone();
+            let cancel_set = Arc::clone(&cancelled);
             let worker_pack = Arc::clone(&pack);
             let worker_load = Arc::clone(&load_fn);
             let handle = thread::Builder::new()
@@ -349,9 +382,16 @@ impl NativePackLoader {
                                 Err(_) => break,
                             }
                         };
+                        // P2-1: Skip cancelled/preempted jobs before sleeping or doing disk/CPU work.
+                        if cancel_set.lock().is_ok_and(|mut c| c.remove(&work.id)) {
+                            continue;
+                        }
                         if work.attempt > 0 {
                             let delay_ms = 50_u64 << (work.attempt - 1).min(4);
                             thread::sleep(Duration::from_millis(delay_ms));
+                            if cancel_set.lock().is_ok_and(|mut c| c.remove(&work.id)) {
+                                continue;
+                            }
                         }
                         let ordinal = work.request.ordinal();
                         let result = match catch_unwind(AssertUnwindSafe(|| {
@@ -376,6 +416,9 @@ impl NativePackLoader {
                                 Err(true)
                             }
                         };
+                        if cancel_set.lock().is_ok_and(|mut c| c.remove(&work.id)) {
+                            continue;
+                        }
                         if tx
                             .send(CompletedJob {
                                 id: work.id,
@@ -399,6 +442,7 @@ impl NativePackLoader {
             max_inflight: worker_count.saturating_mul(2),
             worker_count,
             decoded_cache: DecodedLru::new(DEFAULT_DECODED_CACHE_BYTES),
+            cancelled,
             pending_done: Vec::new(),
             job_tx: Some(job_tx),
             done_rx,
@@ -430,40 +474,54 @@ impl NativePackLoader {
     /// across rebinds (P1-2) and rebinding all LRU-resident decoded completions in memory with
     /// zero disk I/O (P1-3, P1-7).
     pub fn rebind_epoch(&mut self, epoch: Epoch) -> Vec<Completion> {
-        if let Some(prev) = &self.loader {
-            self.next_job_id = self.next_job_id.max(prev.next_job_id());
-        }
-        let mut next = Loader::with_first_job_id(
-            self.pack.graph(),
-            epoch,
-            self.shard_count,
-            self.max_inflight,
-            self.next_job_id,
-        );
+        let mut next = self.make_fresh_loader(epoch);
         let reqs: Vec<Request> = self.pack.requests(epoch).collect();
         let rebound = self.decoded_cache.rebind_all(&reqs, &mut next);
         self.loader = Some(next);
         rebound
     }
 
-    /// Bind this worker pool's scheduler to the mounted `AssetEpoch`.
-    pub fn bind_epoch(&mut self, epoch: Epoch) {
-        let _ = self.rebind_epoch(epoch);
+    fn make_fresh_loader(&mut self, epoch: Epoch) -> Loader {
+        if let Some(prev) = &self.loader {
+            self.next_job_id = self.next_job_id.max(prev.next_job_id());
+        }
+        if let Ok(mut c) = self.cancelled.lock() {
+            c.clear();
+        }
+        Loader::with_first_job_id(
+            self.pack.graph(),
+            epoch,
+            self.shard_count,
+            self.max_inflight,
+            self.next_job_id,
+        )
     }
 
-    /// Reconcile the scheduler's wanted sets with `(blocking, prefetch)`, canceling abandoned
-    /// queued requests and demoting abandoned `Blocking` requests before dispatching new jobs.
-    pub fn sync_wants(&mut self, blocking: &[Request], prefetch: &[Request]) {
+    fn record_cancelled(&self, ids: Vec<JobId>) {
+        if !ids.is_empty()
+            && let Ok(mut c) = self.cancelled.lock()
+        {
+            c.extend(ids);
+        }
+    }
+
+    /// Reconcile the scheduler's wanted sets at host monotonic time `now_ns`, cancelling
+    /// abandoned queued/in-flight requests and advancing host-time backoff retries (N-P0-1, P2-1).
+    pub fn sync_wants(&mut self, now_ns: u64, blocking: &[Request], prefetch: &[Request]) {
         if let Some(first) = blocking.first().or_else(|| prefetch.first()) {
             let epoch = first.epoch();
             if self.loader.as_ref().is_none_or(|l| l.epoch() != epoch) {
-                self.bind_epoch(epoch);
+                // P2-2: Automatic epoch sync never marks LRU buckets Ready while dropping completions!
+                self.loader = Some(self.make_fresh_loader(epoch));
             }
         }
-        if let Some(loader) = &mut self.loader {
-            loader.sync_wants(blocking, prefetch);
-            let _ = loader.take_cancelled();
-        }
+        let cancelled = if let Some(loader) = &mut self.loader {
+            loader.sync_wants(now_ns, blocking, prefetch);
+            loader.take_cancelled()
+        } else {
+            Vec::new()
+        };
+        self.record_cancelled(cancelled);
         self.dispatch_pending();
     }
 
@@ -474,7 +532,7 @@ impl NativePackLoader {
         }
         let epoch = requests[0].epoch();
         if self.loader.as_ref().is_none_or(|l| l.epoch() != epoch) {
-            self.bind_epoch(epoch);
+            self.loader = Some(self.make_fresh_loader(epoch));
         }
         if let Some(loader) = &mut self.loader {
             loader.want(requests.iter().copied(), priority);
@@ -547,12 +605,19 @@ impl NativePackLoader {
     }
 
     fn dispatch_pending(&mut self) {
-        let (Some(tx), Some(loader)) = (&self.job_tx, &mut self.loader) else {
+        let (jobs, cancelled) = {
+            let Some(loader) = &mut self.loader else {
+                return;
+            };
+            let mut jobs: Vec<LoadJob> = Vec::new();
+            loader.poll_jobs(&mut jobs);
+            let cancelled = loader.take_cancelled();
+            (jobs, cancelled)
+        };
+        self.record_cancelled(cancelled);
+        let Some(tx) = &self.job_tx else {
             return;
         };
-        let mut jobs: Vec<LoadJob> = Vec::new();
-        loader.poll_jobs(&mut jobs);
-        let _ = loader.take_cancelled();
         let mut iter = jobs.into_iter();
         while let Some(job) = iter.next() {
             if tx
@@ -563,14 +628,18 @@ impl NativePackLoader {
                 })
                 .is_err()
             {
-                let _ = loader.complete(job.id, JobOutcome::Failed { rejected: true });
-                for rest in iter {
-                    let _ = loader.complete(rest.id, JobOutcome::Failed { rejected: true });
+                if let Some(loader) = &mut self.loader {
+                    let _ = loader.complete(job.id, JobOutcome::Failed { rejected: true });
+                    for rest in iter {
+                        let _ = loader.complete(rest.id, JobOutcome::Failed { rejected: true });
+                    }
                 }
                 break;
             }
         }
-        self.next_job_id = self.next_job_id.max(loader.next_job_id());
+        if let Some(loader) = &self.loader {
+            self.next_job_id = self.next_job_id.max(loader.next_job_id());
+        }
     }
 
     #[must_use]
@@ -663,7 +732,7 @@ mod tests {
         let epoch = Epoch::new(1);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
         assert!(reqs.len() >= 2);
-        pool.bind_epoch(epoch);
+        let _ = pool.rebind_epoch(epoch);
         pool.submit(Priority::Blocking, &[reqs[0], reqs[1]]);
 
         let mut got = BTreeMap::new();
@@ -695,7 +764,7 @@ mod tests {
             NativePackLoader::spawn_pool(Arc::clone(&pack), 2, load_fn).expect("spawn pool");
         let epoch1 = Epoch::new(1);
         let reqs1: Vec<Request> = pack.requests(epoch1).collect();
-        pool.bind_epoch(epoch1);
+        let _ = pool.rebind_epoch(epoch1);
         pool.submit(Priority::Blocking, &reqs1);
         let mut done = 0usize;
         for _ in 0..200 {
@@ -729,7 +798,7 @@ mod tests {
         // Set budget to fit at most 2 buckets so cycling through all 6 evicts the oldest 4.
         let two_bucket_budget = u64::from(reqs[0].raw_len()) * 2 + 64;
         pool.set_decoded_cache_budget(two_bucket_budget);
-        pool.bind_epoch(epoch1);
+        let _ = pool.rebind_epoch(epoch1);
         for &req in &reqs {
             pool.submit(Priority::Blocking, &[req]);
             let mut got = false;
@@ -752,5 +821,73 @@ mod tests {
         let rebound = pool.rebind_epoch(Epoch::new(2));
         let rebound_ords: Vec<usize> = rebound.iter().map(|c| c.request().ordinal()).collect();
         assert_eq!(rebound_ords, vec![4, 5]);
+    }
+
+    #[test]
+    fn p2_1_and_p2_2_sync_wants_reloads_on_auto_epoch_and_cancels_queued_worker_jobs() {
+        let (pack, shards) = make_test_pack(4);
+        let shards = Arc::new(shards);
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let gate_worker = Arc::clone(&gate);
+        let started_ords = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let started_worker = Arc::clone(&started_ords);
+        let load_fn = Arc::new(move |p: &Pack, req: Request| {
+            started_worker.lock().unwrap().push(req.ordinal());
+            if req.ordinal() == 0 {
+                let (m, cv) = &*gate_worker;
+                let mut released = m.lock().unwrap();
+                while !*released {
+                    released = cv.wait(released).unwrap();
+                }
+            }
+            p.decode(req, &shards[req.ordinal()])
+        });
+        let mut pool =
+            NativePackLoader::spawn_pool(Arc::clone(&pack), 1, load_fn).expect("spawn pool");
+        let epoch1 = Epoch::new(1);
+        let reqs1: Vec<Request> = pack.requests(epoch1).collect();
+        // Submit [0, 1] on a 1-worker pool (max_inflight = 2): worker blocks on 0, 1 sits in channel.
+        pool.sync_wants(0, &[reqs1[0], reqs1[1]], &[]);
+        for _ in 0..200 {
+            if started_ords.lock().unwrap().contains(&0) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        // Cancel [1] before worker finishes [0]; worker must skip [1] completely (P2-1).
+        pool.sync_wants(1_000_000, &[reqs1[0]], &[]);
+        {
+            let (m, cv) = &*gate;
+            *m.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        let mut got = Vec::new();
+        for _ in 0..200 {
+            pool.wait_timeout(Duration::from_millis(10));
+            got.extend(pool.drain().into_iter().map(|(r, _)| r.ordinal()));
+            if got.contains(&0) {
+                break;
+            }
+        }
+        assert_eq!(got, vec![0]);
+        assert!(
+            !started_ords.lock().unwrap().contains(&1),
+            "P2-1: cancelled queued bucket 1 should not run worker_load"
+        );
+
+        // P2-2: Calling sync_wants directly on a new epoch WITHOUT explicit rebind_epoch must
+        // NOT mark LRU-cached bucket 0 Ready while dropping its completion!
+        let epoch2 = Epoch::new(2);
+        let reqs2: Vec<Request> = pack.requests(epoch2).collect();
+        pool.sync_wants(2_000_000, &[reqs2[0]], &[]);
+        let mut got2 = Vec::new();
+        for _ in 0..200 {
+            pool.wait_timeout(Duration::from_millis(10));
+            got2.extend(pool.drain().into_iter().map(|(r, _)| r.ordinal()));
+            if !got2.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(got2, vec![0]);
     }
 }

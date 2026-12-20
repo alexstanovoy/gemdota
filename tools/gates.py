@@ -118,6 +118,12 @@ PROBE_CLOCKS = {
     "crates/gemdota2_web/audio/probe/worker.js": 6,
     "crates/gemdota2_render/examples/web_match.html": 2,
 }
+# Reviewed I/O timeout/watchdog deadlines in the Web pack loader (P2-8 G1 exception:
+# wall-clock network stall/retry deadlines only; never fed into deterministic simulation).
+LOADER_IO_DEADLINES = {
+    "crates/gemdota2_web/client.js": 2,
+    "crates/gemdota2_web/pack_worker.js": 3,
+}
 FRAME_PROBES = {
     "crates/gemdota2_render/examples/web_match.html",
     "crates/gemdota2_render/examples/web_probe.html",
@@ -281,7 +287,17 @@ def check_non_rust(path, text):
             if len(re.findall(clock, text)) != PROBE_CLOCKS[path]:
                 raise SystemExit(f"{path}: G1 probe clock count changed")
             text = re.sub(clock, "", text)
-        forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
+        if path in LOADER_IO_DEADLINES:
+            deadline = r"\b(?:setTimeout|AbortSignal\.timeout)\s*\("
+            if len(re.findall(deadline, text)) > LOADER_IO_DEADLINES[path]:
+                raise SystemExit(f"{path}: G1 loader I/O deadline count changed")
+            text = re.sub(deadline, "", text)
+        forbid(
+            path,
+            text,
+            "G1 host time",
+            r"\b(?:Date\.now|performance\.now|setInterval|setTimeout|AbortSignal\.timeout)\s*\(",
+        )
         if path.endswith(".js"):
             forbid(path, text, "G31 thin host JS key map", r"\bKEY_MAP\b|['\"]Key[A-Z]['\"]\s*:")
         if path.startswith("crates/gemdota2_web/"):

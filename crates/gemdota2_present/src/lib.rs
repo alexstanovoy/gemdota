@@ -405,7 +405,7 @@ impl Presenter {
         self.client.desired_shard_requests_prioritized()
     }
 
-    /// Cheap O(1) signature for hosts to skip polling desired pack jobs on idle frames.
+    /// Lightweight fingerprint for hosts to skip polling desired pack jobs on idle frames.
     #[must_use]
     pub fn pack_work_signature(&self) -> u64 {
         self.client.pack_work_signature()

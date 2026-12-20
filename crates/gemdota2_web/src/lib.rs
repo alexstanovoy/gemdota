@@ -436,8 +436,8 @@ impl WebClient {
         Ok(meta)
     }
 
-    /// Cheap O(1) check whether active screen state or loader capacity changed since the last
-    /// `desired_pack_jobs()` call so idle `requestAnimationFrame` ticks skip JSON work (P2).
+    /// Lightweight check whether active screen state, loader capacity, or an expired host-time
+    /// retry backoff changed since the last `desired_pack_jobs()` call so idle frames skip JSON work.
     pub fn pack_work_dirty(&self) -> bool {
         let Some(mounted) = &self.pack else {
             return false;
@@ -446,20 +446,26 @@ impl WebClient {
         if mounted.last_work_sig != Some(sig) {
             return true;
         }
+        if let Some(retry_at) = mounted.loader.next_retry_at_ns()
+            && self.last_micros.saturating_mul(1_000) >= retry_at
+        {
+            return true;
+        }
         mounted.loader.queued_count() > 0
             && mounted.loader.in_flight_count() < mounted.loader.max_in_flight()
     }
 
     /// Synchronize active screen bucket wants, cancel/preempt abandoned or lower-priority in-flight
-    /// jobs (P1-6), and return JSON `{"jobs":[...], "cancel":[job_id, ...]}`.
+    /// jobs (P1-6), advance host-time retry backoff (N-P0-1), and return JSON `{"jobs":[...], "cancel":[...]}`.
     pub fn desired_pack_jobs(&mut self) -> Result<String, String> {
+        let now_ns = self.clock.now().map_or(0, |t| t.nanos());
         let sig = self.presenter.pack_work_signature();
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         let Some(mounted) = &mut self.pack else {
             return Ok("{\"jobs\":[],\"cancel\":[]}".to_owned());
         };
         mounted.last_work_sig = Some(sig);
-        mounted.loader.sync_wants(&blocking, &prefetch);
+        mounted.loader.sync_wants(now_ns, &blocking, &prefetch);
         let mut jobs: Vec<LoadJob> = Vec::new();
         mounted.loader.poll_jobs(&mut jobs);
         let cancelled = mounted.loader.take_cancelled();
@@ -675,18 +681,24 @@ impl WebClient {
                 .boot_error()
                 .or_else(|| self.presenter.last_load_error()),
         );
+        let rebuilds = self.presenter.scene_rebuild_count();
+        let residency_failures = self.presenter.residency_failures();
+        let blocking_pending = self.presenter.desired_shard_requests().len();
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"boot_error\":{},\"error\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"boot_error\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
             stats.census.pending,
+            blocking_pending,
             stats.has_world,
             stats.has_terrain_grid,
             stats.has_hud,
             stats.has_audio,
             stats.actor_count,
             stats.particle_defs,
+            rebuilds,
+            residency_failures,
             boot_error_json,
             error_json,
         )
