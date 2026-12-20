@@ -264,6 +264,43 @@ macro_rules! bundle_wire {
 }
 pub(crate) use bundle_wire;
 
+/// Generate a single source of truth for both bulk-carrying enum `BundleWire` codecs AND
+/// constructor-inferred structural `Shape` (P2-5: eliminates duplicated enum shape tables).
+macro_rules! bundle_wire_enum {
+    ($ty:ty { $($tag:literal => $variant:ident($val:ident)),* $(,)? }) => {
+        impl $crate::wire::Shape for $ty {
+            const SHAPE: [u8; 32] = $crate::wire::shape_enum(
+                stringify!($ty),
+                &[$( (stringify!($variant), $tag, $crate::wire::variant_shape(<$ty>::$variant)) ),*],
+            );
+        }
+        impl $crate::aligned::BundleWire for $ty {
+            fn write_bundle(
+                &self,
+                meta: &mut Vec<u8>,
+                bulk: &mut $crate::aligned::BulkBuilder,
+            ) -> $crate::Result<()> {
+                match self {
+                    $( Self::$variant($val) => {
+                        $crate::wire::Wire::write(&($tag as u8), meta);
+                        $crate::aligned::BundleWire::write_bundle($val, meta, bulk)
+                    } )*
+                }
+            }
+            fn read_bundle(
+                meta: &mut $crate::wire::Reader<'_>,
+                bulk: &$crate::aligned::AlignedBuf,
+            ) -> $crate::Result<Self> {
+                match <u8 as $crate::wire::Wire>::read(meta)? {
+                    $( $tag => Ok(Self::$variant($crate::aligned::BundleWire::read_bundle(meta, bulk)?)), )*
+                    _ => Err($crate::Error::Invalid(stringify!($ty))),
+                }
+            }
+        }
+    };
+}
+pub(crate) use bundle_wire_enum;
+
 /// Zero-copy 16-byte-aligned byte span owned by a decoded bundle's [`AlignedBuf`].
 #[derive(Clone)]
 pub struct BulkBytes {

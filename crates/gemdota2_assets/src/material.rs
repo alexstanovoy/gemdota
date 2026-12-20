@@ -3,7 +3,7 @@
 use crate::{
     AssetKey, AssetState, Assets, Error, Link, MissingReason, Pack, Result, Texture, Tier,
     schema::Id,
-    wire::{Reader, Shape, Wire, shape_enum, wire},
+    wire::{wire, wire_enum},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,67 +38,15 @@ pub enum Value {
     DynamicTexture(Vec<u8>),
 }
 
-impl Shape for Value {
-    const SHAPE: [u8; 32] = shape_enum(
-        "material::Value",
-        &[
-            ("Int", 0, i64::SHAPE),
-            ("Float", 1, f32::SHAPE),
-            ("Vector", 2, <[f32; 4]>::SHAPE),
-            ("Texture", 3, Link::<Texture>::SHAPE),
-            ("Text", 4, String::SHAPE),
-            ("Dynamic", 5, Vec::<u8>::SHAPE),
-            ("DynamicTexture", 6, Vec::<u8>::SHAPE),
-        ],
-    );
-}
-
-impl Wire for Value {
-    fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Int(v) => {
-                out.push(0);
-                v.write(out);
-            }
-            Self::Float(v) => {
-                out.push(1);
-                v.write(out);
-            }
-            Self::Vector(v) => {
-                out.push(2);
-                v.write(out);
-            }
-            Self::Texture(v) => {
-                out.push(3);
-                v.write(out);
-            }
-            Self::Text(v) => {
-                out.push(4);
-                v.write(out);
-            }
-            Self::Dynamic(v) => {
-                out.push(5);
-                v.write(out);
-            }
-            Self::DynamicTexture(v) => {
-                out.push(6);
-                v.write(out);
-            }
-        }
-    }
-    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
-        match u8::read(input)? {
-            0 => Ok(Self::Int(Wire::read(input)?)),
-            1 => Ok(Self::Float(Wire::read(input)?)),
-            2 => Ok(Self::Vector(Wire::read(input)?)),
-            3 => Ok(Self::Texture(Wire::read(input)?)),
-            4 => Ok(Self::Text(Wire::read(input)?)),
-            5 => Ok(Self::Dynamic(Wire::read(input)?)),
-            6 => Ok(Self::DynamicTexture(Wire::read(input)?)),
-            _ => Err(crate::wire::WireError::Invalid("material parameter")),
-        }
-    }
-}
+wire_enum!(Value {
+    0 => Int(v),
+    1 => Float(v),
+    2 => Vector(v),
+    3 => Texture(v),
+    4 => Text(v),
+    5 => Dynamic(v),
+    6 => DynamicTexture(v),
+});
 
 impl Material {
     pub fn texture(&self, slot: &str) -> Option<Link<Texture>> {

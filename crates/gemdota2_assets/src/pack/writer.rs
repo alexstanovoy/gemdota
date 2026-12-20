@@ -113,11 +113,8 @@ impl Writer {
         let id = link.id();
         self.check(id)?;
         let refs = value.inspect(self.identity.tier)?;
-        let mut meta_bytes = Vec::new();
-        let mut temp_bulk = BulkBuilder::new();
-        value.write_to_bundle(&mut meta_bytes, &mut temp_bulk)?;
-        let bulk_total: usize = temp_bulk.into_frames().iter().map(Vec::len).sum();
-        let raw_estimate = (meta_bytes.len() + bulk_total) as u64;
+        let page = value.to_page();
+        let raw_estimate = page.raw_bytes_estimate();
         if raw_estimate == 0
             || raw_estimate as usize > super::MAX_BUNDLE_RAW
             || self.total_raw + raw_estimate > MAX_TOTAL_RAW
@@ -128,7 +125,7 @@ impl Writer {
         self.entries.insert(
             id,
             Some(StoredEntry {
-                page: value.to_page(),
+                page,
                 refs,
                 raw_estimate,
             }),
@@ -373,6 +370,7 @@ impl Writer {
         //    Frames 1..N = 16-byte-aligned bulk blobs with relocated `ByteSpan` offsets).
         let mut manifest_buckets: Vec<Bucket> = Vec::with_capacity(layout.buckets.len());
         let mut encoded_bundles: Vec<EncodedBundle> = Vec::with_capacity(layout.buckets.len());
+        let mut total_encoded_raw = 0_u64;
 
         for (ord, spec) in layout.buckets.iter().enumerate() {
             let bid = BucketId(ord as u16);
@@ -415,6 +413,12 @@ impl Writer {
             let bulk_frames = bulk_builder.into_frames();
             let (wire, raw_len, raw_digest, codec) =
                 encode_bundle(bid.0, &meta_frame, &bulk_frames, &mut encode_frame)?;
+            total_encoded_raw = total_encoded_raw
+                .checked_add(u64::from(raw_len))
+                .ok_or(Error::Limit("raw payload"))?;
+            if total_encoded_raw > MAX_TOTAL_RAW {
+                return Err(Error::Limit("raw payload"));
+            }
             let bundle_b3 = *blake3::hash(&wire).as_bytes();
             let stored_len = wire.len() as u32;
 

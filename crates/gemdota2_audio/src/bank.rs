@@ -25,7 +25,24 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"GD2SND\0\0";
 /// Binary wire version for pre-cooked `SoundBank` blobs.
-pub const SOUND_BANK_VERSION: u16 = 1;
+pub const SOUND_BANK_VERSION: u16 = 2;
+/// Structural wire shape digest covering every persisted field of a `SoundBank` payload (P2-5).
+pub const SOUND_BANK_SHAPE: [u8; 32] = shape_struct_typed(
+    "gemdota2_audio::SoundBank",
+    &[
+        ("routing", Routing::SHAPE),
+        ("paths", Vec::<String>::SHAPE),
+        ("stacks", BTreeMap::<String, Vec<Operator>>::SHAPE),
+        ("events", BTreeMap::<String, Event>::SHAPE),
+        ("inventory", Inventory::SHAPE),
+        ("outcomes", Vec::<String>::SHAPE),
+        (
+            "rows",
+            BTreeMap::<Trigger, BTreeMap<String, Vec<Binding>>>::SHAPE,
+        ),
+        ("bound_abilities", Vec::<u16>::SHAPE),
+    ],
+);
 
 const MAX_DECODE_BUDGET: usize = 64 << 20;
 const MAX_ITEMS: usize = 131_072;
@@ -70,6 +87,7 @@ impl SoundBank {
         let mut out = Vec::with_capacity(4096);
         out.extend_from_slice(MAGIC);
         SOUND_BANK_VERSION.write(&mut out);
+        out.extend_from_slice(&SOUND_BANK_SHAPE);
         self.catalog.routing().as_ref().write(&mut out);
         self.catalog.paths.write(&mut out);
         self.catalog.stacks.write(&mut out);
@@ -94,6 +112,10 @@ impl SoundBank {
                 version,
                 expected: SOUND_BANK_VERSION,
             });
+        }
+        let shape = r.take(32).map_err(|e| AudioError::Wire(e.to_string()))?;
+        if shape != SOUND_BANK_SHAPE {
+            return Err(AudioError::Wire("sound bank ABI shape mismatch".into()));
         }
 
         let routing =
@@ -1135,6 +1157,14 @@ mod tests {
             "{err}"
         );
 
+        let mut bad_shape = bytes.clone();
+        bad_shape[10] ^= 0xFF;
+        let shape_err = SoundBank::decode(&bad_shape).expect_err("must reject wrong shape");
+        assert!(
+            shape_err.to_string().contains("shape mismatch"),
+            "{shape_err}"
+        );
+
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
         assert!(SoundBank::decode(&bad_magic).is_err());
@@ -1149,7 +1179,8 @@ mod tests {
         let mut hostile = Vec::new();
         hostile.extend_from_slice(MAGIC);
         SOUND_BANK_VERSION.write(&mut hostile);
-        // Claim 100_000 groups inside a 14-byte payload.
+        hostile.extend_from_slice(&SOUND_BANK_SHAPE);
+        // Claim 100_000 groups inside a small payload.
         100_000u32.write(&mut hostile);
         let err = SoundBank::decode(&hostile).expect_err("must reject oversized count");
         assert!(err.to_string().contains("collection length"), "{err}");

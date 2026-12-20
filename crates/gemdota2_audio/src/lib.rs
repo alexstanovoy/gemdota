@@ -51,7 +51,7 @@ pub use bindings::{
 };
 
 mod bank;
-pub use bank::{SOUND_BANK_VERSION, SoundBank};
+pub use bank::{SOUND_BANK_SHAPE, SOUND_BANK_VERSION, SoundBank};
 
 pub mod device;
 pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};

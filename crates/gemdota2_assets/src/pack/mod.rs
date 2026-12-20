@@ -659,7 +659,8 @@ impl Pack {
         Ok(())
     }
 
-    pub(crate) fn lookup(&self, id: Id) -> Option<usize> {
+    #[must_use]
+    pub fn lookup(&self, id: Id) -> Option<usize> {
         let pos = self
             .by_id
             .binary_search_by_key(&id, |&slot| self.entries[slot as usize].id)
@@ -952,11 +953,6 @@ impl Pack {
 
     pub(crate) fn entry_kind(&self, slot: usize) -> Option<crate::Kind> {
         self.entries.get(slot).map(|e| e.id.kind)
-    }
-
-    #[must_use]
-    pub fn slot_of(&self, id: Id) -> Option<usize> {
-        self.lookup(id)
     }
 
     #[must_use]

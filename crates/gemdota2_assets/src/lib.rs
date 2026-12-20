@@ -42,7 +42,8 @@ pub use hud::{
 };
 pub use index::{CurrentIndex, format_hex32, parse_hex32};
 pub use loader::{
-    CompleteOutcome, JobId, JobOutcome, LoadJob, Loader, MAX_TRANSIENT_RETRIES, Priority,
+    BLOCKING_RETRY_BASE_NS, BLOCKING_RETRY_MAX_NS, CompleteOutcome, JobId, JobOutcome, LoadJob,
+    Loader, MAX_TRANSIENT_RETRIES, Priority,
 };
 pub use material::Material;
 pub use model::Model;

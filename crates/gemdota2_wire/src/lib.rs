@@ -450,6 +450,16 @@ pub const fn shape_struct_typed(name: &str, fields: &[(&str, [u8; 32])]) -> [u8;
 }
 
 #[must_use]
+pub const fn variant_shape<A: Shape, R>(_: fn(A) -> R) -> [u8; 32] {
+    A::SHAPE
+}
+
+#[must_use]
+pub const fn unit_variant_shape<R>(_: fn() -> R) -> [u8; 32] {
+    <()>::SHAPE
+}
+
+#[must_use]
 pub const fn shape_enum(name: &str, variants: &[(&str, u8, [u8; 32])]) -> [u8; 32] {
     let mut h = ShapeHasher::new()
         .update_str("enum")
@@ -512,6 +522,46 @@ macro_rules! wire {
             );
         }
     };
+}
+
+#[macro_export]
+macro_rules! wire_enum {
+    ($ty:ty { $($tag:literal => $variant:ident $(($val:ident))?),* $(,)? }) => {
+        impl $crate::Shape for $ty {
+            const SHAPE: [u8; 32] = $crate::shape_enum(
+                stringify!($ty),
+                &[$( (stringify!($variant), $tag, $crate::wire_enum!(@shape $ty, $variant $(($val))?)) ),*],
+            );
+        }
+        impl $crate::Wire for $ty {
+            fn write(&self, out: &mut Vec<u8>) {
+                match self {
+                    $( $crate::wire_enum!(@pat $variant $(($val))?) => {
+                        out.push($tag);
+                        $crate::wire_enum!(@write $($val)?, out);
+                    } )*
+                }
+            }
+            fn read(input: &mut $crate::Reader<'_>) -> $crate::Result<Self> {
+                match input.take(1)?[0] {
+                    $( $tag => Ok($crate::wire_enum!(@read $variant $(($val))?, input)), )*
+                    _ => Err($crate::WireError::Invalid(stringify!($ty))),
+                }
+            }
+        }
+    };
+    (@shape $ty:ty, $variant:ident ($val:ident)) => {
+        $crate::variant_shape(<$ty>::$variant)
+    };
+    (@shape $ty:ty, $variant:ident) => {
+        $crate::unit_variant_shape(|| <$ty>::$variant)
+    };
+    (@pat $variant:ident ($val:ident)) => { Self::$variant($val) };
+    (@pat $variant:ident) => { Self::$variant };
+    (@write $val:ident, $out:ident) => { $crate::Wire::write($val, $out); };
+    (@write , $out:ident) => {};
+    (@read $variant:ident ($val:ident), $input:ident) => { Self::$variant($crate::Wire::read($input)?) };
+    (@read $variant:ident, $input:ident) => { Self::$variant };
 }
 
 #[macro_export]

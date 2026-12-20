@@ -2,9 +2,9 @@
 //! bind transforms stay in authored bone order, Z up, quaternion XYZW.
 use crate::{
     Error, Link, Material, Result, SourceModel, Tier,
-    aligned::{AlignedBuf, BulkBuilder, BulkSlice, BundleWire, bundle_wire},
+    aligned::{BulkSlice, bundle_wire},
     schema::Id,
-    wire::{Reader, Shape, Wire, shape_enum, wire},
+    wire::wire,
 };
 
 pub const MAX_GROUPS: usize = 4096;
@@ -186,38 +186,10 @@ impl Positions {
     }
 }
 
-impl Shape for Positions {
-    const SHAPE: [u8; 32] = shape_enum(
-        "model::Positions",
-        &[
-            ("Compact", 0, BulkSlice::<[i32; 3]>::SHAPE),
-            ("Wide", 1, BulkSlice::<[i64; 3]>::SHAPE),
-        ],
-    );
-}
-
-impl BundleWire for Positions {
-    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        match self {
-            Self::Compact(v) => {
-                false.write(meta);
-                v.write_bundle(meta, bulk)
-            }
-            Self::Wide(v) => {
-                true.write(meta);
-                v.write_bundle(meta, bulk)
-            }
-        }
-    }
-
-    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        Ok(if bool::read(meta)? {
-            Self::Wide(BulkSlice::read_bundle(meta, bulk)?)
-        } else {
-            Self::Compact(BulkSlice::read_bundle(meta, bulk)?)
-        })
-    }
-}
+crate::aligned::bundle_wire_enum!(Positions {
+    0 => Compact(v),
+    1 => Wide(v),
+});
 
 #[derive(Clone, Debug)]
 pub struct VertexBuffer {

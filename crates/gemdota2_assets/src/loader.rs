@@ -6,6 +6,11 @@ use crate::{Epoch, Request};
 
 /// Maximum automatic retries for transient (`rejected == false`) bundle load failures.
 pub const MAX_TRANSIENT_RETRIES: u8 = 2;
+/// Initial host-time backoff (1 s) before automatically re-queuing a transiently exhausted
+/// Blocking bucket (doubles per cycle up to [`BLOCKING_RETRY_MAX_NS`] — N-P0-1).
+pub const BLOCKING_RETRY_BASE_NS: u64 = 1_000_000_000;
+/// Maximum host-time backoff (30 s) between automatic retry cycles on a Blocking bucket.
+pub const BLOCKING_RETRY_MAX_NS: u64 = 30_000_000_000;
 
 /// Relative scheduling priority for requested pack buckets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,19 +75,23 @@ enum BucketState {
         request: Request,
         priority: Priority,
         retries: u8,
+        backoff_step: u8,
     },
     InFlight {
         job: JobId,
         request: Request,
         priority: Priority,
         retries: u8,
+        backoff_step: u8,
     },
     Ready,
     Failed {
         rejected: bool,
-        /// True when retries exhausted while `Priority::Blocking` for the active transition,
-        /// preventing tight re-queue loops while still allowing retry after a transition change.
-        failed_while_blocking: bool,
+        /// Monotonic host timestamp (ns) after which a transiently exhausted Blocking bucket
+        /// becomes eligible to re-queue automatically (1 s -> 30 s cap; `None` if permanently
+        /// rejected or failed off the Blocking path).
+        retry_at_ns: Option<u64>,
+        backoff_step: u8,
     },
 }
 
@@ -92,6 +101,7 @@ pub struct Loader {
     epoch: Epoch,
     max_in_flight: usize,
     next_job_id: u64,
+    last_now_ns: u64,
     buckets: Vec<BucketState>,
     in_flight: BTreeMap<JobId, (usize, Request)>,
     pending_cancels: Vec<JobId>,
@@ -116,6 +126,7 @@ impl Loader {
             epoch,
             max_in_flight: max_in_flight.max(1),
             next_job_id: first_job_id.max(1),
+            last_now_ns: 0,
             buckets: vec![BucketState::Idle; bucket_count],
             in_flight: BTreeMap::new(),
             pending_cancels: Vec::new(),
@@ -158,6 +169,23 @@ impl Loader {
         }
     }
 
+    /// Earliest host timestamp (ns) at which a backed-off Blocking bucket becomes eligible to
+    /// re-queue (lets hosts wake/re-poll strictly when backoff expires without busy polling).
+    #[must_use]
+    pub fn next_retry_at_ns(&self) -> Option<u64> {
+        self.buckets
+            .iter()
+            .filter_map(|s| match *s {
+                BucketState::Failed {
+                    rejected: false,
+                    retry_at_ns: Some(at),
+                    ..
+                } => Some(at),
+                _ => None,
+            })
+            .min()
+    }
+
     /// Drain in-flight [`JobId`]s cancelled by retargeting or `Blocking` preemption so hosts
     /// can abort outstanding fetches immediately (`AbortController` / worker drop).
     pub fn take_cancelled(&mut self) -> Vec<JobId> {
@@ -185,12 +213,13 @@ impl Loader {
             let Some(slot) = self.buckets.get_mut(req.ordinal()) else {
                 continue;
             };
-            match slot {
+            match *slot {
                 BucketState::Idle => {
                     *slot = BucketState::Queued {
                         request: req,
                         priority,
                         retries: 0,
+                        backoff_step: 0,
                     };
                 }
                 BucketState::Queued {
@@ -199,13 +228,18 @@ impl Loader {
                 | BucketState::InFlight {
                     priority: existing, ..
                 } => {
-                    if priority < *existing {
-                        *existing = priority;
+                    if priority < existing {
+                        match slot {
+                            BucketState::Queued { priority: p, .. }
+                            | BucketState::InFlight { priority: p, .. } => *p = priority,
+                            _ => {}
+                        }
                     }
                 }
                 BucketState::Failed {
                     rejected: false,
-                    failed_while_blocking: false,
+                    retry_at_ns: None,
+                    ..
                 } if priority == Priority::Blocking => {
                     // Re-queue a previously transient prefetch/speculative failure with a fresh
                     // retry budget once promoted to Blocking.
@@ -213,6 +247,20 @@ impl Loader {
                         request: req,
                         priority: Priority::Blocking,
                         retries: 0,
+                        backoff_step: 0,
+                    };
+                }
+                BucketState::Failed {
+                    rejected: false,
+                    retry_at_ns: Some(ready_at),
+                    backoff_step,
+                } if priority == Priority::Blocking && self.last_now_ns >= ready_at => {
+                    // Backoff window expired on a Blocking bucket -> re-queue cleanly (N-P0-1).
+                    *slot = BucketState::Queued {
+                        request: req,
+                        priority: Priority::Blocking,
+                        retries: 0,
+                        backoff_step,
                     };
                 }
                 BucketState::Ready | BucketState::Failed { .. } => {}
@@ -220,13 +268,15 @@ impl Loader {
         }
     }
 
-    /// Synchronize active `blocking` and `prefetch` sets:
+    /// Synchronize active `blocking` and `prefetch` sets at host monotonic time `now_ns`:
     /// - cancels queued and abandoned in-flight work no longer wanted (recording cancelled
     ///   in-flight `JobId`s for [`Self::take_cancelled`]),
-    /// - resets `failed_while_blocking` once a transiently failed bucket leaves `blocking` so
-    ///   a later transition can retry it cleanly, and
+    /// - re-queues transiently exhausted `Blocking` buckets once host time passes their
+    ///   exponential `retry_at_ns` backoff (`1 s -> 30 s` cap, N-P0-1),
+    /// - resets backoff once a failed bucket leaves `Blocking`, and
     /// - enqueues/promotes active `blocking` and `prefetch` requests.
-    pub fn sync_wants(&mut self, blocking: &[Request], prefetch: &[Request]) {
+    pub fn sync_wants(&mut self, now_ns: u64, blocking: &[Request], prefetch: &[Request]) {
+        self.last_now_ns = self.last_now_ns.max(now_ns);
         let blocking_ords: BTreeSet<usize> = blocking
             .iter()
             .filter(|&&r| self.matches(r))
@@ -268,11 +318,13 @@ impl Loader {
                 },
                 BucketState::Failed {
                     rejected: false,
-                    failed_while_blocking: true,
+                    retry_at_ns: Some(_),
+                    ..
                 } if desired != Some(Priority::Blocking) => {
                     *slot = BucketState::Failed {
                         rejected: false,
-                        failed_while_blocking: false,
+                        retry_at_ns: None,
+                        backoff_step: 0,
                     };
                 }
                 _ => {}
@@ -309,13 +361,14 @@ impl Loader {
                         request,
                         priority,
                         retries,
+                        backoff_step,
                     } if priority > Priority::Blocking => {
-                        Some((priority, ord, job, request, retries))
+                        Some((priority, ord, job, request, retries, backoff_step))
                     }
                     _ => None,
                 })
-                .max_by_key(|&(priority, ord, _, _, _)| (priority, ord));
-            let Some((priority, ord, job, request, retries)) = victim else {
+                .max_by_key(|&(priority, ord, _, _, _, _)| (priority, ord));
+            let Some((priority, ord, job, request, retries, backoff_step)) = victim else {
                 break;
             };
             self.in_flight.remove(&job);
@@ -327,6 +380,7 @@ impl Loader {
                     request,
                     priority,
                     retries,
+                    backoff_step,
                 }
             };
             waiting_blocking -= 1;
@@ -346,11 +400,12 @@ impl Loader {
                         request,
                         priority,
                         retries,
-                    } => Some((priority, ord, request, retries)),
+                        backoff_step,
+                    } => Some((priority, ord, request, retries, backoff_step)),
                     _ => None,
                 })
-                .min_by_key(|&(priority, ord, _, _)| (priority, ord));
-            let Some((priority, ord, request, retries)) = next else {
+                .min_by_key(|&(priority, ord, _, _, _)| (priority, ord));
+            let Some((priority, ord, request, retries, backoff_step)) = next else {
                 break;
             };
             let id = JobId(self.next_job_id);
@@ -360,6 +415,7 @@ impl Loader {
                 request,
                 priority,
                 retries,
+                backoff_step,
             };
             self.in_flight.insert(id, (ord, request));
             out.push(LoadJob {
@@ -390,11 +446,14 @@ impl Loader {
     pub fn complete(&mut self, job: JobId, outcome: JobOutcome) -> Option<CompleteOutcome> {
         let (ord, request) = self.in_flight.remove(&job)?;
         let slot = self.buckets.get_mut(ord)?;
-        let (priority, retries) = match *slot {
+        let (priority, retries, backoff_step) = match *slot {
             BucketState::InFlight {
-                priority, retries, ..
-            } => (priority, retries),
-            _ => (Priority::Blocking, MAX_TRANSIENT_RETRIES),
+                priority,
+                retries,
+                backoff_step,
+                ..
+            } => (priority, retries, backoff_step),
+            _ => (Priority::Blocking, MAX_TRANSIENT_RETRIES, 0),
         };
         match outcome {
             JobOutcome::Ready => {
@@ -408,15 +467,31 @@ impl Loader {
                         request,
                         priority,
                         retries: next_attempt,
+                        backoff_step,
                     };
                     Some(CompleteOutcome::Retrying {
                         request,
                         attempt: next_attempt,
                     })
+                } else if !rejected && priority == Priority::Blocking {
+                    let shift = u32::from(backoff_step.min(5));
+                    let delay = BLOCKING_RETRY_BASE_NS
+                        .saturating_mul(1_u64 << shift)
+                        .min(BLOCKING_RETRY_MAX_NS);
+                    *slot = BucketState::Failed {
+                        rejected: false,
+                        retry_at_ns: Some(self.last_now_ns.saturating_add(delay)),
+                        backoff_step: backoff_step.saturating_add(1).min(5),
+                    };
+                    Some(CompleteOutcome::Failed {
+                        request,
+                        rejected: false,
+                    })
                 } else {
                     *slot = BucketState::Failed {
                         rejected,
-                        failed_while_blocking: priority == Priority::Blocking,
+                        retry_at_ns: None,
+                        backoff_step: 0,
                     };
                     Some(CompleteOutcome::Failed { request, rejected })
                 }
@@ -529,9 +604,10 @@ mod tests {
             }
         );
         // Permanent rejection never re-queues even after leaving and re-entering Blocking.
-        loader.sync_wants(&[], &[]);
-        loader.sync_wants(&[reqs[0]], &[]);
+        loader.sync_wants(0, &[], &[]);
+        loader.sync_wants(BLOCKING_RETRY_MAX_NS, &[reqs[0]], &[]);
         assert_eq!(loader.queued_count(), 0);
+        assert_eq!(loader.next_retry_at_ns(), None);
     }
 
     #[test]
@@ -542,13 +618,13 @@ mod tests {
         let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 2);
 
         // Fill both slots with Prefetch work [0, 1].
-        loader.sync_wants(&[], &[reqs[0], reqs[1]]);
+        loader.sync_wants(0, &[], &[reqs[0], reqs[1]]);
         let mut prefetch_jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut prefetch_jobs), 2);
         assert_eq!(loader.in_flight_count(), 2);
 
         // Blocking job [2] arrives while [0, 1] are still wanted as Prefetch: preempts [1]!
-        loader.sync_wants(&[reqs[2]], &[reqs[0], reqs[1]]);
+        loader.sync_wants(10_000_000, &[reqs[2]], &[reqs[0], reqs[1]]);
         let mut blocking_jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut blocking_jobs), 1);
         assert_eq!(blocking_jobs[0].request, reqs[2]);
@@ -564,7 +640,7 @@ mod tests {
         );
 
         // Retarget to [3] only: abandoned in-flight [0, 2] are immediately cancelled!
-        loader.sync_wants(&[reqs[3]], &[]);
+        loader.sync_wants(20_000_000, &[reqs[3]], &[]);
         let cancelled = loader.take_cancelled();
         assert_eq!(cancelled.len(), 2);
         assert!(cancelled.contains(&prefetch_jobs[0].id));
@@ -578,14 +654,14 @@ mod tests {
     }
 
     #[test]
-    fn p0_2_transient_prefetch_failure_requeues_when_promoted_to_blocking() {
+    fn p0_2_and_n_p0_1_transient_backoff_recovers_while_staying_blocking() {
         let pack = make_pack(512, 2);
         let epoch = Epoch::new(1);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
         let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 2);
 
-        // Exhaust all retries while Prefetch.
-        loader.sync_wants(&[], &[reqs[0]]);
+        // 1. Exhaust all retries while Prefetch.
+        loader.sync_wants(0, &[], &[reqs[0]]);
         for attempt in 1..=MAX_TRANSIENT_RETRIES {
             let mut jobs = Vec::new();
             assert_eq!(loader.poll_jobs(&mut jobs), 1);
@@ -616,33 +692,52 @@ mod tests {
         );
         assert_eq!(loader.queued_count(), 0);
 
-        // Promoting to Blocking MUST re-queue with a fresh retry budget (attempt 0)!
-        loader.sync_wants(&[reqs[0]], &[]);
+        // 2. Promoting to Blocking MUST re-queue immediately with fresh attempt 0.
+        let mut now_ns = 100_000_000_u64;
+        loader.sync_wants(now_ns, &[reqs[0]], &[]);
         assert_eq!(loader.queued_count(), 1);
         let mut retry_jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut retry_jobs), 1);
-        assert_eq!(retry_jobs[0].request, reqs[0]);
-        assert_eq!(retry_jobs[0].priority, Priority::Blocking);
         assert_eq!(retry_jobs[0].attempt, 0);
 
-        // Exhausting retries while Blocking must NOT spin in an infinite loop on repeated sync_wants.
-        for _ in 0..=MAX_TRANSIENT_RETRIES {
-            let id = retry_jobs.pop().unwrap().id;
-            let _ = loader.complete(id, JobOutcome::Failed { rejected: false });
-            loader.poll_jobs(&mut retry_jobs);
-        }
-        assert!(retry_jobs.is_empty());
-        loader.sync_wants(&[reqs[0]], &[]);
-        assert_eq!(loader.queued_count(), 0);
+        // 3. Exhausting retries while Blocking schedules 1s -> 2s -> ... -> 30s backoff (N-P0-1)
+        //    so it NEVER busy-loops AND recovers automatically while remaining Blocking!
+        for expected_delay in [
+            BLOCKING_RETRY_BASE_NS,
+            BLOCKING_RETRY_BASE_NS * 2,
+            BLOCKING_RETRY_BASE_NS * 4,
+            BLOCKING_RETRY_BASE_NS * 8,
+            BLOCKING_RETRY_BASE_NS * 16,
+            BLOCKING_RETRY_MAX_NS,
+            BLOCKING_RETRY_MAX_NS,
+        ] {
+            for _ in 0..=MAX_TRANSIENT_RETRIES {
+                let id = retry_jobs.pop().unwrap().id;
+                let _ = loader.complete(id, JobOutcome::Failed { rejected: false });
+                loader.poll_jobs(&mut retry_jobs);
+            }
+            assert!(retry_jobs.is_empty());
+            let want_retry_at = now_ns + expected_delay;
+            assert_eq!(loader.next_retry_at_ns(), Some(want_retry_at));
 
-        // Leaving Blocking and retrying later recovers cleanly.
-        loader.sync_wants(&[], &[]);
-        loader.sync_wants(&[reqs[0]], &[]);
-        assert_eq!(loader.queued_count(), 1);
-        assert_eq!(loader.poll_jobs(&mut retry_jobs), 1);
+            // Before backoff elapses, repeated sync_wants must NOT busy-loop.
+            loader.sync_wants(want_retry_at - 1, &[reqs[0]], &[]);
+            assert_eq!(loader.queued_count(), 0);
+
+            // At/after retry_at, sync_wants automatically re-queues while STILL Blocking!
+            now_ns = want_retry_at;
+            loader.sync_wants(now_ns, &[reqs[0]], &[]);
+            assert_eq!(loader.queued_count(), 1);
+            assert_eq!(loader.poll_jobs(&mut retry_jobs), 1);
+            assert_eq!(retry_jobs[0].priority, Priority::Blocking);
+            assert_eq!(retry_jobs[0].attempt, 0);
+        }
+
+        // Finally recover cleanly.
         assert_eq!(
             loader.complete(retry_jobs[0].id, JobOutcome::Ready),
             Some(CompleteOutcome::Ready(reqs[0]))
         );
+        assert_eq!(loader.next_retry_at_ns(), None);
     }
 }

@@ -2,9 +2,9 @@
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
     Error, Link, Material, ParticleSet, Result, SourceMap, Texture, Tier,
-    aligned::{AlignedBuf, BulkBuilder, BulkSlice, BundleWire, bundle_wire},
+    aligned::{BulkSlice, bundle_wire},
     schema::Id,
-    wire::{Reader, Shape, Wire, shape_enum, wire},
+    wire::wire,
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
@@ -103,38 +103,10 @@ impl WorldChunkVertices {
     }
 }
 
-impl Shape for WorldChunkVertices {
-    const SHAPE: [u8; 32] = shape_enum(
-        "world::WorldChunkVertices",
-        &[
-            ("Static", 0, BulkSlice::<StaticVertex>::SHAPE),
-            ("Terrain", 1, BulkSlice::<TerrainVertex>::SHAPE),
-        ],
-    );
-}
-
-impl BundleWire for WorldChunkVertices {
-    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
-        match self {
-            Self::Static(v) => {
-                0_u8.write(meta);
-                v.write_bundle(meta, bulk)
-            }
-            Self::Terrain(v) => {
-                1_u8.write(meta);
-                v.write_bundle(meta, bulk)
-            }
-        }
-    }
-
-    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
-        match u8::read(meta)? {
-            0 => Ok(Self::Static(BulkSlice::read_bundle(meta, bulk)?)),
-            1 => Ok(Self::Terrain(BulkSlice::read_bundle(meta, bulk)?)),
-            _ => Err(Error::Invalid("world chunk vertex family")),
-        }
-    }
-}
+crate::aligned::bundle_wire_enum!(WorldChunkVertices {
+    0 => Static(v),
+    1 => Terrain(v),
+});
 
 /// First-class cooked world geometry chunk (compact 32 B static or 40 B terrain vertices)
 /// sized strictly below `MAX_WORLD_CHUNK_BYTES` (16 MiB).

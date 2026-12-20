@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "8cb46f82ad13c14b7c5bf5083542a2c7367c6064a032f19ea7b63fdf208d13c0",
+        shape_hex, "1f1b31693dc241979593435a387cad68b1cfdc6637d38be9c133d6bfc7d3cb64",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -857,6 +857,43 @@ fn p1_1_schema_shape_detects_field_type_order_tag_and_pod_layout_drift() {
         crate::BulkSlice::<crate::TerrainVertex>::SHAPE
     );
     assert_ne!(Link::<Texture>::SHAPE, Link::<crate::Material>::SHAPE);
+
+    // 5. Enum variant payload type drift via `wire_enum!` MUST flip `SHAPE` (P2-5).
+    #[derive(Clone, Debug, PartialEq)]
+    enum EnumVec4 {
+        Vector([f32; 4]),
+        NWay(u16),
+        Add,
+    }
+    crate::wire::wire_enum!(EnumVec4 {
+        0 => Vector(v),
+        1 => NWay(v),
+        2 => Add,
+    });
+    #[derive(Clone, Debug, PartialEq)]
+    enum EnumVec3 {
+        Vector([f32; 3]),
+        NWay(u16),
+        Add,
+    }
+    crate::wire::wire_enum!(EnumVec3 {
+        0 => Vector(v),
+        1 => NWay(v),
+        2 => Add,
+    });
+    #[derive(Clone, Debug, PartialEq)]
+    enum EnumNWay32 {
+        Vector([f32; 4]),
+        NWay(u32),
+        Add,
+    }
+    crate::wire::wire_enum!(EnumNWay32 {
+        0 => Vector(v),
+        1 => NWay(v),
+        2 => Add,
+    });
+    assert_ne!(EnumVec4::SHAPE, EnumVec3::SHAPE);
+    assert_ne!(EnumVec4::SHAPE, EnumNWay32::SHAPE);
 }
 
 #[test]
@@ -879,6 +916,7 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
     let app_link = Link::<Appearance>::from_digest([10; 16]);
     let src_map = Link::<SourceMap>::from_digest([11; 16]);
     let chunk_link = Link::<WorldChunk>::from_digest([12; 16]);
+    let chunk_terrain_link = Link::<WorldChunk>::from_digest([15; 16]);
     let world_link = Link::<World>::from_digest([13; 16]);
     let sbank_link = Link::<SoundBank>::from_digest([14; 16]);
     let boot_link = Link::<BootDescriptor>::boot_descriptor();
@@ -899,10 +937,32 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
     .unwrap();
     let mat = Material {
         shader: "hero.vfx".into(),
-        parameters: vec![crate::material::Parameter {
-            name: "g_tColor".into(),
-            value: crate::material::Value::Texture(tex_link),
-        }],
+        parameters: vec![
+            crate::material::Parameter {
+                name: "g_tColor".into(),
+                value: crate::material::Value::Texture(tex_link),
+            },
+            crate::material::Parameter {
+                name: "g_flOpacity".into(),
+                value: crate::material::Value::Float(0.75),
+            },
+            crate::material::Parameter {
+                name: "g_vTint".into(),
+                value: crate::material::Value::Vector([1.0, 0.5, 0.25, 1.0]),
+            },
+            crate::material::Parameter {
+                name: "g_sTag".into(),
+                value: crate::material::Value::Text("hero".into()),
+            },
+            crate::material::Parameter {
+                name: "g_dynExpr".into(),
+                value: crate::material::Value::Dynamic(vec![1, 2, 3]),
+            },
+            crate::material::Parameter {
+                name: "g_dynTex".into(),
+                value: crate::material::Value::DynamicTexture(vec![4, 5]),
+            },
+        ],
         attributes: vec![crate::material::Parameter {
             name: "skin".into(),
             value: crate::material::Value::Int(0),
@@ -932,29 +992,93 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
             lod_mask: 1,
             group_mask: 0,
             bindings: Vec::new(),
-            buffers: vec![crate::model::VertexBuffer {
-                positions: crate::model::Positions::Wide(vec![[0, 0, 0]; 3].into()),
-                normals: vec![[0.0, 0.0, 1.0]; 3].into(),
-                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3].into(),
-                attributes: Vec::new(),
-                skin: vec![
-                    crate::model::Weights {
-                        joints: [0, 0, 0, 0],
-                        weights: [32768, 0, 0, 0],
-                    };
-                    3
-                ]
-                .into(),
-                secondary: Vec::new().into(),
-            }],
-            primitives: vec![crate::model::Primitive {
-                vertices: 0,
-                material: mat_link,
-                indices: vec![0_u32, 1, 2].into(),
-                tint: [1.0; 4],
-            }],
+            buffers: vec![
+                crate::model::VertexBuffer {
+                    positions: crate::model::Positions::Wide(vec![[0, 0, 0]; 3].into()),
+                    normals: vec![[0.0, 0.0, 1.0]; 3].into(),
+                    tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3].into(),
+                    attributes: Vec::new(),
+                    skin: vec![
+                        crate::model::Weights {
+                            joints: [0, 0, 0, 0],
+                            weights: [32768, 0, 0, 0],
+                        };
+                        3
+                    ]
+                    .into(),
+                    secondary: Vec::new().into(),
+                },
+                crate::model::VertexBuffer {
+                    positions: crate::model::Positions::Compact(vec![[1, 2, 3]; 3].into()),
+                    normals: vec![[0.0, 0.0, 1.0]; 3].into(),
+                    tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3].into(),
+                    attributes: Vec::new(),
+                    skin: vec![
+                        crate::model::Weights {
+                            joints: [0, 0, 0, 0],
+                            weights: [32768, 0, 0, 0],
+                        };
+                        3
+                    ]
+                    .into(),
+                    secondary: Vec::new().into(),
+                },
+            ],
+            primitives: vec![
+                crate::model::Primitive {
+                    vertices: 0,
+                    material: mat_link,
+                    indices: vec![0_u32, 1, 2].into(),
+                    tint: [1.0; 4],
+                },
+                crate::model::Primitive {
+                    vertices: 1,
+                    material: mat_link,
+                    indices: vec![0_u32, 1, 2].into(),
+                    tint: [1.0; 4],
+                },
+            ],
             hitboxes: Vec::new(),
-            face: None,
+            face: Some(crate::deform::Face {
+                names: vec!["smile".into()],
+                controllers: vec![crate::deform::Controller {
+                    name: "c0".into(),
+                    min: 0.0,
+                    max: 1.0,
+                }],
+                rules: vec![crate::deform::Rule {
+                    flex: 0,
+                    ops: vec![
+                        crate::deform::Op::Constant(0.5),
+                        crate::deform::Op::Controller(0),
+                        crate::deform::Op::Add,
+                        crate::deform::Op::Flex(0),
+                        crate::deform::Op::Sub,
+                        crate::deform::Op::Constant(2.0),
+                        crate::deform::Op::Mul,
+                        crate::deform::Op::Constant(1.0),
+                        crate::deform::Op::Div,
+                        crate::deform::Op::Neg,
+                        crate::deform::Op::Constant(0.25),
+                        crate::deform::Op::Max,
+                        crate::deform::Op::Constant(0.75),
+                        crate::deform::Op::Min,
+                        crate::deform::Op::Constant(0.1),
+                        crate::deform::Op::Constant(0.2),
+                        crate::deform::Op::Constant(0.3),
+                        crate::deform::Op::Constant(0.4),
+                        crate::deform::Op::NWay(0),
+                    ],
+                }],
+                targets: vec![crate::deform::Target {
+                    flex: 0,
+                    deltas: vec![crate::deform::Delta {
+                        vertex: 0,
+                        position: [1, 0, 0],
+                        normal: [0.0, 0.0, 1.0],
+                    }],
+                }],
+            }),
         }],
         cloth: None,
     };
@@ -1011,8 +1135,33 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
         ),
         indices: vec![0_u32, 1, 2].into(),
     };
+    let chunk_terrain = WorldChunk {
+        priority: 0,
+        material: mat_link,
+        tint: [1.0; 4],
+        origin_q16: [0, 0, 0],
+        radius: 32,
+        vertices: crate::WorldChunkVertices::Terrain(
+            vec![
+                crate::TerrainVertex {
+                    base: crate::StaticVertex {
+                        position: [0.0, 0.0, 0.0],
+                        normal_oct: [0, 0],
+                        tangent_oct: [0, 0],
+                        uv: [0.0, 0.0],
+                        color: [255; 4],
+                    },
+                    blend: [255, 0, 0, 0],
+                    softness: [128; 4],
+                };
+                3
+            ]
+            .into(),
+        ),
+        indices: vec![0_u32, 1, 2].into(),
+    };
     let world = World {
-        chunks: vec![chunk_link],
+        chunks: vec![chunk_link, chunk_terrain_link],
         prop_groups: Vec::new(),
         cook_stats: crate::WorldCookStats::default(),
         water_z: None,
@@ -1115,6 +1264,7 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
         )
         .unwrap();
     writer.insert(chunk_link, &chunk).unwrap();
+    writer.insert(chunk_terrain_link, &chunk_terrain).unwrap();
     writer.insert(world_link, &world).unwrap();
     writer
         .insert(
@@ -1140,6 +1290,7 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
 
     let epoch = Epoch::new(1);
     let mut flats = Vec::new();
+    let mut decoded_bundles = Vec::new();
     for req in pack.requests(epoch) {
         let wire = &encoded.bundles[req.ordinal()].bytes;
         let _ = pack.decode(req, wire).unwrap();
@@ -1154,21 +1305,23 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
         let flat = bundle::pack_decoded_bundle_flat(req.ordinal() as u16, &dec).unwrap();
         let _ = pack.decode_flat(req, &flat).unwrap();
         flats.push((req, flat));
+        decoded_bundles.push((req, dec));
     }
 
-    // Golden deterministic digest across all 16 Kind encodings (catches silent wire drift!).
+    // Golden deterministic digest across all 16 Kind encodings + every enum variant (P2-5).
     let mut hasher = blake3::Hasher::new();
     for b in &encoded.bundles {
         hasher.update(&b.raw_digest);
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "cdb6cc070ad08e9a62247180da29d6b910b3ee7f51de0d69e3dd3fec637faf27",
+        sample_digest, "aff3ef5e9ef17d735cab131c960e5776f78f6b9b9c03177875b395a2977421f4",
         "16-Kind golden sample encoding changed!"
     );
 
-    // P0-1 adversarial fuzz: 1,024 deterministic mutations over flat + wire + manifest decodes
-    // must NEVER panic on any Kind or validator.
+    // P0-1 / P2-11 adversarial fuzz: 1,024 deterministic mutations over flat + re-signed wire
+    // decodes so EVERY mode (including modes 3 & 4) bypasses outer checksum/header guards and
+    // exercises the frame decompressor and every Asset::validate path without panicking.
     let mut rng = 0xD07A_5EED_CAFE_BABE_u64;
     let next_u64 = |s: &mut u64| -> u64 {
         *s ^= *s << 13;
@@ -1209,18 +1362,58 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
                 }
             }
             3 => {
-                // Truncate flat buffer at arbitrary offset.
-                let new_len = (next_u64(&mut rng) as usize) % mutated.len().max(1);
-                mutated.truncate(new_len);
+                // Mutate meta length/boundary while preserving valid flat total length -> hits
+                // `Page::decode_from_bundle` truncated/trailing reader guards directly!
+                let orig_meta_len =
+                    u32::from_le_bytes(mutated[10..14].try_into().unwrap()) as usize;
+                let orig_bulk_len =
+                    u32::from_le_bytes(mutated[14..18].try_into().unwrap()) as usize;
+                let total_raw = orig_meta_len + orig_bulk_len;
+                if total_raw > 4 {
+                    let shift = ((next_u64(&mut rng) as usize) % total_raw.min(64)).max(1);
+                    let new_meta = orig_meta_len.saturating_sub(shift);
+                    let new_bulk = total_raw - new_meta;
+                    mutated[10..14].copy_from_slice(&(new_meta as u32).to_le_bytes());
+                    mutated[14..18].copy_from_slice(&(new_bulk as u32).to_le_bytes());
+                }
             }
             _ => {
-                // Mutate header or wire bundle bytes directly.
-                let mut bad_wire = encoded.bundles[req.ordinal()].bytes.clone();
-                if !bad_wire.is_empty() {
-                    let pos = (next_u64(&mut rng) as usize) % bad_wire.len();
-                    bad_wire[pos] ^= 0xA5;
+                // Mutate meta/bulk bytes, re-encode + re-sign BLAKE3 so `decode_bundle_wire`
+                // passes integrity checks and hands mutated payload straight to validators!
+                let (_, dec) = &decoded_bundles[idx];
+                let mut bad_meta = dec.meta.clone();
+                if !bad_meta.is_empty() {
+                    let pos = (next_u64(&mut rng) as usize) % bad_meta.len();
+                    bad_meta[pos] ^= (next_u64(&mut rng) as u8) | 1;
                 }
-                drop(pack.decode(*req, &bad_wire));
+                let mut bad_bulk = dec.bulk.as_bytes().to_vec();
+                if !bad_bulk.is_empty() {
+                    let pos = (next_u64(&mut rng) as usize) % bad_bulk.len();
+                    bad_bulk[pos] ^= (next_u64(&mut rng) as u8) | 1;
+                }
+                let bulk_frames = if bad_bulk.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![bad_bulk]
+                };
+                if let Ok((resigned_wire, raw_len, raw_digest, _)) = bundle::encode_bundle(
+                    req.ordinal() as u16,
+                    &bad_meta,
+                    &bulk_frames,
+                    bundle::compress_frame_lz4,
+                ) {
+                    let wire_b3 = *blake3::hash(&resigned_wire).as_bytes();
+                    if let Ok(re_dec) = bundle::decode_bundle_wire(
+                        req.ordinal() as u16,
+                        Some(wire_b3),
+                        raw_len,
+                        raw_digest,
+                        &resigned_wire,
+                    ) {
+                        drop(pack.decode_parts(*req, &re_dec.meta, re_dec.bulk));
+                    }
+                }
+                continue;
             }
         }
         drop(pack.decode_flat(*req, &mutated));

@@ -2,7 +2,7 @@
 //! belong to those consumers. Neither is advanced by drawing or loading.
 use crate::{
     Error, Result,
-    wire::{Reader, Shape, Wire, shape_enum, wire},
+    wire::{wire, wire_enum},
 };
 
 /// The full PHYS program (constraints, integrators, effects and collisions)
@@ -101,70 +101,19 @@ pub enum Op {
     NWay(u16),
 }
 
-impl Shape for Op {
-    const SHAPE: [u8; 32] = shape_enum(
-        "deform::Op",
-        &[
-            ("Constant", 0, f32::SHAPE),
-            ("Controller", 1, u16::SHAPE),
-            ("Flex", 2, u16::SHAPE),
-            ("Add", 3, <()>::SHAPE),
-            ("Sub", 4, <()>::SHAPE),
-            ("Mul", 5, <()>::SHAPE),
-            ("Div", 6, <()>::SHAPE),
-            ("Neg", 7, <()>::SHAPE),
-            ("Max", 8, <()>::SHAPE),
-            ("Min", 9, <()>::SHAPE),
-            ("NWay", 10, u16::SHAPE),
-        ],
-    );
-}
-
-impl Wire for Op {
-    fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Constant(v) => {
-                out.push(0);
-                v.write(out);
-            }
-            Self::Controller(i) => {
-                out.push(1);
-                i.write(out);
-            }
-            Self::Flex(i) => {
-                out.push(2);
-                i.write(out);
-            }
-            Self::Add => out.push(3),
-            Self::Sub => out.push(4),
-            Self::Mul => out.push(5),
-            Self::Div => out.push(6),
-            Self::Neg => out.push(7),
-            Self::Max => out.push(8),
-            Self::Min => out.push(9),
-            Self::NWay(id) => {
-                out.push(10);
-                id.write(out);
-            }
-        }
-    }
-    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
-        Ok(match u8::read(input)? {
-            0 => Self::Constant(Wire::read(input)?),
-            1 => Self::Controller(Wire::read(input)?),
-            2 => Self::Flex(Wire::read(input)?),
-            3 => Self::Add,
-            4 => Self::Sub,
-            5 => Self::Mul,
-            6 => Self::Div,
-            7 => Self::Neg,
-            8 => Self::Max,
-            9 => Self::Min,
-            10 => Self::NWay(Wire::read(input)?),
-            _ => return Err(crate::wire::WireError::Invalid("flex operation")),
-        })
-    }
-}
+wire_enum!(Op {
+    0 => Constant(v),
+    1 => Controller(i),
+    2 => Flex(i),
+    3 => Add,
+    4 => Sub,
+    5 => Mul,
+    6 => Div,
+    7 => Neg,
+    8 => Max,
+    9 => Min,
+    10 => NWay(id),
+});
 
 impl Face {
     pub(crate) fn validate(&self, vertices: usize) -> Result<()> {
