@@ -7,7 +7,6 @@ use crate::{
 
 const MAX_SHOP_CATEGORIES: usize = 64;
 const MAX_SHOP_ITEMS: usize = 256;
-const MAX_ART_ENTRIES: usize = 4096;
 const MAX_KEYMAP_TEMPLATES: usize = 64;
 const MAX_KEYMAP_BINDINGS: usize = 1024;
 const MAX_ABILITY_SPECIALS: usize = 8192;
@@ -126,42 +125,6 @@ wire!(MinimapArt {
     rune,
     ping
 });
-
-/// Cooked HUD art index mapping hero/ability/item registry IDs and the minimap overview
-/// directly to their `Link<Texture>` handles.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HudArt {
-    pub minimap: Option<Link<Texture>>,
-    pub minimap_art: MinimapArt,
-    pub heroes: Vec<HeroArt>,
-    pub abilities: Vec<IconArt>,
-    pub items: Vec<IconArt>,
-}
-wire!(HudArt {
-    minimap,
-    minimap_art,
-    heroes,
-    abilities,
-    items
-});
-
-impl HudArt {
-    pub(crate) fn validate(&self) -> Result<()> {
-        if self.heroes.len() > MAX_ART_ENTRIES
-            || self.abilities.len() > MAX_ART_ENTRIES
-            || self.items.len() > MAX_ART_ENTRIES
-        {
-            return Err(Error::Limit("hud art table"));
-        }
-        if !self.heroes.windows(2).all(|w| w[0].hero_id < w[1].hero_id)
-            || !self.abilities.windows(2).all(|w| w[0].id < w[1].id)
-            || !self.items.windows(2).all(|w| w[0].id < w[1].id)
-        {
-            return Err(Error::Invalid("hud art order"));
-        }
-        Ok(())
-    }
-}
 
 /// One resolved hotkey binding from `cfg/dotakeys.lst` (direct or dependency-derived).
 #[derive(Clone, Debug, PartialEq, Eq)]

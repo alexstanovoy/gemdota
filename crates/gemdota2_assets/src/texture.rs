@@ -1,9 +1,13 @@
-//! Block-compressed GPU images. Extents distinguish authored content, display
-//! rectangles and physical storage rounded up to a whole compression block.
+//! Block-compressed GPU images stored with ALL mip levels contiguously in GPU upload order
+//! (`mip0 || mip1 || ...`) inside a bundle's 16-byte-aligned [`AlignedBuf`](crate::AlignedBuf).
+//!
+//! Extents distinguish authored content, display rectangles and physical storage rounded up
+//! to a whole compression block.
 use crate::{
     Error, Result, Tier,
+    aligned::{AlignedBuf, BulkBuilder, BulkBytes},
     schema::Id,
-    wire::{tags, wire},
+    wire::{Reader, Shape, Wire, shape_struct, tags, wire},
 };
 
 tags! {pub enum Class { Interface = 1, Hero = 2, World = 3 }}
@@ -65,7 +69,9 @@ pub struct Texture {
     layers: u16,
     cube: bool,
     volume: bool,
-    levels: Vec<Vec<u8>>,
+    mip_count: u8,
+    /// All mip levels stored contiguously in GPU upload order (`mip0 || mip1 || ...`).
+    data: BulkBytes,
     sequences: Vec<Sequence>,
 }
 wire!(Texture {
@@ -77,15 +83,22 @@ wire!(Texture {
     layers,
     cube,
     volume,
-    levels,
+    mip_count,
+    data,
     sequences
 });
 
 impl Texture {
-    /// Construct a validated GPU texture, checking transfer rules (`srgb` vs packing/format),
-    /// dimensions, mip lengths, and sprite sheet bounds at creation time. Target-tier
-    /// membership is checked against the active pack tier on insert and decode.
+    /// Construct a validated GPU texture, flattening mip levels once into a single
+    /// contiguous 16-byte-aligned buffer in GPU upload order (`mip0 || mip1 || ...`).
     pub fn new(parts: TextureParts) -> Result<Self> {
+        let mip_count =
+            u8::try_from(parts.levels.len()).map_err(|_| Error::Invalid("texture mip count"))?;
+        let total_bytes: usize = parts.levels.iter().map(Vec::len).sum();
+        let mut flat = Vec::with_capacity(total_bytes);
+        for level in &parts.levels {
+            flat.extend_from_slice(level);
+        }
         let texture = Self {
             format: parts.format,
             packing: parts.packing,
@@ -95,11 +108,52 @@ impl Texture {
             layers: parts.layers,
             cube: parts.cube,
             volume: parts.volume,
-            levels: parts.levels,
+            mip_count,
+            data: BulkBytes::from_bytes(&flat),
             sequences: parts.sequences,
         };
+        // Also verify every supplied per-level length matched the expected layout before flattening.
         texture.validate(texture.format.tier())?;
+        for (idx, level) in parts.levels.iter().enumerate() {
+            let expected = texture
+                .level_byte_len(idx)
+                .ok_or(Error::Invalid("texture mip length"))?;
+            if level.len() != expected {
+                return Err(Error::Invalid("texture mip length"));
+            }
+        }
         Ok(texture)
+    }
+
+    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        self.format.write(meta);
+        self.packing.write(meta);
+        self.srgb.write(meta);
+        self.extent.write(meta);
+        self.display.write(meta);
+        self.layers.write(meta);
+        self.cube.write(meta);
+        self.volume.write(meta);
+        self.mip_count.write(meta);
+        self.data.write_bundle(meta, bulk)?;
+        self.sequences.write(meta);
+        Ok(())
+    }
+
+    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        Ok(Self {
+            format: Wire::read(meta)?,
+            packing: Wire::read(meta)?,
+            srgb: Wire::read(meta)?,
+            extent: Wire::read(meta)?,
+            display: Wire::read(meta)?,
+            layers: Wire::read(meta)?,
+            cube: Wire::read(meta)?,
+            volume: Wire::read(meta)?,
+            mip_count: Wire::read(meta)?,
+            data: BulkBytes::read_bundle(meta, bulk)?,
+            sequences: Wire::read(meta)?,
+        })
     }
 
     pub fn format(&self) -> Format {
@@ -142,11 +196,43 @@ impl Texture {
     pub fn sequences(&self) -> &[Sequence] {
         &self.sequences
     }
-    pub fn levels(&self) -> &[Vec<u8>] {
-        &self.levels
+    /// Number of mip levels stored contiguously in [`Self::data`].
+    #[must_use]
+    pub const fn mip_count(&self) -> usize {
+        self.mip_count as usize
     }
-    pub fn gpu_bytes(&self) -> usize {
-        self.levels.iter().map(Vec::len).sum()
+    /// Contiguous GPU-uploadable byte slice across all mip levels (`mip0 || mip1 || ...`).
+    /// Borrows directly from the bundle's 16-byte-aligned [`AlignedBuf`] with zero copies.
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        self.data.as_slice()
+    }
+    /// Zero-copy slice for a single mip level.
+    #[must_use]
+    pub fn level(&self, index: usize) -> Option<&[u8]> {
+        if index >= self.mip_count() {
+            return None;
+        }
+        let mut offset = 0usize;
+        for lvl in 0..index {
+            offset = offset.checked_add(self.level_byte_len(lvl)?)?;
+        }
+        let len = self.level_byte_len(index)?;
+        self.data.as_slice().get(offset..offset.checked_add(len)?)
+    }
+    /// Iterator yielding each mip level's zero-copy byte slice in order `0..mip_count`.
+    pub fn levels_iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
+        let mut offset = 0usize;
+        (0..self.mip_count()).map(move |lvl| {
+            let len = self.level_byte_len(lvl).unwrap_or(0);
+            let slice = &self.data.as_slice()[offset..offset + len];
+            offset += len;
+            slice
+        })
+    }
+    #[must_use]
+    pub const fn gpu_bytes(&self) -> usize {
+        self.data.len()
     }
 
     fn layout(&self, level: usize) -> (usize, usize) {
@@ -154,6 +240,13 @@ impl Texture {
             .storage()
             .map(|v| (v >> level).max(1).div_ceil(self.format.block()) as usize);
         (x * self.format.block_bytes(), y)
+    }
+
+    fn level_byte_len(&self, level: usize) -> Option<usize> {
+        let (stride, rows) = self.layout(level);
+        stride
+            .checked_mul(rows)?
+            .checked_mul(self.level_layers(level))
     }
 
     pub(crate) fn validate(&self, tier: Tier) -> Result<Vec<Id>> {
@@ -164,6 +257,15 @@ impl Texture {
         {
             return Err(Error::Invalid("texture tier or transfer"));
         }
+        let max_mips = self.extent[0]
+            .max(self.extent[1])
+            .max(if self.volume {
+                u32::from(self.layers)
+            } else {
+                1
+            })
+            .ilog2() as usize
+            + 1;
         if self.layers == 0
             || self.layers > 2048
             || self.volume && self.cube
@@ -174,25 +276,22 @@ impl Texture {
                 .into_iter()
                 .zip(self.extent)
                 .any(|(d, s)| d == 0 || d > s)
-            || self.levels.is_empty()
-            || self.levels.len()
-                > self.extent[0]
-                    .max(self.extent[1])
-                    .max(if self.volume {
-                        u32::from(self.layers)
-                    } else {
-                        1
-                    })
-                    .ilog2() as usize
-                    + 1
+            || self.mip_count == 0
+            || self.mip_count() > max_mips
         {
             return Err(Error::Invalid("texture dimensions"));
         }
-        for (level, bytes) in self.levels.iter().enumerate() {
-            let (stride, rows) = self.layout(level);
-            if (stride * rows).checked_mul(self.level_layers(level)) != Some(bytes.len()) {
-                return Err(Error::Invalid("texture mip length"));
-            }
+        let mut total = 0usize;
+        for level in 0..self.mip_count() {
+            let len = self
+                .level_byte_len(level)
+                .ok_or(Error::Invalid("texture mip length"))?;
+            total = total
+                .checked_add(len)
+                .ok_or(Error::Invalid("texture mip length"))?;
+        }
+        if total != self.data.len() {
+            return Err(Error::Invalid("texture mip length"));
         }
         validate_sheet(&self.sequences)?;
         Ok(Vec::new())
@@ -202,6 +301,7 @@ impl Texture {
         Upload {
             texture: self,
             level: 0,
+            level_offset: 0,
             layer: 0,
             row: 0,
         }
@@ -211,6 +311,7 @@ impl Texture {
 pub struct Upload<'a> {
     texture: &'a Texture,
     level: usize,
+    level_offset: usize,
     layer: usize,
     row: usize,
 }
@@ -224,13 +325,17 @@ pub struct BlockRows<'a> {
 }
 impl<'a> Upload<'a> {
     pub fn done(&self) -> bool {
-        self.level == self.texture.levels.len()
+        self.level == self.texture.mip_count()
     }
 
     /// Consumes whole block rows of one mip and one face. None with work
     /// pending means the shared byte budget cannot hold the next row.
     pub fn take(&mut self, budget: &mut usize) -> Option<BlockRows<'a>> {
-        let level = self.texture.levels.get(self.level)?;
+        if self.level >= self.texture.mip_count() {
+            return None;
+        }
+        let level_len = self.texture.level_byte_len(self.level)?;
+        let level_bytes = &self.texture.data()[self.level_offset..self.level_offset + level_len];
         let (stride, rows) = self.texture.layout(self.level);
         let n = (*budget / stride).min(rows - self.row);
         if n == 0 {
@@ -243,7 +348,7 @@ impl<'a> Upload<'a> {
             first_block_row: self.row,
             block_rows: n,
             row_bytes: stride,
-            bytes: &level[start..start + n * stride],
+            bytes: &level_bytes[start..start + n * stride],
         };
         *budget -= chunk.bytes.len();
         self.row += n;
@@ -252,6 +357,7 @@ impl<'a> Upload<'a> {
             self.layer += 1;
             if self.layer == self.texture.level_layers(self.level) {
                 self.layer = 0;
+                self.level_offset += level_len;
                 self.level += 1;
             }
         }
@@ -308,6 +414,22 @@ pub struct Image {
     pub uncropped: [f32; 4],
 }
 wire!(Image { cropped, uncropped });
+
+pub(crate) const TEXTURE_FAMILY_SHAPE: [u8; 32] = crate::wire::shape_combine(
+    "gemdota2.texture.v13",
+    &[
+        Class::SHAPE,
+        Role::SHAPE,
+        Format::SHAPE,
+        Packing::SHAPE,
+        Texture::SHAPE,
+        Sequence::SHAPE,
+        Parameter::SHAPE,
+        Frame::SHAPE,
+        Image::SHAPE,
+        shape_struct("TextureBundle", &["mip_count", "contiguous_bulk_span"]),
+    ],
+);
 
 fn validate_sheet(sequences: &[Sequence]) -> Result<()> {
     if sequences.len() > 1024 {

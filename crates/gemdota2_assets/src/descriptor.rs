@@ -1,17 +1,15 @@
-//! Versioned, BLAKE3-verified pack descriptor and deterministic logical resource
-//! link derivation shared between the offline cooker and native/browser players.
+//! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
+//! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    AbilitySpecials, Appearance, Asset, DefaultKeymap, Error, HudArt, Identity, Link, MapFrame,
-    Material, Model, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
-    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, World,
+    AbilitySpecials, Appearance, Asset, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
+    MinimapArt, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
+    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
+    schema::Id,
     texture::{Class, Role},
-    wire::{Reader, Wire, wire},
+    wire::{Shape, shape_combine, wire},
 };
 
-const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 12;
-pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
 /// Normalized compiled Source 2 path matching the cooker's lookup key.
@@ -147,13 +145,13 @@ impl Link<SourceModel> {
     }
 }
 
-impl Link<Model> {
+impl Link<crate::Model> {
     pub fn model(path: &str, class: Class) -> Result<Self> {
         Ok(logical_link(&compiled_path(path), &[class as u8])?.1)
     }
 }
 
-impl Link<Material> {
+impl Link<crate::Material> {
     pub fn material(path: &str, class: Class) -> Result<Self> {
         Ok(logical_link(&compiled_path(path), &[class as u8])?.1)
     }
@@ -179,7 +177,27 @@ impl Link<Texture> {
     }
 }
 
-/// Pair of logical keys serialized inside a `Descriptor`.
+impl Link<BootDescriptor> {
+    /// Canonical singleton link for a pack's `BootDescriptor` stored inside the `boot` bucket.
+    #[must_use]
+    pub fn boot_descriptor() -> Self {
+        logical_link("meta/boot_descriptor.gd2d", &[])
+            .expect("static descriptor path")
+            .1
+    }
+}
+
+impl Link<MatchDescriptor> {
+    /// Canonical singleton link for a pack's `MatchDescriptor` stored inside `match_core`.
+    #[must_use]
+    pub fn match_descriptor() -> Self {
+        logical_link("meta/match_descriptor.gd2d", &[])
+            .expect("static descriptor path")
+            .1
+    }
+}
+
+/// Pair of logical keys serialized inside a descriptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedPath {
     pub name: String,
@@ -257,7 +275,7 @@ fn level_value(values: &[Option<f32>], level: Option<u8>) -> Option<f32> {
     }
 }
 
-/// Unit/hero template name to cooked `Appearance` link for O(1) on-demand shard residency.
+/// Unit/hero template name to cooked `Appearance` link for O(1) on-demand residency.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearanceBinding {
     pub name: String,
@@ -285,7 +303,7 @@ pub struct UnitCombatMeta {
     pub bounds_radius: Option<i16>,
     /// Compiled auto-attack projectile `.vpcf_c` path (`ProjectileModel` KV).
     pub projectile_path: Option<String>,
-    /// Cooked auto-attack projectile `ParticleSet` shard link.
+    /// Cooked auto-attack projectile `ParticleSet` link.
     pub projectile_set: Option<Link<ParticleSet>>,
 }
 wire!(UnitCombatMeta {
@@ -370,79 +388,60 @@ wire!(MapAssets {
     minimap
 });
 
-/// Verified pack entrypoint metadata binding a cooked `Pack` index graph and
-/// its root world, map spatial frame, HUD, shop, keymap, specials, fonts,
-/// locales, audio, appearances, portrait defaults, scene worlds, and particle resources.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Descriptor {
-    pub identity: Identity,
-    pub graph: [u8; 32],
+/// Slim descriptor stored inside the `boot` bucket — ZERO match-only tables (`ability_specials`,
+/// `ability_fx_params`, `unit_combat_meta`, `shop_catalog`, `ability_particles`, or item icons).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BootDescriptor {
     /// Primary map ID (`MapId::0`) cooked into this pack.
     pub primary_map_id: u16,
-    /// Playable maps cooked into this pack (primary map first, followed by any embedded
-    /// secondary maps such as `MapId::Demo` inside a `dota` pack).
+    /// Playable maps cooked into this pack (primary map first, followed by secondary maps).
     pub maps: Vec<MapAssets>,
     pub hud_layouts: Vec<String>,
-    /// Resolved `tag -> layout_path` manifest cooked from the full Panorama closure
-    /// (including aliases where tag name differs from layout root element name).
+    /// Resolved `tag -> layout_path` manifest cooked from the full Panorama closure.
     pub hud_layout_manifest: Vec<NamedPath>,
     pub fonts: Vec<String>,
     pub locales: Vec<String>,
-    pub hud_art: HudArt,
-    pub shop_catalog: ShopCatalog,
     pub default_keymap: DefaultKeymap,
-    pub ability_specials: AbilitySpecials,
     /// Pre-cooked audio `Routing` + `Catalog` + `Bindings` blob (clips decode lazily on demand).
     pub sound_bank: Option<Link<SoundBank>>,
+    /// Cooked hero portrait & minimap icon links for Menu Heroes grid & Hero Pick.
+    pub hero_art: Vec<HeroArt>,
     /// Cooked hero roster metadata (complexity, roles, similar heroes) for hero selection UI.
     pub hero_meta: Vec<HeroScriptMeta>,
-    pub ability_particles: Vec<ParticleBinding>,
-    /// Typed per-ability AoE radius and duration parameters cooked from KV metadata.
-    pub ability_fx_params: Vec<AbilityFxParams>,
-    /// Template-key (`npc_dota_*`) to cooked `Appearance` link index for on-demand shard fetching.
+    /// Template-key (`npc_dota_*`) to cooked `Appearance` link index.
     pub appearances: Vec<AppearanceBinding>,
-    /// Per-template `HealthBarOffset` and auto-attack `ProjectileModel` metadata from Dota NPC KV.
-    pub unit_combat_meta: Vec<UnitCombatMeta>,
     /// Stock `"default"` framing cooked directly from `scripts/npc/portraits.txt`.
     pub default_portrait: Option<Portrait>,
     /// Standalone `<DOTAScenePanel map=...>` worlds, cameras, and map particle emitters.
     pub scene_worlds: Vec<SceneWorldEntry>,
     /// Standalone `<DOTAParticleScenePanel>` cooked `.vpcf` particle systems.
     pub ui_particles: Vec<NamedParticle>,
-    /// Stock Dota 7029 world selection & hover ring `.vpcf` particle systems.
-    pub selection_particles: Vec<NamedParticle>,
 }
-wire!(Descriptor {
-    identity,
-    graph,
+wire!(BootDescriptor {
     primary_map_id,
     maps,
     hud_layouts,
     hud_layout_manifest,
     fonts,
     locales,
-    hud_art,
-    shop_catalog,
     default_keymap,
-    ability_specials,
     sound_bank,
+    hero_art,
     hero_meta,
-    ability_particles,
-    ability_fx_params,
     appearances,
-    unit_combat_meta,
     default_portrait,
     scene_worlds,
     ui_particles,
-    selection_particles,
 });
 
-impl Descriptor {
+impl BootDescriptor {
     /// Resolve cooked world/water/frame/minimap assets for `map_id`.
-    /// When `Some(target)` is given, matches `target` strictly (`None` if absent);
-    /// when `None`, resolves `primary_map_id` (falling back to the first map entry).
     #[must_use]
-    pub fn map_assets(&self, map_id: Option<u16>) -> Option<MapAssets> {
+    pub fn map_assets(
+        &self,
+        map_id: Option<u16>,
+        fallback_minimap: Option<Link<Texture>>,
+    ) -> Option<MapAssets> {
         let entry = match map_id {
             Some(target) => self.maps.iter().find(|m| m.map_id == target)?,
             None => self
@@ -453,67 +452,30 @@ impl Descriptor {
         };
         let mut out = entry.clone();
         if out.minimap.is_none() && out.map_id == self.primary_map_id {
-            out.minimap = self.hud_art.minimap;
+            out.minimap = fallback_minimap;
         }
         Some(out)
     }
 
-    /// Whether this pack explicitly contains cooked world assets for `map_id`.
     #[must_use]
     pub fn has_map(&self, map_id: u16) -> bool {
         self.maps.iter().any(|m| m.map_id == map_id)
     }
 
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = MAGIC.to_vec();
-        DESCRIPTOR_VERSION.write(&mut bytes);
-        self.write(&mut bytes);
-        let digest = blake3::hash(&bytes);
-        bytes.extend_from_slice(digest.as_bytes());
-        bytes
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_DESCRIPTOR {
-            return Err(Error::Limit("pack descriptor"));
-        }
-        let (body, digest) = bytes
-            .split_last_chunk::<32>()
-            .ok_or(Error::Invalid("descriptor header"))?;
-        if blake3::hash(body).as_bytes() != digest {
-            return Err(Error::Invalid("descriptor digest"));
-        }
-        let mut reader = Reader::new(body, MAX_DESCRIPTOR * 2);
-        if reader.take(MAGIC.len())? != MAGIC {
-            return Err(Error::Invalid("descriptor magic"));
-        }
-        let version = u16::read(&mut reader)?;
-        if version != DESCRIPTOR_VERSION {
-            return Err(Error::DescriptorVersion(version));
-        }
-        let desc = Self::read(&mut reader)?;
-        reader.end()?;
-        desc.validate()?;
-        Ok(desc)
-    }
-
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         let counts = [
             self.hud_layouts.len(),
             self.hud_layout_manifest.len(),
             self.fonts.len(),
             self.locales.len(),
+            self.hero_art.len(),
             self.hero_meta.len(),
-            self.ability_particles.len(),
-            self.ability_fx_params.len(),
             self.appearances.len(),
-            self.unit_combat_meta.len(),
             self.scene_worlds.len(),
             self.ui_particles.len(),
-            self.selection_particles.len(),
         ];
         if counts.into_iter().any(|n| n > MAX_TABLE) {
-            return Err(Error::Limit("descriptor table"));
+            return Err(Error::Limit("boot descriptor table"));
         }
         if self.maps.len() > 16 {
             return Err(Error::Limit("maps"));
@@ -526,16 +488,15 @@ impl Descriptor {
                 frame.validate()?;
             }
         }
+        if !self
+            .hero_art
+            .windows(2)
+            .all(|w| w[0].hero_id < w[1].hero_id)
+        {
+            return Err(Error::Invalid("hero art order"));
+        }
         if let Some(portrait) = &self.default_portrait {
             let _ = portrait.validate()?;
-        }
-        for meta in &self.unit_combat_meta {
-            if let Some(path) = &meta.projectile_path {
-                validate_path(path)?;
-            }
-        }
-        for sel in &self.selection_particles {
-            validate_path(&sel.path)?;
         }
         for sw in &self.scene_worlds {
             validate_path(&sw.name)?;
@@ -572,6 +533,88 @@ impl Descriptor {
         if !self.appearances.windows(2).all(|w| w[0].name < w[1].name) {
             return Err(Error::Invalid("appearance bindings order"));
         }
+        for meta in &self.hero_meta {
+            if meta.key.is_empty()
+                || meta.key.len() > 256
+                || meta.key.chars().any(char::is_control)
+                || meta.similar_dota_ids.len() > 32
+            {
+                return Err(Error::Invalid("hero metadata"));
+            }
+        }
+        if !self.hero_meta.windows(2).all(|w| w[0].key < w[1].key) {
+            return Err(Error::Invalid("hero metadata order"));
+        }
+        self.default_keymap.validate()?;
+        for path in self
+            .hud_layouts
+            .iter()
+            .chain(self.hud_layout_manifest.iter().map(|entry| &entry.path))
+            .chain(&self.fonts)
+            .chain(&self.locales)
+            .chain(self.ui_particles.iter().map(|entry| &entry.path))
+        {
+            validate_path(path)?;
+        }
+        // Bucket plans carry the explicit dependency closure so boot metadata does not force
+        // every world/hero/scene into the boot closure.
+        Ok(Vec::new())
+    }
+}
+
+/// Match-only descriptor stored inside the `match_core` bucket — never fetched or parsed on Menu boot!
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatchDescriptor {
+    pub minimap: Option<Link<Texture>>,
+    pub minimap_art: MinimapArt,
+    pub ability_icons: Vec<IconArt>,
+    pub item_icons: Vec<IconArt>,
+    pub shop_catalog: ShopCatalog,
+    pub ability_specials: AbilitySpecials,
+    pub ability_particles: Vec<ParticleBinding>,
+    pub ability_fx_params: Vec<AbilityFxParams>,
+    pub unit_combat_meta: Vec<UnitCombatMeta>,
+    pub selection_particles: Vec<NamedParticle>,
+}
+wire!(MatchDescriptor {
+    minimap,
+    minimap_art,
+    ability_icons,
+    item_icons,
+    shop_catalog,
+    ability_specials,
+    ability_particles,
+    ability_fx_params,
+    unit_combat_meta,
+    selection_particles,
+});
+
+impl MatchDescriptor {
+    pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
+        let counts = [
+            self.ability_icons.len(),
+            self.item_icons.len(),
+            self.ability_particles.len(),
+            self.ability_fx_params.len(),
+            self.unit_combat_meta.len(),
+            self.selection_particles.len(),
+        ];
+        if counts.into_iter().any(|n| n > MAX_TABLE) {
+            return Err(Error::Limit("match descriptor table"));
+        }
+        if !self.ability_icons.windows(2).all(|w| w[0].id < w[1].id)
+            || !self.item_icons.windows(2).all(|w| w[0].id < w[1].id)
+        {
+            return Err(Error::Invalid("match hud art order"));
+        }
+        for meta in &self.unit_combat_meta {
+            if let Some(path) = &meta.projectile_path {
+                validate_path(path)?;
+            }
+        }
+        for sel in &self.selection_particles {
+            validate_path(&sel.path)?;
+        }
         for fx in &self.ability_fx_params {
             if fx.ability.is_empty()
                 || fx.ability.len() > 256
@@ -595,33 +638,30 @@ impl Descriptor {
         {
             return Err(Error::Invalid("ability fx params order"));
         }
-        for meta in &self.hero_meta {
-            if meta.key.is_empty()
-                || meta.key.len() > 256
-                || meta.key.chars().any(char::is_control)
-                || meta.similar_dota_ids.len() > 32
-            {
-                return Err(Error::Invalid("hero metadata"));
-            }
-        }
-        if !self.hero_meta.windows(2).all(|w| w[0].key < w[1].key) {
-            return Err(Error::Invalid("hero metadata order"));
-        }
-        self.hud_art.validate()?;
         self.shop_catalog.validate()?;
-        self.default_keymap.validate()?;
         self.ability_specials.validate()?;
-        for path in self
-            .hud_layouts
-            .iter()
-            .chain(self.hud_layout_manifest.iter().map(|entry| &entry.path))
-            .chain(&self.fonts)
-            .chain(&self.locales)
-            .chain(self.ability_particles.iter().map(|entry| &entry.path))
-            .chain(self.ui_particles.iter().map(|entry| &entry.path))
-        {
+        for path in self.ability_particles.iter().map(|entry| &entry.path) {
             validate_path(path)?;
         }
-        Ok(())
+        Ok(Vec::new())
     }
 }
+
+pub(crate) const DESCRIPTOR_FAMILY_SHAPE: [u8; 32] = shape_combine(
+    "gemdota2.descriptor.v13",
+    &[
+        NamedPath::SHAPE,
+        HeroScriptMeta::SHAPE,
+        ParticleBinding::SHAPE,
+        AbilityFxParams::SHAPE,
+        AppearanceBinding::SHAPE,
+        UnitCombatMeta::SHAPE,
+        SceneCamera::SHAPE,
+        SceneParticleEmitter::SHAPE,
+        SceneWorldEntry::SHAPE,
+        NamedParticle::SHAPE,
+        MapAssets::SHAPE,
+        BootDescriptor::SHAPE,
+        MatchDescriptor::SHAPE,
+    ],
+);

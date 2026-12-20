@@ -1,0 +1,497 @@
+//! 16-byte-aligned zero-copy bulk arena (`AlignedBuf`) and typed spans (`BulkBytes`, `BulkSlice`).
+//!
+//! All bundle bulk frames decompress directly into a single `Arc<[u128]>` via
+//! `bytemuck::cast_slice_mut` (`#![forbid(unsafe_code)]`), allowing GPU textures,
+//! world chunks, model vertex/index buffers, and opaque source blobs to borrow
+//! contiguous aligned slices with zero intermediate `Vec` allocations.
+use crate::{
+    Error, Result,
+    pack::{MAX_BUNDLE_RAW, MAX_FRAME_RAW},
+    wire::{Reader, Wire, wire},
+};
+use std::{fmt, marker::PhantomData, ops::Deref, sync::Arc};
+
+/// Required byte alignment of every bulk span inside an [`AlignedBuf`].
+pub const BULK_ALIGN: usize = 16;
+
+/// Solid-frame target ceiling when grouping small bulk blobs (`< LARGE_BLOB_THRESHOLD`)
+/// so small assets share dictionary state while staying cleanly below `MAX_FRAME_RAW`.
+pub const SOLID_BULK_FRAME_TARGET: usize = 4 << 20;
+
+/// Blobs at or above this raw byte length occupy their own dedicated bundle frame
+/// (`1..N`) so high-entropy payloads can drop to `Codec::Raw` independently.
+pub const LARGE_BLOB_THRESHOLD: usize = 256 << 10;
+
+/// Byte range inside a bundle's 16-byte-aligned [`AlignedBuf`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ByteSpan {
+    pub offset: u32,
+    pub len: u32,
+}
+wire!(ByteSpan { offset, len });
+
+/// Immutable 16-byte-aligned shared byte buffer (`#![forbid(unsafe_code)]`).
+#[derive(Clone)]
+pub struct AlignedBuf {
+    words: Arc<[u128]>,
+    len: usize,
+}
+
+/// Unique mutable builder backing an [`AlignedBuf`] during bundle decompression.
+pub struct AlignedBufMut {
+    words: Arc<[u128]>,
+    len: usize,
+}
+
+impl AlignedBufMut {
+    /// Allocate a zeroed 16-byte-aligned buffer of `len` bytes (`<= MAX_BUNDLE_RAW`)
+    /// directly inside an `Arc<[u128]>` with a single allocation.
+    pub fn zeroed(len: usize) -> Result<Self> {
+        if len > MAX_BUNDLE_RAW {
+            return Err(Error::Limit("aligned bulk buffer"));
+        }
+        let word_count = len.div_ceil(BULK_ALIGN);
+        let words: Arc<[u128]> = std::iter::repeat_n(0_u128, word_count).collect();
+        Ok(Self { words, len })
+    }
+
+    #[must_use]
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        let words = Arc::get_mut(&mut self.words).expect("unique AlignedBufMut");
+        &mut bytemuck::cast_slice_mut::<u128, u8>(words)[..self.len]
+    }
+
+    /// Freeze into an immutable shared [`AlignedBuf`] with zero copies.
+    #[must_use]
+    pub fn freeze(self) -> AlignedBuf {
+        AlignedBuf {
+            words: self.words,
+            len: self.len,
+        }
+    }
+}
+
+impl AlignedBuf {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            words: Arc::from([]),
+            len: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::empty();
+        }
+        let word_count = bytes.len().div_ceil(BULK_ALIGN);
+        let mut words: Arc<[u128]> = std::iter::repeat_n(0_u128, word_count).collect();
+        let dst = Arc::get_mut(&mut words).expect("unique Arc");
+        bytemuck::cast_slice_mut::<u128, u8>(dst)[..bytes.len()].copy_from_slice(bytes);
+        Self {
+            words,
+            len: bytes.len(),
+        }
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &bytemuck::cast_slice::<u128, u8>(&self.words)[..self.len]
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Borrow a validated byte range, enforcing 16-byte offset alignment for non-empty spans.
+    pub fn slice(&self, span: ByteSpan) -> Result<&[u8]> {
+        if span.len == 0 {
+            return Ok(&[]);
+        }
+        let start = span.offset as usize;
+        let len = span.len as usize;
+        if !start.is_multiple_of(BULK_ALIGN) {
+            return Err(Error::Invalid("bulk span alignment"));
+        }
+        let end = start
+            .checked_add(len)
+            .ok_or(Error::Invalid("bulk span overflow"))?;
+        self.as_bytes()
+            .get(start..end)
+            .ok_or(Error::Invalid("bulk span bounds"))
+    }
+
+    /// Zero-copy cast of a validated 16-byte-aligned byte span into `&[T]`.
+    pub fn cast_slice<T: bytemuck::Pod>(&self, span: ByteSpan) -> Result<&[T]> {
+        let bytes = self.slice(span)?;
+        if bytes.is_empty() {
+            return Ok(&[]);
+        }
+        bytemuck::try_cast_slice(bytes).map_err(|_| Error::Invalid("bulk slice cast"))
+    }
+}
+
+impl Default for AlignedBuf {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// Zero-copy 16-byte-aligned byte span owned by a decoded bundle's [`AlignedBuf`].
+#[derive(Clone)]
+pub struct BulkBytes {
+    buf: AlignedBuf,
+    span: ByteSpan,
+}
+
+impl BulkBytes {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            buf: AlignedBuf::empty(),
+            span: ByteSpan { offset: 0, len: 0 },
+        }
+    }
+
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let len = u32::try_from(bytes.len()).expect("bulk bytes length fits u32");
+        Self {
+            buf: AlignedBuf::from_bytes(bytes),
+            span: ByteSpan { offset: 0, len },
+        }
+    }
+
+    pub fn from_aligned(buf: AlignedBuf, span: ByteSpan) -> Result<Self> {
+        let _ = buf.slice(span)?;
+        Ok(Self { buf, span })
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        if self.span.len == 0 {
+            return &[];
+        }
+        let start = self.span.offset as usize;
+        let end = start + self.span.len as usize;
+        &self.buf.as_bytes()[start..end]
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.span.len as usize
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.span.len == 0
+    }
+
+    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        let span = bulk.push_bytes(self.as_slice())?;
+        span.write(meta);
+        Ok(())
+    }
+
+    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        let span = ByteSpan::read(meta)?;
+        Self::from_aligned(bulk.clone(), span)
+    }
+}
+
+impl Default for BulkBytes {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl Deref for BulkBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for BulkBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for BulkBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::from_bytes(&bytes)
+    }
+}
+
+impl From<&[u8]> for BulkBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl<const N: usize> From<[u8; N]> for BulkBytes {
+    fn from(bytes: [u8; N]) -> Self {
+        Self::from_bytes(&bytes)
+    }
+}
+
+impl PartialEq for BulkBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+impl Eq for BulkBytes {}
+
+impl PartialEq<[u8]> for BulkBytes {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl PartialEq<&[u8]> for BulkBytes {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for BulkBytes {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<Vec<u8>> for BulkBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl fmt::Debug for BulkBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl Wire for BulkBytes {
+    fn write(&self, out: &mut Vec<u8>) {
+        u32::try_from(self.len())
+            .expect("bulk bytes wire length fits u32")
+            .write(out);
+        out.extend_from_slice(self.as_slice());
+    }
+
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
+        let n = u32::read(input)? as usize;
+        input.reserve::<u8>(n)?;
+        Ok(Self::from_bytes(input.take(n)?))
+    }
+}
+
+/// Zero-copy 16-byte-aligned typed `Pod` slice backed by a decoded bundle's [`AlignedBuf`].
+#[derive(Clone)]
+pub struct BulkSlice<T: bytemuck::Pod> {
+    buf: AlignedBuf,
+    span: ByteSpan,
+    _marker: PhantomData<[T]>,
+}
+
+impl<T: bytemuck::Pod> BulkSlice<T> {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            buf: AlignedBuf::empty(),
+            span: ByteSpan { offset: 0, len: 0 },
+            _marker: PhantomData,
+        }
+    }
+
+    #[must_use]
+    pub fn from_slice(values: &[T]) -> Self {
+        let bytes = bytemuck::cast_slice(values);
+        let len = u32::try_from(bytes.len()).expect("bulk slice byte length fits u32");
+        Self {
+            buf: AlignedBuf::from_bytes(bytes),
+            span: ByteSpan { offset: 0, len },
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn from_aligned(buf: AlignedBuf, span: ByteSpan) -> Result<Self> {
+        let _ = buf.cast_slice::<T>(span)?;
+        Ok(Self {
+            buf,
+            span,
+            _marker: PhantomData,
+        })
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[T] {
+        if self.span.len == 0 {
+            return &[];
+        }
+        let start = self.span.offset as usize;
+        let end = start + self.span.len as usize;
+        bytemuck::cast_slice(&self.buf.as_bytes()[start..end])
+    }
+
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.span.len as usize
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        match (self.span.len as usize).checked_div(size_of::<T>()) {
+            Some(n) => n,
+            None => 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.span.len == 0
+    }
+
+    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        let span = bulk.push_bytes(bytemuck::cast_slice(self.as_slice()))?;
+        span.write(meta);
+        Ok(())
+    }
+
+    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        let span = ByteSpan::read(meta)?;
+        Self::from_aligned(bulk.clone(), span)
+    }
+}
+
+impl<T: bytemuck::Pod> Default for BulkSlice<T> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T: bytemuck::Pod> Deref for BulkSlice<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl<T: bytemuck::Pod> AsRef<[T]> for BulkSlice<T> {
+    fn as_ref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T: bytemuck::Pod> From<Vec<T>> for BulkSlice<T> {
+    fn from(values: Vec<T>) -> Self {
+        Self::from_slice(&values)
+    }
+}
+
+impl<T: bytemuck::Pod> From<&[T]> for BulkSlice<T> {
+    fn from(values: &[T]) -> Self {
+        Self::from_slice(values)
+    }
+}
+
+impl<T: bytemuck::Pod + PartialEq> PartialEq for BulkSlice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+impl<T: bytemuck::Pod + Eq> Eq for BulkSlice<T> {}
+
+impl<T: bytemuck::Pod + fmt::Debug> fmt::Debug for BulkSlice<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl<T: bytemuck::Pod + Wire> Wire for BulkSlice<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        u32::try_from(self.len())
+            .expect("bulk slice wire length fits u32")
+            .write(out);
+        T::write_slice(self.as_slice(), out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
+        let values = Vec::<T>::read(input)?;
+        Ok(Self::from_slice(&values))
+    }
+}
+
+/// Accumulates 16-byte-aligned bulk slices for one `.gd2b` bundle and partitions them into
+/// frames `1..N` (`<= MAX_FRAME_RAW` each, every frame start 16-byte aligned in the decoded arena).
+#[derive(Default)]
+pub struct BulkBuilder {
+    frames: Vec<Vec<u8>>,
+    total_offset: usize,
+    current_small_open: bool,
+}
+
+impl BulkBuilder {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> Result<ByteSpan> {
+        if bytes.is_empty() {
+            return Ok(ByteSpan { offset: 0, len: 0 });
+        }
+        let padded = bytes.len().next_multiple_of(BULK_ALIGN);
+        if padded > MAX_FRAME_RAW {
+            return Err(Error::Limit("bundle frame raw bytes"));
+        }
+        if self.total_offset.saturating_add(padded) > MAX_BUNDLE_RAW {
+            return Err(Error::Limit("bundle raw bytes"));
+        }
+        let len = u32::try_from(bytes.len()).map_err(|_| Error::Limit("bulk span length"))?;
+        if bytes.len() >= LARGE_BLOB_THRESHOLD {
+            self.current_small_open = false;
+            let offset =
+                u32::try_from(self.total_offset).map_err(|_| Error::Limit("bulk span offset"))?;
+            let mut frame = Vec::with_capacity(padded);
+            frame.extend_from_slice(bytes);
+            frame.resize(padded, 0);
+            self.frames.push(frame);
+            self.total_offset += padded;
+            Ok(ByteSpan { offset, len })
+        } else {
+            let need_new = !self.current_small_open
+                || self
+                    .frames
+                    .last()
+                    .is_none_or(|f| f.len().saturating_add(padded) > SOLID_BULK_FRAME_TARGET);
+            if need_new {
+                self.frames.push(Vec::new());
+                self.current_small_open = true;
+            }
+            let offset =
+                u32::try_from(self.total_offset).map_err(|_| Error::Limit("bulk span offset"))?;
+            let frame = self.frames.last_mut().expect("open small bulk frame");
+            frame.extend_from_slice(bytes);
+            frame.resize(frame.len() + (padded - bytes.len()), 0);
+            self.total_offset += padded;
+            Ok(ByteSpan { offset, len })
+        }
+    }
+
+    #[must_use]
+    pub fn into_frames(self) -> Vec<Vec<u8>> {
+        self.frames
+    }
+}

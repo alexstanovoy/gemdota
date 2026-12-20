@@ -966,7 +966,8 @@ dependencies = [
  "bytemuck",
  "gemdota2_wire",
  "libm",
- "miniz_oxide 0.9.1",
+ "lz4_flex",
+ "ruzstd",
  "thiserror 2.0.21",
  "wasm-bindgen",
 ]
@@ -1022,6 +1023,7 @@ dependencies = [
  "heatel",
  "heatel_dota",
  "libm",
+ "lz4_flex",
  "png",
  "resvg",
  "ruzstd",
@@ -1029,6 +1031,7 @@ dependencies = [
  "texture2ddecoder",
  "thiserror 2.0.21",
  "tracing",
+ "zstd",
  "zune-jpeg",
 ]
 

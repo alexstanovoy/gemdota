@@ -1,28 +1,40 @@
-//! Deterministic, I/O-free shard scheduling state machine shared by native
-//! worker pools, browser fetch queues, and deterministic test hosts.
-use std::collections::BTreeMap;
+//! Deterministic, I/O-free bucket scheduling state machine shared by native
+//! worker pools, browser OPFS/worker pools, and deterministic test hosts.
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Epoch, Request};
 
-/// Maximum automatic retries for transient (`rejected == false`) shard load failures.
+/// Maximum automatic retries for transient (`rejected == false`) bundle load failures.
 pub const MAX_TRANSIENT_RETRIES: u8 = 2;
 
-/// Relative scheduling priority for requested pack shards.
+/// Relative scheduling priority for requested pack buckets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
     /// Required to commit the current screen or active transition barrier.
     Blocking = 0,
     /// Warm next likely screen or hero off the critical path.
     Prefetch = 1,
-    /// Low-priority background warming.
+    /// Low-priority background warming (or demoted abandoned transition work).
     Speculative = 2,
 }
 
-/// Monotonic handle identifying one dispatched host shard-load job.
+/// Monotonic handle identifying one dispatched host bundle-load job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct JobId(u64);
 
-/// One deduplicated shard-load work item emitted by [`Loader::poll_jobs`].
+impl JobId {
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+/// One deduplicated bundle-load work item emitted by [`Loader::poll_jobs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadJob {
     pub id: JobId,
@@ -40,7 +52,7 @@ pub enum JobOutcome {
 /// Result of applying a [`JobOutcome`] to [`Loader`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompleteOutcome {
-    /// Shard decoded cleanly and is now `Ready`.
+    /// Bundle decoded cleanly and is now `Ready`.
     Ready(Request),
     /// Transient failure was re-queued automatically (`attempt` is 1..=MAX_TRANSIENT_RETRIES).
     Retrying { request: Request, attempt: u8 },
@@ -49,7 +61,7 @@ pub enum CompleteOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShardState {
+enum BucketState {
     Idle,
     Queued {
         request: Request,
@@ -67,37 +79,27 @@ enum ShardState {
     },
 }
 
-/// Pure, deterministic shard scheduler (`#![forbid(unsafe_code)]`, `wasm32`-ready, zero I/O).
-///
-/// Decoupled from pack storage and decoded payloads: tracks per-shard residency state for one
-/// `(graph, Epoch)` with monotonic `JobId`s across rebinds, deduplicates concurrent wants,
-/// promotes/demotes priorities deterministically, retries transient failures up to
-/// [`MAX_TRANSIENT_RETRIES`] times, bounds in-flight worker concurrency, and breaks ties
-/// strictly by `(Priority, Request::ordinal())`.
+/// Pure, deterministic bucket scheduler (`#![forbid(unsafe_code)]`, `wasm32`-ready, zero I/O).
 pub struct Loader {
     graph: [u8; 32],
     epoch: Epoch,
     max_in_flight: usize,
     next_job_id: u64,
-    shards: Vec<ShardState>,
+    buckets: Vec<BucketState>,
     in_flight: BTreeMap<JobId, (usize, Request)>,
 }
 
 impl Loader {
-    /// Construct a fresh scheduler for `(graph, epoch, shard_count)` allowing at most
-    /// `max_in_flight` concurrent jobs (clamped to `>= 1`).
     #[must_use]
-    pub fn new(graph: [u8; 32], epoch: Epoch, shard_count: usize, max_in_flight: usize) -> Self {
-        Self::with_first_job_id(graph, epoch, shard_count, max_in_flight, 1)
+    pub fn new(graph: [u8; 32], epoch: Epoch, bucket_count: usize, max_in_flight: usize) -> Self {
+        Self::with_first_job_id(graph, epoch, bucket_count, max_in_flight, 1)
     }
 
-    /// Construct a scheduler starting its monotonic [`JobId`] sequence at `first_job_id` so
-    /// hosts that rebind across epochs never reuse an in-flight worker `JobId`.
     #[must_use]
     pub fn with_first_job_id(
         graph: [u8; 32],
         epoch: Epoch,
-        shard_count: usize,
+        bucket_count: usize,
         max_in_flight: usize,
         first_job_id: u64,
     ) -> Self {
@@ -106,7 +108,7 @@ impl Loader {
             epoch,
             max_in_flight: max_in_flight.max(1),
             next_job_id: first_job_id.max(1),
-            shards: vec![ShardState::Idle; shard_count],
+            buckets: vec![BucketState::Idle; bucket_count],
             in_flight: BTreeMap::new(),
         }
     }
@@ -116,7 +118,6 @@ impl Loader {
         self.epoch
     }
 
-    /// Next monotonic raw job identifier to pass into [`Self::with_first_job_id`] on rebind.
     #[must_use]
     pub const fn next_job_id(&self) -> u64 {
         self.next_job_id
@@ -129,82 +130,112 @@ impl Loader {
 
     #[must_use]
     pub fn queued_count(&self) -> usize {
-        self.shards
+        self.buckets
             .iter()
-            .filter(|s| matches!(s, ShardState::Queued { .. }))
+            .filter(|s| matches!(s, BucketState::Queued { .. }))
             .count()
     }
 
-    /// Look up the active [`JobId`] for an in-flight shard ordinal, if any.
     #[must_use]
     pub fn job_for_ordinal(&self, ordinal: usize) -> Option<JobId> {
-        match self.shards.get(ordinal).copied()? {
-            ShardState::InFlight { job, .. } => Some(job),
+        match self.buckets.get(ordinal).copied()? {
+            BucketState::InFlight { job, .. } => Some(job),
             _ => None,
         }
     }
 
-    /// Record that `request` is already resident in `Assets` without scheduling I/O.
     pub fn mark_ready(&mut self, request: Request) {
         if !self.matches(request) {
             return;
         }
         let ord = request.ordinal();
-        if let Some(slot) = self.shards.get_mut(ord) {
-            if let ShardState::InFlight { job, .. } = *slot {
+        if let Some(slot) = self.buckets.get_mut(ord) {
+            if let BucketState::InFlight { job, .. } = *slot {
                 self.in_flight.remove(&job);
             }
-            *slot = ShardState::Ready;
+            *slot = BucketState::Ready;
         }
     }
 
-    /// Record that `request` failed externally without scheduling further retries.
     pub fn mark_failed(&mut self, request: Request, rejected: bool) {
         if !self.matches(request) {
             return;
         }
         let ord = request.ordinal();
-        if let Some(slot) = self.shards.get_mut(ord) {
-            if let ShardState::InFlight { job, .. } = *slot {
+        if let Some(slot) = self.buckets.get_mut(ord) {
+            if let BucketState::InFlight { job, .. } = *slot {
                 self.in_flight.remove(&job);
             }
-            *slot = ShardState::Failed { rejected };
+            *slot = BucketState::Failed { rejected };
         }
     }
 
-    /// Register interest in `requests` at `priority`.
-    ///
-    /// Deduplicates already queued/in-flight/ready/failed shards and promotes priority
-    /// (`Blocking < Prefetch < Speculative`) if a higher-priority caller wants the same shard.
     pub fn want(&mut self, requests: impl IntoIterator<Item = Request>, priority: Priority) {
         for req in requests {
             if !self.matches(req) {
                 continue;
             }
-            let Some(slot) = self.shards.get_mut(req.ordinal()) else {
+            let Some(slot) = self.buckets.get_mut(req.ordinal()) else {
                 continue;
             };
             match slot {
-                ShardState::Idle => {
-                    *slot = ShardState::Queued {
+                BucketState::Idle => {
+                    *slot = BucketState::Queued {
                         request: req,
                         priority,
                         retries: 0,
                     };
                 }
-                ShardState::Queued {
+                BucketState::Queued {
                     priority: existing, ..
                 }
-                | ShardState::InFlight {
+                | BucketState::InFlight {
                     priority: existing, ..
                 } => {
                     if priority < *existing {
                         *existing = priority;
                     }
                 }
-                ShardState::Ready | ShardState::Failed { .. } => {}
+                BucketState::Ready | BucketState::Failed { .. } => {}
             }
         }
+    }
+
+    /// Synchronize active `blocking` and `prefetch` sets: cancels queued requests no longer
+    /// wanted, demotes in-flight abandoned requests to `Speculative` (or `Prefetch`), and
+    /// enqueues/promotes active `blocking` and `prefetch` requests.
+    pub fn sync_wants(&mut self, blocking: &[Request], prefetch: &[Request]) {
+        let blocking_ords: BTreeSet<usize> = blocking
+            .iter()
+            .filter(|&&r| self.matches(r))
+            .map(|r| r.ordinal())
+            .collect();
+        let prefetch_ords: BTreeSet<usize> = prefetch
+            .iter()
+            .filter(|&&r| self.matches(r))
+            .map(|r| r.ordinal())
+            .collect();
+        for (ord, slot) in self.buckets.iter_mut().enumerate() {
+            let desired = if blocking_ords.contains(&ord) {
+                Some(Priority::Blocking)
+            } else if prefetch_ords.contains(&ord) {
+                Some(Priority::Prefetch)
+            } else {
+                None
+            };
+            match slot {
+                BucketState::Queued { priority, .. } => match desired {
+                    Some(p) => *priority = p,
+                    None => *slot = BucketState::Idle,
+                },
+                BucketState::InFlight { priority, .. } => {
+                    *priority = desired.unwrap_or(Priority::Speculative);
+                }
+                _ => {}
+            }
+        }
+        self.want(blocking.iter().copied(), Priority::Blocking);
+        self.want(prefetch.iter().copied(), Priority::Prefetch);
     }
 
     /// Cancel queued (not yet dispatched) requests, returning them to `Idle`.
@@ -213,27 +244,26 @@ impl Loader {
             if !self.matches(req) {
                 continue;
             }
-            if let Some(slot) = self.shards.get_mut(req.ordinal())
-                && matches!(*slot, ShardState::Queued { .. })
+            if let Some(slot) = self.buckets.get_mut(req.ordinal())
+                && matches!(*slot, BucketState::Queued { .. })
             {
-                *slot = ShardState::Idle;
+                *slot = BucketState::Idle;
             }
         }
     }
 
-    /// Lower priority of queued or in-flight requests to `priority` when currently higher
-    /// (for example when an active transition is retargeted or cancelled).
+    /// Lower priority of queued or in-flight requests to `priority` when currently higher.
     pub fn demote(&mut self, requests: impl IntoIterator<Item = Request>, priority: Priority) {
         for req in requests {
             if !self.matches(req) {
                 continue;
             }
-            if let Some(slot) = self.shards.get_mut(req.ordinal()) {
+            if let Some(slot) = self.buckets.get_mut(req.ordinal()) {
                 match slot {
-                    ShardState::Queued {
+                    BucketState::Queued {
                         priority: existing, ..
                     }
-                    | ShardState::InFlight {
+                    | BucketState::InFlight {
                         priority: existing, ..
                     } if *existing < priority => {
                         *existing = priority;
@@ -244,31 +274,29 @@ impl Loader {
         }
     }
 
-    /// Forget previously `Ready` shards (`Ready -> Idle`) so future eviction passes can reload them.
+    /// Forget previously `Ready` buckets (`Ready -> Idle`) after eviction so they can reload.
     pub fn forget(&mut self, requests: impl IntoIterator<Item = Request>) {
         for req in requests {
             if !self.matches(req) {
                 continue;
             }
-            if let Some(slot) = self.shards.get_mut(req.ordinal())
-                && matches!(*slot, ShardState::Ready)
+            if let Some(slot) = self.buckets.get_mut(req.ordinal())
+                && matches!(*slot, BucketState::Ready)
             {
-                *slot = ShardState::Idle;
+                *slot = BucketState::Idle;
             }
         }
     }
 
-    /// Drain up to remaining `max_in_flight` slots into `out`, ordered deterministically by
-    /// `(Priority, ordinal)`. Returns the number of jobs appended to `out`.
     pub fn poll_jobs(&mut self, out: &mut Vec<LoadJob>) -> usize {
         let mut dispatched = 0usize;
         while self.in_flight.len() < self.max_in_flight {
             let next = self
-                .shards
+                .buckets
                 .iter()
                 .enumerate()
                 .filter_map(|(ord, state)| match *state {
-                    ShardState::Queued {
+                    BucketState::Queued {
                         request,
                         priority,
                         retries,
@@ -281,7 +309,7 @@ impl Loader {
             };
             let id = JobId(self.next_job_id);
             self.next_job_id = self.next_job_id.saturating_add(1).max(1);
-            self.shards[ord] = ShardState::InFlight {
+            self.buckets[ord] = BucketState::InFlight {
                 job: id,
                 priority,
                 retries,
@@ -297,28 +325,38 @@ impl Loader {
         dispatched
     }
 
-    /// Record completion of `job`. Stale or unknown jobs return `None`.
-    ///
-    /// Transient failures (`rejected == false`) automatically re-queue up to
-    /// [`MAX_TRANSIENT_RETRIES`] times before terminating as [`CompleteOutcome::Failed`].
+    /// Validate `epoch` AND `job` before applying `outcome` (prevents stale worker completions
+    /// across mounts or retargets from ever mutating the active epoch).
+    pub fn complete_for_epoch(
+        &mut self,
+        epoch: Epoch,
+        job: JobId,
+        outcome: JobOutcome,
+    ) -> Option<CompleteOutcome> {
+        if epoch != self.epoch {
+            return None;
+        }
+        self.complete(job, outcome)
+    }
+
     pub fn complete(&mut self, job: JobId, outcome: JobOutcome) -> Option<CompleteOutcome> {
         let (ord, request) = self.in_flight.remove(&job)?;
-        let slot = self.shards.get_mut(ord)?;
+        let slot = self.buckets.get_mut(ord)?;
         let (priority, retries) = match *slot {
-            ShardState::InFlight {
+            BucketState::InFlight {
                 priority, retries, ..
             } => (priority, retries),
             _ => (Priority::Blocking, MAX_TRANSIENT_RETRIES),
         };
         match outcome {
             JobOutcome::Ready => {
-                *slot = ShardState::Ready;
+                *slot = BucketState::Ready;
                 Some(CompleteOutcome::Ready(request))
             }
             JobOutcome::Failed { rejected } => {
                 if !rejected && retries < MAX_TRANSIENT_RETRIES {
                     let next_attempt = retries + 1;
-                    *slot = ShardState::Queued {
+                    *slot = BucketState::Queued {
                         request,
                         priority,
                         retries: next_attempt,
@@ -328,26 +366,24 @@ impl Loader {
                         attempt: next_attempt,
                     })
                 } else {
-                    *slot = ShardState::Failed { rejected };
+                    *slot = BucketState::Failed { rejected };
                     Some(CompleteOutcome::Failed { request, rejected })
                 }
             }
         }
     }
 
-    /// True if every request in `requests` (belonging to this pack/epoch) is `Ready`.
     #[must_use]
     pub fn ready(&self, requests: &[Request]) -> bool {
         requests.iter().all(|&req| {
             self.matches(req)
                 && self
-                    .shards
+                    .buckets
                     .get(req.ordinal())
-                    .is_some_and(|s| matches!(s, ShardState::Ready))
+                    .is_some_and(|s| matches!(s, BucketState::Ready))
         })
     }
 
-    /// Count `(ready, total)` for `requests`.
     #[must_use]
     pub fn progress(&self, requests: &[Request]) -> (usize, usize) {
         let total = requests.len();
@@ -356,9 +392,9 @@ impl Loader {
             .filter(|&&req| {
                 self.matches(req)
                     && self
-                        .shards
+                        .buckets
                         .get(req.ordinal())
-                        .is_some_and(|s| matches!(s, ShardState::Ready))
+                        .is_some_and(|s| matches!(s, BucketState::Ready))
             })
             .count();
         (ready, total)
@@ -374,9 +410,9 @@ mod tests {
     use super::*;
     use crate::{Identity, Link, Pack, SourcePanorama, Tier, Writer};
 
-    fn make_pack(shard_limit: usize, count: usize) -> Pack {
+    fn make_pack(bucket_limit: usize, count: usize) -> Pack {
         let identity = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
-        let mut writer = Writer::new(identity, shard_limit).expect("writer");
+        let mut writer = Writer::new(identity, bucket_limit).expect("writer");
         for i in 0..count {
             let link = Link::<SourcePanorama>::panorama_file(&format!("panorama/test_{i:03}.txt"))
                 .expect("link");
@@ -387,11 +423,13 @@ mod tests {
                     (state >> 24) as u8
                 })
                 .collect();
-            let payload = SourcePanorama { bytes };
+            let payload = SourcePanorama {
+                bytes: bytes.into(),
+            };
             writer.insert(link, &payload).expect("insert");
         }
         let encoded = writer.finish().expect("finish pack");
-        Pack::open(&encoded.index, identity).expect("open pack")
+        Pack::open(&encoded.manifest, identity).expect("open pack")
     }
 
     #[test]
@@ -454,8 +492,13 @@ mod tests {
         loader.want([reqs[0]], Priority::Blocking);
         let mut jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut jobs), 1);
+        assert!(
+            loader
+                .complete_for_epoch(stale_epoch, jobs[0].id, JobOutcome::Ready)
+                .is_none()
+        );
         let completed = loader
-            .complete(jobs[0].id, JobOutcome::Failed { rejected: true })
+            .complete_for_epoch(epoch, jobs[0].id, JobOutcome::Failed { rejected: true })
             .expect("fail job");
         assert_eq!(
             completed,
@@ -469,33 +512,30 @@ mod tests {
     }
 
     #[test]
-    fn stale_completion_after_epoch_rebind_cannot_poison_new_epoch() {
-        let pack = make_pack(512, 3);
-        let epoch1 = Epoch::new(1);
-        let epoch2 = Epoch::new(2);
-        let reqs1: Vec<Request> = pack.requests(epoch1).collect();
-        let reqs2: Vec<Request> = pack.requests(epoch2).collect();
+    fn sync_wants_cancels_abandoned_queued_work_and_promotes_new_target() {
+        let pack = make_pack(512, 5);
+        let epoch = Epoch::new(3);
+        let reqs: Vec<Request> = pack.requests(epoch).collect();
+        let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 1);
 
-        let mut loader1 = Loader::new(pack.graph(), epoch1, reqs1.len(), 4);
-        loader1.want([reqs1[0]], Priority::Blocking);
-        let mut jobs1 = Vec::new();
-        assert_eq!(loader1.poll_jobs(&mut jobs1), 1);
-        let stale_job_id = jobs1[0].id;
+        // Start loading abandoned plan [0, 1, 2].
+        loader.sync_wants(&[reqs[0], reqs[1], reqs[2]], &[]);
+        let mut jobs = Vec::new();
+        assert_eq!(loader.poll_jobs(&mut jobs), 1);
+        assert_eq!(jobs[0].request, reqs[0]);
+        assert_eq!(loader.queued_count(), 2);
 
-        // Rebind to epoch 2 carrying the monotonic job-id cursor so JobIds never collide.
-        let mut loader2 =
-            Loader::with_first_job_id(pack.graph(), epoch2, reqs2.len(), 4, loader1.next_job_id());
-        loader2.want([reqs2[0]], Priority::Blocking);
-        let mut jobs2 = Vec::new();
-        assert_eq!(loader2.poll_jobs(&mut jobs2), 1);
-        assert_ne!(jobs2[0].id, stale_job_id);
-
-        assert!(loader2.complete(stale_job_id, JobOutcome::Ready).is_none());
-        assert_eq!(loader2.in_flight_count(), 1);
+        // Retarget to [3] Blocking and [1] Prefetch: [2] is cancelled, [1] demoted, [3] queued Blocking.
+        loader.sync_wants(&[reqs[3]], &[reqs[1]]);
+        assert_eq!(loader.queued_count(), 2);
         assert_eq!(
-            loader2.complete(jobs2[0].id, JobOutcome::Ready),
-            Some(CompleteOutcome::Ready(reqs2[0]))
+            loader.complete(jobs[0].id, JobOutcome::Ready),
+            Some(CompleteOutcome::Ready(reqs[0]))
         );
+        let mut next = Vec::new();
+        assert_eq!(loader.poll_jobs(&mut next), 1);
+        assert_eq!(next[0].request, reqs[3]);
+        assert_eq!(next[0].priority, Priority::Blocking);
     }
 
     #[test]
@@ -522,7 +562,6 @@ mod tests {
             assert_eq!(loader.queued_count(), 1);
         }
 
-        // Final attempt fails terminally.
         let mut jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut jobs), 1);
         let final_outcome = loader
@@ -540,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_demote_and_forget_update_shard_states() {
+    fn cancel_demote_and_forget_update_bucket_states() {
         let pack = make_pack(512, 4);
         let epoch = Epoch::new(3);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
@@ -551,7 +590,6 @@ mod tests {
         loader.demote([reqs[1]], Priority::Speculative);
         assert_eq!(loader.queued_count(), 2);
 
-        // reqs[2] stays Blocking so it dispatches ahead of demoted reqs[1].
         let mut jobs = Vec::new();
         assert_eq!(loader.poll_jobs(&mut jobs), 1);
         assert_eq!(jobs[0].request, reqs[2]);
@@ -561,7 +599,6 @@ mod tests {
         );
         assert!(loader.ready(&[reqs[2]]));
 
-        // forget transitions Ready -> Idle so it can be re-requested cleanly.
         loader.forget([reqs[2]]);
         assert!(!loader.ready(&[reqs[2]]));
         loader.want([reqs[2]], Priority::Blocking);

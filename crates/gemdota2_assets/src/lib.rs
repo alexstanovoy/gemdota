@@ -1,11 +1,12 @@
 #![deny(clippy::float_arithmetic)]
-//! Immutable, typed assets for the native and browser clients.
+//! Immutable, typed Pack v13 assets for the native and browser clients.
 //! Offline cooking of installed game data lives in `gemdota2_cooker`.
 #![forbid(unsafe_code)]
+pub mod aligned;
 pub mod appearance;
 mod assets;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-mod cache;
+pub mod cache;
 pub mod deform;
 pub mod descriptor;
 pub mod dota_7029_constants;
@@ -13,7 +14,7 @@ pub mod hud;
 pub mod loader;
 pub mod material;
 pub mod model;
-mod pack;
+pub mod pack;
 mod particle;
 mod schema;
 mod template;
@@ -23,19 +24,20 @@ pub mod world;
 pub use world::World;
 mod wire;
 
+pub use aligned::{AlignedBuf, BulkBytes, BulkSlice, ByteSpan};
 pub use appearance::{
     AnimBindings, Appearance, AttackAnimData, CastAnimData, ModifierTier, Selection,
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-pub use cache::Cache;
+pub use cache::{Cache, CurrentIndex, GcStats};
 pub use descriptor::{
-    AbilityFxParams, AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, HeroScriptMeta, MapAssets,
+    AbilityFxParams, AppearanceBinding, BootDescriptor, HeroScriptMeta, MapAssets, MatchDescriptor,
     NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
     UnitCombatMeta,
 };
 pub use hud::{
-    AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
+    AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, IconArt, KeyBinding,
     KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
 };
 pub use loader::{
@@ -43,11 +45,16 @@ pub use loader::{
 };
 pub use material::Material;
 pub use model::Model;
-pub use pack::{Encoded, Identity, Pack, Request, VERSION as PACK_VERSION, Writer};
+pub use pack::{
+    Abi, Bucket, BucketId, BucketRole, BucketSpec, CLIENT_ABI, Codec, DecodedBundle, EncodedBundle,
+    EncodedStore, FORMAT_VERSION, FrameRow, HeroBuckets, Identity, MapBuckets, Pack,
+    PartitionLayout, Request, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan, UiParticleBucket,
+    UnitBucket, VERSION as PACK_VERSION, Writer,
+};
 pub use particle::ParticleSet;
 pub use schema::{
-    Asset, Compression, Id, Kind, Link, SoundBank, SourceMap, SourceModel, SourcePanorama,
-    SourceParticle, SourceSnapshot, SourceSound, Target, Tier,
+    Asset, Compression, Id, Kind, Link, SCHEMA_SHAPE, SoundBank, SourceMap, SourceModel,
+    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Target, Tier,
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::{Texture, TextureParts};
@@ -60,13 +67,8 @@ pub use world::{
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    #[error("pack schema {0}, expected {version}", version = pack::VERSION)]
-    Version(u16),
-    #[error(
-        "descriptor schema {0}, expected {version}",
-        version = descriptor::DESCRIPTOR_VERSION
-    )]
-    DescriptorVersion(u16),
+    #[error("{}", Abi::mismatch_message(*found, *expected))]
+    Incompatible { found: Abi, expected: Abi },
     #[error("pack identity {found}, expected {expected}")]
     Identity {
         found: Box<Identity>,

@@ -2,8 +2,9 @@
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
     Error, Link, Material, ParticleSet, Result, SourceMap, Texture, Tier,
+    aligned::{AlignedBuf, BulkBuilder, BulkSlice},
     schema::Id,
-    wire::{Reader, Wire, wire},
+    wire::{Reader, Shape, Wire, shape_combine, shape_struct, wire},
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
@@ -72,11 +73,11 @@ wire!(TerrainVertex {
     softness
 });
 
-/// Vertex payload family carried by a cooked `WorldChunk`.
+/// Vertex payload family carried by a cooked `WorldChunk` (zero-copy `AlignedBuf` slices).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldChunkVertices {
-    Static(Vec<StaticVertex>),
-    Terrain(Vec<TerrainVertex>),
+    Static(BulkSlice<StaticVertex>),
+    Terrain(BulkSlice<TerrainVertex>),
 }
 
 impl WorldChunkVertices {
@@ -96,8 +97,29 @@ impl WorldChunkVertices {
     #[must_use]
     pub fn byte_len(&self) -> usize {
         match self {
-            Self::Static(v) => v.len().saturating_mul(size_of::<StaticVertex>()),
-            Self::Terrain(v) => v.len().saturating_mul(size_of::<TerrainVertex>()),
+            Self::Static(v) => v.byte_len(),
+            Self::Terrain(v) => v.byte_len(),
+        }
+    }
+
+    fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        match self {
+            Self::Static(v) => {
+                0_u8.write(meta);
+                v.write_bundle(meta, bulk)
+            }
+            Self::Terrain(v) => {
+                1_u8.write(meta);
+                v.write_bundle(meta, bulk)
+            }
+        }
+    }
+
+    fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        match u8::read(meta)? {
+            0 => Ok(Self::Static(BulkSlice::read_bundle(meta, bulk)?)),
+            1 => Ok(Self::Terrain(BulkSlice::read_bundle(meta, bulk)?)),
+            _ => Err(Error::Invalid("world chunk vertex family")),
         }
     }
 }
@@ -139,7 +161,7 @@ pub struct WorldChunk {
     /// Tight bounding sphere radius in world units (`1..=32767`).
     pub radius: u16,
     pub vertices: WorldChunkVertices,
-    pub indices: Vec<u32>,
+    pub indices: BulkSlice<u32>,
 }
 wire!(WorldChunk {
     priority,
@@ -156,7 +178,30 @@ impl WorldChunk {
     pub fn byte_len(&self) -> usize {
         self.vertices
             .byte_len()
-            .saturating_add(self.indices.len().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.indices.byte_len())
+    }
+
+    pub(crate) fn write_bundle(&self, meta: &mut Vec<u8>, bulk: &mut BulkBuilder) -> Result<()> {
+        self.priority.write(meta);
+        self.material.write(meta);
+        self.tint.write(meta);
+        self.origin_q16.write(meta);
+        self.radius.write(meta);
+        self.vertices.write_bundle(meta, bulk)?;
+        self.indices.write_bundle(meta, bulk)?;
+        Ok(())
+    }
+
+    pub(crate) fn read_bundle(meta: &mut Reader<'_>, bulk: &AlignedBuf) -> Result<Self> {
+        Ok(Self {
+            priority: Wire::read(meta)?,
+            material: Wire::read(meta)?,
+            tint: Wire::read(meta)?,
+            origin_q16: Wire::read(meta)?,
+            radius: Wire::read(meta)?,
+            vertices: WorldChunkVertices::read_bundle(meta, bulk)?,
+            indices: BulkSlice::read_bundle(meta, bulk)?,
+        })
     }
 
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
@@ -893,3 +938,27 @@ impl ZoneShade {
 fn finite(values: &[f32]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
+
+pub(crate) const WORLD_FAMILY_SHAPE: [u8; 32] = shape_combine(
+    "gemdota2.world.v13",
+    &[
+        StaticVertex::SHAPE,
+        TerrainVertex::SHAPE,
+        WorldChunk::SHAPE,
+        StaticPropInstance::SHAPE,
+        StaticPropGroup::SHAPE,
+        WorldCookStats::SHAPE,
+        HeightField::SHAPE,
+        MapFrame::SHAPE,
+        PointLight::SHAPE,
+        FowBlocker::SHAPE,
+        World::SHAPE,
+        WorldLighting::SHAPE,
+        LightZone::SHAPE,
+        ZoneShade::SHAPE,
+        Grass::SHAPE,
+        Emitter::SHAPE,
+        Point::SHAPE,
+        shape_struct("WorldChunkBundle", &["vertices_span", "indices_span"]),
+    ],
+);

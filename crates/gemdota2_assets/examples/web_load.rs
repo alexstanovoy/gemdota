@@ -1,9 +1,8 @@
-//! Thin wasm adapter used only by the loopback load measurement. Identity and
-//! tier are pinned by the host, never inferred from the response.
+//! Thin wasm adapter for Pack v13 CAS store measurement probes.
 #![cfg(target_arch = "wasm32")]
 use gemdota2_assets::{
-    Assets, Epoch, Identity, Request, Tier,
-    web::{Budget, ByteRange, Manifest, WebPack},
+    Assets, Epoch, Pack, Request,
+    web::{Budget, bundle_rel_url, check_bundle_http_headers, check_pack_budget},
 };
 use wasm_bindgen::prelude::*;
 
@@ -11,128 +10,80 @@ type Result<T> = std::result::Result<T, JsError>;
 
 #[wasm_bindgen]
 pub struct Loader {
-    manifest: Manifest,
-    mounted: Option<Mounted>,
-}
-
-struct Mounted {
-    web: WebPack,
+    pack: Pack,
     requests: Vec<Request>,
     assets: Assets,
-}
-
-impl Loader {
-    fn range(&self, ordinal: usize) -> Result<ByteRange> {
-        if ordinal == 0 {
-            return Ok(self.manifest.index());
-        }
-        let mount = self
-            .mounted
-            .as_ref()
-            .ok_or_else(|| JsError::new("index pending"))?;
-        let req = mount
-            .requests
-            .get(ordinal - 1)
-            .ok_or_else(|| JsError::new("unknown request"))?;
-        Ok(mount.web.range(*req)?)
-    }
 }
 
 #[wasm_bindgen]
 impl Loader {
     #[wasm_bindgen(constructor)]
-    pub fn new(pins: &[u8], tier: &str, boot: bool) -> Result<Loader> {
-        let tier = match tier {
-            "bc" => Tier::Bc,
-            "astc" => Tier::Astc,
-            "etc2" => Tier::Etc2,
-            _ => return Err(JsError::new("unknown tier")),
-        };
-        let (cooker, rest) = pins
-            .split_first_chunk()
-            .ok_or_else(|| JsError::new("missing cooker digest"))?;
-        let (install, rest) = rest
-            .split_first_chunk()
-            .ok_or_else(|| JsError::new("missing install digest"))?;
-        let (recipe, bytes) = rest
-            .split_first_chunk()
-            .ok_or_else(|| JsError::new("missing recipe digest"))?;
-        let manifest = Manifest::decode(
-            bytes,
-            Identity::new(*cooker, *install, *recipe, tier),
+    pub fn new(manifest_bytes: &[u8], expected_root_b3: &[u8], boot: bool) -> Result<Loader> {
+        let root: [u8; 32] = expected_root_b3
+            .try_into()
+            .map_err(|_| JsError::new("expected 32-byte root digest"))?;
+        let pack = Pack::open_manifest(manifest_bytes, Some(root), None)?;
+        check_pack_budget(
+            &pack,
             if boot {
                 Budget::FIRST_FRAME
             } else {
                 Budget::MATCH
             },
         )?;
+        let assets = Assets::new(&pack, Epoch::new(1));
+        let requests = pack.requests(assets.epoch()).collect();
         Ok(Loader {
-            manifest,
-            mounted: None,
+            pack,
+            requests,
+            assets,
         })
     }
-    pub fn header(&self, ordinal: usize) -> Result<String> {
-        Ok(self.range(ordinal)?.header())
-    }
-    pub fn check(&self, ordinal: usize, status: u16, range: &str, size: usize) -> Result<()> {
-        Ok(self.range(ordinal)?.check_headers(status, range, size)?)
-    }
-    pub fn receive(
-        &mut self,
-        ordinal: usize,
-        status: u16,
-        range: &str,
-        bytes: &[u8],
-    ) -> Result<()> {
-        if ordinal == 0 {
-            if self.mounted.is_some() {
-                return Err(JsError::new("duplicate index"));
-            }
-            let web = self.manifest.open(status, range, bytes)?;
-            let assets = Assets::new(web.pack(), Epoch::new(1));
-            let requests = web.pack().requests(assets.epoch()).collect();
-            self.mounted = Some(Mounted {
-                web,
-                assets,
-                requests,
-            });
-            return Ok(());
-        }
-        let mount = self
-            .mounted
-            .as_mut()
-            .ok_or_else(|| JsError::new("index pending"))?;
-        let req = mount
+
+    pub fn bundle_url(&self, ordinal: usize) -> Result<String> {
+        let req = self
             .requests
-            .get(ordinal - 1)
-            .ok_or_else(|| JsError::new("unknown request"))?;
-        let completion = mount.web.decode(*req, status, range, bytes)?;
-        mount.assets.publish(completion)?;
+            .get(ordinal)
+            .ok_or_else(|| JsError::new("unknown bundle"))?;
+        Ok(bundle_rel_url(req.digest()))
+    }
+
+    pub fn check(&self, ordinal: usize, status: u16, content_length: usize) -> Result<()> {
+        let req = self
+            .requests
+            .get(ordinal)
+            .ok_or_else(|| JsError::new("unknown bundle"))?;
+        Ok(check_bundle_http_headers(*req, status, content_length)?)
+    }
+
+    pub fn receive(&mut self, ordinal: usize, status: u16, bytes: &[u8]) -> Result<()> {
+        let req = self
+            .requests
+            .get(ordinal)
+            .ok_or_else(|| JsError::new("unknown bundle"))?;
+        check_bundle_http_headers(*req, status, bytes.len())?;
+        let completion = self.pack.decode(*req, bytes)?;
+        self.assets.publish(completion)?;
         Ok(())
     }
 
-    pub fn shards(&self) -> usize {
-        self.mounted.as_ref().map_or(0, |s| s.requests.len())
+    pub fn bundles(&self) -> usize {
+        self.requests.len()
     }
+
     pub fn ready(&self) -> Result<usize> {
-        let mount = self
-            .mounted
-            .as_ref()
-            .ok_or_else(|| JsError::new("index pending"))?;
-        let counts = mount.assets.census();
+        let counts = self.assets.census();
         if counts.pending != 0 {
             return Err(JsError::new("pending assets"));
         }
         Ok(counts.ready)
     }
+
     pub fn missing(&self) -> usize {
-        self.mounted
-            .as_ref()
-            .map_or(0, |s| s.assets.census().missing)
+        self.assets.census().missing
     }
+
     pub fn resident(&self) -> u64 {
-        self.mounted
-            .as_ref()
-            .map_or(0, |s| s.assets.census().resident_bytes)
+        self.assets.census().resident_bytes
     }
 }

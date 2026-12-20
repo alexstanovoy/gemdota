@@ -27,12 +27,12 @@ fn missing_texture_removes_the_surface_and_counts_once() {
     let mut writer = make();
     writer.missing(link).unwrap();
     let encoded = writer.finish().unwrap();
-    let pack = Pack::open(&encoded.index, identity).unwrap();
+    let pack = Pack::open(&encoded.manifest, identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
     let key = pack.key(key).unwrap();
     let request = pack.request(key, assets.epoch()).unwrap();
     assets
-        .publish(pack.decode(request, &encoded.shards[0]).unwrap())
+        .publish(pack.decode(request, &encoded.bundles[0].bytes).unwrap())
         .unwrap();
     assert!(matches!(assets.get(key), AssetState::Ready(_)));
     assert!(matches!(

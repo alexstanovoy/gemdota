@@ -1,6 +1,7 @@
 #![cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 use gemdota2_assets::{
-    AssetState, Assets, Cache, Epoch, Error, Identity, Link, SourceSound, Tier, Writer,
+    AssetState, Assets, BootDescriptor, Cache, CurrentIndex, Epoch, Error, Identity, Link,
+    SourceSound, Tier, Writer,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -9,138 +10,110 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(case: &str) -> Self {
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("assets-{case}-{}", std::process::id()));
-        fs::create_dir(&path).unwrap();
+            .join(format!("assets-v13-{case}-{}", std::process::id()));
+        drop(fs::remove_dir_all(&path));
+        fs::create_dir_all(&path).unwrap();
         Self(path)
     }
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        drop(fs::remove_dir_all(&self.0));
     }
 }
 
 #[test]
-fn cache_cannot_publish_partial_or_mixed_data_and_repairs_a_corrupt_shard() {
-    let root = Scratch::new("cache");
+fn cas_store_publishes_atomically_rejects_corrupt_blobs_and_gcs_unreferenced() {
+    let root = Scratch::new("cas_store");
     let cache = Cache::new(&root.0);
-    let id = Identity::new([9; 32], [1; 32], [2; 32], Tier::Bc);
-    assert!(cache.open(id).unwrap().is_none());
-    let mut writer = Writer::new(id, 8).unwrap();
-    let a = Link::from_digest([1; 16]);
-    let b = Link::from_digest([2; 16]);
-    writer
+    let id_a = Identity::new([9; 32], [1; 32], [2; 32], Tier::Bc);
+    let id_b = Identity::new([9; 32], [1; 32], [3; 32], Tier::Bc);
+
+    let a = Link::<SourceSound>::from_digest([1; 16]);
+    let b = Link::<SourceSound>::from_digest([2; 16]);
+    let boot_link = Link::<BootDescriptor>::boot_descriptor();
+
+    let mut writer_a = Writer::new(id_a, 64).unwrap();
+    writer_a
         .insert(
             a,
             &SourceSound {
-                bytes: vec![1, 2, 3, 4],
+                bytes: vec![1, 2, 3, 4].into(),
             },
         )
         .unwrap();
-    writer
+    writer_a
+        .insert(boot_link, &BootDescriptor::default())
+        .unwrap();
+    let mut encoded_a = writer_a.finish().unwrap();
+
+    // Corrupted bundle digest fails store_encoded before publishing current.json.
+    encoded_a.bundles[0].bytes[0] ^= 0xff;
+    assert!(matches!(
+        cache.store_encoded(&encoded_a),
+        Err(Error::Invalid("bundle digest"))
+    ));
+    assert!(!cache.current_path().exists());
+
+    // Restore and store cleanly.
+    encoded_a.bundles[0].bytes[0] ^= 0xff;
+    let pack_a = cache.store_encoded(&encoded_a).unwrap();
+    assert!(cache.current_path().is_file());
+    assert!(cache.manifest_path(encoded_a.root_b3).is_file());
+
+    let reopened = cache.open_current().unwrap();
+    assert_eq!(reopened.graph(), pack_a.graph());
+    let mut assets = Assets::new(&reopened, Epoch::new(1));
+    let key_a = reopened.key(a).unwrap();
+    let req_a = reopened.request(key_a, assets.epoch()).unwrap();
+
+    // Corrupt blob on disk fails verification cleanly; re-storing repairs it.
+    let blob_path = cache.bundle_path(req_a);
+    let orig = fs::read(&blob_path).unwrap();
+    let mut corrupt = orig.clone();
+    corrupt[0] ^= 0x55;
+    fs::write(&blob_path, &corrupt).unwrap();
+    assert!(matches!(
+        cache.load(&reopened, req_a),
+        Err(Error::Invalid("bundle digest"))
+    ));
+    cache.store_encoded(&encoded_a).unwrap();
+    assets
+        .publish(cache.load(&reopened, req_a).unwrap())
+        .unwrap();
+    let AssetState::Ready(sound) = assets.get(key_a) else {
+        panic!("sound missing");
+    };
+    assert_eq!(sound.bytes, [1, 2, 3, 4]);
+
+    // Publish second revision and GC old root & unreferenced blobs.
+    let mut writer_b = Writer::new(id_b, 64).unwrap();
+    writer_b
         .insert(
             b,
             &SourceSound {
-                bytes: vec![5, 6, 7, 8],
+                bytes: vec![5, 6, 7, 8, 9].into(),
             },
         )
         .unwrap();
-    let mut bytes = writer.finish().unwrap();
-    bytes.shards.swap(0, 1);
-    assert!(matches!(
-        cache.store(id, &bytes),
-        Err(Error::Invalid("shard size or digest"))
-    ));
-    assert!(cache.open(id).unwrap().is_none());
-    bytes.shards.swap(0, 1);
-    let pack = cache.store(id, &bytes).unwrap();
-    assert!(
-        cache
-            .open(Identity::new([9; 32], [1; 32], [2; 32], Tier::Astc))
-            .unwrap()
-            .is_none()
-    );
-    let mut assets = Assets::new(&pack, Epoch::new(1));
-    let key = pack.key(b).unwrap();
-    let req = pack.request(key, assets.epoch()).unwrap();
-    let path = cache.shard_path(req);
-    fs::write(&path, [1; 8]).unwrap();
-    assert!(matches!(
-        cache.load(&pack, req),
-        Err(Error::Invalid("shard size or digest"))
-    ));
-    cache.store(id, &bytes).unwrap();
-    let reopened = cache.open(id).unwrap().unwrap();
-    assets.publish(cache.load(&reopened, req).unwrap()).unwrap();
-    let AssetState::Ready(sound) = assets.get(key) else {
-        panic!("sound missing")
-    };
-    assert_eq!(sound.bytes, [5, 6, 7, 8]);
-    fs::write(cache.index_path(id), [0; 128]).unwrap();
-    assert!(matches!(cache.open(id), Err(Error::Invalid("pack magic"))));
+    let encoded_b = writer_b.finish().unwrap();
+    cache.store_encoded(&encoded_b).unwrap();
+    assert!(cache.verify_root(encoded_b.root_b3).is_ok());
+
+    let gc = cache.gc(&[]).unwrap();
+    assert_eq!(gc.kept_roots, 1);
+    assert_eq!(gc.removed_roots, 1);
+    assert!(gc.removed_blobs >= 1);
+    assert!(cache.verify_root(encoded_b.root_b3).is_ok());
 }
 
 #[test]
-fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
-    use gemdota2_assets::{AbilitySpecials, DefaultKeymap, Descriptor, HudArt, ShopCatalog};
-    let root = Scratch::new("descriptor");
-    let cache = Cache::new(&root.0);
-    let id = Identity::new([9; 32], [5; 32], [6; 32], Tier::Bc);
-    let mut writer = Writer::new(id, 64).unwrap();
-    let link = Link::from_digest([9; 16]);
-    writer
-        .insert(
-            link,
-            &SourceSound {
-                bytes: vec![1, 2, 3, 4],
-            },
-        )
-        .unwrap();
-    let encoded = writer.finish().unwrap();
-    let pack = cache.store(id, &encoded).unwrap();
-    let desc = Descriptor {
-        identity: id,
-        graph: pack.graph(),
-        primary_map_id: 0,
-        maps: Vec::new(),
-        hud_layouts: vec!["panorama/layout/hud/dota_hud_main.vxml_c".into()],
-        hud_layout_manifest: vec![gemdota2_assets::NamedPath {
-            name: "DOTAHud".into(),
-            path: "panorama/layout/hud/dota_hud_main.vxml_c".into(),
-        }],
-        fonts: vec!["panorama/fonts/radiance-regular.otf".into()],
-        locales: vec!["resource/localization/dota_english.txt".into()],
-        hud_art: HudArt::default(),
-        shop_catalog: ShopCatalog::default(),
-        default_keymap: DefaultKeymap::default(),
-        ability_specials: AbilitySpecials::default(),
-        sound_bank: None,
-        hero_meta: vec![],
-        ability_particles: vec![],
-        ability_fx_params: vec![],
-        appearances: vec![],
-        unit_combat_meta: vec![],
-        default_portrait: None,
-        scene_worlds: vec![],
-        ui_particles: vec![],
-        selection_particles: vec![],
-    };
-    cache.store_descriptor(&desc).unwrap();
-    let (loaded, reopened) = cache.open_descriptor().unwrap();
-    assert_eq!(loaded, desc);
-    assert_eq!(reopened.graph(), pack.graph());
-
-    // Tampered descriptor digest must fail.
-    let mut tampered = desc.encode();
-    tampered[20] ^= 0xff;
-    assert!(matches!(
-        Descriptor::decode(&tampered),
-        Err(Error::Invalid("descriptor digest"))
-    ));
-
-    // Wrong graph binding must fail as Stale.
-    let mut stale = desc;
-    stale.graph[0] ^= 0xff;
-    cache.store_descriptor(&stale).unwrap();
-    assert!(matches!(cache.open_descriptor(), Err(Error::Stale)));
+fn current_json_rejects_incompatible_schema_immediately() {
+    let bad = r#"{"format": 13, "schema": 12, "shape": "0000000000000000000000000000000000000000000000000000000000000000", "roots": {}}"#;
+    let err = CurrentIndex::from_json(bad).unwrap_err();
+    assert!(matches!(err, Error::Incompatible { .. }));
+    assert_eq!(
+        err.to_string(),
+        "pack schema 12 ≠ client 13 — run gemdota2_cooker cook"
+    );
 }

@@ -1,33 +1,159 @@
-//! Versioned directory followed by separately fetched, content-addressed shards.
-//! Ranges are implicit. Records consume each shard in order, without gaps.
+//! Pack v13 unified Content-Addressed Store (`store/`) manifest (`.gd2m`), logical
+//! buckets, cooked screen plans, direct lookup tables, and bundle decoding.
+pub mod bundle;
 #[cfg(test)]
 mod tests;
 mod writer;
-pub use writer::{Encoded, Writer};
 
-use std::fmt;
-use std::ops::Range;
-
-use miniz_oxide::inflate::{
-    TINFLStatus,
-    core::{
-        DecompressorOxide, decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
-    },
+pub use bundle::{
+    BUNDLE_MAGIC, DecodedBundle, FrameRow, bundle_raw_digest, compress_frame_lz4,
+    decode_bundle_wire, decompress_frame, encode_bundle, pack_decoded_bundle_flat,
+    transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
 };
+pub use writer::{BucketSpec, EncodedBundle, EncodedStore, PartitionLayout, Writer};
+
+use std::{collections::BTreeSet, fmt, ops::Range};
 
 use crate::{
-    Asset, AssetKey, Completion, Epoch, Error, Link, Result, Tier,
+    Asset, AssetKey, BootDescriptor, Completion, Epoch, Error, Link, MatchDescriptor, Result,
+    SCHEMA_SHAPE, TemplateId, Tier,
     schema::{Id, Page},
-    wire::{Reader, Wire, tags, wire},
+    wire::{Reader, Shape, Wire, shape_combine, tags, wire},
 };
 
-const MAGIC: &[u8; 8] = b"GD2PACK\0";
-pub const VERSION: u16 = 12;
-pub const MAX_INDEX: usize = 32 << 20;
-const MAX_ENTRIES: usize = 1 << 18;
-const MAX_SHARD: usize = 64 << 20;
-const MAX_TOTAL: u64 = 4 << 30;
-const MAX_BATCH: usize = 4096;
+pub const MANIFEST_MAGIC: &[u8; 8] = b"GD2MANI\0";
+const LEGACY_PACK_MAGIC: &[u8; 8] = b"GD2PACK\0";
+pub const FORMAT_VERSION: u16 = 13;
+pub const SCHEMA_VERSION: u32 = 13;
+pub const VERSION: u16 = FORMAT_VERSION;
+
+pub const MAX_MANIFEST: usize = 4 << 20;
+pub const MAX_MANIFEST_RAW: usize = 16 << 20;
+pub const MAX_BUNDLE_STORED: usize = 96 << 20;
+pub const MAX_BUNDLE_RAW: usize = 192 << 20;
+pub const MAX_FRAME_RAW: usize = 64 << 20;
+pub const MAX_ENTRIES: usize = 262_144;
+pub const MAX_BUCKETS: usize = 16_384;
+pub const MAX_FRAMES_PER_BUNDLE: usize = 8_192;
+pub const MAX_FRAME_EXPANSION_RATIO: u64 = 1024;
+pub const MAX_ZSTD_WINDOW: u64 = 8 << 20;
+pub const MAX_TOTAL_RAW: u64 = 4 << 30;
+
+/// Pack container + wire payload ABI checked immediately at manifest open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Abi {
+    pub format: u16,
+    pub schema: u32,
+    pub shape: [u8; 32],
+}
+
+/// Active client Pack v13 ABI.
+pub const CLIENT_ABI: Abi = Abi {
+    format: FORMAT_VERSION,
+    schema: SCHEMA_VERSION,
+    shape: SCHEMA_SHAPE,
+};
+
+impl Abi {
+    /// Human-readable diagnostic formatted on mismatch.
+    #[must_use]
+    pub fn mismatch_message(found: Self, expected: Self) -> String {
+        if found.schema != expected.schema {
+            format!(
+                "pack schema {} ≠ client {} — run gemdota2_cooker cook",
+                found.schema, expected.schema
+            )
+        } else if found.format != expected.format {
+            format!(
+                "pack format {} ≠ client {} (schema {}) — run gemdota2_cooker cook",
+                found.format, expected.format, expected.schema
+            )
+        } else {
+            format!(
+                "pack schema {} shape mismatch ≠ client {} — run gemdota2_cooker cook",
+                found.schema, expected.schema
+            )
+        }
+    }
+}
+
+tags! {
+    pub enum Codec {
+        Raw = 0,
+        Lz4 = 1,
+        Zstd = 2,
+    }
+}
+
+impl Codec {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Lz4 => "lz4",
+            Self::Zstd => "zstd",
+        }
+    }
+}
+
+tags! {
+    pub enum BucketRole {
+        Boot = 0,
+        Menu = 1,
+        Settings = 2,
+        HudIcons = 3,
+        FontsFallback = 4,
+        MatchCore = 5,
+        MapCommon = 6,
+        MapDemo = 7,
+        MapDota = 8,
+        UnitsLane = 9,
+        UnitsNeutrals = 10,
+        UnitsRoshan = 11,
+        UnitsCommon = 12,
+        UnitsExtras = 13,
+        Hero = 14,
+        Scene = 15,
+        UiParticle = 16,
+        UiExtras = 17,
+    }
+}
+
+tags! {
+    pub enum Screen {
+        Boot = 0,
+        Menu = 1,
+        Settings = 2,
+        Heroes = 3,
+        HudIcons = 4,
+        Selection = 5,
+        MatchCore = 6,
+        FallbackFonts = 7,
+        UiExtras = 8,
+    }
+}
+
+/// Zero-based logical bucket identifier inside a mounted [`Pack`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BucketId(pub u16);
+impl Wire for BucketId {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> crate::wire::Result<Self> {
+        Ok(Self(u16::read(input)?))
+    }
+}
+impl Shape for BucketId {
+    const SHAPE: [u8; 32] = crate::wire::shape_struct("BucketId", &["0"]);
+}
+
+impl BucketId {
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -44,9 +170,6 @@ wire!(Identity {
 });
 
 impl Identity {
-    /// Construct a pack identity from the cooker source/toolchain fingerprint,
-    /// installed archive digest, recipe digest (requested roots, quality settings,
-    /// and extra inputs), and target texture tier.
     pub const fn new(cooker: [u8; 32], install: [u8; 32], recipe: [u8; 32], tier: Tier) -> Self {
         Self {
             cooker,
@@ -67,145 +190,425 @@ impl Identity {
     }
 
     pub fn digest(self) -> [u8; 32] {
-        let mut bytes = VERSION.to_le_bytes().to_vec();
+        let mut bytes = FORMAT_VERSION.to_le_bytes().to_vec();
+        SCHEMA_VERSION.write(&mut bytes);
+        bytes.extend_from_slice(&SCHEMA_SHAPE);
         self.write(&mut bytes);
         *blake3::hash(&bytes).as_bytes()
     }
 }
+
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}/{}", self.tier, blake3::Hash::from(self.digest()))
     }
 }
 
-tags!(
-    enum Codec {
-        Raw = 0,
-        Deflate = 1,
-    }
-);
-
-struct Location {
-    shard: u32,
-    codec: Codec,
-    stored: u32,
-    raw: u32,
+/// Logical bucket descriptor stored inside `.gd2m`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bucket {
+    pub role: BucketRole,
+    pub name: String,
+    pub deps: Vec<BucketId>,
+    pub codec: Codec,
+    pub bundle_b3: [u8; 32],
+    pub stored_len: u32,
+    pub raw_len: u32,
+    pub raw_digest: [u8; 32],
+    /// Contiguous primary entry slot range `[slot_start..slot_end)` owned by this bucket.
+    pub slot_start: u32,
+    pub slot_end: u32,
+    /// Optional small (`< 1 MiB`) shared entry slots duplicated into this bundle so
+    /// loading a single hero never drags in unrelated bundles (runtime deduplicates by `Id`).
+    pub extra_slots: Vec<u32>,
 }
-wire!(Location {
-    shard,
+wire!(Bucket {
+    role,
+    name,
+    deps,
     codec,
-    stored,
-    raw
+    bundle_b3,
+    stored_len,
+    raw_len,
+    raw_digest,
+    slot_start,
+    slot_end,
+    extra_slots
 });
 
-impl Location {
-    fn check(&self) -> Result<()> {
-        if self.raw == 0 || self.stored == 0 || self.raw as usize > MAX_SHARD {
-            return Err(Error::Limit("entry size"));
-        }
-        let valid = match self.codec {
-            Codec::Raw => self.stored == self.raw,
-            Codec::Deflate => {
-                self.stored < self.raw
-                    && u64::from(self.raw) <= (u64::from(self.stored) * 512).max(4096)
-            }
-        };
-        if !valid {
-            return Err(Error::Invalid("codec sizes"));
-        }
-        Ok(())
+impl Bucket {
+    #[must_use]
+    pub const fn slots(&self) -> Range<usize> {
+        (self.slot_start as usize)..(self.slot_end as usize)
     }
 
-    fn unpack<'a>(&self, data: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<&'a [u8]> {
-        if self.codec == Codec::Raw {
-            return Ok(data);
-        }
-        scratch.resize(self.raw as usize, 0);
-        let (status, consumed, written) = decompress(
-            &mut DecompressorOxide::new(),
-            data,
-            scratch,
-            0,
-            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
-        );
-        if status != TINFLStatus::Done || consumed != data.len() || written != scratch.len() {
-            return Err(Error::Invalid("DEFLATE stream extent"));
-        }
-        Ok(scratch)
+    #[must_use]
+    pub fn bundle_hex(&self) -> String {
+        blake3::Hash::from(self.bundle_b3).to_hex().to_string()
     }
 }
 
-struct Entry {
-    id: Id,
-    refs: Vec<Id>,
-    location: Option<Location>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) id: Id,
+    pub(crate) refs: Vec<Id>,
+    pub(crate) bucket: Option<BucketId>,
 }
-wire!(Entry { id, refs, location });
+wire!(Entry { id, refs, bucket });
 
-struct Shard {
-    len: u32,
-    digest: [u8; 32],
+/// Cooked screen-level bucket plan embedded in `.gd2m`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenPlan {
+    pub screen: Screen,
+    pub buckets: Vec<BucketId>,
 }
-wire!(Shard { len, digest });
+wire!(ScreenPlan { screen, buckets });
 
-/// Verified metadata only. Sharing this with a worker does not retain any payloads.
+/// Direct lookup entry mapping a `HeroId.0` to its logical bucket(s).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeroBuckets {
+    pub hero_id: u16,
+    pub buckets: Vec<BucketId>,
+}
+wire!(HeroBuckets { hero_id, buckets });
+
+/// Direct lookup entry mapping a unit `TemplateId` to its logical bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitBucket {
+    pub template: TemplateId,
+    pub bucket: BucketId,
+}
+wire!(UnitBucket { template, bucket });
+
+/// Direct lookup entry mapping a `<DOTAScenePanel>` normalized map stem to its bucket(s).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneBuckets {
+    pub name: String,
+    pub buckets: Vec<BucketId>,
+}
+wire!(SceneBuckets { name, buckets });
+
+/// Direct lookup entry mapping a `<DOTAParticleScenePanel>` normalized path to its bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiParticleBucket {
+    pub path: String,
+    pub bucket: BucketId,
+}
+wire!(UiParticleBucket { path, bucket });
+
+/// Direct lookup entry mapping a `MapId.0` to its complete closed map + map-unit bucket set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapBuckets {
+    pub map_id: u16,
+    pub buckets: Vec<BucketId>,
+}
+wire!(MapBuckets { map_id, buckets });
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ManifestBody {
+    pub(crate) identity: Identity,
+    pub(crate) buckets: Vec<Bucket>,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) by_id: Vec<u32>,
+    pub(crate) plans: Vec<ScreenPlan>,
+    pub(crate) heroes: Vec<HeroBuckets>,
+    pub(crate) units: Vec<UnitBucket>,
+    pub(crate) scenes: Vec<SceneBuckets>,
+    pub(crate) ui_particles: Vec<UiParticleBucket>,
+    pub(crate) maps: Vec<MapBuckets>,
+    pub(crate) boot_descriptor: Option<Link<BootDescriptor>>,
+    pub(crate) match_descriptor: Option<Link<MatchDescriptor>>,
+}
+wire!(ManifestBody {
+    identity,
+    buckets,
+    entries,
+    by_id,
+    plans,
+    heroes,
+    units,
+    scenes,
+    ui_particles,
+    maps,
+    boot_descriptor,
+    match_descriptor,
+});
+
+pub(crate) const PACK_CONTAINER_SHAPE: [u8; 32] = shape_combine(
+    "gemdota2.pack.v13",
+    &[
+        Codec::SHAPE,
+        BucketRole::SHAPE,
+        Screen::SHAPE,
+        BucketId::SHAPE,
+        Identity::SHAPE,
+        FrameRow::SHAPE,
+        Bucket::SHAPE,
+        Entry::SHAPE,
+        ScreenPlan::SHAPE,
+        HeroBuckets::SHAPE,
+        UnitBucket::SHAPE,
+        SceneBuckets::SHAPE,
+        UiParticleBucket::SHAPE,
+        MapBuckets::SHAPE,
+        ManifestBody::SHAPE,
+    ],
+);
+
+/// Verified Pack v13 manifest (`.gd2m`) metadata. Sharing `Arc<Pack>` across workers
+/// retains zero asset payloads.
 pub struct Pack {
     pub(crate) graph: [u8; 32],
+    abi: Abi,
     identity: Identity,
+    buckets: Vec<Bucket>,
     entries: Vec<Entry>,
-    shards: Vec<Shard>,
-    ranges: Vec<Range<usize>>,
+    by_id: Vec<u32>,
+    plans: Vec<ScreenPlan>,
+    heroes: Vec<HeroBuckets>,
+    units: Vec<UnitBucket>,
+    scenes: Vec<SceneBuckets>,
+    ui_particles: Vec<UiParticleBucket>,
+    maps: Vec<MapBuckets>,
+    boot_descriptor: Option<Link<BootDescriptor>>,
+    match_descriptor: Option<Link<MatchDescriptor>>,
     raw_bytes: u64,
+    stored_bytes: u64,
 }
 
 impl Pack {
-    pub fn open(index: &[u8], expected: Identity) -> Result<Self> {
-        if index.len() > MAX_INDEX {
-            return Err(Error::Limit("pack index"));
+    /// Open and validate a Pack v13 `.gd2m` manifest.
+    ///
+    /// Fails immediately with [`Error::Incompatible`] if format, schema, or `SCHEMA_SHAPE`
+    /// disagrees with [`CLIENT_ABI`]. If `expected_root` is `Some`, verifies full BLAKE3 of
+    /// `bytes` against it; if `expected_identity` is `Some`, verifies exact [`Identity`].
+    pub fn open_manifest(
+        bytes: &[u8],
+        expected_root: Option<[u8; 32]>,
+        expected_identity: Option<Identity>,
+    ) -> Result<Self> {
+        if bytes.len() > MAX_MANIFEST {
+            return Err(Error::Limit("pack manifest"));
         }
-        let (body, digest) = index
-            .split_last_chunk::<32>()
-            .ok_or(Error::Invalid("index header"))?;
-        let mut reader = Reader::new(body, MAX_INDEX * 3);
-        if reader.take(8)? != MAGIC {
-            return Err(Error::Invalid("pack magic"));
+        if bytes.len() < 10 {
+            return Err(Error::Invalid("manifest header"));
         }
-        let version = u16::read(&mut reader)?;
-        if version != VERSION {
-            return Err(Error::Version(version));
-        }
-        if blake3::hash(body).as_bytes() != digest {
-            return Err(Error::Invalid("index digest"));
-        }
-        let identity = Identity::read(&mut reader)?;
-        if identity != expected {
-            return Err(Error::Identity {
-                expected: Box::new(expected),
-                found: Box::new(identity),
+        // Explicitly report legacy v12 packs with an actionable incompatibility error.
+        if &bytes[..8] == LEGACY_PACK_MAGIC {
+            let legacy_ver = u16::from_le_bytes(bytes[8..10].try_into().expect("2 bytes"));
+            return Err(Error::Incompatible {
+                found: Abi {
+                    format: legacy_ver,
+                    schema: u32::from(legacy_ver),
+                    shape: [0; 32],
+                },
+                expected: CLIENT_ABI,
             });
         }
-        let entries = read_table(&mut reader)?;
-        let shards = read_table(&mut reader)?;
+        if bytes.len() < 56 + 32 {
+            return Err(Error::Invalid("manifest header"));
+        }
+        if &bytes[..8] != MANIFEST_MAGIC {
+            return Err(Error::Invalid("manifest magic"));
+        }
+        let format = u16::from_le_bytes(bytes[8..10].try_into().expect("2 bytes"));
+        let schema = u32::from_le_bytes(bytes[10..14].try_into().expect("4 bytes"));
+        let mut shape = [0_u8; 32];
+        shape.copy_from_slice(&bytes[14..46]);
+        let found = Abi {
+            format,
+            schema,
+            shape,
+        };
+        if found != CLIENT_ABI {
+            return Err(Error::Incompatible {
+                found,
+                expected: CLIENT_ABI,
+            });
+        }
+        let root_b3 = *blake3::hash(bytes).as_bytes();
+        if let Some(expected) = expected_root
+            && root_b3 != expected
+        {
+            return Err(Error::Invalid("manifest digest"));
+        }
+        let payload_end = bytes.len() - 32;
+        if blake3::hash(&bytes[..payload_end]).as_bytes() != &bytes[payload_end..] {
+            return Err(Error::Invalid("manifest digest"));
+        }
+        let mut hdr = Reader::new(&bytes[46..56], 0);
+        let tier = Tier::read(&mut hdr)?;
+        let body_codec = Codec::read(&mut hdr)?;
+        let body_stored = u32::read(&mut hdr)? as usize;
+        let body_raw = u32::read(&mut hdr)? as usize;
+        hdr.end()?;
+
+        if body_stored != payload_end - 56 {
+            return Err(Error::Invalid("manifest body length"));
+        }
+        if body_raw == 0 || body_raw > MAX_MANIFEST_RAW {
+            return Err(Error::Limit("manifest raw bytes"));
+        }
+        FrameRow {
+            codec: body_codec,
+            stored: body_stored as u32,
+            raw: body_raw as u32,
+        }
+        .validate()?;
+
+        let mut decoded = vec![0_u8; body_raw];
+        bundle::decompress_frame(body_codec, &bytes[56..payload_end], &mut decoded)?;
+
+        let mut reader = Reader::new(&decoded, MAX_MANIFEST_RAW * 3);
+        let body = ManifestBody::read(&mut reader)?;
         reader.end()?;
+
+        if body.identity.tier != tier {
+            return Err(Error::Invalid("manifest tier mismatch"));
+        }
+        if let Some(expected) = expected_identity
+            && body.identity != expected
+        {
+            return Err(Error::Identity {
+                found: Box::new(body.identity),
+                expected: Box::new(expected),
+            });
+        }
         let mut pack = Self {
-            graph: *digest,
-            identity,
-            entries,
-            shards,
-            ranges: Vec::new(),
+            graph: root_b3,
+            abi: found,
+            identity: body.identity,
+            buckets: body.buckets,
+            entries: body.entries,
+            by_id: body.by_id,
+            plans: body.plans,
+            heroes: body.heroes,
+            units: body.units,
+            scenes: body.scenes,
+            ui_particles: body.ui_particles,
+            maps: body.maps,
+            boot_descriptor: body.boot_descriptor,
+            match_descriptor: body.match_descriptor,
             raw_bytes: 0,
+            stored_bytes: 0,
         };
         pack.validate()?;
         Ok(pack)
     }
 
+    /// Convenience wrapper verifying an exact expected [`Identity`].
+    pub fn open(bytes: &[u8], expected: Identity) -> Result<Self> {
+        Self::open_manifest(bytes, None, Some(expected))
+    }
+
     fn validate(&mut self) -> Result<()> {
-        if !self.entries.windows(2).all(|pair| pair[0].id < pair[1].id) {
-            return Err(Error::Invalid("index order"));
+        if self.entries.len() > MAX_ENTRIES {
+            return Err(Error::Limit("entries"));
         }
+        if self.buckets.len() > MAX_BUCKETS {
+            return Err(Error::Limit("buckets"));
+        }
+        if self.by_id.len() != self.entries.len() {
+            return Err(Error::Invalid("by_id table length"));
+        }
+        // Validate `by_id` is a strict permutation sorted by `entries[slot].id`.
+        let mut seen_slot = vec![false; self.entries.len()];
+        let mut prev_id: Option<Id> = None;
+        for &slot_u32 in &self.by_id {
+            let slot = slot_u32 as usize;
+            let entry = self
+                .entries
+                .get(slot)
+                .ok_or(Error::Invalid("by_id slot bounds"))?;
+            if seen_slot[slot] {
+                return Err(Error::Invalid("duplicate by_id slot"));
+            }
+            seen_slot[slot] = true;
+            if prev_id.is_some_and(|p| p >= entry.id) {
+                return Err(Error::Invalid("by_id sort order"));
+            }
+            prev_id = Some(entry.id);
+        }
+
+        // Validate contiguous bucket slot ranges, bucket deps, sizes, and entry membership.
+        let mut cursor = 0usize;
+        let bucket_count = self.buckets.len();
+        for (ord, bucket) in self.buckets.iter().enumerate() {
+            if bucket.name.is_empty()
+                || bucket.name.len() > 128
+                || bucket.name.chars().any(char::is_control)
+            {
+                return Err(Error::Invalid("bucket name"));
+            }
+            if bucket.stored_len == 0
+                || bucket.stored_len as usize > MAX_BUNDLE_STORED
+                || bucket.raw_len as usize > MAX_BUNDLE_RAW
+            {
+                return Err(Error::Limit("bucket size"));
+            }
+            let start = bucket.slot_start as usize;
+            let end = bucket.slot_end as usize;
+            if start != cursor || end < start || end > self.entries.len() {
+                return Err(Error::Invalid("discontiguous bucket slots"));
+            }
+            if start == end && bucket.extra_slots.is_empty() {
+                return Err(Error::Invalid("empty bucket"));
+            }
+            let expected_bid = BucketId(ord as u16);
+            for entry in &self.entries[start..end] {
+                if entry.bucket != Some(expected_bid) {
+                    return Err(Error::Invalid("entry bucket assignment"));
+                }
+            }
+            if !self.entries[start..end]
+                .windows(2)
+                .all(|pair| pair[0].id < pair[1].id)
+            {
+                return Err(Error::Invalid("bucket entry order"));
+            }
+            for &extra in &bucket.extra_slots {
+                let s = extra as usize;
+                let entry = self
+                    .entries
+                    .get(s)
+                    .ok_or(Error::Invalid("extra slot bounds"))?;
+                if entry.bucket.is_none() || (start..end).contains(&s) {
+                    return Err(Error::Invalid("extra slot target"));
+                }
+            }
+            if !bucket.extra_slots.windows(2).all(|w| w[0] < w[1]) {
+                return Err(Error::Invalid("extra slot order"));
+            }
+            for &dep in &bucket.deps {
+                if dep.index() >= bucket_count {
+                    return Err(Error::Dependency);
+                }
+            }
+            cursor = end;
+            self.raw_bytes = self.raw_bytes.saturating_add(u64::from(bucket.raw_len));
+            self.stored_bytes = self
+                .stored_bytes
+                .saturating_add(u64::from(bucket.stored_len));
+            if self.raw_bytes > MAX_TOTAL_RAW {
+                return Err(Error::Limit("decoded pack"));
+            }
+        }
+        // Remaining tail slots (if any) must be absent (`bucket == None`) sorted by `Id`.
+        for entry in &self.entries[cursor..] {
+            if entry.bucket.is_some() {
+                return Err(Error::Invalid("unassigned present entry"));
+            }
+        }
+        if !self.entries[cursor..]
+            .windows(2)
+            .all(|pair| pair[0].id < pair[1].id)
+        {
+            return Err(Error::Invalid("absent entry order"));
+        }
+
+        // Validate dependency DAG (strictly lower `Kind` guarantees acyclicity).
         for entry in &self.entries {
-            // Kind order is topological, so cycles are unrepresentable.
-            if (entry.location.is_none() && !entry.refs.is_empty())
+            if (entry.bucket.is_none() && !entry.refs.is_empty())
                 || !entry.refs.windows(2).all(|pair| pair[0] < pair[1])
                 || entry
                     .refs
@@ -215,48 +618,222 @@ impl Pack {
                 return Err(Error::Dependency);
             }
         }
-        let mut rows = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, e)| e.location.as_ref().map(|l| (slot, l)))
-            .peekable();
-        for (ordinal, shard) in self.shards.iter().enumerate() {
-            let Some(&(start, _)) = rows.peek() else {
-                return Err(Error::Invalid("empty shard"));
-            };
-            let mut end = start;
-            let mut stored = 0_u64;
-            let mut expanded = 0_u64;
-            while let Some((slot, location)) = rows.next_if(|(_, l)| l.shard as usize == ordinal) {
-                if slot != end {
-                    return Err(Error::Invalid("discontiguous shard"));
-                }
-                end += 1;
-                location.check()?;
-                stored += u64::from(location.stored);
-                expanded += u64::from(location.raw);
+
+        // Validate cooked plans and lookup tables.
+        let check_bids = |bids: &[BucketId]| -> Result<()> {
+            if bids.iter().any(|b| b.index() >= bucket_count) {
+                return Err(Error::Invalid("plan bucket id"));
             }
-            if start == end || stored != u64::from(shard.len) {
-                return Err(Error::Invalid("shard order or size"));
-            }
-            self.raw_bytes += expanded;
-            if end - start > MAX_BATCH || expanded > MAX_SHARD as u64 || self.raw_bytes > MAX_TOTAL
-            {
-                return Err(Error::Limit("decoded pack"));
-            }
-            self.ranges.push(start..end);
+            Ok(())
+        };
+        for plan in &self.plans {
+            check_bids(&plan.buckets)?;
         }
-        if rows.next().is_some() {
-            return Err(Error::Invalid("shard ordinal"));
+        if !self.heroes.windows(2).all(|w| w[0].hero_id < w[1].hero_id) {
+            return Err(Error::Invalid("hero lookup order"));
+        }
+        for row in &self.heroes {
+            check_bids(&row.buckets)?;
+        }
+        if !self.units.windows(2).all(|w| w[0].template < w[1].template) {
+            return Err(Error::Invalid("unit lookup order"));
+        }
+        for row in &self.units {
+            if row.bucket.index() >= bucket_count {
+                return Err(Error::Invalid("unit bucket id"));
+            }
+        }
+        if !self.scenes.windows(2).all(|w| w[0].name < w[1].name) {
+            return Err(Error::Invalid("scene lookup order"));
+        }
+        for row in &self.scenes {
+            check_bids(&row.buckets)?;
+        }
+        if !self.ui_particles.windows(2).all(|w| w[0].path < w[1].path) {
+            return Err(Error::Invalid("ui particle lookup order"));
+        }
+        for row in &self.ui_particles {
+            if row.bucket.index() >= bucket_count {
+                return Err(Error::Invalid("ui particle bucket id"));
+            }
+        }
+        if !self.maps.windows(2).all(|w| w[0].map_id < w[1].map_id) {
+            return Err(Error::Invalid("map lookup order"));
+        }
+        for row in &self.maps {
+            check_bids(&row.buckets)?;
+        }
+        if let Some(link) = self.boot_descriptor
+            && self.lookup(link.id()).is_none()
+        {
+            return Err(Error::Dependency);
+        }
+        if let Some(link) = self.match_descriptor
+            && self.lookup(link.id()).is_none()
+        {
+            return Err(Error::Dependency);
         }
         Ok(())
     }
 
-    fn lookup(&self, id: Id) -> Option<usize> {
-        self.entries
-            .binary_search_by_key(&id, |entry| entry.id)
+    pub(crate) fn lookup(&self, id: Id) -> Option<usize> {
+        let pos = self
+            .by_id
+            .binary_search_by_key(&id, |&slot| self.entries[slot as usize].id)
+            .ok()?;
+        Some(self.by_id[pos] as usize)
+    }
+
+    #[must_use]
+    pub fn abi(&self) -> Abi {
+        self.abi
+    }
+
+    #[must_use]
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    #[must_use]
+    pub fn raw_bytes(&self) -> u64 {
+        self.raw_bytes
+    }
+
+    #[must_use]
+    pub fn stored_bytes(&self) -> u64 {
+        self.stored_bytes
+    }
+
+    #[must_use]
+    pub fn graph(&self) -> [u8; 32] {
+        self.graph
+    }
+
+    #[must_use]
+    pub fn buckets(&self) -> &[Bucket] {
+        &self.buckets
+    }
+
+    #[must_use]
+    pub fn bucket(&self, id: BucketId) -> Option<&Bucket> {
+        self.buckets.get(id.index())
+    }
+
+    #[must_use]
+    pub fn bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn plans(&self) -> &[ScreenPlan] {
+        &self.plans
+    }
+
+    #[must_use]
+    pub fn plan_buckets(&self, screen: Screen) -> &[BucketId] {
+        self.plans
+            .iter()
+            .find(|p| p.screen == screen)
+            .map_or(&[], |p| p.buckets.as_slice())
+    }
+
+    #[must_use]
+    pub fn has_map(&self, map_id: u16) -> bool {
+        self.maps
+            .binary_search_by_key(&map_id, |m| m.map_id)
+            .is_ok()
+    }
+
+    #[must_use]
+    pub fn map_buckets(&self, map_id: u16) -> &[BucketId] {
+        self.maps
+            .binary_search_by_key(&map_id, |m| m.map_id)
             .ok()
+            .map_or(&[], |i| self.maps[i].buckets.as_slice())
+    }
+
+    #[must_use]
+    pub fn maps(&self) -> &[MapBuckets] {
+        &self.maps
+    }
+
+    #[must_use]
+    pub fn hero_buckets(&self, hero_id: u16) -> &[BucketId] {
+        self.heroes
+            .binary_search_by_key(&hero_id, |h| h.hero_id)
+            .ok()
+            .map_or(&[], |i| self.heroes[i].buckets.as_slice())
+    }
+
+    #[must_use]
+    pub fn heroes(&self) -> &[HeroBuckets] {
+        &self.heroes
+    }
+
+    #[must_use]
+    pub fn unit_bucket(&self, template: TemplateId) -> Option<BucketId> {
+        self.units
+            .binary_search_by_key(&template, |u| u.template)
+            .ok()
+            .map(|i| self.units[i].bucket)
+    }
+
+    #[must_use]
+    pub fn units(&self) -> &[UnitBucket] {
+        &self.units
+    }
+
+    #[must_use]
+    pub fn scene_buckets(&self, name: &str) -> &[BucketId] {
+        let lower = name.to_ascii_lowercase();
+        self.scenes
+            .binary_search_by(|s| s.name.as_str().cmp(lower.as_str()))
+            .ok()
+            .map_or(&[], |i| self.scenes[i].buckets.as_slice())
+    }
+
+    #[must_use]
+    pub fn scenes(&self) -> &[SceneBuckets] {
+        &self.scenes
+    }
+
+    #[must_use]
+    pub fn ui_particle_bucket(&self, path: &str) -> Option<BucketId> {
+        let lower = path.to_ascii_lowercase();
+        self.ui_particles
+            .binary_search_by(|p| p.path.as_str().cmp(lower.as_str()))
+            .ok()
+            .map(|i| self.ui_particles[i].bucket)
+    }
+
+    #[must_use]
+    pub fn ui_particles(&self) -> &[UiParticleBucket] {
+        &self.ui_particles
+    }
+
+    #[must_use]
+    pub fn boot_descriptor_link(&self) -> Option<Link<BootDescriptor>> {
+        self.boot_descriptor
+    }
+
+    #[must_use]
+    pub fn match_descriptor_link(&self) -> Option<Link<MatchDescriptor>> {
+        self.match_descriptor
+    }
+
+    #[must_use]
+    pub fn boot_descriptor_key(&self) -> Option<AssetKey<BootDescriptor>> {
+        self.key(self.boot_descriptor?)
+    }
+
+    #[must_use]
+    pub fn match_descriptor_key(&self) -> Option<AssetKey<MatchDescriptor>> {
+        self.key(self.match_descriptor?)
     }
 
     pub fn key<T: Asset>(&self, link: Link<T>) -> Option<AssetKey<T>> {
@@ -282,137 +859,270 @@ impl Pack {
             .map(move |(offset, _)| AssetKey::new(self.graph, start + offset))
     }
 
-    pub fn identity(&self) -> Identity {
-        self.identity
-    }
-    pub fn raw_bytes(&self) -> u64 {
-        self.raw_bytes
-    }
-    pub fn graph(&self) -> [u8; 32] {
-        self.graph
-    }
-    pub fn slots(&self) -> impl Iterator<Item = (crate::Kind, bool)> {
+    pub fn slots(&self) -> impl Iterator<Item = (crate::Kind, bool)> + '_ {
         self.entries
             .iter()
-            .map(|entry| (entry.id.kind, entry.location.is_some()))
+            .map(|entry| (entry.id.kind, entry.bucket.is_some()))
+    }
+
+    pub fn request_for_bucket(&self, bucket: BucketId, epoch: Epoch) -> Option<Request> {
+        if bucket.index() >= self.buckets.len() {
+            return None;
+        }
+        Some(self.request_at(bucket.index(), epoch))
+    }
+
+    /// Expand a set of requested buckets to include their transitive `Bucket::deps` in
+    /// canonical `BucketId` order.
+    #[must_use]
+    pub fn expand_bucket_requests(&self, roots: &[BucketId], epoch: Epoch) -> Vec<Request> {
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<BucketId> = roots.to_vec();
+        while let Some(bid) = stack.pop() {
+            if bid.index() >= self.buckets.len() || !seen.insert(bid) {
+                continue;
+            }
+            for &dep in &self.buckets[bid.index()].deps {
+                if !seen.contains(&dep) {
+                    stack.push(dep);
+                }
+            }
+        }
+        seen.into_iter()
+            .map(|bid| self.request_at(bid.index(), epoch))
+            .collect()
     }
 
     pub fn request<T: Asset>(&self, key: AssetKey<T>, epoch: Epoch) -> Option<Request> {
         if key.graph != self.graph {
             return None;
         }
-        let location = self.entries.get(key.slot)?.location.as_ref()?;
-        Some(self.request_at(location.shard as usize, epoch))
+        let bid = self.entries.get(key.slot)?.bucket?;
+        Some(self.request_at(bid.index(), epoch))
     }
 
-    /// Distinct shard requests for the transitive closure, in dependency order.
-    /// Run on the loader when scheduling work, never per frame.
+    /// Distinct bucket requests for the transitive asset closure of `key`, in bucket order.
+    /// Respects `extra_slots` on already-selected buckets so entries duplicated via `extra_slots`
+    /// never pull unrelated hero/map buckets while guaranteeing every transitive `ref` is covered.
     pub fn closure<T: Asset>(&self, key: AssetKey<T>, epoch: Epoch) -> Result<Vec<Request>> {
         if key.graph != self.graph {
             return Err(Error::Stale);
         }
-        let mut pending = std::collections::BTreeSet::from([key.slot]);
-        let mut shards = std::collections::BTreeSet::new();
-        while let Some(slot) = pending.pop_last() {
-            let entry = &self.entries[slot];
-            if let Some(location) = &entry.location {
-                shards.insert(location.shard as usize);
+        let mut pending = BTreeSet::from([key.slot]);
+        let mut visited = BTreeSet::new();
+        let mut buckets = BTreeSet::new();
+        let mut covered_slots = BTreeSet::new();
+        while let Some(slot) = pending.pop_first() {
+            if !visited.insert(slot) {
+                continue;
             }
-            // A child's slot is always smaller. Popping the greatest slot visits it once.
+            let entry = &self.entries[slot];
+            if !covered_slots.contains(&slot)
+                && let Some(bid) = entry.bucket
+                && buckets.insert(bid.index())
+            {
+                let b = &self.buckets[bid.index()];
+                for s in b.slots() {
+                    covered_slots.insert(s);
+                }
+                for &s in &b.extra_slots {
+                    covered_slots.insert(s as usize);
+                }
+            }
             for id in &entry.refs {
-                pending.insert(self.lookup(*id).ok_or(Error::Dependency)?);
+                let child = self.lookup(*id).ok_or(Error::Dependency)?;
+                if !visited.contains(&child) {
+                    pending.insert(child);
+                }
             }
         }
-        Ok(shards
+        Ok(buckets
             .into_iter()
             .map(|i| self.request_at(i, epoch))
             .collect())
     }
 
-    pub(crate) fn texture_count(&self, range: Range<usize>) -> usize {
-        self.entries[range]
-            .iter()
-            .filter(|e| e.id.kind == crate::Kind::Texture)
-            .count()
+    /// Visit every slot in the transitive dependency closure of `root_slot`, returning
+    /// `Ok(false)` early as soon as `predicate(slot)` returns `false`.
+    pub(crate) fn all_closure_slots(
+        &self,
+        root_slot: usize,
+        mut predicate: impl FnMut(usize) -> bool,
+    ) -> Result<bool> {
+        if root_slot >= self.entries.len() {
+            return Err(Error::Invalid("slot index"));
+        }
+        let mut stack = vec![root_slot];
+        let mut visited = BTreeSet::from([root_slot]);
+        while let Some(slot) = stack.pop() {
+            if !predicate(slot) {
+                return Ok(false);
+            }
+            let entry = &self.entries[slot];
+            for id in &entry.refs {
+                let child = self.lookup(*id).ok_or(Error::Dependency)?;
+                if visited.insert(child) {
+                    stack.push(child);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn entry_kind(&self, slot: usize) -> Option<crate::Kind> {
+        self.entries.get(slot).map(|e| e.id.kind)
     }
 
     pub fn requests(&self, epoch: Epoch) -> impl ExactSizeIterator<Item = Request> + '_ {
-        (0..self.shards.len()).map(move |slot| self.request_at(slot, epoch))
+        (0..self.buckets.len()).map(move |slot| self.request_at(slot, epoch))
     }
 
     fn request_at(&self, ordinal: usize, epoch: Epoch) -> Request {
-        let shard = &self.shards[ordinal];
+        let bucket = &self.buckets[ordinal];
         Request {
             ordinal,
             epoch,
             graph: self.graph,
-            len: shard.len,
-            digest: shard.digest,
+            codec: bucket.codec,
+            stored_len: bucket.stored_len,
+            raw_len: bucket.raw_len,
+            digest: bucket.bundle_b3,
+            raw_digest: bucket.raw_digest,
         }
     }
 
-    pub(crate) fn range(&self, request: Request) -> Result<Range<usize>> {
+    pub(crate) fn bucket_for_request(&self, request: Request) -> Result<&Bucket> {
         if request.graph != self.graph {
             return Err(Error::Stale);
         }
-        Ok(self.ranges[request.ordinal].clone())
+        self.buckets
+            .get(request.ordinal)
+            .ok_or(Error::Invalid("bucket ordinal"))
     }
 
-    /// Worker side. No object can be published until the entire shard validates.
+    /// Worker-side decode of raw wire/disk `.gd2b` bundle bytes into a validated [`Completion`].
     pub fn decode(&self, request: Request, bytes: &[u8]) -> Result<Completion> {
-        let range = self.range(request)?;
-        if bytes.len() != request.byte_len() || blake3::hash(bytes).as_bytes() != &request.digest {
-            return Err(Error::Invalid("shard size or digest"));
+        let bucket = self.bucket_for_request(request)?;
+        if bytes.len() != request.byte_len() {
+            return Err(Error::Invalid("bundle size"));
         }
-        let mut pages = Vec::with_capacity(range.len());
-        let mut input = Reader::new(bytes, 0);
-        let mut scratch = Vec::new();
-        let mut heap_bytes = 0;
-        for entry in &self.entries[range.clone()] {
-            let location = entry.location.as_ref().ok_or(Error::Invalid("shard row"))?;
-            let data = location.unpack(input.take(location.stored as usize)?, &mut scratch)?;
-            let (page, used) = Page::decode(entry.id.kind, self.identity.tier, &entry.refs, data)?;
-            heap_bytes += used;
+        let decoded = bundle::decode_bundle_wire(
+            request.ordinal as u16,
+            Some(request.digest),
+            request.raw_len,
+            request.raw_digest,
+            bytes,
+        )?;
+        self.materialize_completion(request, bucket, &decoded.meta, decoded.bulk)
+    }
+
+    /// Main-thread materialization of a flat decoded buffer transferred zero-copy from a
+    /// browser Web Worker (skipping wire BLAKE3 and decompression on the main thread).
+    pub fn decode_flat(&self, request: Request, flat: &[u8]) -> Result<Completion> {
+        let bucket = self.bucket_for_request(request)?;
+        let (meta, bulk) =
+            bundle::unpack_decoded_bundle_flat(request.ordinal as u16, request.raw_len, flat)?;
+        self.materialize_completion(request, bucket, &meta, bulk)
+    }
+
+    fn materialize_completion(
+        &self,
+        request: Request,
+        bucket: &Bucket,
+        meta: &[u8],
+        bulk: crate::aligned::AlignedBuf,
+    ) -> Result<Completion> {
+        let primary_range = bucket.slots();
+        let total_entries = primary_range.len() + bucket.extra_slots.len();
+        let budget = meta.len().saturating_mul(6).saturating_add(8192);
+        let mut reader = Reader::new(meta, budget);
+        let count = u32::read(&mut reader)? as usize;
+        if count != total_entries {
+            return Err(Error::Invalid("bundle entry count"));
+        }
+        let mut pages = Vec::with_capacity(total_entries);
+        let mut slots = Vec::with_capacity(total_entries);
+        let mut meta_heap = 0usize;
+
+        for slot in primary_range
+            .clone()
+            .chain(bucket.extra_slots.iter().map(|&s| s as usize))
+        {
+            let entry = &self.entries[slot];
+            let (page, used) = Page::decode_from_bundle(
+                entry.id.kind,
+                self.identity.tier,
+                &entry.refs,
+                &mut reader,
+                &bulk,
+            )?;
+            meta_heap += used;
+            slots.push(slot);
             pages.push(page);
         }
-        input.end()?;
+        reader.end()?;
+        let heap_bytes = meta_heap.saturating_add(bulk.len());
         Ok(Completion {
             request,
+            primary_range,
+            slots: slots.into(),
             heap_bytes,
-            start: range.start,
             pages: pages.into(),
         })
     }
 }
 
-fn read_table<T: Wire>(reader: &mut Reader<'_>) -> Result<Vec<T>> {
-    let n = u32::read(reader)? as usize;
-    if n > MAX_ENTRIES {
-        return Err(Error::Limit("entries"));
-    }
-    reader.reserve::<T>(n)?;
-    Ok(T::read_vec(reader, n)?)
-}
-
+/// Content-addressed logical bundle fetch request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub(crate) epoch: Epoch,
     pub(crate) graph: [u8; 32],
     ordinal: usize,
-    len: u32,
+    codec: Codec,
+    stored_len: u32,
+    raw_len: u32,
     digest: [u8; 32],
+    raw_digest: [u8; 32],
 }
+
 impl Request {
-    pub fn ordinal(self) -> usize {
+    #[must_use]
+    pub const fn ordinal(self) -> usize {
         self.ordinal
     }
-    pub fn byte_len(self) -> usize {
-        self.len as usize
+
+    #[must_use]
+    pub const fn bucket(self) -> BucketId {
+        BucketId(self.ordinal as u16)
     }
-    pub fn digest(self) -> [u8; 32] {
+
+    #[must_use]
+    pub const fn codec(self) -> Codec {
+        self.codec
+    }
+
+    #[must_use]
+    pub const fn byte_len(self) -> usize {
+        self.stored_len as usize
+    }
+
+    #[must_use]
+    pub const fn raw_len(self) -> u32 {
+        self.raw_len
+    }
+
+    #[must_use]
+    pub const fn digest(self) -> [u8; 32] {
         self.digest
     }
-    pub fn epoch(self) -> Epoch {
+
+    #[must_use]
+    pub const fn raw_digest(self) -> [u8; 32] {
+        self.raw_digest
+    }
+
+    #[must_use]
+    pub const fn epoch(self) -> Epoch {
         self.epoch
     }
 }

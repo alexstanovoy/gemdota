@@ -1,7 +1,11 @@
 //! Worker completions enter the engine at the instant supplied by the host.
-use std::{marker::PhantomData, sync::Arc};
+//! Supports per-bucket publication, shared-entry deduplication by `Id`, and deterministic
+//! bucket eviction (`Assets::evict`) at transition boundaries.
+use std::{marker::PhantomData, ops::Range, sync::Arc};
 
-use crate::{Asset, Error, Pack, Request, Result, schema::Page};
+use crate::{
+    Asset, BootDescriptor, BucketId, Error, MatchDescriptor, Pack, Request, Result, schema::Page,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Epoch(u64);
@@ -9,6 +13,11 @@ impl Epoch {
     /// The feed generation supplied by the engine. Never reuse after cancellation.
     pub const fn new(generation: u64) -> Self {
         Self(generation)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
     }
 }
 
@@ -50,33 +59,44 @@ impl<T> AssetKey<T> {
             marker: PhantomData,
         }
     }
+
+    #[must_use]
+    pub const fn slot(self) -> usize {
+        self.slot
+    }
 }
 
 #[derive(Clone)]
 pub struct Completion {
     pub(crate) request: Request,
-    pub(crate) start: usize,
+    pub(crate) primary_range: Range<usize>,
+    pub(crate) slots: Arc<[usize]>,
     pub(crate) heap_bytes: usize,
     pub(crate) pages: Arc<[Page]>,
 }
+
 impl Completion {
+    #[must_use]
     pub fn request(&self) -> Request {
         self.request
     }
 
-    /// Rebind an already-decoded shard completion to a fresh `Request` targeting
-    /// the exact same pack graph, shard ordinal, byte length, and BLAKE3 digest.
+    /// Rebind an already-decoded bundle completion to a fresh `Request` targeting
+    /// the exact same pack graph, bucket ordinal, stored/raw lengths, and digests.
     pub fn rebind(&self, request: Request) -> Result<Self> {
         if request.graph != self.request.graph
             || request.ordinal() != self.request.ordinal()
             || request.byte_len() != self.request.byte_len()
+            || request.raw_len() != self.request.raw_len()
             || request.digest() != self.request.digest()
+            || request.raw_digest() != self.request.raw_digest()
         {
             return Err(Error::Stale);
         }
         Ok(Self {
             request,
-            start: self.start,
+            primary_range: self.primary_range.clone(),
+            slots: Arc::clone(&self.slots),
             heap_bytes: self.heap_bytes,
             pages: Arc::clone(&self.pages),
         })
@@ -104,20 +124,35 @@ pub struct Census {
     pub pending: usize,
     pub missing: usize,
     pub missing_textures: usize,
-    /// Slot table and decoded payload allocations, excluding allocator overhead and index.
+    /// Slot table and decoded payload allocations (including `AlignedBuf`), excluding index.
     pub resident_bytes: u64,
 }
 
 enum Slot {
     Pending,
     Missing(MissingReason),
-    Ready { pages: Arc<[Page]>, index: usize },
+    Ready {
+        pages: Arc<[Page]>,
+        index: usize,
+        refs: u16,
+    },
 }
 
-/// Per-feed residency. A handle from another index cannot alias the same slot.
+enum BucketResidency {
+    Pending,
+    Ready {
+        pages: Arc<[Page]>,
+        slots: Arc<[usize]>,
+        heap_bytes: usize,
+    },
+    Failed,
+}
+
+/// Per-feed residency. A handle from another pack graph cannot alias the same slot.
 pub struct Assets {
     graph: [u8; 32],
     epoch: Epoch,
+    buckets: Vec<BucketResidency>,
     slots: Vec<Slot>,
     census: Census,
 }
@@ -138,66 +173,207 @@ impl Assets {
                 }
             })
             .collect();
+        let buckets = (0..pack.bucket_count())
+            .map(|_| BucketResidency::Pending)
+            .collect();
         census.resident_bytes = std::mem::size_of_val(slots.as_slice()) as u64;
         Self {
             graph: pack.graph(),
             epoch,
+            buckets,
             slots,
             census,
         }
     }
 
-    pub fn epoch(&self) -> Epoch {
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
         self.epoch
     }
-    pub fn census(&self) -> Census {
+
+    #[must_use]
+    pub const fn census(&self) -> Census {
         self.census
     }
 
-    /// Call in the engine's event handler, after the recorded completion instant.
-    /// Returns the newly published slot range `[start..end)` for O(shard) indexing.
-    pub fn publish(&mut self, completion: Completion) -> Result<std::ops::Range<usize>> {
-        let start = completion.start;
-        let count = completion.pages.len();
-        let slots = self.pending(completion.request, start, count)?;
-        for (index, slot) in slots.iter_mut().enumerate() {
-            *slot = Slot::Ready {
-                pages: Arc::clone(&completion.pages),
-                index,
-            };
+    #[must_use]
+    pub fn is_bucket_ready(&self, bucket: BucketId) -> bool {
+        matches!(
+            self.buckets.get(bucket.index()),
+            Some(BucketResidency::Ready { .. })
+        )
+    }
+
+    /// Borrow the hydrated `BootDescriptor` once the `boot` bucket is published.
+    #[must_use]
+    pub fn boot_descriptor(&self, pack: &Pack) -> Option<&BootDescriptor> {
+        let key = pack.boot_descriptor_key()?;
+        match self.get(key) {
+            AssetState::Ready(desc) => Some(desc),
+            _ => None,
         }
-        self.census.pending -= count;
-        self.census.ready += count;
-        self.census.resident_bytes += completion.heap_bytes as u64;
-        Ok(start..start + count)
+    }
+
+    /// Borrow the hydrated `MatchDescriptor` once the `match_core` bucket is published.
+    #[must_use]
+    pub fn match_descriptor(&self, pack: &Pack) -> Option<&MatchDescriptor> {
+        let key = pack.match_descriptor_key()?;
+        match self.get(key) {
+            AssetState::Ready(desc) => Some(desc),
+            _ => None,
+        }
+    }
+
+    /// Call in the engine's event handler, after the recorded completion instant.
+    /// Returns the newly published primary slot range `[start..end)` for O(bucket) indexing.
+    pub fn publish(&mut self, completion: Completion) -> Result<Range<usize>> {
+        let req = completion.request;
+        if req.graph != self.graph || req.epoch != self.epoch {
+            return Err(Error::Stale);
+        }
+        let b_idx = req.ordinal();
+        let Some(bucket_state) = self.buckets.get_mut(b_idx) else {
+            return Err(Error::Invalid("bucket ordinal"));
+        };
+        if !matches!(bucket_state, BucketResidency::Pending) {
+            return Err(Error::Duplicate);
+        }
+        *bucket_state = BucketResidency::Ready {
+            pages: Arc::clone(&completion.pages),
+            slots: Arc::clone(&completion.slots),
+            heap_bytes: completion.heap_bytes,
+        };
+        for (index, &slot_idx) in completion.slots.iter().enumerate() {
+            match &mut self.slots[slot_idx] {
+                Slot::Pending => {
+                    self.slots[slot_idx] = Slot::Ready {
+                        pages: Arc::clone(&completion.pages),
+                        index,
+                        refs: 1,
+                    };
+                    self.census.pending -= 1;
+                    self.census.ready += 1;
+                }
+                Slot::Ready { refs, .. } => {
+                    // Runtime deduplication for small shared entries duplicated across 2-3 hero buckets.
+                    *refs = refs.saturating_add(1);
+                }
+                Slot::Missing(_) => {
+                    // A primary bucket previously failed while an extra-copy bucket succeeded.
+                    self.slots[slot_idx] = Slot::Ready {
+                        pages: Arc::clone(&completion.pages),
+                        index,
+                        refs: 1,
+                    };
+                    self.census.missing -= 1;
+                    self.census.ready += 1;
+                }
+            }
+        }
+        self.census.resident_bytes = self
+            .census
+            .resident_bytes
+            .saturating_add(completion.heap_bytes as u64);
+        Ok(completion.primary_range)
+    }
+
+    /// Evict a resident bucket deterministically at a transition boundary, returning its
+    /// unshared slots from `Ready -> Pending`, dropping its `AlignedBuf`, and returning the
+    /// list of slot indices that transitioned back to `Pending`.
+    pub fn evict(&mut self, pack: &Pack, bucket: BucketId) -> Result<Vec<usize>> {
+        if pack.graph() != self.graph {
+            return Err(Error::Stale);
+        }
+        let b_idx = bucket.index();
+        let Some(state) = self.buckets.get_mut(b_idx) else {
+            return Err(Error::Invalid("bucket ordinal"));
+        };
+        let (_evicted_pages, slots, heap_bytes) =
+            match std::mem::replace(state, BucketResidency::Pending) {
+                BucketResidency::Ready {
+                    pages,
+                    slots,
+                    heap_bytes,
+                } => (pages, slots, heap_bytes),
+                other => {
+                    *state = other;
+                    return Err(Error::Invalid("bucket not resident"));
+                }
+            };
+        self.census.resident_bytes = self.census.resident_bytes.saturating_sub(heap_bytes as u64);
+        let mut evicted = Vec::new();
+        for &slot_idx in slots.iter() {
+            let remaining_refs = match &self.slots[slot_idx] {
+                Slot::Ready { refs, .. } if *refs > 1 => Some(*refs - 1),
+                Slot::Ready { .. } => Some(0),
+                _ => None,
+            };
+            match remaining_refs {
+                Some(0) => {
+                    self.slots[slot_idx] = Slot::Pending;
+                    self.census.ready -= 1;
+                    self.census.pending += 1;
+                    evicted.push(slot_idx);
+                }
+                Some(new_refs) => {
+                    // Rebind to a surviving resident bucket so the evicted bucket's `AlignedBuf`
+                    // drops immediately with zero lingering references.
+                    let replacement = self.buckets.iter().find_map(|bucket_res| match bucket_res {
+                        BucketResidency::Ready {
+                            pages,
+                            slots: other_slots,
+                            ..
+                        } => other_slots
+                            .iter()
+                            .position(|&s| s == slot_idx)
+                            .map(|index| (Arc::clone(pages), index)),
+                        _ => None,
+                    });
+                    if let Some((pages, index)) = replacement {
+                        self.slots[slot_idx] = Slot::Ready {
+                            pages,
+                            index,
+                            refs: new_refs,
+                        };
+                    } else if let Slot::Ready { refs, .. } = &mut self.slots[slot_idx] {
+                        *refs = new_refs;
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(evicted)
     }
 
     pub fn failed(&mut self, pack: &Pack, request: Request, rejected: bool) -> Result<()> {
-        let range = pack.range(request)?;
-        let slots = self.pending(request, range.start, range.len())?;
+        if request.graph != self.graph || request.epoch != self.epoch {
+            return Err(Error::Stale);
+        }
+        let bucket = pack.bucket_for_request(request)?;
+        let b_idx = request.ordinal();
+        let Some(state) = self.buckets.get_mut(b_idx) else {
+            return Err(Error::Invalid("bucket ordinal"));
+        };
+        if !matches!(state, BucketResidency::Pending) {
+            return Err(Error::Duplicate);
+        }
         let reason = if rejected {
             MissingReason::Rejected
         } else {
             MissingReason::FetchFailed
         };
-        for slot in slots {
-            *slot = Slot::Missing(reason);
+        *state = BucketResidency::Failed;
+        for slot_idx in bucket.slots() {
+            if matches!(self.slots[slot_idx], Slot::Pending) {
+                self.slots[slot_idx] = Slot::Missing(reason);
+                self.census.pending -= 1;
+                self.census.missing += 1;
+                if pack.entry_kind(slot_idx) == Some(crate::Kind::Texture) {
+                    self.census.missing_textures += 1;
+                }
+            }
         }
-        self.census.pending -= range.len();
-        self.census.missing += range.len();
-        self.census.missing_textures += pack.texture_count(range);
         Ok(())
-    }
-
-    fn pending(&mut self, request: Request, start: usize, count: usize) -> Result<&mut [Slot]> {
-        if request.graph != self.graph || request.epoch != self.epoch {
-            return Err(Error::Stale);
-        }
-        let slots = &mut self.slots[start..start + count];
-        if slots.iter().any(|slot| !matches!(slot, Slot::Pending)) {
-            return Err(Error::Duplicate);
-        }
-        Ok(slots)
     }
 
     pub fn get<T: Asset>(&self, key: AssetKey<T>) -> AssetState<'_, T> {
@@ -207,32 +383,33 @@ impl Assets {
         match &self.slots[key.slot] {
             Slot::Pending => AssetState::Pending,
             Slot::Missing(reason) => AssetState::Missing(*reason),
-            Slot::Ready { pages, index } => {
+            Slot::Ready { pages, index, .. } => {
                 AssetState::Ready(T::borrow(&pages[*index]).expect("key type checked by index"))
             }
         }
     }
 
-    /// True if any slot covered by `request` is still `Pending`.
+    /// O(1) check whether `request`'s bucket is still `Pending`.
     #[must_use]
-    pub fn is_request_pending(&self, pack: &Pack, request: Request) -> bool {
+    pub fn is_request_pending(&self, _pack: &Pack, request: Request) -> bool {
         if request.graph != self.graph || request.epoch != self.epoch {
             return false;
         }
-        pack.range(request).is_ok_and(|range| {
-            self.slots[range]
-                .iter()
-                .any(|slot| matches!(slot, Slot::Pending))
-        })
+        matches!(
+            self.buckets.get(request.ordinal()),
+            Some(BucketResidency::Pending)
+        )
     }
 
-    /// True if every shard in the transitive dependency closure of `key` is resolved
-    /// (`Ready` or `Missing`, with zero `Pending` shards remaining).
+    /// True if every entry in the transitive dependency closure of `key` is resolved
+    /// (`Ready` or `Missing`, with zero `Pending` slots remaining — accounting cleanly for
+    /// entries published via `Bucket::extra_slots` without requiring unrelated primary buckets).
     #[must_use]
     pub fn is_closure_resolved<T: Asset>(&self, pack: &Pack, key: AssetKey<T>) -> bool {
-        pack.closure(key, self.epoch).is_ok_and(|reqs| {
-            reqs.into_iter()
-                .all(|req| !self.is_request_pending(pack, req))
-        })
+        if key.graph != self.graph || pack.graph() != self.graph {
+            return false;
+        }
+        pack.all_closure_slots(key.slot, |slot| !matches!(self.slots[slot], Slot::Pending))
+            .unwrap_or(false)
     }
 }
