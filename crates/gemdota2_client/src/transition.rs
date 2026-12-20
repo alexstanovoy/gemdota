@@ -104,6 +104,8 @@ impl Client {
         });
         self.transition_committed = false;
         self.last_load_error = None;
+        self.load_error_from_loader = false;
+        self.failed_load_ordinals.clear();
         self.invalidate_shard_plan_cache();
         // When no GPU upload barrier is active (headless/instant test callers), commit immediately
         // if all shards are already resident.
@@ -119,6 +121,8 @@ impl Client {
             let msg = format!("Asset load error: {}", reason.into());
             self.transition_committed = false;
             self.last_load_error = Some(msg.clone());
+            self.load_error_from_loader = false;
+            self.failed_load_ordinals.clear();
             self.menu.report_host_error(msg);
             self.invalidate_shard_plan_cache();
             self.bump_scene_revision();
@@ -287,8 +291,10 @@ impl Client {
             return ScreenReadiness::Ready;
         }
         let (ready, total) = self.desired_shard_progress();
-        let terminal_boot_failure = self.boot_error.is_some() && self.all_unready_blocking_failed();
-        if ready < total && !terminal_boot_failure {
+        let terminal_blocking_failure = (self.boot_error.is_some()
+            || self.last_load_error.is_some())
+            && self.all_unready_blocking_failed();
+        if ready < total && !terminal_blocking_failure {
             return ScreenReadiness::Loading { ready, total };
         }
         let phase = app.phase();

@@ -638,10 +638,13 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
         present(timeStampMs) {
             processHostCommands(timeStampMs);
             flush();
-            // Advance WebClient host clock first so pack_work_dirty() observes expired backoff retries (N-P0-1).
-            const presented = client.present(stamp(timeStampMs));
-            if (activePackLoader) activePackLoader.pumpNeeded(false);
-            return presented;
+            // Advance WebClient host clock first so pack_work_dirty() observes expired backoff
+            // retries (N-P0-1); run pumpNeeded in finally so a throwing present() never stalls loads (Nit 7).
+            try {
+                return client.present(stamp(timeStampMs));
+            } finally {
+                if (activePackLoader) activePackLoader.pumpNeeded(false);
+            }
         },
         flush,
         close() {

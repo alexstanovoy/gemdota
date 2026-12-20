@@ -273,7 +273,11 @@ pub struct Client {
     gpu_upload_barrier: bool,
     live_match_gpu_ready: bool,
     boot_error: Option<String>,
+    boot_error_from_loader: bool,
+    failed_boot_ordinals: BTreeSet<usize>,
     last_load_error: Option<String>,
+    load_error_from_loader: bool,
+    failed_load_ordinals: BTreeSet<usize>,
     menu_idle_frames: u32,
     last_glyph_check_rev: u64,
     initial_camera_framed: bool,
@@ -341,7 +345,11 @@ impl Client {
             gpu_upload_barrier: false,
             live_match_gpu_ready: false,
             boot_error: None,
+            boot_error_from_loader: false,
+            failed_boot_ordinals: BTreeSet::new(),
             last_load_error: None,
+            load_error_from_loader: false,
+            failed_load_ordinals: BTreeSet::new(),
             menu_idle_frames: 0,
             last_glyph_check_rev: 0,
             initial_camera_framed: false,
@@ -389,6 +397,8 @@ impl Client {
             self.pending_transition = None;
             self.transition_committed = false;
             self.live_match_gpu_ready = false;
+            self.failed_boot_ordinals.clear();
+            self.failed_load_ordinals.clear();
             self.hydrated.audio_hydrated = false;
             self.hydrated.last_residency_version = 0;
             self.hydrated.hud_attempt_version = None;
@@ -436,7 +446,11 @@ impl Client {
             self.pending_transition = None;
             self.transition_committed = false;
             self.boot_error = None;
+            self.boot_error_from_loader = false;
+            self.failed_boot_ordinals.clear();
             self.last_load_error = None;
+            self.load_error_from_loader = false;
+            self.failed_load_ordinals.clear();
             self.last_ready_surface = ActiveSurface::None;
             self.live_match_gpu_ready = false;
             self.menu_idle_frames = 0;
@@ -468,6 +482,7 @@ impl Client {
         at: Instant,
         completion: Completion,
     ) -> Result<(), ClientError> {
+        let ordinal = completion.request().ordinal();
         let before = self.session.app().residency_version();
         self.audio.seat = self.session.app().authority().seat;
         let audio = &mut self.audio;
@@ -479,14 +494,18 @@ impl Client {
             })?;
         if self.session.app().residency_version() != before {
             self.bump_scene_revision();
-            // N-P0-1: Clear transient boot/load error automatically once every blocking bucket
-            // recovers to `Ready` via host-time backoff retry.
-            if self.boot_error.is_some() || self.last_load_error.is_some() {
-                let (ready, total) = self.desired_shard_progress();
-                if ready == total {
-                    self.boot_error = None;
-                    self.last_load_error = None;
-                }
+            // R3-1: Only auto-clear errors that `on_pack_failed` itself recorded once every
+            // failed bucket recovers to `Ready`; NEVER erase permanent hydration errors
+            // (PanoramaShared / missing boot manifest / Dashboard mount) or match-launch aborts.
+            self.failed_boot_ordinals.remove(&ordinal);
+            self.failed_load_ordinals.remove(&ordinal);
+            if self.boot_error_from_loader && self.failed_boot_ordinals.is_empty() {
+                self.boot_error = None;
+                self.boot_error_from_loader = false;
+            }
+            if self.load_error_from_loader && self.failed_load_ordinals.is_empty() {
+                self.last_load_error = None;
+                self.load_error_from_loader = false;
             }
         }
         Ok(())
@@ -529,10 +548,19 @@ impl Client {
             let kind = if rejected { "rejected" } else { "failed" };
             let msg = format!("Asset load error: Asset shard {} {kind}", request.ordinal());
             self.last_load_error = Some(msg.clone());
-            // N-P0-1: A rejected or retry-exhausted Boot/Menu blocking bucket surfaces `boot_error`
-            // once so cold boot terminates cleanly instead of hanging forever in `Loading`.
-            if self.menu.shows_dashboard(self.phase()) && self.boot_error.is_none() {
+            self.load_error_from_loader = true;
+            self.failed_load_ordinals.insert(request.ordinal());
+            // N-P0-1 + R3-2: Promote a rejected or retry-exhausted blocking bucket to full-screen
+            // `boot_error` ONLY during true cold boot (`!self.menu.has_dashboard()`); once the
+            // Dashboard is already live, post-boot Settings/scene/particle failures stay in
+            // non-blocking `last_load_error` so the working Dashboard is never covered.
+            if self.menu.shows_dashboard(self.phase())
+                && !self.menu.has_dashboard()
+                && (self.boot_error.is_none() || self.boot_error_from_loader)
+            {
                 self.boot_error = Some(msg.clone());
+                self.boot_error_from_loader = true;
+                self.failed_boot_ordinals.insert(request.ordinal());
                 self.menu.report_host_error(msg);
             }
         }
@@ -1061,6 +1089,8 @@ impl Client {
                     if blocking_shards_resolved {
                         if need_dashboard {
                             self.hydrated.dashboard_hydrated = true;
+                            self.boot_error_from_loader = false;
+                            self.failed_boot_ordinals.clear();
                             if self.boot_error.is_none() {
                                 let msg = "Asset load error: Failed to initialize stock Panorama UI resources"
                                         .to_owned();
@@ -1091,6 +1121,8 @@ impl Client {
                 }
                 if need_dashboard {
                     self.hydrated.dashboard_hydrated = true;
+                    self.boot_error_from_loader = false;
+                    self.failed_boot_ordinals.clear();
                     if self.boot_error.is_none() {
                         let msg = "Asset load error: Failed to load boot manifest data from pack"
                             .to_owned();
@@ -1377,6 +1409,8 @@ impl Client {
                                 "Asset load error: Failed to mount stock Dashboard UI from pack"
                                     .to_owned();
                             self.boot_error = Some(msg.clone());
+                            self.boot_error_from_loader = false;
+                            self.failed_boot_ordinals.clear();
                             self.menu.report_host_error(msg);
                         } else {
                             self.hydrated.dashboard_attempt_version = Some(version);

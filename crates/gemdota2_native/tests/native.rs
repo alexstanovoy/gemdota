@@ -240,3 +240,119 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
 
     drop(std::fs::remove_dir_all(&store_dir));
 }
+
+#[test]
+fn r3_3_native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
+    use gemdota2_assets::{
+        BootDescriptor, BucketId, BucketRole, BucketSpec, Cache, Compression, Identity, Link,
+        MatchDescriptor, PartitionLayout, Screen, ScreenPlan, Tier, Writer,
+        pack::bundle::compress_frame_lz4,
+    };
+    use gemdota2_native::loader::{NativePackLoader, spawn_pack_open};
+
+    let bin = env!("CARGO_BIN_EXE_gemdota2_native");
+
+    // 1. Missing --pack directory MUST exit non-zero with explicit error on stderr.
+    let missing_dir = std::env::temp_dir().join(format!(
+        "gemdota2-native-missing-pack-{}",
+        std::process::id()
+    ));
+    drop(std::fs::remove_dir_all(&missing_dir));
+    let out_missing = Process::new(bin)
+        .args(["--pack", &missing_dir.display().to_string()])
+        .output()
+        .expect("spawn gemdota2_native with missing pack");
+    assert!(
+        !out_missing.status.success(),
+        "R3-3: missing --pack must exit non-zero, got {:?}",
+        out_missing.status
+    );
+    let stderr_missing = String::from_utf8_lossy(&out_missing.stderr);
+    assert!(
+        stderr_missing.contains("current.json"),
+        "R3-3: missing --pack stderr must identify missing current.json (got {stderr_missing:?})"
+    );
+
+    // 2. Corrupt current.json with `--demo --hero axe --pack BAD` MUST exit non-zero (never silently drop --demo!).
+    let corrupt_dir = std::env::temp_dir().join(format!(
+        "gemdota2-native-corrupt-pack-{}",
+        std::process::id()
+    ));
+    drop(std::fs::remove_dir_all(&corrupt_dir));
+    std::fs::create_dir_all(&corrupt_dir).expect("create corrupt dir");
+    std::fs::write(corrupt_dir.join("current.json"), "{not-valid-json").expect("write corrupt");
+    let out_demo = Process::new(bin)
+        .args([
+            "--demo",
+            "--hero",
+            "axe",
+            "--pack",
+            &corrupt_dir.display().to_string(),
+        ])
+        .output()
+        .expect("spawn gemdota2_native --demo --hero axe with corrupt pack");
+    assert!(
+        !out_demo.status.success(),
+        "R3-3: `--demo --hero axe --pack BAD` must exit non-zero instead of silently dropping demo"
+    );
+    let stderr_demo = String::from_utf8_lossy(&out_demo.stderr);
+    assert!(
+        stderr_demo.contains("invalid pack index"),
+        "R3-3: corrupt --pack stderr must report invalid pack index (got {stderr_demo:?})"
+    );
+    drop(std::fs::remove_dir_all(&corrupt_dir));
+
+    // 3. BC-only store opened for an ASTC-only GPU adapter MUST fail loudly (zero silent BC fallback).
+    let id = Identity::new([31; 32], [32; 32], [33; 32], Tier::Bc);
+    let mut writer = Writer::new(id, 1 << 20).expect("writer");
+    let boot = Link::boot_descriptor();
+    let md = Link::match_descriptor();
+    writer.insert(boot, &BootDescriptor::default()).unwrap();
+    writer.insert(md, &MatchDescriptor::default()).unwrap();
+    let encoded = writer
+        .finish_partitioned(
+            PartitionLayout {
+                buckets: vec![BucketSpec {
+                    role: BucketRole::Boot,
+                    name: "boot".into(),
+                    deps: Vec::new(),
+                    primary: vec![boot.id(), md.id()],
+                    extra: Vec::new(),
+                }],
+                plans: vec![ScreenPlan {
+                    screen: Screen::Boot,
+                    buckets: vec![BucketId(0)],
+                }],
+                boot_descriptor: Some(boot),
+                match_descriptor: Some(md),
+                ..PartitionLayout::default()
+            },
+            compress_frame_lz4,
+        )
+        .expect("encode bc-only pack");
+    let tier_dir = std::env::temp_dir().join(format!(
+        "gemdota2-native-bc-only-pack-{}",
+        std::process::id()
+    ));
+    drop(std::fs::remove_dir_all(&tier_dir));
+    Cache::new(&tier_dir)
+        .store_encoded(&encoded)
+        .expect("store bc-only pack");
+
+    let astc_only = Compression {
+        bc: false,
+        astc: true,
+        etc2: false,
+    };
+    assert!(
+        NativePackLoader::open_for_compression(&tier_dir, astc_only).is_err(),
+        "R3-3/P2-7: BC-only store must refuse ASTC-only GPU adapter instead of silently falling back"
+    );
+    let rx = spawn_pack_open(tier_dir.display().to_string(), astc_only);
+    let spawned_res = rx.recv().expect("receive spawn_pack_open outcome");
+    assert!(
+        spawned_res.is_err(),
+        "R3-3: spawn_pack_open must surface missing-tier error so WindowHost exits non-zero"
+    );
+    drop(std::fs::remove_dir_all(&tier_dir));
+}

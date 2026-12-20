@@ -11,7 +11,7 @@ const HEADERS_TIMEOUT_MS = 30_000;
 const DEFAULT_IDLE_STALL_MS = 15_000;
 const HEARTBEAT_BYTES = 512 * 1024;
 const MAX_FETCH_ATTEMPTS = 3;
-const MAX_BG_PERSIST_BYTES = 64 * 1024 * 1024; // P2-3: cap queued OPFS persist heap at 64 MiB/worker
+const MAX_BG_PERSIST_BYTES = 96 * 1024 * 1024; // P2-3 + P2-d: matches MAX_BUNDLE_STORED (96 MiB/worker)
 const CACHE_NAME = "gd2-v13-blobs";
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 503]);
 
@@ -233,8 +233,10 @@ async function runGc(liveList, maxDeletes = 128) {
 
 function enqueueBgPersist(task) {
     const size = task.wireBytes?.byteLength ?? 0;
-    if (size === 0 || bgPersistBytes + size > MAX_BG_PERSIST_BYTES) {
-        // P2-3: Bounded worker heap cap — drop excess persistence work (can always be re-fetched).
+    if (size === 0) return;
+    // P2-3 + P2-d: Cap queued OPFS persist heap at 96 MiB/worker while always admitting one
+    // entry when the queue is empty so large hero bundles cache in OPFS.
+    if (bgPersistQueue.length > 0 && bgPersistBytes + size > MAX_BG_PERSIST_BYTES) {
         return;
     }
     bgPersistQueue.push(task);
@@ -461,6 +463,20 @@ async function fetchWireBundle(url, expectedStoredLen, jobId, jobSignal, cacheMo
     return { ok: false, rejected: false, error: lastError };
 }
 
+function postFail(job, error, { rejected = false, cancelled = false, fatalWorker = false } = {}) {
+    const payload = {
+        ok: false,
+        job_id: job?.job_id ?? 0,
+        epoch: job?.epoch ?? 0,
+        bucket: job?.bucket ?? 0,
+        rejected: Boolean(rejected),
+        error: String(error),
+    };
+    if (cancelled) payload.cancelled = true;
+    if (fatalWorker) payload.fatalWorker = true;
+    self.postMessage(payload);
+}
+
 function postCancelled(job) {
     self.postMessage({
         ok: false,
@@ -523,14 +539,7 @@ async function processJob(job) {
         try {
             await ensureInit();
         } catch (err) {
-            self.postMessage({
-                ok: false,
-                job_id,
-                epoch,
-                bucket,
-                rejected: false,
-                error: `worker init: ${err}`,
-            });
+            postFail(job, `worker init: ${err}`);
             return;
         }
 
@@ -593,14 +602,9 @@ async function processJob(job) {
             idle_timeout_ms,
         );
         if (!fetched.ok) {
-            self.postMessage({
-                ok: false,
-                cancelled: Boolean(fetched.cancelled),
-                job_id,
-                epoch,
-                bucket,
-                rejected: Boolean(fetched.rejected),
-                error: fetched.error,
+            postFail(job, fetched.error, {
+                rejected: fetched.rejected,
+                cancelled: fetched.cancelled,
             });
             return;
         }
@@ -623,14 +627,9 @@ async function processJob(job) {
                 );
                 if (!reloaded.ok) {
                     // P2-4: Preserve transient failure classification on reload retry (never force rejected:true).
-                    self.postMessage({
-                        ok: false,
-                        cancelled: Boolean(reloaded.cancelled),
-                        job_id,
-                        epoch,
-                        bucket,
-                        rejected: Boolean(reloaded.rejected),
-                        error: reloaded.error ?? String(firstErr),
+                    postFail(job, reloaded.error ?? firstErr, {
+                        rejected: reloaded.rejected,
+                        cancelled: reloaded.cancelled,
                     });
                     return;
                 }
@@ -641,25 +640,11 @@ async function processJob(job) {
                     }
                 } catch (secondErr) {
                     if (isWasmTrap(secondErr)) throw secondErr;
-                    self.postMessage({
-                        ok: false,
-                        job_id,
-                        epoch,
-                        bucket,
-                        rejected: true,
-                        error: String(secondErr),
-                    });
+                    postFail(job, secondErr, { rejected: true });
                     return;
                 }
             } else {
-                self.postMessage({
-                    ok: false,
-                    job_id,
-                    epoch,
-                    bucket,
-                    rejected: true,
-                    error: String(firstErr),
-                });
+                postFail(job, firstErr, { rejected: true });
                 return;
             }
         }
@@ -679,15 +664,7 @@ async function processJob(job) {
         }
     } catch (err) {
         const fatal = isWasmTrap(err);
-        self.postMessage({
-            ok: false,
-            job_id,
-            epoch,
-            bucket,
-            rejected: !fatal,
-            fatalWorker: fatal,
-            error: String(err),
-        });
+        postFail(job, err, { rejected: !fatal, fatalWorker: fatal });
     } finally {
         activeControllers.delete(job_id);
         activeForegroundJobs = Math.max(0, activeForegroundJobs - 1);
@@ -720,14 +697,6 @@ self.addEventListener("message", event => {
     }
     processJob(msg).catch(err => {
         const fatal = isWasmTrap(err);
-        self.postMessage({
-            ok: false,
-            job_id: msg?.job_id ?? 0,
-            epoch: msg?.epoch ?? 0,
-            bucket: msg?.bucket ?? 0,
-            rejected: !fatal,
-            fatalWorker: fatal,
-            error: String(err),
-        });
+        postFail(msg, err, { rejected: !fatal, fatalWorker: fatal });
     });
 });

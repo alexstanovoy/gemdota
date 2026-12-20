@@ -192,6 +192,13 @@ impl Loader {
         std::mem::take(&mut self.pending_cancels)
     }
 
+    /// Return all currently in-flight [`JobId`]s so a host switching epochs can mark stale
+    /// jobs cancelled in its worker pool without starving the new epoch (P2-e).
+    #[must_use]
+    pub fn in_flight_job_ids(&self) -> Vec<JobId> {
+        self.in_flight.keys().copied().collect()
+    }
+
     pub fn mark_ready(&mut self, request: Request) {
         if !self.matches(request) {
             return;
@@ -429,21 +436,29 @@ impl Loader {
         dispatched
     }
 
-    /// Validate `epoch` AND `job` before applying `outcome` (prevents stale worker completions
-    /// across mounts, retargets, or preemptions from ever mutating the active epoch).
+    /// Validate `epoch` AND `job` before applying `outcome` at host monotonic time `now_ns`
+    /// (prevents stale worker completions across mounts, retargets, or preemptions from ever
+    /// mutating the active epoch, and anchors retry backoff to actual failure time).
     pub fn complete_for_epoch(
         &mut self,
         epoch: Epoch,
         job: JobId,
+        now_ns: u64,
         outcome: JobOutcome,
     ) -> Option<CompleteOutcome> {
         if epoch != self.epoch {
             return None;
         }
-        self.complete(job, outcome)
+        self.complete(job, now_ns, outcome)
     }
 
-    pub fn complete(&mut self, job: JobId, outcome: JobOutcome) -> Option<CompleteOutcome> {
+    pub fn complete(
+        &mut self,
+        job: JobId,
+        now_ns: u64,
+        outcome: JobOutcome,
+    ) -> Option<CompleteOutcome> {
+        self.last_now_ns = self.last_now_ns.max(now_ns);
         let (ord, request) = self.in_flight.remove(&job)?;
         let slot = self.buckets.get_mut(ord)?;
         let (priority, retries, backoff_step) = match *slot {
@@ -559,10 +574,10 @@ mod tests {
         assert_eq!(loader.poll_jobs(&mut jobs), 0);
 
         let done = loader
-            .complete(jobs[0].id, JobOutcome::Ready)
+            .complete(jobs[0].id, 0, JobOutcome::Ready)
             .expect("complete job 0");
         assert_eq!(done, CompleteOutcome::Ready(reqs[2]));
-        assert!(loader.complete(jobs[0].id, JobOutcome::Ready).is_none());
+        assert!(loader.complete(jobs[0].id, 0, JobOutcome::Ready).is_none());
 
         let mut more = Vec::new();
         assert_eq!(loader.poll_jobs(&mut more), 1);
@@ -590,11 +605,11 @@ mod tests {
         assert_eq!(loader.poll_jobs(&mut jobs), 1);
         assert!(
             loader
-                .complete_for_epoch(stale_epoch, jobs[0].id, JobOutcome::Ready)
+                .complete_for_epoch(stale_epoch, jobs[0].id, 0, JobOutcome::Ready)
                 .is_none()
         );
         let completed = loader
-            .complete_for_epoch(epoch, jobs[0].id, JobOutcome::Failed { rejected: true })
+            .complete_for_epoch(epoch, jobs[0].id, 0, JobOutcome::Failed { rejected: true })
             .expect("fail job");
         assert_eq!(
             completed,
@@ -635,7 +650,7 @@ mod tests {
         assert_eq!(loader.queued_count(), 1);
         assert!(
             loader
-                .complete(prefetch_jobs[1].id, JobOutcome::Ready)
+                .complete(prefetch_jobs[1].id, 10_000_000, JobOutcome::Ready)
                 .is_none()
         );
 
@@ -667,7 +682,7 @@ mod tests {
             assert_eq!(loader.poll_jobs(&mut jobs), 1);
             assert_eq!(jobs[0].attempt, attempt - 1);
             let outcome = loader
-                .complete(jobs[0].id, JobOutcome::Failed { rejected: false })
+                .complete(jobs[0].id, 0, JobOutcome::Failed { rejected: false })
                 .expect("retry outcome");
             assert_eq!(
                 outcome,
@@ -681,7 +696,7 @@ mod tests {
         assert_eq!(loader.poll_jobs(&mut jobs), 1);
         assert_eq!(jobs[0].attempt, MAX_TRANSIENT_RETRIES);
         let failed = loader
-            .complete(jobs[0].id, JobOutcome::Failed { rejected: false })
+            .complete(jobs[0].id, 0, JobOutcome::Failed { rejected: false })
             .expect("prefetch failure");
         assert_eq!(
             failed,
@@ -713,7 +728,7 @@ mod tests {
         ] {
             for _ in 0..=MAX_TRANSIENT_RETRIES {
                 let id = retry_jobs.pop().unwrap().id;
-                let _ = loader.complete(id, JobOutcome::Failed { rejected: false });
+                let _ = loader.complete(id, now_ns, JobOutcome::Failed { rejected: false });
                 loader.poll_jobs(&mut retry_jobs);
             }
             assert!(retry_jobs.is_empty());
@@ -735,7 +750,7 @@ mod tests {
 
         // Finally recover cleanly.
         assert_eq!(
-            loader.complete(retry_jobs[0].id, JobOutcome::Ready),
+            loader.complete(retry_jobs[0].id, now_ns, JobOutcome::Ready),
             Some(CompleteOutcome::Ready(reqs[0]))
         );
         assert_eq!(loader.next_retry_at_ns(), None);

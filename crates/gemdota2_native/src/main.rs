@@ -4,8 +4,8 @@ use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use gemdota2_native::{
     NativeDevice,
     loader::{
-        NativePackLoader, read_recording_sync, spawn_pack_open, spawn_recording_load,
-        spawn_recordings_scan,
+        NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
+        spawn_recording_load, spawn_recordings_scan,
     },
 };
 use gemdota2_present::api::{
@@ -289,6 +289,7 @@ struct WindowHost {
     initial_hydrated: bool,
     reported_boot_error: Option<String>,
     reported_load_error: Option<String>,
+    fatal_exit_error: Option<String>,
     recordings_dir: Option<PathBuf>,
     local_server: Option<String>,
     fullscreen: bool,
@@ -345,8 +346,9 @@ impl WindowHost {
                     Err(mpsc::RecvTimeoutError::Timeout) => return,
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         self.pending_pack_open = None;
-                        self.presenter
-                            .report_host_error("Asset pack opener terminated unexpectedly".into());
+                        self.record_fatal_pack_error(
+                            "Asset pack opener terminated unexpectedly".into(),
+                        );
                         return;
                     }
                 }
@@ -356,8 +358,9 @@ impl WindowHost {
                     Err(mpsc::TryRecvError::Empty) => return,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.pending_pack_open = None;
-                        self.presenter
-                            .report_host_error("Asset pack opener terminated unexpectedly".into());
+                        self.record_fatal_pack_error(
+                            "Asset pack opener terminated unexpectedly".into(),
+                        );
                         return;
                     }
                 }
@@ -377,9 +380,8 @@ impl WindowHost {
                     if let Some(hero_id) = self.initial_demo_hero.take()
                         && let Err(err) = self.presenter.launch_demo(at, hero_id)
                     {
-                        tracing::error!(error = %err, "launch demo failed");
-                        self.presenter
-                            .report_host_error(format!("Launch demo failed: {err}"));
+                        self.record_fatal_pack_error(format!("Launch demo failed: {err}"));
+                        return;
                     }
                     let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
                     loader.sync_wants(at.nanos(), &blocking, &prefetch);
@@ -395,17 +397,20 @@ impl WindowHost {
                     self.pack_loader = Some(loader);
                 }
                 Err(err) => {
-                    tracing::error!(error = %err, "mount pack failed");
-                    self.presenter
-                        .report_host_error(format!("Asset pack mount failed: {err}"));
+                    self.record_fatal_pack_error(format!("Asset pack mount failed: {err}"));
                 }
             },
             Err(err) => {
-                tracing::error!(error = %err, "failed to open pack for GPU tier");
-                self.presenter
-                    .report_host_error(format!("Asset pack unavailable: {err}"));
+                self.record_fatal_pack_error(format!("Asset pack unavailable: {err}"));
             }
         }
+    }
+
+    fn record_fatal_pack_error(&mut self, msg: String) {
+        tracing::error!(error = %msg, "fatal pack startup error");
+        eprintln!("{msg}");
+        self.presenter.report_host_error(msg.clone());
+        self.fatal_exit_error = Some(msg);
     }
 
     fn pump_pack_loader(&mut self) {
@@ -416,7 +421,8 @@ impl WindowHost {
         if !self.has_presented_ready && !self.presenter.is_screen_ready() {
             loader.wait_timeout(Duration::from_millis(4));
         }
-        let completed = loader.drain();
+        let drain_now_ns = engine_now(self.origin, &mut self.clock).nanos();
+        let completed = loader.drain_at(drain_now_ns);
         let any_completed = !completed.is_empty();
         for (request, result) in completed {
             let at = engine_now(self.origin, &mut self.clock);
@@ -824,6 +830,10 @@ impl ApplicationHandler for WindowHost {
                 self.poll_pending_recordings_scan();
                 self.process_host_commands(event_loop);
                 self.pump_pack_loader();
+                if self.fatal_exit_error.is_some() {
+                    event_loop.exit();
+                    return;
+                }
                 self.surface_host_errors();
                 let boot_failed_without_ui =
                     self.presenter.boot_error().is_some() && self.presenter.active_ui().is_none();
@@ -1005,6 +1015,12 @@ fn main() -> io::Result<()> {
                 )
             }
         };
+    // R3-3: Fail fast with a loud non-zero exit if `--pack` points to a missing/corrupt store
+    // before opening a window; GPU-tier selection and manifest decode remain off-thread in
+    // `WindowHost::resumed` (`spawn_pack_open`, G44).
+    if let Some(dir) = &pack_dir {
+        preflight_pack_dir(std::path::Path::new(dir))?;
+    }
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
     let mut host = WindowHost {
         origin,
@@ -1027,13 +1043,18 @@ fn main() -> io::Result<()> {
         initial_hydrated: false,
         reported_boot_error: None,
         reported_load_error: None,
+        fatal_exit_error: None,
         recordings_dir,
         local_server,
         fullscreen: !windowed,
     };
     event_loop
         .run_app(&mut host)
-        .map_err(|e| io::Error::other(e.to_string()))
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    if let Some(msg) = host.fatal_exit_error {
+        return Err(io::Error::other(msg));
+    }
+    Ok(())
 }
 
 const _: () = assert!(

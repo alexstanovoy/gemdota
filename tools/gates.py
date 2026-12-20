@@ -418,6 +418,7 @@ ALLOWED_WEB_EXPORTS = {
     "worker_decode_bundle",
     "worker_transcode_bundle_lz4",
     "hydrate_pack",
+    "has_pack_error",
     "pack_status",
     "attach_canvas",
     "present",

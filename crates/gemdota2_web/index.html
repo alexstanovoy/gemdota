@@ -58,8 +58,8 @@ const pump = document.getElementById("pump");
 let client = null;
 let host = null;
 let ready = false;
+let hasBooted = false;
 let lastMs = 0;
-let fatalAssetError = false;
 let poolFatalError = null;
 
 const stamp = ms => {
@@ -68,25 +68,33 @@ const stamp = ms => {
 };
 
 function showNotice(text) {
-    notice.textContent = text;
-    notice.classList.add("visible");
+    if (notice.textContent !== text) notice.textContent = text;
+    if (!notice.classList.contains("visible")) notice.classList.add("visible");
 }
 
 function hideNotice() {
-    notice.classList.remove("visible");
-    notice.textContent = "";
+    hasBooted = true;
+    if (notice.classList.contains("visible")) notice.classList.remove("visible");
+    if (notice.textContent !== "") notice.textContent = "";
 }
 
-function syncErrorBanner(status) {
-    // N-P0-1: Render non-boot `status.error` (e.g. live match bucket failure) in a non-blocking
-    // banner without latching full-screen `fatalAssetError` over an interactive Dashboard.
-    const recoverableError = !status.boot_error ? status.error : null;
+function syncErrorBanner(recoverableError) {
+    // N-P0-1 + R3-2 + P2-c: Render non-boot recoverable errors in a non-blocking banner
+    // without touching the DOM when the text/visibility is unchanged.
     if (recoverableError) {
-        errorBanner.textContent = recoverableError;
-        errorBanner.classList.add("visible");
-    } else if (errorBanner.classList.contains("visible")) {
-        errorBanner.classList.remove("visible");
-        errorBanner.textContent = "";
+        if (errorBanner.textContent !== recoverableError) {
+            errorBanner.textContent = recoverableError;
+        }
+        if (!errorBanner.classList.contains("visible")) {
+            errorBanner.classList.add("visible");
+        }
+    } else {
+        if (errorBanner.classList.contains("visible")) {
+            errorBanner.classList.remove("visible");
+        }
+        if (errorBanner.textContent !== "") {
+            errorBanner.textContent = "";
+        }
     }
 }
 
@@ -108,7 +116,7 @@ async function mountPack(packUrl, explicit) {
             client,
             packUrl,
             ({ loaded, total }) => {
-                if (!client.is_screen_ready() && !poolFatalError) {
+                if (!hasBooted && !client.is_screen_ready() && !poolFatalError) {
                     showNotice(`Loading assets (${loaded}/${total})...`);
                 }
             },
@@ -116,7 +124,6 @@ async function mountPack(packUrl, explicit) {
             {
                 onFatalError: msg => {
                     poolFatalError = msg;
-                    fatalAssetError = true;
                     showNotice(msg);
                 },
             },
@@ -174,12 +181,10 @@ async function boot(eventMs) {
         }
     }
     const status = JSON.parse(client.pack_status());
-    syncErrorBanner(status);
+    syncErrorBanner(!status.boot_error ? status.error : null);
     if (poolFatalError) {
-        fatalAssetError = true;
         showNotice(poolFatalError);
     } else if (status.boot_error) {
-        fatalAssetError = true;
         showNotice(status.boot_error);
     } else if (client.is_screen_ready()) {
         hideNotice();
@@ -193,17 +198,25 @@ pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
         const presented = host.present(event.timeStamp);
-        const status = JSON.parse(client.pack_status());
-        syncErrorBanner(status);
         if (poolFatalError) {
-            fatalAssetError = true;
             showNotice(poolFatalError);
-        } else if (status.boot_error) {
-            fatalAssetError = true;
-            showNotice(status.boot_error);
+            syncErrorBanner(null);
+            return;
+        }
+        // P2-c: Skip per-frame pack_status() JSON round trips on clean steady-state frames.
+        const noticeVisible = notice.classList.contains("visible");
+        const bannerVisible = errorBanner.classList.contains("visible");
+        if (client.has_pack_error()) {
+            const status = JSON.parse(client.pack_status());
+            syncErrorBanner(!status.boot_error ? status.error : null);
+            if (status.boot_error) {
+                showNotice(status.boot_error);
+            } else if (presented && noticeVisible && client.is_screen_ready()) {
+                hideNotice();
+            }
         } else {
-            fatalAssetError = false;
-            if (presented && notice.classList.contains("visible") && client.is_screen_ready()) {
+            if (bannerVisible) syncErrorBanner(null);
+            if (presented && noticeVisible && client.is_screen_ready()) {
                 hideNotice();
             }
         }

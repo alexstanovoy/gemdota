@@ -518,6 +518,7 @@ impl WebClient {
     ) -> Result<bool, String> {
         let ep = Epoch::new(epoch);
         let job = JobId::from_raw(job_id);
+        let now_ns = self.last_micros.saturating_mul(1_000);
         let decoded = {
             let Some(mounted) = &mut self.pack else {
                 return Err("pack manifest not mounted".into());
@@ -562,13 +563,14 @@ impl WebClient {
                 Ok(completion) => {
                     let _ = mounted
                         .loader
-                        .complete_for_epoch(ep, job, JobOutcome::Ready);
+                        .complete_for_epoch(ep, job, now_ns, JobOutcome::Ready);
                     Ok(completion)
                 }
                 Err(err) => {
                     let _ = mounted.loader.complete_for_epoch(
                         ep,
                         job,
+                        now_ns,
                         JobOutcome::Failed { rejected: true },
                     );
                     Err((req, format!("bucket {bucket}: {err}")))
@@ -588,6 +590,7 @@ impl WebClient {
     ) -> Result<bool, String> {
         let ep = Epoch::new(epoch);
         let job = JobId::from_raw(job_id);
+        let now_ns = self.last_micros.saturating_mul(1_000);
         let decoded = {
             let Some(mounted) = &mut self.pack else {
                 return Err("pack manifest not mounted".into());
@@ -606,13 +609,14 @@ impl WebClient {
                 Ok(completion) => {
                     let _ = mounted
                         .loader
-                        .complete_for_epoch(ep, job, JobOutcome::Ready);
+                        .complete_for_epoch(ep, job, now_ns, JobOutcome::Ready);
                     Ok(completion)
                 }
                 Err(err) => {
                     let _ = mounted.loader.complete_for_epoch(
                         ep,
                         job,
+                        now_ns,
                         JobOutcome::Failed { rejected: true },
                     );
                     Err((req, format!("bucket {bucket}: {err}")))
@@ -633,6 +637,7 @@ impl WebClient {
     ) -> Result<(), String> {
         let ep = Epoch::new(epoch);
         let job = JobId::from_raw(job_id);
+        let now_ns = self.last_micros.saturating_mul(1_000);
         let terminal_req = {
             let Some(mounted) = &mut self.pack else {
                 return Err("pack manifest not mounted".into());
@@ -643,10 +648,12 @@ impl WebClient {
                 return Ok(());
             }
             mounted.last_work_sig = None;
-            match mounted
-                .loader
-                .complete_for_epoch(ep, job, JobOutcome::Failed { rejected })
-            {
+            match mounted.loader.complete_for_epoch(
+                ep,
+                job,
+                now_ns,
+                JobOutcome::Failed { rejected },
+            ) {
                 Some(CompleteOutcome::Failed { request, rejected }) => Some((request, rejected)),
                 Some(CompleteOutcome::Retrying { .. }) | Some(CompleteOutcome::Ready(_)) | None => {
                     None
@@ -666,6 +673,12 @@ impl WebClient {
         let at = self.stamp(micros)?;
         self.presenter.hydrate_pack(at);
         Ok(())
+    }
+
+    /// Cheap zero-allocation check for whether either `boot_error` or `last_load_error` is active,
+    /// letting steady 60 FPS web frames skip building and parsing `pack_status()` JSON (P2-c).
+    pub fn has_pack_error(&self) -> bool {
+        self.presenter.boot_error().is_some() || self.presenter.last_load_error().is_some()
     }
 
     /// Compact JSON snapshot of mounted pack hydration state and any boot/load error.
