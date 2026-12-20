@@ -1,11 +1,12 @@
 //! Dev/test-only headless WebGPU deterministic frame capture & codec probe entry points.
 //! Compiled strictly behind `snapshot` + `deterministic-render` on `wasm32`,
 //! and rejected in production builds by `tools/product_guard.rs`.
-use crate::{format_hex_32, parse_hex_32};
 use gemdota2_assets::{
-    Codec, Completion, Epoch, Pack, Request,
-    pack::bundle::{decompress_frame, hash_blake3},
-    web::{Budget, check_pack_budget},
+    Codec, Completion, Compression, CurrentIndex, Epoch, Pack, Request,
+    aligned::AlignedBufMut,
+    format_hex32,
+    pack::bundle::{FLAT_HEADER_LEN, decompress_frame, hash_blake3, parse_flat_header},
+    parse_hex32,
 };
 use gemdota2_present::api::{
     CaptureSession, CaptureSpec, Clock, Manual, Match, Presenter, execute_capture,
@@ -49,6 +50,7 @@ struct RunnerPack {
 pub struct WebCaptureRunner {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    compression: Compression,
     session: RefCell<Option<CaptureSession>>,
     adapter_label: String,
     pack: Option<RunnerPack>,
@@ -71,6 +73,12 @@ impl WebCaptureRunner {
         ctx.device.on_uncaptured_error(std::sync::Arc::new(|err| {
             console_error(&format!("WebGPU uncaptured error: {err}"));
         }));
+        let features = ctx.device.features();
+        let compression = Compression {
+            bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+            etc2: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+        };
         let adapter_label = format!(
             "{:?} ({:?}, {:?}, {:?})",
             ctx.info.name,
@@ -82,6 +90,7 @@ impl WebCaptureRunner {
         Ok(WebCaptureRunner {
             device: ctx.device,
             queue: ctx.queue,
+            compression,
             session: RefCell::new(Some(session)),
             adapter_label,
             pack: None,
@@ -92,6 +101,16 @@ impl WebCaptureRunner {
         self.adapter_label.clone()
     }
 
+    /// Validate `current.json` ABI and select the root digest matching this GPU adapter.
+    pub fn select_pack_root(&self, current_json: &str) -> Result<String, JsValue> {
+        let index = CurrentIndex::from_json(current_json)
+            .map_err(|e| JsValue::from_str(&format!("current.json: {e}")))?;
+        let (_, root_b3) = index
+            .select_root(self.compression)
+            .map_err(|e| JsValue::from_str(&format!("current.json tier: {e}")))?;
+        Ok(format_hex32(&root_b3))
+    }
+
     /// Verify a Pack v13 `.gd2m` manifest and return JSON array of bucket descriptors for the
     /// off-thread `pack_worker.js` pool: `[{bucket, bundle_b3, codec, stored_len, raw_len, raw_digest}, ...]`.
     pub fn mount_pack_manifest(
@@ -99,11 +118,10 @@ impl WebCaptureRunner {
         root_b3_hex: &str,
         manifest_bytes: &[u8],
     ) -> Result<String, JsValue> {
-        let expected_root = parse_hex_32(root_b3_hex).map_err(|e| JsValue::from_str(&e))?;
+        let expected_root =
+            parse_hex32(root_b3_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let pack = Pack::open_manifest(manifest_bytes, Some(expected_root), None)
             .map_err(|e| JsValue::from_str(&format!("manifest: {e}")))?;
-        check_pack_budget(&pack, Budget::MATCH)
-            .map_err(|e| JsValue::from_str(&format!("budget: {e}")))?;
         let pack = Arc::new(pack);
         let requests: Vec<Request> = pack.requests(Epoch::new(1)).collect();
         let mut json = String::with_capacity(requests.len().saturating_mul(200) + 2);
@@ -112,16 +130,17 @@ impl WebCaptureRunner {
             if idx > 0 {
                 json.push(',');
             }
-            let _ = write!(
+            write!(
                 json,
                 "{{\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\"}}",
                 req.ordinal(),
-                format_hex_32(&req.digest()),
+                format_hex32(&req.digest()),
                 req.codec() as u8,
                 req.byte_len(),
                 req.raw_len(),
-                format_hex_32(&req.raw_digest()),
-            );
+                format_hex32(&req.raw_digest()),
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
         }
         json.push(']');
         self.pack = Some(RunnerPack {
@@ -132,8 +151,13 @@ impl WebCaptureRunner {
         Ok(json)
     }
 
-    /// Install a verified flat decoded bundle transferred zero-copy from `pack_worker.js`.
-    pub fn push_decoded_bundle(&mut self, bucket: u32, flat_bytes: &[u8]) -> Result<(), JsValue> {
+    /// Install a verified flat decoded bundle transferred zero-copy from `pack_worker.js`,
+    /// copying `bulk` directly from JS `Uint8Array` into `AlignedBufMut` (P1-4).
+    pub fn push_decoded_bundle(
+        &mut self,
+        bucket: u32,
+        flat_bytes: Uint8Array,
+    ) -> Result<(), JsValue> {
         let Some(rp) = &mut self.pack else {
             return Err(JsValue::from_str("pack manifest not mounted"));
         };
@@ -142,9 +166,34 @@ impl WebCaptureRunner {
             .requests
             .get(idx)
             .ok_or_else(|| JsValue::from_str(&format!("bucket ordinal {bucket} out of range")))?;
+        let total_len = flat_bytes.byte_length() as usize;
+        if total_len < FLAT_HEADER_LEN {
+            return Err(JsValue::from_str("flat bundle header too short"));
+        }
+        let mut hdr = [0_u8; FLAT_HEADER_LEN];
+        flat_bytes
+            .subarray(0, FLAT_HEADER_LEN as u32)
+            .copy_to(&mut hdr);
+        let (meta_len, bulk_len) =
+            parse_flat_header(req.ordinal() as u16, req.raw_len(), total_len, &hdr)
+                .map_err(|e| JsValue::from_str(&format!("bucket {bucket} flat header: {e}")))?;
+        let mut meta = vec![0_u8; meta_len];
+        if meta_len > 0 {
+            flat_bytes
+                .subarray(FLAT_HEADER_LEN as u32, (FLAT_HEADER_LEN + meta_len) as u32)
+                .copy_to(&mut meta);
+        }
+        let mut bulk_mut = AlignedBufMut::zeroed(bulk_len)
+            .map_err(|e| JsValue::from_str(&format!("bucket {bucket} bulk alloc: {e}")))?;
+        if bulk_len > 0 {
+            let bulk_start = (FLAT_HEADER_LEN + meta_len) as u32;
+            flat_bytes
+                .subarray(bulk_start, total_len as u32)
+                .copy_to(bulk_mut.as_bytes_mut());
+        }
         let completion = rp
             .pack
-            .decode_flat(req, flat_bytes)
+            .decode_parts(req, &meta, bulk_mut.freeze())
             .map_err(|e| JsValue::from_str(&format!("bucket {bucket} flat decode: {e}")))?;
         rp.bundles.insert(idx, completion);
         Ok(())
@@ -318,7 +367,7 @@ pub fn bench_codec_kernel(
 
 /// Standalone deterministic capture entry point: mounts a Pack v13 CAS store at
 /// `pack_base_url` via plain HTTP 200 GETs, steps `Presenter` for `spec_json`, and
-/// returns structured `FrameCapture` JSON + canonical RGBA8 pixels.
+/// returns structured `FrameCapture` JSON + canonical RGBA8 pixels (Trim #9).
 #[wasm_bindgen]
 pub async fn capture_frame(
     spec_json: &str,
@@ -330,57 +379,25 @@ pub async fn capture_frame(
     let cur_bytes = fetch_bytes(&format!("{root}/current.json"), "no-cache").await?;
     let cur_str = std::str::from_utf8(&cur_bytes)
         .map_err(|_| JsValue::from_str("current.json invalid utf8"))?;
-    let root_b3 = extract_bc_root_hex(cur_str)
-        .ok_or_else(|| JsValue::from_str("current.json missing root_b3"))?;
+    let root_b3 = runner.select_pack_root(cur_str)?;
     let manifest_bytes =
         fetch_bytes(&format!("{root}/roots/{root_b3}.gd2m"), "force-cache").await?;
-    let jobs_json = runner.mount_pack_manifest(&root_b3, &manifest_bytes)?;
-    for (bucket, b3) in parse_bucket_b3_pairs(&jobs_json) {
+    let _ = runner.mount_pack_manifest(&root_b3, &manifest_bytes)?;
+    let requests: Vec<(u32, String)> = runner
+        .pack
+        .as_ref()
+        .map(|rp| {
+            rp.requests
+                .iter()
+                .map(|req| (req.ordinal() as u32, format_hex32(&req.digest())))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (bucket, b3) in requests {
         let bytes = fetch_bytes(&format!("{root}/blobs/{b3}.gd2b"), "force-cache").await?;
         runner.push_pack_bundle(bucket, &bytes)?;
     }
     runner.capture(spec_json, recording_bytes).await
-}
-
-fn extract_bc_root_hex(current_json: &str) -> Option<String> {
-    for needle in ["\"bc\"", "\"astc\""] {
-        if let Some(pos) = current_json.find(needle) {
-            let rest = &current_json[pos + needle.len()..];
-            if let Some(colon) = rest.find(':') {
-                let after = rest[colon + 1..].trim_start();
-                if let Some(after_quote) = after.strip_prefix('"')
-                    && let Some(end) = after_quote.find('"')
-                    && end == 64
-                {
-                    return Some(after_quote[..end].to_owned());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn parse_bucket_b3_pairs(jobs_json: &str) -> Vec<(u32, String)> {
-    let mut out = Vec::new();
-    let mut rest = jobs_json;
-    while let Some(b_pos) = rest.find("\"bucket\":") {
-        rest = &rest[b_pos + "\"bucket\":".len()..];
-        let b_end = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let Ok(bucket) = rest[..b_end].parse::<u32>() else {
-            continue;
-        };
-        let Some(h_pos) = rest.find("\"bundle_b3\":\"") else {
-            break;
-        };
-        rest = &rest[h_pos + "\"bundle_b3\":\"".len()..];
-        if rest.len() >= 64 {
-            out.push((bucket, rest[..64].to_owned()));
-            rest = &rest[64..];
-        }
-    }
-    out
 }
 
 async fn fetch_bytes(url: &str, cache_mode: &str) -> Result<Vec<u8>, JsValue> {

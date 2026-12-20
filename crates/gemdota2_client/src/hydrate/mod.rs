@@ -1905,12 +1905,15 @@ fn register_stock_image_link(
     let norm = panorama_image_path(raw);
     if let Ok(link) = Link::<Texture>::interface_texture(&norm)
         && let Some(key) = pack.key(link)
-        && let AssetState::Ready(tex) = assets.get(key)
     {
-        let display = texture_display_u16(tex);
-        ui.register_image_size(raw, display);
-        ui.register_image_size(&norm, display);
-        out.entry(norm).or_insert(link);
+        // Always record the link independent of current bucket arrival order so late-arriving
+        // optional buckets (e.g. `UiExtras`) register identically across shard permutations.
+        out.entry(norm.clone()).or_insert(link);
+        if let AssetState::Ready(tex) = assets.get(key) {
+            let display = texture_display_u16(tex);
+            ui.register_image_size(raw, display);
+            ui.register_image_size(&norm, display);
+        }
     }
 }
 

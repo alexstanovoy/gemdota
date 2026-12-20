@@ -6,8 +6,8 @@
 #![forbid(unsafe_code)]
 
 use gemdota2_assets::{
-    Cache, CompleteOutcome, Completion, Epoch, Error as AssetError, JobId, JobOutcome, LoadJob,
-    Loader, Pack, Priority, Request,
+    Cache, CompleteOutcome, Completion, Compression, Epoch, Error as AssetError, JobId, JobOutcome,
+    LoadJob, Loader, Pack, Priority, Request,
 };
 use gemdota2_present::api::{
     Instant as EngineInstant, LocalRecording, Match, Perspective, RecordingCompatibility,
@@ -26,18 +26,93 @@ use std::{
 
 const MAX_SCANNED_RECORDINGS: usize = 64;
 const MAX_RECORDING_BYTES: u64 = 256 << 20;
+/// Default byte ceiling for `NativePackLoader`'s in-memory decoded bucket LRU cache (P1-7).
+pub const DEFAULT_DECODED_CACHE_BYTES: u64 = 256 << 20;
 
 type ShardLoadFn = Arc<dyn Fn(&Pack, Request) -> Result<Completion, AssetError> + Send + Sync>;
 
 struct WorkItem {
     id: JobId,
     request: Request,
+    attempt: u8,
 }
 
 struct CompletedJob {
     id: JobId,
     epoch: Epoch,
     result: Result<Completion, bool>,
+}
+
+/// Byte-bounded LRU cache of decoded `Completion`s so cycling 128 heroes in Demo never grows
+/// host memory unboundedly (P1-7).
+struct DecodedLru {
+    entries: BTreeMap<usize, (u64, Completion)>,
+    resident_bytes: u64,
+    max_bytes: u64,
+    clock: u64,
+}
+
+impl DecodedLru {
+    fn new(max_bytes: u64) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            resident_bytes: 0,
+            max_bytes,
+            clock: 0,
+        }
+    }
+
+    fn entry_bytes(comp: &Completion) -> u64 {
+        u64::from(comp.request().raw_len()).max(1)
+    }
+
+    fn set_budget(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
+        self.evict_to_budget(0);
+    }
+
+    fn evict_to_budget(&mut self, incoming: u64) {
+        while self.resident_bytes.saturating_add(incoming) > self.max_bytes {
+            let Some((&victim_ord, _)) = self.entries.iter().min_by_key(|(_, (seq, _))| *seq)
+            else {
+                break;
+            };
+            if let Some((_, evicted)) = self.entries.remove(&victim_ord) {
+                self.resident_bytes = self
+                    .resident_bytes
+                    .saturating_sub(Self::entry_bytes(&evicted));
+            }
+        }
+    }
+
+    fn insert(&mut self, ordinal: usize, completion: Completion) {
+        let bytes = Self::entry_bytes(&completion);
+        if let Some((_, old)) = self.entries.remove(&ordinal) {
+            self.resident_bytes = self.resident_bytes.saturating_sub(Self::entry_bytes(&old));
+        }
+        if bytes > self.max_bytes {
+            return;
+        }
+        self.evict_to_budget(bytes);
+        self.clock = self.clock.saturating_add(1);
+        self.entries.insert(ordinal, (self.clock, completion));
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+    }
+
+    fn rebind_all(&mut self, reqs: &[Request], next: &mut Loader) -> Vec<Completion> {
+        let mut rebound = Vec::with_capacity(self.entries.len());
+        for (&ord, (seq, cached)) in &mut self.entries {
+            if let Some(&req) = reqs.get(ord)
+                && let Ok(fresh) = cached.rebind(req)
+            {
+                self.clock = self.clock.saturating_add(1);
+                *seq = self.clock;
+                next.mark_ready(req);
+                rebound.push(fresh);
+            }
+        }
+        rebound
+    }
 }
 
 /// Default worker count (`available_parallelism - 2`, clamped to `2..=8`) so decoding saturates
@@ -198,7 +273,7 @@ pub struct NativePackLoader {
     next_job_id: u64,
     max_inflight: usize,
     worker_count: usize,
-    decoded_cache: BTreeMap<usize, Completion>,
+    decoded_cache: DecodedLru,
     pending_done: Vec<CompletedJob>,
     job_tx: Option<mpsc::Sender<WorkItem>>,
     done_rx: mpsc::Receiver<CompletedJob>,
@@ -209,6 +284,26 @@ impl NativePackLoader {
     /// Open a Pack v13 CAS store directory and start the persistent off-thread worker pool.
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<(Self, Arc<Pack>)> {
         Self::with_worker_count(dir, default_worker_count())
+    }
+
+    /// Open a Pack v13 CAS store selecting the texture tier compatible with the GPU adapter's
+    /// advertised compression formats (`Bc` -> `Astc` -> `Etc2`, falling back to `open_current`).
+    pub fn open_for_compression(
+        dir: impl Into<PathBuf>,
+        compression: Compression,
+    ) -> io::Result<(Self, Arc<Pack>)> {
+        let dir = dir.into();
+        let worker_count = default_worker_count().clamp(1, 8);
+        let cache = Cache::new(&dir);
+        let pack = cache
+            .open_for_compression(compression)
+            .or_else(|_| cache.open_current())
+            .map_err(|e| io::Error::other(format!("open pack {}: {e}", dir.display())))?;
+        let pack = Arc::new(pack);
+        let cache = Arc::new(cache);
+        let worker_fn: ShardLoadFn = Arc::new(move |p, req| cache.load(p, req));
+        let loader = Self::spawn_pool(Arc::clone(&pack), worker_count, worker_fn)?;
+        Ok((loader, pack))
     }
 
     /// Open a Pack v13 CAS store directory with an explicit worker count (clamped to `1..=8`).
@@ -254,6 +349,10 @@ impl NativePackLoader {
                                 Err(_) => break,
                             }
                         };
+                        if work.attempt > 0 {
+                            let delay_ms = 50_u64 << (work.attempt - 1).min(4);
+                            thread::sleep(Duration::from_millis(delay_ms));
+                        }
                         let ordinal = work.request.ordinal();
                         let result = match catch_unwind(AssertUnwindSafe(|| {
                             worker_load(&worker_pack, work.request)
@@ -299,7 +398,7 @@ impl NativePackLoader {
             next_job_id: 1,
             max_inflight: worker_count.saturating_mul(2),
             worker_count,
-            decoded_cache: BTreeMap::new(),
+            decoded_cache: DecodedLru::new(DEFAULT_DECODED_CACHE_BYTES),
             pending_done: Vec::new(),
             job_tx: Some(job_tx),
             done_rx,
@@ -312,9 +411,24 @@ impl NativePackLoader {
         Arc::clone(&self.pack)
     }
 
+    /// Configure the byte ceiling for the in-memory decoded bucket LRU cache.
+    pub fn set_decoded_cache_budget(&mut self, max_bytes: u64) {
+        self.decoded_cache.set_budget(max_bytes);
+    }
+
+    #[must_use]
+    pub fn cached_bytes(&self) -> u64 {
+        self.decoded_cache.resident_bytes
+    }
+
+    #[must_use]
+    pub fn cached_buckets(&self) -> usize {
+        self.decoded_cache.entries.len()
+    }
+
     /// Bind this worker pool's scheduler to a fresh `Epoch`, preserving monotonic `JobId`s
-    /// across rebinds (P1-2) and rebinding all previously decoded completions in memory with
-    /// zero disk I/O (P1-3).
+    /// across rebinds (P1-2) and rebinding all LRU-resident decoded completions in memory with
+    /// zero disk I/O (P1-3, P1-7).
     pub fn rebind_epoch(&mut self, epoch: Epoch) -> Vec<Completion> {
         if let Some(prev) = &self.loader {
             self.next_job_id = self.next_job_id.max(prev.next_job_id());
@@ -327,15 +441,7 @@ impl NativePackLoader {
             self.next_job_id,
         );
         let reqs: Vec<Request> = self.pack.requests(epoch).collect();
-        let mut rebound = Vec::with_capacity(self.decoded_cache.len());
-        for (&ord, cached) in &self.decoded_cache {
-            if let Some(&req) = reqs.get(ord)
-                && let Ok(fresh) = cached.rebind(req)
-            {
-                next.mark_ready(req);
-                rebound.push(fresh);
-            }
-        }
+        let rebound = self.decoded_cache.rebind_all(&reqs, &mut next);
         self.loader = Some(next);
         rebound
     }
@@ -356,6 +462,7 @@ impl NativePackLoader {
         }
         if let Some(loader) = &mut self.loader {
             loader.sync_wants(blocking, prefetch);
+            let _ = loader.take_cancelled();
         }
         self.dispatch_pending();
     }
@@ -445,12 +552,14 @@ impl NativePackLoader {
         };
         let mut jobs: Vec<LoadJob> = Vec::new();
         loader.poll_jobs(&mut jobs);
+        let _ = loader.take_cancelled();
         let mut iter = jobs.into_iter();
         while let Some(job) = iter.next() {
             if tx
                 .send(WorkItem {
                     id: job.id,
                     request: job.request,
+                    attempt: job.attempt,
                 })
                 .is_err()
             {
@@ -605,5 +714,43 @@ mod tests {
         assert_eq!(rebound.len(), reqs1.len());
         assert!(rebound.iter().all(|c| c.request().epoch() == epoch2));
         assert_eq!(io_calls.load(Ordering::Relaxed), calls_before_rebind);
+    }
+
+    #[test]
+    fn p1_7_decoded_cache_evicts_lru_entries_when_exceeding_byte_budget() {
+        let (pack, shards) = make_test_pack(6);
+        let shards = Arc::new(shards);
+        let load_fn = Arc::new(move |p: &Pack, req: Request| p.decode(req, &shards[req.ordinal()]));
+        let mut pool =
+            NativePackLoader::spawn_pool(Arc::clone(&pack), 1, load_fn).expect("spawn pool");
+        let epoch1 = Epoch::new(1);
+        let reqs: Vec<Request> = pack.requests(epoch1).collect();
+        assert_eq!(reqs.len(), 6);
+        // Set budget to fit at most 2 buckets so cycling through all 6 evicts the oldest 4.
+        let two_bucket_budget = u64::from(reqs[0].raw_len()) * 2 + 64;
+        pool.set_decoded_cache_budget(two_bucket_budget);
+        pool.bind_epoch(epoch1);
+        for &req in &reqs {
+            pool.submit(Priority::Blocking, &[req]);
+            let mut got = false;
+            for _ in 0..200 {
+                pool.wait_timeout(Duration::from_millis(10));
+                if !pool.drain().is_empty() {
+                    got = true;
+                    break;
+                }
+            }
+            assert!(got, "bucket {} failed to complete", req.ordinal());
+            assert!(
+                pool.cached_bytes() <= two_bucket_budget,
+                "LRU cache exceeded budget: {} > {}",
+                pool.cached_bytes(),
+                two_bucket_budget
+            );
+        }
+        assert_eq!(pool.cached_buckets(), 2);
+        let rebound = pool.rebind_epoch(Epoch::new(2));
+        let rebound_ords: Vec<usize> = rebound.iter().map(|c| c.request().ordinal()).collect();
+        assert_eq!(rebound_ords, vec![4, 5]);
     }
 }

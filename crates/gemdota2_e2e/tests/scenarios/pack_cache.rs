@@ -1,9 +1,9 @@
-//! Shared content-addressed reusable pack cache for `gemdota2_e2e`.
+//! Shared content-addressed reusable Pack v13 store cache for `gemdota2_e2e`.
 //!
-//! Eliminates repeated 500+ MB pack cooks across test binaries and processes by
-//! storing dual native + HTTP-206 web packs under `GEMDOTA_PACK_CACHE` (or
-//! `$CARGO_TARGET_DIR/gemdota2-pack-cache`), keyed by
-//! `BLAKE3(COOK_FINGERPRINT || dotaoss_core::BUILD_ID || PACK_VERSION || DESCRIPTOR_VERSION || canonical CookOptions || DOTA_DIR steam.inf & pak01_dir.vpk)`
+//! Eliminates repeated pack cooks across test binaries and processes by storing a single
+//! unified Pack v13 CAS store (`current.json`, `roots/<b3>.gd2m`, `blobs/<b3>.gd2b`) under
+//! `GEMDOTA_PACK_CACHE` (or `$CARGO_TARGET_DIR/gemdota2-pack-cache`), keyed by
+//! `BLAKE3(COOK_FINGERPRINT || dotaoss_core::BUILD_ID || FORMAT_VERSION || SCHEMA_VERSION || SCHEMA_SHAPE || canonical CookOptions || DOTA_DIR steam.inf & pak01_dir.vpk)`
 //! and published atomically under a per-key cross-process `flock` via a same-filesystem
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.

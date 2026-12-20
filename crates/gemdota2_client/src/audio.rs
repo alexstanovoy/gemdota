@@ -99,6 +99,32 @@ impl AudioStage {
         self.gains
     }
 
+    /// Cheap 64-bit fingerprint of currently needed unresident clip IDs (zero string allocation
+    /// or cryptographic hashing on idle frames).
+    #[must_use]
+    pub(crate) fn needed_clips_fingerprint(&self) -> u64 {
+        let Some(track) = &self.soundtrack else {
+            return 0;
+        };
+        let mut ids: Vec<u64> = track
+            .needed_clips(&self.media)
+            .into_iter()
+            .filter(|id| !self.failed_clips.contains(id))
+            .map(|id| id.index() as u64)
+            .collect();
+        if ids.is_empty() {
+            return 0;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        for id in ids {
+            h ^= id;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
     /// Sound clip paths currently requested by queued or waiting cues whose decoded PCM is not
     /// yet resident in `self.media`.
     #[must_use]

@@ -38,12 +38,14 @@ fn derive_local_seed(cfg: &LocalConfig, at: Instant) -> (u64, [u8; 32], u64) {
     (match_id, master_key, stream)
 }
 
-/// Configuration for an embedded in-process match (`Hero Demo` or solo local practice).
+/// Configuration for an embedded in-process match (`Hero Demo`, solo practice, or 5v5 All Pick).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalConfig {
     pub map: MapId,
     pub preset: RulePreset,
     pub hero: HeroId,
+    /// Additional occupied slots beyond slot 0 (`(slot, team, hero)`), e.g. slots 1..10 for 5v5.
+    pub extra_picks: Vec<(SlotId, Team, HeroId)>,
     pub player_name: String,
 }
 
@@ -54,6 +56,7 @@ impl LocalConfig {
             map,
             preset: RulePreset::HeroDemo,
             hero,
+            extra_picks: Vec::new(),
             player_name: player_name.into(),
         }
     }
@@ -64,13 +67,43 @@ impl LocalConfig {
             map: dotaoss_core::DOTA_ID,
             preset: RulePreset::Default,
             hero,
+            extra_picks: Vec::new(),
             player_name: player_name.into(),
         }
+    }
+
+    /// Full 5v5 10-hero All Pick match on the full `dota` map (5 Radiant + 5 Dire heroes).
+    #[must_use]
+    pub fn all_pick_5v5(heroes: [HeroId; 10], player_name: impl Into<String>) -> Self {
+        let mut extra_picks = Vec::with_capacity(9);
+        for (i, &hero) in heroes.iter().enumerate().skip(1) {
+            let team = if i < 5 { Team::Radiant } else { Team::Dire };
+            extra_picks.push((SlotId(i as u8), team, hero));
+        }
+        Self {
+            map: dotaoss_core::DOTA_ID,
+            preset: RulePreset::Default,
+            hero: heroes[0],
+            extra_picks,
+            player_name: player_name.into(),
+        }
+    }
+
+    /// Every hero participating in this local match (primary slot 0 plus any `extra_picks`).
+    #[must_use]
+    pub fn all_heroes(&self) -> Vec<HeroId> {
+        let mut out = Vec::with_capacity(1 + self.extra_picks.len());
+        out.push(self.hero);
+        for &(_, _, hero) in &self.extra_picks {
+            out.push(hero);
+        }
+        out
     }
 }
 
 pub(crate) struct LocalSession {
     local: LocalMatch,
+    seat_count: usize,
     step_period_ns: u64,
     next_step_at: Instant,
     pending_orders: Vec<OutgoingOrder>,
@@ -88,11 +121,16 @@ impl LocalSession {
         let tick_rate = TickRate::DOTA;
         let step_period_ns = 1_000_000_000_u64 / u64::from(tick_rate.per_second());
         let (match_id, master_key, stream) = derive_local_seed(&cfg, at);
-        let picks = vec![Pick {
+        let mut picks = Vec::with_capacity(1 + cfg.extra_picks.len());
+        picks.push(Pick {
             slot: SlotId(0),
             team: Team::Radiant,
             hero: cfg.hero,
-        }];
+        });
+        for &(slot, team, hero) in &cfg.extra_picks {
+            picks.push(Pick { slot, team, hero });
+        }
+        let seat_count = picks.len();
         let match_cfg = MatchConfig {
             match_id,
             master_key,
@@ -152,6 +190,7 @@ impl LocalSession {
         let next_step_at = at.after(Duration::from_nanos(step_period_ns)).unwrap_or(at);
         Ok(Self {
             local,
+            seat_count,
             step_period_ns,
             next_step_at,
             pending_orders: Vec::new(),
@@ -237,14 +276,19 @@ impl LocalSession {
         }
         let mut stepped = 0usize;
         while !self.ended && at >= self.next_step_at && stepped < MAX_STEPS_PER_ADVANCE {
-            let order_slices: [&[OutgoingOrder]; 1] = [&self.pending_orders];
-            let line_slices: [&[Line]; 1] = [&self.pending_lines];
+            let mut order_slices: [&[OutgoingOrder]; 10] = [&[]; 10];
+            order_slices[0] = &self.pending_orders;
+            let mut line_slices: [&[Line]; 10] = [&[]; 10];
+            line_slices[0] = &self.pending_lines;
+            let seats = self.seat_count.min(order_slices.len());
             let lines_arg: &[&[Line]] = if self.pending_lines.is_empty() {
                 &[]
             } else {
-                &line_slices
+                &line_slices[..seats]
             };
-            let result = self.local.step_with_lines(&order_slices, lines_arg);
+            let result = self
+                .local
+                .step_with_lines(&order_slices[..seats], lines_arg);
             self.pending_orders.clear();
             self.pending_lines.clear();
             match result {

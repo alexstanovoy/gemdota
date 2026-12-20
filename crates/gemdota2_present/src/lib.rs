@@ -17,8 +17,8 @@ pub use gemdota2_client::{
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
 use gemdota2_assets::{
-    AssetState, Assets, BootDescriptor, BucketId, Census, Completion, Epoch as AssetEpoch, Link,
-    Model, Pack, Request, Texture, World,
+    AssetState, Assets, BootDescriptor, Census, Completion, Epoch as AssetEpoch, Link, Model, Pack,
+    Request, Texture, World,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
@@ -362,10 +362,6 @@ impl Presenter {
         Ok(self.client.mount_pack(at, pack)?)
     }
 
-    pub fn evict_bucket(&mut self, at: Instant, bucket: BucketId) -> Result<(), PresentError> {
-        Ok(self.client.evict_bucket(at, bucket)?)
-    }
-
     pub fn feed_all_shards(
         &mut self,
         at: Instant,
@@ -407,6 +403,12 @@ impl Presenter {
     #[must_use]
     pub fn desired_shard_requests_prioritized(&self) -> (Vec<Request>, Vec<Request>) {
         self.client.desired_shard_requests_prioritized()
+    }
+
+    /// Cheap O(1) signature for hosts to skip polling desired pack jobs on idle frames.
+    #[must_use]
+    pub fn pack_work_signature(&self) -> u64 {
+        self.client.pack_work_signature()
     }
 
     #[must_use]
@@ -738,6 +740,14 @@ impl Presenter {
         hero: dotaoss_proto::HeroId,
     ) -> Result<(), PresentError> {
         Ok(self.client.launch_practice(at, hero)?)
+    }
+
+    pub fn launch_all_pick_5v5(
+        &mut self,
+        at: Instant,
+        heroes: [dotaoss_proto::HeroId; 10],
+    ) -> Result<(), PresentError> {
+        Ok(self.client.launch_all_pick_5v5(at, heroes)?)
     }
 
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
@@ -1363,7 +1373,7 @@ impl Presenter {
         // start pre-warming rigs, overlay pages, actor models, world chunks, and particles as
         // soon as each closure arrives, sharing one per-frame `TransitionBudget`.
         if let Some(target) = self.client.pending_transition_target() {
-            let rigs_done = self.client.prewarm_transition_rigs(8);
+            let rigs_done = self.client.prewarm_transition_rigs(6);
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                 particle_upload_failures: &mut self.particle_upload_failures,
@@ -2097,8 +2107,8 @@ impl TransitionBudget {
     };
 
     const TRANSITION_STEP: Self = Self {
-        remaining_bytes: 12 << 20,
-        remaining_items: 256,
+        remaining_bytes: 8 << 20,
+        remaining_items: 160,
     };
 
     fn exhausted(&self) -> bool {

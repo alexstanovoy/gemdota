@@ -57,12 +57,7 @@ async function loadPackWithWorkers(runner, baseUrl, workers) {
     const absBase = new URL(baseUrl, window.location.href).href.replace(/\/+$/, "");
     const curResp = await fetch(`${absBase}/current.json`, { cache: "no-cache" });
     if (!curResp.ok) throw new Error(`current.json HTTP ${curResp.status}`);
-    const cur = await curResp.json();
-    const roots = cur?.roots ?? {};
-    const rootB3 = roots.bc ?? roots.astc ?? Object.values(roots)[0];
-    if (typeof rootB3 !== "string" || rootB3.length !== 64) {
-        throw new Error("current.json missing valid root_b3");
-    }
+    const rootB3 = runner.select_pack_root(await curResp.text());
     const manifestResp = await fetch(`${absBase}/roots/${rootB3}.gd2m`, { cache: "force-cache" });
     if (!manifestResp.ok) throw new Error(`manifest HTTP ${manifestResp.status}`);
     const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
@@ -90,13 +85,14 @@ async function loadPackWithWorkers(runner, baseUrl, workers) {
                 raw_len: item.raw_len,
                 raw_digest: item.raw_digest,
                 store_base: absBase,
-                transcode_lz4: false,
+                transcode_lz4: true,
             });
         }
         for (const worker of workers) {
             worker.onmessage = (ev) => {
                 if (failed) return;
                 const msg = ev.data;
+                if (msg && (msg.type === "gc_done" || msg.type === "bg_flushed")) return;
                 if (!msg || !msg.ok) {
                     failed = true;
                     reject(new Error(`worker bucket ${msg?.bucket}: ${msg?.error ?? "failed"}`));

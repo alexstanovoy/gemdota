@@ -642,7 +642,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     let mut web_client =
         WebClient::open_recording(&replay_bytes, 0, "spectator").expect("web recording");
     web_client
-        .mount_pack_manifest(&root_hex, &manifest_bytes)
+        .mount_pack_manifest(&root_hex, &manifest_bytes, 4)
         .expect("mount_pack_manifest");
     let extract_u64 = |obj: &str, key: &str| -> u64 {
         let pat = format!("\"{key}\":");
@@ -660,10 +660,10 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     let mut loaded_buckets = 0usize;
     for _ in 0..64 {
         let jobs_json = web_client.desired_pack_jobs().expect("desired_pack_jobs");
-        let trimmed = jobs_json
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
+        let start = jobs_json.find("\"jobs\":[").expect("jobs key") + "\"jobs\":[".len();
+        let rest = &jobs_json[start..];
+        let end = rest.find("],\"cancel\"").expect("jobs array end");
+        let trimmed = rest[..end].trim();
         if trimmed.is_empty() {
             break;
         }

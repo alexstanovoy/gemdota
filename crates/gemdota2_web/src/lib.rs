@@ -3,12 +3,15 @@
 include!("../../../tools/product_guard.rs");
 
 use gemdota2_assets::{
-    CompleteOutcome, Epoch, JobId, JobOutcome, LoadJob, Loader, Pack, Request,
-    pack::bundle::{
-        DecodedBundle, decode_bundle_wire, pack_decoded_bundle_flat,
-        transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
-    },
-    web::{Budget, check_pack_budget},
+    CompleteOutcome, Compression, CurrentIndex, Epoch, JobId, JobOutcome, LoadJob, Loader, Pack,
+    Request, format_hex32,
+    pack::bundle::{decode_bundle_wire, pack_decoded_bundle_flat, transcode_decoded_to_lz4_bundle},
+    parse_hex32,
+};
+#[cfg(target_arch = "wasm32")]
+use gemdota2_assets::{
+    aligned::AlignedBufMut,
+    pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota2_present::api::{
     AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
@@ -20,19 +23,19 @@ use gemdota2_present::api::{
     Batching,
     gpu::{self, SurfaceState},
 };
-use std::{fmt::Write as _, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, fmt::Write as _, sync::Arc, time::Duration};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
 const DEFAULT_SIZE: [u32; 2] = [1280, 720];
-/// Pull-model browser worker pool concurrency (`<= 4` dedicated fetch+verify+decode Web Workers)
-/// so high-priority `Blocking` buckets preempt immediately without waiting behind stale queues.
+/// Maximum browser worker pool concurrency (`<= 4` dedicated fetch+verify+decode Web Workers).
 const WEB_MAX_IN_FLIGHT: usize = 4;
 
 struct WebPackState {
     pack: Arc<Pack>,
     requests: Vec<Request>,
     loader: Loader,
+    last_work_sig: Option<u64>,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -42,6 +45,7 @@ pub struct WebClient {
     presenter: Presenter,
     pack: Option<WebPackState>,
     next_job_id: u64,
+    compression: Compression,
     #[cfg(target_arch = "wasm32")]
     has_presented_ready: bool,
     #[cfg(target_arch = "wasm32")]
@@ -65,6 +69,11 @@ impl WebClient {
             presenter,
             pack: None,
             next_job_id: 1,
+            compression: Compression {
+                bc: true,
+                astc: true,
+                etc2: true,
+            },
             #[cfg(target_arch = "wasm32")]
             has_presented_ready: false,
             #[cfg(target_arch = "wasm32")]
@@ -87,6 +96,28 @@ impl WebClient {
         *self.clock.port_mut() = HostTime::measured(elapsed);
         self.clock.now().map_err(|e| format!("clock: {e:?}"))
     }
+
+    fn apply_decoded_completion(
+        &mut self,
+        bucket: u32,
+        decoded: Result<gemdota2_assets::Completion, (Request, String)>,
+    ) -> Result<bool, String> {
+        let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
+        match decoded {
+            Ok(completion) => {
+                self.presenter
+                    .on_pack_ready(at, completion)
+                    .map_err(|e| format!("publish bucket {bucket}: {e}"))?;
+                Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
+            }
+            Err((req, msg)) => {
+                if let Err(fail_err) = self.presenter.on_pack_failed(at, req, true) {
+                    return Err(format!("{msg} (record failed: {fail_err})"));
+                }
+                Err(msg)
+            }
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -106,13 +137,27 @@ impl WebClient {
             .map_err(|e| e.to_string())
     }
 
-    /// Launch an embedded in-browser solo local practice match for `hero`.
+    /// Launch an embedded in-browser local practice (1 hero) OR full 5v5 10-hero All Pick match
+    /// (10 comma-separated hero names/IDs) on the full Dota map.
     pub fn launch_practice(&mut self, hero: &str, micros: u64) -> Result<(), String> {
-        let hero_id = Self::parse_hero(hero)?;
         let at = self.stamp(micros)?;
-        self.presenter
-            .launch_practice(at, hero_id)
-            .map_err(|e| e.to_string())
+        if hero.contains(',') {
+            let parsed: Vec<HeroId> = hero
+                .split(',')
+                .map(|part| Self::parse_hero(part.trim()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let heroes: [HeroId; 10] = parsed.try_into().map_err(|v: Vec<HeroId>| {
+                format!("all_pick_5v5 requires 10 heroes, got {}", v.len())
+            })?;
+            self.presenter
+                .launch_all_pick_5v5(at, heroes)
+                .map_err(|e| e.to_string())
+        } else {
+            let hero_id = Self::parse_hero(hero)?;
+            self.presenter
+                .launch_practice(at, hero_id)
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// Open an in-memory `.drp` recording in `"radiant"`, `"dire"`, or `"spectator"` perspective.
@@ -318,17 +363,29 @@ impl WebClient {
             .map_err(|e| e.to_string())
     }
 
-    /// Verify a Pack v13 `.gd2m` manifest against `root_b3_hex` + `SCHEMA_SHAPE` + web budgets,
-    /// mount it into `Presenter`, and return JSON `{epoch, bucket_count, stored_bytes, raw_bytes}`.
+    /// Validate `current.json` against `CLIENT_ABI` (`format`, `schema`, `SCHEMA_SHAPE`) and
+    /// select the lowercase 64-char BLAKE3 root digest for this GPU adapter's texture tier (P2).
+    pub fn select_pack_root(&self, current_json: &str) -> Result<String, String> {
+        let index =
+            CurrentIndex::from_json(current_json).map_err(|e| format!("current.json: {e}"))?;
+        let (_, root_b3) = index
+            .select_root(self.compression)
+            .map_err(|e| format!("current.json tier: {e}"))?;
+        Ok(format_hex32(&root_b3))
+    }
+
+    /// Verify a Pack v13 `.gd2m` manifest against `root_b3_hex` + `SCHEMA_SHAPE`, mount it into
+    /// `Presenter` with the exact JS worker `pool_size` (`max_in_flight`, P1-6), and return JSON
+    /// `{epoch, bucket_count, stored_bytes, raw_bytes, live_blobs}` (for OPFS GC, P1-5).
     pub fn mount_pack_manifest(
         &mut self,
         root_b3_hex: &str,
         manifest_bytes: &[u8],
+        max_in_flight: u32,
     ) -> Result<String, String> {
-        let expected_root = parse_hex_32(root_b3_hex)?;
+        let expected_root = parse_hex32(root_b3_hex).map_err(|e| format!("root hex: {e}"))?;
         let pack = Pack::open_manifest(manifest_bytes, Some(expected_root), None)
             .map_err(|e| format!("manifest: {e}"))?;
-        check_pack_budget(&pack, Budget::MATCH).map_err(|e| format!("budget: {e}"))?;
         let pack = Arc::new(pack);
         let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let epoch = self
@@ -336,24 +393,41 @@ impl WebClient {
             .mount_pack(at, Arc::clone(&pack))
             .map_err(|e| format!("mount pack: {e}"))?;
         let requests: Vec<Request> = pack.requests(epoch).collect();
+        let pool_cap = if max_in_flight == 0 {
+            WEB_MAX_IN_FLIGHT
+        } else {
+            (max_in_flight as usize).clamp(1, WEB_MAX_IN_FLIGHT)
+        };
         let loader = Loader::with_first_job_id(
             pack.graph(),
             epoch,
             requests.len(),
-            WEB_MAX_IN_FLIGHT,
+            pool_cap,
             self.next_job_id,
         );
-        let meta = format!(
-            "{{\"epoch\":{},\"bucket_count\":{},\"stored_bytes\":{},\"raw_bytes\":{}}}",
+        let live_blobs: BTreeSet<[u8; 32]> = pack.buckets().iter().map(|b| b.bundle_b3).collect();
+        let mut meta = String::with_capacity(live_blobs.len().saturating_mul(67) + 128);
+        write!(
+            meta,
+            "{{\"epoch\":{},\"bucket_count\":{},\"stored_bytes\":{},\"raw_bytes\":{},\"live_blobs\":[",
             epoch.raw(),
             requests.len(),
             pack.stored_bytes(),
             pack.raw_bytes(),
-        );
+        )
+        .map_err(|e| format!("json format: {e}"))?;
+        for (idx, b3) in live_blobs.iter().enumerate() {
+            if idx > 0 {
+                meta.push(',');
+            }
+            write!(meta, "\"{}\"", format_hex32(b3)).map_err(|e| format!("json format: {e}"))?;
+        }
+        meta.push_str("]}");
         self.pack = Some(WebPackState {
             pack,
             requests,
             loader,
+            last_work_sig: None,
         });
         #[cfg(target_arch = "wasm32")]
         {
@@ -362,19 +436,38 @@ impl WebClient {
         Ok(meta)
     }
 
-    /// Synchronize active screen bucket wants (`cancel`/`demote` abandoned plans) and return a
-    /// JSON array of worker jobs `[{job_id, epoch, bucket, bundle_b3, codec, stored_len, raw_len, raw_digest}, ...]`.
+    /// Cheap O(1) check whether active screen state or loader capacity changed since the last
+    /// `desired_pack_jobs()` call so idle `requestAnimationFrame` ticks skip JSON work (P2).
+    pub fn pack_work_dirty(&self) -> bool {
+        let Some(mounted) = &self.pack else {
+            return false;
+        };
+        let sig = self.presenter.pack_work_signature();
+        if mounted.last_work_sig != Some(sig) {
+            return true;
+        }
+        mounted.loader.queued_count() > 0
+            && mounted.loader.in_flight_count() < mounted.loader.max_in_flight()
+    }
+
+    /// Synchronize active screen bucket wants, cancel/preempt abandoned or lower-priority in-flight
+    /// jobs (P1-6), and return JSON `{"jobs":[...], "cancel":[job_id, ...]}`.
     pub fn desired_pack_jobs(&mut self) -> Result<String, String> {
+        let sig = self.presenter.pack_work_signature();
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         let Some(mounted) = &mut self.pack else {
-            return Ok("[]".to_owned());
+            return Ok("{\"jobs\":[],\"cancel\":[]}".to_owned());
         };
+        mounted.last_work_sig = Some(sig);
         mounted.loader.sync_wants(&blocking, &prefetch);
         let mut jobs: Vec<LoadJob> = Vec::new();
         mounted.loader.poll_jobs(&mut jobs);
+        let cancelled = mounted.loader.take_cancelled();
         self.next_job_id = self.next_job_id.max(mounted.loader.next_job_id());
-        let mut json = String::with_capacity(jobs.len().saturating_mul(220) + 2);
-        json.push('[');
+
+        let mut json =
+            String::with_capacity(jobs.len().saturating_mul(240) + cancelled.len() * 12 + 24);
+        json.push_str("{\"jobs\":[");
         for (idx, job) in jobs.iter().enumerate() {
             if idx > 0 {
                 json.push(',');
@@ -382,25 +475,104 @@ impl WebClient {
             let req = job.request;
             write!(
                 json,
-                "{{\"job_id\":{},\"epoch\":{},\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\"}}",
+                "{{\"job_id\":{},\"epoch\":{},\"bucket\":{},\"bundle_b3\":\"{}\",\"codec\":{},\"stored_len\":{},\"raw_len\":{},\"raw_digest\":\"{}\",\"attempt\":{}}}",
                 job.id.raw(),
                 req.epoch().raw(),
                 req.ordinal(),
-                format_hex_32(&req.digest()),
+                format_hex32(&req.digest()),
                 req.codec() as u8,
                 req.byte_len(),
                 req.raw_len(),
-                format_hex_32(&req.raw_digest()),
+                format_hex32(&req.raw_digest()),
+                job.attempt,
             )
             .map_err(|e| format!("json format: {e}"))?;
         }
-        json.push(']');
+        json.push_str("],\"cancel\":[");
+        for (idx, id) in cancelled.iter().enumerate() {
+            if idx > 0 {
+                json.push(',');
+            }
+            write!(json, "{}", id.raw()).map_err(|e| format!("json format: {e}"))?;
+        }
+        json.push_str("]}");
         Ok(json)
     }
 
     /// Install one off-thread verified & decoded flat bundle transferred from the worker pool.
-    /// Stale `epoch` or `job_id` completions are ignored cleanly without mutating the active epoch.
-    /// Returns `true` when no pending assets remain in the mounted pack.
+    /// On `wasm32`, accepts `js_sys::Uint8Array` directly and copies `bulk` straight into
+    /// `AlignedBufMut` with zero intermediate `Vec<u8>` bulk copy (P1-4).
+    #[cfg(target_arch = "wasm32")]
+    pub fn push_decoded_bundle(
+        &mut self,
+        job_id: u64,
+        epoch: u64,
+        bucket: u32,
+        flat_bytes: js_sys::Uint8Array,
+    ) -> Result<bool, String> {
+        let ep = Epoch::new(epoch);
+        let job = JobId::from_raw(job_id);
+        let decoded = {
+            let Some(mounted) = &mut self.pack else {
+                return Err("pack manifest not mounted".into());
+            };
+            if ep != mounted.loader.epoch()
+                || mounted.loader.job_for_ordinal(bucket as usize) != Some(job)
+            {
+                return Ok(false);
+            }
+            mounted.last_work_sig = None;
+            let req = *mounted
+                .requests
+                .get(bucket as usize)
+                .ok_or_else(|| format!("bucket ordinal {bucket} out of range"))?;
+            let unpack = (|| -> gemdota2_assets::Result<gemdota2_assets::Completion> {
+                let total_len = flat_bytes.byte_length() as usize;
+                if total_len < FLAT_HEADER_LEN {
+                    return Err(gemdota2_assets::Error::Invalid("flat bundle header"));
+                }
+                let mut hdr = [0_u8; FLAT_HEADER_LEN];
+                flat_bytes
+                    .subarray(0, FLAT_HEADER_LEN as u32)
+                    .copy_to(&mut hdr);
+                let (meta_len, bulk_len) =
+                    parse_flat_header(req.ordinal() as u16, req.raw_len(), total_len, &hdr)?;
+                let mut meta = vec![0_u8; meta_len];
+                if meta_len > 0 {
+                    flat_bytes
+                        .subarray(FLAT_HEADER_LEN as u32, (FLAT_HEADER_LEN + meta_len) as u32)
+                        .copy_to(&mut meta);
+                }
+                let mut bulk_mut = AlignedBufMut::zeroed(bulk_len)?;
+                if bulk_len > 0 {
+                    let bulk_start = (FLAT_HEADER_LEN + meta_len) as u32;
+                    flat_bytes
+                        .subarray(bulk_start, total_len as u32)
+                        .copy_to(bulk_mut.as_bytes_mut());
+                }
+                mounted.pack.decode_parts(req, &meta, bulk_mut.freeze())
+            })();
+            match unpack {
+                Ok(completion) => {
+                    let _ = mounted
+                        .loader
+                        .complete_for_epoch(ep, job, JobOutcome::Ready);
+                    Ok(completion)
+                }
+                Err(err) => {
+                    let _ = mounted.loader.complete_for_epoch(
+                        ep,
+                        job,
+                        JobOutcome::Failed { rejected: true },
+                    );
+                    Err((req, format!("bucket {bucket}: {err}")))
+                }
+            }
+        };
+        self.apply_decoded_completion(bucket, decoded)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn push_decoded_bundle(
         &mut self,
         job_id: u64,
@@ -419,6 +591,7 @@ impl WebClient {
             {
                 return Ok(false);
             }
+            mounted.last_work_sig = None;
             let req = *mounted
                 .requests
                 .get(bucket as usize)
@@ -440,21 +613,7 @@ impl WebClient {
                 }
             }
         };
-        let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        match decoded {
-            Ok(completion) => {
-                self.presenter
-                    .on_pack_ready(at, completion)
-                    .map_err(|e| format!("publish bucket {bucket}: {e}"))?;
-                Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
-            }
-            Err((req, msg)) => {
-                if let Err(fail_err) = self.presenter.on_pack_failed(at, req, true) {
-                    return Err(format!("{msg} (record failed: {fail_err})"));
-                }
-                Err(msg)
-            }
-        }
+        self.apply_decoded_completion(bucket, decoded)
     }
 
     /// Record a worker fetch/verify/decode failure, validating `(epoch, job_id)` so stale failures
@@ -477,6 +636,7 @@ impl WebClient {
             {
                 return Ok(());
             }
+            mounted.last_work_sig = None;
             match mounted
                 .loader
                 .complete_for_epoch(ep, job, JobOutcome::Failed { rejected })
@@ -506,10 +666,7 @@ impl WebClient {
     pub fn pack_status(&self) -> String {
         let stats = self.presenter.mount_stats();
         let json_opt = |opt: Option<&str>| match opt {
-            Some(msg) => {
-                let escaped = msg.replace('\\', "\\\\").replace('"', "\\\"");
-                format!("\"{escaped}\"")
-            }
+            Some(msg) => json_escape_string(msg),
             None => "null".to_owned(),
         };
         let boot_error_json = json_opt(self.presenter.boot_error());
@@ -551,6 +708,12 @@ impl WebClient {
         let ctx = gpu::request_for_surface(&instance, &surface, Some("gemdota2-web"))
             .await
             .map_err(|e| e.to_string())?;
+        let features = ctx.device.features();
+        self.compression = Compression {
+            bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            astc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+            etc2: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+        };
         let state = SurfaceState::new(surface, ctx, dims).map_err(|e| e.to_string())?;
         self.presenter
             .attach_gpu(
@@ -591,9 +754,9 @@ impl WebClient {
     }
 }
 
-/// Dedicated Web Worker entry point: cryptographically verifies (`BLAKE3` + `raw_digest`)
-/// and decompresses one `.gd2b` bundle off the main thread, returning a flat 16-byte-aligned
-/// `GD2FLAT` buffer whose `ArrayBuffer` transfers zero-copy to the main thread.
+/// Dedicated Web Worker entry point: cryptographically verifies (`BLAKE3` on wire OR `raw_digest`
+/// on transcoded OPFS reads) and decompresses one `.gd2b` bundle off the main thread, returning a
+/// compact `GD2FLAT` buffer whose `ArrayBuffer` transfers zero-copy to the main thread.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn worker_decode_bundle(
     bucket: u16,
@@ -611,11 +774,12 @@ pub fn worker_decode_bundle(
                 wire_bytes.len()
             ));
         }
-        Some(parse_hex_32(expected_b3_hex)?)
+        Some(parse_hex32(expected_b3_hex).map_err(|e| format!("bundle {bucket} hex: {e}"))?)
     } else {
         None
     };
-    let raw_digest = parse_hex_32(expected_raw_digest_hex)?;
+    let raw_digest = parse_hex32(expected_raw_digest_hex)
+        .map_err(|e| format!("bundle {bucket} raw hex: {e}"))?;
     let decoded = decode_bundle_wire(
         bucket,
         stored_digest,
@@ -627,56 +791,57 @@ pub fn worker_decode_bundle(
     pack_decoded_bundle_flat(bucket, &decoded).map_err(|e| format!("pack flat {bucket}: {e}"))
 }
 
-/// Optional Web Worker helper: re-encodes a verified `GD2FLAT` decoded bundle into an LZ4
-/// `.gd2b` bundle for ultra-fast warm OPFS reads while preserving exact `raw_digest`.
+/// Lazy background Web Worker helper: decodes a verified `.gd2b` wire bundle and re-encodes it
+/// into an LZ4 `.gd2b` bundle for fast warm OPFS cache reads, verifying `raw_digest` matches
+/// before writing to OPFS (P1-4, P2).
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn worker_transcode_bundle_lz4(
     bucket: u16,
+    expected_b3_hex: &str,
+    expected_stored_len: u32,
     expected_raw_len: u32,
     expected_raw_digest_hex: &str,
-    flat_bytes: &[u8],
+    wire_bytes: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let raw_digest = parse_hex_32(expected_raw_digest_hex)?;
-    let (meta, bulk) = unpack_decoded_bundle_flat(bucket, expected_raw_len, flat_bytes)
-        .map_err(|e| format!("unpack flat {bucket}: {e}"))?;
-    let decoded = DecodedBundle {
-        meta,
-        bulk,
+    if wire_bytes.len() != expected_stored_len as usize {
+        return Err(format!(
+            "transcode bundle {bucket}: length {} != expected {expected_stored_len}",
+            wire_bytes.len()
+        ));
+    }
+    let stored_digest =
+        parse_hex32(expected_b3_hex).map_err(|e| format!("bundle {bucket} hex: {e}"))?;
+    let raw_digest = parse_hex32(expected_raw_digest_hex)
+        .map_err(|e| format!("bundle {bucket} raw hex: {e}"))?;
+    let decoded = decode_bundle_wire(
+        bucket,
+        Some(stored_digest),
+        expected_raw_len,
         raw_digest,
-    };
+        wire_bytes,
+    )
+    .map_err(|e| format!("transcode decode {bucket}: {e}"))?;
     transcode_decoded_to_lz4_bundle(bucket, &decoded)
         .map_err(|e| format!("transcode lz4 {bucket}: {e}"))
 }
 
-fn parse_hex_32(hex: &str) -> Result<[u8; 32], String> {
-    let raw = hex.trim().as_bytes();
-    if raw.len() != 64 {
-        return Err(format!("expected 64-char hex digest, got {}", raw.len()));
-    }
-    let nibble = |b: u8| -> Result<u8, String> {
-        match b {
-            b'0'..=b'9' => Ok(b - b'0'),
-            b'a'..=b'f' => Ok(b - b'a' + 10),
-            b'A'..=b'F' => Ok(b - b'A' + 10),
-            _ => Err("invalid hex character in digest".into()),
+fn json_escape_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
         }
-    };
-    let mut out = [0_u8; 32];
-    for (idx, byte) in out.iter_mut().enumerate() {
-        let hi = nibble(raw[idx * 2])?;
-        let lo = nibble(raw[idx * 2 + 1])?;
-        *byte = (hi << 4) | lo;
     }
-    Ok(out)
-}
-
-fn format_hex_32(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
+    out.push('"');
     out
 }
 

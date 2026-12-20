@@ -1516,3 +1516,286 @@ fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
         ),
     );
 }
+
+#[test]
+fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_without_commit() {
+    use gemdota2_assets::{
+        AssetState, BootDescriptor, BucketId, BucketRole, BucketSpec, HeroBuckets, Identity,
+        JobOutcome, Link, Loader, MapAssets, MapBuckets, MatchDescriptor, Pack, PartitionLayout,
+        Screen, ScreenPlan, SourceSound, Tier, World, Writer, pack::bundle::compress_frame_lz4,
+    };
+
+    // Build a synthetic multi-screen partitioned pack (no Dota install required!) exercising
+    // per-screen planning (Boot, Menu, Settings, Selection, MatchCore, MapDemo, Hero).
+    let id = Identity::new([7; 32], [8; 32], [9; 32], Tier::Bc);
+    let mut writer = Writer::new(id, 1 << 20).unwrap();
+
+    let world_link = Link::<World>::world("maps/hero_demo_main/world.vwrld_c").unwrap();
+    let menu_snd = Link::<SourceSound>::from_digest([1; 16]);
+    let settings_snd = Link::<SourceSound>::from_digest([2; 16]);
+    let match_snd = Link::<SourceSound>::from_digest([3; 16]);
+    let sf_snd = Link::<SourceSound>::from_digest([4; 16]);
+    let lina_snd = Link::<SourceSound>::from_digest([5; 16]);
+
+    let world = World {
+        chunks: Vec::new(),
+        prop_groups: Vec::new(),
+        cook_stats: Default::default(),
+        water_z: None,
+        grass: Vec::new(),
+        particles: Vec::new(),
+        sky: None,
+        sky_yaw_deg: 0.0,
+        lighting: None,
+        point_lights: Vec::new(),
+        fow_blockers: Vec::new(),
+        trees: Vec::new(),
+        map_frame: None,
+        heightfield: None,
+    };
+    let boot_desc = BootDescriptor {
+        primary_map_id: dotaoss_proto::MapId::DEMO.0,
+        maps: vec![MapAssets {
+            map_id: dotaoss_proto::MapId::DEMO.0,
+            world: world_link,
+            water_flow: None,
+            map_frame: None,
+            minimap: None,
+        }],
+        ..BootDescriptor::default()
+    };
+    let boot_link = Link::boot_descriptor();
+    let match_link = Link::match_descriptor();
+
+    writer.insert(boot_link, &boot_desc).unwrap();
+    writer
+        .insert(match_link, &MatchDescriptor::default())
+        .unwrap();
+    writer.insert(world_link, &world).unwrap();
+    for (link, byte) in [
+        (menu_snd, 11_u8),
+        (settings_snd, 22),
+        (match_snd, 33),
+        (sf_snd, 44),
+        (lina_snd, 55),
+    ] {
+        writer
+            .insert(
+                link,
+                &SourceSound {
+                    bytes: vec![byte; 128].into(),
+                },
+            )
+            .unwrap();
+    }
+
+    // Bucket 0=boot, 1=menu, 2=settings, 3=match_core, 4=map_demo, 5=hero_sf, 6=hero_lina
+    let layout = PartitionLayout {
+        buckets: vec![
+            BucketSpec {
+                role: BucketRole::Boot,
+                name: "boot".into(),
+                deps: Vec::new(),
+                primary: vec![boot_link.id()],
+                extra: Vec::new(),
+            },
+            BucketSpec {
+                role: BucketRole::Menu,
+                name: "menu".into(),
+                deps: vec![BucketId(0)],
+                primary: vec![menu_snd.id()],
+                extra: Vec::new(),
+            },
+            BucketSpec {
+                role: BucketRole::Settings,
+                name: "settings".into(),
+                deps: vec![BucketId(0), BucketId(1)],
+                primary: vec![settings_snd.id()],
+                extra: Vec::new(),
+            },
+            BucketSpec {
+                role: BucketRole::MatchCore,
+                name: "match_core".into(),
+                deps: vec![BucketId(0)],
+                primary: vec![match_link.id(), match_snd.id()],
+                extra: Vec::new(),
+            },
+            BucketSpec {
+                role: BucketRole::MapDemo,
+                name: "map_demo".into(),
+                deps: vec![BucketId(0)],
+                primary: vec![world_link.id()],
+                extra: Vec::new(),
+            },
+            BucketSpec {
+                role: BucketRole::Hero,
+                name: "hero_sf".into(),
+                deps: vec![BucketId(0)],
+                primary: vec![sf_snd.id()],
+                extra: Vec::new(),
+            },
+            BucketSpec {
+                role: BucketRole::Hero,
+                name: "hero_lina".into(),
+                deps: vec![BucketId(0)],
+                primary: vec![lina_snd.id()],
+                extra: Vec::new(),
+            },
+        ],
+        plans: vec![
+            ScreenPlan {
+                screen: Screen::Boot,
+                buckets: vec![BucketId(0)],
+            },
+            ScreenPlan {
+                screen: Screen::Menu,
+                buckets: vec![BucketId(0), BucketId(1)],
+            },
+            ScreenPlan {
+                screen: Screen::Settings,
+                buckets: vec![BucketId(0), BucketId(1), BucketId(2)],
+            },
+            ScreenPlan {
+                screen: Screen::Selection,
+                buckets: vec![BucketId(0), BucketId(1)],
+            },
+            ScreenPlan {
+                screen: Screen::MatchCore,
+                buckets: vec![BucketId(0), BucketId(3)],
+            },
+        ],
+        heroes: vec![
+            HeroBuckets {
+                hero_id: HeroId::SHADOW_FIEND.0,
+                buckets: vec![BucketId(5)],
+            },
+            HeroBuckets {
+                hero_id: HeroId::LINA.0,
+                buckets: vec![BucketId(6)],
+            },
+        ],
+        maps: vec![MapBuckets {
+            map_id: dotaoss_proto::MapId::DEMO.0,
+            buckets: vec![BucketId(4)],
+        }],
+        boot_descriptor: Some(boot_link),
+        match_descriptor: Some(match_link),
+        ..PartitionLayout::default()
+    };
+    let encoded = writer
+        .finish_partitioned(layout, compress_frame_lz4)
+        .unwrap();
+    let pack = Arc::new(Pack::open(&encoded.manifest, id).unwrap());
+
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client.mount_pack(at(0), Arc::clone(&pack)).unwrap();
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 2);
+
+    // 1. Per-screen planning on Menu only requests boot + menu (NEVER match_core, map_demo, or heroes!).
+    let menu_reqs: Vec<usize> = client
+        .desired_shard_requests()
+        .into_iter()
+        .map(|r| r.ordinal())
+        .collect();
+    expect(
+        menu_reqs,
+        Expected::contract(
+            "Menu screen only requests boot + menu buckets on synthetic multi-screen pack",
+            vec![0, 1],
+        ),
+    );
+    for ord in [0_usize, 1] {
+        let req = pack
+            .request_for_bucket(BucketId(ord as u16), epoch)
+            .unwrap();
+        let comp = pack.decode(req, &encoded.bundles[ord].bytes).unwrap();
+        client.on_pack_ready(at(1_000_000), comp).unwrap();
+        loader.mark_ready(req);
+    }
+    client.hydrate_pack(at(2_000_000));
+
+    // 2. Simulate transient failure on hero_sf (bucket 5) during earlier Prefetch.
+    let sf_req = pack.request_for_bucket(BucketId(5), epoch).unwrap();
+    loader.sync_wants(&[], &[sf_req]);
+    let mut prefetch_attempts = 0_usize;
+    for _ in 0..=gemdota2_assets::MAX_TRANSIENT_RETRIES {
+        let mut jobs = Vec::new();
+        prefetch_attempts += loader.poll_jobs(&mut jobs);
+        let _ = loader.complete(jobs[0].id, JobOutcome::Failed { rejected: false });
+    }
+    client.on_pack_failed(at(3_000_000), sf_req, false).unwrap();
+
+    // 3. Player launches Demo for Shadow Fiend: failed bucket MUST block commit AND re-queue!
+    client
+        .launch_demo(at(4_000_000), HeroId::SHADOW_FIEND)
+        .unwrap();
+    let (blocking, prefetch) = client.desired_shard_requests_prioritized();
+    let blocked_on_sf = blocking.iter().any(|r| r.ordinal() == 5);
+    let waiting_before_recovery =
+        matches!(client.transition_state(), TransitionState::Waiting { .. });
+    let phase_before_recovery = client.phase();
+
+    // Loader promotes failed bucket 5 back to Queued and completes all Demo buckets cleanly.
+    loader.sync_wants(&blocking, &prefetch);
+    for _ in 0..16 {
+        let mut jobs = Vec::new();
+        loader.poll_jobs(&mut jobs);
+        if jobs.is_empty() {
+            break;
+        }
+        for job in jobs {
+            let ord = job.request.ordinal();
+            let comp = pack
+                .decode(job.request, &encoded.bundles[ord].bytes)
+                .unwrap();
+            let _ = loader.complete(job.id, JobOutcome::Ready);
+            client.on_pack_ready(at(5_000_000), comp).unwrap();
+        }
+        client.hydrate_pack(at(6_000_000));
+        let (b, p) = client.desired_shard_requests_prioritized();
+        loader.sync_wants(&b, &p);
+    }
+    let phase_after_recovery = client.phase();
+    let sf_key = pack.key(sf_snd).unwrap();
+    let sf_ready_after_recovery = matches!(
+        client.session().app().assets().unwrap().get(sf_key),
+        AssetState::Ready(_)
+    );
+
+    // 4. Permanently rejected bucket (hero_lina, bucket 6) MUST abort transition instead of committing!
+    client.leave_to_dashboard(at(7_000_000));
+    let lina_req = pack.request_for_bucket(BucketId(6), epoch).unwrap();
+    client
+        .on_pack_failed(at(8_000_000), lina_req, true)
+        .unwrap();
+    client.launch_demo(at(9_000_000), HeroId::LINA).unwrap();
+    client.hydrate_pack(at(10_000_000));
+    let phase_after_reject = client.phase();
+    let surfaced_reject_error = client.last_load_error().is_some();
+
+    expect(
+        (
+            prefetch_attempts,
+            blocked_on_sf,
+            waiting_before_recovery,
+            phase_before_recovery,
+            phase_after_recovery,
+            sf_ready_after_recovery,
+            phase_after_reject,
+            surfaced_reject_error,
+        ),
+        Expected::contract(
+            "P0-2 transient prefetch failure re-queues and recovers when promoted to Blocking, while permanent reject aborts transition with an error",
+            (
+                usize::from(gemdota2_assets::MAX_TRANSIENT_RETRIES) + 1,
+                true,
+                true,
+                Phase::Offline,
+                Phase::Playing,
+                true,
+                Phase::Offline,
+                true,
+            ),
+        ),
+    );
+}

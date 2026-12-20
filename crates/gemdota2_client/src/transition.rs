@@ -66,20 +66,38 @@ impl Client {
         self.launch_local(at, cfg)
     }
 
+    /// Start an embedded full 5v5 10-hero All Pick match on the full Dota map.
+    pub fn launch_all_pick_5v5(
+        &mut self,
+        at: Instant,
+        heroes: [HeroId; 10],
+    ) -> Result<(), ClientError> {
+        if !self.pack_supports_map(dotaoss_core::DOTA_ID) {
+            return Err(ClientError::MissingMap(dotaoss_core::DOTA_ID));
+        }
+        let cfg = gemdota2_feed::LocalConfig::all_pick_5v5(heroes, self.menu.player_name());
+        self.launch_local(at, cfg)
+    }
+
     pub(crate) fn launch_local(
         &mut self,
         at: Instant,
         cfg: gemdota2_feed::LocalConfig,
     ) -> Result<(), ClientError> {
         let map = cfg.map;
-        let hero = cfg.hero;
+        let heroes = cfg.all_heroes();
         if !self.pack_supports_map(map) {
             return Err(ClientError::MissingMap(map));
         }
-        if self.session.app().pack().is_none() {
+        let Some(pack) = self.session.app().pack() else {
             return self.commit_local_match(at, cfg);
-        }
-        let planned_templates = plan::map_spawnable_templates(map, &[hero]);
+        };
+        let planned_templates = plan::planned_templates_for_map(
+            pack,
+            self.session.app().boot_descriptor(),
+            map,
+            &heroes,
+        );
         self.pending_transition = Some(PendingLocalMatch {
             cfg,
             since: at,
@@ -113,6 +131,15 @@ impl Client {
     /// so the commit frame incurs zero rig re-parsing (P1-4). Returns `true` when all planned
     /// templates have been attempted or built.
     pub fn prewarm_transition_rigs(&mut self, max_rigs: usize) -> bool {
+        if let Some(pending) = &mut self.pending_transition
+            && pending.planned_templates.len() <= pending.cfg.extra_picks.len() + 1
+            && let Some(pack) = self.session.app().pack()
+            && let Some(boot) = self.session.app().boot_descriptor()
+        {
+            let heroes = pending.cfg.all_heroes();
+            pending.planned_templates =
+                plan::planned_templates_for_map(pack, Some(boot), pending.cfg.map, &heroes);
+        }
         let Some(planned) = self
             .pending_transition
             .as_ref()
@@ -141,6 +168,13 @@ impl Client {
         gpu_ready: bool,
     ) -> Result<bool, ClientError> {
         if self.pending_transition.is_none() {
+            return Ok(false);
+        }
+        if let Some(rejected_req) = self.permanently_failed_blocking_shard() {
+            self.abort_pending_transition(format!(
+                "Asset shard {} rejected; match launch aborted",
+                rejected_req.ordinal()
+            ));
             return Ok(false);
         }
         if !self.desired_shard_requests().is_empty() {
@@ -179,7 +213,7 @@ impl Client {
         cfg: gemdota2_feed::LocalConfig,
     ) -> Result<(), ClientError> {
         let map = cfg.map;
-        let hero = cfg.hero;
+        let heroes = cfg.all_heroes();
         {
             let audio = &mut self.audio;
             let effects = &mut self.effects;
@@ -196,13 +230,15 @@ impl Client {
         // Preserve already pre-warmed actor rigs; only clear per-entity pose animators (P1-4).
         self.cast.reset_match_entities();
         self.set_active_map(Some(map));
-        if self.requested_heroes.insert(hero) {
-            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
-        }
-        if let Some(def) = dotaoss_core::hero_def(hero)
-            && self.requested_templates.insert(def.key.to_owned())
-        {
-            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+        for hero in heroes {
+            if self.requested_heroes.insert(hero) {
+                self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+            }
+            if let Some(def) = dotaoss_core::hero_def(hero)
+                && self.requested_templates.insert(def.key.to_owned())
+            {
+                self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+            }
         }
         self.hydrated.audio_hydrated = false;
         self.transition_committed = true;
@@ -252,7 +288,8 @@ impl Client {
             return ScreenReadiness::Ready;
         }
         let (ready, total) = self.desired_shard_progress();
-        if ready < total {
+        if ready < total && !(self.boot_error.is_some() && self.desired_shard_requests().is_empty())
+        {
             return ScreenReadiness::Loading { ready, total };
         }
         let phase = app.phase();

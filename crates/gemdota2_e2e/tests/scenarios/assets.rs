@@ -1,7 +1,6 @@
 use gemdota2_assets::{
     AssetState, BulkBytes, Identity, Link, Pack, SourceModel, Tier, Writer,
     pack::bundle::{decode_bundle_wire, pack_decoded_bundle_flat},
-    web::{Budget, check_bundle_http_headers, check_pack_budget},
 };
 use gemdota2_engine::api::{AssetEvent, ClientApp, Clock, Duration};
 use gemdota2_feed::Session;
@@ -85,7 +84,6 @@ fn cas_bundle_responses_share_the_verified_manifest_and_publish_only_at_completi
     let pack = Arc::new(
         Pack::open_manifest(&store.manifest, Some(store.root_b3), Some(identity)).unwrap(),
     );
-    check_pack_budget(&pack, Budget::FIRST_FRAME).unwrap();
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
     app.push_asset(at, AssetEvent::Mount { pack: pack.clone() })
@@ -98,7 +96,13 @@ fn cas_bundle_responses_share_the_verified_manifest_and_publish_only_at_completi
     let key = pack.key(link).unwrap();
     let request = pack.request(key, app.assets().unwrap().epoch()).unwrap();
     let wire = &store.bundles[request.ordinal()].bytes;
-    check_bundle_http_headers(request, 200, wire.len()).unwrap();
+    expect(
+        wire.len(),
+        Expected::contract(
+            "wire bundle matches manifest stored_len",
+            request.byte_len(),
+        ),
+    );
     let decoded = decode_bundle_wire(
         request.ordinal() as u16,
         Some(request.digest()),

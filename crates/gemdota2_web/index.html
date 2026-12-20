@@ -86,14 +86,24 @@ async function mountPack(packUrl, explicit) {
     }
 }
 
+function resolveSameOriginUrl(raw, label) {
+    const resolved = new URL(raw, window.location.href);
+    if (resolved.origin !== window.location.origin) {
+        throw new Error(`cross-origin ${label} URL rejected: ${resolved.origin}`);
+    }
+    return resolved.href;
+}
+
 async function boot(eventMs) {
     showNotice("Loading...");
     const params = new URLSearchParams(window.location.search);
-    const replayUrl = params.get("replay");
+    const rawReplayUrl = params.get("replay");
+    const replayUrl = rawReplayUrl ? resolveSameOriginUrl(rawReplayUrl, "replay") : null;
     const mode = (params.get("mode") ?? "").toLowerCase();
     const hero = params.get("hero") ?? "";
     const explicitPack = params.has("pack");
-    const packUrl = explicitPack ? (params.get("pack") ?? "") : "/pack";
+    const rawPackUrl = explicitPack ? (params.get("pack") ?? "") : "/pack";
+    const packUrl = rawPackUrl ? resolveSameOriginUrl(rawPackUrl, "pack") : "";
     const perspective = params.get("perspective") ?? "spectator";
 
     syncCanvasSize();

@@ -35,8 +35,8 @@ use gemdota2_anim::{
     Timing as AnimTiming,
 };
 use gemdota2_assets::{
-    Appearance, AssetState, Assets, BootDescriptor, BucketId, Census, Completion,
-    Epoch as AssetEpoch, Link, Model, Pack, ParticleSet, Request, SceneCamera, Texture,
+    Appearance, AssetState, Assets, BootDescriptor, Census, Completion, Epoch as AssetEpoch, Link,
+    Model, Pack, ParticleSet, Request, SceneCamera, Texture,
     appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
@@ -410,19 +410,6 @@ impl Client {
         Ok(epoch)
     }
 
-    /// Evict a resident bucket deterministically at a transition boundary.
-    pub fn evict_bucket(&mut self, at: Instant, bucket: BucketId) -> Result<(), ClientError> {
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        self.session
-            .asset_with(at, AssetEvent::Evict(bucket), |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
-        self.invalidate_shard_plan_cache();
-        Ok(())
-    }
-
     /// Unified per-match / per-pack reset helper shared across `mount_pack`, `launch_local`,
     /// `reset_network`, and `open_recording`.
     pub(crate) fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
@@ -506,6 +493,7 @@ impl Client {
         rejected: bool,
     ) -> Result<(), ClientError> {
         let abort_blocking = self.pending_transition.is_some() && self.is_blocking_shard(request);
+        let is_blocking = abort_blocking || self.is_blocking_shard(request);
         let before = self.session.app().residency_version();
         self.audio.seat = self.session.app().authority().seat;
         let audio = &mut self.audio;
@@ -526,6 +514,12 @@ impl Client {
             let kind = if rejected { "rejected" } else { "failed" };
             self.abort_pending_transition(format!(
                 "Asset shard {} {kind}; match launch aborted",
+                request.ordinal()
+            ));
+        } else if is_blocking {
+            let kind = if rejected { "rejected" } else { "failed" };
+            self.last_load_error = Some(format!(
+                "Asset load error: Asset shard {} {kind}",
                 request.ordinal()
             ));
         }
@@ -567,7 +561,9 @@ impl Client {
     ) {
         let mut heroes = self.requested_heroes.clone();
         if let Some(pending) = &self.pending_transition {
-            heroes.insert(pending.cfg.hero);
+            for hero in pending.cfg.all_heroes() {
+                heroes.insert(hero);
+            }
         }
         for seat in self.session.app().lobby().seats {
             if let Some(hero) = seat.hero {
@@ -605,122 +601,166 @@ impl Client {
         names
     }
 
-    fn cached_shard_plan(&self) -> Option<plan::CachedShardPlan> {
+    fn shard_plan_key(&self) -> Option<plan::ShardPlanKey> {
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return None;
         };
-        let phase = app.phase();
-        let epoch = assets.epoch();
-        let mut lobby_hash = blake3::Hasher::new();
+        let mut lobby_hash = 0xcbf2_9ce4_8422_2325_u64;
         for seat in app.lobby().seats {
             let raw = seat.hero.map_or(u16::MAX, |h| h.0);
-            lobby_hash.update(&raw.to_le_bytes());
+            lobby_hash ^= u64::from(raw);
+            lobby_hash = lobby_hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        let mut audio_clips = self.audio.needed_clip_paths();
-        audio_clips.sort();
-        audio_clips.dedup();
-        let mut audio_hash = blake3::Hasher::new();
-        for path in &audio_clips {
-            audio_hash.update(path.as_bytes());
-            audio_hash.update(&[0]);
-        }
-        let settings_open = self.menu.settings_open() || self.settings_requested;
-        let key = plan::ShardPlanKey {
+        Some(plan::ShardPlanKey {
             pack_graph: pack.graph(),
-            epoch,
-            phase,
+            epoch: assets.epoch(),
+            phase: app.phase(),
             active_map_id: self.active_map_id,
             pending_map_id: self.pending_transition.as_ref().map(|p| p.cfg.map),
             pending_hero: self.pending_transition.as_ref().map(|p| p.cfg.hero),
             requested_templates_rev: self.requested_templates_rev,
-            lobby_heroes_digest: *lobby_hash.finalize().as_bytes(),
+            lobby_heroes_hash: lobby_hash,
             hud_links_rev: self.hydrated.hud_links_rev,
             has_boot_descriptor: app.boot_descriptor().is_some(),
             has_match_descriptor: app.match_descriptor().is_some(),
             compiled_audio_ready: self.hydrated.compiled_audio.is_some(),
             fallback_fonts_requested: self.hydrated.fallback_fonts_requested,
-            audio_needed_digest: *audio_hash.finalize().as_bytes(),
+            audio_needed_hash: self.audio.needed_clips_fingerprint(),
             menu_dashboard_mounted: self.menu.has_dashboard(),
-            settings_open,
+            settings_open: self.menu.settings_open() || self.settings_requested,
+        })
+    }
+
+    /// Cheap O(1) signature capturing every state bit that could change desired pack jobs so
+    /// web/native hosts skip `desired_pack_jobs` + JSON serialization on idle frames (P2).
+    #[must_use]
+    pub fn pack_work_signature(&self) -> u64 {
+        let app = self.session.app();
+        let Some(key) = self.shard_plan_key() else {
+            return 0;
         };
-        if let Some((cached_key, cached_plan)) = self.shard_plan_cache.borrow().as_ref()
-            && *cached_key == key
+        let mut h = 0xcbf2_9ce4_8422_2325_u64;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix(&mut h, app.residency_version());
+        mix(&mut h, key.epoch.raw());
+        mix(
+            &mut h,
+            u64::from(matches!(key.phase, Phase::Offline))
+                | (u64::from(matches!(key.phase, Phase::Selecting)) << 1)
+                | (u64::from(matches!(key.phase, Phase::Starting | Phase::Playing)) << 2)
+                | (u64::from(matches!(key.phase, Phase::Ended(_))) << 3),
+        );
+        mix(
+            &mut h,
+            u64::from(key.active_map_id.map_or(u16::MAX, |m| m.0)),
+        );
+        mix(
+            &mut h,
+            u64::from(key.pending_map_id.map_or(u16::MAX, |m| m.0)),
+        );
+        mix(
+            &mut h,
+            u64::from(key.pending_hero.map_or(u16::MAX, |x| x.0)),
+        );
+        mix(&mut h, key.requested_templates_rev);
+        mix(&mut h, key.lobby_heroes_hash);
+        mix(&mut h, key.hud_links_rev);
+        mix(&mut h, key.audio_needed_hash);
+        mix(
+            &mut h,
+            u64::from(key.has_boot_descriptor)
+                | (u64::from(key.has_match_descriptor) << 1)
+                | (u64::from(key.compiled_audio_ready) << 2)
+                | (u64::from(key.fallback_fonts_requested) << 3)
+                | (u64::from(key.menu_dashboard_mounted) << 4)
+                | (u64::from(key.settings_open) << 5),
+        );
+        h.max(1)
+    }
+
+    /// Borrow the cached bucket plan in-place without cloning `Vec<Request>` on cache hits (P2).
+    fn with_shard_plan<R>(&self, f: impl FnOnce(&plan::CachedShardPlan) -> R) -> Option<R> {
+        let key = self.shard_plan_key()?;
         {
-            return Some(cached_plan.clone());
+            let borrow = self.shard_plan_cache.borrow();
+            if let Some((cached_key, cached_plan)) = borrow.as_ref()
+                && *cached_key == key
+            {
+                return Some(f(cached_plan));
+            }
         }
-        let (active_heroes, active_abilities) = self.active_heroes_and_abilities();
+        let app = self.session.app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return None;
+        };
+        let (active_heroes, _) = self.active_heroes_and_abilities();
         let needed_templates = self.needed_template_names();
+        let mut audio_clips = self.audio.needed_clip_paths();
+        audio_clips.sort_unstable();
+        audio_clips.dedup();
         let built = plan::build_shard_plan(&plan::PlanInputs {
             pack,
-            epoch,
+            epoch: assets.epoch(),
             boot_desc: app.boot_descriptor(),
-            match_desc: app.match_descriptor(),
-            phase,
+            phase: key.phase,
             target_map: self.target_match_map_id(),
             preparing_match: self.pending_transition.is_some(),
             hydrated: &self.hydrated,
             active_heroes: &active_heroes,
-            active_abilities: &active_abilities,
             needed_templates: &needed_templates,
             audio_needed_clips: &audio_clips,
-            menu_dashboard_mounted: self.menu.has_dashboard(),
-            settings_open,
+            menu_dashboard_mounted: key.menu_dashboard_mounted,
+            settings_open: key.settings_open,
         });
-        *self.shard_plan_cache.borrow_mut() = Some((key, built.clone()));
-        Some(built)
+        let result = f(&built);
+        *self.shard_plan_cache.borrow_mut() = Some((key, built));
+        Some(result)
     }
 
     fn is_blocking_shard(&self, request: Request) -> bool {
-        self.cached_shard_plan()
-            .is_some_and(|p| p.contains_blocking_ordinal(request.ordinal()))
+        self.with_shard_plan(|p| p.contains_blocking_ordinal(request.ordinal()))
+            .unwrap_or(false)
     }
 
-    /// Deduplicated pending `Blocking` shard requests driven strictly by current phase, active UI,
+    pub(crate) fn permanently_failed_blocking_shard(&self) -> Option<Request> {
+        let assets = self.session.app().assets()?;
+        self.with_shard_plan(|p| p.first_rejected_blocking(assets))
+            .flatten()
+    }
+
+    /// Deduplicated unresolved `Blocking` shard requests driven strictly by current phase, active UI,
     /// active/pending match world, and planned/observed hero & unit templates.
     #[must_use]
     pub fn desired_shard_requests(&self) -> Vec<Request> {
-        let app = self.session.app();
-        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+        let Some(assets) = self.session.app().assets() else {
             return Vec::new();
         };
-        if assets.census().pending == 0 {
-            return Vec::new();
-        }
-        self.cached_shard_plan()
-            .map_or_else(Vec::new, |p| p.pending_blocking(pack, assets))
+        self.with_shard_plan(|p| p.pending_blocking(assets))
+            .unwrap_or_default()
     }
 
-    /// Deduplicated pending `(blocking, prefetch)` shard requests so native and web hosts can
-    /// schedule critical-path shards at `Priority::Blocking` and upcoming screens (Hero Pick art,
-    /// match plan during Hero Pick) at `Priority::Prefetch` (P0-2).
+    /// Deduplicated unresolved `(blocking, prefetch)` shard requests so native and web hosts can
+    /// schedule critical-path shards at `Priority::Blocking` and upcoming screens at
+    /// `Priority::Prefetch` (P0-2).
     #[must_use]
     pub fn desired_shard_requests_prioritized(&self) -> (Vec<Request>, Vec<Request>) {
-        let app = self.session.app();
-        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+        let Some(assets) = self.session.app().assets() else {
             return (Vec::new(), Vec::new());
         };
-        if assets.census().pending == 0 {
-            return (Vec::new(), Vec::new());
-        }
-        self.cached_shard_plan().map_or_else(
-            || (Vec::new(), Vec::new()),
-            |p| {
-                (
-                    p.pending_blocking(pack, assets),
-                    p.pending_prefetch(pack, assets),
-                )
-            },
-        )
+        self.with_shard_plan(|p| (p.pending_blocking(assets), p.pending_prefetch(assets)))
+            .unwrap_or_default()
     }
 
     pub(crate) fn desired_shard_progress(&self) -> (u32, u32) {
-        let app = self.session.app();
-        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+        let Some(assets) = self.session.app().assets() else {
             return (0, 0);
         };
-        self.cached_shard_plan()
-            .map_or((0, 0), |p| p.blocking_progress(pack, assets))
+        self.with_shard_plan(|p| p.blocking_progress(assets))
+            .unwrap_or((0, 0))
     }
 
     #[must_use]
@@ -3541,6 +3581,10 @@ impl Client {
                         changed = true;
                         if !self.active_match_plan.is_empty()
                             && !self.active_match_plan.contains(key)
+                            && self.session.app().pack().is_none_or(|p| {
+                                !p.unit_buckets(gemdota2_assets::TemplateId::named(key))
+                                    .is_empty()
+                            })
                         {
                             self.unplanned_reactive_templates =
                                 self.unplanned_reactive_templates.saturating_add(1);
