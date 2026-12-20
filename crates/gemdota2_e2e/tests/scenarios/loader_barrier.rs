@@ -6,8 +6,10 @@
 use super::pack_cache::pump_client_needed;
 use dotaoss_proto::{HeroId, Role};
 use gemdota2_assets::{Cache, SourcePanorama, SourceSound};
-use gemdota2_client::{Client, HostEvent, ScreenReadiness, TransitionState};
-use gemdota2_engine::api::{Clock, Gesture, Input, Instant, Phase};
+use gemdota2_client::{Client, HostEvent, Modifiers, ScreenReadiness, TransitionState};
+use gemdota2_engine::api::{
+    AllyClick, Clock, Control, Gesture, Input, Instant, Perspective, Phase, Tick,
+};
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
@@ -489,17 +491,33 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
     // Load all remaining desired shards cleanly.
     pump_client_needed(&mut client, &cache, &pack, at(2_000_000));
 
-    // P0-1: Boot MUST NOT hang forever in ScreenReadiness::Loading when the Dashboard shard was
-    // permanently rejected — once desired_shard_requests() drains, screen_ready() must reach Ready
-    // AND surface an explicit boot_error().
+    // P0-1 + N3: Boot MUST NOT hang forever in ScreenReadiness::Loading when the Dashboard shard was
+    // permanently rejected — once desired_shard_requests() drains, screen_ready() must reach Ready,
+    // surface an explicit boot_error() with a neutral (non-"Disconnected:") prefix, and Web's
+    // index.html must never hide #notice while pack_status().error is set.
     let pending_after = client.desired_shard_requests().len();
     let ready_after = client.screen_ready();
     let surfaced_error = client.boot_error().is_some();
+    let neutral_prefix = client
+        .menu_status_message()
+        .is_some_and(|m| !m.starts_with("Disconnected:"));
+    let index_html = include_str!("../../../gemdota2_web/index.html");
+    let web_keeps_error_notice = index_html.contains("fatalAssetError")
+        && index_html.contains("status.error")
+        && !index_html.contains(
+            "if (host.present(event.timeStamp) && notice.classList.contains(\"visible\"))",
+        );
     expect(
-        (pending_after, ready_after, surfaced_error),
+        (
+            pending_after,
+            ready_after,
+            surfaced_error,
+            neutral_prefix,
+            web_keeps_error_notice,
+        ),
         Expected::contract(
-            "rejected Dashboard SourcePanorama shard reaches terminal Ready and surfaces boot_error instead of hanging forever in Loading",
-            (0usize, ScreenReadiness::Ready, true),
+            "rejected Dashboard SourcePanorama shard reaches terminal Ready, surfaces neutral boot_error, and Web keeps #notice visible while status.error is set",
+            (0usize, ScreenReadiness::Ready, true, true, true),
         ),
     );
 }
@@ -535,7 +553,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
         .expect("retarget menu");
 
     retargeted
-        .launch_practice(at(32_000_000), HeroId::LINA)
+        .launch_practice(at(32_000_000), HeroId::SHADOW_FIEND)
         .expect("start practice");
     pump_client_needed(retargeted.client_mut(), &cache, &pack, at(48_000_000));
     let mut t_ns = 48_000_000_u64;
@@ -616,10 +634,16 @@ fn retarget_mid_world_upload_releases_partial_world() {
         .map(|d| (d.shadow, d.index_count, d.visible.len()))
         .collect();
 
-    // P0-3 + P1-8: Partial Practice world MUST be released (zero stale geometry leaked into Demo,
-    // exact same world_group_count, visible draws, depth, and pixels as fresh Demo) with 0 rebuilds!
-    // (Append-only pre-warmed Practice actor buckets have 0 visible instances and retained overlay
-    // pages stay resident across transitions without teardown.)
+    // P0-3 + P1-8 + N1: Partial Practice world MUST be released (zero stale geometry, vertex,
+    // index, or slot-hole leak into Demo; exact same world_group_count, world vertex/index bytes,
+    // non-actor vertex bytes, non-actor slot count, visible draws, depth, and pixels as fresh
+    // Demo) with 0 rebuilds!
+    let retarget_non_actor_vbytes =
+        retargeted.gpu_vertex_used_bytes() - retargeted.gpu_skinned_vertex_used_bytes();
+    let fresh_non_actor_vbytes =
+        fresh.gpu_vertex_used_bytes() - fresh.gpu_skinned_vertex_used_bytes();
+    let retarget_non_actor_slots = retargeted.gpu_slot_count() - retargeted.gpu_actor_slot_count();
+    let fresh_non_actor_slots = fresh.gpu_slot_count() - fresh.gpu_actor_slot_count();
     expect(
         (
             still_waiting_practice,
@@ -628,10 +652,14 @@ fn retarget_mid_world_upload_releases_partial_world() {
             retarget_visible_draws == fresh_visible_draws,
             retarget_snap.depth == fresh_snap.depth,
             retarget_snap.color == fresh_snap.color,
+            retargeted.gpu_world_vertex_used_bytes() == fresh.gpu_world_vertex_used_bytes(),
+            retargeted.gpu_world_index_used_bytes() == fresh.gpu_world_index_used_bytes(),
+            retarget_non_actor_vbytes == fresh_non_actor_vbytes,
+            retarget_non_actor_slots == fresh_non_actor_slots,
         ),
         Expected::contract(
-            "retargeting Practice -> Demo mid-world-upload releases partial Practice world with zero GpuScene rebuild and matches fresh Demo groups, visible draws, depth, and pixels",
-            (true, 1_u64, true, true, true, true),
+            "retargeting Practice -> Demo mid-world-upload releases partial Practice world with zero GpuScene rebuild and matches fresh Demo groups, world/non-actor vertex+index bytes, non-actor slots, visible draws, depth, and pixels",
+            (true, 1_u64, true, true, true, true, true, true, true, true),
         ),
     );
 }
@@ -700,6 +728,7 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
 
     let mut blank_surface_frames = 0usize;
     let mut unready_match_frames = 0usize;
+    let mut held_match_orders_leaked = 0usize;
     let mut saw_selecting = false;
     let mut saw_playing_presented = false;
     let mut t_ns = 48_000_000_u64;
@@ -729,8 +758,43 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
                 {
                     unready_match_frames += 1;
                 }
-            } else if presenter.active_ui().is_none() {
-                unready_match_frames += 1;
+            } else {
+                if presenter.active_ui().is_none() {
+                    unready_match_frames += 1;
+                }
+                // P2-1: Clicks and ability keys while holding Hero Pick / Dashboard in Phase::Playing
+                // MUST NOT issue hidden match orders!
+                presenter
+                    .send_all(|_| Ok::<_, std::io::Error>(()))
+                    .expect("drain pending orders before held input check");
+                presenter
+                    .on_event(
+                        at(t_ns),
+                        HostEvent::Pointer {
+                            source: Pointer::Mouse,
+                            gesture: Gesture::Context(AllyClick::Move),
+                            pixel: [640, 360],
+                            shift: false,
+                        },
+                    )
+                    .expect("pointer during hold");
+                presenter
+                    .on_event(
+                        at(t_ns),
+                        HostEvent::Key {
+                            code: "KeyQ",
+                            modifiers: Modifiers::default(),
+                            down: true,
+                            repeat: false,
+                        },
+                    )
+                    .expect("key during hold");
+                presenter
+                    .send_all(|_| {
+                        held_match_orders_leaked += 1;
+                        Ok::<_, std::io::Error>(())
+                    })
+                    .expect("drain orders after held input check");
             }
         }
         // Stream at most 1 shard per frame AFTER presenting so multi-frame streaming is exercised.
@@ -774,11 +838,12 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
             saw_playing_presented,
             blank_surface_frames,
             unready_match_frames,
+            held_match_orders_leaked,
             presenter.overlay_upload_fallbacks(),
         ),
         Expected::contract(
-            "server-driven Lobby -> Selecting -> Playing never presents blank ActiveSurface::None frames or partial match frames",
-            (true, true, 0usize, 0usize, 0_u64),
+            "server-driven Lobby -> Selecting -> Playing never presents blank ActiveSurface::None frames, partial match frames, or leaked orders during hold",
+            (true, true, 0usize, 0usize, 0usize, 0_u64),
         ),
     );
 }
@@ -825,17 +890,19 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
         .present(at(64_000_000), &view)
         .expect("present after rejected blocking shard");
 
-    // P1-1: Rejected Blocking shard MUST abort transition cleanly back to Idle / Phase::Offline
-    // with a visible menu error rather than silently committing a broken match.
+    // P1-1 + N3: Rejected Blocking shard MUST abort transition cleanly back to Idle / Phase::Offline
+    // with a visible neutral menu error (NOT "Disconnected:") rather than committing a broken match.
+    let status = presenter.client().menu_status_message();
     expect(
         (
             presenter.phase(),
             presenter.transition_state(),
-            presenter.client().menu_status_message().is_some(),
+            status.is_some(),
+            status.is_some_and(|m| !m.starts_with("Disconnected:")),
         ),
         Expected::contract(
-            "rejected Blocking Demo shard aborts transition to Idle / Phase::Offline with visible error instead of committing broken match",
-            (Phase::Offline, TransitionState::Idle, true),
+            "rejected Blocking Demo shard aborts transition to Idle / Phase::Offline with visible neutral error instead of committing broken match",
+            (Phase::Offline, TransitionState::Idle, true, true),
         ),
     );
 }
@@ -998,6 +1065,319 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
         Expected::contract(
             "Settings defers past Frame 1, pre-mounts hidden on idle Menu frames, and opening Settings while Waiting does not commit the match",
             (false, true, true, Phase::Offline),
+        ),
+    );
+}
+
+#[test]
+fn demo_practice_map_cycle_reclaims_world_geometry_with_zero_growth() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut t_ns = 1_000_000_u64;
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+    t_ns += 16_000_000;
+    let _ = presenter
+        .present(at(t_ns), &view)
+        .expect("menu with dashboard scene worlds");
+    // Dashboard scene worlds MUST remain resident throughout the cycle!
+    let menu_world_groups = presenter.world_group_count();
+
+    let run_to_playing = |p: &mut Presenter, t: &mut u64| {
+        for _ in 0..256 {
+            *t += 16_000_000;
+            pump_client_needed(p.client_mut(), &cache, &pack, at(*t));
+            let _ = p.present(at(*t), &view).expect("step transition");
+            if p.phase() == Phase::Playing && p.last_world_upload_stats().is_some() {
+                break;
+            }
+        }
+    };
+
+    // Cycle 1: Menu -> Demo -> Menu -> Practice -> Menu
+    t_ns += 16_000_000;
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("demo 1");
+    run_to_playing(&mut presenter, &mut t_ns);
+    let demo1_groups = presenter.world_group_count();
+    let demo1_world_vbytes = presenter.gpu_world_vertex_used_bytes();
+    let demo1_world_ibytes = presenter.gpu_world_index_used_bytes();
+
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    let _ = presenter.present(at(t_ns), &view).expect("menu 1");
+
+    t_ns += 16_000_000;
+    presenter
+        .launch_practice(at(t_ns), HeroId::LINA)
+        .expect("practice 1");
+    run_to_playing(&mut presenter, &mut t_ns);
+    let practice1_vbytes = presenter.gpu_vertex_used_bytes();
+    let practice1_ibytes = presenter.gpu_index_used_bytes();
+    let practice1_slots = presenter.gpu_slot_count();
+    let practice1_resident = presenter.gpu_resident_bytes();
+    let practice1_groups = presenter.world_group_count();
+
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    let _ = presenter.present(at(t_ns), &view).expect("menu 2");
+
+    // Cycle 2: Menu -> Demo -> Menu -> Practice
+    t_ns += 16_000_000;
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("demo 2");
+    run_to_playing(&mut presenter, &mut t_ns);
+    let demo2_vbytes = presenter.gpu_vertex_used_bytes();
+    let demo2_world_vbytes = presenter.gpu_world_vertex_used_bytes();
+    let demo2_world_ibytes = presenter.gpu_world_index_used_bytes();
+    let demo2_groups = presenter.world_group_count();
+
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    let _ = presenter.present(at(t_ns), &view).expect("menu 3");
+
+    t_ns += 16_000_000;
+    presenter
+        .launch_practice(at(t_ns), HeroId::LINA)
+        .expect("practice 2");
+    run_to_playing(&mut presenter, &mut t_ns);
+    let practice2_vbytes = presenter.gpu_vertex_used_bytes();
+    let practice2_ibytes = presenter.gpu_index_used_bytes();
+    let practice2_slots = presenter.gpu_slot_count();
+    let practice2_resident = presenter.gpu_resident_bytes();
+    let practice2_groups = presenter.world_group_count();
+
+    // N1: Even while Dashboard scene worlds stay resident, cycling Demo <-> Practice MUST NOT
+    // leak arena vertices, indices, slots, or resident_bytes across cycles (0 rebuilds).
+    expect(
+        (
+            menu_world_groups > 0,
+            presenter.scene_rebuild_count(),
+            demo2_groups == demo1_groups,
+            practice2_groups == practice1_groups,
+            demo2_world_vbytes == demo1_world_vbytes,
+            demo2_world_ibytes == demo1_world_ibytes,
+            demo2_vbytes < practice1_vbytes,
+            practice2_vbytes == practice1_vbytes,
+            practice2_ibytes == practice1_ibytes,
+            practice2_slots == practice1_slots,
+            practice2_resident == practice1_resident,
+        ),
+        Expected::contract(
+            "Demo -> Practice -> Demo -> Practice cycle reclaims main-world vertex/index arenas, slots, and resident_bytes with zero growth while Dashboard scene worlds remain resident",
+            (
+                true, 1_u64, true, true, true, true, true, true, true, true, true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh_replay() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    // Record a real short server match into a `.drp` byte buffer.
+    let replay_path = std::env::temp_dir().join(format!(
+        "gemdota2_p2_menu_to_replay_{}.drp",
+        std::process::id()
+    ));
+    super::remove_if_exists(&replay_path);
+    {
+        let server = Server::solo_with_spectators_recording(replay_path.clone());
+        let [mut rad, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::LINA]);
+        for _ in 0..8 {
+            gemdota2_testkit::Client::step(&mut rad, &mut dire);
+        }
+        rad.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        rad.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    }
+    let replay_bytes = std::fs::read(&replay_path).expect("read recorded .drp");
+    super::remove_if_exists(&replay_path);
+    let target_tick = Tick::new(4);
+
+    // 1. Menu -> Replay inside ONE Presenter reusing the same Arc<Pack> (Native host sequence).
+    let mut from_menu = Presenter::new(Match::network(), at(0), VIEWPORT);
+    from_menu
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach menu->replay GPU");
+    from_menu
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .expect("mount pack on menu");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(from_menu.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = from_menu
+        .present(at(16_000_000), &view)
+        .expect("present Dashboard");
+
+    let replay_session =
+        Match::recording(replay_bytes.clone(), at(32_000_000), Perspective::Spectator)
+            .expect("open recording session");
+    from_menu.install_recording_session(at(32_000_000), replay_session);
+    from_menu
+        .input(at(32_000_000), Input::Transport(Control::Seek(target_tick)))
+        .expect("seek menu->replay");
+    from_menu
+        .input(at(32_000_000), Input::Transport(Control::Pause))
+        .expect("pause menu->replay");
+    let _ = from_menu
+        .mount_pack(at(32_000_000), Arc::clone(&pack), Some(desc.clone()))
+        .expect("remount same pack for replay");
+
+    // Before replay shards arrive, Dashboard MUST stay held (no ActiveSurface::None blank frame!).
+    let mut blank_during_hold = 0usize;
+    let _ = from_menu
+        .present(at(48_000_000), &view)
+        .expect("present held Dashboard during replay load");
+    let held_dashboard_while_loading =
+        from_menu.active_ui().is_some() && !from_menu.is_presenting_match_hud();
+    if from_menu.active_ui().is_none() {
+        blank_during_hold += 1;
+    }
+
+    // Stream remaining replay shards and let chunked GPU upload finish cleanly.
+    let mut t_ns = 64_000_000_u64;
+    let mut commit_ns = t_ns;
+    for _ in 0..256 {
+        pump_client_needed(from_menu.client_mut(), &cache, &pack, at(t_ns));
+        let _ = from_menu
+            .present(at(t_ns), &view)
+            .expect("step replay load");
+        if from_menu.active_ui().is_none() {
+            blank_during_hold += 1;
+        }
+        if from_menu.is_presenting_match_hud() && from_menu.last_world_upload_stats().is_some() {
+            commit_ns = t_ns;
+            break;
+        }
+        t_ns += 16_000_000;
+    }
+    let eval_ns = commit_ns + 16_000_000;
+    from_menu.client_mut().center_on_hero(at(eval_ns));
+    let _ = from_menu
+        .present(at(eval_ns), &view)
+        .expect("present menu->replay at target tick");
+    let from_menu_snap =
+        pollster::block_on(from_menu.snapshot(&target)).expect("menu->replay snap");
+
+    // 2. Fresh standalone replay Presenter at the exact same tick and timestamps.
+    let fresh_session = Match::recording(replay_bytes, at(32_000_000), Perspective::Spectator)
+        .expect("open fresh recording");
+    let mut fresh = Presenter::new(fresh_session, at(32_000_000), VIEWPORT);
+    fresh
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach fresh replay GPU");
+    fresh
+        .mount_pack(at(32_000_000), Arc::clone(&pack), Some(desc))
+        .expect("mount fresh replay pack");
+    let fresh_target = create_target(native.device());
+    let fresh_view = fresh_target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(fresh.client_mut(), &cache, &pack, at(64_000_000));
+    fresh
+        .input(at(64_000_000), Input::Transport(Control::Seek(target_tick)))
+        .expect("seek fresh replay");
+    fresh
+        .input(at(64_000_000), Input::Transport(Control::Pause))
+        .expect("pause fresh replay");
+    let _ = fresh
+        .present(at(commit_ns), &fresh_view)
+        .expect("present fresh replay commit frame");
+    fresh.client_mut().center_on_hero(at(eval_ns));
+    let _ = fresh
+        .present(at(eval_ns), &fresh_view)
+        .expect("present fresh replay");
+    let fresh_snap = pollster::block_on(fresh.snapshot(&fresh_target)).expect("fresh replay snap");
+
+    let f_menu = from_menu
+        .client_mut()
+        .build_draw_frame(at(eval_ns))
+        .expect("from_menu df")
+        .expect("from_menu df some");
+    let f_fresh = fresh
+        .client_mut()
+        .build_draw_frame(at(eval_ns))
+        .expect("fresh df")
+        .expect("fresh df some");
+    let s_menu = f_menu.draw.section_digests().expect("from_menu sections");
+    let s_fresh = f_fresh.draw.section_digests().expect("fresh sections");
+    // All 6 rendered DrawFrame sections (`view`, `world`, `actors`, `fog`, `particles`, `overlay_quads`)
+    // plus both `draw_list_digest`s must match bit-exact (`overlay_meta` only differs by the 12 retained
+    // Dashboard overlay pages kept resident so returning to Menu is zero-teardown).
+    let rendered_sections_match = s_menu
+        .iter()
+        .zip(s_fresh.iter())
+        .filter(|((name, _), _)| *name != "overlay_meta")
+        .all(|(a, b)| a == b)
+        && f_menu.draw.overlay.draw_list_digest == f_fresh.draw.overlay.draw_list_digest
+        && f_menu.draw.world_overlay.draw_list_digest
+            == f_fresh.draw.world_overlay.draw_list_digest
+        && f_menu.draw.overlay.clips == f_fresh.draw.overlay.clips
+        && f_menu.draw.overlay.gradients == f_fresh.draw.overlay.gradients
+        && f_menu.draw.overlay.offscreen == f_fresh.draw.overlay.offscreen;
+
+    // Leaving Replay back to Menu MUST still have Dashboard mounted (0 blank frames).
+    from_menu
+        .client_mut()
+        .leave_to_dashboard(at(eval_ns + 16_000_000));
+    let _ = from_menu
+        .present(at(eval_ns + 16_000_000), &view)
+        .expect("return from replay to menu");
+    let back_to_dashboard_ok =
+        from_menu.active_ui().is_some() && !from_menu.is_presenting_match_hud();
+
+    // N2: Same-pack Menu -> Replay MUST preserve overlay pages (section-digest + pixel-identical icons/portraits),
+    // hold Dashboard until replay ready, incur 0 GpuScene rebuilds, and return cleanly to Dashboard.
+    expect(
+        (
+            held_dashboard_while_loading,
+            blank_during_hold,
+            from_menu.scene_rebuild_count(),
+            rendered_sections_match,
+            from_menu_snap.depth == fresh_snap.depth,
+            from_menu_snap.color == fresh_snap.color,
+            back_to_dashboard_ok,
+        ),
+        Expected::contract(
+            "same-pack Menu -> Replay holds Dashboard with 0 blank frames, preserves overlay pages with section-digest and pixel-exact parity against fresh replay, 0 GpuScene rebuilds, and returns cleanly to Dashboard",
+            (true, 0usize, 1_u64, true, true, true, true),
         ),
     );
 }

@@ -829,7 +829,8 @@ fn commit_world_slice(
             material: mat_id,
             part_idx: 0,
         };
-        let (range, added) = renderer.admit_world_group(item.group_key, &[part], &[slot])?;
+        let (range, added) =
+            renderer.admit_world_group(item.group_key, &[part], &[slot], !spec.offscreen)?;
         cursor.slot_ranges.push(range);
         if added {
             cursor.admitted_groups.push(item.group_key);
@@ -890,7 +891,8 @@ fn commit_world_slice(
                 )
             })
             .collect();
-        let (range, added) = renderer.admit_world_group(item.group_key, &part_inputs, &slots)?;
+        let (range, added) =
+            renderer.admit_world_group(item.group_key, &part_inputs, &slots, !spec.offscreen)?;
         cursor.slot_ranges.push(range);
         if added {
             cursor.admitted_groups.push(item.group_key);

@@ -27,6 +27,7 @@ pub enum OverlayPageSource {
 
 /// Client-wide append-only overlay page table with content-addressed per-page digest keys.
 pub struct OverlayPageRegistry {
+    generation: u64,
     entries: Vec<OverlayPageSource>,
     keys: Vec<ResidencyKey>,
     pack_index: BTreeMap<Link<Texture>, (OverlayPageId, bool)>,
@@ -53,6 +54,7 @@ impl OverlayPageRegistry {
             ));
         }
         Self {
+            generation: 0,
             entries,
             keys,
             pack_index: BTreeMap::new(),
@@ -60,7 +62,14 @@ impl OverlayPageRegistry {
     }
 
     pub fn reset(&mut self) {
+        let next_gen = self.generation.wrapping_add(1);
         *self = Self::new();
+        self.generation = next_gen;
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
     }
 
     #[must_use]

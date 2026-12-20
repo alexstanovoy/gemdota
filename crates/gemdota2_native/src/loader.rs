@@ -128,6 +128,37 @@ pub fn read_recording_sync(
     Match::recording(bytes, at, perspective).map_err(|e| io::Error::other(e.to_string()))
 }
 
+/// Scan local `.drp` recordings on a background thread so `WindowHost` never runs `read_dir`
+/// or `File::open` on the event thread (P2-4).
+#[must_use]
+pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRecording>> {
+    let (tx, rx) = mpsc::channel();
+    let spawn = thread::Builder::new()
+        .name("gemdota-replay-scan".to_owned())
+        .spawn(move || {
+            let entries = match catch_unwind(AssertUnwindSafe(|| {
+                let target = dir.or_else(|| {
+                    let fallback = PathBuf::from("replays");
+                    fallback.is_dir().then_some(fallback)
+                });
+                target.map(|d| scan_recordings_dir(&d)).unwrap_or_default()
+            })) {
+                Ok(list) => list,
+                Err(_) => {
+                    tracing::warn!("recordings scan thread panicked");
+                    Vec::new()
+                }
+            };
+            if tx.send(entries).is_err() {
+                tracing::debug!("recordings scan receiver dropped before completion");
+            }
+        });
+    if let Err(err) = spawn {
+        tracing::warn!(error = %err, "failed to spawn recordings scan thread");
+    }
+    rx
+}
+
 /// Read and parse a `.drp` recording on a background thread so `WindowHost` stays responsive
 /// at 60 FPS while opening replays from the Menu (P1-3).
 #[must_use]

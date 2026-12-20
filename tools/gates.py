@@ -923,15 +923,22 @@ def no_frame_path_io(path, text):
         r"|\bfeed_needed_shards\b"
         r"|\.load\s*\(\s*[^,\n)]+,\s*[^)\n]+\)",
     )
+    prod_fs = (
+        prod.replace("event.metadata()", "")
+        if path == "crates/gemdota2_web/src/log.rs"
+        else prod
+    )
     forbid(
         path,
-        prod,
+        prod_fs,
         "G44 no direct filesystem I/O in runtime/frame code (native disk I/O lives strictly in crates/gemdota2_native/src/loader.rs)",
         r"\bstd\s*::\s*fs\b"
         r"|\buse\s+(?:std\s*::\s*)?fs\b"
+        r"|\buse\s+std\s*::\s*\{[^}]*\bfs\b"
         r"|\bfs\s*::\s*\w+"
         r"|\bFile\s*::\s*(?:open|create|options)\b"
         r"|\bOpenOptions\b"
+        r"|\.(?:read_dir|metadata|is_dir)\s*\("
         r"|(?<!\.)\b(?:read_dir|metadata)\s*\(",
     )
     if in_native_main:
@@ -941,8 +948,12 @@ def no_frame_path_io(path, text):
             forbid(
                 path,
                 block,
-                "G44 no synchronous pack open/feed inside WindowHost or ApplicationHandler",
-                r"\bfeed_all_shards\b|\bNativePackLoader\s*::\s*open\b|\bmount_pack_dir\b",
+                "G44 no synchronous pack/recording I/O inside WindowHost or ApplicationHandler",
+                r"\bfeed_all_shards\b"
+                r"|\bNativePackLoader\s*::\s*open\b"
+                r"|\bmount_pack_dir\b"
+                r"|\bscan_recordings_dir\b"
+                r"|\bread_recording_sync\b",
             )
 
 

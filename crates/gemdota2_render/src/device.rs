@@ -224,7 +224,6 @@ struct DeviceCaches {
     textures: BTreeMap<TextureCacheKey, (wgpu::TextureView, u64)>,
     texture_order: VecDeque<TextureCacheKey>,
     texture_bytes: u64,
-    #[cfg(feature = "snapshot")]
     zero_scratch: Vec<u8>,
 }
 
@@ -1032,34 +1031,38 @@ impl RenderDevice {
         }
     }
 
-    #[cfg(feature = "snapshot")]
     pub(crate) fn zero_r8_texture(&self, target: &wgpu::Texture) {
         let w = target.width();
         let h = target.height();
+        let layers = target.depth_or_array_layers().max(1);
         let needed = (w as usize) * (h as usize);
         let uploaded = self.caches.with_mut(|caches| {
             if caches.zero_scratch.len() < needed {
                 caches.zero_scratch.resize(needed, 0);
             }
-            let _ = texture::Patch {
-                texture: target,
-                layer: 0,
-                origin: [0, 0],
-                size: [w, h],
-                bytes: &caches.zero_scratch[..needed],
+            for layer in 0..layers {
+                let _ = texture::Patch {
+                    texture: target,
+                    layer,
+                    origin: [0, 0],
+                    size: [w, h],
+                    bytes: &caches.zero_scratch[..needed],
+                }
+                .upload(&self.queue);
             }
-            .upload(&self.queue);
         });
         if uploaded.is_none() {
             let zeros = vec![0u8; needed];
-            let _ = texture::Patch {
-                texture: target,
-                layer: 0,
-                origin: [0, 0],
-                size: [w, h],
-                bytes: &zeros,
+            for layer in 0..layers {
+                let _ = texture::Patch {
+                    texture: target,
+                    layer,
+                    origin: [0, 0],
+                    size: [w, h],
+                    bytes: &zeros,
+                }
+                .upload(&self.queue);
             }
-            .upload(&self.queue);
         }
     }
 }

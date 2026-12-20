@@ -272,6 +272,7 @@ pub struct Client {
     pan_keys: [bool; 4],
     ally_click: AllyClick,
     last_epoch: Option<u64>,
+    last_mounted_pack_graph: Option<[u8; 32]>,
     active_map_id: Option<dotaoss_proto::MapId>,
     loaded_hud_map_id: Option<dotaoss_proto::MapId>,
     loaded_terrain_map_id: Option<dotaoss_proto::MapId>,
@@ -290,6 +291,7 @@ pub struct Client {
     pending_scrub_seek: Option<(Instant, Tick)>,
     last_at: Instant,
     settings_requested: bool,
+    overlay_atlas_generation: u64,
 }
 
 impl Client {
@@ -338,6 +340,7 @@ impl Client {
             pan_keys: [false; 4],
             ally_click: AllyClick::Follow,
             last_epoch: None,
+            last_mounted_pack_graph: None,
             active_map_id: None,
             loaded_hud_map_id: None,
             loaded_terrain_map_id: None,
@@ -356,6 +359,7 @@ impl Client {
             pending_scrub_seek: None,
             last_at: at,
             settings_requested: false,
+            overlay_atlas_generation: 0,
         }
     }
 
@@ -390,6 +394,8 @@ impl Client {
                     .collect()
             })
             .unwrap_or_default();
+        let next_graph = pack.graph();
+        let same_pack = self.last_mounted_pack_graph == Some(next_graph);
         self.session.asset_with(
             at,
             AssetEvent::Mount {
@@ -401,7 +407,27 @@ impl Client {
             },
         )?;
         self.unit_combat_meta = unit_combat_meta;
-        self.reset_session_state(at, true);
+        self.last_mounted_pack_graph = Some(next_graph);
+        if same_pack {
+            // Same pack graph remounted (e.g. Menu -> Local Replay, N2): preserve mounted UI,
+            // `OverlayPageRegistry` slots, pre-warmed rigs, and `last_ready_surface` so the live
+            // Dashboard stays held with zero overlay desync and zero HUD/Dashboard re-parse.
+            self.reset_session_state(at, false);
+            self.pending_transition = None;
+            self.transition_committed = false;
+            self.live_match_gpu_ready = false;
+            self.hydrated.audio_hydrated = false;
+            self.hydrated.last_residency_version = 0;
+            self.hydrated.hud_attempt_version = None;
+            self.hydrated.world_bars_attempt_version = None;
+            self.hydrated.dashboard_attempt_version = None;
+            self.hydrated.settings_attempt_version = None;
+            self.hydrated.selection_attempt_version = None;
+            self.invalidate_shard_plan_cache();
+            self.bump_scene_revision();
+        } else {
+            self.reset_session_state(at, true);
+        }
         let epoch = self
             .session
             .app()
@@ -942,47 +968,49 @@ impl Client {
         // 2. Stock Panorama screens mounted on demand for the active phase/modal.
         let mut hud_mounted = false;
         let need_any_menu = need_dashboard || need_settings || need_selection;
-        let panorama_shared =
-            if (need_hud || need_world_overlay || need_any_menu || want_fallback_fonts)
-                && let Some(desc) = desc
-            {
-                match hydrate::resolve_panorama_shared(&mut self.hydrated, pack, assets, desc) {
-                    Some(Ok(shared)) => Some(shared),
-                    Some(Err(local_errors)) => {
-                        self.hydrated.errors.merge(local_errors);
-                        if need_hud {
-                            if local_errors.total() > 0 {
-                                self.hydrated.hud_failed = true;
-                            } else if blocking_shards_resolved {
-                                self.hydrated.hud_hydrated = true;
-                            }
+        let panorama_shared = if (need_hud
+            || need_world_overlay
+            || need_any_menu
+            || want_fallback_fonts)
+            && let Some(desc) = desc
+        {
+            match hydrate::resolve_panorama_shared(&mut self.hydrated, pack, assets, desc) {
+                Some(Ok(shared)) => Some(shared),
+                Some(Err(local_errors)) => {
+                    self.hydrated.errors.merge(local_errors);
+                    if need_hud {
+                        if local_errors.total() > 0 {
+                            self.hydrated.hud_failed = true;
+                        } else if blocking_shards_resolved {
+                            self.hydrated.hud_hydrated = true;
                         }
-                        // Plan-local terminality: once all blocking plan shards are resolved,
-                        // a PanoramaShared failure is terminal and surfaces an explicit error (P0-1).
-                        if blocking_shards_resolved {
-                            if need_dashboard {
-                                self.hydrated.dashboard_hydrated = true;
-                                if self.boot_error.is_none() {
-                                    let msg = "Failed to initialize stock Panorama UI resources"
-                                        .to_owned();
-                                    self.boot_error = Some(msg.clone());
-                                    self.menu.report_connection_error(msg);
-                                }
-                            }
-                            if need_settings {
-                                self.hydrated.settings_hydrated = true;
-                            }
-                            if need_selection {
-                                self.hydrated.selection_hydrated = true;
-                            }
-                        }
-                        None
                     }
-                    None => None,
+                    // Plan-local terminality: once all blocking plan shards are resolved,
+                    // a PanoramaShared failure is terminal and surfaces an explicit error (P0-1).
+                    if blocking_shards_resolved {
+                        if need_dashboard {
+                            self.hydrated.dashboard_hydrated = true;
+                            if self.boot_error.is_none() {
+                                let msg = "Asset load error: Failed to initialize stock Panorama UI resources"
+                                        .to_owned();
+                                self.boot_error = Some(msg.clone());
+                                self.menu.report_host_error(msg);
+                            }
+                        }
+                        if need_settings {
+                            self.hydrated.settings_hydrated = true;
+                        }
+                        if need_selection {
+                            self.hydrated.selection_hydrated = true;
+                        }
+                    }
+                    None
                 }
-            } else {
-                None
-            };
+                None => None,
+            }
+        } else {
+            None
+        };
 
         // 2a. Append deferred `vgui/*` fallback fonts only after a mounted UI reports missing glyphs.
         let mut fonts_upgraded = false;
@@ -1132,6 +1160,7 @@ impl Client {
             if self.hud.invalidate().is_err() {
                 self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
             }
+            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
             self.loaded_hud_map_id = Some(target_map);
             hud_mounted = true;
         }
@@ -1246,9 +1275,11 @@ impl Client {
                         let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
                         if !newly_pending && blocking_shards_resolved {
                             self.hydrated.dashboard_hydrated = true;
-                            let msg = "Failed to mount stock Dashboard UI from pack".to_owned();
+                            let msg =
+                                "Asset load error: Failed to mount stock Dashboard UI from pack"
+                                    .to_owned();
                             self.boot_error = Some(msg.clone());
-                            self.menu.report_connection_error(msg);
+                            self.menu.report_host_error(msg);
                         } else {
                             self.hydrated.dashboard_attempt_version = Some(version);
                         }
@@ -1570,6 +1601,9 @@ impl Client {
         }
         self.hydrated.last_residency_version = version;
         self.check_missing_glyphs();
+        if fonts_upgraded {
+            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
+        }
         if hud_mounted || menu_mounted || particles_changed || ui_sizes_updated || fonts_upgraded {
             self.bump_scene_revision();
         }
@@ -1655,6 +1689,19 @@ impl Client {
     #[must_use]
     pub fn overlay_page_entries(&self) -> &[overlay_pages::OverlayPageSource] {
         self.overlay_pages.entries()
+    }
+
+    #[must_use]
+    pub fn overlay_page_generation(&self) -> u64 {
+        self.overlay_pages.generation()
+    }
+
+    /// Monotonic generation bumped whenever the active primary overlay `UiSurface` resets its
+    /// glyph atlas shelf packer (surface switch, font upgrade, or invalidation) so the GPU clears
+    /// stale glyph gutters before applying the new surface's tight `Delta::Atlas` patches.
+    #[must_use]
+    pub fn overlay_atlas_generation(&self) -> u64 {
+        self.overlay_atlas_generation
     }
 
     #[must_use]
@@ -1810,6 +1857,10 @@ impl Client {
 
     pub fn report_connection_error(&mut self, reason: String) {
         self.menu.report_connection_error(reason);
+    }
+
+    pub fn report_host_error(&mut self, reason: String) {
+        self.menu.report_host_error(reason);
     }
 
     #[must_use]
@@ -1968,7 +2019,8 @@ impl Client {
         let session = match Match::recording(bytes, at, perspective) {
             Ok(s) => s,
             Err(err) => {
-                self.menu.report_connection_error(err.to_string());
+                self.menu
+                    .report_host_error(format!("Cannot open recording: {err}"));
                 return Err(err.into());
             }
         };
@@ -1976,13 +2028,25 @@ impl Client {
         Ok(())
     }
 
-    /// Install an already-parsed `Match::recording` session decoded off the event thread (P1-3).
+    /// Install an already-parsed `Match::recording` session decoded off the event thread (P1-3, N2).
+    /// Preserves hydrated UI, `OverlayPageRegistry`, and `last_ready_surface` so same-pack
+    /// `Menu -> Replay` holds the live Dashboard cleanly until the replay is 100% ready.
     pub fn install_recording_session(&mut self, at: Instant, session: Match) {
         self.session = session;
         self.last_epoch = None;
         self.initial_camera_framed = false;
         self.active_map_id = None;
-        self.reset_session_state(at, true);
+        self.pending_transition = None;
+        self.transition_committed = false;
+        self.live_match_gpu_ready = false;
+        self.active_match_plan.clear();
+        self.reset_session_state(at, false);
+        self.hud.reset_match_state();
+        self.cast.reset_match_entities();
+        self.clear_requested_templates();
+        self.hydrated.audio_hydrated = false;
+        self.invalidate_shard_plan_cache();
+        self.bump_scene_revision();
     }
 
     pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
@@ -2671,6 +2735,11 @@ impl Client {
             }
             return Ok(true);
         }
+        // P2-1: While holding the previous Hero Pick / Dashboard surface during live match or
+        // replay preparation, swallow match hotkeys so hidden orders cannot be issued.
+        if self.holding_live_match_surface() {
+            return Ok(false);
+        }
         let alt_now = if matches!(code, "AltLeft" | "AltRight") {
             down
         } else {
@@ -3022,7 +3091,7 @@ impl Client {
             }
             return Ok(None);
         }
-        if !matches!(phase, Phase::Playing | Phase::Ended(_)) {
+        if !matches!(phase, Phase::Playing | Phase::Ended(_)) || self.holding_live_match_surface() {
             return Ok(None);
         }
         let gesture = match gesture {
@@ -3384,7 +3453,10 @@ impl Client {
         let mut templates_changed = false;
         let cut = {
             let snap = self.session.snapshot(at);
-            if snap.frame.is_none() && snap.authority.seek.is_some() {
+            if snap.frame.is_none()
+                && snap.authority.seek.is_some()
+                && !self.holding_live_match_surface()
+            {
                 return Ok(None);
             }
             if let Some(frame) = &snap.frame {
@@ -3479,34 +3551,20 @@ impl Client {
                     self.modal_surface = None;
                 }
             }
+            let holding_live_match = self.holding_live_match_surface();
             if snap.phase != Phase::Selecting
                 && snap.frame.is_some()
+                && !holding_live_match
                 && self.hud.bind_snapshot(app, &snap)?
-                && self.hydrated.hud_hydrated
-                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
-                && let Some((hud, _)) = &mut self.hud.hud
             {
-                let shared_ref = self.hydrated.panorama_shared.as_deref();
-                let list = hud.ui().draw_list();
-                if hydrate::collect_stock_image_links(
-                    pack,
-                    assets,
-                    &list,
-                    &mut self.hydrated.hud_image_links,
-                    Some(hud.ui_mut()),
-                    shared_ref,
-                ) {
-                    self.hydrated.bump_hud_links_rev();
-                    let (texture_regions, regions) = hydrate::register_overlay_textures(
-                        &mut self.overlay_pages,
-                        pack,
-                        assets,
-                        &self.hydrated.hud_texture_links,
-                        &self.hydrated.hud_image_links,
-                    );
-                    self.hud.set_regions(texture_regions, regions)?;
-                    self.modal_surface = None;
-                }
+                register_hud_dynamic_stock_images(
+                    app.pack(),
+                    app.assets(),
+                    &mut self.hydrated,
+                    &mut self.overlay_pages,
+                    &mut self.hud,
+                    &mut self.modal_surface,
+                )?;
             }
             snap.frame.as_ref().map_or(
                 FrameHeader {
@@ -3540,6 +3598,7 @@ impl Client {
         self.world_overlay.reset_incremental()?;
         self.menu.invalidate()?;
         self.modal_surface = None;
+        self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
         self.ui_particle_sims.clear();
         Ok(())
     }
@@ -3549,7 +3608,10 @@ impl Client {
     pub fn build_draw_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
         let snap = self.session.snapshot(at);
         let phase = snap.phase;
-        if snap.frame.is_none() && snap.authority.seek.is_some() {
+        if snap.frame.is_none()
+            && snap.authority.seek.is_some()
+            && !self.holding_live_match_surface()
+        {
             return Ok(None);
         }
 
@@ -3676,7 +3738,7 @@ impl Client {
             }
         } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
             ActiveSurface::Dashboard
-        } else if matches!(phase, Phase::Starting | Phase::Playing)
+        } else if matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_))
             && self.holding_live_match_surface()
         {
             held_surface
@@ -3698,6 +3760,7 @@ impl Client {
                 | ActiveSurface::None => {}
             }
             self.last_active_surface = target_surface;
+            self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
         }
         if matches!(
             target_surface,
@@ -3722,6 +3785,27 @@ impl Client {
 
         if phase == Phase::Selecting {
             self.menu.sync_selection_chat(snap.chat)?;
+        }
+        if matches!(
+            target_surface,
+            ActiveSurface::Hud | ActiveSurface::ModalOverHud
+        ) {
+            let frustum = self.project_minimap_frustum(at, hero_pos);
+            self.hud.set_minimap_frustum(frustum);
+            if let Some(hud) = self.hud.match_hud_mut() {
+                hud.set_keys(self.router.keys());
+            }
+            let app = self.session.app();
+            if self.hud.bind_snapshot(app, &snap)? {
+                register_hud_dynamic_stock_images(
+                    app.pack(),
+                    app.assets(),
+                    &mut self.hydrated,
+                    &mut self.overlay_pages,
+                    &mut self.hud,
+                    &mut self.modal_surface,
+                )?;
+            }
         }
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = match target_surface {
@@ -3781,12 +3865,6 @@ impl Client {
                         )
                     }
                     ActiveSurface::ModalOverHud => {
-                        let frustum = self.project_minimap_frustum(at, hero_pos);
-                        self.hud.set_minimap_frustum(frustum);
-                        if let Some(hud) = self.hud.match_hud_mut() {
-                            hud.set_keys(self.router.keys());
-                        }
-                        self.hud.bind_snapshot(self.session.app(), &snap)?;
                         let Some((hud, surf)) = &self.hud.hud else {
                             return Ok(None);
                         };
@@ -3822,6 +3900,8 @@ impl Client {
                             s.texture_links = tex_links;
                             s.texture_regions = tex_regions;
                             let detected = s.refresh_current_with_offscreen(offscreen_avail)?;
+                            self.overlay_atlas_generation =
+                                self.overlay_atlas_generation.wrapping_add(1);
                             (slot.insert(s), detected)
                         }
                     };
@@ -3835,12 +3915,6 @@ impl Client {
                 }
             }
             ActiveSurface::Hud => {
-                let frustum = self.project_minimap_frustum(at, hero_pos);
-                self.hud.set_minimap_frustum(frustum);
-                if let Some(hud) = self.hud.match_hud_mut() {
-                    hud.set_keys(self.router.keys());
-                }
-                self.hud.bind_snapshot(self.session.app(), &snap)?;
                 let refreshed = self.hud.refresh_surface(page_keys, offscreen_avail)?;
                 match refreshed {
                     Some((frame, detected)) => (true, frame, detected),
@@ -4867,6 +4941,47 @@ pub fn feed_all_shards(
         }
     }
     Ok(epoch)
+}
+
+fn register_hud_dynamic_stock_images(
+    pack: Option<&Pack>,
+    assets: Option<&Assets>,
+    hydrated: &mut hydrate::Hydrated,
+    overlay_pages: &mut overlay_pages::OverlayPageRegistry,
+    hud: &mut hud::HudStage,
+    modal_surface: &mut Option<hud::UiSurface>,
+) -> Result<(), ClientError> {
+    if !hydrated.hud_hydrated {
+        return Ok(());
+    }
+    let (Some(pack), Some(assets)) = (pack, assets) else {
+        return Ok(());
+    };
+    let Some((match_hud, _)) = &mut hud.hud else {
+        return Ok(());
+    };
+    let shared_ref = hydrated.panorama_shared.as_deref();
+    let list = match_hud.ui().draw_list();
+    if hydrate::collect_stock_image_links(
+        pack,
+        assets,
+        &list,
+        &mut hydrated.hud_image_links,
+        Some(match_hud.ui_mut()),
+        shared_ref,
+    ) {
+        hydrated.bump_hud_links_rev();
+        let (texture_regions, regions) = hydrate::register_overlay_textures(
+            overlay_pages,
+            pack,
+            assets,
+            &hydrated.hud_texture_links,
+            &hydrated.hud_image_links,
+        );
+        hud.set_regions(texture_regions, regions)?;
+        *modal_surface = None;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

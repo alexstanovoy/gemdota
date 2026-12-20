@@ -128,20 +128,29 @@ async function boot(eventMs) {
     }
     const status = JSON.parse(client.pack_status());
     if (status.error) {
-        showNotice(`Asset load error: ${status.error}`);
+        fatalAssetError = true;
+        showNotice(status.error);
     } else if (client.is_screen_ready()) {
         hideNotice();
     }
 }
 
+let fatalAssetError = false;
 const resizeObserver = new ResizeObserver(() => syncCanvasSize());
 resizeObserver.observe(canvas);
 
 pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
-        if (host.present(event.timeStamp) && notice.classList.contains("visible")) {
-            hideNotice();
+        const presented = host.present(event.timeStamp);
+        if (presented && notice.classList.contains("visible") && !fatalAssetError) {
+            const status = JSON.parse(client.pack_status());
+            if (status.error) {
+                fatalAssetError = true;
+                showNotice(status.error);
+            } else {
+                hideNotice();
+            }
         }
     } catch (err) {
         console.error("Render error:", err);

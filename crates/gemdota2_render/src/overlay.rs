@@ -555,6 +555,25 @@ impl Paint {
         }
     }
 
+    /// Truncate append-only static pages back to `base_pages` (preserving glyph atlas & dynamic
+    /// slots) and return the number of GPU bytes freed (N2 defense-in-depth).
+    pub fn truncate_pages(&mut self, device: &Device, frame: &Buffer, base_pages: usize) -> u64 {
+        if self.views.len() <= base_pages || base_pages == 0 {
+            return 0;
+        }
+        let removed_bytes: u64 = self.page_bytes.drain(base_pages..).sum();
+        self.views.truncate(base_pages);
+        self.pages.truncate(base_pages);
+        self.mask_groups.truncate(base_pages);
+        let group_count = base_pages.div_ceil(GROUP);
+        self.groups.truncate(group_count);
+        self.blur_groups.truncate(group_count);
+        if !base_pages.is_multiple_of(GROUP) {
+            self.rebind_chunk(device, frame, group_count - 1);
+        }
+        removed_bytes
+    }
+
     #[cfg(feature = "snapshot")]
     pub fn reset_for_capture(
         &mut self,
@@ -581,20 +600,7 @@ impl Paint {
         encoder.clear_buffer(&self.blur_gradients_buffer, 0, None);
         rd.zero_r8_texture(&self.atlas);
 
-        let mut removed_bytes = 0u64;
-        if self.views.len() > base_pages && base_pages > 0 {
-            removed_bytes = self.page_bytes.drain(base_pages..).sum();
-            self.views.truncate(base_pages);
-            self.pages.truncate(base_pages);
-            self.mask_groups.truncate(base_pages);
-            let group_count = base_pages.div_ceil(GROUP);
-            self.groups.truncate(group_count);
-            self.blur_groups.truncate(group_count);
-            if !base_pages.is_multiple_of(GROUP) {
-                self.rebind_chunk(rd.device(), frame, group_count - 1);
-            }
-        }
-        removed_bytes
+        self.truncate_pages(rd.device(), frame, base_pages)
     }
 
     pub fn page_count(&self) -> usize {

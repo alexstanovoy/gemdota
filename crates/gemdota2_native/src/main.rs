@@ -4,12 +4,12 @@ use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use gemdota2_assets::Priority;
 use gemdota2_native::{
     NativeDevice,
-    loader::{NativePackLoader, read_recording_sync, scan_recordings_dir, spawn_recording_load},
+    loader::{NativePackLoader, read_recording_sync, spawn_recording_load, spawn_recordings_scan},
 };
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
-    Instant as EngineInstant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective,
-    Pointer, Presenter, Role,
+    Instant as EngineInstant, LocalRecording, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE,
+    Perspective, Pointer, Presenter, Role,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
@@ -275,9 +275,12 @@ struct WindowHost {
     cursor: [u32; 2],
     pack_loader: Option<NativePackLoader>,
     pending_recording: Option<mpsc::Receiver<Result<Match, String>>>,
+    pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
     has_presented_ready: bool,
     boot_clear_presented: bool,
     initial_hydrated: bool,
+    reported_boot_error: Option<String>,
+    reported_load_error: Option<String>,
     recordings_dir: Option<PathBuf>,
     local_server: Option<String>,
     fullscreen: bool,
@@ -414,8 +417,40 @@ impl WindowHost {
             Err(err) => {
                 tracing::warn!(error = %err, "background recording open failed");
                 self.presenter
-                    .report_connection_error(format!("cannot open recording: {err}"));
+                    .report_host_error(format!("Cannot open recording: {err}"));
             }
+        }
+    }
+
+    fn poll_pending_recordings_scan(&mut self) {
+        let Some(rx) = &self.pending_recordings_scan else {
+            return;
+        };
+        let list = match rx.try_recv() {
+            Ok(list) => list,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending_recordings_scan = None;
+                return;
+            }
+        };
+        self.pending_recordings_scan = None;
+        self.presenter.set_local_recordings(list);
+    }
+
+    fn surface_host_errors(&mut self) {
+        if let Some(err) = self.presenter.boot_error()
+            && self.reported_boot_error.as_deref() != Some(err)
+        {
+            tracing::error!(error = %err, "boot asset load failed");
+            eprintln!("DotaOSS: {err}");
+            self.reported_boot_error = Some(err.to_owned());
+        }
+        if let Some(err) = self.presenter.last_load_error()
+            && self.reported_load_error.as_deref() != Some(err)
+        {
+            tracing::error!(error = %err, "asset transition aborted");
+            self.reported_load_error = Some(err.to_owned());
         }
     }
 
@@ -467,14 +502,7 @@ impl WindowHost {
     }
 
     fn refresh_recordings(&mut self) {
-        let scan_dir = self.recordings_dir.clone().or_else(|| {
-            let fallback = PathBuf::from("replays");
-            fallback.is_dir().then_some(fallback)
-        });
-        if let Some(dir) = scan_dir {
-            self.presenter
-                .set_local_recordings(scan_recordings_dir(&dir));
-        }
+        self.pending_recordings_scan = Some(spawn_recordings_scan(self.recordings_dir.clone()));
     }
 
     fn open_recording_file(&mut self, path: &str, perspective: Perspective) {
@@ -557,14 +585,7 @@ impl ApplicationHandler for WindowHost {
             local_server_address: self.local_server.clone(),
             supported_present_modes,
         });
-        let scan_dir = self.recordings_dir.clone().or_else(|| {
-            let fallback = PathBuf::from("replays");
-            fallback.is_dir().then_some(fallback)
-        });
-        if let Some(dir) = scan_dir {
-            self.presenter
-                .set_local_recordings(scan_recordings_dir(&dir));
-        }
+        self.refresh_recordings();
         self.presenter
             .attach_gpu(
                 state.device().clone(),
@@ -714,10 +735,16 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::RedrawRequested => {
                 self.sync_net();
                 self.poll_pending_recording();
+                self.poll_pending_recordings_scan();
                 self.process_host_commands(event_loop);
                 self.pump_pack_loader();
+                self.surface_host_errors();
+                let boot_failed_without_ui =
+                    self.presenter.boot_error().is_some() && self.presenter.active_ui().is_none();
                 let can_present = self.has_presented_ready || self.presenter.is_screen_ready();
-                if can_present && let Some(surface) = &self.surface {
+                if boot_failed_without_ui && let Some(surface) = &self.surface {
+                    let _ = surface.present_error_clear();
+                } else if can_present && let Some(surface) = &self.surface {
                     let at = engine_now(self.origin, &mut self.clock);
                     match self.presenter.present_to_surface(at, surface) {
                         Ok(true) => self.has_presented_ready = true,
@@ -941,9 +968,12 @@ fn main() -> io::Result<()> {
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
         pack_loader,
         pending_recording: None,
+        pending_recordings_scan: None,
         has_presented_ready: false,
         boot_clear_presented: false,
         initial_hydrated: false,
+        reported_boot_error: None,
+        reported_load_error: None,
         recordings_dir,
         local_server,
         fullscreen: !windowed,

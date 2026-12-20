@@ -66,6 +66,7 @@ pub(crate) struct ResidentDrawKey {
 pub(crate) struct DrawEntry {
     pub key: ResidentDrawKey,
     pub vertex_family: VertexFamily,
+    pub main_world: bool,
     pub chunk_index: u16,
     pub bucket: GpuBucket,
     pub draw: GpuDraw,
@@ -577,13 +578,16 @@ pub(crate) struct Resident {
     pub(crate) page_bytes: u64,
     pub(crate) materials: MaterialTable,
     model_index: BTreeMap<ResidencyKey, ModelId>,
-    world_group_index: BTreeMap<ResidencyKey, (Range<u32>, u64)>,
+    world_group_index: BTreeMap<ResidencyKey, Range<u32>>,
+    free_slot_ranges: Vec<Range<u32>>,
     pub(crate) pools: Vec<Pool>,
     pub(crate) slots_count: u32,
     pub(crate) bones_count: u32,
     pub(crate) skinned: GeometryArena<GpuVertex>,
     pub(crate) static_geom: GeometryArena<StaticVertex>,
     pub(crate) terrain_geom: GeometryArena<TerrainVertex>,
+    pub(crate) main_world_static: GeometryArena<StaticVertex>,
+    pub(crate) main_world_terrain: GeometryArena<TerrainVertex>,
     pub(crate) entries: Vec<DrawEntry>,
     pub(crate) buckets: Vec<GpuBucket>,
     pub(crate) draws: Vec<GpuDraw>,
@@ -615,6 +619,7 @@ impl Resident {
             materials: MaterialTable::new(device, 16),
             model_index: BTreeMap::new(),
             world_group_index: BTreeMap::new(),
+            free_slot_ranges: Vec::new(),
             pools: Vec::new(),
             slots_count: 0,
             bones_count: 0,
@@ -631,6 +636,16 @@ impl Resident {
             terrain_geom: GeometryArena::new(
                 "terrain-geometry",
                 "terrain-indices",
+                U::VERTEX | U::COPY_DST,
+            ),
+            main_world_static: GeometryArena::new(
+                "main-world-static-geometry",
+                "main-world-static-indices",
+                U::VERTEX | U::COPY_DST,
+            ),
+            main_world_terrain: GeometryArena::new(
+                "main-world-terrain-geometry",
+                "main-world-terrain-indices",
                 U::VERTEX | U::COPY_DST,
             ),
             entries: Vec::new(),
@@ -692,12 +707,49 @@ impl Resident {
         limits: &Limits,
     ) -> Result<(), Error> {
         let storage = limits.storage_cap();
+        let reusable_slots: u64 = self
+            .free_slot_ranges
+            .iter()
+            .map(|r| u64::from(r.end.saturating_sub(r.start)))
+            .sum();
+        let net_new_slots = added_slots.saturating_sub(reusable_slots);
         let _ = bounded::<GpuSlot>(
-            u64::from(self.slots_count).saturating_add(added_slots),
+            u64::from(self.slots_count).saturating_add(net_new_slots),
             storage,
             "instance table",
         )?;
         self.check_budget_counts(added_buckets, added_visible, storage)
+    }
+
+    #[must_use]
+    pub fn slot_count(&self) -> u32 {
+        self.slots_count
+    }
+
+    #[must_use]
+    pub fn actor_slot_count(&self) -> u32 {
+        self.pools
+            .iter()
+            .fold(0_u32, |acc, p| acc.saturating_add(p.count))
+    }
+
+    #[must_use]
+    pub fn skinned_vertex_used_bytes(&self) -> u64 {
+        self.skinned.vertex_used_bytes()
+    }
+
+    #[must_use]
+    pub fn main_world_vertex_used_bytes(&self) -> u64 {
+        self.main_world_static
+            .vertex_used_bytes()
+            .saturating_add(self.main_world_terrain.vertex_used_bytes())
+    }
+
+    #[must_use]
+    pub fn main_world_index_used_bytes(&self) -> u64 {
+        self.main_world_static
+            .index_used_bytes()
+            .saturating_add(self.main_world_terrain.index_used_bytes())
     }
 
     #[must_use]
@@ -706,6 +758,8 @@ impl Resident {
             .vertex_used_bytes()
             .saturating_add(self.static_geom.vertex_used_bytes())
             .saturating_add(self.terrain_geom.vertex_used_bytes())
+            .saturating_add(self.main_world_static.vertex_used_bytes())
+            .saturating_add(self.main_world_terrain.vertex_used_bytes())
     }
 
     #[must_use]
@@ -714,6 +768,15 @@ impl Resident {
             .index_used_bytes()
             .saturating_add(self.static_geom.index_used_bytes())
             .saturating_add(self.terrain_geom.index_used_bytes())
+            .saturating_add(self.main_world_static.index_used_bytes())
+            .saturating_add(self.main_world_terrain.index_used_bytes())
+    }
+
+    #[must_use]
+    pub fn geometry_and_slot_bytes(&self) -> u64 {
+        self.vertex_used_bytes()
+            .saturating_add(self.index_used_bytes())
+            .saturating_add(u64::from(self.slots_count).saturating_mul(size_of::<GpuSlot>() as u64))
     }
 
     #[must_use]
@@ -722,23 +785,75 @@ impl Resident {
             .max_buffer_bytes()
             .max(self.static_geom.max_buffer_bytes())
             .max(self.terrain_geom.max_buffer_bytes())
+            .max(self.main_world_static.max_buffer_bytes())
+            .max(self.main_world_terrain.max_buffer_bytes())
     }
 
-    pub(crate) fn buffers_for(&self, family: VertexFamily, chunk: u16) -> (&Buffer, &Buffer) {
-        match family {
-            VertexFamily::Skinned => {
+    pub(crate) fn buffers_for(
+        &self,
+        family: VertexFamily,
+        main_world: bool,
+        chunk: u16,
+    ) -> (&Buffer, &Buffer) {
+        match (family, main_world) {
+            (VertexFamily::Skinned, _) => {
                 let c = self.skinned.chunk(chunk);
                 (&c.vertex_buffer, &c.index_buffer)
             }
-            VertexFamily::Static => {
+            (VertexFamily::Static, false) => {
                 let c = self.static_geom.chunk(chunk);
                 (&c.vertex_buffer, &c.index_buffer)
             }
-            VertexFamily::Terrain => {
+            (VertexFamily::Static, true) => {
+                let c = self.main_world_static.chunk(chunk);
+                (&c.vertex_buffer, &c.index_buffer)
+            }
+            (VertexFamily::Terrain, false) => {
                 let c = self.terrain_geom.chunk(chunk);
                 (&c.vertex_buffer, &c.index_buffer)
             }
+            (VertexFamily::Terrain, true) => {
+                let c = self.main_world_terrain.chunk(chunk);
+                (&c.vertex_buffer, &c.index_buffer)
+            }
         }
+    }
+
+    pub(crate) fn peek_new_slots_needed(&self, count: u32) -> u32 {
+        if self
+            .free_slot_ranges
+            .iter()
+            .any(|r| r.end.saturating_sub(r.start) >= count)
+        {
+            0
+        } else {
+            count
+        }
+    }
+
+    fn allocate_static_slots(&mut self, count: u32, storage: u64) -> Result<Range<u32>, Error> {
+        if let Some(idx) = self
+            .free_slot_ranges
+            .iter()
+            .position(|r| r.end.saturating_sub(r.start) >= count)
+        {
+            let first = self.free_slot_ranges[idx].start;
+            let end = first + count;
+            if end == self.free_slot_ranges[idx].end {
+                self.free_slot_ranges.remove(idx);
+            } else {
+                self.free_slot_ranges[idx].start = end;
+            }
+            return Ok(first..end);
+        }
+        let next_slots = bounded::<GpuSlot>(
+            u64::from(self.slots_count) + u64::from(count),
+            storage,
+            "instance table",
+        )?;
+        let first = self.slots_count;
+        self.slots_count = next_slots;
+        Ok(first..next_slots)
     }
 
     pub(crate) fn admit_page(
@@ -984,6 +1099,7 @@ impl Resident {
             added_entries.extend(self.expand_entries(
                 key,
                 VertexFamily::Skinned,
+                false,
                 chunk_idx,
                 model_buckets.into_iter(),
             ));
@@ -1005,6 +1121,7 @@ impl Resident {
             added_entries.extend(self.expand_entries(
                 key,
                 VertexFamily::Static,
+                false,
                 chunk_idx,
                 std::iter::once((
                     bucket,
@@ -1035,6 +1152,7 @@ impl Resident {
             added_entries.extend(self.expand_entries(
                 key,
                 VertexFamily::Terrain,
+                false,
                 chunk_idx,
                 std::iter::once((
                     bucket,
@@ -1062,6 +1180,8 @@ impl Resident {
 
     /// Admit one static world chunk or hardware-instanced `StaticPropGroup` directly into
     /// `Static` (32 B) or `Terrain` (40 B) `<= 64 MiB` arenas without touching `Projection`.
+    /// Main-world geometry (`main_world == true`) uses dedicated arenas so releasing the main
+    /// world frees 100% of its vertex/index buffers even while offscreen scene worlds stay live.
     /// Returns `Ok((slot_range, newly_added))`.
     pub(crate) fn admit_world_group(
         &mut self,
@@ -1069,18 +1189,19 @@ impl Resident {
         group_key: ResidencyKey,
         parts: &[WorldPartInput<'_>],
         instance_count: u32,
-        tracked_bytes: u64,
+        main_world: bool,
         limits: &Limits,
     ) -> Result<(Range<u32>, bool), Error> {
-        if let Some((existing, _)) = self.world_group_index.get(&group_key) {
+        if let Some(existing) = self.world_group_index.get(&group_key) {
             return Ok((existing.clone(), false));
         }
         if parts.is_empty() || instance_count == 0 {
             return Err(Error::Invalid("empty world group"));
         }
         let storage = limits.storage_cap();
-        let next_slots = bounded::<GpuSlot>(
-            u64::from(self.slots_count) + u64::from(instance_count),
+        let new_slots_needed = self.peek_new_slots_needed(instance_count);
+        let _ = bounded::<GpuSlot>(
+            u64::from(self.slots_count) + u64::from(new_slots_needed),
             storage,
             "instance table",
         )?;
@@ -1124,22 +1245,34 @@ impl Resident {
         let added_visible = (added_buckets as u64).saturating_mul(u64::from(instance_count));
         self.check_budget_counts(added_buckets, added_visible, storage)?;
 
-        let first = self.slots_count;
-        let slot_range = first..next_slots;
+        let slot_range = self.allocate_static_slots(instance_count, storage)?;
+        let first = slot_range.start;
         let mut added_entries = Vec::with_capacity(added_buckets);
         for part in parts {
-            let (chunk_idx, first_index, index_count) = match part.family {
-                VertexFamily::Static => {
+            let (chunk_idx, first_index, index_count) = match (part.family, main_world) {
+                (VertexFamily::Static, false) => {
                     self.static_geom
                         .append_part(device, part.static_verts, part.indices, limits)?
                 }
-                VertexFamily::Terrain => self.terrain_geom.append_part(
+                (VertexFamily::Static, true) => self.main_world_static.append_part(
+                    device,
+                    part.static_verts,
+                    part.indices,
+                    limits,
+                )?,
+                (VertexFamily::Terrain, false) => self.terrain_geom.append_part(
                     device,
                     part.terrain_verts,
                     part.indices,
                     limits,
                 )?,
-                VertexFamily::Skinned => unreachable!(),
+                (VertexFamily::Terrain, true) => self.main_world_terrain.append_part(
+                    device,
+                    part.terrain_verts,
+                    part.indices,
+                    limits,
+                )?,
+                (VertexFamily::Skinned, _) => unreachable!(),
             };
             let bucket = GpuBucket {
                 first,
@@ -1157,14 +1290,13 @@ impl Resident {
             added_entries.extend(self.expand_entries(
                 group_key,
                 part.family,
+                main_world,
                 chunk_idx,
                 std::iter::once((bucket, draw, part.part_idx, 0, u16::MAX)),
             ));
         }
 
-        self.world_group_index
-            .insert(group_key, (slot_range.clone(), tracked_bytes));
-        self.slots_count = next_slots;
+        self.world_group_index.insert(group_key, slot_range.clone());
         self.entries.extend(added_entries);
         self.draws_dirty = true;
         Ok((slot_range, true))
@@ -1172,23 +1304,22 @@ impl Resident {
 
     /// Release a previously admitted set of static world groups (e.g. on retarget, cancel,
     /// budget failure, or map switch) without tearing down the `Renderer`, overlay pages,
-    /// or offscreen scene-panel worlds.
+    /// or offscreen scene-panel worlds. Frees dedicated main-world geometry arenas and
+    /// returns reclaimed slot ranges to the coalesced free-list / tail.
     pub(crate) fn release_world_groups(
         &mut self,
         groups: &[ResidencyKey],
-    ) -> (Vec<Range<u32>>, u64, u32) {
+    ) -> (Vec<Range<u32>>, u32) {
         let mut removed_keys = BTreeSet::new();
         let mut removed_ranges = Vec::new();
-        let mut removed_bytes = 0u64;
         for &key in groups {
-            if let Some((range, bytes)) = self.world_group_index.remove(&key) {
+            if let Some(range) = self.world_group_index.remove(&key) {
                 removed_keys.insert(key);
                 removed_ranges.push(range);
-                removed_bytes = removed_bytes.saturating_add(bytes);
             }
         }
         if removed_keys.is_empty() {
-            return (Vec::new(), 0, self.slots_count);
+            return (Vec::new(), self.slots_count);
         }
         self.entries
             .retain(|entry| !removed_keys.contains(&entry.key.model_key));
@@ -1196,31 +1327,60 @@ impl Resident {
         if !self
             .entries
             .iter()
-            .any(|e| e.vertex_family == VertexFamily::Terrain)
+            .any(|e| e.main_world && e.vertex_family == VertexFamily::Terrain)
+        {
+            self.main_world_terrain.clear();
+        }
+        if !self
+            .entries
+            .iter()
+            .any(|e| e.main_world && e.vertex_family == VertexFamily::Static)
+        {
+            self.main_world_static.clear();
+        }
+        if !self
+            .entries
+            .iter()
+            .any(|e| !e.main_world && e.vertex_family == VertexFamily::Terrain)
         {
             self.terrain_geom.clear();
         }
         if !self
             .entries
             .iter()
-            .any(|e| e.vertex_family == VertexFamily::Static)
+            .any(|e| !e.main_world && e.vertex_family == VertexFamily::Static)
         {
             self.static_geom.clear();
         }
-        let mut tail_ranges = removed_ranges.clone();
-        tail_ranges.sort_by_key(|r| std::cmp::Reverse(r.end));
-        for range in tail_ranges {
-            if range.end == self.slots_count {
-                self.slots_count = range.start;
+        self.free_slot_ranges.extend(removed_ranges.iter().cloned());
+        self.free_slot_ranges.sort_by_key(|r| r.start);
+        let mut merged: Vec<Range<u32>> = Vec::with_capacity(self.free_slot_ranges.len());
+        for range in self.free_slot_ranges.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && last.end >= range.start
+            {
+                last.end = last.end.max(range.end);
+            } else if range.start < range.end {
+                merged.push(range);
             }
         }
-        (removed_ranges, removed_bytes, self.slots_count)
+        while let Some(last) = merged.last() {
+            if last.end == self.slots_count {
+                self.slots_count = last.start;
+                merged.pop();
+            } else {
+                break;
+            }
+        }
+        self.free_slot_ranges = merged;
+        (removed_ranges, self.slots_count)
     }
 
     fn expand_entries(
         &self,
         model_key: ResidencyKey,
         family: VertexFamily,
+        main_world: bool,
         chunk_index: u16,
         buckets: impl Iterator<Item = (GpuBucket, GpuDraw, u32, u16, u16)>,
     ) -> Vec<DrawEntry> {
@@ -1240,6 +1400,7 @@ impl Resident {
                         far,
                     },
                     vertex_family: family,
+                    main_world,
                     chunk_index,
                     bucket: GpuBucket {
                         plane_base: 6,
@@ -1266,6 +1427,7 @@ impl Resident {
                     far,
                 },
                 vertex_family: family,
+                main_world,
                 chunk_index,
                 bucket: GpuBucket {
                     plane_base: 0,
@@ -1347,6 +1509,8 @@ impl Resident {
         self.skinned.flush(device, queue, limits);
         self.static_geom.flush(device, queue, limits);
         self.terrain_geom.flush(device, queue, limits);
+        self.main_world_static.flush(device, queue, limits);
+        self.main_world_terrain.flush(device, queue, limits);
         materials_rebound
     }
 

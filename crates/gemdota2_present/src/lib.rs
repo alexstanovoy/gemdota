@@ -163,6 +163,8 @@ pub(crate) struct GpuScene {
     last_failed_anim_key: Option<ResidencyKey>,
     has_overlay: bool,
     has_underlay: bool,
+    overlay_page_generation: u64,
+    overlay_atlas_generation: u64,
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
     uploaded_overlay_pages: usize,
@@ -197,6 +199,7 @@ pub struct Presenter {
     live_particle_global_wipes: u64,
     anim_program_rebuilds: u64,
     actors_capped: u64,
+    last_logged_unplanned_templates: u64,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
     #[cfg(feature = "snapshot")]
@@ -226,6 +229,7 @@ impl Presenter {
             live_particle_global_wipes: 0,
             anim_program_rebuilds: 0,
             actors_capped: 0,
+            last_logged_unplanned_templates: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
             #[cfg(feature = "snapshot")]
@@ -720,6 +724,10 @@ impl Presenter {
         self.client.report_connection_error(reason);
     }
 
+    pub fn report_host_error(&mut self, reason: String) {
+        self.client.report_host_error(reason);
+    }
+
     pub fn reset_network(&mut self, at: Instant) {
         self.client.reset_network(at);
     }
@@ -836,6 +844,46 @@ impl Presenter {
         self.scene
             .as_ref()
             .map_or(0, |s| s.renderer.vertex_used_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_index_used_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.index_used_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_world_vertex_used_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.world_vertex_used_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_world_index_used_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.world_index_used_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_slot_count(&self) -> u32 {
+        self.scene.as_ref().map_or(0, |s| s.renderer.slot_count())
+    }
+
+    #[must_use]
+    pub fn gpu_actor_slot_count(&self) -> u32 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.actor_slot_count())
+    }
+
+    #[must_use]
+    pub fn gpu_skinned_vertex_used_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.skinned_vertex_used_bytes())
     }
 
     #[must_use]
@@ -1215,15 +1263,26 @@ impl Presenter {
         // retargets, and aborted uploads reclaim static world groups in place so `Renderer`,
         // overlay pages, glyph atlas, and offscreen menu worlds stay resident (P0-3, P1-8).
         let current_pack_graph = self.client.session().app().pack().map(Pack::graph);
-        let target_match_world = self
-            .client
-            .target_match_map_id()
-            .and_then(|map_id| {
-                self.client.session().app().descriptor().and_then(|d| {
-                    gemdota2_client::hydrate::active_map_assets(Some(d), Some(map_id))
+        let in_match = matches!(
+            self.client.phase(),
+            Phase::Starting | Phase::Playing | Phase::Ended(_)
+        );
+        let pending_transition = self.client.pending_transition_target();
+        let target_match_world = if in_match || pending_transition.is_some() {
+            self.client
+                .session()
+                .app()
+                .descriptor()
+                .and_then(|d| {
+                    gemdota2_client::hydrate::active_map_assets(
+                        Some(d),
+                        self.client.target_match_map_id(),
+                    )
                 })
-            })
-            .map(|m| m.world);
+                .map(|m| m.world)
+        } else {
+            None
+        };
         if let Some(scene) = &self.scene {
             let pack_changed = matches!(
                 (scene.pack_graph, current_pack_graph),
@@ -1234,11 +1293,6 @@ impl Presenter {
             }
         }
 
-        let in_match = matches!(
-            self.client.phase(),
-            Phase::Starting | Phase::Playing | Phase::Ended(_)
-        );
-        let pending_transition = self.client.pending_transition_target();
         let holding_live_match =
             in_match && pending_transition.is_none() && self.client.holding_live_match_surface();
         let live_rigs_done = if holding_live_match {
@@ -1371,13 +1425,15 @@ impl Presenter {
                 }
             }
         } else if in_match {
-            // Live server-driven match GPU readiness gate (P0-2): hold previous surface until
-            // all blocking match shards are resolved AND world + overlays + hydrated actors
-            // are GPU-resident.
+            // Live server-driven / replay GPU readiness gate (P0-2, N2): hold previous surface
+            // until a world frame exists, all blocking match shards are resolved, and world +
+            // overlays + hydrated actors are GPU-resident.
             let scene = self.scene.as_ref().expect("scene built above");
+            let has_frame = self.client.session().snapshot(at).frame.is_some();
             let shards_ready = self.client.live_match_shards_ready();
-            let overlays_ready =
-                scene.uploaded_overlay_pages >= self.client.overlay_page_entries().len();
+            let overlays_ready = scene.overlay_page_generation
+                == self.client.overlay_page_generation()
+                && scene.uploaded_overlay_pages >= self.client.overlay_page_entries().len();
             let world_ready =
                 scene.world_admitted || scene.failed_world || target_match_world.is_none();
             let mut actors_ready = true;
@@ -1390,8 +1446,22 @@ impl Presenter {
                 }
             }
             self.client.set_live_match_gpu_ready(
-                live_rigs_done && shards_ready && overlays_ready && world_ready && actors_ready,
+                has_frame
+                    && live_rigs_done
+                    && shards_ready
+                    && overlays_ready
+                    && world_ready
+                    && actors_ready,
             );
+        }
+        let unplanned = self.client.unplanned_reactive_templates();
+        if unplanned > self.last_logged_unplanned_templates {
+            tracing::warn!(
+                unplanned,
+                delta = unplanned - self.last_logged_unplanned_templates,
+                "unplanned reactive unit templates streamed after match commit"
+            );
+            self.last_logged_unplanned_templates = unplanned;
         }
         if reset_client_gpu_state {
             self.client.reset_incremental_gpu_state()?;
@@ -1401,6 +1471,52 @@ impl Presenter {
             return Ok(None);
         };
         let scene = self.scene.as_mut().expect("scene rebuilt above");
+        // Ensure every overlay page referenced by this frame's active UI quads/masks is uploaded
+        // (covers newly discovered pages on first HUD/Menu bind without stalling background loads).
+        let max_needed_page = prepared
+            .draw
+            .overlay
+            .quads
+            .iter()
+            .chain(prepared.draw.world_overlay.quads.iter())
+            .chain(
+                prepared
+                    .draw
+                    .overlay
+                    .offscreen
+                    .blur
+                    .iter()
+                    .flat_map(|b| b.quads.iter()),
+            )
+            .flat_map(|q| {
+                [
+                    q.page.map(|p| p.get() as usize),
+                    q.opacity_mask.map(|m| m.page.get() as usize),
+                ]
+            })
+            .flatten()
+            .max();
+        if let Some(max_page) = max_needed_page
+            && scene.has_overlay
+            && (scene.overlay_page_generation != self.client.overlay_page_generation()
+                || max_page >= scene.uploaded_overlay_pages)
+        {
+            let app = self.client.session().app();
+            let mut counters = ResidencyCounters {
+                overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                particle_upload_failures: &mut self.particle_upload_failures,
+                residency_failures: &mut self.residency_failures,
+            };
+            let mut active_budget = TransitionBudget::UNBOUNDED;
+            let _ = scene.upload_pending_overlay_pages_until(
+                &self.client,
+                app.pack(),
+                app.assets(),
+                Some(max_page + 1),
+                &mut active_budget,
+                &mut counters,
+            )?;
+        }
         let offscreen_mutated_buckets = scene.admit_offscreen_resources(
             &self.client,
             &prepared.draw.overlay.offscreen,
@@ -1504,6 +1620,11 @@ impl Presenter {
             size: patch.size,
             visibility: &patch.bytes,
         });
+        let atlas_gen = self.client.overlay_atlas_generation();
+        if scene.has_overlay && scene.overlay_atlas_generation != atlas_gen {
+            scene.renderer.clear_overlay_glyph_atlas();
+            scene.overlay_atlas_generation = atlas_gen;
+        }
         let ui_pub = (prepared.ui_ready && scene.has_overlay)
             .then(|| self.client.active_publication(prepared.phase))
             .flatten();
@@ -2067,6 +2188,8 @@ impl GpuScene {
             last_failed_anim_key: None,
             has_overlay: false,
             has_underlay: false,
+            overlay_page_generation: 0,
+            overlay_atlas_generation: 0,
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
             uploaded_overlay_pages: 0,
@@ -2195,6 +2318,7 @@ impl GpuScene {
                     .ensure_overlay(&glyph_atlas, gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY)?;
                 self.has_overlay = true;
                 self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
+                self.overlay_page_generation = client.overlay_page_generation();
                 enabled = true;
             }
             if client.has_world_overlay() && !self.has_underlay {
@@ -2344,8 +2468,16 @@ impl GpuScene {
         let graph = pack.graph();
         let revision = client.scene_revision();
         let assets_resolved = assets.census().ready + assets.census().missing;
+        let active_match_phase = matches!(
+            client.phase(),
+            Phase::Starting | Phase::Playing | Phase::Ended(_)
+        );
+        let needs_main_world = !self.world_admitted
+            && !self.failed_world
+            && (active_match_phase || app.descriptor().is_none());
         if client.pending_transition_target().is_none()
             && self.world_upload_cursor.is_none()
+            && !needs_main_world
             && !client.holding_live_match_surface()
             && self.pack_graph == Some(graph)
             && self.last_synced_revision == revision
@@ -2367,6 +2499,7 @@ impl GpuScene {
             if budget.exhausted() {
                 break;
             }
+            let before_bytes = self.renderer.resident_bytes();
             if self.admit_actor_model(
                 pack,
                 assets,
@@ -2376,13 +2509,15 @@ impl GpuScene {
                 counters.residency_failures,
             )? {
                 outcome.mutated_3d = true;
-                budget.charge(1 << 20, 1);
+                let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
+                budget.charge(delta.max(1), 1);
             }
             if rig.is_hero && self.actor_models.contains_key(&(rig.model, rig.skin)) {
                 for w in &rig.wearables {
                     if budget.exhausted() {
                         break;
                     }
+                    let before_w = self.renderer.resident_bytes();
                     if self.admit_actor_model(
                         pack,
                         assets,
@@ -2392,7 +2527,8 @@ impl GpuScene {
                         counters.residency_failures,
                     )? {
                         outcome.mutated_3d = true;
-                        budget.charge(1 << 20, 1);
+                        let delta = self.renderer.resident_bytes().saturating_sub(before_w);
+                        budget.charge(delta.max(1), 1);
                     }
                 }
             }
@@ -2416,8 +2552,15 @@ impl GpuScene {
             outcome.mutated_3d |= world_mutated;
         }
 
-        // 5. Admit newly-ready particle sprite textures.
+        // 5. Admit newly-ready particle sprite textures (bounded by `budget` while holding).
         for &link in client.particle_texture_links() {
+            if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
+                continue;
+            }
+            if budget.exhausted() {
+                break;
+            }
+            let before_bytes = self.renderer.resident_bytes();
             if self.admit_particle_texture(
                 pack,
                 assets,
@@ -2427,6 +2570,8 @@ impl GpuScene {
                 counters.residency_failures,
             )? {
                 outcome.mutated_3d = true;
+                let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
+                budget.charge(delta.max(1), 1);
             }
         }
 
@@ -2444,12 +2589,37 @@ impl GpuScene {
         budget: &mut TransitionBudget,
         counters: &mut ResidencyCounters<'_>,
     ) -> Result<bool, PresentError> {
+        self.upload_pending_overlay_pages_until(
+            client, pack_opt, assets_opt, None, budget, counters,
+        )
+    }
+
+    fn upload_pending_overlay_pages_until(
+        &mut self,
+        client: &Client,
+        pack_opt: Option<&Pack>,
+        assets_opt: Option<&Assets>,
+        stop_at: Option<usize>,
+        budget: &mut TransitionBudget,
+        counters: &mut ResidencyCounters<'_>,
+    ) -> Result<bool, PresentError> {
+        let generation = client.overlay_page_generation();
+        if self.overlay_page_generation != generation {
+            self.renderer.reset_overlay_static_pages();
+            self.uploaded_overlay_pages = OVERLAY_STATIC_PAGE_BASE as usize;
+            self.overlay_page_generation = generation;
+        }
         let entries = client.overlay_page_entries();
-        if entries.len() <= self.uploaded_overlay_pages {
-            return Ok(true);
+        let target_len = stop_at.map_or(entries.len(), |n| n.min(entries.len()));
+        if target_len <= self.uploaded_overlay_pages {
+            return Ok(self.uploaded_overlay_pages >= entries.len());
         }
         let keys = client.overlay_page_keys();
-        for (idx, entry) in entries.iter().enumerate().skip(self.uploaded_overlay_pages) {
+        for (idx, entry) in entries[..target_len]
+            .iter()
+            .enumerate()
+            .skip(self.uploaded_overlay_pages)
+        {
             let (cache_key, meta) = match entry {
                 OverlayPageSource::Pack(link) => {
                     pack_opt

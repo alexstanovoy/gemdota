@@ -100,10 +100,10 @@ impl Client {
     /// Abort any in-flight local-match transition and surface a visible menu error (P1-1).
     pub fn abort_pending_transition(&mut self, reason: impl Into<String>) {
         if self.pending_transition.take().is_some() {
-            let msg = reason.into();
+            let msg = format!("Asset load error: {}", reason.into());
             self.transition_committed = false;
             self.last_load_error = Some(msg.clone());
-            self.menu.report_connection_error(msg);
+            self.menu.report_host_error(msg);
             self.invalidate_shard_plan_cache();
             self.bump_scene_revision();
         }

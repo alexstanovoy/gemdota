@@ -1088,6 +1088,43 @@ class Gates(unittest.TestCase):
             with self.subTest(probe=idx, path=path), self.assertRaisesRegex(SystemExit, "G44"):
                 gates.no_frame_path_io(path, snippet)
 
+    def test_g44_blocks_r2_method_braced_and_sync_loader_probes(self):
+        probes = [
+            # 1. Method-form Path::read_dir()
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(p: &std::path::Path) { let _ = p.read_dir(); }\n",
+            ),
+            # 2. Method-form Path::metadata()
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(p: &std::path::Path) { let _ = p.metadata(); }\n",
+            ),
+            # 3. Method-form Path::is_dir()
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(p: &std::path::Path) { let _ = p.is_dir(); }\n",
+            ),
+            # 4. Braced import `use std::{fs as x};`
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "use std::{fs as x, path::Path};\nfn f(p: &Path) { let _ = x::read(p); }\n",
+            ),
+            # 5. Sync loader helper `scan_recordings_dir` called inside WindowHost
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "impl WindowHost { fn refresh(&mut self, d: &Path) { let _ = scan_recordings_dir(d); } }\n",
+            ),
+            # 6. Sync loader helper `read_recording_sync` called inside ApplicationHandler
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "impl ApplicationHandler for WindowHost { fn open(&mut self, p: &str) { let _ = read_recording_sync(p); } }\n",
+            ),
+        ]
+        for idx, (path, snippet) in enumerate(probes, 1):
+            with self.subTest(probe=idx, path=path), self.assertRaisesRegex(SystemExit, "G44"):
+                gates.no_frame_path_io(path, snippet)
+
 
 if __name__ == "__main__":
     unittest.main()

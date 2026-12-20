@@ -846,6 +846,7 @@ impl Renderer {
         group_key: ResidencyKey,
         parts: &[WorldPartInput<'_>],
         static_slots: &[GpuSlot],
+        main_world: bool,
     ) -> Result<(Range<u32>, bool), Error> {
         let geom_bytes = parts.iter().fold(0_u64, |acc, p| {
             let v =
@@ -859,39 +860,50 @@ impl Renderer {
             let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
             acc.saturating_add(v).saturating_add(i)
         });
-        let slot_bytes = (static_slots.len() as u64).saturating_mul(size_of::<GpuSlot>() as u64);
-        let added_bytes = geom_bytes.saturating_add(slot_bytes);
+        let new_slots = self
+            .resident
+            .peek_new_slots_needed(static_slots.len() as u32);
+        let slot_bytes = u64::from(new_slots).saturating_mul(size_of::<GpuSlot>() as u64);
+        let projected_added = geom_bytes.saturating_add(slot_bytes);
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
-        if self.resident_bytes.saturating_add(added_bytes) > self.config.max_bytes {
+        if self.resident_bytes.saturating_add(projected_added) > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
+        let before_bytes = self.resident.geometry_and_slot_bytes();
         let (slot_range, added) = self.resident.admit_world_group(
             &self.device,
             group_key,
             parts,
             static_slots.len() as u32,
-            added_bytes,
+            main_world,
             &limits,
         )?;
         if added {
             self.state
                 .append_static_slots(slot_range.start, static_slots);
-            self.resident_bytes = self.resident_bytes.saturating_add(added_bytes);
+            let after_bytes = self.resident.geometry_and_slot_bytes();
+            self.resident_bytes = self
+                .resident_bytes
+                .saturating_add(after_bytes.saturating_sub(before_bytes));
         }
         Ok((slot_range, added))
     }
 
     /// Release a set of previously admitted static world groups without tearing down the
     /// `Renderer`, overlay pages, or unrelated offscreen scene-panel worlds.
+    /// `resident_bytes` is decremented strictly by actual freed arena + slot bytes (N1).
     pub fn release_world_groups(&mut self, groups: &[ResidencyKey]) -> u64 {
-        let (ranges, removed_bytes, new_slots) = self.resident.release_world_groups(groups);
-        if removed_bytes == 0 && ranges.is_empty() {
+        let before_bytes = self.resident.geometry_and_slot_bytes();
+        let (ranges, new_slots) = self.resident.release_world_groups(groups);
+        if ranges.is_empty() {
             return 0;
         }
         self.state.release_static_slots(&ranges, new_slots);
-        self.resident_bytes = self.resident_bytes.saturating_sub(removed_bytes);
+        let after_bytes = self.resident.geometry_and_slot_bytes();
+        let freed_bytes = before_bytes.saturating_sub(after_bytes);
+        self.resident_bytes = self.resident_bytes.saturating_sub(freed_bytes);
         self.previous = None;
-        removed_bytes
+        freed_bytes
     }
 
     /// Restore neutral main-world environment assets (LUT, atmosphere, cloud, sky, sim offset).
@@ -1371,6 +1383,38 @@ impl Renderer {
         Ok(())
     }
 
+    /// Reset static overlay pages back to `OVERLAY_STATIC_PAGE_BASE` on an overlay registry
+    /// generation mismatch (N2 defense-in-depth), preserving glyph atlas & dynamic slots.
+    pub fn reset_overlay_static_pages(&mut self) {
+        let base = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize;
+        let mut removed = 0u64;
+        if let Some(paint) = self.state.paint.as_mut() {
+            removed = removed.saturating_add(paint.truncate_pages(
+                &self.device,
+                &self.buffers.frame,
+                base,
+            ));
+        }
+        if let Some(underlay) = self.state.underlay.as_mut() {
+            removed = removed.saturating_add(underlay.truncate_pages(
+                &self.device,
+                &self.buffers.frame,
+                base,
+            ));
+        }
+        self.resident_bytes = self.resident_bytes.saturating_sub(removed);
+        self.previous = None;
+    }
+
+    /// Zero the primary overlay R8 glyph atlas before a newly active `UiSurface` uploads its
+    /// fresh shelf-packed glyphs so bilinear filtering never bleeds stale pixels from a prior
+    /// surface's 1-texel gutters.
+    pub fn clear_overlay_glyph_atlas(&mut self) {
+        if let Some(paint) = self.state.paint.as_ref() {
+            self.render_device.zero_r8_texture(&paint.atlas);
+        }
+    }
+
     /// Append one overlay texture page, reusing an already-cached `RenderDevice` view via
     /// `(key, meta)` before invoking `make_page` (avoiding CPU mip concatenation on cache hits).
     /// Returns `(page_id, cache_hit)`.
@@ -1610,6 +1654,42 @@ impl Renderer {
     #[must_use]
     pub fn vertex_used_bytes(&self) -> u64 {
         self.resident.vertex_used_bytes()
+    }
+
+    /// Actual geometry index bytes currently uploaded across all `<= 64 MiB` index arenas.
+    #[must_use]
+    pub fn index_used_bytes(&self) -> u64 {
+        self.resident.index_used_bytes()
+    }
+
+    /// Dedicated main-world vertex bytes (excluding actors and offscreen menu scene worlds).
+    #[must_use]
+    pub fn world_vertex_used_bytes(&self) -> u64 {
+        self.resident.main_world_vertex_used_bytes()
+    }
+
+    /// Dedicated main-world index bytes (excluding actors and offscreen menu scene worlds).
+    #[must_use]
+    pub fn world_index_used_bytes(&self) -> u64 {
+        self.resident.main_world_index_used_bytes()
+    }
+
+    /// High-water GPU instance slot count currently allocated in `Resident`.
+    #[must_use]
+    pub fn slot_count(&self) -> u32 {
+        self.resident.slot_count()
+    }
+
+    /// GPU instance slots owned by append-only skinned actor pools.
+    #[must_use]
+    pub fn actor_slot_count(&self) -> u32 {
+        self.resident.actor_slot_count()
+    }
+
+    /// Vertex bytes owned by append-only skinned actor meshes.
+    #[must_use]
+    pub fn skinned_vertex_used_bytes(&self) -> u64 {
+        self.resident.skinned_vertex_used_bytes()
     }
 
     /// Remaining GPU payload headroom for additional vertex/geometry chunks.
@@ -2300,7 +2380,7 @@ pub(crate) fn draw_bucket_list<'a>(
 ) -> u32 {
     let mut calls = 0u32;
     let mut bound_terrain: Option<bool> = None;
-    let mut bound_chunk: Option<(VertexFamily, u16)> = None;
+    let mut bound_chunk: Option<(VertexFamily, bool, u16)> = None;
     let mut pipeline = None;
     let mut material = None;
     for call in calls_iter {
@@ -2329,9 +2409,10 @@ pub(crate) fn draw_bucket_list<'a>(
                 bound_terrain = Some(is_terrain);
             }
         }
-        let chunk_key = (entry.vertex_family, entry.chunk_index);
+        let chunk_key = (entry.vertex_family, entry.main_world, entry.chunk_index);
         if bound_chunk != Some(chunk_key) {
-            let (vb, ib) = resident.buffers_for(entry.vertex_family, entry.chunk_index);
+            let (vb, ib) =
+                resident.buffers_for(entry.vertex_family, entry.main_world, entry.chunk_index);
             pass.set_vertex_buffer(0, vb.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             bound_chunk = Some(chunk_key);

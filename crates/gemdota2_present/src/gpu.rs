@@ -301,6 +301,21 @@ impl<'window> SurfaceState<'window> {
     /// Present a single solid black loading frame while cold-boot shards finish streaming so
     /// native windows display a clean initialized surface instead of uninitialized memory (P2-3).
     pub fn present_clear(&self) -> bool {
+        self.present_clear_color(wgpu::Color::BLACK)
+    }
+
+    /// Present a distinct dark-red error clear frame when cold-boot UI assets failed terminally
+    /// and no Dashboard UI could be mounted (N3).
+    pub fn present_error_clear(&self) -> bool {
+        self.present_clear_color(wgpu::Color {
+            r: 0.18,
+            g: 0.03,
+            b: 0.03,
+            a: 1.0,
+        })
+    }
+
+    fn present_clear_color(&self, color: wgpu::Color) -> bool {
         self.present_with::<std::convert::Infallible>(|target| {
             let mut encoder = self
                 .device
@@ -315,7 +330,7 @@ impl<'window> SurfaceState<'window> {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            load: wgpu::LoadOp::Clear(color),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
