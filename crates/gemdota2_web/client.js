@@ -6,13 +6,19 @@ export function toMicros(ms) {
     return BigInt(Math.max(0, Math.round(ms * 1000)));
 }
 
+const FETCH_TIMEOUT_MS = 30_000;
+
 async function fetchRange(url, offset, len) {
     const start = BigInt(offset);
     const end = start + BigInt(len) - 1n;
-    const response = await fetch(url, {
+    const init = {
         headers: { Range: `bytes=${start}-${end}` },
         cache: "no-store",
-    });
+    };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+        init.signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+    }
+    const response = await fetch(url, init);
     const contentRange = response.headers.get("Content-Range") ?? "";
     const bytes = new Uint8Array(await response.arrayBuffer());
     return { status: response.status, contentRange, bytes };
@@ -25,7 +31,7 @@ function normalizeWsUrl(address) {
     return `${scheme}${trimmed}`;
 }
 
-export async function loadWebPack(client, baseUrl, onProgress = null, concurrency = 4) {
+export async function loadWebPack(client, baseUrl, onProgress = null, concurrency = 6) {
     const root = baseUrl.replace(/\/+$/, "");
     const [descResp, manifestResp] = await Promise.all([
         fetch(`${root}/pack.desc`, { cache: "no-store" }),
@@ -46,69 +52,87 @@ export async function loadWebPack(client, baseUrl, onProgress = null, concurrenc
     let loaded = 0;
     let failed = 0;
     let scheduledTotal = 0;
+    let reportedCount = 0;
     let activePump = null;
+    const queue = [];
 
-    function collectBatch() {
+    function refillQueue() {
         const desired = client.desired_pack_shards();
-        const batch = [];
         for (let i = 0; i + 2 < desired.length; i += 3) {
-            batch.push({
+            queue.push({
                 ordinal: Number(desired[i]),
                 offset: desired[i + 1],
                 len: desired[i + 2],
             });
+            scheduledTotal++;
         }
-        return batch;
     }
 
-    async function runPumpWaves(initialBatch = null) {
-        let batch = initialBatch ?? collectBatch();
-        for (let pass = 0; pass < 16 && batch.length > 0; pass++) {
-            scheduledTotal += batch.length;
-            let next = 0;
-            async function worker() {
-                while (next < batch.length) {
-                    const item = batch[next++];
+    function maybeReportProgress(force = false) {
+        if (!onProgress) return;
+        const done = loaded + failed;
+        if (force || done - reportedCount >= 4) {
+            reportedCount = done;
+            onProgress({ loaded, failed, total: scheduledTotal });
+        }
+    }
+
+    async function runPullPump() {
+        for (let pass = 0; pass < 32; pass++) {
+            refillQueue();
+            if (queue.length === 0) break;
+            async function lane() {
+                for (;;) {
+                    if (queue.length === 0) refillQueue();
+                    const item = queue.shift();
+                    if (!item) break;
                     try {
                         const shard = await fetchRange(binUrl, item.offset, item.len);
                         if (shard.status === 206) {
-                            client.push_pack_shard(
-                                item.ordinal,
-                                shard.status,
-                                shard.contentRange,
-                                shard.bytes,
-                            );
-                            loaded++;
+                            try {
+                                client.push_pack_shard(
+                                    item.ordinal,
+                                    shard.status,
+                                    shard.contentRange,
+                                    shard.bytes,
+                                );
+                                loaded++;
+                            } catch (decodeErr) {
+                                // `push_pack_shard` already marked the shard rejected=true.
+                                console.warn(`shard ${item.ordinal} rejected:`, decodeErr);
+                                failed++;
+                            }
                         } else {
-                            client.pack_shard_failed(item.ordinal, shard.status === 416);
+                            const rejected = shard.status === 416 || shard.status === 404;
+                            client.pack_shard_failed(item.ordinal, rejected);
                             failed++;
                         }
                     } catch {
                         client.pack_shard_failed(item.ordinal, false);
                         failed++;
                     }
-                    if (onProgress) onProgress({ loaded, failed, total: scheduledTotal });
+                    maybeReportProgress(false);
                 }
             }
-            const lanes = Math.max(1, Math.min(concurrency, batch.length));
-            await Promise.all(Array.from({ length: lanes }, () => worker()));
+            const lanes = Math.max(1, Math.min(concurrency, queue.length));
+            await Promise.all(Array.from({ length: lanes }, () => lane()));
             client.hydrate_pack(0n);
-            batch = collectBatch();
+            maybeReportProgress(true);
         }
         return { shards: shardCount, loaded, failed, totalBytes: Number(totalBytes) };
     }
 
     function pumpNeeded() {
         if (activePump) return activePump;
-        const batch = collectBatch();
-        if (batch.length === 0) return null;
-        activePump = runPumpWaves(batch).finally(() => {
+        refillQueue();
+        if (queue.length === 0) return null;
+        activePump = runPullPump().finally(() => {
             activePump = null;
         });
         return activePump;
     }
 
-    const summary = await runPumpWaves();
+    const summary = await runPullPump();
     return { ...summary, pumpNeeded };
 }
 

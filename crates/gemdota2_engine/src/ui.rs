@@ -341,6 +341,13 @@ impl MatchHud {
         self.map_bounds = map_bounds;
     }
 
+    /// Update only the map-specific minimap texture and bounds in place without remounting
+    /// the Panorama HUD tree when switching maps (`Demo` <-> `Practice`).
+    pub fn set_minimap(&mut self, minimap: Option<Image>, map_bounds: Option<[i32; 4]>) {
+        self.minimap = minimap;
+        self.map_bounds = map_bounds;
+    }
+
     /// Supply stock minimap sprites (towers, barracks, ancient, wards, runes, courier, ping).
     pub fn set_minimap_sprites(&mut self, sprites: MinimapSprites) {
         self.minimap_sprites = sprites;

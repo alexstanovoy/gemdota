@@ -158,7 +158,13 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
         let pack = app.pack().expect("pack mounted");
         let assets = app.assets().expect("assets mounted");
         let desc = app.descriptor().expect("descriptor mounted");
-        stage.hydrate(pack, assets, desc, None, &mut textures);
+        stage.hydrate_scoped(
+            pack,
+            assets,
+            desc,
+            gemdota2_client::effects::EffectHydrationScope::default(),
+            &mut textures,
+        );
     }
 
     let actor_unit = {

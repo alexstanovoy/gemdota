@@ -1,11 +1,14 @@
 //! Cold conversion of validated assets-lane VMATs. All render passes share
 //! these records. Absent dependencies and unsupported shader families fail
 //! explicitly so the loader can suppress and report the affected draw.
-use crate::{Blend, Error, Image, Material, NormalPacking, Page, PageFormat, PageId, Surface};
+use crate::{
+    Blend, Error, Image, Material, NormalPacking, Page, PageFormat, PageId, ResidencyKey, Surface,
+};
 use gemdota2_assets::{
     self as assets, AssetState, Link, Texture, material::Value, texture::Packing,
 };
 pub use gemdota2_draw::{Layer, Water};
+use std::collections::BTreeMap;
 
 pub fn format(texture: &Texture) -> PageFormat {
     PageFormat::from_asset(texture.format(), texture.srgb())
@@ -73,10 +76,17 @@ impl Params<'_> {
 
 enum Input<'a> {
     Texture(Link<Texture>, &'a Texture, Vec<u8>),
+    Resident(Link<Texture>, &'a Texture, PageId),
     Solid([u8; 4]),
 }
 
-/// Convert one cooked 2D texture asset into a CPU-ready `OwnedPage`.
+pub(crate) fn pack_texture_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+    let mut buf = [0u8; 48];
+    buf[..32].copy_from_slice(&graph);
+    buf[32..].copy_from_slice(&link.digest());
+    ResidencyKey::from_tagged(b"render.pack_tex.", &buf)
+}
+
 /// Metadata for a cooked 2D pack texture without concatenating mip payload bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TexturePageMeta {
@@ -111,6 +121,7 @@ pub fn texture_page_meta(
     })
 }
 
+/// Convert one cooked 2D texture asset into a CPU-ready `OwnedPage`.
 pub fn texture_page(
     pack: &assets::Pack,
     assets: &assets::Assets,
@@ -274,7 +285,68 @@ impl<'a> Surfaces<'a> {
                 format: format(t),
                 data,
             },
+            Input::Resident(_, t, _) => Page {
+                size: t.storage(),
+                display: t.display(),
+                layers: u32::from(t.layers()),
+                mips: t.levels().len() as u32,
+                format: format(t),
+                data: &[],
+            },
         })
+    }
+
+    pub(crate) fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Bytes of newly staged (non-resident) texture payloads appended starting at `from_idx`.
+    pub(crate) fn staged_page_bytes(&self, from_idx: usize) -> u64 {
+        self.pages
+            .iter()
+            .skip(from_idx)
+            .map(|input| match input {
+                Input::Texture(_, _, data) => data.len() as u64,
+                Input::Solid(_) => 4,
+                Input::Resident(_, _, _) => 0,
+            })
+            .sum()
+    }
+
+    /// Admit all newly staged pages into `renderer` while directly reusing already-resident IDs.
+    pub(crate) fn admit_pages(&self, renderer: &mut crate::Renderer) -> Result<Vec<PageId>, Error> {
+        let graph = self.pack.graph();
+        let mut page_map = Vec::with_capacity(self.pages.len());
+        for input in &self.pages {
+            match input {
+                Input::Resident(_, _, page_id) => page_map.push(*page_id),
+                Input::Solid(rgba) => {
+                    let key = ResidencyKey::from_tagged(b"render.solid.", rgba);
+                    let page = Page {
+                        size: [1; 2],
+                        display: [1; 2],
+                        layers: 1,
+                        mips: 1,
+                        format: PageFormat::Rgba8UnormSrgb,
+                        data: rgba,
+                    };
+                    page_map.push(renderer.admit_page(key, Some(key), &page)?);
+                }
+                Input::Texture(link, t, data) => {
+                    let key = pack_texture_residency_key(graph, *link);
+                    let page = Page {
+                        size: t.storage(),
+                        display: t.display(),
+                        layers: u32::from(t.layers()),
+                        mips: t.levels().len() as u32,
+                        format: format(t),
+                        data,
+                    };
+                    page_map.push(renderer.admit_page(key, Some(key), &page)?);
+                }
+            }
+        }
+        Ok(page_map)
     }
 
     /// Content-addressed GPU residency keys matching `Self::pages()` order 1:1.
@@ -287,11 +359,8 @@ impl<'a> Surfaces<'a> {
                 Input::Solid(rgba) => {
                     Some(crate::ResidencyKey::from_tagged(b"render.solid.", rgba))
                 }
-                Input::Texture(link, _, _) => {
-                    let mut buf = [0u8; 48];
-                    buf[..32].copy_from_slice(&graph);
-                    buf[32..].copy_from_slice(&link.digest());
-                    Some(crate::ResidencyKey::from_tagged(b"render.pack_tex.", &buf))
+                Input::Texture(link, _, _) | Input::Resident(link, _, _) => {
+                    Some(pack_texture_residency_key(graph, *link))
                 }
             })
             .collect()
@@ -327,11 +396,17 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn image(&mut self, link: Link<Texture>) -> Result<(Image, Packing), Error> {
-        let index = if let Some(i) = self
-            .pages
-            .iter()
-            .position(|p| matches!(p,Input::Texture(key,_,_) if *key==link))
-        {
+        self.image_with_resident(link, None)
+    }
+
+    fn image_with_resident(
+        &mut self,
+        link: Link<Texture>,
+        resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
+    ) -> Result<(Image, Packing), Error> {
+        let index = if let Some(i) = self.pages.iter().position(
+            |p| matches!(p, Input::Texture(key, _, _) | Input::Resident(key, _, _) if *key == link),
+        ) {
             i
         } else {
             let key = self
@@ -344,9 +419,14 @@ impl<'a> Surfaces<'a> {
             if t.cube() || t.volume() {
                 return Err(Error::Invalid("expected a 2D texture"));
             }
-            self.charge(t.gpu_bytes())?;
-            self.pages
-                .push(Input::Texture(link, t, t.levels().concat()));
+            let rkey = pack_texture_residency_key(self.pack.graph(), link);
+            if let Some(&page_id) = resident_pages.and_then(|m| m.get(&rkey)) {
+                self.pages.push(Input::Resident(link, t, page_id));
+            } else {
+                self.charge(t.gpu_bytes())?;
+                self.pages
+                    .push(Input::Texture(link, t, t.levels().concat()));
+            }
             self.pages.len() - 1
         };
         Ok((
@@ -355,20 +435,21 @@ impl<'a> Surfaces<'a> {
                 layer: 0,
             },
             match self.pages[index] {
-                Input::Texture(_, t, _) => t.packing(),
+                Input::Texture(_, t, _) | Input::Resident(_, t, _) => t.packing(),
                 Input::Solid(_) => unreachable!(),
             },
         ))
     }
 
     pub fn bind(&mut self, link: Link<assets::Material>) -> Result<crate::MaterialId, Error> {
-        self.tinted(link, [1.; 4])
+        self.tinted_with_resident(link, [1.; 4], None)
     }
 
-    pub(crate) fn tinted(
+    pub(crate) fn tinted_with_resident(
         &mut self,
         link: Link<assets::Material>,
         tint: [f32; 4],
+        resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
     ) -> Result<crate::MaterialId, Error> {
         let bits = tint.map(f32::to_bits);
         let id = |i: usize| crate::MaterialId::new(i as u32);
@@ -384,7 +465,7 @@ impl<'a> Surfaces<'a> {
         };
         let before = self.checkpoint();
         let mut surface = self
-            .compile(material)
+            .compile(material, resident_pages)
             .inspect_err(|_| self.restore(before))?;
         for (value, factor) in surface.tint.iter_mut().zip(tint) {
             *value *= factor;
@@ -393,7 +474,11 @@ impl<'a> Surfaces<'a> {
         Ok(id(self.table.len() - 1))
     }
 
-    fn compile(&mut self, source: &assets::Material) -> Result<Material, Error> {
+    fn compile(
+        &mut self,
+        source: &assets::Material,
+        resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
+    ) -> Result<Material, Error> {
         let p = Params(source);
         let family = match source.shader.trim_end_matches(".vfx") {
             "hero" | "hero_fluid" => Surface::Hero,
@@ -441,7 +526,8 @@ impl<'a> Surfaces<'a> {
             } else {
                 source.texture(key)
             };
-            link.map(|link| self.image(link)).transpose()
+            link.map(|link| self.image_with_resident(link, resident_pages))
+                .transpose()
         };
         let (color, packing) = if let Some(image) = solid {
             (image, Packing::Plain)

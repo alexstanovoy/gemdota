@@ -662,28 +662,6 @@ impl RenderDevice {
         });
     }
 
-    /// True if `RenderDevice` already holds a cached immutable GPU texture view for `key`.
-    #[must_use]
-    pub fn has_cached_texture(&self, key: ResidencyKey) -> bool {
-        let probe = TextureCacheKey {
-            key,
-            domain: 0,
-            format: 0,
-            size: [0, 0],
-            layers: 0,
-            mips: 0,
-        };
-        self.caches
-            .with(|caches| {
-                caches
-                    .textures
-                    .range(probe..)
-                    .next()
-                    .is_some_and(|(k, _)| k.key == key)
-            })
-            .unwrap_or(false)
-    }
-
     pub(crate) fn cached_overlay_texture(
         &self,
         key: ResidencyKey,

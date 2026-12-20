@@ -454,19 +454,9 @@ impl Paint {
         sheet: Sheet,
         view: wgpu::TextureView,
     ) -> OverlayPageId {
-        let id = OverlayPageId::new(self.pages.len() as u32);
-        self.pages.push(sheet);
-        self.page_bytes.push(0);
-        let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
-        self.mask_groups.push(mask_group);
-        self.views.push(view);
-
-        let chunk_index = (self.views.len() - 1) / GROUP;
-        self.rebind_chunk(device, frame, chunk_index);
-        id
+        self.push_page_view(device, frame, sheet, 0, view)
     }
 
-    /// Bind an already-cached `RenderDevice` overlay `TextureView` without staging CPU mip bytes.
     pub fn add_cached_page_view(
         &mut self,
         device: &Device,
@@ -475,19 +465,11 @@ impl Paint {
         bytes: u64,
         view: wgpu::TextureView,
     ) -> OverlayPageId {
-        let id = OverlayPageId::new(self.pages.len() as u32);
-        self.pages.push(Sheet {
+        let sheet = Sheet {
             scale: std::array::from_fn(|i| meta.display[i] as f32 / meta.size[i] as f32),
             layers: meta.layers,
-        });
-        self.page_bytes.push(bytes);
-        let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
-        self.mask_groups.push(mask_group);
-        self.views.push(view);
-
-        let chunk_index = (self.views.len() - 1) / GROUP;
-        self.rebind_chunk(device, frame, chunk_index);
-        id
+        };
+        self.push_page_view(device, frame, sheet, bytes, view)
     }
 
     pub fn add_page(
@@ -497,14 +479,25 @@ impl Paint {
         key: Option<ResidencyKey>,
         page: &crate::Page<'_>,
     ) -> OverlayPageId {
-        let device = rd.device();
-        let id = OverlayPageId::new(self.pages.len() as u32);
         let view = rd.upload_cached_overlay_page(key, page, false);
-        self.pages.push(Sheet {
+        let sheet = Sheet {
             scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
             layers: page.layers,
-        });
-        self.page_bytes.push(page.data.len() as u64);
+        };
+        self.push_page_view(rd.device(), frame, sheet, page.data.len() as u64, view)
+    }
+
+    fn push_page_view(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        sheet: Sheet,
+        bytes: u64,
+        view: wgpu::TextureView,
+    ) -> OverlayPageId {
+        let id = OverlayPageId::new(self.pages.len() as u32);
+        self.pages.push(sheet);
+        self.page_bytes.push(bytes);
         let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
         self.mask_groups.push(mask_group);
         self.views.push(view);

@@ -330,18 +330,7 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     client
         .launch_demo(t0, HeroId::SHADOW_FIEND)
         .expect("launch Demo Hero A");
-    for _ in 0..8 {
-        let reqs = client.desired_shard_requests();
-        if reqs.is_empty() {
-            break;
-        }
-        for req in reqs {
-            if let Ok(completion) = cache.load(&pack, req) {
-                client.on_pack_ready(t0, completion).expect("shard ready");
-            }
-        }
-        client.hydrate_pack(t0);
-    }
+    super::pack_cache::pump_client_needed(&mut client, &cache, &pack, t0);
     client.advance_frame(t0).expect("advance demo A");
     client.hydrate_pack(t0);
     let _ = client.prepare_frame(t0).expect("prepare SF demo frame");
@@ -1048,18 +1037,7 @@ fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
     client
         .launch_demo(t0, HeroId::AXE)
         .expect("launch Axe demo");
-    for _ in 0..8 {
-        let reqs = client.desired_shard_requests();
-        if reqs.is_empty() {
-            break;
-        }
-        for req in reqs {
-            if let Ok(completion) = cache.load(&pack, req) {
-                client.on_pack_ready(t0, completion).expect("shard ready");
-            }
-        }
-        client.hydrate_pack(t0);
-    }
+    super::pack_cache::pump_client_needed(&mut client, &cache, &pack, t0);
     client.advance_frame(t0).expect("advance Axe demo");
     client.hydrate_pack(t0);
     let step = |client: &mut Client, clock: &mut Clock<Manual>, count: usize| {

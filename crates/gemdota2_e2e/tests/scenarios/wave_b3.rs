@@ -726,7 +726,8 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     };
     let t_prof = t7.after(Duration::from_nanos(1_000_000)).unwrap();
     let _ = menu
-        .bind_and_refresh_active(
+        .bind_and_refresh_surface(
+            gemdota2_client::menu::MenuSurfaceKind::Dashboard,
             t_prof,
             Phase::Offline,
             empty_lobby,
@@ -802,7 +803,8 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     let refresh = |m: &mut MenuStage, c: &mut Clock<Manual>| {
         c.port_mut().nanos += 1_000_000;
         let _ = m
-            .bind_and_refresh_active(
+            .bind_and_refresh_surface(
+                gemdota2_client::menu::MenuSurfaceKind::Dashboard,
                 c.now().unwrap(),
                 Phase::Offline,
                 empty_lobby,

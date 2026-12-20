@@ -126,7 +126,10 @@ async function boot(eventMs) {
             client.hydrate_pack(host.stamp(lastMs));
         }
     }
-    if (client.is_screen_ready()) {
+    const status = JSON.parse(client.pack_status());
+    if (status.error) {
+        showNotice(`Asset load error: ${status.error}`);
+    } else if (client.is_screen_ready()) {
         hideNotice();
     }
 }

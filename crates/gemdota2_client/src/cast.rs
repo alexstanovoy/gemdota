@@ -1029,6 +1029,15 @@ impl Cast {
         self.pick_errors = 0;
     }
 
+    /// Clear per-match entity pose animators while retaining already-warmed `ActorRig`s
+    /// across match transitions so commit frames incur zero rig re-parsing (P1-4).
+    pub fn reset_match_entities(&mut self) {
+        self.anims.clear();
+        self.actors_capped = 0;
+        self.pose_errors = 0;
+        self.pick_errors = 0;
+    }
+
     #[must_use]
     pub fn actors_capped(&self) -> u64 {
         self.actors_capped
@@ -1179,6 +1188,70 @@ impl Cast {
             }
         }
         added
+    }
+
+    /// Incrementally pre-warm CPU `ActorRig`s for `planned_templates` during a transition
+    /// (at most `max_builds` per frame step). Returns `(any_rig_added, all_planned_done)`.
+    pub fn prewarm_planned_rigs(
+        &mut self,
+        hydrated: &mut Hydrated,
+        app: &ClientApp<Session>,
+        planned_templates: &BTreeSet<String>,
+        max_builds: usize,
+    ) -> (bool, bool) {
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return (false, true);
+        };
+        let version = app.residency_version();
+        if version != self.last_residency_version {
+            self.attempted_templates.clear();
+            self.last_residency_version = version;
+        }
+        let mut added = false;
+        let mut built = 0usize;
+        let mut all_done = true;
+        for name in planned_templates {
+            let Some(template) = UnitTemplateId::of_key(name) else {
+                continue;
+            };
+            let chosen_key = app.appearance_key_by_name(name);
+            let needs_rebuild = self
+                .rigs
+                .get(&template)
+                .is_none_or(|existing| existing.appearance_key != chosen_key);
+            if !needs_rebuild || self.attempted_templates.contains(&template) {
+                continue;
+            }
+            let Some(appearance) = app.appearance_by_name(name) else {
+                // Appearance not resident yet; wait for shard or skip if missing from descriptor.
+                if chosen_key.is_some() {
+                    all_done = false;
+                }
+                continue;
+            };
+            if built >= max_builds {
+                all_done = false;
+                break;
+            }
+            self.attempted_templates.insert(template);
+            built += 1;
+            if let Some(rig) = build_single_rig(
+                hydrated,
+                RigBuildContext {
+                    pack,
+                    assets,
+                    template,
+                    appearance,
+                    appearance_key: chosen_key,
+                },
+            ) {
+                if self.rigs.insert(template, rig).is_some() {
+                    self.anims.retain(|_, anim| anim.template != template);
+                }
+                added = true;
+            }
+        }
+        (added, all_done)
     }
 
     /// Update persistent `Animator`s for every visible rigged unit and emit canonical `ActorDraw`s

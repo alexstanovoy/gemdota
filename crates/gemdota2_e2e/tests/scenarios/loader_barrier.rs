@@ -3,14 +3,15 @@
 //! 2. Zero synchronous PopupSettingsReborn mount on arbitrary Dashboard click & zero Menu <-> Match teardown
 //! 3. Stop-gap request hygiene (0 combat SourceSound in Menu, Dashboard-only scene_worlds, lazy vgui fallback fonts,
 //!    and single-hero ability_particles / observed projectiles in 1-hero Demo)
-use dotaoss_proto::HeroId;
-use gemdota2_assets::{Cache, Pack, SourceSound};
+use super::pack_cache::pump_client_needed;
+use dotaoss_proto::{HeroId, Role};
+use gemdota2_assets::{Cache, SourcePanorama, SourceSound};
 use gemdota2_client::{Client, HostEvent, ScreenReadiness, TransitionState};
-use gemdota2_engine::api::{Clock, Gesture, Instant, Phase};
+use gemdota2_engine::api::{Clock, Gesture, Input, Instant, Phase};
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
-use gemdota2_testkit::{Expected, Manual, expect};
+use gemdota2_testkit::{Expected, Manual, Server, expect};
 use gemdota2_ui::Pointer;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -36,30 +37,6 @@ fn create_target(device: &wgpu::Device) -> wgpu::Texture {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
-}
-
-fn pump_client_needed(client: &mut Client, cache: &Cache, pack: &Pack, stamp: Instant) -> usize {
-    let mut loaded = 0usize;
-    for _ in 0..8 {
-        let reqs = client.desired_shard_requests();
-        if reqs.is_empty() {
-            break;
-        }
-        for req in reqs {
-            if let Ok(completion) = cache.load(pack, req) {
-                client
-                    .on_pack_ready(stamp, completion)
-                    .expect("publish needed shard");
-                loaded += 1;
-            } else {
-                client
-                    .on_pack_failed(stamp, req, false)
-                    .expect("mark shard failed");
-            }
-        }
-        client.hydrate_pack(stamp);
-    }
-    loaded
 }
 
 #[test]
@@ -151,7 +128,10 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
         if presenter.phase() == Phase::Playing
             && (presenter.last_world_upload_stats().is_none()
                 || presenter.hud_ui().is_none()
-                || presenter.resident_model_count() == 0)
+                || presenter.resident_model_count() == 0
+                || presenter.active_ui().is_none()
+                || presenter.overlay_upload_fallbacks() > 0
+                || presenter.residency_failures() > 0)
         {
             unready_match_frames += 1;
         }
@@ -471,6 +451,553 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         Expected::contract(
             "Menu requests 0 SourceSound shards, excludes ti2026_effigy_preview/spectate_background_default, defers vgui/* fallback fonts, and 1-hero Demo compiles only that hero's ability particles + selection particles",
             (true, 0usize, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+
+    // Pick a SourcePanorama shard requested on Menu boot (Dashboard layout/CSS/scripts) and reject it.
+    let panorama_ordinals: BTreeSet<usize> = pack
+        .keys::<SourcePanorama>()
+        .filter_map(|k| pack.request(k, epoch))
+        .map(|r| r.ordinal())
+        .collect();
+    let initial_reqs = client.desired_shard_requests();
+    let rejected_req = initial_reqs
+        .iter()
+        .copied()
+        .find(|r| panorama_ordinals.contains(&r.ordinal()))
+        .expect("Menu boot must request at least one SourcePanorama shard");
+
+    client
+        .on_pack_failed(at(1_000_000), rejected_req, true)
+        .expect("mark dashboard panorama shard rejected");
+    client.hydrate_pack(at(1_000_000));
+
+    // Load all remaining desired shards cleanly.
+    pump_client_needed(&mut client, &cache, &pack, at(2_000_000));
+
+    // P0-1: Boot MUST NOT hang forever in ScreenReadiness::Loading when the Dashboard shard was
+    // permanently rejected — once desired_shard_requests() drains, screen_ready() must reach Ready
+    // AND surface an explicit boot_error().
+    let pending_after = client.desired_shard_requests().len();
+    let ready_after = client.screen_ready();
+    let surfaced_error = client.boot_error().is_some();
+    expect(
+        (pending_after, ready_after, surfaced_error),
+        Expected::contract(
+            "rejected Dashboard SourcePanorama shard reaches terminal Ready and surfaces boot_error instead of hanging forever in Loading",
+            (0usize, ScreenReadiness::Ready, true),
+        ),
+    );
+}
+
+#[test]
+fn retarget_mid_world_upload_releases_partial_world() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    // 1. Retargeted presenter: start Practice (dota world), upload partway (3 frames while Waiting),
+    //    then retarget to Demo (Shadow Fiend) and finish commit.
+    let mut retargeted = Presenter::new(Match::network(), at(0), VIEWPORT);
+    retargeted
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach retarget GPU");
+    retargeted
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .expect("mount retarget pack");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(retargeted.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = retargeted
+        .present(at(16_000_000), &view)
+        .expect("retarget menu");
+
+    retargeted
+        .launch_practice(at(32_000_000), HeroId::LINA)
+        .expect("start practice");
+    pump_client_needed(retargeted.client_mut(), &cache, &pack, at(48_000_000));
+    let mut t_ns = 48_000_000_u64;
+    for _ in 0..3 {
+        let _ = retargeted
+            .present(at(t_ns), &view)
+            .expect("partial practice upload");
+        t_ns += 16_000_000;
+    }
+    let still_waiting_practice = matches!(
+        retargeted.transition_state(),
+        TransitionState::Waiting { .. }
+    );
+
+    // Retarget mid-upload to Demo (Shadow Fiend) and finish.
+    retargeted
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("retarget demo");
+    t_ns += 16_000_000;
+    let mut commit_ns = t_ns;
+    for _ in 0..256 {
+        pump_client_needed(retargeted.client_mut(), &cache, &pack, at(t_ns));
+        let _ = retargeted.present(at(t_ns), &view).expect("retarget demo");
+        if retargeted.phase() == Phase::Playing && retargeted.last_world_upload_stats().is_some() {
+            commit_ns = t_ns;
+            break;
+        }
+        t_ns += 16_000_000;
+    }
+    let retarget_snap = pollster::block_on(retargeted.snapshot(&target)).expect("retarget snap");
+
+    // 2. Fresh reference Demo committed at the exact same timestamp `commit_ns` (so derived match
+    //    seed and game_time match identically).
+    let mut fresh = Presenter::new(Match::network(), at(0), VIEWPORT);
+    fresh
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach fresh GPU");
+    fresh
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount fresh pack");
+    let fresh_target = create_target(native.device());
+    let fresh_view = fresh_target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(fresh.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = fresh
+        .present(at(16_000_000), &fresh_view)
+        .expect("fresh menu");
+    fresh
+        .launch_demo(at(32_000_000), HeroId::SHADOW_FIEND)
+        .expect("fresh launch demo");
+    pump_client_needed(fresh.client_mut(), &cache, &pack, at(32_000_000));
+    fresh.client_mut().set_gpu_upload_barrier(false);
+    // Commit at the exact same `commit_ns` timestamp and present.
+    fresh
+        .client_mut()
+        .try_commit_pending_transition(at(commit_ns), true)
+        .expect("fresh commit at commit_ns");
+    let _ = fresh
+        .present(at(commit_ns), &fresh_view)
+        .expect("fresh present");
+    let fresh_snap = pollster::block_on(fresh.snapshot(&fresh_target)).expect("fresh snapshot");
+
+    let retarget_visible_draws: Vec<(bool, u32, usize)> = retarget_snap
+        .draws
+        .iter()
+        .filter(|d| !d.visible.is_empty())
+        .map(|d| (d.shadow, d.index_count, d.visible.len()))
+        .collect();
+    let fresh_visible_draws: Vec<(bool, u32, usize)> = fresh_snap
+        .draws
+        .iter()
+        .filter(|d| !d.visible.is_empty())
+        .map(|d| (d.shadow, d.index_count, d.visible.len()))
+        .collect();
+
+    // P0-3 + P1-8: Partial Practice world MUST be released (zero stale geometry leaked into Demo,
+    // exact same world_group_count, visible draws, depth, and pixels as fresh Demo) with 0 rebuilds!
+    // (Append-only pre-warmed Practice actor buckets have 0 visible instances and retained overlay
+    // pages stay resident across transitions without teardown.)
+    expect(
+        (
+            still_waiting_practice,
+            retargeted.scene_rebuild_count(),
+            retargeted.world_group_count() == fresh.world_group_count(),
+            retarget_visible_draws == fresh_visible_draws,
+            retarget_snap.depth == fresh_snap.depth,
+            retarget_snap.color == fresh_snap.color,
+        ),
+        Expected::contract(
+            "retargeting Practice -> Demo mid-world-upload releases partial Practice world with zero GpuScene rebuild and matches fresh Demo groups, visible draws, depth, and pixels",
+            (true, 1_u64, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    // Record a real server-driven Lobby -> Selecting -> LockIn -> Playing wire stream.
+    let server = Server::demo();
+    let mut left = server.connect("left");
+    left.record_network();
+    left.until("lobby", |app| app.phase() == Phase::Lobby);
+    let mut right = server.connect("right");
+    for (client, hero) in [
+        (&mut left, HeroId::SHADOW_FIEND),
+        (&mut right, HeroId::LINA),
+    ] {
+        client.until("selection", |app| app.phase() == Phase::Selecting);
+        client.act(Input::LockIn(hero));
+    }
+    for client in [&mut left, &mut right] {
+        client.until("playing", |app| app.phase() == Phase::Playing);
+    }
+    for _ in 0..3 {
+        gemdota2_testkit::Client::step(&mut left, &mut right);
+    }
+    let trace = left.take_network();
+    let packets = trace.deliveries(|_| gemdota2_engine::api::Duration::from_nanos(0));
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // Boot Menu cleanly so Dashboard is live.
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = presenter
+        .present(at(16_000_000), &view)
+        .expect("present live Dashboard");
+
+    presenter
+        .input(
+            at(32_000_000),
+            Input::Connect {
+                name: "left".into(),
+                role: Role::Player,
+            },
+        )
+        .expect("connect");
+
+    let mut blank_surface_frames = 0usize;
+    let mut unready_match_frames = 0usize;
+    let mut saw_selecting = false;
+    let mut saw_playing_presented = false;
+    let mut t_ns = 48_000_000_u64;
+
+    for (_sent, frame) in packets {
+        presenter
+            .on_server_frame(at(t_ns), frame)
+            .expect("ingest server frame");
+        if presenter.phase() == Phase::Selecting {
+            saw_selecting = true;
+        }
+        // Present FIRST before new shards for this server phase have arrived off-thread,
+        // mirroring a real client where network ServerMsg arrives ahead of disk/HTTP shard I/O.
+        let stats = presenter
+            .present(at(t_ns), &view)
+            .expect("present during server-driven transition");
+
+        if stats.is_some() && presenter.active_ui().is_none() {
+            blank_surface_frames += 1;
+        }
+        if stats.is_some() && presenter.phase() == Phase::Playing {
+            if presenter.is_presenting_match_hud() {
+                saw_playing_presented = true;
+                if presenter.last_world_upload_stats().is_none()
+                    || presenter.hud_ui().is_none()
+                    || presenter.resident_model_count() == 0
+                {
+                    unready_match_frames += 1;
+                }
+            } else if presenter.active_ui().is_none() {
+                unready_match_frames += 1;
+            }
+        }
+        // Stream at most 1 shard per frame AFTER presenting so multi-frame streaming is exercised.
+        let reqs = presenter.desired_shard_requests();
+        if let Some(req) = reqs.into_iter().next()
+            && let Ok(comp) = cache.load(&pack, req)
+        {
+            presenter
+                .on_pack_ready(at(t_ns), comp)
+                .expect("publish shard");
+            presenter.hydrate_pack(at(t_ns));
+        }
+        t_ns += 16_000_000;
+    }
+
+    // Drain remaining shards so the live match commits cleanly.
+    for _ in 0..96 {
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let _ = presenter
+            .present(at(t_ns), &view)
+            .expect("present until live match ready");
+        if presenter.active_ui().is_none() {
+            blank_surface_frames += 1;
+        }
+        if presenter.phase() == Phase::Playing && presenter.is_presenting_match_hud() {
+            saw_playing_presented = true;
+            if presenter.last_world_upload_stats().is_none()
+                || presenter.hud_ui().is_none()
+                || presenter.resident_model_count() == 0
+            {
+                unready_match_frames += 1;
+            }
+            break;
+        }
+        t_ns += 16_000_000;
+    }
+
+    expect(
+        (
+            saw_selecting,
+            saw_playing_presented,
+            blank_surface_frames,
+            unready_match_frames,
+            presenter.overlay_upload_fallbacks(),
+        ),
+        Expected::contract(
+            "server-driven Lobby -> Selecting -> Playing never presents blank ActiveSurface::None frames or partial match frames",
+            (true, true, 0usize, 0usize, 0_u64),
+        ),
+    );
+}
+
+#[test]
+fn rejected_blocking_shard_aborts_transition_with_visible_error() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    let _epoch = presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = presenter.present(at(16_000_000), &view).expect("menu");
+
+    presenter
+        .launch_demo(at(32_000_000), HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    let pending_demo_req = presenter
+        .desired_shard_requests()
+        .into_iter()
+        .next()
+        .expect("launch_demo must have at least one pending Blocking shard");
+    presenter
+        .on_pack_failed(at(40_000_000), pending_demo_req, true)
+        .expect("reject pending demo blocking shard");
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(48_000_000));
+    let _ = presenter
+        .present(at(64_000_000), &view)
+        .expect("present after rejected blocking shard");
+
+    // P1-1: Rejected Blocking shard MUST abort transition cleanly back to Idle / Phase::Offline
+    // with a visible menu error rather than silently committing a broken match.
+    expect(
+        (
+            presenter.phase(),
+            presenter.transition_state(),
+            presenter.client().menu_status_message().is_some(),
+        ),
+        Expected::contract(
+            "rejected Blocking Demo shard aborts transition to Idle / Phase::Offline with visible error instead of committing broken match",
+            (Phase::Offline, TransitionState::Idle, true),
+        ),
+    );
+}
+
+#[test]
+fn chunked_commit_digest_equals_instant_digest() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    // 1. Chunked path: present Menu first, then launch_demo and step bounded chunked upload until commit.
+    let mut chunked = Presenter::new(Match::network(), at(0), VIEWPORT);
+    chunked
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach chunked GPU");
+    chunked
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .expect("mount chunked pack");
+    let chunked_target = create_target(native.device());
+    let chunked_view = chunked_target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(chunked.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = chunked
+        .present(at(16_000_000), &chunked_view)
+        .expect("chunked menu");
+    chunked
+        .launch_demo(at(32_000_000), HeroId::SHADOW_FIEND)
+        .expect("chunked launch demo");
+    let mut t_ns = 48_000_000_u64;
+    let mut commit_ns = t_ns;
+    for _ in 0..256 {
+        pump_client_needed(chunked.client_mut(), &cache, &pack, at(t_ns));
+        let _ = chunked
+            .present(at(t_ns), &chunked_view)
+            .expect("chunked step");
+        if chunked.phase() == Phase::Playing && chunked.last_world_upload_stats().is_some() {
+            commit_ns = t_ns;
+            break;
+        }
+        t_ns += 16_000_000;
+    }
+    let chunked_snap = pollster::block_on(chunked.snapshot(&chunked_target)).expect("chunked snap");
+    let chunked_digest = chunked.last_frame_digest().expect("chunked digest");
+
+    // 2. Instant path: preload all Demo shards and commit at the exact same `commit_ns` via
+    //    unbounded one-shot admission.
+    let mut instant = Presenter::new(Match::network(), at(0), VIEWPORT);
+    instant
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach instant GPU");
+    instant
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount instant pack");
+    let instant_target = create_target(native.device());
+    let instant_view = instant_target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(instant.client_mut(), &cache, &pack, at(1_000_000));
+    let _ = instant
+        .present(at(16_000_000), &instant_view)
+        .expect("instant menu");
+    instant
+        .launch_demo(at(32_000_000), HeroId::SHADOW_FIEND)
+        .expect("instant launch demo");
+    pump_client_needed(instant.client_mut(), &cache, &pack, at(32_000_000));
+    instant.client_mut().set_gpu_upload_barrier(false);
+    instant
+        .client_mut()
+        .try_commit_pending_transition(at(commit_ns), true)
+        .expect("instant commit");
+    let _ = instant
+        .present(at(commit_ns), &instant_view)
+        .expect("instant present");
+    let instant_snap = pollster::block_on(instant.snapshot(&instant_target)).expect("instant snap");
+    let instant_digest = instant.last_frame_digest().expect("instant digest");
+
+    expect(
+        (
+            chunked_digest == instant_digest,
+            chunked.world_group_count() == instant.world_group_count(),
+            chunked_snap.draws.len() == instant_snap.draws.len(),
+            chunked_snap.color == instant_snap.color,
+            chunked.overlay_upload_fallbacks(),
+            chunked.residency_failures(),
+            chunked.unplanned_reactive_templates(),
+        ),
+        Expected::contract(
+            "chunked Menu->Demo commit matches instant Demo digest, groups, draws, and RGBA8 pixels with 0 fallbacks, 0 residency failures, and 0 unplanned reactive templates",
+            (true, true, true, true, 0_u64, 0_u64, 0_u64),
+        ),
+    );
+}
+
+#[test]
+fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_transition() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open playable pack");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+
+    // Frame 1: Dashboard live, Settings NOT eagerly mounted yet.
+    let _ = presenter.present(at(16_000_000), &view).expect("menu 1");
+    let settings_after_frame_1 = presenter.has_settings_mounted();
+
+    // After 4 idle Menu frames: Settings pre-mounts hidden (P1-8).
+    let mut t_ns = 32_000_000_u64;
+    for _ in 0..4 {
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let _ = presenter.present(at(t_ns), &view).expect("idle menu");
+        t_ns += 16_000_000;
+    }
+    let settings_premounted_hidden = presenter.has_settings_mounted() && !presenter.settings_open();
+
+    // Start a Demo transition, load shards, and open Settings while Waiting -> MUST NOT commit
+    // Demo inside open_settings (P1-8)!
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+    presenter.open_settings(true);
+    let phase_after_settings = presenter.phase();
+    let settings_now_open = presenter.settings_open();
+
+    expect(
+        (
+            settings_after_frame_1,
+            settings_premounted_hidden,
+            settings_now_open,
+            phase_after_settings,
+        ),
+        Expected::contract(
+            "Settings defers past Frame 1, pre-mounts hidden on idle Menu frames, and opening Settings while Waiting does not commit the match",
+            (false, true, true, Phase::Offline),
         ),
     );
 }

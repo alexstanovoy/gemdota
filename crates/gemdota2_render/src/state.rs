@@ -94,6 +94,27 @@ impl State {
         self.dirty_slots[start..end].fill(true);
     }
 
+    pub(crate) fn release_static_slots(&mut self, ranges: &[std::ops::Range<u32>], new_len: u32) {
+        let len = self.slots.len();
+        for range in ranges {
+            let start = (range.start as usize).min(len);
+            let end = (range.end as usize).min(len);
+            if start < end {
+                self.slots[start..end].fill(GpuSlot::default());
+                self.dirty_slots[start..end].fill(true);
+            }
+        }
+        let target_len = new_len as usize;
+        if target_len < self.slots.len() {
+            self.life.truncate(target_len);
+            self.pending.truncate(target_len);
+            self.slots.truncate(target_len);
+            self.is_static.truncate(target_len);
+            self.dirty_slots.truncate(target_len);
+            self.dirty_palettes.truncate(target_len);
+        }
+    }
+
     /// Flush dirty static world slots directly to GPU during `Renderer::prepare`
     /// so frame 1 carries zero static world upload cost.
     pub(crate) fn flush_static_slots(&mut self, queue: &wgpu::Queue, slots: &wgpu::Buffer) {

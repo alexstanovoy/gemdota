@@ -38,7 +38,9 @@ pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
     KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
 };
-pub use loader::{JobId, JobOutcome, LoadJob, Loader, Priority};
+pub use loader::{
+    CompleteOutcome, JobId, JobOutcome, LoadJob, Loader, MAX_TRANSIENT_RETRIES, Priority,
+};
 pub use material::Material;
 pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, VERSION as PACK_VERSION, Writer};

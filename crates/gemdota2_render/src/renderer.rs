@@ -870,6 +870,7 @@ impl Renderer {
             group_key,
             parts,
             static_slots.len() as u32,
+            added_bytes,
             &limits,
         )?;
         if added {
@@ -880,12 +881,41 @@ impl Renderer {
         Ok((slot_range, added))
     }
 
-    pub(crate) fn has_page(&self, key: ResidencyKey) -> bool {
-        self.resident.page_id(key).is_some()
+    /// Release a set of previously admitted static world groups without tearing down the
+    /// `Renderer`, overlay pages, or unrelated offscreen scene-panel worlds.
+    pub fn release_world_groups(&mut self, groups: &[ResidencyKey]) -> u64 {
+        let (ranges, removed_bytes, new_slots) = self.resident.release_world_groups(groups);
+        if removed_bytes == 0 && ranges.is_empty() {
+            return 0;
+        }
+        self.state.release_static_slots(&ranges, new_slots);
+        self.resident_bytes = self.resident_bytes.saturating_sub(removed_bytes);
+        self.previous = None;
+        removed_bytes
     }
 
-    pub(crate) fn has_cube_page(&self, key: ResidencyKey) -> bool {
-        self.resident.cube_page_id(key).is_some()
+    /// Restore neutral main-world environment assets (LUT, atmosphere, cloud, sky, sim offset).
+    pub fn clear_main_world_env(&mut self) -> Result<(), Error> {
+        self.clear_world_color_lut();
+        self.set_world_atmosphere_textures(None, None, None, None, None)?;
+        self.set_world_cloud_texture(None)?;
+        self.clear_world_sky_cubemap();
+        self.set_world_sim_offset([0, 0]);
+        Ok(())
+    }
+
+    /// Number of currently resident static world groups (main + offscreen).
+    #[must_use]
+    pub fn world_group_count(&self) -> usize {
+        self.resident.world_group_count()
+    }
+
+    pub(crate) fn resident_pages(&self) -> &std::collections::BTreeMap<ResidencyKey, PageId> {
+        self.resident.page_index()
+    }
+
+    pub(crate) fn has_page(&self, key: ResidencyKey) -> bool {
+        self.resident.page_id(key).is_some()
     }
 
     pub(crate) fn has_material(&self, key: ResidencyKey) -> bool {
@@ -1341,46 +1371,50 @@ impl Renderer {
         Ok(())
     }
 
-    /// True if the underlying `RenderDevice` already caches an immutable GPU texture view for `key`.
-    #[must_use]
-    pub fn has_cached_texture(&self, key: ResidencyKey) -> bool {
-        self.render_device.has_cached_texture(key)
+    /// Append one overlay texture page, reusing an already-cached `RenderDevice` view via
+    /// `(key, meta)` before invoking `make_page` (avoiding CPU mip concatenation on cache hits).
+    /// Returns `(page_id, cache_hit)`.
+    pub fn add_overlay_page_cached_lazy(
+        &mut self,
+        key: Option<ResidencyKey>,
+        meta: Option<crate::TexturePageMeta>,
+        make_page: impl FnOnce() -> crate::OwnedPage,
+    ) -> Result<(OverlayPageId, bool), Error> {
+        if let (Some(k), Some(m)) = (key, meta)
+            && let Some((view, bytes)) = self
+                .render_device
+                .cached_overlay_texture(k, m.format, m.size, m.layers, m.mips)
+        {
+            if self.state.paint.is_none() {
+                return Err(Error::Invalid("no overlay"));
+            }
+            if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+                return Err(Error::Limit("GPU payload"));
+            }
+            let paint = self
+                .state
+                .paint
+                .as_mut()
+                .expect("validated overlay present");
+            let id = paint.add_cached_page_view(&self.device, &self.buffers.frame, m, bytes, view);
+            let shared = paint.page_entry(id.get() as usize);
+            if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
+                underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+            }
+            self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+            return Ok((id, true));
+        }
+        let owned = make_page();
+        let id = self.add_overlay_page_cached(key, &owned.as_page())?;
+        Ok((id, false))
     }
 
-    /// Incrementally append one overlay page directly from `RenderDevice`'s immutable texture
-    /// cache when `key` is already resident, avoiding CPU mip concatenation (`levels().concat()`).
-    pub fn add_overlay_page_from_cache(
-        &mut self,
-        key: ResidencyKey,
-        meta: crate::TexturePageMeta,
-    ) -> Result<Option<OverlayPageId>, Error> {
-        let Some((view, bytes)) = self.render_device.cached_overlay_texture(
-            key,
-            meta.format,
-            meta.size,
-            meta.layers,
-            meta.mips,
-        ) else {
-            return Ok(None);
-        };
-        if self.state.paint.is_none() {
-            return Err(Error::Invalid("no overlay"));
-        }
-        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
-            return Err(Error::Limit("GPU payload"));
-        }
-        let paint = self
-            .state
-            .paint
-            .as_mut()
-            .expect("validated overlay present");
-        let id = paint.add_cached_page_view(&self.device, &self.buffers.frame, meta, bytes, view);
-        let shared = paint.page_entry(id.get() as usize);
-        if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-            underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
-        }
-        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
-        Ok(Some(id))
+    /// True if `key` is already cached for `(meta)` in `RenderDevice`'s immutable overlay cache.
+    #[must_use]
+    pub fn has_cached_overlay_page(&self, key: ResidencyKey, meta: crate::TexturePageMeta) -> bool {
+        self.render_device
+            .cached_overlay_texture(key, meta.format, meta.size, meta.layers, meta.mips)
+            .is_some()
     }
 
     /// Incrementally append one overlay texture page without rebuilding the GPU scene.

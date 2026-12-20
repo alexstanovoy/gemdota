@@ -271,6 +271,18 @@ impl UiSurface {
         &self.list
     }
 
+    /// Upgrade the font table on `ui`, flush layout, and invalidate cached overlay deltas (T11).
+    pub fn apply_fonts(
+        &mut self,
+        ui: &mut Ui,
+        fonts: std::sync::Arc<gemdota2_ui::Fonts>,
+    ) -> Result<(), ClientError> {
+        ui.set_fonts(fonts);
+        ui.flush();
+        self.invalidate(ui)?;
+        Ok(())
+    }
+
     #[must_use]
     pub fn overlay_frame(&self, page_keys: &[ResidencyKey]) -> OverlayFrame {
         self.publication.overlay_frame(
@@ -339,6 +351,23 @@ impl HudStage {
         self.hud = None;
     }
 
+    /// Reset transient per-match UI state (scoreboard modal, minimap fog & frustum) while
+    /// preserving the mounted `MatchHud` DOM across Demo/Match <-> Menu roundtrips (P2-5).
+    pub fn reset_match_state(&mut self) {
+        let mut invalidate_failed = false;
+        if let Some((hud, surface)) = &mut self.hud {
+            hud.show_scores(false);
+            hud.set_minimap_frustum(None);
+            hud.set_minimap_fog(None);
+            if surface.invalidate(hud.ui()).is_err() {
+                invalidate_failed = true;
+            }
+        }
+        if invalidate_failed {
+            self.hud = None;
+        }
+    }
+
     pub fn mount(
         &mut self,
         hud: MatchHud,
@@ -382,9 +411,7 @@ impl HudStage {
         fonts: std::sync::Arc<gemdota2_ui::Fonts>,
     ) -> Result<(), ClientError> {
         if let Some((hud, surface)) = &mut self.hud {
-            hud.ui_mut().set_fonts(fonts);
-            hud.ui_mut().flush();
-            surface.invalidate(hud.ui())?;
+            surface.apply_fonts(hud.ui_mut(), fonts)?;
         }
         Ok(())
     }

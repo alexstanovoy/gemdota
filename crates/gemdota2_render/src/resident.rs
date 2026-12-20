@@ -21,7 +21,10 @@ use crate::{
     texture,
 };
 use gemdota2_assets::{StaticVertex, TerrainVertex};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView};
 
 /// Remaining GPU residency headroom reported by [`crate::Renderer::available_budget`].
@@ -36,6 +39,7 @@ pub struct ResidencyBudget {
 #[derive(Clone, Debug, Default)]
 pub struct StaticWorldHandle {
     pub(crate) slot_ranges: Vec<Range<u32>>,
+    pub group_keys: Vec<ResidencyKey>,
     pub stats: crate::WorldUploadStats,
 }
 
@@ -255,6 +259,10 @@ impl<V: bytemuck::Pod> GeometryArena<V> {
 
     pub(crate) fn chunk_mut(&mut self, index: u16) -> &mut GeometryChunk<V> {
         &mut self.chunks[usize::from(index)]
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.chunks.clear();
     }
 
     pub(crate) fn vertex_used_bytes(&self) -> u64 {
@@ -569,7 +577,7 @@ pub(crate) struct Resident {
     pub(crate) page_bytes: u64,
     pub(crate) materials: MaterialTable,
     model_index: BTreeMap<ResidencyKey, ModelId>,
-    world_group_index: BTreeMap<ResidencyKey, Range<u32>>,
+    world_group_index: BTreeMap<ResidencyKey, (Range<u32>, u64)>,
     pub(crate) pools: Vec<Pool>,
     pub(crate) slots_count: u32,
     pub(crate) bones_count: u32,
@@ -640,6 +648,15 @@ impl Resident {
     #[must_use]
     pub fn page_id(&self, key: ResidencyKey) -> Option<PageId> {
         self.page_index.get(&key).copied()
+    }
+
+    pub(crate) fn page_index(&self) -> &BTreeMap<ResidencyKey, PageId> {
+        &self.page_index
+    }
+
+    #[must_use]
+    pub fn world_group_count(&self) -> usize {
+        self.world_group_index.len()
     }
 
     #[must_use]
@@ -1052,9 +1069,10 @@ impl Resident {
         group_key: ResidencyKey,
         parts: &[WorldPartInput<'_>],
         instance_count: u32,
+        tracked_bytes: u64,
         limits: &Limits,
     ) -> Result<(Range<u32>, bool), Error> {
-        if let Some(existing) = self.world_group_index.get(&group_key) {
+        if let Some((existing, _)) = self.world_group_index.get(&group_key) {
             return Ok((existing.clone(), false));
         }
         if parts.is_empty() || instance_count == 0 {
@@ -1144,11 +1162,59 @@ impl Resident {
             ));
         }
 
-        self.world_group_index.insert(group_key, slot_range.clone());
+        self.world_group_index
+            .insert(group_key, (slot_range.clone(), tracked_bytes));
         self.slots_count = next_slots;
         self.entries.extend(added_entries);
         self.draws_dirty = true;
         Ok((slot_range, true))
+    }
+
+    /// Release a previously admitted set of static world groups (e.g. on retarget, cancel,
+    /// budget failure, or map switch) without tearing down the `Renderer`, overlay pages,
+    /// or offscreen scene-panel worlds.
+    pub(crate) fn release_world_groups(
+        &mut self,
+        groups: &[ResidencyKey],
+    ) -> (Vec<Range<u32>>, u64, u32) {
+        let mut removed_keys = BTreeSet::new();
+        let mut removed_ranges = Vec::new();
+        let mut removed_bytes = 0u64;
+        for &key in groups {
+            if let Some((range, bytes)) = self.world_group_index.remove(&key) {
+                removed_keys.insert(key);
+                removed_ranges.push(range);
+                removed_bytes = removed_bytes.saturating_add(bytes);
+            }
+        }
+        if removed_keys.is_empty() {
+            return (Vec::new(), 0, self.slots_count);
+        }
+        self.entries
+            .retain(|entry| !removed_keys.contains(&entry.key.model_key));
+        self.draws_dirty = true;
+        if !self
+            .entries
+            .iter()
+            .any(|e| e.vertex_family == VertexFamily::Terrain)
+        {
+            self.terrain_geom.clear();
+        }
+        if !self
+            .entries
+            .iter()
+            .any(|e| e.vertex_family == VertexFamily::Static)
+        {
+            self.static_geom.clear();
+        }
+        let mut tail_ranges = removed_ranges.clone();
+        tail_ranges.sort_by_key(|r| std::cmp::Reverse(r.end));
+        for range in tail_ranges {
+            if range.end == self.slots_count {
+                self.slots_count = range.start;
+            }
+        }
+        (removed_ranges, removed_bytes, self.slots_count)
     }
 
     fn expand_entries(

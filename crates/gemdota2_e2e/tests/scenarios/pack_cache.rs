@@ -8,9 +8,42 @@
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.
 use gemdota2_assets::{Cache, Completion, Descriptor, Pack, Request};
+use gemdota2_client::Client;
 use gemdota2_cooker::{CookOptions, cook_cache_key_hex, cook_pack};
 use gemdota2_engine::api::Instant;
 use gemdota2_present::{PresentError, Presenter};
+
+/// Test-only helper pulling shards currently requested by `Client::desired_shard_requests`
+/// across dependency waves (T14: shared across `loader_barrier`, `local_demo`, `rts_playability`,
+/// and `feed_needed_shards`).
+pub(super) fn pump_client_needed(
+    client: &mut Client,
+    cache: &Cache,
+    pack: &Pack,
+    at: Instant,
+) -> usize {
+    let mut loaded = 0usize;
+    for _ in 0..8 {
+        let reqs = client.desired_shard_requests();
+        if reqs.is_empty() {
+            break;
+        }
+        for req in reqs {
+            if let Ok(completion) = cache.load(pack, req) {
+                client
+                    .on_pack_ready(at, completion)
+                    .expect("publish needed shard");
+                loaded += 1;
+            } else {
+                client
+                    .on_pack_failed(at, req, false)
+                    .expect("mark shard failed");
+            }
+        }
+        client.hydrate_pack(at);
+    }
+    loaded
+}
 
 /// Test-only helper pulling shards currently requested by `Presenter::desired_shard_requests`
 /// across dependency waves (production hosts load shards off-thread via `NativePackLoader` /

@@ -111,9 +111,7 @@ impl WorldOverlayStage {
         fonts: std::sync::Arc<gemdota2_ui::Fonts>,
     ) -> Result<(), ClientError> {
         if let Some((bars, surface)) = &mut self.surface {
-            bars.ui_mut().set_fonts(fonts);
-            bars.ui_mut().flush();
-            surface.invalidate(bars.ui())?;
+            surface.apply_fonts(bars.ui_mut(), fonts)?;
         }
         Ok(())
     }

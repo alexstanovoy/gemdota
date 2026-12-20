@@ -3,24 +3,27 @@
 include!("../../../tools/product_guard.rs");
 
 use gemdota2_assets::{
-    Descriptor, JobId, JobOutcome, LoadJob, Loader, Priority, Request,
+    CompleteOutcome, Descriptor, JobOutcome, LoadJob, Loader, Priority, Request,
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
     AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
     MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
-    TransitionState, resolve_hero_name,
+    resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
     Batching,
     gpu::{self, SurfaceState},
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
 const DEFAULT_SIZE: [u32; 2] = [1280, 720];
+/// Pull-model browser concurrency matching HTTP/2 fetch lanes so high-priority Blocking
+/// shards preempt immediately without waiting for oversized waves (P1-7).
+const WEB_MAX_IN_FLIGHT: usize = 6;
 
 enum PackStage {
     Pending {
@@ -31,7 +34,6 @@ enum PackStage {
         web_pack: WebPack,
         requests: Vec<Request>,
         loader: Loader,
-        in_flight: BTreeMap<u32, JobId>,
     },
 }
 
@@ -41,6 +43,7 @@ pub struct WebClient {
     last_micros: u64,
     presenter: Presenter,
     pack: Option<PackStage>,
+    next_job_id: u64,
     #[cfg(target_arch = "wasm32")]
     has_presented_ready: bool,
     #[cfg(target_arch = "wasm32")]
@@ -63,6 +66,7 @@ impl WebClient {
             last_micros: micros,
             presenter,
             pack: None,
+            next_job_id: 1,
             #[cfg(target_arch = "wasm32")]
             has_presented_ready: false,
             #[cfg(target_arch = "wasm32")]
@@ -144,14 +148,6 @@ impl WebClient {
 
     pub fn is_screen_ready(&self) -> bool {
         self.presenter.is_screen_ready()
-    }
-
-    pub fn transition_state(&self) -> String {
-        match self.presenter.transition_state() {
-            TransitionState::Idle => "Idle".to_owned(),
-            TransitionState::Waiting { .. } => "Waiting".to_owned(),
-            TransitionState::Committed => "Committed".to_owned(),
-        }
     }
 
     pub fn on_disconnect(&mut self, reason: Option<String>) {
@@ -375,12 +371,17 @@ impl WebClient {
             ranges.push(range.offset());
             ranges.push(range.byte_len() as u64);
         }
-        let loader = Loader::new(web_pack.pack(), epoch, 64);
+        let loader = Loader::with_first_job_id(
+            web_pack.pack().graph(),
+            epoch,
+            requests.len(),
+            WEB_MAX_IN_FLIGHT,
+            self.next_job_id,
+        );
         self.pack = Some(PackStage::Mounted {
             web_pack,
             requests,
             loader,
-            in_flight: BTreeMap::new(),
         });
         #[cfg(target_arch = "wasm32")]
         {
@@ -389,30 +390,28 @@ impl WebClient {
         Ok(ranges)
     }
 
-    /// Return flattened `[ordinal, offset, len, ...]` HTTP 206 ranges strictly for shards
-    /// currently needed by the active phase, UI, audio, map, and observed/inspected units,
-    /// deduplicated through the deterministic `Loader`.
+    /// Return flattened `[ordinal, offset, len, ...]` HTTP 206 ranges for currently needed
+    /// shards (`Blocking` first, then `Prefetch`), pull-dispatched up to `WEB_MAX_IN_FLIGHT`
+    /// through the deterministic `Loader`.
     pub fn desired_pack_shards(&mut self) -> Result<Vec<u64>, String> {
-        let reqs = self.presenter.desired_shard_requests();
+        let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         let Some(PackStage::Mounted {
-            web_pack,
-            loader,
-            in_flight,
-            ..
+            web_pack, loader, ..
         }) = &mut self.pack
         else {
             return Ok(Vec::new());
         };
-        loader.want(reqs, Priority::Blocking);
+        loader.want(blocking, Priority::Blocking);
+        loader.want(prefetch, Priority::Prefetch);
         let mut jobs: Vec<LoadJob> = Vec::new();
         loader.poll_jobs(&mut jobs);
+        self.next_job_id = self.next_job_id.max(loader.next_job_id());
         let mut ranges = Vec::with_capacity(jobs.len() * 3);
         for job in jobs {
             let ordinal = job.request.ordinal() as u32;
             let range = web_pack
                 .range(job.request)
                 .map_err(|e| format!("desired shard range: {e}"))?;
-            in_flight.insert(ordinal, job.id);
             ranges.push(u64::from(ordinal));
             ranges.push(range.offset());
             ranges.push(range.byte_len() as u64);
@@ -420,7 +419,9 @@ impl WebClient {
         Ok(ranges)
     }
 
-    /// Verify and publish one HTTP 206 shard response. Returns true when no pending assets remain.
+    /// Verify and publish one HTTP 206 shard response. Decode/integrity rejections are marked
+    /// terminally rejected (`rejected = true`) rather than retried as transient HTTP errors.
+    /// Returns true when no pending assets remain.
     pub fn push_pack_shard(
         &mut self,
         ordinal: u32,
@@ -428,12 +429,11 @@ impl WebClient {
         content_range: &str,
         bytes: &[u8],
     ) -> Result<bool, String> {
-        let completion = {
+        let decoded = {
             let Some(PackStage::Mounted {
                 web_pack,
                 requests,
                 loader,
-                in_flight,
             }) = &mut self.pack
             else {
                 return Err("pack index not mounted".into());
@@ -441,33 +441,46 @@ impl WebClient {
             let req = *requests
                 .get(ordinal as usize)
                 .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
-            let completion = web_pack
-                .decode(req, status, content_range, bytes)
-                .map_err(|e| format!("shard {ordinal}: {e}"))?;
-            if let Some(job_id) = in_flight.remove(&ordinal) {
-                match loader.complete(job_id, JobOutcome::Ready(completion)) {
-                    Some((_, JobOutcome::Ready(verified))) => verified,
-                    _ => return Err(format!("shard {ordinal}: loader rejected completion")),
+            match web_pack.decode(req, status, content_range, bytes) {
+                Ok(completion) => {
+                    if let Some(job_id) = loader.job_for_ordinal(ordinal as usize) {
+                        let _ = loader.complete(job_id, JobOutcome::Ready);
+                    } else {
+                        loader.mark_ready(req);
+                    }
+                    Ok(completion)
                 }
-            } else {
-                loader.mark_ready(req);
-                completion
+                Err(err) => {
+                    if let Some(job_id) = loader.job_for_ordinal(ordinal as usize) {
+                        let _ = loader.complete(job_id, JobOutcome::Failed { rejected: true });
+                    } else {
+                        loader.mark_failed(req, true);
+                    }
+                    Err((req, format!("shard {ordinal}: {err}")))
+                }
             }
         };
         let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        self.presenter
-            .on_pack_ready(at, completion)
-            .map_err(|e| format!("publish shard {ordinal}: {e}"))?;
-        Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
+        match decoded {
+            Ok(completion) => {
+                self.presenter
+                    .on_pack_ready(at, completion)
+                    .map_err(|e| format!("publish shard {ordinal}: {e}"))?;
+                Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
+            }
+            Err((req, msg)) => {
+                if let Err(fail_err) = self.presenter.on_pack_failed(at, req, true) {
+                    return Err(format!("{msg} (record failed: {fail_err})"));
+                }
+                Err(msg)
+            }
+        }
     }
 
     pub fn pack_shard_failed(&mut self, ordinal: u32, rejected: bool) -> Result<(), String> {
-        let req = {
+        let terminal_req = {
             let Some(PackStage::Mounted {
-                requests,
-                loader,
-                in_flight,
-                ..
+                requests, loader, ..
             }) = &mut self.pack
             else {
                 return Err("pack index not mounted".into());
@@ -475,17 +488,23 @@ impl WebClient {
             let req = *requests
                 .get(ordinal as usize)
                 .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
-            if let Some(job_id) = in_flight.remove(&ordinal) {
-                let _ = loader.complete(job_id, JobOutcome::Failed { rejected });
+            if let Some(job_id) = loader.job_for_ordinal(ordinal as usize) {
+                match loader.complete(job_id, JobOutcome::Failed { rejected }) {
+                    Some(CompleteOutcome::Retrying { .. }) => None,
+                    _ => Some((req, rejected)),
+                }
             } else {
                 loader.mark_failed(req, rejected);
+                Some((req, rejected))
             }
-            req
         };
-        let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        self.presenter
-            .on_pack_failed(at, req, rejected)
-            .map_err(|e| e.to_string())
+        if let Some((req, is_rejected)) = terminal_req {
+            let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
+            self.presenter
+                .on_pack_failed(at, req, is_rejected)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn hydrate_pack(&mut self, micros: u64) -> Result<(), String> {
@@ -494,11 +513,22 @@ impl WebClient {
         Ok(())
     }
 
-    /// Compact JSON snapshot of mounted pack hydration state.
+    /// Compact JSON snapshot of mounted pack hydration state and any boot/load error.
     pub fn pack_status(&self) -> String {
         let stats = self.presenter.mount_stats();
+        let error_json = match self
+            .presenter
+            .boot_error()
+            .or_else(|| self.presenter.last_load_error())
+        {
+            Some(msg) => {
+                let escaped = msg.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\"")
+            }
+            None => "null".to_owned(),
+        };
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
@@ -509,6 +539,7 @@ impl WebClient {
             stats.has_audio,
             stats.actor_count,
             stats.particle_defs,
+            error_json,
         )
     }
 }

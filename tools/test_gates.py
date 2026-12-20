@@ -1015,6 +1015,79 @@ class Gates(unittest.TestCase):
             with self.subTest(present_bad=bad), self.assertRaisesRegex(SystemExit, "G44"):
                 gates.no_frame_path_io("crates/gemdota2_present/src/lib.rs", bad)
 
+    def test_g44_blocks_all_13_allowlist_bypass_probes(self):
+        # All 13 bypass probes identified in Wave P2 audit must fail G44.
+        probes = [
+            # 1. .load(&pack, request) with non-'req' variable name
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(cache: &C, pack: &Pack, request: Request) { let _ = cache.load(pack, request); }\n",
+            ),
+            # 2. feed_all_shards(.., |p, r| c.load(p, r))
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "impl WindowHost { fn h(&mut self) { let _ = self.presenter.feed_all_shards(at, &p, |p, r| c.load(p, r)); } }\n",
+            ),
+            # 3. getter bypass loader.cache().load(..)
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(loader: &L, p: &Pack, r: Request) { let _ = loader.cache().load(p, r); }\n",
+            ),
+            # 4. fs::read inside impl WindowHost
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "impl WindowHost { fn open_rec(&mut self, p: &str) { let _ = fs::read(p); } }\n",
+            ),
+            # 5. NativePackLoader::open reached from an event/WindowHost handler
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "impl WindowHost { fn open_rec(&mut self, d: &str) { let _ = NativePackLoader::open(d); } }\n",
+            ),
+            # 6. fs::read_dir / fs::metadata / OpenOptions in main.rs
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn scan(d: &Path) { let _ = fs::read_dir(d); let _ = fs::metadata(d); let _ = OpenOptions::new().read(true).open(d); }\n",
+            ),
+            # 7. bare read(...) after use std::fs::read
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "use std::fs::read;\nfn f(p: &Path) { let _ = read(p); }\n",
+            ),
+            # 8. fs::read(dir.join(name))
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "fn f(dir: &Path, name: &str) { let _ = std::fs::read(dir.join(name)); }\n",
+            ),
+            # 9. type alias PackCache = gemdota2_assets::Cache
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "type PackCache = gemdota2_assets::Cache;\n",
+            ),
+            # 10. Frame-path I/O in present/src/*.rs other than lib.rs
+            (
+                "crates/gemdota2_present/src/gpu.rs",
+                "fn f(p: &std::path::Path) { let _ = std::fs::read(p); }\n",
+            ),
+            # 11. Frame-path I/O in gemdota2_client/src/**
+            (
+                "crates/gemdota2_client/src/lib.rs",
+                "fn f(p: &std::path::Path) { let _ = std::fs::File::open(p); }\n",
+            ),
+            # 12. Frame-path I/O in gemdota2_web/src/**
+            (
+                "crates/gemdota2_web/src/lib.rs",
+                "type C = gemdota2_assets::Cache;\n",
+            ),
+            # 13. mount_pack_dir in WindowHost / ApplicationHandler handler path
+            (
+                "crates/gemdota2_native/src/main.rs",
+                "impl WindowHost { fn h(&mut self, dir: &str) { let _ = mount_pack_dir(&mut self.presenter, dir, at); } }\n",
+            ),
+        ]
+        for idx, (path, snippet) in enumerate(probes, 1):
+            with self.subTest(probe=idx, path=path), self.assertRaisesRegex(SystemExit, "G44"):
+                gates.no_frame_path_io(path, snippet)
+
 
 if __name__ == "__main__":
     unittest.main()

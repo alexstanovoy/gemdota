@@ -14,6 +14,8 @@ pub mod hydrate;
 pub mod input;
 pub mod menu;
 pub mod overlay_pages;
+pub(crate) mod plan;
+pub mod transition;
 pub mod view;
 pub mod world_overlay;
 
@@ -23,6 +25,7 @@ pub use menu::{
     DashboardView, HostCommand, LocalRecording, MAX_HOST_COMMANDS, MenuCapabilities,
     PresentModeSetting,
 };
+pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
 use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_anim::{
@@ -32,9 +35,9 @@ use gemdota2_anim::{
     Timing as AnimTiming,
 };
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch,
-    Link, Model, Pack, ParticleSet, Request, SceneCamera, SoundBank, SourceMap, SourcePanorama,
-    SourceSound, Texture, World, appearance::Portrait as CookedPortrait, texture::Packing,
+    Appearance, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch, Link,
+    Model, Pack, ParticleSet, Request, SceneCamera, Texture,
+    appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
@@ -218,63 +221,6 @@ pub fn resolve_hero_name(input: &str) -> Option<dotaoss_proto::HeroId> {
         .map(|def| def.id)
 }
 
-/// Readiness state of the currently targeted screen (Boot+Menu or active/pending Match).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScreenReadiness {
-    Ready,
-    Loading { ready: u32, total: u32 },
-}
-
-impl ScreenReadiness {
-    #[must_use]
-    pub const fn is_ready(self) -> bool {
-        matches!(self, Self::Ready)
-    }
-}
-
-/// Atomic prepare-then-commit transition lifecycle (e.g. Menu -> Demo or Menu -> Practice).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransitionState {
-    Idle,
-    Waiting {
-        since: Instant,
-        ready: u32,
-        total: u32,
-    },
-    Committed,
-}
-
-/// Target match map currently being prepared while the previous screen stays live.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingTransitionTarget {
-    pub map_id: dotaoss_proto::MapId,
-    pub shards_ready: bool,
-}
-
-struct PendingLocalMatch {
-    cfg: gemdota2_feed::LocalConfig,
-    since: Instant,
-    planned_templates: BTreeSet<String>,
-    gpu_ready: bool,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct ShardRequestCacheKey {
-    pack_graph: [u8; 32],
-    residency_version: u64,
-    phase: Phase,
-    active_map_id: Option<dotaoss_proto::MapId>,
-    pending_map_id: Option<dotaoss_proto::MapId>,
-    pending_hero: Option<dotaoss_proto::HeroId>,
-    requested_templates_rev: u64,
-    lobby_heroes_digest: [u8; 32],
-    hud_links_rev: u64,
-    has_descriptor: bool,
-    compiled_audio_ready: bool,
-    fallback_fonts_requested: bool,
-    audio_needed_count: usize,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct MarqueeDrag {
     start: [u32; 2],
@@ -297,6 +243,7 @@ pub struct Client {
     menu: menu::MenuStage,
     modal_surface: Option<hud::UiSurface>,
     last_active_surface: ActiveSurface,
+    last_ready_surface: ActiveSurface,
     cast: cast::Cast,
     effects: effects::EffectStage,
     fog: fog::FogGrid,
@@ -308,7 +255,9 @@ pub struct Client {
     requested_heroes: BTreeSet<dotaoss_proto::HeroId>,
     requested_abilities: BTreeSet<dotaoss_proto::AbilityId>,
     requested_templates_rev: u64,
-    shard_request_cache: RefCell<Option<(ShardRequestCacheKey, Vec<Request>)>>,
+    active_match_plan: BTreeSet<String>,
+    unplanned_reactive_templates: u64,
+    shard_plan_cache: RefCell<Option<(plan::ShardPlanKey, plan::CachedShardPlan)>>,
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
     portrait_animators: BTreeMap<u32, PortraitAnim>,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
@@ -325,9 +274,15 @@ pub struct Client {
     last_epoch: Option<u64>,
     active_map_id: Option<dotaoss_proto::MapId>,
     loaded_hud_map_id: Option<dotaoss_proto::MapId>,
-    pending_transition: Option<PendingLocalMatch>,
+    loaded_terrain_map_id: Option<dotaoss_proto::MapId>,
+    pending_transition: Option<transition::PendingLocalMatch>,
     transition_committed: bool,
     gpu_upload_barrier: bool,
+    live_match_gpu_ready: bool,
+    boot_error: Option<String>,
+    last_load_error: Option<String>,
+    menu_idle_frames: u32,
+    last_glyph_check_rev: u64,
     initial_camera_framed: bool,
     scene_revision: u64,
     last_digest: Option<FrameDigest>,
@@ -354,6 +309,7 @@ impl Client {
             menu: menu::MenuStage::default(),
             modal_surface: None,
             last_active_surface: ActiveSurface::None,
+            last_ready_surface: ActiveSurface::None,
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
@@ -365,7 +321,9 @@ impl Client {
             requested_heroes: BTreeSet::new(),
             requested_abilities: BTreeSet::new(),
             requested_templates_rev: 0,
-            shard_request_cache: RefCell::new(None),
+            active_match_plan: BTreeSet::new(),
+            unplanned_reactive_templates: 0,
+            shard_plan_cache: RefCell::new(None),
             portrait_graphs: BTreeMap::new(),
             portrait_animators: BTreeMap::new(),
             ui_particle_defs: BTreeMap::new(),
@@ -382,9 +340,15 @@ impl Client {
             last_epoch: None,
             active_map_id: None,
             loaded_hud_map_id: None,
+            loaded_terrain_map_id: None,
             pending_transition: None,
             transition_committed: false,
             gpu_upload_barrier: false,
+            live_match_gpu_ready: false,
+            boot_error: None,
+            last_load_error: None,
+            menu_idle_frames: 0,
+            last_glyph_check_rev: 0,
             initial_camera_framed: false,
             scene_revision: 1,
             last_digest: None,
@@ -401,7 +365,7 @@ impl Client {
         self.hydration_cache = Some(cache);
     }
 
-    fn bump_scene_revision(&mut self) {
+    pub(crate) fn bump_scene_revision(&mut self) {
         self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
     }
 
@@ -449,7 +413,7 @@ impl Client {
 
     /// Unified per-match / per-pack reset helper shared across `mount_pack`, `launch_local`,
     /// `reset_network`, and `open_recording`.
-    fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
+    pub(crate) fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
         self.router.cancel();
         self.menu.clear_searching();
         self.menu.set_dashboard_over_match(false);
@@ -469,8 +433,15 @@ impl Client {
                 ..hydrate::Hydrated::default()
             };
             self.loaded_hud_map_id = None;
+            self.loaded_terrain_map_id = None;
             self.pending_transition = None;
             self.transition_committed = false;
+            self.boot_error = None;
+            self.last_load_error = None;
+            self.last_ready_surface = ActiveSurface::None;
+            self.live_match_gpu_ready = false;
+            self.menu_idle_frames = 0;
+            self.active_match_plan.clear();
             self.overlay_pages.reset();
             self.clear_requested_templates();
             self.portrait_graphs.clear();
@@ -514,12 +485,16 @@ impl Client {
     }
 
     /// Mark one shard request as failed or rejected in `ClientApp`'s causally ordered queue.
+    /// If a `Blocking` shard for an active local-match transition fails, aborts the transition
+    /// cleanly with a visible error rather than committing a broken screen (P1-1).
     pub fn on_pack_failed(
         &mut self,
         at: Instant,
         request: Request,
         rejected: bool,
     ) -> Result<(), ClientError> {
+        let abort_blocking = self.pending_transition.is_some() && self.is_blocking_shard(request);
+        let before = self.session.app().residency_version();
         self.audio.seat = self.session.app().authority().seat;
         let audio = &mut self.audio;
         let effects = &mut self.effects;
@@ -532,6 +507,16 @@ impl Client {
         self.session.asset_with(at, event, |ctx| {
             observe_tick(audio, effects, terrain, &ctx);
         })?;
+        if self.session.app().residency_version() != before {
+            self.bump_scene_revision();
+        }
+        if abort_blocking {
+            let kind = if rejected { "rejected" } else { "failed" };
+            self.abort_pending_transition(format!(
+                "Asset shard {} {kind}; match launch aborted",
+                request.ordinal()
+            ));
+        }
         Ok(())
     }
 
@@ -544,6 +529,10 @@ impl Client {
             .map(gemdota2_assets::Assets::census)
     }
 
+    pub(crate) fn invalidate_shard_plan_cache(&self) {
+        *self.shard_plan_cache.borrow_mut() = None;
+    }
+
     fn clear_requested_templates(&mut self) {
         if !self.requested_templates.is_empty()
             || !self.requested_heroes.is_empty()
@@ -554,7 +543,8 @@ impl Client {
             self.requested_abilities.clear();
             self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
         }
-        *self.shard_request_cache.borrow_mut() = None;
+        self.active_match_plan.clear();
+        self.invalidate_shard_plan_cache();
     }
 
     fn active_heroes_and_abilities(
@@ -586,325 +576,46 @@ impl Client {
         (heroes, abilities)
     }
 
-    fn needed_template_names(&self) -> BTreeSet<&str> {
-        let mut names: BTreeSet<&str> = self
-            .requested_templates
-            .iter()
-            .map(String::as_str)
-            .collect();
+    fn needed_template_names(&self) -> BTreeSet<String> {
+        let mut names = self.requested_templates.clone();
         if let Some(pending) = &self.pending_transition {
             for name in &pending.planned_templates {
-                names.insert(name.as_str());
+                names.insert(name.clone());
             }
         }
         for seat in self.session.app().lobby().seats {
             if let Some(hero) = seat.hero
                 && let Some(def) = dotaoss_core::hero_def(hero)
             {
-                names.insert(def.key);
+                names.insert(def.key.to_owned());
             }
         }
         names
     }
 
-    /// Collect the closed set of pack shard requests for the active screen or pending transition.
-    /// When `only_pending` is true, returns only unresolved shards; when false, returns the full
-    /// closed plan so callers can measure exact `(ready, total)` progress.
-    fn collect_desired_shards(&self, only_pending: bool) -> BTreeMap<usize, Request> {
+    fn cached_shard_plan(&self) -> Option<plan::CachedShardPlan> {
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
-            return BTreeMap::new();
+            return None;
         };
-        if only_pending && assets.census().pending == 0 {
-            return BTreeMap::new();
-        }
         let phase = app.phase();
         let epoch = assets.epoch();
-        let mut out: BTreeMap<usize, Request> = BTreeMap::new();
-        let desc = app.descriptor();
-        // Core UI layouts/styles/primary fonts/locales (deferring large `vgui/*` fallback fonts
-        // until a mounted UI actually reports a missing glyph).
-        let deferred_font_keys: BTreeSet<AssetKey<SourcePanorama>> = desc
-            .filter(|d| {
-                !self.hydrated.fallback_fonts_requested
-                    && d.fonts.iter().any(|p| !hydrate::is_fallback_font_path(p))
-            })
-            .map(|d| {
-                d.fonts
-                    .iter()
-                    .filter(|p| hydrate::is_fallback_font_path(p))
-                    .filter_map(|p| {
-                        Link::<SourcePanorama>::panorama_file(p)
-                            .ok()
-                            .and_then(|l| pack.key(l))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for key in pack.keys::<SourcePanorama>() {
-            if deferred_font_keys.contains(&key) {
-                continue;
-            }
-            push_key_mode(pack, assets, epoch, only_pending, key, &mut out);
-        }
-        for key in pack.keys::<SoundBank>() {
-            push_key_mode(pack, assets, epoch, only_pending, key, &mut out);
-        }
-        for &link in self
-            .hydrated
-            .hud_texture_links
-            .iter()
-            .chain(&self.hydrated.menu_texture_links)
-            .chain(self.hydrated.hud_image_links.values())
-            .chain(&self.hydrated.pending_ui_textures)
-        {
-            push_link_mode(pack, assets, epoch, only_pending, link, &mut out);
-        }
-
-        let in_match = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
-        let preparing_match = self.pending_transition.is_some();
-        let want_match_assets = in_match || preparing_match;
-        let target_map = self.target_match_map_id();
-
-        if let Some(desc) = desc {
-            if let Some(bank) = desc.sound_bank {
-                push_link_mode(pack, assets, epoch, only_pending, bank, &mut out);
-            }
-            // Dashboard hero cards need hero selection portraits; Selection adds minimap icons and
-            // ability icons; Match/Prepare adds full HUD art (minimap, shop items, world healthbars).
-            for h in &desc.hud_art.heroes {
-                if want_match_assets {
-                    for tex in [h.portrait, h.selection_portrait, h.minimap_icon]
-                        .into_iter()
-                        .flatten()
-                    {
-                        push_link_mode(pack, assets, epoch, only_pending, tex, &mut out);
-                    }
-                } else {
-                    if let Some(tex) = h.selection_portrait.or(h.portrait) {
-                        push_link_mode(pack, assets, epoch, only_pending, tex, &mut out);
-                    }
-                    if phase == Phase::Selecting
-                        && let Some(tex) = h.minimap_icon
-                    {
-                        push_link_mode(pack, assets, epoch, only_pending, tex, &mut out);
-                    }
-                }
-            }
-            if phase == Phase::Selecting || want_match_assets {
-                for icon in &desc.hud_art.abilities {
-                    push_link_mode(pack, assets, epoch, only_pending, icon.texture, &mut out);
-                }
-            }
-
-            // Request ONLY scene worlds and UI particles actually referenced by mounted UI screens
-            // (excludes unused worlds such as `ti2026_effigy_preview` / `spectate_background_default`).
-            if !self.hydrated.needed_scene_worlds.is_empty() {
-                for sw in &desc.scene_worlds {
-                    if self
-                        .hydrated
-                        .needed_scene_worlds
-                        .iter()
-                        .any(|n| n.eq_ignore_ascii_case(&sw.name))
-                    {
-                        push_link_mode(pack, assets, epoch, only_pending, sw.world, &mut out);
-                        for em in &sw.particles {
-                            push_link_mode(pack, assets, epoch, only_pending, em.set, &mut out);
-                        }
-                    }
-                }
-            }
-            if !self.hydrated.needed_ui_particles.is_empty() {
-                for p in &desc.ui_particles {
-                    if self
-                        .hydrated
-                        .needed_ui_particles
-                        .iter()
-                        .any(|n| n.eq_ignore_ascii_case(&p.path))
-                    {
-                        push_link_mode(pack, assets, epoch, only_pending, p.set, &mut out);
-                    }
-                }
-            }
-
-            let needed_templates = self.needed_template_names();
-            if want_match_assets {
-                for key in pack.keys::<SourceMap>() {
-                    push_key_mode(pack, assets, epoch, only_pending, key, &mut out);
-                }
-                let active_assets = hydrate::active_map_assets(Some(desc), target_map);
-                if let Some(minimap) = active_assets
-                    .as_ref()
-                    .and_then(|m| m.minimap)
-                    .or(desc.hud_art.minimap)
-                {
-                    push_link_mode(pack, assets, epoch, only_pending, minimap, &mut out);
-                }
-                for tex in [
-                    desc.hud_art.minimap_art.tower,
-                    desc.hud_art.minimap_art.barracks,
-                    desc.hud_art.minimap_art.ancient,
-                    desc.hud_art.minimap_art.building,
-                    desc.hud_art.minimap_art.ward_obs,
-                    desc.hud_art.minimap_art.ward_sentry,
-                    desc.hud_art.minimap_art.courier,
-                    desc.hud_art.minimap_art.rune,
-                    desc.hud_art.minimap_art.ping,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    push_link_mode(pack, assets, epoch, only_pending, tex, &mut out);
-                }
-                for path in [
-                    gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH,
-                    gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH,
-                    gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
-                    gemdota2_assets::dota_7029_constants::MAP_RULE_FOUNTAIN_ICON_PATH,
-                    gemdota2_assets::dota_7029_constants::MAP_RULE_TOWER_GUARD_ICON_PATH,
-                    gemdota2_assets::dota_7029_constants::MAP_RULE_BACKDOOR_ICON_PATH,
-                    gemdota2_assets::dota_7029_constants::MAP_RULE_FORTIFIED_ICON_PATH,
-                    gemdota2_assets::dota_7029_constants::MAP_RULE_OUTPOST_ICON_PATH,
-                    gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH,
-                ] {
-                    if let Ok(link) = Link::<Texture>::interface_texture(path) {
-                        push_link_mode(pack, assets, epoch, only_pending, link, &mut out);
-                    }
-                }
-                for icon in &desc.hud_art.items {
-                    push_link_mode(pack, assets, epoch, only_pending, icon.texture, &mut out);
-                }
-                if let Some(bg) = desc
-                    .default_portrait
-                    .as_ref()
-                    .and_then(|p| p.background.as_ref())
-                {
-                    push_link_mode(pack, assets, epoch, only_pending, bg.material, &mut out);
-                }
-                if let Some(world) = active_assets.as_ref().map(|m| m.world) {
-                    push_link_mode(pack, assets, epoch, only_pending, world, &mut out);
-                }
-                if let Some(flow) = active_assets.as_ref().and_then(|m| m.water_flow) {
-                    push_link_mode(pack, assets, epoch, only_pending, flow, &mut out);
-                }
-                for sel in &desc.selection_particles {
-                    push_link_mode(pack, assets, epoch, only_pending, sel.set, &mut out);
-                }
-                // Scoped ability particles: ONLY active/planned heroes' & observed units' abilities.
-                let (active_heroes, active_abilities) = self.active_heroes_and_abilities();
-                if !active_abilities.is_empty() {
-                    let active_ability_keys: BTreeSet<&'static str> = active_abilities
-                        .iter()
-                        .filter_map(|&ab| dotaoss_core::ability_def(ab).map(|d| d.key))
-                        .collect();
-                    for ab in &desc.ability_particles {
-                        if active_ability_keys.contains(ab.ability.as_str()) {
-                            push_link_mode(pack, assets, epoch, only_pending, ab.set, &mut out);
-                        }
-                    }
-                }
-                // Scoped unit auto-attack projectiles: ONLY planned/observed templates.
-                for meta in &desc.unit_combat_meta {
-                    if needed_templates.contains(meta.name.as_str())
-                        && let Some(set) = meta.projectile_set
-                    {
-                        push_link_mode(pack, assets, epoch, only_pending, set, &mut out);
-                    }
-                }
-                // Scoped combat SourceSound clips: ONLY reachable clips for active/planned heroes
-                // & abilities (0 combat sounds in Menu).
-                if let Some(compiled) = &self.hydrated.compiled_audio {
-                    let mut clip_ids = BTreeSet::new();
-                    for &hero in &active_heroes {
-                        if let Some(def) = dotaoss_core::hero_def(hero) {
-                            for ev_name in compiled.bindings.events_for_subject(def.key) {
-                                if let Some(ev_id) = compiled.catalog.event(ev_name) {
-                                    compiled.catalog.reachable_clips(ev_id, &mut clip_ids);
-                                }
-                            }
-                        }
-                    }
-                    for &ab in &active_abilities {
-                        if let Some(def) = dotaoss_core::ability_def(ab) {
-                            for ev_name in compiled.bindings.events_for_subject(def.key) {
-                                if let Some(ev_id) = compiled.catalog.event(ev_name) {
-                                    compiled.catalog.reachable_clips(ev_id, &mut clip_ids);
-                                }
-                            }
-                        }
-                    }
-                    for clip_id in clip_ids {
-                        let path = compiled.catalog.path(clip_id);
-                        if let Ok(link) = Link::<SourceSound>::sound(path)
-                            .or_else(|_| Link::<SourceSound>::sound_file(path))
-                        {
-                            push_link_mode(pack, assets, epoch, only_pending, link, &mut out);
-                        }
-                    }
-                }
-            }
-
-            // Runtime audio cues whose decoded clips are waiting in Soundtrack.
-            for path in self.audio.needed_clip_paths() {
-                if let Ok(link) = Link::<SourceSound>::sound(path)
-                    .or_else(|_| Link::<SourceSound>::sound_file(path))
-                {
-                    push_link_mode(pack, assets, epoch, only_pending, link, &mut out);
-                }
-            }
-
-            // On-demand Appearance closures strictly for observed/planned/inspected templates.
-            for name in needed_templates {
-                if let Ok(idx) = desc
-                    .appearances
-                    .binary_search_by(|b| b.name.as_str().cmp(name))
-                {
-                    push_link_mode(
-                        pack,
-                        assets,
-                        epoch,
-                        only_pending,
-                        desc.appearances[idx].appearance,
-                        &mut out,
-                    );
-                }
-            }
-        } else {
-            for key in pack.keys::<SourceMap>() {
-                push_key_mode(pack, assets, epoch, only_pending, key, &mut out);
-            }
-            for key in pack.keys::<World>() {
-                push_key_mode(pack, assets, epoch, only_pending, key, &mut out);
-            }
-            for key in pack.keys::<Appearance>() {
-                push_key_mode(pack, assets, epoch, only_pending, key, &mut out);
-            }
-        }
-        out
-    }
-
-    /// Deduplicated pending shard requests driven strictly by current phase, active UI,
-    /// active/pending match world, and observed/planned/inspected hero & unit templates.
-    /// Unpicked heroes' 3D shards, combat sounds in Menu, unused scene worlds, and deferred
-    /// fallback fonts remain untouched until needed.
-    #[must_use]
-    pub fn desired_shard_requests(&self) -> Vec<Request> {
-        let app = self.session.app();
-        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
-            return Vec::new();
-        };
-        if assets.census().pending == 0 {
-            return Vec::new();
-        }
-        let phase = app.phase();
         let mut lobby_hash = blake3::Hasher::new();
         for seat in app.lobby().seats {
             let raw = seat.hero.map_or(u16::MAX, |h| h.0);
             lobby_hash.update(&raw.to_le_bytes());
         }
-        let cache_key = ShardRequestCacheKey {
+        let mut audio_clips = self.audio.needed_clip_paths();
+        audio_clips.sort();
+        audio_clips.dedup();
+        let mut audio_hash = blake3::Hasher::new();
+        for path in &audio_clips {
+            audio_hash.update(path.as_bytes());
+            audio_hash.update(&[0]);
+        }
+        let key = plan::ShardPlanKey {
             pack_graph: pack.graph(),
-            residency_version: app.residency_version(),
+            epoch,
             phase,
             active_map_id: self.active_map_id,
             pending_map_id: self.pending_transition.as_ref().map(|p| p.cfg.map),
@@ -915,104 +626,84 @@ impl Client {
             has_descriptor: app.descriptor().is_some(),
             compiled_audio_ready: self.hydrated.compiled_audio.is_some(),
             fallback_fonts_requested: self.hydrated.fallback_fonts_requested,
-            audio_needed_count: self.audio.needed_clip_paths().len(),
+            audio_needed_digest: *audio_hash.finalize().as_bytes(),
+            menu_dashboard_mounted: self.menu.has_dashboard(),
         };
-        if let Some((cached_key, cached_reqs)) = self.shard_request_cache.borrow().as_ref()
-            && *cached_key == cache_key
+        if let Some((cached_key, cached_plan)) = self.shard_plan_cache.borrow().as_ref()
+            && *cached_key == key
         {
-            return cached_reqs.clone();
+            return Some(cached_plan.clone());
         }
-
-        let reqs: Vec<Request> = self.collect_desired_shards(true).into_values().collect();
-        *self.shard_request_cache.borrow_mut() = Some((cache_key, reqs.clone()));
-        reqs
+        let (active_heroes, active_abilities) = self.active_heroes_and_abilities();
+        let needed_templates = self.needed_template_names();
+        let built = plan::build_shard_plan(&plan::PlanInputs {
+            pack,
+            epoch,
+            desc: app.descriptor(),
+            phase,
+            target_map: self.target_match_map_id(),
+            preparing_match: self.pending_transition.is_some(),
+            hydrated: &self.hydrated,
+            active_heroes: &active_heroes,
+            active_abilities: &active_abilities,
+            needed_templates: &needed_templates,
+            audio_needed_clips: &audio_clips,
+            menu_dashboard_mounted: self.menu.has_dashboard(),
+        });
+        *self.shard_plan_cache.borrow_mut() = Some((key, built.clone()));
+        Some(built)
     }
 
-    fn desired_shard_progress(&self) -> (u32, u32) {
+    fn is_blocking_shard(&self, request: Request) -> bool {
+        self.cached_shard_plan()
+            .is_some_and(|p| p.contains_blocking_ordinal(request.ordinal()))
+    }
+
+    /// Deduplicated pending `Blocking` shard requests driven strictly by current phase, active UI,
+    /// active/pending match world, and planned/observed hero & unit templates.
+    #[must_use]
+    pub fn desired_shard_requests(&self) -> Vec<Request> {
+        let app = self.session.app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return Vec::new();
+        };
+        if assets.census().pending == 0 {
+            return Vec::new();
+        }
+        self.cached_shard_plan()
+            .map_or_else(Vec::new, |p| p.pending_blocking(pack, assets))
+    }
+
+    /// Deduplicated pending `(blocking, prefetch)` shard requests so native and web hosts can
+    /// schedule critical-path shards at `Priority::Blocking` and upcoming screens (Hero Pick art,
+    /// match plan during Hero Pick) at `Priority::Prefetch` (P0-2).
+    #[must_use]
+    pub fn desired_shard_requests_prioritized(&self) -> (Vec<Request>, Vec<Request>) {
+        let app = self.session.app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return (Vec::new(), Vec::new());
+        };
+        if assets.census().pending == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        self.cached_shard_plan().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |p| {
+                (
+                    p.pending_blocking(pack, assets),
+                    p.pending_prefetch(pack, assets),
+                )
+            },
+        )
+    }
+
+    pub(crate) fn desired_shard_progress(&self) -> (u32, u32) {
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return (0, 0);
         };
-        let all = self.collect_desired_shards(false);
-        let total = all.len() as u32;
-        if assets.census().pending == 0 {
-            return (total, total);
-        }
-        let pending = all
-            .values()
-            .filter(|&&req| assets.is_request_pending(pack, req))
-            .count() as u32;
-        (total.saturating_sub(pending), total)
-    }
-
-    /// Current atomic transition barrier state (Menu -> Demo/Practice).
-    #[must_use]
-    pub fn transition_state(&self) -> TransitionState {
-        if let Some(pending) = &self.pending_transition {
-            let (ready, total) = self.desired_shard_progress();
-            let total_with_gpu = if self.gpu_upload_barrier && !pending.gpu_ready {
-                total.saturating_add(1)
-            } else {
-                total
-            };
-            TransitionState::Waiting {
-                since: pending.since,
-                ready,
-                total: total_with_gpu,
-            }
-        } else if self.transition_committed {
-            TransitionState::Committed
-        } else {
-            TransitionState::Idle
-        }
-    }
-
-    /// Whether the active target screen (Boot+Menu or active Match) has 100% of its closed asset
-    /// plan resolved and hydrated.
-    #[must_use]
-    pub fn screen_ready(&self) -> ScreenReadiness {
-        if let Some(pending) = &self.pending_transition {
-            let (ready, total) = self.desired_shard_progress();
-            let total_with_gpu = if self.gpu_upload_barrier && !pending.gpu_ready {
-                total.saturating_add(1)
-            } else {
-                total.max(ready.saturating_add(1))
-            };
-            return ScreenReadiness::Loading {
-                ready,
-                total: total_with_gpu,
-            };
-        }
-        let app = self.session.app();
-        if app.pack().is_none() {
-            return ScreenReadiness::Ready;
-        }
-        let (ready, total) = self.desired_shard_progress();
-        if ready < total {
-            return ScreenReadiness::Loading { ready, total };
-        }
-        let phase = app.phase();
-        let ui_ready = if self.menu.shows_dashboard(phase) {
-            self.menu.has_dashboard() || self.hydrated.dashboard_hydrated
-        } else if phase == Phase::Selecting {
-            self.menu.has_selection() || self.hydrated.selection_hydrated
-        } else if matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_)) {
-            self.hud.is_mounted() || self.hydrated.hud_hydrated || self.hydrated.hud_failed
-        } else {
-            true
-        };
-        if !ui_ready {
-            return ScreenReadiness::Loading {
-                ready,
-                total: total.saturating_add(1),
-            };
-        }
-        ScreenReadiness::Ready
-    }
-
-    #[must_use]
-    pub fn is_screen_ready(&self) -> bool {
-        self.screen_ready().is_ready()
+        self.cached_shard_plan()
+            .map_or((0, 0), |p| p.blocking_progress(pack, assets))
     }
 
     #[must_use]
@@ -1023,41 +714,6 @@ impl Client {
     #[must_use]
     pub fn has_hud_mounted(&self) -> bool {
         self.hud.is_mounted()
-    }
-
-    /// Effective match map targeted by either a pending local-match transition or the active match
-    /// (`None` while idle in Menu).
-    #[must_use]
-    pub fn target_match_map_id(&self) -> Option<dotaoss_proto::MapId> {
-        self.pending_transition
-            .as_ref()
-            .map(|p| p.cfg.map)
-            .or(self.active_map_id)
-    }
-
-    /// Pending transition target map & shard readiness for `Presenter` chunked GPU admission.
-    #[must_use]
-    pub fn pending_transition_target(&self) -> Option<PendingTransitionTarget> {
-        let pending = self.pending_transition.as_ref()?;
-        Some(PendingTransitionTarget {
-            map_id: pending.cfg.map,
-            shards_ready: self.desired_shard_requests().is_empty(),
-        })
-    }
-
-    /// Enable or disable the GPU upload readiness gate on pending transitions (enabled by
-    /// `Presenter` once a live GPU scene is active so target maps upload in bounded frame slices).
-    pub fn set_gpu_upload_barrier(&mut self, enabled: bool) {
-        self.gpu_upload_barrier = enabled;
-    }
-
-    /// Notify `Client` that chunked GPU staging for the pending transition target has completed,
-    /// committing the transition atomically if all shards and CPU stages are also ready.
-    pub fn mark_transition_gpu_ready(&mut self, at: Instant) -> Result<bool, ClientError> {
-        if let Some(pending) = &mut self.pending_transition {
-            pending.gpu_ready = true;
-        }
-        self.try_commit_pending_transition(at)
     }
 
     /// Diagnostic snapshot of mounted subsystems (world, terrain, actors, HUD, audio, particles).
@@ -1120,20 +776,20 @@ impl Client {
     }
 
     /// Hydrate keys, terrain, active Panorama screens, audio, and particles from newly-ready pack
-    /// shards, and commit any prepared local-match transition once 100% ready.
+    /// shards, and commit any prepared local-match transition when no GPU barrier is active.
     pub fn hydrate_pack(&mut self, at: Instant) {
         self.hydrate_pack_inner(at);
-        if self.try_commit_pending_transition(at).is_err() {
+        if !self.gpu_upload_barrier && self.try_commit_pending_transition(at, true).is_err() {
             self.input_errors = self.input_errors.saturating_add(1);
         }
     }
 
-    fn hydrate_pack_inner(&mut self, at: Instant) {
+    pub(crate) fn hydrate_pack_inner(&mut self, at: Instant) {
         self.last_at = at;
         let phase = self.phase();
         let in_match = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
-        let preparing_ready =
-            self.pending_transition.is_some() && self.desired_shard_requests().is_empty();
+        let blocking_shards_resolved = self.desired_shard_requests().is_empty();
+        let preparing_ready = self.pending_transition.is_some() && blocking_shards_resolved;
         let hydrate_map = self.target_match_map_id();
         if let Some(target_map) = hydrate_map
             && self
@@ -1143,9 +799,15 @@ impl Client {
             self.reset_map_bound_hydration();
         }
 
+        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live (P1-8).
+        let idle_premount_settings = self.menu_idle_frames >= 3
+            && self.menu.has_dashboard()
+            && self.pending_transition.is_none()
+            && blocking_shards_resolved;
         let want_settings = self.settings_requested
             || self.menu.settings_open()
-            || self.menu.settings_needs_remount();
+            || self.menu.settings_needs_remount()
+            || idle_premount_settings;
         let want_hud = in_match || preparing_ready;
         let want_selection = phase == Phase::Selecting;
         let want_dashboard = self.menu.shows_dashboard(phase);
@@ -1178,16 +840,24 @@ impl Client {
         let need_hud = want_hud
             && !self.hydrated.hud_hydrated
             && !self.hydrated.hud_failed
-            && !self.hud.is_mounted();
-        let need_world_overlay = want_hud && !self.world_overlay.is_mounted();
-        let need_dashboard =
-            want_dashboard && !self.hydrated.dashboard_hydrated && !self.menu.has_dashboard();
+            && !self.hud.is_mounted()
+            && self.hydrated.hud_attempt_version != Some(version);
+        let need_world_overlay = want_hud
+            && !self.world_overlay.is_mounted()
+            && self.hydrated.world_bars_attempt_version != Some(version);
+        let need_dashboard = want_dashboard
+            && !self.hydrated.dashboard_hydrated
+            && !self.menu.has_dashboard()
+            && self.hydrated.dashboard_attempt_version != Some(version);
         let need_settings = want_settings
-            && (!self.hydrated.settings_hydrated
-                || !self.menu.has_settings()
-                || self.menu.settings_needs_remount());
-        let need_selection =
-            want_selection && !self.hydrated.selection_hydrated && !self.menu.has_selection();
+            && ((!self.hydrated.settings_hydrated && !self.menu.has_settings())
+                || self.menu.settings_needs_remount())
+            && (self.menu.settings_needs_remount()
+                || self.hydrated.settings_attempt_version != Some(version));
+        let need_selection = want_selection
+            && !self.hydrated.selection_hydrated
+            && !self.menu.has_selection()
+            && self.hydrated.selection_attempt_version != Some(version);
         let need_compiled_audio = !self.hydrated.compiled_audio_attempted;
         let need_soundtrack = !self.hydrated.audio_hydrated
             && self.audio.soundtrack.is_none()
@@ -1196,9 +866,16 @@ impl Client {
             && (!self.hydrated.particles_hydrated
                 || self.hydrated.compiled_fx_rev != fx_rev
                 || self.hydrated.last_residency_version != version);
+        let need_minimap_swap =
+            self.hud.is_mounted() && hydrate_map.is_some_and(|m| self.loaded_hud_map_id != Some(m));
+        let need_terrain = !self.custom_terrain
+            && !self.hydrated.terrain_failed
+            && (!self.hydrated.terrain_hydrated
+                || hydrate_map.is_some_and(|m| self.loaded_terrain_map_id != Some(m)));
         let all_hydrated = (self.hydrated.keys_hydrated || self.hydrated.keys_failed)
-            && (self.hydrated.terrain_hydrated || self.hydrated.terrain_failed)
+            && !need_terrain
             && !need_hud
+            && !need_minimap_swap
             && !need_world_overlay
             && !need_dashboard
             && !need_settings
@@ -1235,8 +912,7 @@ impl Client {
         }
 
         // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
-        if !self.hydrated.terrain_hydrated && !self.hydrated.terrain_failed && !self.custom_terrain
-        {
+        if need_terrain {
             if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc, hydrate_map) {
                 self.camera.set_map_frame(frame);
             }
@@ -1247,11 +923,8 @@ impl Client {
                         self.effects.set_terrain(&self.terrain);
                         self.camera.reset_height();
                         self.hydrated.terrain_hydrated = true;
-                        if let Some(m) = hydrate_map
-                            .or_else(|| desc.map(|d| dotaoss_proto::MapId(d.primary_map_id)))
-                        {
-                            self.loaded_hud_map_id = Some(m);
-                        }
+                        self.loaded_terrain_map_id = hydrate_map
+                            .or_else(|| desc.map(|d| dotaoss_proto::MapId(d.primary_map_id)));
                     }
                     Err(_) => {
                         self.hydrated.errors.terrain =
@@ -1261,6 +934,8 @@ impl Client {
                 }
             } else if hydrate::ready_world(pack, assets, desc, hydrate_map).is_some() {
                 self.hydrated.terrain_hydrated = true;
+                self.loaded_terrain_map_id =
+                    hydrate_map.or_else(|| desc.map(|d| dotaoss_proto::MapId(d.primary_map_id)));
             }
         }
 
@@ -1274,17 +949,25 @@ impl Client {
                 match hydrate::resolve_panorama_shared(&mut self.hydrated, pack, assets, desc) {
                     Some(Ok(shared)) => Some(shared),
                     Some(Err(local_errors)) => {
+                        self.hydrated.errors.merge(local_errors);
                         if need_hud {
-                            self.hydrated.errors.merge(local_errors);
                             if local_errors.total() > 0 {
                                 self.hydrated.hud_failed = true;
-                            } else if assets.census().pending == 0 {
+                            } else if blocking_shards_resolved {
                                 self.hydrated.hud_hydrated = true;
                             }
                         }
-                        if assets.census().pending == 0 {
+                        // Plan-local terminality: once all blocking plan shards are resolved,
+                        // a PanoramaShared failure is terminal and surfaces an explicit error (P0-1).
+                        if blocking_shards_resolved {
                             if need_dashboard {
                                 self.hydrated.dashboard_hydrated = true;
+                                if self.boot_error.is_none() {
+                                    let msg = "Failed to initialize stock Panorama UI resources"
+                                        .to_owned();
+                                    self.boot_error = Some(msg.clone());
+                                    self.menu.report_connection_error(msg);
+                                }
                             }
                             if need_settings {
                                 self.hydrated.settings_hydrated = true;
@@ -1338,6 +1021,23 @@ impl Client {
             panorama_shared
         };
 
+        let drain_pending_ui =
+            |shared: &hydrate::PanoramaShared, hydrated: &mut hydrate::Hydrated| -> bool {
+                let mut added = false;
+                for link in shared.take_pending_textures() {
+                    if pack
+                        .key(link)
+                        .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+                    {
+                        added |= hydrated.pending_ui_textures.insert(link);
+                    }
+                }
+                if added {
+                    hydrated.bump_hud_links_rev();
+                }
+                added
+            };
+
         if need_hud
             && let Some(desc) = desc
             && let Some(shared) = &panorama_shared
@@ -1378,6 +1078,7 @@ impl Client {
                     if let Some((_, surface)) = &mut self.hud.hud {
                         surface.texture_links = self.hydrated.hud_texture_links.clone();
                         surface.texture_regions = texture_regions;
+                        surface.regions = regions;
                     }
                     self.hydrated.hud_hydrated = true;
                     if let Some(m) = hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
@@ -1390,45 +1091,96 @@ impl Client {
                         self.hydrated.errors.hud_layout.saturating_add(1);
                     self.hydrated.hud_failed = true;
                 }
-            } else if self.hydrated.errors.total() > before_errors {
-                self.hydrated.hud_failed = true;
-            } else if assets.census().pending == 0 {
-                self.hydrated.hud_hydrated = true;
+            } else {
+                let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                if self.hydrated.errors.total() > before_errors {
+                    self.hydrated.hud_failed = true;
+                } else if !newly_pending && blocking_shards_resolved {
+                    self.hydrated.hud_hydrated = true;
+                } else {
+                    self.hydrated.hud_attempt_version = Some(version);
+                }
             }
         }
-        if need_world_overlay
+        if self.hud.is_mounted()
             && let Some(desc) = desc
-            && let Some(shared) = &panorama_shared
-            && let Some(Some(built)) =
-                hydrate::build_world_bars_with_shared(pack, assets, desc, shared, self.viewport, at)
+            && let Some(target_map) =
+                hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
+            && self.loaded_hud_map_id != Some(target_map)
+            && let Some((minimap, map_bounds)) = hydrate::resolve_map_minimap(
+                pack,
+                assets,
+                desc,
+                Some(target_map),
+                &mut self.hydrated.hud_texture_links,
+            )
         {
-            self.hydrated
-                .hud_image_links
-                .extend(built.image_links.clone());
-            self.hydrated.bump_hud_links_rev();
             let (texture_regions, regions) = hydrate::register_overlay_textures(
                 &mut self.overlay_pages,
                 pack,
                 assets,
-                &built.texture_links,
-                &built.image_links,
+                &self.hydrated.hud_texture_links,
+                &self.hydrated.hud_image_links,
             );
-            if self
-                .world_overlay
-                .mount(
-                    built.bars,
-                    world_overlay::WorldOverlayArt {
-                        hero_icons: built.hero_icons,
-                        tick_sheet: built.tick_sheet,
-                        tower_sprites: built.tower_sprites,
-                    },
-                    built.texture_links,
-                    texture_regions,
-                    regions,
-                )
-                .is_err()
-            {
+            self.hydrated.bump_hud_links_rev();
+            if let Some((match_hud, surface)) = &mut self.hud.hud {
+                match_hud.set_minimap(minimap, map_bounds);
+                surface.texture_links = self.hydrated.hud_texture_links.clone();
+                surface.texture_regions = texture_regions;
+                surface.regions = regions;
+            }
+            if self.hud.invalidate().is_err() {
                 self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
+            }
+            self.loaded_hud_map_id = Some(target_map);
+            hud_mounted = true;
+        }
+        if need_world_overlay
+            && let Some(desc) = desc
+            && let Some(shared) = &panorama_shared
+        {
+            match hydrate::build_world_bars_with_shared(
+                pack,
+                assets,
+                desc,
+                shared,
+                self.viewport,
+                at,
+            ) {
+                Some(Some(built)) => {
+                    self.hydrated
+                        .hud_image_links
+                        .extend(built.image_links.clone());
+                    self.hydrated.bump_hud_links_rev();
+                    let (texture_regions, regions) = hydrate::register_overlay_textures(
+                        &mut self.overlay_pages,
+                        pack,
+                        assets,
+                        &built.texture_links,
+                        &built.image_links,
+                    );
+                    if self
+                        .world_overlay
+                        .mount(
+                            built.bars,
+                            world_overlay::WorldOverlayArt {
+                                hero_icons: built.hero_icons,
+                                tick_sheet: built.tick_sheet,
+                                tower_sprites: built.tower_sprites,
+                            },
+                            built.texture_links,
+                            texture_regions,
+                            regions,
+                        )
+                        .is_err()
+                    {
+                        self.hydrated.errors.hud_layout =
+                            self.hydrated.errors.hud_layout.saturating_add(1);
+                    }
+                }
+                _ => {
+                    self.hydrated.world_bars_attempt_version = Some(version);
+                }
             }
         }
 
@@ -1490,10 +1242,21 @@ impl Client {
                         }
                         self.hydrated.dashboard_hydrated = true;
                     }
-                    Some(None) if assets.census().pending == 0 => {
-                        self.hydrated.dashboard_hydrated = true;
+                    Some(None) => {
+                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                        if !newly_pending && blocking_shards_resolved {
+                            self.hydrated.dashboard_hydrated = true;
+                            let msg = "Failed to mount stock Dashboard UI from pack".to_owned();
+                            self.boot_error = Some(msg.clone());
+                            self.menu.report_connection_error(msg);
+                        } else {
+                            self.hydrated.dashboard_attempt_version = Some(version);
+                        }
                     }
-                    Some(None) | None => {}
+                    None => {
+                        let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        self.hydrated.dashboard_attempt_version = Some(version);
+                    }
                 }
             }
             if need_settings {
@@ -1551,10 +1314,18 @@ impl Client {
                         }
                         self.hydrated.settings_hydrated = true;
                     }
-                    Some(None) if assets.census().pending == 0 => {
-                        self.hydrated.settings_hydrated = true;
+                    Some(None) => {
+                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                        if !newly_pending && blocking_shards_resolved {
+                            self.hydrated.settings_hydrated = true;
+                        } else {
+                            self.hydrated.settings_attempt_version = Some(version);
+                        }
                     }
-                    Some(None) | None => {}
+                    None => {
+                        let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        self.hydrated.settings_attempt_version = Some(version);
+                    }
                 }
             }
             if need_selection {
@@ -1602,10 +1373,18 @@ impl Client {
                         }
                         self.hydrated.selection_hydrated = true;
                     }
-                    Some(None) if assets.census().pending == 0 => {
-                        self.hydrated.selection_hydrated = true;
+                    Some(None) => {
+                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                        if !newly_pending && blocking_shards_resolved {
+                            self.hydrated.selection_hydrated = true;
+                        } else {
+                            self.hydrated.selection_attempt_version = Some(version);
+                        }
                     }
-                    Some(None) | None => {}
+                    None => {
+                        let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        self.hydrated.selection_attempt_version = Some(version);
+                    }
                 }
             }
             if menu_regions_updated && self.hud.is_mounted() {
@@ -1641,19 +1420,13 @@ impl Client {
         let mut particles_changed = false;
         if need_fx && let Some(desc) = desc {
             let before_tex = self.hydrated.particle_textures.len();
-            let needed_templates_owned: Vec<String> = self
-                .needed_template_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+            let needed_templates_owned = self.needed_template_names();
             let needed_templates: BTreeSet<&str> =
                 needed_templates_owned.iter().map(String::as_str).collect();
-            let cache_ref = self.hydrated.shared_cache.as_deref();
             let saw_pending = self.effects.hydrate_scoped(
                 pack,
                 assets,
                 desc,
-                cache_ref,
                 effects::EffectHydrationScope {
                     abilities: Some(&active_abilities),
                     units: Some(&needed_templates),
@@ -1662,7 +1435,7 @@ impl Client {
             );
             if !saw_pending {
                 self.hydrated.compiled_fx_rev = fx_rev;
-                if assets.census().pending == 0 {
+                if blocking_shards_resolved {
                     self.hydrated.particles_hydrated = true;
                 }
             }
@@ -1690,7 +1463,7 @@ impl Client {
                     let world_epoch = snap.frame.as_ref().map(|f| f.header().epoch);
                     let (audio_view, seed, _) = audio::audio_identity(perspective, seat, match_id);
                     let mut audio_epoch = self.audio.next_epoch(world_epoch.unwrap_or(0));
-                    if let Some((routing, media, mut track)) = hydrate::instantiate_soundtrack(
+                    if let Some((routing, media, mut track)) = hydrate::instantiate_audio(
                         &compiled,
                         hydrate::AudioInit {
                             rate,
@@ -1807,13 +1580,17 @@ impl Client {
     }
 
     fn check_missing_glyphs(&mut self) {
-        if !self.hydrated.fallback_fonts_requested
-            && (self.menu.has_missing_glyphs()
-                || self.hud.has_missing_glyphs()
-                || self.world_overlay.has_missing_glyphs())
+        if self.hydrated.fallback_fonts_requested
+            || self.last_glyph_check_rev == self.scene_revision
+        {
+            return;
+        }
+        self.last_glyph_check_rev = self.scene_revision;
+        if self.menu.has_missing_glyphs()
+            || self.hud.has_missing_glyphs()
+            || self.world_overlay.has_missing_glyphs()
         {
             self.hydrated.fallback_fonts_requested = true;
-            *self.shard_request_cache.borrow_mut() = None;
         }
     }
 
@@ -1918,7 +1695,53 @@ impl Client {
     #[must_use]
     pub fn active_ui(&self) -> Option<&gemdota2_ui::Ui> {
         let phase = self.phase();
-        self.menu.active_ui(phase).or_else(|| self.hud.ui())
+        if let Some(ui) = self.menu.active_ui(phase) {
+            return Some(ui);
+        }
+        if matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_))
+            && self.holding_live_match_surface()
+        {
+            return self.held_menu_ui();
+        }
+        if phase == Phase::Selecting {
+            return self.held_menu_ui();
+        }
+        self.hud.ui()
+    }
+
+    #[must_use]
+    pub fn is_presenting_match_hud(&self) -> bool {
+        matches!(
+            self.last_active_surface,
+            ActiveSurface::Hud | ActiveSurface::ModalOverHud
+        )
+    }
+
+    #[must_use]
+    pub fn holding_live_match_surface(&self) -> bool {
+        matches!(
+            self.last_ready_surface,
+            ActiveSurface::Dashboard
+                | ActiveSurface::ModalOverDashboard
+                | ActiveSurface::Selection
+                | ActiveSurface::ModalOverSelection
+        ) && (!self.hud.is_mounted() || (self.gpu_upload_barrier && !self.live_match_gpu_ready))
+    }
+
+    fn held_menu_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        match self.last_ready_surface {
+            ActiveSurface::Selection | ActiveSurface::ModalOverSelection => self
+                .menu
+                .selection_ui()
+                .or_else(|| self.menu.dashboard_ui()),
+            ActiveSurface::Dashboard | ActiveSurface::ModalOverDashboard => {
+                self.menu.dashboard_ui()
+            }
+            _ => self
+                .menu
+                .dashboard_ui()
+                .or_else(|| self.menu.selection_ui()),
+        }
     }
 
     /// Underlying base UI behind an open modal overlay (Dashboard, SelectionScreen, or MatchHud).
@@ -1995,159 +1818,33 @@ impl Client {
     }
 
     #[must_use]
-    fn pack_supports_map(&self, map: dotaoss_proto::MapId) -> bool {
+    pub(crate) fn pack_supports_map(&self, map: dotaoss_proto::MapId) -> bool {
         self.session
             .app()
             .descriptor()
             .is_none_or(|d| d.maps.is_empty() || d.has_map(map.0))
     }
 
-    /// Launch an embedded in-process Hero Demo match for `hero` feeding the exact same
-    /// `ServerMsg -> Session -> ClientApp` pipeline (native + browser `wasm32`, zero external server).
-    pub fn launch_demo(
-        &mut self,
-        at: Instant,
-        hero: dotaoss_proto::HeroId,
-    ) -> Result<(), ClientError> {
-        let map = if self.pack_supports_map(dotaoss_core::DEMO_ID) {
-            dotaoss_core::DEMO_ID
-        } else {
-            dotaoss_core::DOTA_ID
-        };
-        let cfg = gemdota2_feed::LocalConfig::hero_demo(map, hero, self.menu.player_name());
-        self.launch_local(at, cfg)
-    }
-
-    /// Launch an embedded in-process solo local practice match on `dota`.
-    pub fn launch_practice(
-        &mut self,
-        at: Instant,
-        hero: dotaoss_proto::HeroId,
-    ) -> Result<(), ClientError> {
-        if !self.pack_supports_map(dotaoss_core::DOTA_ID) {
-            return Err(ClientError::MissingMap(dotaoss_core::DOTA_ID));
-        }
-        let cfg = gemdota2_feed::LocalConfig::practice(hero, self.menu.player_name());
-        self.launch_local(at, cfg)
-    }
-
-    fn launch_local(
-        &mut self,
-        at: Instant,
-        cfg: gemdota2_feed::LocalConfig,
-    ) -> Result<(), ClientError> {
-        let map = cfg.map;
-        let hero = cfg.hero;
-        if !self.pack_supports_map(map) {
-            return Err(ClientError::MissingMap(map));
-        }
-        if self.session.app().pack().is_none() {
-            return self.commit_local_match(at, cfg);
-        }
-        let planned_templates =
-            collect_local_match_plan(map, hero, self.session.app().descriptor());
-        self.pending_transition = Some(PendingLocalMatch {
-            cfg,
-            since: at,
-            planned_templates,
-            gpu_ready: !self.gpu_upload_barrier,
-        });
-        self.transition_committed = false;
-        *self.shard_request_cache.borrow_mut() = None;
-        let _ = self.try_commit_pending_transition(at)?;
-        Ok(())
-    }
-
-    fn try_commit_pending_transition(&mut self, at: Instant) -> Result<bool, ClientError> {
-        if self.pending_transition.is_none() {
-            return Ok(false);
-        }
-        if !self.desired_shard_requests().is_empty() {
-            return Ok(false);
-        }
-        // Pre-hydrate target map terrain, MatchHud, WorldBars, scoped FX, and CompiledAudio
-        // off-screen while keeping the previous screen live.
-        self.hydrate_pack_inner(at);
-        // Re-check because decoding `SoundBank` or mounting `MatchHud` may have revealed
-        // additional required shards (`SourceSound` clips or CSS stock textures).
-        if !self.desired_shard_requests().is_empty() {
-            return Ok(false);
-        }
-        let gpu_ready = self
-            .pending_transition
-            .as_ref()
-            .is_some_and(|p| !self.gpu_upload_barrier || p.gpu_ready);
-        if !gpu_ready {
-            return Ok(false);
-        }
-        let Some(pending) = self.pending_transition.take() else {
-            return Ok(false);
-        };
-        for name in pending.planned_templates {
-            if self.requested_templates.insert(name) {
-                self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
-            }
-        }
-        self.commit_local_match(at, pending.cfg)?;
-        Ok(true)
-    }
-
-    fn commit_local_match(
-        &mut self,
-        at: Instant,
-        cfg: gemdota2_feed::LocalConfig,
-    ) -> Result<(), ClientError> {
-        let map = cfg.map;
-        let hero = cfg.hero;
-        {
-            let audio = &mut self.audio;
-            let effects = &mut self.effects;
-            let terrain = &self.terrain;
-            self.session.start_local(cfg, at, |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
-        }
-        self.reset_session_state(at, false);
-        self.last_epoch = None;
-        self.initial_camera_framed = false;
-        self.cast.reset();
-        self.set_active_map(Some(map));
-        if self.requested_heroes.insert(hero) {
-            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
-        }
-        if let Some(def) = dotaoss_core::hero_def(hero)
-            && self.requested_templates.insert(def.key.to_owned())
-        {
-            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
-        }
-        self.hydrated.audio_hydrated = false;
-        self.transition_committed = true;
-        *self.shard_request_cache.borrow_mut() = None;
-        self.hydrate_pack_inner(at);
-        self.update_audio_listener(at);
-        self.bump_scene_revision();
-        Ok(())
-    }
-
     fn reset_map_bound_hydration(&mut self) {
         self.hydrated.terrain_failed = false;
         self.hydrated.hud_failed = false;
+        self.hydrated.hud_attempt_version = None;
+        self.hydrated.world_bars_attempt_version = None;
         if !self.custom_terrain && self.hydrated.terrain_hydrated {
             self.terrain = TerrainGrid::default();
             self.effects.set_terrain(&self.terrain);
             self.camera.reset_height();
             self.hydrated.terrain_hydrated = false;
         }
-        if self.hydrated.hud_hydrated || self.hud.is_mounted() {
-            self.hud.clear();
-            self.hydrated.hud_hydrated = false;
-        }
+        // Keep an already-mounted `MatchHud` alive across map switches (`Demo` <-> `Practice`)
+        // and swap only its minimap + spatial bounds in place on `hydrate_pack_inner` (P1-4, P1-8).
         self.loaded_hud_map_id = None;
+        self.loaded_terrain_map_id = None;
         self.fog.invalidate();
         self.bump_scene_revision();
     }
 
-    fn set_active_map(&mut self, map: Option<dotaoss_proto::MapId>) {
+    pub(crate) fn set_active_map(&mut self, map: Option<dotaoss_proto::MapId>) {
         if self.active_map_id == map {
             return;
         }
@@ -2231,12 +1928,15 @@ impl Client {
     pub fn reset_network(&mut self, at: Instant) {
         self.session.reset_network();
         self.reset_session_state(at, false);
+        self.hud.reset_match_state();
+        self.clear_requested_templates();
         self.pending_transition = None;
         self.transition_committed = false;
+        self.live_match_gpu_ready = false;
         self.last_epoch = None;
         self.initial_camera_framed = false;
         self.set_active_map(None);
-        *self.shard_request_cache.borrow_mut() = None;
+        self.invalidate_shard_plan_cache();
     }
 
     /// Record an unexpected host transport close (EOF/drop) so the UI enters `Phase::Disconnected`
@@ -2272,12 +1972,17 @@ impl Client {
                 return Err(err.into());
             }
         };
+        self.install_recording_session(at, session);
+        Ok(())
+    }
+
+    /// Install an already-parsed `Match::recording` session decoded off the event thread (P1-3).
+    pub fn install_recording_session(&mut self, at: Instant, session: Match) {
         self.session = session;
         self.last_epoch = None;
         self.initial_camera_framed = false;
         self.active_map_id = None;
         self.reset_session_state(at, true);
-        Ok(())
     }
 
     pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
@@ -2304,7 +2009,7 @@ impl Client {
     pub fn open_settings(&mut self, open: bool) {
         self.settings_requested = open;
         if open && (!self.menu.has_settings() || self.menu.settings_needs_remount()) {
-            self.hydrate_pack(self.last_at);
+            self.hydrate_pack_inner(self.last_at);
         }
         self.menu.open_settings(open);
         if self.menu.settings_open()
@@ -3281,7 +2986,9 @@ impl Client {
             match outcome {
                 menu::DashboardOutcome::None => {}
                 menu::DashboardOutcome::OpenSettings => {
-                    self.open_settings(true);
+                    if !self.menu.settings_open() {
+                        self.open_settings(true);
+                    }
                 }
                 menu::DashboardOutcome::ReturnToGame => {
                     self.menu.set_dashboard_over_match(false);
@@ -3630,32 +3337,6 @@ impl Client {
         }
     }
 
-    fn collect_observed_entities(&mut self, at: Instant) {
-        let snap = self.session.snapshot(at);
-        let Some(frame) = &snap.frame else {
-            return;
-        };
-        let mut changed = false;
-        for unit in frame.units() {
-            let obs = unit.observation();
-            if let Some(key) = obs.template.and_then(|t| t.key()) {
-                changed |= self.requested_templates.insert(key.to_owned());
-            }
-            if let Some(hero) = obs.hero {
-                changed |= self.requested_heroes.insert(hero);
-                if let Some(def) = dotaoss_core::hero_def(hero) {
-                    changed |= self.requested_templates.insert(def.key.to_owned());
-                }
-            }
-            for ab in &obs.abilities {
-                changed |= self.requested_abilities.insert(ab.id);
-            }
-        }
-        if changed {
-            self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
-        }
-    }
-
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         self.flush_pending_scrub_seek(at)?;
@@ -3663,9 +3344,19 @@ impl Client {
         if observed_map.is_some() && observed_map != self.active_map_id {
             self.set_active_map(observed_map);
         }
-        self.collect_observed_entities(at);
+        if self.phase() == Phase::Offline
+            && self.menu.has_dashboard()
+            && self.pending_transition.is_none()
+            && self.desired_shard_requests().is_empty()
+        {
+            self.menu_idle_frames = self.menu_idle_frames.saturating_add(1);
+        } else {
+            self.menu_idle_frames = 0;
+        }
         self.hydrate_pack_inner(at);
-        let _ = self.try_commit_pending_transition(at)?;
+        if !self.gpu_upload_barrier {
+            let _ = self.try_commit_pending_transition(at, true)?;
+        }
         self.update_audio_listener(at);
         if self.audio.soundtrack.is_some() && self.audio.world_epoch.is_none() {
             self.sync_epoch_and_audio(at)?;
@@ -3690,18 +3381,26 @@ impl Client {
     /// Returns `Ok(None)` when a seekable timeline has not yet produced a displayed frame.
     pub fn sync_scene_state(&mut self, at: Instant) -> Result<Option<FrameHeader>, ClientError> {
         let mut revision_bumped = false;
+        let mut templates_changed = false;
         let cut = {
             let snap = self.session.snapshot(at);
             if snap.frame.is_none() && snap.authority.seek.is_some() {
                 return Ok(None);
             }
-            let app = self.session.app();
             if let Some(frame) = &snap.frame {
                 let mut changed = false;
                 for unit in frame.units() {
                     let obs = unit.observation();
-                    if let Some(key) = obs.template.and_then(|t| t.key()) {
-                        changed |= self.requested_templates.insert(key.to_owned());
+                    if let Some(key) = obs.template.and_then(|t| t.key())
+                        && self.requested_templates.insert(key.to_owned())
+                    {
+                        changed = true;
+                        if !self.active_match_plan.is_empty()
+                            && !self.active_match_plan.contains(key)
+                        {
+                            self.unplanned_reactive_templates =
+                                self.unplanned_reactive_templates.saturating_add(1);
+                        }
                     }
                     if let Some(hero) = obs.hero {
                         changed |= self.requested_heroes.insert(hero);
@@ -3715,11 +3414,14 @@ impl Client {
                 }
                 if changed {
                     self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
+                    templates_changed = true;
                 }
+                let app = self.session.app();
                 if self.cast.sync_rigs(&mut self.hydrated, app, frame) {
                     revision_bumped = true;
                 }
             }
+            let app = self.session.app();
             if snap.phase == Phase::Selecting
                 && let Some(hero) = self.menu.selection_mut().and_then(|s| s.inspected())
                 && let Some(def) = dotaoss_core::hero_def(hero)
@@ -3816,6 +3518,9 @@ impl Client {
                 WorldFrame::header,
             )
         };
+        if templates_changed {
+            self.hydrate_pack_inner(at);
+        }
         if revision_bumped {
             self.bump_scene_revision();
         }
@@ -3935,20 +3640,46 @@ impl Client {
             particle_scene: true,
         };
 
+        let held_surface = match self.last_ready_surface {
+            ActiveSurface::Selection | ActiveSurface::ModalOverSelection
+                if self.menu.has_selection() =>
+            {
+                ActiveSurface::Selection
+            }
+            ActiveSurface::Dashboard | ActiveSurface::ModalOverDashboard
+                if self.menu.has_dashboard() =>
+            {
+                ActiveSurface::Dashboard
+            }
+            _ if self.menu.has_dashboard() => ActiveSurface::Dashboard,
+            _ if self.menu.has_selection() => ActiveSurface::Selection,
+            _ => ActiveSurface::None,
+        };
         let target_surface = if self.menu.settings_open() {
             if phase == Phase::Selecting && self.menu.has_selection() {
                 ActiveSurface::ModalOverSelection
             } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
                 ActiveSurface::ModalOverDashboard
-            } else if snap.frame.is_some() && self.hud.is_mounted() {
+            } else if snap.frame.is_some()
+                && self.hud.is_mounted()
+                && !self.holding_live_match_surface()
+            {
                 ActiveSurface::ModalOverHud
             } else {
                 ActiveSurface::Settings
             }
-        } else if phase == Phase::Selecting && self.menu.has_selection() {
-            ActiveSurface::Selection
+        } else if phase == Phase::Selecting {
+            if self.menu.has_selection() {
+                ActiveSurface::Selection
+            } else {
+                held_surface
+            }
         } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
             ActiveSurface::Dashboard
+        } else if matches!(phase, Phase::Starting | Phase::Playing)
+            && self.holding_live_match_surface()
+        {
+            held_surface
         } else if snap.frame.is_some() && self.hud.is_mounted() {
             ActiveSurface::Hud
         } else {
@@ -3967,6 +3698,12 @@ impl Client {
                 | ActiveSurface::None => {}
             }
             self.last_active_surface = target_surface;
+        }
+        if matches!(
+            target_surface,
+            ActiveSurface::Dashboard | ActiveSurface::Selection | ActiveSurface::Hud
+        ) {
+            self.last_ready_surface = target_surface;
         }
 
         let map_frame = {
@@ -3989,7 +3726,14 @@ impl Client {
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = match target_surface {
             ActiveSurface::Settings | ActiveSurface::Selection | ActiveSurface::Dashboard => {
-                match self.menu.bind_and_refresh_active(
+                let kind = match target_surface {
+                    ActiveSurface::Settings => menu::MenuSurfaceKind::Settings,
+                    ActiveSurface::Selection => menu::MenuSurfaceKind::Selection,
+                    ActiveSurface::Dashboard => menu::MenuSurfaceKind::Dashboard,
+                    _ => unreachable!(),
+                };
+                match self.menu.bind_and_refresh_surface(
+                    kind,
                     at,
                     phase,
                     snap.lobby,
@@ -4333,17 +4077,22 @@ impl Client {
 
         let app = self.session.app();
         let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
-        let world_key = app
-            .pack()
-            .zip(app.assets())
-            .and_then(|(pack, assets)| {
-                hydrate::ready_world_link(pack, assets, app.descriptor(), self.active_map_id)
-            })
-            .map(ResidencyKey::from_link);
+        let world_key = if self.holding_live_match_surface() {
+            None
+        } else {
+            app.pack()
+                .zip(app.assets())
+                .and_then(|(pack, assets)| {
+                    hydrate::ready_world_link(pack, assets, app.descriptor(), self.active_map_id)
+                })
+                .map(ResidencyKey::from_link)
+        };
 
         let actors = match &snap.frame {
-            Some(frame) => self.cast.stage_actors(frame, &self.terrain),
-            None => Vec::new(),
+            Some(frame) if !self.holding_live_match_surface() => {
+                self.cast.stage_actors(frame, &self.terrain)
+            }
+            _ => Vec::new(),
         };
         if target_surface == ActiveSurface::Hud
             && self.pointer_in_world
@@ -4391,7 +4140,11 @@ impl Client {
             (false, OverlayFrame::default())
         };
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
-            frame: snap.frame.as_ref(),
+            frame: if self.holding_live_match_surface() {
+                None
+            } else {
+                snap.frame.as_ref()
+            },
             terrain: &self.terrain,
             game_micros,
             pack: app.pack(),
@@ -4641,158 +4394,9 @@ fn scene_panel_residency_key(
     ResidencyKey(*h.finalize().as_bytes())
 }
 
-fn collect_local_match_plan(
-    map_id: dotaoss_proto::MapId,
-    hero: dotaoss_proto::HeroId,
-    desc: Option<&Descriptor>,
-) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let map = dotaoss_core::map_of(map_id);
-    for &(lane, tier, _) in map.radiant_towers {
-        if let Some(key) = dotaoss_core::tower_key(dotaoss_proto::Team::Radiant, lane, tier) {
-            names.insert(key.to_owned());
-        }
-    }
-    for &(lane, tier, _) in map.dire_towers {
-        if let Some(key) = dotaoss_core::tower_key(dotaoss_proto::Team::Dire, lane, tier) {
-            names.insert(key.to_owned());
-        }
-    }
-    for &(lane, ranged, _) in map.barracks[0] {
-        if let Some(key) = dotaoss_core::barracks_key(dotaoss_proto::Team::Radiant, lane, ranged) {
-            names.insert(key.to_owned());
-        }
-    }
-    for &(lane, ranged, _) in map.barracks[1] {
-        if let Some(key) = dotaoss_core::barracks_key(dotaoss_proto::Team::Dire, lane, ranged) {
-            names.insert(key.to_owned());
-        }
-    }
-    for def in [
-        &dotaoss_core::MELEE_CREEP,
-        &dotaoss_core::RANGED_CREEP,
-        &dotaoss_core::SIEGE_CREEP,
-        &dotaoss_core::FLAGBEARER_CREEP,
-        &dotaoss_core::COURIER,
-        &dotaoss_core::OBSERVER_WARD,
-        &dotaoss_core::SENTRY_WARD,
-        &dotaoss_core::RADIANT_ANCIENT,
-        &dotaoss_core::DIRE_ANCIENT,
-        &dotaoss_core::FOUNTAIN,
-        &dotaoss_core::DIRE_FOUNTAIN,
-        &dotaoss_core::FILLER,
-        &dotaoss_core::TARGET_DUMMY,
-    ] {
-        for team in [dotaoss_proto::Team::Radiant, dotaoss_proto::Team::Dire] {
-            if let Some(key) = dotaoss_core::template_key(def, team) {
-                names.insert(key.to_owned());
-            }
-        }
-    }
-    if let Some(def) = dotaoss_core::hero_def(hero) {
-        names.insert(def.key.to_owned());
-        if let Some(desc) = desc
-            && let Some((_, slug)) = def.key.rsplit_once("_hero_")
-            && !slug.is_empty()
-        {
-            for binding in &desc.appearances {
-                if binding.name != def.key
-                    && !binding.name.contains("_hero_")
-                    && binding.name.contains(slug)
-                {
-                    names.insert(binding.name.clone());
-                }
-            }
-        }
-    }
-    names
-}
-
-fn push_key_mode<T: gemdota2_assets::Asset>(
-    pack: &Pack,
-    assets: &Assets,
-    epoch: AssetEpoch,
-    only_pending: bool,
-    key: AssetKey<T>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    if only_pending {
-        push_closure_requests(pack, assets, epoch, key, out);
-    } else {
-        push_closure_all(pack, epoch, key, out);
-    }
-}
-
-fn push_link_mode<T: gemdota2_assets::Asset>(
-    pack: &Pack,
-    assets: &Assets,
-    epoch: AssetEpoch,
-    only_pending: bool,
-    link: Link<T>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    if only_pending {
-        push_link_closure(pack, assets, epoch, link, out);
-    } else {
-        push_link_closure_all(pack, epoch, link, out);
-    }
-}
-
-fn push_closure_all<T: gemdota2_assets::Asset>(
-    pack: &Pack,
-    epoch: AssetEpoch,
-    key: AssetKey<T>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    if let Ok(reqs) = pack.closure(key, epoch) {
-        for req in reqs {
-            out.entry(req.ordinal()).or_insert(req);
-        }
-    }
-}
-
-fn push_link_closure_all<T: gemdota2_assets::Asset>(
-    pack: &Pack,
-    epoch: AssetEpoch,
-    link: Link<T>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    if let Some(key) = pack.key(link) {
-        push_closure_all(pack, epoch, key, out);
-    }
-}
-
-fn push_closure_requests<T: gemdota2_assets::Asset>(
-    pack: &Pack,
-    assets: &Assets,
-    epoch: AssetEpoch,
-    key: AssetKey<T>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    if let Ok(reqs) = pack.closure(key, epoch) {
-        for req in reqs {
-            if assets.is_request_pending(pack, req) {
-                out.entry(req.ordinal()).or_insert(req);
-            }
-        }
-    }
-}
-
-fn push_link_closure<T: gemdota2_assets::Asset>(
-    pack: &Pack,
-    assets: &Assets,
-    epoch: AssetEpoch,
-    link: Link<T>,
-    out: &mut BTreeMap<usize, Request>,
-) {
-    if let Some(key) = pack.key(link) {
-        push_closure_requests(pack, assets, epoch, key, out);
-    }
-}
-
 fn resolve_appearance<'a>(
     pack: &'a Pack,
-    assets: &'a Assets,
+    assets: &'a gemdota2_assets::Assets,
     desc: Option<&'a Descriptor>,
     name: &str,
 ) -> Option<&'a Appearance> {

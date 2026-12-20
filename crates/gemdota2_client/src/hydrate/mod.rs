@@ -98,9 +98,7 @@ impl PanoramaShared {
 
     pub fn take_pending_textures(&self) -> Vec<Link<Texture>> {
         if let Ok(mut pending) = self.pending_textures.lock() {
-            let drained: Vec<Link<Texture>> = pending.iter().copied().collect();
-            pending.clear();
-            drained
+            std::mem::take(&mut *pending).into_iter().collect()
         } else {
             Vec::new()
         }
@@ -122,19 +120,12 @@ pub struct CompiledAudio {
     pub errors: HydrationErrors,
 }
 
-/// Immutable pack-derived compiled particle definitions and texture links.
-pub struct CompiledParticles {
-    pub defs: BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    pub textures: BTreeSet<Link<Texture>>,
-}
-
 type PickMeshKey = (UnitTemplateId, Link<Model>, i32);
 
 #[derive(Default)]
 struct HydrationCacheState {
     panorama: Option<Result<Arc<PanoramaShared>, HydrationErrors>>,
     audio: Option<(Option<Arc<CompiledAudio>>, HydrationErrors)>,
-    particles: Option<Arc<CompiledParticles>>,
     sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pick_meshes: BTreeMap<PickMeshKey, Option<PickMesh>>,
 }
@@ -180,6 +171,11 @@ pub struct Hydrated {
     pub dashboard_hydrated: bool,
     pub settings_hydrated: bool,
     pub selection_hydrated: bool,
+    pub hud_attempt_version: Option<u64>,
+    pub world_bars_attempt_version: Option<u64>,
+    pub dashboard_attempt_version: Option<u64>,
+    pub settings_attempt_version: Option<u64>,
+    pub selection_attempt_version: Option<u64>,
     pub audio_hydrated: bool,
     pub compiled_audio_attempted: bool,
     pub particles_hydrated: bool,
@@ -940,12 +936,10 @@ pub fn build_hud_with_shared(
     let saw_pending = Cell::new(false);
     let map_assets = active_map_assets(Some(desc), active_map);
 
-    // If the active map omits map_frame, wait for the World shard before capturing minimap_bounds.
-    if map_assets.as_ref().and_then(|m| m.map_frame).is_none()
-        && let Some(world_key) = map_assets
-            .as_ref()
-            .and_then(|m| pack.key(m.world))
-            .or_else(|| pack.keys::<World>().next())
+    // If the active map omits map_frame, wait for the map's World shard before capturing minimap_bounds.
+    if let Some(ma) = map_assets.as_ref()
+        && ma.map_frame.is_none()
+        && let Some(world_key) = pack.key(ma.world)
         && matches!(assets.get(world_key), AssetState::Pending)
     {
         return None;
@@ -1126,6 +1120,58 @@ pub fn build_hud_with_shared(
         texture_links,
         image_links,
     })
+}
+
+/// Resolve only the map-specific minimap `UiImage` and `minimap_bounds` for an already-mounted
+/// `MatchHud` so switching maps (`Demo` <-> `Practice`) never re-parses Panorama XML/CSS.
+/// Returns `None` if a required minimap texture or world frame shard is still `Pending`.
+pub fn resolve_map_minimap(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    active_map: Option<dotaoss_proto::MapId>,
+    texture_links: &mut Vec<Link<Texture>>,
+) -> Option<(Option<UiImage>, Option<[i32; 4]>)> {
+    let map_assets = active_map_assets(Some(desc), active_map);
+    if let Some(ma) = map_assets.as_ref()
+        && ma.map_frame.is_none()
+        && let Some(world_key) = pack.key(ma.world)
+        && matches!(assets.get(world_key), AssetState::Pending)
+    {
+        return None;
+    }
+    let minimap = if let Some(link) = map_assets
+        .as_ref()
+        .and_then(|m| m.minimap)
+        .or(desc.hud_art.minimap)
+    {
+        if let Some(key) = pack.key(link) {
+            match assets.get(key) {
+                AssetState::Ready(tex) => {
+                    let display = tex
+                        .display()
+                        .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+                    let idx = match texture_links.iter().position(|&existing| existing == link) {
+                        Some(pos) => pos,
+                        None => {
+                            texture_links.push(link);
+                            texture_links.len() - 1
+                        }
+                    };
+                    TextureId::new((idx + 1) as u32).and_then(|id| UiImage::loaded(id, display))
+                }
+                AssetState::Pending => return None,
+                AssetState::Missing(_) => None,
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let map_bounds =
+        ready_map_frame(pack, assets, Some(desc), active_map).map(|f| f.minimap_bounds);
+    Some((minimap, map_bounds))
 }
 
 /// Mounted Panorama `Dashboard` plus its resolved hero portraits and stock image links.
@@ -1930,49 +1976,6 @@ pub struct AudioInit {
     pub game_tick: i64,
 }
 
-/// Hydrate `Routing`, `Catalog`, `Media`, and `Soundtrack` strictly from a mounted pack.
-/// Returns `None` while any required sound resource in the pack is still `Pending`.
-pub fn build_audio_from_pack(
-    pack: &Pack,
-    assets: &Assets,
-    desc: &Descriptor,
-    init: AudioInit,
-    errors: &mut HydrationErrors,
-) -> Option<(Arc<Routing>, Media, Soundtrack)> {
-    build_audio_cached(pack, assets, desc, init, None, errors)
-}
-
-/// Hydrate `Routing`, `Catalog`, `Media`, and `Soundtrack`, sharing compiled sound
-/// catalogs, bindings, and decoded clips through `cache` when available.
-pub fn build_audio_cached(
-    pack: &Pack,
-    assets: &Assets,
-    desc: &Descriptor,
-    init: AudioInit,
-    cache: Option<&HydrationCache>,
-    errors: &mut HydrationErrors,
-) -> Option<(Arc<Routing>, Media, Soundtrack)> {
-    if let Some(cache) = cache
-        && cache.graph == pack.graph()
-        && assets.census().pending == 0
-        && let Ok(state) = cache.state.lock()
-        && let Some((compiled, local_errors)) = &state.audio
-    {
-        errors.merge(*local_errors);
-        return compiled.as_ref().and_then(|c| instantiate_audio(c, init));
-    }
-    let (compiled, local_errors) = compile_audio_from_pack(pack, assets, desc)?;
-    if let Some(cache) = cache
-        && cache.graph == pack.graph()
-        && assets.census().pending == 0
-        && let Ok(mut state) = cache.state.lock()
-    {
-        state.audio = Some((compiled.clone(), local_errors));
-    }
-    errors.merge(local_errors);
-    compiled.and_then(|c| instantiate_audio(&c, init))
-}
-
 /// Resolve and cache `CompiledAudio` (`Catalog` + `Bindings`) as soon as `SoundBank` is `Ready`,
 /// independent of `SourceSound` clip residency. Returns `None` only while `SoundBank` is `Pending`.
 pub fn resolve_compiled_audio(
@@ -2008,15 +2011,6 @@ pub fn resolve_compiled_audio(
     hydrated.compiled_audio = compiled.clone();
     hydrated.compiled_audio_attempted = true;
     Some(compiled)
-}
-
-/// Instantiate `Routing`, `Media`, and `Soundtrack` directly from pre-decoded `CompiledAudio`
-/// without blocking on `SourceSound` clip shards (clips decode lazily on demand).
-pub fn instantiate_soundtrack(
-    compiled: &CompiledAudio,
-    init: AudioInit,
-) -> Option<(Arc<Routing>, Media, Soundtrack)> {
-    instantiate_audio(compiled, init)
 }
 
 fn compile_audio_from_pack(
@@ -2113,7 +2107,9 @@ pub fn decode_audio_clip(
     }
 }
 
-fn instantiate_audio(
+/// Instantiate `Routing`, `Media`, and `Soundtrack` directly from pre-decoded `CompiledAudio`
+/// without blocking on `SourceSound` clip shards (clips decode lazily on demand).
+pub fn instantiate_audio(
     compiled: &CompiledAudio,
     init: AudioInit,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
@@ -2225,7 +2221,7 @@ pub fn compile_ability_particles(
     compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) -> bool {
-    compile_ability_particles_cached(pack, assets, desc, None, compiled, textures_out)
+    compile_ability_particles_scoped(pack, assets, desc, None, compiled, textures_out)
 }
 
 /// Compile a single cooked `ParticleSet` into an immutable `SystemDefinition` and register
@@ -2298,81 +2294,26 @@ pub fn compile_particle_set(
     (Some(program.definition), false)
 }
 
-/// Like `compile_ability_particles`, sharing compiled immutable `SystemDefinition`s
-/// and texture sets through `cache` when the full pack is resident.
-pub fn compile_ability_particles_cached(
-    pack: &Pack,
-    assets: &Assets,
-    desc: &Descriptor,
-    cache: Option<&HydrationCache>,
-    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
-) -> bool {
-    if let Some(cache) = cache
-        && cache.graph == pack.graph()
-        && assets.census().pending == 0
-        && let Ok(state) = cache.state.lock()
-        && let Some(cached) = &state.particles
-    {
-        for (&ab_id, def) in &cached.defs {
-            compiled.entry(ab_id).or_insert_with(|| Arc::clone(def));
-        }
-        textures_out.extend(cached.textures.iter().copied());
-        return false;
-    }
-    let ability_by_key: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
-        .iter()
-        .filter(|def| !def.retired && !def.key.is_empty())
-        .map(|def| (def.key, def.id))
-        .collect();
-    let mut any_pending = false;
-    for binding in &desc.ability_particles {
-        let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {
-            continue;
-        };
-        if compiled.contains_key(&ab_id) {
-            continue;
-        }
-        let (def, pending) =
-            compile_particle_set(pack, assets, &binding.path, binding.set, textures_out);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(ab_id, def);
-        }
-    }
-    if !any_pending
-        && assets.census().pending == 0
-        && let Some(cache) = cache
-        && cache.graph == pack.graph()
-        && let Ok(mut state) = cache.state.lock()
-    {
-        state.particles = Some(Arc::new(CompiledParticles {
-            defs: compiled.clone(),
-            textures: textures_out.clone(),
-        }));
-    }
-    any_pending
-}
-
-/// Compile cooked ability `ParticleSet`s strictly for `allowed_abilities` (e.g. active/picked
-/// heroes in Demo or Match), avoiding compiling all 715 heroes' abilities up front.
+/// Compile cooked ability `ParticleSet`s strictly for `allowed_abilities` (or all abilities
+/// when `None`), avoiding compiling all 715 heroes' abilities up front in Demo/Match.
 pub fn compile_ability_particles_scoped(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
-    allowed_abilities: &BTreeSet<AbilityId>,
+    allowed_abilities: Option<&BTreeSet<AbilityId>>,
     compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) -> bool {
-    if allowed_abilities.is_empty() {
+    if allowed_abilities.is_some_and(BTreeSet::is_empty) {
         return false;
     }
     let ability_by_key: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
         .iter()
-        .filter(|def| !def.retired && !def.key.is_empty() && allowed_abilities.contains(&def.id))
+        .filter(|def| {
+            !def.retired
+                && !def.key.is_empty()
+                && allowed_abilities.is_none_or(|allowed| allowed.contains(&def.id))
+        })
         .map(|def| (def.key, def.id))
         .collect();
     let mut any_pending = false;
@@ -2397,52 +2338,23 @@ pub fn compile_ability_particles_scoped(
 }
 
 /// Compile cooked per-template auto-attack `ProjectileModel` `.vpcf` particle sets strictly for
-/// `allowed_units` (planned/observed templates in the active match).
+/// `allowed_units` (or all unit combat metadata when `None`).
 pub fn compile_unit_projectiles_scoped(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
-    allowed_units: &BTreeSet<&str>,
+    allowed_units: Option<&BTreeSet<&str>>,
     compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) -> bool {
-    if allowed_units.is_empty() {
+    if allowed_units.is_some_and(BTreeSet::is_empty) {
         return false;
     }
     let mut any_pending = false;
     for meta in &desc.unit_combat_meta {
-        if !allowed_units.contains(meta.name.as_str()) {
+        if allowed_units.is_some_and(|allowed| !allowed.contains(meta.name.as_str())) {
             continue;
         }
-        let (Some(path), Some(set)) = (meta.projectile_path.as_deref(), meta.projectile_set) else {
-            continue;
-        };
-        if compiled.contains_key(&meta.name) {
-            continue;
-        }
-        let (def, pending) = compile_particle_set(pack, assets, path, set, textures_out);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(meta.name.clone(), def);
-        }
-    }
-    any_pending
-}
-
-/// Compile cooked per-template auto-attack `ProjectileModel` `.vpcf` particle sets from
-/// `Descriptor::unit_combat_meta` keyed by template name (zero per-hero hardcoding).
-pub fn compile_unit_projectiles(
-    pack: &Pack,
-    assets: &Assets,
-    desc: &Descriptor,
-    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
-) -> bool {
-    let mut any_pending = false;
-    for meta in &desc.unit_combat_meta {
         let (Some(path), Some(set)) = (meta.projectile_path.as_deref(), meta.projectile_set) else {
             continue;
         };

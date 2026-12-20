@@ -297,6 +297,39 @@ impl<'window> SurfaceState<'window> {
             |frame| self.queue.present(frame),
         )
     }
+
+    /// Present a single solid black loading frame while cold-boot shards finish streaming so
+    /// native windows display a clean initialized surface instead of uninitialized memory (P2-3).
+    pub fn present_clear(&self) -> bool {
+        self.present_with::<std::convert::Infallible>(|target| {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("boot-clear"),
+                });
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("boot-clear-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            self.queue.submit([encoder.finish()]);
+            Ok(true)
+        })
+        .unwrap_or(false)
+    }
 }
 
 fn present_acquired_frame<F, E>(

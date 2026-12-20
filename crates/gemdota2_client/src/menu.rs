@@ -545,19 +545,13 @@ impl MenuStage {
 
     pub fn set_fonts(&mut self, fonts: Arc<gemdota2_ui::Fonts>) -> Result<(), ClientError> {
         if let Some((dash, surface)) = &mut self.dashboard {
-            dash.ui.set_fonts(Arc::clone(&fonts));
-            dash.ui.flush();
-            surface.invalidate(&dash.ui)?;
+            surface.apply_fonts(&mut dash.ui, Arc::clone(&fonts))?;
         }
         if let Some((settings, surface)) = &mut self.settings {
-            settings.ui.set_fonts(Arc::clone(&fonts));
-            settings.ui.flush();
-            surface.invalidate(&settings.ui)?;
+            surface.apply_fonts(&mut settings.ui, Arc::clone(&fonts))?;
         }
         if let Some((selection, surface)) = &mut self.selection {
-            selection.ui_mut().set_fonts(fonts);
-            selection.ui_mut().flush();
-            surface.invalidate(selection.ui())?;
+            surface.apply_fonts(selection.ui_mut(), fonts)?;
         }
         Ok(())
     }
@@ -2179,47 +2173,59 @@ impl MenuStage {
         }
     }
 
-    /// Refresh the currently active menu surface (`Settings`, `SelectionScreen`, or `Dashboard`).
-    pub fn bind_and_refresh_active(
+    /// Bind and refresh the explicit menu surface (`Settings`, `Selection`, or `Dashboard`)
+    /// so held transitions can keep presenting the previous ready surface even after `phase`
+    /// has moved on (P0-2).
+    pub fn bind_and_refresh_surface(
         &mut self,
+        which: MenuSurfaceKind,
         at: Instant,
         phase: Phase,
         lobby: LobbyView<'_>,
         page_keys: &[ResidencyKey],
         available: OffscreenAvailability,
     ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
-        if self.settings_open() {
-            let Some((settings, surface)) = &mut self.settings else {
-                return Ok(None);
-            };
-            settings
-                .ui
-                .present(UiTime::from_micros(at.nanos() / 1000))?;
-            let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
-            return Ok(Some((surface.overlay_frame(page_keys), detected)));
-        }
-        if phase == Phase::Selecting {
-            if self.bind_selection_for_frame(at, lobby)?.is_none() {
-                return Ok(None);
+        match which {
+            MenuSurfaceKind::Settings => {
+                let Some((settings, surface)) = &mut self.settings else {
+                    return Ok(None);
+                };
+                settings
+                    .ui
+                    .present(UiTime::from_micros(at.nanos() / 1000))?;
+                let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
             }
-            let Some((screen, surface)) = &mut self.selection else {
-                return Ok(None);
-            };
-            let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
-            return Ok(Some((surface.overlay_frame(page_keys), detected)));
-        }
-        if self.shows_dashboard(phase) {
-            if self.bind_dashboard_for_frame(at, phase, lobby)?.is_none() {
-                return Ok(None);
+            MenuSurfaceKind::Selection => {
+                if self.bind_selection_for_frame(at, lobby)?.is_none() {
+                    return Ok(None);
+                }
+                let Some((screen, surface)) = &mut self.selection else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
             }
-            let Some((dash, surface)) = &mut self.dashboard else {
-                return Ok(None);
-            };
-            let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
-            return Ok(Some((surface.overlay_frame(page_keys), detected)));
+            MenuSurfaceKind::Dashboard => {
+                if self.bind_dashboard_for_frame(at, phase, lobby)?.is_none() {
+                    return Ok(None);
+                }
+                let Some((dash, surface)) = &mut self.dashboard else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
         }
-        Ok(None)
     }
+}
+
+/// Explicit menu surface selector for [`MenuStage::bind_and_refresh_surface`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSurfaceKind {
+    Dashboard,
+    Settings,
+    Selection,
 }
 
 fn dashboard_effective_revision(

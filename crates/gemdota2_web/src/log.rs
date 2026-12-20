@@ -23,12 +23,12 @@ impl FieldFormatter {
     fn push(&mut self, field: &Field, value: fmt::Arguments<'_>) {
         use fmt::Write as _;
         if field.name() == "message" {
-            let _ = self.message.write_fmt(value);
+            self.message.write_fmt(value).ok();
         } else {
             if !self.fields.is_empty() {
                 self.fields.push_str(", ");
             }
-            let _ = write!(self.fields, "{}={value}", field.name());
+            write!(self.fields, "{}={value}", field.name()).ok();
         }
     }
 

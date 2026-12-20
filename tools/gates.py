@@ -378,7 +378,6 @@ ALLOWED_WEB_EXPORTS = {
     "outgoing",
     "phase",
     "is_screen_ready",
-    "transition_state",
     "on_disconnect",
     "take_host_commands",
     "begin_connect",
@@ -870,44 +869,15 @@ def custom_ui_assets(asset_files, css_contents=None, xml_contents=None):
                     )
 
 
-def no_frame_path_io(path, text):
-    """G44: Interactive frame/event handlers in `gemdota2_present` and `gemdota2_native/src/main.rs`
-    must never call `Cache::load`, `Cache::new`, `feed_needed_shards`, or direct pack `File::open`
-    / `fs::read`; native pack disk I/O lives strictly inside `crates/gemdota2_native/src/loader.rs`.
-    """
-    if path not in ("crates/gemdota2_present/src/lib.rs", "crates/gemdota2_native/src/main.rs"):
-        return
-    prod = strip_cfg_test(text)
-    forbid(
-        path,
-        prod,
-        "G44 no frame-path pack I/O (native pack I/O lives strictly in crates/gemdota2_native/src/loader.rs)",
-        r"\bCache\s*::\s*(?:new|load|open_descriptor)\b"
-        r"|\buse\s+gemdota2_assets\s*::\s*(?:\{[^}]*\bCache\b|Cache\b)"
-        r"|\bfeed_needed_shards\b"
-        r"|\.load\s*\(\s*[^,)\n]+,\s*[^)\n]*req\b",
-    )
-    if path == "crates/gemdota2_present/src/lib.rs":
-        forbid(
-            path,
-            prod,
-            "G44 no direct file I/O in gemdota2_present",
-            r"\b(?:std\s*::\s*)?fs\s*::\s*(?:read|read_to_string|File\s*::\s*open)\b|\bFile\s*::\s*open\b",
-        )
-        return
-    forbid(
-        path,
-        prod,
-        "G44 no direct pack file I/O in gemdota2_native/src/main.rs",
-        r"(?:File\s*::\s*open|fs\s*::\s*read)\s*\([^;\n]*(?:pack\.bin|pack\.desc|pack\.manifest)",
-    )
-    handler_match = re.search(r"\bimpl\s+ApplicationHandler\b[^{]*\{", prod)
-    if handler_match:
-        start = handler_match.end() - 1
+def _extract_impl_blocks(text, header_pattern):
+    """Extract all balanced-brace `impl ... { ... }` blocks matching `header_pattern`."""
+    blocks = []
+    for match in re.finditer(header_pattern, text):
+        start = match.end() - 1
         depth = 0
-        end = len(prod)
-        for idx in range(start, len(prod)):
-            ch = prod[idx]
+        end = len(text)
+        for idx in range(start, len(text)):
+            ch = text[idx]
             if ch == "{":
                 depth += 1
             elif ch == "}":
@@ -915,13 +885,65 @@ def no_frame_path_io(path, text):
                 if depth == 0:
                     end = idx + 1
                     break
-        handler_body = prod[start:end]
-        forbid(
-            path,
-            handler_body,
-            "G44 no direct File::open or fs::read in WindowHost event/render handler",
-            r"\b(?:std\s*::\s*)?fs\s*::\s*(?:read|read_to_string|File\s*::\s*open)\b|\bFile\s*::\s*open\b",
-        )
+        blocks.append(text[start:end])
+    return blocks
+
+
+def no_frame_path_io(path, text):
+    """G44: Strict allowlist preventing pack/file I/O on interactive frame/event paths.
+
+    - `Cache` is allowed ONLY in `crates/gemdota2_assets/` and `crates/gemdota2_native/src/loader.rs`
+      (plus offline `cooker`/`testkit`/`e2e`).
+    - Direct filesystem I/O (`std::fs`, `fs::*`, `File::*`, `OpenOptions`, `read_dir`, `metadata`)
+      is forbidden across all runtime product `/src/` files of `client`, `present`, `engine`,
+      `render`, `draw`, `web`, and `crates/gemdota2_native/src/main.rs` (native disk I/O lives
+      strictly inside `crates/gemdota2_native/src/loader.rs`).
+    - `feed_needed_shards` and `.load(pack, req)` calls are forbidden outside `loader.rs`.
+    - `feed_all_shards`, `NativePackLoader::open`, and `mount_pack_dir` are forbidden inside
+      `impl ApplicationHandler` and `impl WindowHost` event-handler blocks.
+    """
+    runtime_no_io_crates = (
+        "crates/gemdota2_client/src/",
+        "crates/gemdota2_present/src/",
+        "crates/gemdota2_engine/src/",
+        "crates/gemdota2_render/src/",
+        "crates/gemdota2_draw/src/",
+        "crates/gemdota2_web/src/",
+    )
+    in_runtime_no_io = path.startswith(runtime_no_io_crates)
+    in_native_main = path == "crates/gemdota2_native/src/main.rs"
+    if not (in_runtime_no_io or in_native_main):
+        return
+    prod = strip_cfg_test(text)
+    forbid(
+        path,
+        prod,
+        "G44 no Cache or pack shard I/O outside crates/gemdota2_native/src/loader.rs",
+        r"\bCache\b"
+        r"|\bfeed_needed_shards\b"
+        r"|\.load\s*\(\s*[^,\n)]+,\s*[^)\n]+\)",
+    )
+    forbid(
+        path,
+        prod,
+        "G44 no direct filesystem I/O in runtime/frame code (native disk I/O lives strictly in crates/gemdota2_native/src/loader.rs)",
+        r"\bstd\s*::\s*fs\b"
+        r"|\buse\s+(?:std\s*::\s*)?fs\b"
+        r"|\bfs\s*::\s*\w+"
+        r"|\bFile\s*::\s*(?:open|create|options)\b"
+        r"|\bOpenOptions\b"
+        r"|(?<!\.)\b(?:read_dir|metadata)\s*\(",
+    )
+    if in_native_main:
+        for block in _extract_impl_blocks(
+            prod, r"\bimpl\s+(?:ApplicationHandler\s+for\s+WindowHost|WindowHost)\b[^{]*\{"
+        ):
+            forbid(
+                path,
+                block,
+                "G44 no synchronous pack open/feed inside WindowHost or ApplicationHandler",
+                r"\bfeed_all_shards\b|\bNativePackLoader\s*::\s*open\b|\bmount_pack_dir\b",
+            )
 
 
 def no_per_entity_literals(name, path, text):

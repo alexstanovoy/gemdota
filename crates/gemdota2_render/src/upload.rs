@@ -5,7 +5,7 @@ use crate::{
     Vertex, VertexFamily,
     device::Limits,
     gpu::{GpuBone, GpuMaterial, GpuSlot, GpuVertex},
-    material::{Surfaces, cube_texture_page, texture_page},
+    material::{Surfaces, cube_texture_page, pack_texture_residency_key, texture_page},
     resident::{GeometryArena, WorldPartInput},
 };
 use gemdota2_assets::{
@@ -26,7 +26,7 @@ struct Pool<'a> {
     parts: Vec<Indexed<'a>>,
 }
 
-/// Upload accounting for [`Upload::admit_world`].
+/// Upload accounting for [`Upload::admit_world`] / [`Upload::admit_world_step`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldUploadStats {
     pub total_placements: usize,
@@ -76,22 +76,29 @@ pub struct WorldUploadBudget {
 }
 
 impl WorldUploadBudget {
-    /// Bounded per-frame budget (~16 MiB / 24 chunks) keeping live transitions responsive
-    /// (`<= 4 ms` GPU staging per frame) while remaining 100% deterministic.
+    /// Unbounded one-shot admission (used by `admit_world` and offscreen scene panels).
+    pub const UNBOUNDED: Self = Self {
+        max_bytes: u64::MAX,
+        max_items: usize::MAX,
+    };
+
+    /// Bounded per-frame budget (`<= 8 MiB` newly uploaded bytes, capped at `128` items)
+    /// keeping live transitions responsive while staying 100% deterministic.
     pub const TRANSITION_STEP: Self = Self {
-        max_bytes: 16 << 20,
-        max_items: 24,
+        max_bytes: 8 << 20,
+        max_items: 128,
     };
 }
 
 /// Persistent cursor tracking multi-frame chunked GPU admission of one cooked `World`.
 #[derive(Clone, Debug)]
 pub struct WorldUploadCursor {
-    world_link: Option<Link<asset::World>>,
-    budget_checked: bool,
+    target_link: Option<Link<asset::World>>,
     next_chunk: usize,
     next_group: usize,
     slot_ranges: Vec<std::ops::Range<u32>>,
+    admitted_groups: Vec<ResidencyKey>,
+    last_step_bytes: u64,
     stats: WorldUploadStats,
     terrain_mats: BTreeSet<Link<asset::Material>>,
     water_mats: BTreeSet<Link<asset::Material>>,
@@ -101,7 +108,7 @@ pub struct WorldUploadCursor {
 
 impl WorldUploadCursor {
     #[must_use]
-    pub fn new(world: &asset::World, world_link: Option<Link<asset::World>>) -> Self {
+    pub fn new(world: &asset::World, target_link: Option<Link<asset::World>>) -> Self {
         let cs = world.cook_stats;
         let stats = WorldUploadStats {
             total_placements: cs.total_placements as usize,
@@ -117,12 +124,14 @@ impl WorldUploadCursor {
             total_chunks: world.chunks.len(),
             ..WorldUploadStats::default()
         };
+        let cap = world.chunks.len() + world.prop_groups.len();
         Self {
-            world_link,
-            budget_checked: false,
+            target_link,
             next_chunk: 0,
             next_group: 0,
-            slot_ranges: Vec::with_capacity(world.chunks.len() + world.prop_groups.len()),
+            slot_ranges: Vec::with_capacity(cap),
+            admitted_groups: Vec::with_capacity(cap),
+            last_step_bytes: 0,
             stats,
             terrain_mats: BTreeSet::new(),
             water_mats: BTreeSet::new(),
@@ -132,16 +141,32 @@ impl WorldUploadCursor {
     }
 
     #[must_use]
-    pub const fn world_link(&self) -> Option<Link<asset::World>> {
-        self.world_link
+    pub const fn target_link(&self) -> Option<Link<asset::World>> {
+        self.target_link
     }
 
     #[must_use]
-    pub fn progress(&self, world: &asset::World) -> (usize, usize) {
-        let total = world.chunks.len() + world.prop_groups.len() + 1;
-        let done = self.next_chunk + self.next_group;
-        (done.min(total), total)
+    pub fn admitted_groups(&self) -> &[ResidencyKey] {
+        &self.admitted_groups
     }
+
+    #[must_use]
+    pub const fn last_step_bytes(&self) -> u64 {
+        self.last_step_bytes
+    }
+}
+
+struct SliceChunk<'b> {
+    chunk: &'b asset::WorldChunk,
+    local_mat: MaterialId,
+    casts_shadow: bool,
+    group_key: ResidencyKey,
+}
+
+struct SliceGroup<'b> {
+    parts: Vec<(&'b asset::WorldChunk, MaterialId, bool)>,
+    instances: &'b [asset::StaticPropInstance],
+    group_key: ResidencyKey,
 }
 
 /// A host-owned staging plan. Release after device admission.
@@ -167,10 +192,7 @@ impl<'a> Upload<'a> {
         self
     }
 
-    /// Atomically admit a cooked `World` (`WorldChunk`s + instanced `StaticPropGroup`s) directly
-    /// into `renderer`'s `<= 64 MiB` compact `Static` (32 B) / `Terrain` (40 B) arenas and static
-    /// GPU slot table with zero per-frame re-staging. Checks total bucket, table, and GPU payload
-    /// budgets before mutating `renderer` so a budget error never leaves a partial world resident.
+    /// Atomically admit a cooked `World` in a single unbounded pass via [`Self::admit_world_step`].
     pub fn admit_world(
         &mut self,
         renderer: &mut crate::Renderer,
@@ -180,452 +202,25 @@ impl<'a> Upload<'a> {
         sim_offset_q16: [i32; 2],
         offscreen: bool,
     ) -> Result<StaticWorldHandle, Error> {
-        let pack = self.surfaces.pack();
-        let assets = self.surfaces.assets();
-        let graph = pack.graph();
-        let cs = world.cook_stats;
-        let mut stats = WorldUploadStats {
-            total_placements: cs.total_placements as usize,
-            resolved_placements: cs.resolved_placements as usize,
-            body_selected_placements: cs.body_selected_placements as usize,
-            overlay_placements: cs.overlay_placements as usize,
-            dropped_unsupported_shader: cs.dropped_unsupported_shader as usize,
-            dropped_missing_model: cs.dropped_missing_model as usize,
-            dropped_missing_material: cs.dropped_missing_material as usize,
-            dropped_invalid_geometry: cs.dropped_invalid_geometry as usize,
-            dropped_unknown_lut_ops: cs.dropped_unknown_lut_ops as usize,
-            truncated_entities: cs.truncated_entities as usize,
-            total_chunks: world.chunks.len(),
-            ..WorldUploadStats::default()
-        };
-
-        struct StagedChunk<'b> {
-            chunk: &'b asset::WorldChunk,
-            local_mat: MaterialId,
-            casts_shadow: bool,
-            group_key: ResidencyKey,
-        }
-        struct StagedGroup<'b> {
-            parts: Vec<(&'b asset::WorldChunk, MaterialId, bool)>,
-            instances: &'b [asset::StaticPropInstance],
-            group_key: ResidencyKey,
-        }
-
-        // Phase 1: stage all chunks, prop groups, and environment assets in host memory without
-        // mutating `renderer` so any DrawBudget or payload error aborts cleanly with zero partial map.
-        let limits = Limits::portable().with_max_bytes(renderer.max_bytes());
-        let mut staged_chunks = Vec::with_capacity(world.chunks.len());
-        let mut staged_groups = Vec::with_capacity(world.prop_groups.len());
-        let mut needed_buckets = 0usize;
-        let mut needed_slots = 0u64;
-        let mut needed_visible = 0u64;
-        let mut needed_payload = 0u64;
-        let mut seen_groups = BTreeSet::<ResidencyKey>::new();
-
-        for &chunk_link in &world.chunks {
-            let Some(chunk_key) = pack.key(chunk_link) else {
-                stats.dropped_bind_error += 1;
-                continue;
-            };
-            let AssetState::Ready(chunk) = assets.get(chunk_key) else {
-                stats.dropped_bind_error += 1;
-                continue;
-            };
-            let before = self.surfaces.checkpoint();
-            let Ok(local_mat) = self.surfaces.tinted(chunk.material, chunk.tint) else {
-                self.surfaces.restore(before);
-                stats.dropped_bind_error += 1;
-                continue;
-            };
-            let casts_shadow = self.surfaces.material_at(local_mat).casts_shadow;
-            let group_key = world_chunk_residency_key(
+        let mut cursor = WorldUploadCursor::new(world, world_link);
+        self.admit_world_step(
+            renderer,
+            world,
+            WorldAdmissionSpec {
                 world_tag,
-                graph,
                 world_link,
-                chunk_link.digest(),
-                0,
+                sim_offset_q16,
                 offscreen,
-            );
-            if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
-                match &chunk.vertices {
-                    WorldChunkVertices::Static(v) => {
-                        GeometryArena::<StaticVertex>::validate_fit(
-                            v.len(),
-                            chunk.indices.len(),
-                            &limits,
-                        )?;
-                    }
-                    WorldChunkVertices::Terrain(v) => {
-                        GeometryArena::<TerrainVertex>::validate_fit(
-                            v.len(),
-                            chunk.indices.len(),
-                            &limits,
-                        )?;
-                    }
-                }
-                let cost = 1 + usize::from(casts_shadow);
-                needed_buckets = needed_buckets.saturating_add(cost);
-                needed_slots = needed_slots.saturating_add(1);
-                needed_visible = needed_visible.saturating_add(cost as u64);
-                needed_payload = needed_payload
-                    .saturating_add(chunk.byte_len() as u64)
-                    .saturating_add(size_of::<GpuSlot>() as u64);
-            }
-            staged_chunks.push(StagedChunk {
-                chunk,
-                local_mat,
-                casts_shadow,
-                group_key,
-            });
-        }
-
-        for (group_idx, group) in world.prop_groups.iter().enumerate() {
-            let before_group = self.surfaces.checkpoint();
-            let mut parts = Vec::with_capacity(group.parts.len());
-            let mut ok = true;
-            for &part_link in &group.parts {
-                let Some(pk) = pack.key(part_link) else {
-                    ok = false;
-                    break;
-                };
-                let AssetState::Ready(chunk) = assets.get(pk) else {
-                    ok = false;
-                    break;
-                };
-                if !matches!(chunk.vertices, WorldChunkVertices::Static(_)) {
-                    ok = false;
-                    break;
-                }
-                let Ok(local_mat) = self.surfaces.tinted(chunk.material, chunk.tint) else {
-                    ok = false;
-                    break;
-                };
-                let casts_shadow = self.surfaces.material_at(local_mat).casts_shadow;
-                parts.push((chunk, local_mat, casts_shadow));
-            }
-            if !ok || parts.is_empty() {
-                self.surfaces.restore(before_group);
-                stats.dropped_bind_error += 1;
-                continue;
-            }
-            let group_key = world_chunk_residency_key(
-                world_tag,
-                graph,
-                world_link,
-                group.parts[0].digest(),
-                (group_idx + 1) as u32,
-                offscreen,
-            );
-            if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
-                let inst_count = group.instances.len() as u64;
-                let mut group_buckets = 0usize;
-                for &(chunk, _, casts_shadow) in &parts {
-                    if let WorldChunkVertices::Static(v) = &chunk.vertices {
-                        GeometryArena::<StaticVertex>::validate_fit(
-                            v.len(),
-                            chunk.indices.len(),
-                            &limits,
-                        )?;
-                    }
-                    group_buckets += 1 + usize::from(casts_shadow);
-                    needed_payload = needed_payload.saturating_add(chunk.byte_len() as u64);
-                }
-                needed_buckets = needed_buckets.saturating_add(group_buckets);
-                needed_slots = needed_slots.saturating_add(inst_count);
-                needed_visible = needed_visible
-                    .saturating_add((group_buckets as u64).saturating_mul(inst_count));
-                needed_payload = needed_payload
-                    .saturating_add(inst_count.saturating_mul(size_of::<GpuSlot>() as u64));
-            }
-            staged_groups.push(StagedGroup {
-                parts,
-                instances: &group.instances,
-                group_key,
-            });
-        }
-
-        // Resolve cached page / cube / material keys once for both pre-check and commit.
-        let page_keys = self.surfaces.page_keys();
-        let resolved_page_keys: Vec<ResidencyKey> = self
-            .surfaces
-            .pages()
-            .enumerate()
-            .map(|(idx, page)| {
-                let key = page_keys[idx]
-                    .unwrap_or_else(|| ResidencyKey::from_tagged(b"render.page.", page.data));
-                if !renderer.has_page(key) {
-                    needed_payload = needed_payload.saturating_add(page.data.len() as u64);
-                }
-                key
-            })
-            .collect();
-        let cube_keys = self.surfaces.cube_keys();
-        for (idx, page) in self.surfaces.cube_pages().enumerate() {
-            if !renderer.has_cube_page(cube_keys[idx]) {
-                needed_payload = needed_payload.saturating_add(page.data.len() as u64);
-            }
-        }
-        let mat_keys = self.surfaces.material_keys();
-        for &key in &mat_keys {
-            if !renderer.has_material(key) {
-                needed_payload = needed_payload.saturating_add(size_of::<GpuMaterial>() as u64);
-            }
-        }
-
-        // Stage optional world environment textures, LUT, and sky cubemap into budget accounting.
-        let mut stage_env_tex =
-            |link: Option<Link<asset::Texture>>| -> Option<(ResidencyKey, crate::OwnedPage)> {
-                let link = link?;
-                let Ok(owned) = texture_page(pack, assets, link) else {
-                    stats.dropped_env_assets += 1;
-                    return None;
-                };
-                let mut buf = [0u8; 48];
-                buf[..32].copy_from_slice(&graph);
-                buf[32..].copy_from_slice(&link.digest());
-                let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
-                if !renderer.has_page(key) {
-                    needed_payload =
-                        needed_payload.saturating_add(owned.as_page().data.len() as u64);
-                }
-                Some((key, owned))
-            };
-        let env_stage = if !offscreen {
-            let (hf0, hf1, op, hf_flow, fow_clouds, cloud, lut) =
-                if let Some(lighting) = &world.lighting {
-                    let hf0 = stage_env_tex(lighting.height_fog_texture0);
-                    let hf1 = stage_env_tex(lighting.height_fog_texture1);
-                    let op = stage_env_tex(lighting.height_fog_opacity_map);
-                    let hf_flow = stage_env_tex(lighting.height_fog_flow_map);
-                    let fow_clouds = stage_env_tex(lighting.fow_clouds_texture);
-                    let cloud = stage_env_tex(lighting.cloud_texture);
-                    if let Some(lut_bytes) = &lighting.color_lut {
-                        needed_payload = needed_payload.saturating_add(lut_bytes.len() as u64);
-                    }
-                    (
-                        hf0,
-                        hf1,
-                        op,
-                        hf_flow,
-                        fow_clouds,
-                        cloud,
-                        lighting.color_lut.as_deref(),
-                    )
-                } else {
-                    (None, None, None, None, None, None, None)
-                };
-            let sky = if let Some(sky_link) = world.sky {
-                if let Ok(owned) = cube_texture_page(pack, assets, sky_link) {
-                    let mut buf = [0u8; 48];
-                    buf[..32].copy_from_slice(&graph);
-                    buf[32..].copy_from_slice(&sky_link.digest());
-                    let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
-                    needed_payload =
-                        needed_payload.saturating_add(owned.as_page().data.len() as u64);
-                    Some((key, owned))
-                } else {
-                    stats.dropped_env_assets += 1;
-                    None
-                }
-            } else {
-                None
-            };
-            Some((hf0, hf1, op, hf_flow, fow_clouds, cloud, lut, sky))
-        } else {
-            None
-        };
-
-        // Atomic budget & table capacity check BEFORE mutating `renderer`.
-        let avail = renderer.available_budget();
-        if needed_payload > avail.remaining_payload_bytes {
-            return Err(Error::Limit("GPU payload"));
-        }
-        if needed_buckets > avail.remaining_buckets {
-            return Err(Error::DrawBudget("surface draw buckets"));
-        }
-        renderer.check_world_table_capacity(needed_slots, needed_buckets, needed_visible)?;
-
-        // Phase 2: commit pages, cube pages, materials, world chunks, prop groups, and env assets.
-        let mut page_map = Vec::with_capacity(resolved_page_keys.len());
-        for (idx, page) in self.surfaces.pages().enumerate() {
-            let key = resolved_page_keys[idx];
-            page_map.push(renderer.admit_page(key, Some(key), &page)?);
-        }
-        let mut cube_map = Vec::with_capacity(cube_keys.len());
-        for (idx, page) in self.surfaces.cube_pages().enumerate() {
-            let key = cube_keys[idx];
-            cube_map.push(renderer.admit_cube_page(key, Some(key), &page)?);
-        }
-        let mut mat_map = Vec::with_capacity(mat_keys.len());
-        for (idx, &key) in mat_keys.iter().enumerate() {
-            let mat = *self.surfaces.material_at(MaterialId::new(idx as u32));
-            let remapped = crate::resident::remap_material_pages(mat, &page_map, &cube_map);
-            mat_map.push(renderer.admit_material(key, remapped)?);
-        }
-
-        let mut slot_ranges = Vec::with_capacity(staged_chunks.len() + staged_groups.len());
-        let mut terrain_mats = BTreeSet::<Link<asset::Material>>::new();
-        let mut water_mats = BTreeSet::<Link<asset::Material>>::new();
-        let mut prop_mats = BTreeSet::<Link<asset::Material>>::new();
-        let mut all_mats = BTreeSet::<Link<asset::Material>>::new();
-
-        for item in staged_chunks {
-            let mat_id = mat_map[item.local_mat.get() as usize];
-            let bucket_cost = 1 + usize::from(item.casts_shadow);
-            let (family, static_verts, terrain_verts, vert_count): (
-                VertexFamily,
-                &[StaticVertex],
-                &[TerrainVertex],
-                usize,
-            ) = match &item.chunk.vertices {
-                WorldChunkVertices::Static(v) => (VertexFamily::Static, v, &[], v.len()),
-                WorldChunkVertices::Terrain(v) => (VertexFamily::Terrain, &[], v, v.len()),
-            };
-            let origin = [
-                item.chunk.origin_q16[0].saturating_add(sim_offset_q16[0]),
-                item.chunk.origin_q16[1].saturating_add(sim_offset_q16[1]),
-                item.chunk.origin_q16[2],
-            ];
-            let slot = static_slot(
-                origin,
-                [0.0, 0.0, 0.0, 1.0],
-                1.0,
-                item.chunk.radius,
-                [1.0; 4],
-                offscreen,
-            );
-            let part = WorldPartInput {
-                family,
-                static_verts,
-                terrain_verts,
-                indices: &item.chunk.indices,
-                material: mat_id,
-                part_idx: 0,
-            };
-            let (range, _) = renderer.admit_world_group(item.group_key, &[part], &[slot])?;
-            slot_ranges.push(range);
-
-            stats.uploaded_chunks += 1;
-            stats.uploaded_buckets += bucket_cost;
-            stats.uploaded_vertices += vert_count;
-            stats.uploaded_triangles += item.chunk.indices.len() / 3;
-            all_mats.insert(item.chunk.material);
-            match item.chunk.priority {
-                0 => {
-                    terrain_mats.insert(item.chunk.material);
-                }
-                1 => {
-                    water_mats.insert(item.chunk.material);
-                }
-                _ => {
-                    prop_mats.insert(item.chunk.material);
-                }
-            }
-        }
-
-        for item in staged_groups {
-            let part_inputs: Vec<WorldPartInput<'_>> = item
-                .parts
-                .iter()
-                .enumerate()
-                .map(|(pi, &(chunk, local_mat, _))| {
-                    let WorldChunkVertices::Static(verts) = &chunk.vertices else {
-                        unreachable!();
-                    };
-                    WorldPartInput {
-                        family: VertexFamily::Static,
-                        static_verts: verts,
-                        terrain_verts: &[],
-                        indices: &chunk.indices,
-                        material: mat_map[local_mat.get() as usize],
-                        part_idx: pi as u32,
-                    }
-                })
-                .collect();
-            let slots: Vec<GpuSlot> = item
-                .instances
-                .iter()
-                .map(|inst| {
-                    let origin = [
-                        inst.origin_q16[0].saturating_add(sim_offset_q16[0]),
-                        inst.origin_q16[1].saturating_add(sim_offset_q16[1]),
-                        inst.origin_q16[2],
-                    ];
-                    static_slot(
-                        origin,
-                        inst.rotation,
-                        inst.scale,
-                        inst.radius,
-                        inst.tint,
-                        offscreen,
-                    )
-                })
-                .collect();
-            let (range, _) = renderer.admit_world_group(item.group_key, &part_inputs, &slots)?;
-            slot_ranges.push(range);
-
-            stats.instanced_models += 1;
-            stats.instanced_placements += item.instances.len();
-            for &(chunk, _, casts_shadow) in &item.parts {
-                let cost = 1 + usize::from(casts_shadow);
-                stats.instanced_buckets += cost;
-                stats.instanced_vertices += chunk.vertices.len();
-                stats.instanced_triangles += chunk.indices.len() / 3;
-                all_mats.insert(chunk.material);
-                prop_mats.insert(chunk.material);
-            }
-        }
-
-        if let Some((hf0, hf1, op, hf_flow, fow_clouds, cloud, lut, sky)) = env_stage {
-            if let Some(lut_bytes) = lut {
-                renderer.set_world_color_lut(lut_bytes)?;
-            } else {
-                renderer.clear_world_color_lut();
-            }
-            let admit_opt = |r: &mut crate::Renderer,
-                             opt: Option<(ResidencyKey, crate::OwnedPage)>|
-             -> Result<Option<crate::PageId>, Error> {
-                match opt {
-                    Some((key, owned)) => {
-                        Ok(Some(r.admit_page(key, Some(key), &owned.as_page())?))
-                    }
-                    None => Ok(None),
-                }
-            };
-            let hf0_id = admit_opt(renderer, hf0)?;
-            let hf1_id = admit_opt(renderer, hf1)?;
-            let op_id = admit_opt(renderer, op)?;
-            let hf_flow_id = admit_opt(renderer, hf_flow)?;
-            let fow_clouds_id = admit_opt(renderer, fow_clouds)?;
-            let cloud_id = admit_opt(renderer, cloud)?;
-            renderer.set_world_atmosphere_textures(
-                hf0_id,
-                hf1_id,
-                op_id,
-                hf_flow_id,
-                fow_clouds_id,
-            )?;
-            renderer.set_world_cloud_texture(cloud_id)?;
-            if let Some((key, owned)) = sky {
-                renderer.set_world_sky_cubemap(Some(key), &owned.as_page())?;
-            } else {
-                renderer.clear_world_sky_cubemap();
-            }
-        }
-
-        renderer.set_world_sim_offset(sim_offset_q16);
-        stats.uploaded_materials = all_mats.len();
-        stats.terrain_materials = terrain_mats.len();
-        stats.water_materials = water_mats.len();
-        stats.prop_materials = prop_mats.len();
-        Ok(StaticWorldHandle { slot_ranges, stats })
+            },
+            &mut cursor,
+            WorldUploadBudget::UNBOUNDED,
+        )?
+        .ok_or(Error::Invalid("unbounded world admission incomplete"))
     }
 
-    /// Incrementally admit a cooked `World` into `renderer` within `budget`, preserving
-    /// atomic pre-flight GPU budget checks and identical canonical `ResidencyKey`s to
-    /// [`Upload::admit_world`]. Returns `Ok(Some(handle))` once the entire world (chunks,
-    /// prop groups, and environment assets) is GPU-resident, or `Ok(None)` when more frame
-    /// steps remain.
+    /// Incrementally admit a cooked `World` into `renderer` within `budget`, re-checking
+    /// remaining GPU budgets on every step, skipping already-resident texture concatenations,
+    /// and producing canonical `ResidencyKey`s identical to one-shot admission.
     pub fn admit_world_step(
         &mut self,
         renderer: &mut crate::Renderer,
@@ -634,185 +229,70 @@ impl<'a> Upload<'a> {
         cursor: &mut WorldUploadCursor,
         budget: WorldUploadBudget,
     ) -> Result<Option<StaticWorldHandle>, Error> {
-        let WorldAdmissionSpec {
-            world_tag,
-            world_link,
-            sim_offset_q16,
-            offscreen,
-        } = spec;
+        let pack = self.surfaces.pack();
+        let assets = self.surfaces.assets();
+        let limits = Limits::portable().with_max_bytes(renderer.max_bytes());
+        precheck_remaining_world_budget(pack, assets, renderer, world, spec, cursor, &limits)?;
+
+        let (slice_chunks, slice_groups, step_bytes) =
+            self.stage_world_slice(renderer, world, spec, cursor, budget);
+        cursor.last_step_bytes = step_bytes;
+
+        let page_map = self.surfaces.admit_pages(renderer)?;
+        let cube_keys = self.surfaces.cube_keys();
+        let mut cube_map = Vec::with_capacity(cube_keys.len());
+        for (idx, page) in self.surfaces.cube_pages().enumerate() {
+            let key = cube_keys[idx];
+            cube_map.push(renderer.admit_cube_page(key, Some(key), &page)?);
+        }
+        let mat_keys = self.surfaces.material_keys();
+        let mut mat_map = Vec::with_capacity(mat_keys.len());
+        for (idx, &key) in mat_keys.iter().enumerate() {
+            let mat = *self.surfaces.material_at(MaterialId::new(idx as u32));
+            let remapped = crate::resident::remap_material_pages(mat, &page_map, &cube_map);
+            mat_map.push(renderer.admit_material(key, remapped)?);
+        }
+
+        commit_world_slice(renderer, spec, cursor, &mat_map, slice_chunks, slice_groups)?;
+
+        if cursor.next_chunk < world.chunks.len() || cursor.next_group < world.prop_groups.len() {
+            return Ok(None);
+        }
+
+        if !spec.offscreen {
+            admit_world_environment(pack, assets, renderer, world, cursor)?;
+        }
+        renderer.set_world_sim_offset(spec.sim_offset_q16);
+        cursor.stats.uploaded_materials = cursor.all_mats.len();
+        cursor.stats.terrain_materials = cursor.terrain_mats.len();
+        cursor.stats.water_materials = cursor.water_mats.len();
+        cursor.stats.prop_materials = cursor.prop_mats.len();
+        Ok(Some(StaticWorldHandle {
+            slot_ranges: std::mem::take(&mut cursor.slot_ranges),
+            group_keys: std::mem::take(&mut cursor.admitted_groups),
+            stats: cursor.stats,
+        }))
+    }
+
+    fn stage_world_slice<'b>(
+        &mut self,
+        renderer: &crate::Renderer,
+        world: &'b asset::World,
+        spec: WorldAdmissionSpec<'_>,
+        cursor: &mut WorldUploadCursor,
+        budget: WorldUploadBudget,
+    ) -> (Vec<SliceChunk<'b>>, Vec<SliceGroup<'b>>, u64)
+    where
+        'a: 'b,
+    {
         let pack = self.surfaces.pack();
         let assets = self.surfaces.assets();
         let graph = pack.graph();
-        let limits = Limits::portable().with_max_bytes(renderer.max_bytes());
-
-        // Atomic metadata-only pre-check before mutating `renderer` on the first step
-        // (zero `levels().concat()` allocations).
-        if !cursor.budget_checked {
-            let mut needed_buckets = 0usize;
-            let mut needed_slots = 0u64;
-            let mut needed_visible = 0u64;
-            let mut needed_payload = 0u64;
-            let mut seen_groups = BTreeSet::<ResidencyKey>::new();
-            let mut seen_tex = BTreeSet::<Link<asset::Texture>>::new();
-            let mut seen_mats = BTreeSet::<Link<asset::Material>>::new();
-            let mut account_material = |mat_link: Link<asset::Material>| -> u64 {
-                if !seen_mats.insert(mat_link) {
-                    return 0;
-                }
-                let mut added = size_of::<GpuMaterial>() as u64;
-                let Some(mk) = pack.key(mat_link) else {
-                    return added;
-                };
-                let AssetState::Ready(mat) = assets.surface(pack, mk) else {
-                    return added;
-                };
-                for param in &mat.parameters {
-                    if let asset::material::Value::Texture(tlink) = param.value
-                        && seen_tex.insert(tlink)
-                        && let Some(tk) = pack.key(tlink)
-                        && let AssetState::Ready(tex) = assets.get(tk)
-                    {
-                        let mut buf = [0u8; 48];
-                        buf[..32].copy_from_slice(&graph);
-                        buf[32..].copy_from_slice(&tlink.digest());
-                        let rkey = ResidencyKey::from_tagged(b"render.pack_tex.", &buf);
-                        if !renderer.has_page(rkey) {
-                            let bytes: u64 = tex.levels().iter().map(|lvl| lvl.len() as u64).sum();
-                            added = added.saturating_add(bytes);
-                        }
-                    }
-                }
-                added
-            };
-            for &chunk_link in &world.chunks {
-                let Some(ck) = pack.key(chunk_link) else {
-                    continue;
-                };
-                let AssetState::Ready(chunk) = assets.get(ck) else {
-                    continue;
-                };
-                needed_payload = needed_payload.saturating_add(account_material(chunk.material));
-                let group_key = world_chunk_residency_key(
-                    world_tag,
-                    graph,
-                    world_link,
-                    chunk_link.digest(),
-                    0,
-                    offscreen,
-                );
-                if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
-                    match &chunk.vertices {
-                        WorldChunkVertices::Static(v) => {
-                            GeometryArena::<StaticVertex>::validate_fit(
-                                v.len(),
-                                chunk.indices.len(),
-                                &limits,
-                            )?;
-                        }
-                        WorldChunkVertices::Terrain(v) => {
-                            GeometryArena::<TerrainVertex>::validate_fit(
-                                v.len(),
-                                chunk.indices.len(),
-                                &limits,
-                            )?;
-                        }
-                    }
-                    let casts_shadow = pack
-                        .key(chunk.material)
-                        .and_then(|mk| match assets.surface(pack, mk) {
-                            AssetState::Ready(mat) => {
-                                Some(!mat.flag("F_DO_NOT_CAST_SHADOWS").unwrap_or(false))
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or(true);
-                    let cost = 1 + usize::from(casts_shadow);
-                    needed_buckets = needed_buckets.saturating_add(cost);
-                    needed_slots = needed_slots.saturating_add(1);
-                    needed_visible = needed_visible.saturating_add(cost as u64);
-                    needed_payload = needed_payload
-                        .saturating_add(chunk.byte_len() as u64)
-                        .saturating_add(size_of::<GpuSlot>() as u64);
-                }
-            }
-            for (group_idx, group) in world.prop_groups.iter().enumerate() {
-                if group.parts.is_empty() {
-                    continue;
-                }
-                let group_key = world_chunk_residency_key(
-                    world_tag,
-                    graph,
-                    world_link,
-                    group.parts[0].digest(),
-                    (group_idx + 1) as u32,
-                    offscreen,
-                );
-                if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
-                    let inst_count = group.instances.len() as u64;
-                    let mut group_buckets = 0usize;
-                    for &part_link in &group.parts {
-                        let Some(pk) = pack.key(part_link) else {
-                            continue;
-                        };
-                        let AssetState::Ready(chunk) = assets.get(pk) else {
-                            continue;
-                        };
-                        needed_payload =
-                            needed_payload.saturating_add(account_material(chunk.material));
-                        if let WorldChunkVertices::Static(v) = &chunk.vertices {
-                            GeometryArena::<StaticVertex>::validate_fit(
-                                v.len(),
-                                chunk.indices.len(),
-                                &limits,
-                            )?;
-                        }
-                        let casts_shadow = pack
-                            .key(chunk.material)
-                            .and_then(|mk| match assets.surface(pack, mk) {
-                                AssetState::Ready(mat) => {
-                                    Some(!mat.flag("F_DO_NOT_CAST_SHADOWS").unwrap_or(false))
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or(true);
-                        group_buckets += 1 + usize::from(casts_shadow);
-                        needed_payload = needed_payload.saturating_add(chunk.byte_len() as u64);
-                    }
-                    needed_buckets = needed_buckets.saturating_add(group_buckets);
-                    needed_slots = needed_slots.saturating_add(inst_count);
-                    needed_visible = needed_visible
-                        .saturating_add((group_buckets as u64).saturating_mul(inst_count));
-                    needed_payload = needed_payload
-                        .saturating_add(inst_count.saturating_mul(size_of::<GpuSlot>() as u64));
-                }
-            }
-            let avail = renderer.available_budget();
-            if needed_payload > avail.remaining_payload_bytes {
-                return Err(Error::Limit("GPU payload"));
-            }
-            if needed_buckets > avail.remaining_buckets {
-                return Err(Error::DrawBudget("surface draw buckets"));
-            }
-            renderer.check_world_table_capacity(needed_slots, needed_buckets, needed_visible)?;
-            cursor.budget_checked = true;
-        }
-
+        let resident_pages = Some(renderer.resident_pages());
         let max_bytes = budget.max_bytes.max(1);
         let max_items = budget.max_items.max(1);
         let mut step_bytes = 0u64;
         let mut step_items = 0usize;
-
-        struct SliceChunk<'b> {
-            chunk: &'b asset::WorldChunk,
-            local_mat: MaterialId,
-            casts_shadow: bool,
-            group_key: ResidencyKey,
-        }
-        struct SliceGroup<'b> {
-            parts: Vec<(&'b asset::WorldChunk, MaterialId, bool)>,
-            instances: &'b [asset::StaticPropInstance],
-            group_key: ResidencyKey,
-        }
         let mut slice_chunks = Vec::new();
         let mut slice_groups = Vec::new();
 
@@ -831,27 +311,25 @@ impl<'a> Upload<'a> {
                 continue;
             };
             let before = self.surfaces.checkpoint();
-            let before_pages = self.surfaces.pages().count();
-            let Ok(local_mat) = self.surfaces.tinted(chunk.material, chunk.tint) else {
+            let before_pages = self.surfaces.page_count();
+            let Ok(local_mat) =
+                self.surfaces
+                    .tinted_with_resident(chunk.material, chunk.tint, resident_pages)
+            else {
                 self.surfaces.restore(before);
                 cursor.stats.dropped_bind_error += 1;
                 continue;
             };
             let casts_shadow = self.surfaces.material_at(local_mat).casts_shadow;
             let group_key = world_chunk_residency_key(
-                world_tag,
+                spec.world_tag,
                 graph,
-                world_link,
+                spec.world_link,
                 chunk_link.digest(),
                 0,
-                offscreen,
+                spec.offscreen,
             );
-            let added_tex_bytes: u64 = self
-                .surfaces
-                .pages()
-                .skip(before_pages)
-                .map(|p| p.data.len() as u64)
-                .sum();
+            let added_tex_bytes = self.surfaces.staged_page_bytes(before_pages);
             step_bytes = step_bytes
                 .saturating_add(chunk.byte_len() as u64)
                 .saturating_add(added_tex_bytes);
@@ -873,7 +351,7 @@ impl<'a> Upload<'a> {
             let group = &world.prop_groups[group_idx];
             cursor.next_group += 1;
             let before_group = self.surfaces.checkpoint();
-            let before_pages = self.surfaces.pages().count();
+            let before_pages = self.surfaces.page_count();
             let mut parts = Vec::with_capacity(group.parts.len());
             let mut ok = true;
             for &part_link in &group.parts {
@@ -889,7 +367,10 @@ impl<'a> Upload<'a> {
                     ok = false;
                     break;
                 }
-                let Ok(local_mat) = self.surfaces.tinted(chunk.material, chunk.tint) else {
+                let Ok(local_mat) =
+                    self.surfaces
+                        .tinted_with_resident(chunk.material, chunk.tint, resident_pages)
+                else {
                     ok = false;
                     break;
                 };
@@ -902,20 +383,15 @@ impl<'a> Upload<'a> {
                 continue;
             }
             let group_key = world_chunk_residency_key(
-                world_tag,
+                spec.world_tag,
                 graph,
-                world_link,
+                spec.world_link,
                 group.parts[0].digest(),
                 (group_idx + 1) as u32,
-                offscreen,
+                spec.offscreen,
             );
             let geom_bytes: u64 = parts.iter().map(|(c, _, _)| c.byte_len() as u64).sum();
-            let added_tex_bytes: u64 = self
-                .surfaces
-                .pages()
-                .skip(before_pages)
-                .map(|p| p.data.len() as u64)
-                .sum();
+            let added_tex_bytes = self.surfaces.staged_page_bytes(before_pages);
             step_bytes = step_bytes
                 .saturating_add(geom_bytes)
                 .saturating_add(added_tex_bytes);
@@ -927,205 +403,7 @@ impl<'a> Upload<'a> {
             });
         }
 
-        // Commit pages, cube pages, materials, and chunk/group geometry for this slice.
-        let page_keys = self.surfaces.page_keys();
-        let mut page_map = Vec::with_capacity(page_keys.len());
-        for (idx, page) in self.surfaces.pages().enumerate() {
-            let key = page_keys[idx]
-                .unwrap_or_else(|| ResidencyKey::from_tagged(b"render.page.", page.data));
-            page_map.push(renderer.admit_page(key, Some(key), &page)?);
-        }
-        let cube_keys = self.surfaces.cube_keys();
-        let mut cube_map = Vec::with_capacity(cube_keys.len());
-        for (idx, page) in self.surfaces.cube_pages().enumerate() {
-            let key = cube_keys[idx];
-            cube_map.push(renderer.admit_cube_page(key, Some(key), &page)?);
-        }
-        let mat_keys = self.surfaces.material_keys();
-        let mut mat_map = Vec::with_capacity(mat_keys.len());
-        for (idx, &key) in mat_keys.iter().enumerate() {
-            let mat = *self.surfaces.material_at(MaterialId::new(idx as u32));
-            let remapped = crate::resident::remap_material_pages(mat, &page_map, &cube_map);
-            mat_map.push(renderer.admit_material(key, remapped)?);
-        }
-
-        for item in slice_chunks {
-            let mat_id = mat_map[item.local_mat.get() as usize];
-            let bucket_cost = 1 + usize::from(item.casts_shadow);
-            let (family, static_verts, terrain_verts, vert_count): (
-                VertexFamily,
-                &[StaticVertex],
-                &[TerrainVertex],
-                usize,
-            ) = match &item.chunk.vertices {
-                WorldChunkVertices::Static(v) => (VertexFamily::Static, v, &[], v.len()),
-                WorldChunkVertices::Terrain(v) => (VertexFamily::Terrain, &[], v, v.len()),
-            };
-            let origin = [
-                item.chunk.origin_q16[0].saturating_add(sim_offset_q16[0]),
-                item.chunk.origin_q16[1].saturating_add(sim_offset_q16[1]),
-                item.chunk.origin_q16[2],
-            ];
-            let slot = static_slot(
-                origin,
-                [0.0, 0.0, 0.0, 1.0],
-                1.0,
-                item.chunk.radius,
-                [1.0; 4],
-                offscreen,
-            );
-            let part = WorldPartInput {
-                family,
-                static_verts,
-                terrain_verts,
-                indices: &item.chunk.indices,
-                material: mat_id,
-                part_idx: 0,
-            };
-            let (range, _) = renderer.admit_world_group(item.group_key, &[part], &[slot])?;
-            cursor.slot_ranges.push(range);
-            cursor.stats.uploaded_chunks += 1;
-            cursor.stats.uploaded_buckets += bucket_cost;
-            cursor.stats.uploaded_vertices += vert_count;
-            cursor.stats.uploaded_triangles += item.chunk.indices.len() / 3;
-            cursor.all_mats.insert(item.chunk.material);
-            match item.chunk.priority {
-                0 => {
-                    cursor.terrain_mats.insert(item.chunk.material);
-                }
-                1 => {
-                    cursor.water_mats.insert(item.chunk.material);
-                }
-                _ => {
-                    cursor.prop_mats.insert(item.chunk.material);
-                }
-            }
-        }
-
-        for item in slice_groups {
-            let part_inputs: Vec<WorldPartInput<'_>> = item
-                .parts
-                .iter()
-                .enumerate()
-                .map(|(pi, &(chunk, local_mat, _))| {
-                    let WorldChunkVertices::Static(verts) = &chunk.vertices else {
-                        unreachable!();
-                    };
-                    WorldPartInput {
-                        family: VertexFamily::Static,
-                        static_verts: verts,
-                        terrain_verts: &[],
-                        indices: &chunk.indices,
-                        material: mat_map[local_mat.get() as usize],
-                        part_idx: pi as u32,
-                    }
-                })
-                .collect();
-            let slots: Vec<GpuSlot> = item
-                .instances
-                .iter()
-                .map(|inst| {
-                    let origin = [
-                        inst.origin_q16[0].saturating_add(sim_offset_q16[0]),
-                        inst.origin_q16[1].saturating_add(sim_offset_q16[1]),
-                        inst.origin_q16[2],
-                    ];
-                    static_slot(
-                        origin,
-                        inst.rotation,
-                        inst.scale,
-                        inst.radius,
-                        inst.tint,
-                        offscreen,
-                    )
-                })
-                .collect();
-            let (range, _) = renderer.admit_world_group(item.group_key, &part_inputs, &slots)?;
-            cursor.slot_ranges.push(range);
-            cursor.stats.instanced_models += 1;
-            cursor.stats.instanced_placements += item.instances.len();
-            for &(chunk, _, casts_shadow) in &item.parts {
-                let cost = 1 + usize::from(casts_shadow);
-                cursor.stats.instanced_buckets += cost;
-                cursor.stats.instanced_vertices += chunk.vertices.len();
-                cursor.stats.instanced_triangles += chunk.indices.len() / 3;
-                cursor.all_mats.insert(chunk.material);
-                cursor.prop_mats.insert(chunk.material);
-            }
-        }
-
-        if cursor.next_chunk < world.chunks.len() || cursor.next_group < world.prop_groups.len() {
-            return Ok(None);
-        }
-
-        // Final step: environment textures, LUT, sky cubemap, and sim offset.
-        if !offscreen {
-            let mut admit_env_tex = |r: &mut crate::Renderer,
-                                     link: Option<Link<asset::Texture>>|
-             -> Result<Option<crate::PageId>, Error> {
-                let Some(link) = link else {
-                    return Ok(None);
-                };
-                let Ok(owned) = texture_page(pack, assets, link) else {
-                    cursor.stats.dropped_env_assets += 1;
-                    return Ok(None);
-                };
-                let mut buf = [0u8; 48];
-                buf[..32].copy_from_slice(&graph);
-                buf[32..].copy_from_slice(&link.digest());
-                let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
-                Ok(Some(r.admit_page(key, Some(key), &owned.as_page())?))
-            };
-            if let Some(lighting) = &world.lighting {
-                if let Some(lut_bytes) = &lighting.color_lut {
-                    renderer.set_world_color_lut(lut_bytes)?;
-                } else {
-                    renderer.clear_world_color_lut();
-                }
-                let hf0_id = admit_env_tex(renderer, lighting.height_fog_texture0)?;
-                let hf1_id = admit_env_tex(renderer, lighting.height_fog_texture1)?;
-                let op_id = admit_env_tex(renderer, lighting.height_fog_opacity_map)?;
-                let hf_flow_id = admit_env_tex(renderer, lighting.height_fog_flow_map)?;
-                let fow_clouds_id = admit_env_tex(renderer, lighting.fow_clouds_texture)?;
-                let cloud_id = admit_env_tex(renderer, lighting.cloud_texture)?;
-                renderer.set_world_atmosphere_textures(
-                    hf0_id,
-                    hf1_id,
-                    op_id,
-                    hf_flow_id,
-                    fow_clouds_id,
-                )?;
-                renderer.set_world_cloud_texture(cloud_id)?;
-            } else {
-                renderer.clear_world_color_lut();
-                renderer.set_world_atmosphere_textures(None, None, None, None, None)?;
-                renderer.set_world_cloud_texture(None)?;
-            }
-            if let Some(sky_link) = world.sky {
-                if let Ok(owned) = cube_texture_page(pack, assets, sky_link) {
-                    let mut buf = [0u8; 48];
-                    buf[..32].copy_from_slice(&graph);
-                    buf[32..].copy_from_slice(&sky_link.digest());
-                    let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
-                    renderer.set_world_sky_cubemap(Some(key), &owned.as_page())?;
-                } else {
-                    cursor.stats.dropped_env_assets += 1;
-                    renderer.clear_world_sky_cubemap();
-                }
-            } else {
-                renderer.clear_world_sky_cubemap();
-            }
-        }
-
-        renderer.set_world_sim_offset(sim_offset_q16);
-        cursor.stats.uploaded_materials = cursor.all_mats.len();
-        cursor.stats.terrain_materials = cursor.terrain_mats.len();
-        cursor.stats.water_materials = cursor.water_mats.len();
-        cursor.stats.prop_materials = cursor.prop_mats.len();
-        Ok(Some(StaticWorldHandle {
-            slot_ranges: std::mem::take(&mut cursor.slot_ranges),
-            stats: cursor.stats,
-        }))
+        (slice_chunks, slice_groups, step_bytes)
     }
 
     pub fn model(
@@ -1164,7 +442,9 @@ impl<'a> Upload<'a> {
                 let link = model
                     .material(primitive, skin)
                     .ok_or(Error::Invalid("model skin"))?;
-                let material = self.surfaces.tinted(link, primitive.tint)?;
+                let material = self
+                    .surfaces
+                    .tinted_with_resident(link, primitive.tint, None)?;
                 let data = mesh
                     .buffers
                     .get(usize::from(primitive.vertices))
@@ -1251,9 +531,6 @@ impl<'a> Upload<'a> {
     /// Incrementally admit all staged pages, materials, and model pools into `renderer`
     /// and `projection`, returning a mapping from each local `ModelId` (`0..pools.len()`)
     /// to its persistent resident `ModelId`.
-    ///
-    /// `model_keys` must supply one content-addressed `ResidencyKey` per staged pool
-    /// (in `ModelId` order). Pages and materials are deduplicated by content key.
     pub fn admit_into(
         &self,
         renderer: &mut crate::Renderer,
@@ -1264,8 +541,6 @@ impl<'a> Upload<'a> {
         if model_keys.len() != self.pools.len() {
             return Err(Error::Invalid("model residency key count"));
         }
-        // Atomic pre-check: ensure all new pages, materials, and models fit within remaining
-        // GPU payload and bucket budgets before mutating `Resident`.
         let avail = renderer.available_budget();
         let page_keys = self.surfaces.page_keys();
         let mat_keys = self.surfaces.material_keys();
@@ -1316,13 +591,7 @@ impl<'a> Upload<'a> {
             return Err(Error::DrawBudget("surface draw buckets"));
         }
 
-        let mut page_map = Vec::with_capacity(page_keys.len());
-        for (idx, page) in self.surfaces.pages().enumerate() {
-            let key = page_keys[idx]
-                .unwrap_or_else(|| ResidencyKey::from_tagged(b"render.page.", page.data));
-            let id = renderer.admit_page(key, Some(key), &page)?;
-            page_map.push(id);
-        }
+        let page_map = self.surfaces.admit_pages(renderer)?;
         let cube_keys = self.surfaces.cube_keys();
         let mut cube_map = Vec::with_capacity(cube_keys.len());
         for (idx, page) in self.surfaces.cube_pages().enumerate() {
@@ -1365,6 +634,342 @@ impl<'a> Upload<'a> {
         }
         Ok(model_map)
     }
+}
+
+/// Metadata-only atomic GPU budget pre-check across all remaining chunks & prop groups.
+fn precheck_remaining_world_budget(
+    pack: &Pack,
+    assets: &Assets,
+    renderer: &crate::Renderer,
+    world: &asset::World,
+    spec: WorldAdmissionSpec<'_>,
+    cursor: &WorldUploadCursor,
+    limits: &Limits,
+) -> Result<(), Error> {
+    let graph = pack.graph();
+    let mut needed_buckets = 0usize;
+    let mut needed_slots = 0u64;
+    let mut needed_visible = 0u64;
+    let mut needed_payload = 0u64;
+    let mut seen_groups = BTreeSet::<ResidencyKey>::new();
+    let mut seen_tex = BTreeSet::<Link<asset::Texture>>::new();
+    let mut seen_mats = BTreeSet::<Link<asset::Material>>::new();
+    let mut account_material = |mat_link: Link<asset::Material>| -> u64 {
+        if !seen_mats.insert(mat_link) {
+            return 0;
+        }
+        let mut added = size_of::<GpuMaterial>() as u64;
+        let Some(mk) = pack.key(mat_link) else {
+            return added;
+        };
+        let AssetState::Ready(mat) = assets.surface(pack, mk) else {
+            return added;
+        };
+        for param in &mat.parameters {
+            if let asset::material::Value::Texture(tlink) = param.value
+                && seen_tex.insert(tlink)
+                && let Some(tk) = pack.key(tlink)
+                && let AssetState::Ready(tex) = assets.get(tk)
+            {
+                let rkey = pack_texture_residency_key(graph, tlink);
+                if !renderer.has_page(rkey) {
+                    let bytes: u64 = tex.levels().iter().map(|lvl| lvl.len() as u64).sum();
+                    added = added.saturating_add(bytes);
+                }
+            }
+        }
+        added
+    };
+
+    for &chunk_link in &world.chunks[cursor.next_chunk..] {
+        let Some(ck) = pack.key(chunk_link) else {
+            continue;
+        };
+        let AssetState::Ready(chunk) = assets.get(ck) else {
+            continue;
+        };
+        needed_payload = needed_payload.saturating_add(account_material(chunk.material));
+        let group_key = world_chunk_residency_key(
+            spec.world_tag,
+            graph,
+            spec.world_link,
+            chunk_link.digest(),
+            0,
+            spec.offscreen,
+        );
+        if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
+            match &chunk.vertices {
+                WorldChunkVertices::Static(v) => {
+                    GeometryArena::<StaticVertex>::validate_fit(
+                        v.len(),
+                        chunk.indices.len(),
+                        limits,
+                    )?;
+                }
+                WorldChunkVertices::Terrain(v) => {
+                    GeometryArena::<TerrainVertex>::validate_fit(
+                        v.len(),
+                        chunk.indices.len(),
+                        limits,
+                    )?;
+                }
+            }
+            let casts_shadow = material_casts_shadow(pack, assets, chunk.material);
+            let cost = 1 + usize::from(casts_shadow);
+            needed_buckets = needed_buckets.saturating_add(cost);
+            needed_slots = needed_slots.saturating_add(1);
+            needed_visible = needed_visible.saturating_add(cost as u64);
+            needed_payload = needed_payload
+                .saturating_add(chunk.byte_len() as u64)
+                .saturating_add(size_of::<GpuSlot>() as u64);
+        }
+    }
+
+    for (offset, group) in world.prop_groups[cursor.next_group..].iter().enumerate() {
+        let group_idx = cursor.next_group + offset;
+        if group.parts.is_empty() {
+            continue;
+        }
+        let group_key = world_chunk_residency_key(
+            spec.world_tag,
+            graph,
+            spec.world_link,
+            group.parts[0].digest(),
+            (group_idx + 1) as u32,
+            spec.offscreen,
+        );
+        if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
+            let inst_count = group.instances.len() as u64;
+            let mut group_buckets = 0usize;
+            for &part_link in &group.parts {
+                let Some(pk) = pack.key(part_link) else {
+                    continue;
+                };
+                let AssetState::Ready(chunk) = assets.get(pk) else {
+                    continue;
+                };
+                needed_payload = needed_payload.saturating_add(account_material(chunk.material));
+                if let WorldChunkVertices::Static(v) = &chunk.vertices {
+                    GeometryArena::<StaticVertex>::validate_fit(
+                        v.len(),
+                        chunk.indices.len(),
+                        limits,
+                    )?;
+                }
+                group_buckets +=
+                    1 + usize::from(material_casts_shadow(pack, assets, chunk.material));
+                needed_payload = needed_payload.saturating_add(chunk.byte_len() as u64);
+            }
+            needed_buckets = needed_buckets.saturating_add(group_buckets);
+            needed_slots = needed_slots.saturating_add(inst_count);
+            needed_visible =
+                needed_visible.saturating_add((group_buckets as u64).saturating_mul(inst_count));
+            needed_payload = needed_payload
+                .saturating_add(inst_count.saturating_mul(size_of::<GpuSlot>() as u64));
+        }
+    }
+
+    let avail = renderer.available_budget();
+    if needed_payload > avail.remaining_payload_bytes {
+        return Err(Error::Limit("GPU payload"));
+    }
+    if needed_buckets > avail.remaining_buckets {
+        return Err(Error::DrawBudget("surface draw buckets"));
+    }
+    renderer.check_world_table_capacity(needed_slots, needed_buckets, needed_visible)
+}
+
+fn material_casts_shadow(pack: &Pack, assets: &Assets, mat_link: Link<asset::Material>) -> bool {
+    pack.key(mat_link)
+        .and_then(|mk| match assets.surface(pack, mk) {
+            AssetState::Ready(mat) => Some(!mat.flag("F_DO_NOT_CAST_SHADOWS").unwrap_or(false)),
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
+fn commit_world_slice(
+    renderer: &mut crate::Renderer,
+    spec: WorldAdmissionSpec<'_>,
+    cursor: &mut WorldUploadCursor,
+    mat_map: &[MaterialId],
+    slice_chunks: Vec<SliceChunk<'_>>,
+    slice_groups: Vec<SliceGroup<'_>>,
+) -> Result<(), Error> {
+    for item in slice_chunks {
+        let mat_id = mat_map[item.local_mat.get() as usize];
+        let bucket_cost = 1 + usize::from(item.casts_shadow);
+        let (family, static_verts, terrain_verts, vert_count): (
+            VertexFamily,
+            &[StaticVertex],
+            &[TerrainVertex],
+            usize,
+        ) = match &item.chunk.vertices {
+            WorldChunkVertices::Static(v) => (VertexFamily::Static, v, &[], v.len()),
+            WorldChunkVertices::Terrain(v) => (VertexFamily::Terrain, &[], v, v.len()),
+        };
+        let origin = [
+            item.chunk.origin_q16[0].saturating_add(spec.sim_offset_q16[0]),
+            item.chunk.origin_q16[1].saturating_add(spec.sim_offset_q16[1]),
+            item.chunk.origin_q16[2],
+        ];
+        let slot = static_slot(
+            origin,
+            [0.0, 0.0, 0.0, 1.0],
+            1.0,
+            item.chunk.radius,
+            [1.0; 4],
+            spec.offscreen,
+        );
+        let part = WorldPartInput {
+            family,
+            static_verts,
+            terrain_verts,
+            indices: &item.chunk.indices,
+            material: mat_id,
+            part_idx: 0,
+        };
+        let (range, added) = renderer.admit_world_group(item.group_key, &[part], &[slot])?;
+        cursor.slot_ranges.push(range);
+        if added {
+            cursor.admitted_groups.push(item.group_key);
+        }
+        cursor.stats.uploaded_chunks += 1;
+        cursor.stats.uploaded_buckets += bucket_cost;
+        cursor.stats.uploaded_vertices += vert_count;
+        cursor.stats.uploaded_triangles += item.chunk.indices.len() / 3;
+        cursor.all_mats.insert(item.chunk.material);
+        match item.chunk.priority {
+            0 => {
+                cursor.terrain_mats.insert(item.chunk.material);
+            }
+            1 => {
+                cursor.water_mats.insert(item.chunk.material);
+            }
+            _ => {
+                cursor.prop_mats.insert(item.chunk.material);
+            }
+        }
+    }
+
+    for item in slice_groups {
+        let part_inputs: Vec<WorldPartInput<'_>> = item
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(pi, &(chunk, local_mat, _))| {
+                let WorldChunkVertices::Static(verts) = &chunk.vertices else {
+                    unreachable!();
+                };
+                WorldPartInput {
+                    family: VertexFamily::Static,
+                    static_verts: verts,
+                    terrain_verts: &[],
+                    indices: &chunk.indices,
+                    material: mat_map[local_mat.get() as usize],
+                    part_idx: pi as u32,
+                }
+            })
+            .collect();
+        let slots: Vec<GpuSlot> = item
+            .instances
+            .iter()
+            .map(|inst| {
+                let origin = [
+                    inst.origin_q16[0].saturating_add(spec.sim_offset_q16[0]),
+                    inst.origin_q16[1].saturating_add(spec.sim_offset_q16[1]),
+                    inst.origin_q16[2],
+                ];
+                static_slot(
+                    origin,
+                    inst.rotation,
+                    inst.scale,
+                    inst.radius,
+                    inst.tint,
+                    spec.offscreen,
+                )
+            })
+            .collect();
+        let (range, added) = renderer.admit_world_group(item.group_key, &part_inputs, &slots)?;
+        cursor.slot_ranges.push(range);
+        if added {
+            cursor.admitted_groups.push(item.group_key);
+        }
+        cursor.stats.instanced_models += 1;
+        cursor.stats.instanced_placements += item.instances.len();
+        for &(chunk, _, casts_shadow) in &item.parts {
+            let cost = 1 + usize::from(casts_shadow);
+            cursor.stats.instanced_buckets += cost;
+            cursor.stats.instanced_vertices += chunk.vertices.len();
+            cursor.stats.instanced_triangles += chunk.indices.len() / 3;
+            cursor.all_mats.insert(chunk.material);
+            cursor.prop_mats.insert(chunk.material);
+        }
+    }
+    Ok(())
+}
+
+fn admit_world_environment(
+    pack: &Pack,
+    assets: &Assets,
+    renderer: &mut crate::Renderer,
+    world: &asset::World,
+    cursor: &mut WorldUploadCursor,
+) -> Result<(), Error> {
+    let graph = pack.graph();
+    let mut admit_env_tex = |r: &mut crate::Renderer,
+                             link: Option<Link<asset::Texture>>|
+     -> Result<Option<crate::PageId>, Error> {
+        let Some(link) = link else {
+            return Ok(None);
+        };
+        let mut buf = [0u8; 48];
+        buf[..32].copy_from_slice(&graph);
+        buf[32..].copy_from_slice(&link.digest());
+        let key = ResidencyKey::from_tagged(b"render.env_tex.", &buf);
+        if let Some(&existing) = r.resident_pages().get(&key) {
+            return Ok(Some(existing));
+        }
+        let Ok(owned) = texture_page(pack, assets, link) else {
+            cursor.stats.dropped_env_assets += 1;
+            return Ok(None);
+        };
+        Ok(Some(r.admit_page(key, Some(key), &owned.as_page())?))
+    };
+    if let Some(lighting) = &world.lighting {
+        if let Some(lut_bytes) = &lighting.color_lut {
+            renderer.set_world_color_lut(lut_bytes)?;
+        } else {
+            renderer.clear_world_color_lut();
+        }
+        let hf0_id = admit_env_tex(renderer, lighting.height_fog_texture0)?;
+        let hf1_id = admit_env_tex(renderer, lighting.height_fog_texture1)?;
+        let op_id = admit_env_tex(renderer, lighting.height_fog_opacity_map)?;
+        let hf_flow_id = admit_env_tex(renderer, lighting.height_fog_flow_map)?;
+        let fow_clouds_id = admit_env_tex(renderer, lighting.fow_clouds_texture)?;
+        let cloud_id = admit_env_tex(renderer, lighting.cloud_texture)?;
+        renderer.set_world_atmosphere_textures(hf0_id, hf1_id, op_id, hf_flow_id, fow_clouds_id)?;
+        renderer.set_world_cloud_texture(cloud_id)?;
+    } else {
+        renderer.clear_world_color_lut();
+        renderer.set_world_atmosphere_textures(None, None, None, None, None)?;
+        renderer.set_world_cloud_texture(None)?;
+    }
+    if let Some(sky_link) = world.sky {
+        if let Ok(owned) = cube_texture_page(pack, assets, sky_link) {
+            let mut buf = [0u8; 48];
+            buf[..32].copy_from_slice(&graph);
+            buf[32..].copy_from_slice(&sky_link.digest());
+            let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
+            renderer.set_world_sky_cubemap(Some(key), &owned.as_page())?;
+        } else {
+            cursor.stats.dropped_env_assets += 1;
+            renderer.clear_world_sky_cubemap();
+        }
+    } else {
+        renderer.clear_world_sky_cubemap();
+    }
+    Ok(())
 }
 
 fn static_slot(

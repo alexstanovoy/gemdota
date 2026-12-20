@@ -1,26 +1,33 @@
-//! Persistent off-thread pack shard worker pool for the native desktop host.
+//! Persistent off-thread pack shard worker pool and recording file loader for the native host.
 //!
-//! All native pack disk I/O and decompression (`Cache::open_descriptor` and `Cache::load`)
-//! runs strictly inside this module so `WindowHost`'s event/render thread never blocks on
-//! filesystem reads or decompression (enforced by Gate `G44`).
+//! All native pack and replay disk I/O (`Cache::open_descriptor`, `Cache::load`, directory
+//! scanning, and `.drp` file loading) runs strictly inside this module so `WindowHost`'s
+//! event/render thread never blocks on filesystem reads or decompression (enforced by Gate `G44`).
 #![forbid(unsafe_code)]
 
 use gemdota2_assets::{
-    Cache, Completion, Descriptor, Epoch, Error as AssetError, JobId, JobOutcome, LoadJob, Loader,
-    Pack, Priority, Request,
+    Cache, CompleteOutcome, Completion, Descriptor, Epoch, Error as AssetError, JobId, JobOutcome,
+    LoadJob, Loader, Pack, Priority, Request,
+};
+use gemdota2_present::api::{
+    Instant as EngineInstant, LocalRecording, Match, Perspective, RecordingCompatibility,
+    inspect_recording_preamble,
 };
 use std::{
-    io,
-    path::PathBuf,
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
-/// Result of one off-thread shard read + decode job.
-pub enum ShardResult {
-    Ready(Completion),
-    Failed { request: Request, rejected: bool },
-}
+const MAX_SCANNED_RECORDINGS: usize = 64;
+const MAX_RECORDING_BYTES: u64 = 256 << 20;
+
+type ShardLoadFn = Arc<dyn Fn(&Pack, Request) -> Result<Completion, AssetError> + Send + Sync>;
 
 struct WorkItem {
     id: JobId,
@@ -29,7 +36,8 @@ struct WorkItem {
 
 struct CompletedJob {
     id: JobId,
-    outcome: JobOutcome,
+    epoch: Epoch,
+    result: Result<Completion, bool>,
 }
 
 /// Default worker count (`available_parallelism - 2`, clamped to `2..=8`) so decoding saturates
@@ -42,12 +50,126 @@ pub fn default_worker_count() -> usize {
         .clamp(2, 8)
 }
 
+/// Scan `dir` for local `.drp` recordings (header-validated, newest first).
+#[must_use]
+pub fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(err) => {
+            tracing::warn!(dir = %dir.display(), error = %err, "scan recordings dir failed");
+            return Vec::new();
+        }
+    };
+    let mut paths: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("drp"))
+        })
+        .map(|p| {
+            let mtime = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (mtime, p)
+        })
+        .collect();
+    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    paths.truncate(MAX_SCANNED_RECORDINGS);
+    let mut out = Vec::with_capacity(paths.len());
+    for (_, path) in paths {
+        let label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("recording.drp")
+            .to_owned();
+        let mut head = [0_u8; 40];
+        let compat = match File::open(&path).and_then(|mut f| f.read_exact(&mut head)) {
+            Ok(()) => inspect_recording_preamble(&head),
+            Err(_) => RecordingCompatibility::InvalidHeader,
+        };
+        let (compatible, status_note) = match compat {
+            RecordingCompatibility::Compatible => (true, None),
+            RecordingCompatibility::DifferentBuild => {
+                (false, Some("Recorded with a different build".to_owned()))
+            }
+            RecordingCompatibility::InvalidHeader => {
+                (false, Some("Invalid recording header".to_owned()))
+            }
+        };
+        out.push(LocalRecording {
+            label,
+            path: path.to_string_lossy().into_owned(),
+            players: 0,
+            capacity: 10,
+            compatible,
+            status_note,
+        });
+    }
+    out
+}
+
+/// Synchronously read and parse one `.drp` recording for CLI `--replay` startup before the
+/// event loop begins.
+pub fn read_recording_sync(
+    path: &str,
+    at: EngineInstant,
+    perspective: Perspective,
+) -> io::Result<Match> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_RECORDING_BYTES {
+        return Err(io::Error::other(format!(
+            "recording {path} exceeds {} MiB limit",
+            MAX_RECORDING_BYTES >> 20
+        )));
+    }
+    let bytes = fs::read(path)?;
+    Match::recording(bytes, at, perspective).map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// Read and parse a `.drp` recording on a background thread so `WindowHost` stays responsive
+/// at 60 FPS while opening replays from the Menu (P1-3).
+#[must_use]
+pub fn spawn_recording_load(
+    path: String,
+    at: EngineInstant,
+    perspective: Perspective,
+) -> mpsc::Receiver<Result<Match, String>> {
+    let (tx, rx) = mpsc::channel();
+    let spawn = thread::Builder::new()
+        .name("gemdota-replay-io".to_owned())
+        .spawn(move || {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                read_recording_sync(&path, at, perspective).map_err(|e| e.to_string())
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    tracing::warn!(path, "recording loader thread panicked");
+                    Err(format!("internal error reading recording {path}"))
+                }
+            };
+            if tx.send(outcome).is_err() {
+                tracing::debug!(path, "recording load receiver dropped before completion");
+            }
+        });
+    if let Err(err) = spawn {
+        tracing::warn!(error = %err, "failed to spawn recording loader thread");
+    }
+    rx
+}
+
 /// Persistent pure-`std::thread` worker pool driven by the deterministic `gemdota2_assets::Loader`.
 pub struct NativePackLoader {
     pack: Arc<Pack>,
+    descriptor: Descriptor,
+    shard_count: usize,
     loader: Option<Loader>,
+    next_job_id: u64,
     max_inflight: usize,
     worker_count: usize,
+    decoded_cache: BTreeMap<usize, Completion>,
+    pending_done: Vec<CompletedJob>,
     job_tx: Option<mpsc::Sender<WorkItem>>,
     done_rx: mpsc::Receiver<CompletedJob>,
     workers: Vec<JoinHandle<()>>,
@@ -72,7 +194,18 @@ impl NativePackLoader {
             .map_err(|e| io::Error::other(format!("open pack {}: {e}", dir.display())))?;
         let pack = Arc::new(pack);
         let cache = Arc::new(cache);
+        let worker_fn: ShardLoadFn = Arc::new(move |p, req| cache.load(p, req));
+        let loader = Self::spawn_pool(Arc::clone(&pack), desc.clone(), worker_count, worker_fn)?;
+        Ok((loader, pack, desc))
+    }
 
+    fn spawn_pool(
+        pack: Arc<Pack>,
+        descriptor: Descriptor,
+        worker_count: usize,
+        load_fn: ShardLoadFn,
+    ) -> io::Result<Self> {
+        let shard_count = pack.requests(Epoch::new(0)).len();
         let (job_tx, job_rx) = mpsc::channel::<WorkItem>();
         let (done_tx, done_rx) = mpsc::channel::<CompletedJob>();
         let shared_rx = Arc::new(Mutex::new(job_rx));
@@ -81,8 +214,8 @@ impl NativePackLoader {
         for idx in 0..worker_count {
             let rx = Arc::clone(&shared_rx);
             let tx = done_tx.clone();
-            let worker_cache = Arc::clone(&cache);
             let worker_pack = Arc::clone(&pack);
+            let worker_load = Arc::clone(&load_fn);
             let handle = thread::Builder::new()
                 .name(format!("gemdota-pack-io-{idx}"))
                 .spawn(move || {
@@ -96,17 +229,34 @@ impl NativePackLoader {
                                 Err(_) => break,
                             }
                         };
-                        let outcome = match worker_cache.load(&worker_pack, work.request) {
-                            Ok(completion) => JobOutcome::Ready(completion),
-                            Err(err) => {
+                        let ordinal = work.request.ordinal();
+                        let result = match catch_unwind(AssertUnwindSafe(|| {
+                            worker_load(&worker_pack, work.request)
+                        })) {
+                            Ok(Ok(completion)) => Ok(completion),
+                            Ok(Err(err)) => {
                                 let rejected = !matches!(err, AssetError::Io(_));
-                                JobOutcome::Failed { rejected }
+                                tracing::warn!(
+                                    ordinal,
+                                    rejected,
+                                    error = %err,
+                                    "pack shard load failed"
+                                );
+                                Err(rejected)
+                            }
+                            Err(_) => {
+                                tracing::warn!(
+                                    ordinal,
+                                    "pack I/O worker panicked while decoding shard"
+                                );
+                                Err(true)
                             }
                         };
                         if tx
                             .send(CompletedJob {
                                 id: work.id,
-                                outcome,
+                                epoch: work.request.epoch(),
+                                result,
                             })
                             .is_err()
                         {
@@ -117,24 +267,63 @@ impl NativePackLoader {
             workers.push(handle);
         }
 
-        Ok((
-            Self {
-                pack: Arc::clone(&pack),
-                loader: None,
-                max_inflight: worker_count.saturating_mul(2),
-                worker_count,
-                job_tx: Some(job_tx),
-                done_rx,
-                workers,
-            },
+        Ok(Self {
             pack,
-            desc,
-        ))
+            descriptor,
+            shard_count,
+            loader: None,
+            next_job_id: 1,
+            max_inflight: worker_count.saturating_mul(2),
+            worker_count,
+            decoded_cache: BTreeMap::new(),
+            pending_done: Vec::new(),
+            job_tx: Some(job_tx),
+            done_rx,
+            workers,
+        })
+    }
+
+    #[must_use]
+    pub fn pack(&self) -> Arc<Pack> {
+        Arc::clone(&self.pack)
+    }
+
+    #[must_use]
+    pub fn descriptor(&self) -> Descriptor {
+        self.descriptor.clone()
+    }
+
+    /// Bind this worker pool's scheduler to a fresh `Epoch`, preserving monotonic `JobId`s
+    /// across rebinds (P1-2) and rebinding all previously decoded completions in memory with
+    /// zero disk I/O (P1-3).
+    pub fn rebind_epoch(&mut self, epoch: Epoch) -> Vec<Completion> {
+        if let Some(prev) = &self.loader {
+            self.next_job_id = self.next_job_id.max(prev.next_job_id());
+        }
+        let mut next = Loader::with_first_job_id(
+            self.pack.graph(),
+            epoch,
+            self.shard_count,
+            self.max_inflight,
+            self.next_job_id,
+        );
+        let reqs: Vec<Request> = self.pack.requests(epoch).collect();
+        let mut rebound = Vec::with_capacity(self.decoded_cache.len());
+        for (&ord, cached) in &self.decoded_cache {
+            if let Some(&req) = reqs.get(ord)
+                && let Ok(fresh) = cached.rebind(req)
+            {
+                next.mark_ready(req);
+                rebound.push(fresh);
+            }
+        }
+        self.loader = Some(next);
+        rebound
     }
 
     /// Bind this worker pool's scheduler to the mounted `AssetEpoch`.
     pub fn bind_epoch(&mut self, epoch: Epoch) {
-        self.loader = Some(Loader::new(&self.pack, epoch, self.max_inflight));
+        let _ = self.rebind_epoch(epoch);
     }
 
     /// Enqueue deduplicated shard requests at `priority` and dispatch immediately up to capacity.
@@ -144,7 +333,7 @@ impl NativePackLoader {
         }
         let epoch = requests[0].epoch();
         if self.loader.as_ref().is_none_or(|l| l.epoch() != epoch) {
-            self.loader = Some(Loader::new(&self.pack, epoch, self.max_inflight));
+            self.bind_epoch(epoch);
         }
         if let Some(loader) = &mut self.loader {
             loader.want(requests.iter().copied(), priority);
@@ -152,25 +341,65 @@ impl NativePackLoader {
         self.dispatch_pending();
     }
 
+    /// Block for at most `timeout` waiting for the next worker completion during cold boot so
+    /// native hosts never busy-spin at 100% CPU while shards stream off-thread (P2-3).
+    pub fn wait_timeout(&mut self, timeout: Duration) {
+        if !self.pending_done.is_empty() || !self.has_in_flight() {
+            return;
+        }
+        if let Ok(done) = self.done_rx.recv_timeout(timeout) {
+            self.pending_done.push(done);
+        }
+    }
+
     /// Non-blockingly drain all shard loads completed by worker threads since the last call,
-    /// advancing the deterministic `Loader` state machine and refilling idle workers.
-    pub fn drain(&mut self) -> Vec<ShardResult> {
+    /// advancing the deterministic `Loader` state machine, automatically retrying transient I/O
+    /// errors up to `MAX_TRANSIENT_RETRIES`, and refilling idle workers.
+    pub fn drain(&mut self) -> Vec<(Request, Result<Completion, bool>)> {
         let mut out = Vec::new();
+        let mut any_activity = false;
+        let mut batch = std::mem::take(&mut self.pending_done);
         while let Ok(done) = self.done_rx.try_recv() {
+            batch.push(done);
+        }
+        for done in batch {
             let Some(loader) = &mut self.loader else {
                 continue;
             };
-            let Some((request, outcome)) = loader.complete(done.id, done.outcome) else {
+            if done.epoch != loader.epoch() {
+                continue;
+            }
+            let outcome = match &done.result {
+                Ok(_) => JobOutcome::Ready,
+                Err(rejected) => JobOutcome::Failed {
+                    rejected: *rejected,
+                },
+            };
+            let Some(completed) = loader.complete(done.id, outcome) else {
                 continue;
             };
-            match outcome {
-                JobOutcome::Ready(completion) => out.push(ShardResult::Ready(completion)),
-                JobOutcome::Failed { rejected } => {
-                    out.push(ShardResult::Failed { request, rejected });
+            any_activity = true;
+            match completed {
+                CompleteOutcome::Ready(request) => {
+                    if let Ok(completion) = done.result {
+                        self.decoded_cache
+                            .insert(request.ordinal(), completion.clone());
+                        out.push((request, Ok(completion)));
+                    }
+                }
+                CompleteOutcome::Retrying { request, attempt } => {
+                    tracing::warn!(
+                        ordinal = request.ordinal(),
+                        attempt,
+                        "retrying transient pack shard load failure"
+                    );
+                }
+                CompleteOutcome::Failed { request, rejected } => {
+                    out.push((request, Err(rejected)));
                 }
             }
         }
-        if !out.is_empty() {
+        if any_activity {
             self.dispatch_pending();
         }
         out
@@ -182,7 +411,8 @@ impl NativePackLoader {
         };
         let mut jobs: Vec<LoadJob> = Vec::new();
         loader.poll_jobs(&mut jobs);
-        for job in jobs {
+        let mut iter = jobs.into_iter();
+        while let Some(job) = iter.next() {
             if tx
                 .send(WorkItem {
                     id: job.id,
@@ -190,10 +420,14 @@ impl NativePackLoader {
                 })
                 .is_err()
             {
-                let _ = loader.complete(job.id, JobOutcome::Failed { rejected: false });
+                let _ = loader.complete(job.id, JobOutcome::Failed { rejected: true });
+                for rest in iter {
+                    let _ = loader.complete(rest.id, JobOutcome::Failed { rejected: true });
+                }
                 break;
             }
         }
+        self.next_job_id = self.next_job_id.max(loader.next_job_id());
     }
 
     #[must_use]
@@ -202,13 +436,10 @@ impl NativePackLoader {
     }
 
     #[must_use]
-    pub fn in_flight(&self) -> usize {
-        self.loader.as_ref().map_or(0, Loader::in_flight_count)
-    }
-
-    #[must_use]
-    pub fn queued(&self) -> usize {
-        self.loader.as_ref().map_or(0, Loader::queued_count)
+    pub fn has_in_flight(&self) -> bool {
+        self.loader
+            .as_ref()
+            .is_some_and(|l| l.in_flight_count() > 0)
     }
 }
 
@@ -226,6 +457,54 @@ impl Drop for NativePackLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemdota2_assets::{Identity, Link, SourcePanorama, Tier, Writer};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn make_test_pack(count: usize) -> (Arc<Pack>, Descriptor, Vec<Vec<u8>>) {
+        let identity = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
+        let mut writer = Writer::new(identity, 512).expect("writer");
+        for i in 0..count {
+            let link = Link::<SourcePanorama>::panorama_file(&format!("panorama/test_{i:03}.txt"))
+                .expect("link");
+            let mut state = (i as u32).wrapping_mul(0x9e37_79b9).wrapping_add(1);
+            let bytes: Vec<u8> = (0..1024)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            writer
+                .insert(link, &SourcePanorama { bytes })
+                .expect("insert");
+        }
+        let encoded = writer.finish().expect("finish pack");
+        let pack = Arc::new(Pack::open(&encoded.index, identity).expect("open pack"));
+        let desc = Descriptor {
+            identity,
+            graph: pack.graph(),
+            primary_map_id: 0,
+            maps: Vec::new(),
+            hud_layouts: Vec::new(),
+            hud_layout_manifest: Vec::new(),
+            fonts: Vec::new(),
+            locales: Vec::new(),
+            hud_art: Default::default(),
+            shop_catalog: Default::default(),
+            default_keymap: Default::default(),
+            ability_specials: Default::default(),
+            sound_bank: None,
+            hero_meta: Vec::new(),
+            ability_particles: Vec::new(),
+            ability_fx_params: Vec::new(),
+            appearances: Vec::new(),
+            unit_combat_meta: Vec::new(),
+            default_portrait: None,
+            scene_worlds: Vec::new(),
+            ui_particles: Vec::new(),
+            selection_particles: Vec::new(),
+        };
+        (pack, desc, encoded.shards)
+    }
 
     #[test]
     fn default_worker_count_clamps_to_two_through_eight() {
@@ -241,5 +520,74 @@ mod tests {
             .expect("missing pack directory must fail");
         let msg = err.to_string();
         assert!(msg.contains("open pack"), "unexpected error: {msg}");
+    }
+
+    #[test]
+    fn worker_panic_reports_rejected_failure_without_wedging_pool() {
+        let (pack, desc, shards) = make_test_pack(3);
+        let shards = Arc::new(shards);
+        let panicking_ord = 0usize;
+        let load_fn = Arc::new(move |p: &Pack, req: Request| {
+            if req.ordinal() == panicking_ord {
+                panic!("simulated decoder panic");
+            }
+            p.decode(req, &shards[req.ordinal()])
+        });
+        let mut pool =
+            NativePackLoader::spawn_pool(Arc::clone(&pack), desc, 1, load_fn).expect("spawn pool");
+        let epoch = Epoch::new(1);
+        let reqs: Vec<Request> = pack.requests(epoch).collect();
+        assert!(reqs.len() >= 2);
+        pool.bind_epoch(epoch);
+        pool.submit(Priority::Blocking, &[reqs[0], reqs[1]]);
+
+        let mut got = BTreeMap::new();
+        for _ in 0..200 {
+            pool.wait_timeout(Duration::from_millis(10));
+            for (req, res) in pool.drain() {
+                got.insert(req.ordinal(), res.map(|_| ()));
+            }
+            if got.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(got.get(&reqs[0].ordinal()), Some(&Err(true)));
+        assert_eq!(got.get(&reqs[1].ordinal()), Some(&Ok(())));
+        assert!(!pool.has_in_flight());
+    }
+
+    #[test]
+    fn rebind_epoch_replays_cached_completions_without_disk_io() {
+        let (pack, desc, shards) = make_test_pack(2);
+        let shards = Arc::new(shards);
+        let io_calls = Arc::new(AtomicUsize::new(0));
+        let io_calls_worker = Arc::clone(&io_calls);
+        let load_fn = Arc::new(move |p: &Pack, req: Request| {
+            io_calls_worker.fetch_add(1, Ordering::Relaxed);
+            p.decode(req, &shards[req.ordinal()])
+        });
+        let mut pool =
+            NativePackLoader::spawn_pool(Arc::clone(&pack), desc, 2, load_fn).expect("spawn pool");
+        let epoch1 = Epoch::new(1);
+        let reqs1: Vec<Request> = pack.requests(epoch1).collect();
+        pool.bind_epoch(epoch1);
+        pool.submit(Priority::Blocking, &reqs1);
+        let mut done = 0usize;
+        for _ in 0..200 {
+            pool.wait_timeout(Duration::from_millis(10));
+            done += pool.drain().len();
+            if done == reqs1.len() {
+                break;
+            }
+        }
+        let calls_before_rebind = io_calls.load(Ordering::Relaxed);
+        assert_eq!(calls_before_rebind, reqs1.len());
+
+        // Rebind to epoch 2: all cached completions rebind in memory with 0 extra I/O calls!
+        let epoch2 = Epoch::new(2);
+        let rebound = pool.rebind_epoch(epoch2);
+        assert_eq!(rebound.len(), reqs1.len());
+        assert!(rebound.iter().all(|c| c.request().epoch() == epoch2));
+        assert_eq!(io_calls.load(Ordering::Relaxed), calls_before_rebind);
     }
 }
