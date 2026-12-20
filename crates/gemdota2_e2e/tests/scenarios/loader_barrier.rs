@@ -149,6 +149,22 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
     let committed_world = presenter.last_world_upload_stats().is_some();
     let committed_hud = presenter.hud_ui().is_some();
     let committed_models = presenter.resident_model_count() > 0;
+    let compiles_at_commit = presenter.pipeline_compiles();
+
+    // 3b. Run steady post-commit frames + first shop open and verify 0 in-match pipeline compiles.
+    for _ in 0..4 {
+        t_ns += 16_000_000;
+        let _ = presenter.present(at(t_ns), &view).expect("steady match");
+    }
+    t_ns += 16_000_000;
+    let shop_opened = presenter.toggle_shop(at(t_ns)).expect("open shop");
+    t_ns += 16_000_000;
+    let _ = presenter
+        .present(at(t_ns), &view)
+        .expect("present first shop open");
+    let in_match_pipeline_compiles = presenter
+        .pipeline_compiles()
+        .saturating_sub(compiles_at_commit);
 
     // 4. Leave Demo back to Menu, then request Practice (Dota map, Lina) while Dota world is Pending.
     t_ns += 16_000_000;
@@ -188,11 +204,13 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
             committed_world,
             committed_hud,
             committed_models,
+            shop_opened,
+            in_match_pipeline_compiles,
             practice_phase_while_waiting,
             practice_waiting_state,
         ),
         Expected::contract(
-            "Demo commits atomically once 100% ready (world, HUD, models) and launch_practice waits while Dota world is pending",
+            "Demo commits atomically once 100% ready (world, HUD, models), first shop open succeeds with 0 in-match pipeline compiles, and launch_practice waits while Dota world is pending",
             (
                 TransitionState::Committed,
                 true,
@@ -200,6 +218,8 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
                 true,
                 true,
                 true,
+                true,
+                0_u64,
                 Phase::Offline,
                 true,
             ),
@@ -1044,14 +1064,25 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
     let _ = presenter.present(at(16_000_000), &view).expect("menu 1");
     let settings_after_frame_1 = presenter.has_settings_mounted();
 
-    // After 4 idle Menu frames: Settings pre-mounts hidden (P1-8).
+    // After 4 idle Menu frames (with background Settings prefetch arriving as in production):
+    // Settings pre-mounts hidden through the single normal mount path with 0 pending images!
     let mut t_ns = 32_000_000_u64;
     for _ in 0..4 {
         pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let (_, prefetch) = presenter.desired_shard_requests_prioritized();
+        for req in prefetch {
+            if let Ok(comp) = cache.load(&pack, req) {
+                presenter
+                    .on_pack_ready(at(t_ns), comp)
+                    .expect("publish prefetch shard");
+            }
+        }
+        presenter.hydrate_pack(at(t_ns));
         let _ = presenter.present(at(t_ns), &view).expect("idle menu");
         t_ns += 16_000_000;
     }
     let settings_premounted_hidden = presenter.has_settings_mounted() && !presenter.settings_open();
+    let settings_pending_images = presenter.settings_pending_images();
 
     // Start a Demo transition, load shards, and open Settings while Waiting -> MUST NOT commit
     // Demo inside open_settings (P1-8)!
@@ -1067,12 +1098,13 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
         (
             settings_after_frame_1,
             settings_premounted_hidden,
+            settings_pending_images,
             settings_now_open,
             phase_after_settings,
         ),
         Expected::contract(
-            "Settings defers past Frame 1, pre-mounts hidden on idle Menu frames, and opening Settings while Waiting does not commit the match",
-            (false, true, true, Phase::Offline),
+            "Settings defers past Frame 1, pre-mounts hidden on idle Menu frames with 0 pending images once prefetched, and opening Settings while Waiting does not commit the match",
+            (false, true, 0usize, true, Phase::Offline),
         ),
     );
 }

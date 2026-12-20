@@ -1145,18 +1145,22 @@ impl Client {
         let phase = self.phase();
         let in_match = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
         let blocking_shards_resolved = self.desired_shard_requests().is_empty();
-        let (hud_buckets_ready, match_core_ready) = self
+        let (hud_buckets_ready, match_core_ready, settings_buckets_ready) = self
             .session
             .app()
             .pack()
             .zip(self.session.app().assets())
-            .map_or((false, false), |(pack, assets)| {
+            .map_or((false, false, false), |(pack, assets)| {
                 let hud_ok = pack
                     .plan_buckets(gemdota2_assets::Screen::HudIcons)
                     .iter()
                     .all(|&b| assets.is_bucket_ready(b));
                 let mc_ok = assets.match_descriptor(pack).is_some();
-                (hud_ok, mc_ok)
+                let settings_ok = pack
+                    .plan_buckets(gemdota2_assets::Screen::Settings)
+                    .iter()
+                    .all(|&b| assets.is_bucket_ready(b));
+                (hud_ok, mc_ok, settings_ok)
             });
         let preparing_hud_ready = self.pending_transition.is_some()
             && (blocking_shards_resolved || (hud_buckets_ready && match_core_ready));
@@ -1171,11 +1175,14 @@ impl Client {
             self.reset_map_bound_hydration();
         }
 
-        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live (P1-8).
+        // Pre-mount PopupSettingsReborn hidden on an idle Menu frame once Dashboard is live
+        // AND Screen::Settings prefetch buckets are already resident (single normal mount path,
+        // zero blocking pending_ui_textures promotion, zero missing images on first Settings open).
         let idle_premount_settings = self.menu_idle_frames >= 3
             && self.menu.has_dashboard()
             && self.pending_transition.is_none()
-            && blocking_shards_resolved;
+            && blocking_shards_resolved
+            && settings_buckets_ready;
         let want_settings = self.settings_requested
             || self.menu.settings_open()
             || self.menu.settings_needs_remount()
@@ -1717,49 +1724,22 @@ impl Client {
                 }
             }
             if need_settings {
-                let settings_hidden_premount =
-                    !self.settings_requested && !self.menu.settings_open();
-                if settings_hidden_premount {
-                    // Flush any pending textures recorded by earlier visible UI mounts so
-                    // speculative hidden Settings pre-mount never promotes Screen::Settings
-                    // prefetch textures into blocking `pending_ui_textures` (which would drop
-                    // Menu `is_screen_ready()` to false on steady idle frames).
-                    let _ = drain_pending_ui(shared, &mut self.hydrated);
-                }
-                let built_settings = if settings_hidden_premount {
-                    hydrate::build_settings_hidden_premount_with_shared(
-                        pack,
-                        assets,
-                        shared,
-                        self.viewport,
-                        at,
-                        |k| menu::accept_setting_key(k, &caps),
-                        &mut self.hydrated.errors,
-                    )
-                } else {
-                    hydrate::build_settings_with_shared(
-                        pack,
-                        assets,
-                        shared,
-                        self.viewport,
-                        at,
-                        |k| menu::accept_setting_key(k, &caps),
-                        &mut self.hydrated.errors,
-                    )
-                };
-                match built_settings {
+                match hydrate::build_settings_with_shared(
+                    pack,
+                    assets,
+                    shared,
+                    self.viewport,
+                    at,
+                    |k| menu::accept_setting_key(k, &caps),
+                    &mut self.hydrated.errors,
+                ) {
                     Some(Some(built)) => {
-                        if settings_hidden_premount {
-                            let _ = shared.take_pending_textures();
-                        }
                         self.hydrated.hud_image_links.extend(built.image_links);
-                        if !settings_hidden_premount {
-                            let _ = hydrate::collect_ui_scene_refs(
-                                &built.settings.ui,
-                                &mut self.hydrated.needed_scene_worlds,
-                                &mut self.hydrated.needed_ui_particles,
-                            );
-                        }
+                        let _ = hydrate::collect_ui_scene_refs(
+                            &built.settings.ui,
+                            &mut self.hydrated.needed_scene_worlds,
+                            &mut self.hydrated.needed_ui_particles,
+                        );
                         self.hydrated.bump_hud_links_rev();
                         let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
@@ -1799,24 +1779,15 @@ impl Client {
                         self.hydrated.settings_hydrated = true;
                     }
                     Some(None) => {
-                        if settings_hidden_premount {
-                            let _ = shared.take_pending_textures();
-                            self.hydrated.settings_attempt_version = Some(version);
+                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                        if !newly_pending && blocking_shards_resolved {
+                            self.hydrated.settings_hydrated = true;
                         } else {
-                            let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
-                            if !newly_pending && blocking_shards_resolved {
-                                self.hydrated.settings_hydrated = true;
-                            } else {
-                                self.hydrated.settings_attempt_version = Some(version);
-                            }
+                            self.hydrated.settings_attempt_version = Some(version);
                         }
                     }
                     None => {
-                        if settings_hidden_premount {
-                            let _ = shared.take_pending_textures();
-                        } else {
-                            let _ = drain_pending_ui(shared, &mut self.hydrated);
-                        }
+                        let _ = drain_pending_ui(shared, &mut self.hydrated);
                         self.hydrated.settings_attempt_version = Some(version);
                     }
                 }
@@ -2600,6 +2571,44 @@ impl Client {
         self.menu.settings_open()
     }
 
+    /// Count stock images in the mounted `PopupSettingsReborn` draw list whose pack assets are
+    /// still `Pending` (or `>= 1` if Settings is not yet mounted while a pack is mounted).
+    #[must_use]
+    pub fn settings_pending_images(&self) -> usize {
+        let Some((pack, assets)) = self.session.app().pack().zip(self.session.app().assets())
+        else {
+            return 0;
+        };
+        let Some(ui) = self.menu.settings_ui() else {
+            return pack
+                .plan_buckets(gemdota2_assets::Screen::Settings)
+                .iter()
+                .filter(|&&bid| !assets.is_bucket_ready(bid))
+                .count()
+                .max(1);
+        };
+        let list = ui.draw_list();
+        hydrate::count_pending_stock_images(pack, assets, &list, None)
+    }
+
+    /// Toggle the in-match Shop overlay and bind its catalog/offers immediately, returning whether
+    /// the Shop is now open.
+    pub fn toggle_shop(&mut self, at: Instant) -> Result<bool, ClientError> {
+        if let Some(hud) = self.hud.match_hud_mut() {
+            hud.toggle_shop()?;
+        }
+        let snap = self.session.snapshot(at);
+        self.hud.bind_snapshot(self.session.app(), &snap)?;
+        Ok(self.shop_open())
+    }
+
+    #[must_use]
+    pub fn shop_open(&self) -> bool {
+        self.hud
+            .match_hud()
+            .is_some_and(gemdota2_engine::api::MatchHud::shop_open)
+    }
+
     pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, ClientError> {
         if !self.menu.has_settings() || self.menu.settings_needs_remount() {
             let prev = self.settings_requested;
@@ -3373,11 +3382,7 @@ impl Client {
         match route {
             KeyRoute::Scoreboard(show) => self.hud.show_scores(show),
             KeyRoute::ShopToggle => {
-                if let Some(hud) = self.hud.match_hud_mut() {
-                    hud.toggle_shop()?;
-                }
-                let snap = self.session.snapshot(at);
-                self.hud.bind_snapshot(self.session.app(), &snap)?;
+                let _ = self.toggle_shop(at)?;
             }
             KeyRoute::PurchaseQuickbuy => {
                 let cmd = self

@@ -61,12 +61,15 @@ P4_BUDGETS = {
         "menu_to_demo_ms": 700.0,
         "menu_to_all_pick_ms": 950.0,
         "settings_open_ms": 100.0,
+        "first_shop_open_ms": 50.0,
         "return_to_menu_ms": 150.0,
     },
     "web": {
         "boot_to_menu_ms": 1200.0,
         "menu_to_demo_ms": 1150.0,
         "menu_to_all_pick_ms": 1800.0,
+        "settings_open_ms": 150.0,
+        "first_shop_open_ms": 100.0,
     },
 }
 
@@ -81,7 +84,7 @@ def target_dir() -> Path:
 
 
 def expected_schema_shape() -> str:
-    """Query the live compiled Pack v13 SCHEMA_SHAPE directly from `gemdota2_cooker abi --shape` (Trim #6)."""
+    """Query the live compiled Pack SCHEMA_SHAPE directly from `gemdota2_cooker abi --shape`."""
     for profile in ("release", "test-release", "debug"):
         bin_path = target_dir() / profile / "gemdota2_cooker"
         if bin_path.is_file():
@@ -137,7 +140,7 @@ def discover_pack_dir(explicit: str | None) -> Path:
                 meta = json.loads(cur.read_text())
             except Exception:
                 continue
-            if meta.get("format") != 13 or meta.get("schema") != 14:
+            if not isinstance(meta.get("format"), int) or not isinstance(meta.get("schema"), int):
                 continue
             if meta.get("shape") != want_shape:
                 continue
@@ -152,7 +155,7 @@ def discover_pack_dir(explicit: str | None) -> Path:
                 best = (key, child)
     if best is None:
         raise SystemExit(
-            f"no ABI-compatible Pack v13/schema-14 store found under {cache} (expected shape={want_shape})"
+            f"no ABI-compatible Pack store found under {cache} (expected shape={want_shape})"
         )
     return best[1]
 
@@ -272,6 +275,7 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
     let transitionMs = 0;
     let popIn = 0;
     let committed = false;
+    let compilesAtCommit = 0;
     for (let i = 0; i < 1600; i++) {{
         const fStart = performance.now();
         loader.pumpNeeded(false);
@@ -286,6 +290,7 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
         if (!committed && nowPlaying) {{
             commitMs = dt;
             transitionMs = performance.now() - tStart;
+            compilesAtCommit = JSON.parse(client.pack_status()).pipeline_compiles;
             committed = true;
         }} else if (!committed) {{
             waitingMs.push(dt);
@@ -293,7 +298,17 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
         }} else {{
             steadyMs.push(dt);
             if (steadyMs.length >= 8) {{
+                const shopStart = performance.now();
+                simMsRef.ms += 16;
+                client.key_event(toMicros(simMsRef.ms), "F4", 0, true);
+                simMsRef.ms += 16;
+                client.present(toMicros(simMsRef.ms));
+                const firstShopOpenMs = performance.now() - shopStart;
                 const status = JSON.parse(client.pack_status());
+                const inMatchPipelineCompiles = Math.max(
+                    0,
+                    status.pipeline_compiles - compilesAtCommit,
+                );
                 return {{
                     committed,
                     launch_ms: Number(launchMs.toFixed(2)),
@@ -304,6 +319,9 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
                     wait_max_ms: Number(pct(waitingMs, 100).toFixed(2)),
                     commit_ms: Number(commitMs.toFixed(2)),
                     steady_max_ms: Number(pct(steadyMs, 100).toFixed(2)),
+                    first_shop_open_ms: Number(firstShopOpenMs.toFixed(2)),
+                    shop_open: Boolean(status.shop_open),
+                    in_match_pipeline_compiles: inMatchPipelineCompiles,
                     pop_in: popIn,
                     rebuilds: status.rebuilds,
                     residency_failures: status.residency_failures,
@@ -382,18 +400,50 @@ async function runBootToMenu() {{
     const frame1Ms = performance.now() - f0;
     const totalMs = performance.now() - t0;
     let popIn = (presented && client.is_screen_ready()) ? 0 : 1;
-    // Verify post-boot steady Menu frames remain free of pop-in.
+    // Verify post-boot steady Menu frames remain free of pop-in and let background Settings
+    // prefetch + single-path hidden pre-mount settle before measuring first Settings open.
     for (let i = 0; i < 4; i++) {{
+        loader.pumpNeeded(false);
         sim.ms += 16;
+        client.hydrate_pack(toMicros(sim.ms));
         const ok = client.present(toMicros(sim.ms));
         if (!ok || !client.is_screen_ready()) popIn++;
     }}
+    for (let i = 0; i < 200; i++) {{
+        const st = JSON.parse(client.pack_status());
+        if (st.settings_pending_images === 0 && client.is_screen_ready()) break;
+        const pending = loader.pumpNeeded(false);
+        if (pending) await pending;
+        sim.ms += 16;
+        client.hydrate_pack(toMicros(sim.ms));
+        client.present(toMicros(sim.ms));
+        await new Promise(r => setTimeout(r, 2));
+    }}
+    // Click the stock top-left DOTASettingsButton on the 1280x720 Dashboard via real pointer
+    // input (zero extra wasm exports), then present and verify settings_open && 0 pending images.
+    const setOpenStart = performance.now();
+    sim.ms += 16;
+    client.pointer_event(toMicros(sim.ms), 0, 44, 24, false);
+    client.pointer_event(toMicros(sim.ms), 1, 44, 24, false);
+    client.pointer_event(toMicros(sim.ms), 2, 44, 24, false);
+    sim.ms += 16;
+    client.present(toMicros(sim.ms));
+    const settingsOpenMs = performance.now() - setOpenStart;
     const status = JSON.parse(client.pack_status());
+    const settingsOpen = Boolean(status.settings_open);
+    const settingsPendingImages = status.settings_pending_images;
+    sim.ms += 16;
+    client.key_event(toMicros(sim.ms), "Escape", 0, true);
+    sim.ms += 16;
+    client.present(toMicros(sim.ms));
     loader.close();
     return {{
         menu_ready_ms: Number(readyMs.toFixed(2)),
         menu_frame1_ms: Number(frame1Ms.toFixed(2)),
         total_ms: Number(totalMs.toFixed(2)),
+        settings_open_ms: Number(settingsOpenMs.toFixed(2)),
+        settings_open: settingsOpen,
+        settings_pending_images: settingsPendingImages,
         pop_in: popIn,
         rebuilds: status.rebuilds,
         residency_failures: status.residency_failures,
@@ -970,12 +1020,21 @@ def aggregate_samples(samples: list[dict]) -> dict:
     """Compute elementwise medians across N isolated runs while taking worst-case (max) for error/pop-in counts."""
     if not samples:
         raise ValueError("no samples to aggregate")
-    max_keys = {"pop_in", "residency_failures", "blob_network_fetches"}
+    max_keys = {
+        "pop_in",
+        "residency_failures",
+        "blob_network_fetches",
+        "settings_pending_images",
+        "in_match_pipeline_compiles",
+    }
+    all_true_keys = {"shop_open", "settings_open"}
     out = {}
     for k in samples[0]:
         vals = [s.get(k) for s in samples]
         if k == "status":
             out[k] = samples[-1][k]
+        elif k in all_true_keys:
+            out[k] = all(v is True for v in vals)
         elif k in max_keys and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
             out[k] = max(vals)
         elif k == "rebuilds" and all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
@@ -1123,7 +1182,7 @@ def _require_le(failures: list[str], obj: dict, keys: tuple[str, ...], limit: fl
         failures.append(f"{label}: non-finite metric {val!r} ({'.'.join(keys)})")
         return
     if val > limit:
-        failures.append(f"{label}: {val:.2f}ms > P3 budget {limit:.2f}ms")
+        failures.append(f"{label}: {val:.2f}ms > P4 budget {limit:.2f}ms")
 
 
 def _require_eq(failures: list[str], obj: dict, keys: tuple[str, ...], expected, label: str):
@@ -1151,9 +1210,16 @@ def check_budgets(report: dict) -> list[str]:
         bn = P4_BUDGETS["native"]
         _require_le(failures, n, ("boot_to_menu", "total_ms"), bn["boot_to_menu_ms"], "native boot_to_menu")
         _require_le(failures, n, ("boot_to_menu", "settings_open_ms"), bn["settings_open_ms"], "native settings_open")
+        _require_eq(failures, n, ("boot_to_menu", "settings_pending_images"), 0, "native first_settings_open_pending_images")
         _require_le(failures, n, ("menu_to_demo", "transition_ms"), bn["menu_to_demo_ms"], "native menu_to_demo")
+        _require_le(failures, n, ("menu_to_demo", "first_shop_open_ms"), bn["first_shop_open_ms"], "native demo first_shop_open")
+        _require_eq(failures, n, ("menu_to_demo", "shop_open"), True, "native demo shop_open")
+        _require_eq(failures, n, ("menu_to_demo", "in_match_pipeline_compiles"), 0, "native demo in_match_pipeline_compiles")
         _require_le(failures, n, ("menu_to_demo", "return_to_menu_ms"), bn["return_to_menu_ms"], "native demo return_to_menu")
         _require_le(failures, n, ("menu_to_all_pick", "transition_ms"), bn["menu_to_all_pick_ms"], "native menu_to_all_pick")
+        _require_le(failures, n, ("menu_to_all_pick", "first_shop_open_ms"), bn["first_shop_open_ms"], "native all_pick first_shop_open")
+        _require_eq(failures, n, ("menu_to_all_pick", "shop_open"), True, "native all_pick shop_open")
+        _require_eq(failures, n, ("menu_to_all_pick", "in_match_pipeline_compiles"), 0, "native all_pick in_match_pipeline_compiles")
         _require_le(failures, n, ("menu_to_all_pick", "return_to_menu_ms"), bn["return_to_menu_ms"], "native all_pick return_to_menu")
         _require_ge(failures, n, ("menu_to_all_pick", "world_chunks"), 500, "native menu_to_all_pick world_chunks")
         for scen in ("boot_to_menu", "menu_to_demo", "menu_to_all_pick"):
@@ -1163,6 +1229,13 @@ def check_budgets(report: dict) -> list[str]:
     if "web" in report:
         w = report["web"]
         bw = P4_BUDGETS["web"]
+        _require_le(failures, w, ("boot_to_menu", "settings_open_ms"), bw["settings_open_ms"], "web settings_open")
+        _require_eq(failures, w, ("boot_to_menu", "settings_open"), True, "web settings_open")
+        _require_eq(failures, w, ("boot_to_menu", "settings_pending_images"), 0, "web first_settings_open_pending_images")
+        for scen in ("menu_to_demo", "menu_to_all_pick"):
+            _require_le(failures, w, (scen, "first_shop_open_ms"), bw["first_shop_open_ms"], f"web {scen} first_shop_open")
+            _require_eq(failures, w, (scen, "shop_open"), True, f"web {scen} shop_open")
+            _require_eq(failures, w, (scen, "in_match_pipeline_compiles"), 0, f"web {scen} in_match_pipeline_compiles")
         for scen, metric, limit in (
             ("boot_to_menu", "total_ms", bw["boot_to_menu_ms"]),
             ("menu_to_demo", "transition_ms", bw["menu_to_demo_ms"]),

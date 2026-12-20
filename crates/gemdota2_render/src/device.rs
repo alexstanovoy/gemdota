@@ -234,6 +234,7 @@ struct DeviceCaches {
     wearable_merge_pipeline: Option<wgpu::ComputePipeline>,
     particle_eval_pipeline: Option<wgpu::ComputePipeline>,
     particle_eval_compiles: u64,
+    pipeline_compiles: u64,
     textures: BTreeMap<TextureCacheKey, (wgpu::TextureView, u64)>,
     texture_order: VecDeque<TextureCacheKey>,
     texture_bytes: u64,
@@ -658,6 +659,17 @@ impl RenderDevice {
         key: K,
         build: impl FnOnce() -> V,
     ) -> V {
+        self.cached_map_counted(map, map_mut, key, 1, build)
+    }
+
+    fn cached_map_counted<K: Ord + Copy, V: Clone>(
+        &self,
+        map: impl Fn(&DeviceCaches) -> &BTreeMap<K, V>,
+        map_mut: impl Fn(&mut DeviceCaches) -> &mut BTreeMap<K, V>,
+        key: K,
+        compile_count: u64,
+        build: impl FnOnce() -> V,
+    ) -> V {
         if let Some(hit) = self
             .caches
             .with(|caches| map(caches).get(&key).cloned())
@@ -667,9 +679,11 @@ impl RenderDevice {
         }
         let compiled = build();
         self.caches.with_mut(|caches| {
-            map_mut(caches)
-                .entry(key)
-                .or_insert_with(|| compiled.clone());
+            let entry = map_mut(caches).entry(key);
+            if matches!(entry, std::collections::btree_map::Entry::Vacant(_)) {
+                entry.or_insert_with(|| compiled.clone());
+                caches.pipeline_compiles = caches.pipeline_compiles.saturating_add(compile_count);
+            }
         });
         compiled
     }
@@ -723,10 +737,11 @@ impl RenderDevice {
         )
     }
 
-    fn cached_slot<V: Clone>(
+    fn cached_slot_counted<V: Clone>(
         &self,
         get: impl Fn(&DeviceCaches) -> Option<V>,
         set: impl FnOnce(&mut DeviceCaches, V),
+        compile_count: u64,
         build: impl FnOnce() -> V,
     ) -> V {
         if let Some(hit) = self.caches.with(&get).flatten() {
@@ -736,15 +751,26 @@ impl RenderDevice {
         self.caches.with_mut(|caches| {
             if get(caches).is_none() {
                 set(caches, built.clone());
+                caches.pipeline_compiles = caches.pipeline_compiles.saturating_add(compile_count);
             }
         });
         built
     }
 
+    fn cached_slot<V: Clone>(
+        &self,
+        get: impl Fn(&DeviceCaches) -> Option<V>,
+        set: impl FnOnce(&mut DeviceCaches, V),
+        build: impl FnOnce() -> V,
+    ) -> V {
+        self.cached_slot_counted(get, set, 0, build)
+    }
+
     pub(crate) fn sky_pipeline(&self) -> wgpu::RenderPipeline {
-        self.cached_slot(
+        self.cached_slot_counted(
             |c| c.sky_pipeline.clone(),
             |c, p| c.sky_pipeline = Some(p),
+            1,
             || {
                 let sky_module = pipeline::shader(
                     &self.device,
@@ -758,9 +784,10 @@ impl RenderDevice {
     }
 
     pub(crate) fn atmosphere_pipeline(&self) -> wgpu::RenderPipeline {
-        self.cached_slot(
+        self.cached_slot_counted(
             |c| c.atmosphere_pipeline.clone(),
             |c, p| c.atmosphere_pipeline = Some(p),
+            1,
             || {
                 let module = pipeline::shader(
                     &self.device,
@@ -786,9 +813,10 @@ impl RenderDevice {
         wgpu::RenderPipeline,
         wgpu::RenderPipeline,
     ) {
-        self.cached_slot(
+        self.cached_slot_counted(
             |c| c.bloom_pipelines.clone(),
             |c, p| c.bloom_pipelines = Some(p),
+            3,
             || {
                 let module = pipeline::shader(
                     &self.device,
@@ -824,9 +852,10 @@ impl RenderDevice {
     }
 
     pub(crate) fn blur_pipeline(&self) -> wgpu::RenderPipeline {
-        self.cached_slot(
+        self.cached_slot_counted(
             |c| c.blur_pipeline.clone(),
             |c, p| c.blur_pipeline = Some(p),
+            1,
             || {
                 let module = pipeline::shader(
                     &self.device,
@@ -839,9 +868,10 @@ impl RenderDevice {
     }
 
     pub(crate) fn portrait_bg_pipeline(&self) -> wgpu::RenderPipeline {
-        self.cached_slot(
+        self.cached_slot_counted(
             |c| c.portrait_bg_pipeline.clone(),
             |c, p| c.portrait_bg_pipeline = Some(p),
+            1,
             || {
                 let module = pipeline::shader(
                     &self.device,
@@ -980,10 +1010,11 @@ impl RenderDevice {
         wgpu::RenderPipeline,
         wgpu::RenderPipeline,
     ) {
-        self.cached_map(
+        self.cached_map_counted(
             |c| &c.overlay,
             |c| &mut c.overlay,
             format as u8,
+            3,
             || {
                 overlay::create_overlay_pipelines(
                     &self.device,
@@ -1001,16 +1032,7 @@ impl RenderDevice {
         set: impl FnOnce(&mut DeviceCaches, wgpu::ComputePipeline),
         build: impl FnOnce() -> wgpu::ComputePipeline,
     ) -> wgpu::ComputePipeline {
-        if let Some(p) = self.caches.with(&get).flatten() {
-            return p;
-        }
-        let compiled = build();
-        self.caches.with_mut(|caches| {
-            if get(caches).is_none() {
-                set(caches, compiled.clone());
-            }
-        });
-        compiled
+        self.cached_slot_counted(get, set, 1, build)
     }
 
     fn build_compute(
@@ -1097,6 +1119,17 @@ impl RenderDevice {
         self.caches
             .with(|caches| caches.particle_eval_compiles)
             .unwrap_or(0)
+    }
+
+    /// Total lazily compiled render + compute pipelines created on this device (including
+    /// particle render/eval pipelines), used to assert zero in-match shader compilation hitches.
+    #[must_use]
+    pub fn pipeline_compiles(&self) -> u64 {
+        let base = self
+            .caches
+            .with(|caches| caches.pipeline_compiles)
+            .unwrap_or(0);
+        base.saturating_add(self.particle_pipeline_compiles())
     }
 
     pub(crate) fn upload_cached_world_page(

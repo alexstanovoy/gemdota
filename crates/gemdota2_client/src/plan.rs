@@ -245,10 +245,12 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
             blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
         }
         if inputs.menu_dashboard_mounted {
-            prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::HudIcons));
+            // Prefetch Settings before HudIcons: the user can open Settings immediately from the
+            // Main Menu, while HudIcons is only needed once entering Draft or Match.
             if !inputs.settings_open {
                 prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
             }
+            prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::HudIcons));
             // Tiered idle background prefetch while idling on Main Menu (>= 10 steady frames for
             // MatchCore, >= 30 steady frames for Demo map); immediately preempted by Priority::Blocking
             // when the player launches any match, and never triggered during immediate Play clicks.

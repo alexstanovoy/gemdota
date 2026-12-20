@@ -798,6 +798,20 @@ impl Presenter {
         self.client.settings_open()
     }
 
+    #[must_use]
+    pub fn settings_pending_images(&self) -> usize {
+        self.client.settings_pending_images()
+    }
+
+    pub fn toggle_shop(&mut self, at: Instant) -> Result<bool, PresentError> {
+        Ok(self.client.toggle_shop(at)?)
+    }
+
+    #[must_use]
+    pub fn shop_open(&self) -> bool {
+        self.client.shop_open()
+    }
+
     pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, PresentError> {
         Ok(self.client.select_settings_section(section_id)?)
     }
@@ -953,6 +967,13 @@ impl Presenter {
         self.gpu
             .as_ref()
             .map_or(0, |g| g.render_device.particle_eval_pipeline_compiles())
+    }
+
+    #[must_use]
+    pub fn pipeline_compiles(&self) -> u64 {
+        self.gpu
+            .as_ref()
+            .map_or(0, |g| g.render_device.pipeline_compiles())
     }
 
     #[must_use]

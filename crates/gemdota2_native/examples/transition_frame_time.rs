@@ -45,6 +45,7 @@ const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 700.0;
 const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 950.0;
 const P4_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
 const P4_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
+const P4_BUDGET_FIRST_SHOP_OPEN_MS: f64 = 50.0;
 
 struct SimClock {
     clock: Clock<HostTime>,
@@ -88,6 +89,7 @@ struct BootMetrics {
     residency_failures: u64,
     settings_open_ms: f64,
     settings_close_ms: f64,
+    settings_pending_images: usize,
 }
 
 struct TransitionMetrics {
@@ -99,6 +101,9 @@ struct TransitionMetrics {
     commit_ms: f64,
     transition_ms: f64,
     steady_max_ms: f64,
+    first_shop_open_ms: f64,
+    shop_open: bool,
+    in_match_pipeline_compiles: u64,
     return_to_menu_ms: f64,
     pop_in: u32,
     rebuilds: u64,
@@ -155,6 +160,7 @@ fn boot_fresh_menu(
     pack_dir: &Path,
     ctx: &gpu::GpuContext,
     view: &wgpu::TextureView,
+    measure_settings: bool,
 ) -> (Presenter, NativePackLoader, SimClock, BootMetrics) {
     let origin = Instant::now();
     let mut sim = SimClock::new();
@@ -206,24 +212,45 @@ fn boot_fresh_menu(
     }
     let total_ms = origin.elapsed().as_secs_f64() * 1000.0;
 
-    // Settle 3 idle Menu frames so background Settings pre-mount finishes cleanly.
-    for _ in 0..3 {
-        pump_one(&mut presenter, &mut loader, &mut sim);
-        let _ = presenter.present(sim.next(), view).expect("settle menu");
+    let (settings_open_ms, settings_close_ms, settings_pending_images) = if measure_settings {
+        // Settle idle Menu frames until background Settings prefetch & single-path hidden
+        // pre-mount finish cleanly (ONLY in `boot_to_menu`; never before Play transitions).
+        for _ in 0..256 {
+            pump_one(&mut presenter, &mut loader, &mut sim);
+            let _ = presenter.present(sim.next(), view).expect("settle menu");
+            gpu_wait(&ctx.device);
+            if presenter.has_settings_mounted() && presenter.is_screen_ready() {
+                break;
+            }
+            loader.wait_timeout(Duration::from_millis(2));
+        }
+
+        let set_open = Instant::now();
+        presenter.open_settings(true);
+        for _ in 0..256 {
+            if presenter.settings_open() && presenter.is_screen_ready() {
+                break;
+            }
+            pump_one(&mut presenter, &mut loader, &mut sim);
+            if !presenter.settings_open() {
+                loader.wait_timeout(Duration::from_millis(2));
+            }
+            presenter.open_settings(true);
+        }
+        let _ = presenter.present(sim.next(), view).expect("settings open");
         gpu_wait(&ctx.device);
-    }
+        let open_ms = set_open.elapsed().as_secs_f64() * 1000.0;
+        let pending_images = presenter.settings_pending_images();
 
-    let set_open = Instant::now();
-    presenter.open_settings(true);
-    let _ = presenter.present(sim.next(), view).expect("settings open");
-    gpu_wait(&ctx.device);
-    let settings_open_ms = set_open.elapsed().as_secs_f64() * 1000.0;
-
-    let set_close = Instant::now();
-    presenter.open_settings(false);
-    let _ = presenter.present(sim.next(), view).expect("settings close");
-    gpu_wait(&ctx.device);
-    let settings_close_ms = set_close.elapsed().as_secs_f64() * 1000.0;
+        let set_close = Instant::now();
+        presenter.open_settings(false);
+        let _ = presenter.present(sim.next(), view).expect("settings close");
+        gpu_wait(&ctx.device);
+        let close_ms = set_close.elapsed().as_secs_f64() * 1000.0;
+        (open_ms, close_ms, pending_images)
+    } else {
+        (0.0, 0.0, 0)
+    };
 
     let metrics = BootMetrics {
         open_manifest_ms,
@@ -235,6 +262,7 @@ fn boot_fresh_menu(
         residency_failures: presenter.residency_failures(),
         settings_open_ms,
         settings_close_ms,
+        settings_pending_images,
     };
     (presenter, loader, sim, metrics)
 }
@@ -262,6 +290,7 @@ fn measure_transition(
     let mut steady_ms = Vec::<f64>::new();
     let mut pop_in = 0_u32;
     let mut committed = false;
+    let mut compiles_at_commit = 0_u64;
 
     for _ in 0..1200 {
         let f_start = Instant::now();
@@ -279,6 +308,7 @@ fn measure_transition(
         if !was_playing && now_playing {
             commit_ms = dt;
             transition_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+            compiles_at_commit = presenter.pipeline_compiles();
             committed = true;
         } else if !committed {
             waiting_ms.push(dt);
@@ -297,6 +327,17 @@ fn measure_transition(
         }
     }
     assert!(committed, "transition never committed to Phase::Playing");
+
+    let shop_start = Instant::now();
+    let shop_open = presenter.toggle_shop(sim.next()).expect("open shop");
+    let _ = presenter
+        .present(sim.next(), view)
+        .expect("present first shop open");
+    gpu_wait(device);
+    let first_shop_open_ms = shop_start.elapsed().as_secs_f64() * 1000.0;
+    let in_match_pipeline_compiles = presenter
+        .pipeline_compiles()
+        .saturating_sub(compiles_at_commit);
 
     let leave_start = Instant::now();
     presenter.client_mut().leave_to_dashboard(sim.next());
@@ -322,6 +363,9 @@ fn measure_transition(
         commit_ms,
         transition_ms,
         steady_max_ms: pct(&steady_ms, 100),
+        first_shop_open_ms,
+        shop_open,
+        in_match_pipeline_compiles,
         return_to_menu_ms,
         pop_in,
         rebuilds: presenter.scene_rebuild_count(),
@@ -382,7 +426,7 @@ fn discover_pack_dir() -> PathBuf {
 
 fn transition_to_json(m: &TransitionMetrics) -> String {
     format!(
-        "{{\"launch_ms\":{:.2},\"wait_frames\":{},\"wait_p50_ms\":{:.2},\"wait_p95_ms\":{:.2},\"wait_max_ms\":{:.2},\"commit_ms\":{:.2},\"transition_ms\":{:.2},\"steady_max_ms\":{:.2},\"return_to_menu_ms\":{:.2},\"pop_in\":{},\"rebuilds\":{},\"world_groups\":{},\"world_chunks\":{},\"residency_failures\":{},\"hero_count\":{}}}",
+        "{{\"launch_ms\":{:.2},\"wait_frames\":{},\"wait_p50_ms\":{:.2},\"wait_p95_ms\":{:.2},\"wait_max_ms\":{:.2},\"commit_ms\":{:.2},\"transition_ms\":{:.2},\"steady_max_ms\":{:.2},\"first_shop_open_ms\":{:.2},\"shop_open\":{},\"in_match_pipeline_compiles\":{},\"return_to_menu_ms\":{:.2},\"pop_in\":{},\"rebuilds\":{},\"world_groups\":{},\"world_chunks\":{},\"residency_failures\":{},\"hero_count\":{}}}",
         m.launch_ms,
         m.wait_frames,
         m.wait_p50_ms,
@@ -391,6 +435,9 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
         m.commit_ms,
         m.transition_ms,
         m.steady_max_ms,
+        m.first_shop_open_ms,
+        m.shop_open,
+        m.in_match_pipeline_compiles,
         m.return_to_menu_ms,
         m.pop_in,
         m.rebuilds,
@@ -403,7 +450,7 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
 
 fn boot_to_json(boot: &BootMetrics) -> String {
     format!(
-        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2}}}",
+        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
         boot.open_manifest_ms,
         boot.menu_ready_ms,
         boot.menu_frame1_ms,
@@ -413,6 +460,7 @@ fn boot_to_json(boot: &BootMetrics) -> String {
         boot.residency_failures,
         boot.settings_open_ms,
         boot.settings_close_ms,
+        boot.settings_pending_images,
     )
 }
 
@@ -477,8 +525,9 @@ fn main() -> ExitCode {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let run_demo = || {
-        let (mut presenter, mut loader, mut sim, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
+    let run_demo = |measure_settings: bool| {
+        let (mut presenter, mut loader, mut sim, boot) =
+            boot_fresh_menu(&pack_dir, &ctx, &view, measure_settings);
         let demo = measure_transition(
             &ctx.device,
             &view,
@@ -494,7 +543,8 @@ fn main() -> ExitCode {
         (boot, demo)
     };
     let run_all_pick = || {
-        let (mut presenter, mut loader, mut sim, _) = boot_fresh_menu(&pack_dir, &ctx, &view);
+        let (mut presenter, mut loader, mut sim, _) =
+            boot_fresh_menu(&pack_dir, &ctx, &view, false);
         measure_transition(
             &ctx.device,
             &view,
@@ -511,16 +561,17 @@ fn main() -> ExitCode {
 
     let (boot_opt, demo_opt, all_pick_opt) = match scenario {
         BenchScenario::BootToMenu => {
-            let (_, _, _, boot) = boot_fresh_menu(&pack_dir, &ctx, &view);
+            let (_, _, _, boot) = boot_fresh_menu(&pack_dir, &ctx, &view, true);
             (Some(boot), None, None)
         }
         BenchScenario::MenuToDemo => {
-            let (_, demo) = run_demo();
+            let (_, demo) = run_demo(false);
             (None, Some(demo), None)
         }
         BenchScenario::MenuToAllPick => (None, None, Some(run_all_pick())),
         BenchScenario::All => {
-            let (boot, demo) = run_demo();
+            let (_, _, _, boot) = boot_fresh_menu(&pack_dir, &ctx, &view, true);
+            let (_, demo) = run_demo(false);
             (Some(boot), Some(demo), Some(run_all_pick()))
         }
     };
@@ -556,12 +607,13 @@ fn main() -> ExitCode {
         println!("probe_pack={}", pack_dir.display());
         if let Some(boot) = &boot_opt {
             println!(
-                "BOOT_TO_MENU open_manifest_ms={:.2} menu_ready_ms={:.2} menu_frame1_ms={:.2} total_ms={:.2} settings_open_ms={:.2} pop_in={} rebuilds={} res_fail={}",
+                "BOOT_TO_MENU open_manifest_ms={:.2} menu_ready_ms={:.2} menu_frame1_ms={:.2} total_ms={:.2} settings_open_ms={:.2} settings_pending_images={} pop_in={} rebuilds={} res_fail={}",
                 boot.open_manifest_ms,
                 boot.menu_ready_ms,
                 boot.menu_frame1_ms,
                 boot.total_ms,
                 boot.settings_open_ms,
+                boot.settings_pending_images,
                 boot.pop_in,
                 boot.rebuilds,
                 boot.residency_failures,
@@ -569,12 +621,14 @@ fn main() -> ExitCode {
         }
         if let Some(demo) = &demo_opt {
             println!(
-                "MENU_TO_DEMO launch_ms={:.2} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
+                "MENU_TO_DEMO launch_ms={:.2} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} shop_open_ms={:.2} in_match_pipes={} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
                 demo.launch_ms,
                 demo.transition_ms,
                 demo.wait_frames,
                 demo.wait_p95_ms,
                 demo.commit_ms,
+                demo.first_shop_open_ms,
+                demo.in_match_pipeline_compiles,
                 demo.return_to_menu_ms,
                 demo.pop_in,
                 demo.rebuilds,
@@ -584,13 +638,15 @@ fn main() -> ExitCode {
         }
         if let Some(all_pick) = &all_pick_opt {
             println!(
-                "MENU_TO_ALL_PICK_5V5 heroes={} launch_ms={:.2} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
+                "MENU_TO_ALL_PICK_5V5 heroes={} launch_ms={:.2} transition_ms={:.2} wait_frames={} wait_p95={:.2} commit_ms={:.2} shop_open_ms={:.2} in_match_pipes={} return_ms={:.2} pop_in={} rebuilds={} world_chunks={} res_fail={}",
                 all_pick.hero_count,
                 all_pick.launch_ms,
                 all_pick.transition_ms,
                 all_pick.wait_frames,
                 all_pick.wait_p95_ms,
                 all_pick.commit_ms,
+                all_pick.first_shop_open_ms,
+                all_pick.in_match_pipeline_compiles,
                 all_pick.return_to_menu_ms,
                 all_pick.pop_in,
                 all_pick.rebuilds,
@@ -627,6 +683,12 @@ fn main() -> ExitCode {
                     boot.settings_open_ms, P4_BUDGET_SETTINGS_OPEN_MS
                 ));
             }
+            if boot.settings_pending_images != 0 {
+                violations.push(format!(
+                    "first_settings_open_pending_images={} != 0",
+                    boot.settings_pending_images
+                ));
+            }
         }
         if let Some(demo) = &demo_opt {
             if demo.pop_in != 0 {
@@ -639,6 +701,21 @@ fn main() -> ExitCode {
                 violations.push(format!(
                     "menu_to_demo residency_failures={} != 0",
                     demo.residency_failures
+                ));
+            }
+            if !demo.shop_open {
+                violations.push("menu_to_demo first shop open failed".to_owned());
+            }
+            if demo.first_shop_open_ms > P4_BUDGET_FIRST_SHOP_OPEN_MS {
+                violations.push(format!(
+                    "menu_to_demo first_shop_open_ms {:.2} > P4 budget {:.2}",
+                    demo.first_shop_open_ms, P4_BUDGET_FIRST_SHOP_OPEN_MS
+                ));
+            }
+            if demo.in_match_pipeline_compiles != 0 {
+                violations.push(format!(
+                    "menu_to_demo in_match_pipeline_compiles={} != 0",
+                    demo.in_match_pipeline_compiles
                 ));
             }
             if demo.transition_ms > P4_BUDGET_MENU_TO_DEMO_MS {
@@ -668,6 +745,21 @@ fn main() -> ExitCode {
                 violations.push(format!(
                     "menu_to_all_pick residency_failures={} != 0",
                     all_pick.residency_failures
+                ));
+            }
+            if !all_pick.shop_open {
+                violations.push("menu_to_all_pick first shop open failed".to_owned());
+            }
+            if all_pick.first_shop_open_ms > P4_BUDGET_FIRST_SHOP_OPEN_MS {
+                violations.push(format!(
+                    "menu_to_all_pick first_shop_open_ms {:.2} > P4 budget {:.2}",
+                    all_pick.first_shop_open_ms, P4_BUDGET_FIRST_SHOP_OPEN_MS
+                ));
+            }
+            if all_pick.in_match_pipeline_compiles != 0 {
+                violations.push(format!(
+                    "menu_to_all_pick in_match_pipeline_compiles={} != 0",
+                    all_pick.in_match_pipeline_compiles
                 ));
             }
             if all_pick.world_chunks < 500 {

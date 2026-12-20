@@ -1692,6 +1692,11 @@ impl Renderer {
     }
 
     #[must_use]
+    pub fn pipeline_compiles(&self) -> u64 {
+        self.render_device.pipeline_compiles()
+    }
+
+    #[must_use]
     pub fn world_page_count(&self) -> usize {
         self.resident.page_views.len()
     }

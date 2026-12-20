@@ -712,8 +712,12 @@ impl WebClient {
         let resident_bytes = stats.census.resident_bytes;
         let gpu_bytes = self.presenter.gpu_resident_bytes();
         let rig_errors = stats.errors.rig;
+        let pipeline_compiles = self.presenter.pipeline_compiles();
+        let settings_open = self.presenter.settings_open();
+        let settings_pending_images = self.presenter.settings_pending_images();
+        let shop_open = self.presenter.shop_open();
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"pipeline_compiles\":{},\"settings_open\":{},\"settings_pending_images\":{},\"shop_open\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
@@ -728,6 +732,10 @@ impl WebClient {
             rebuilds,
             residency_failures,
             rig_errors,
+            pipeline_compiles,
+            settings_open,
+            settings_pending_images,
+            shop_open,
             resident_bytes,
             gpu_bytes,
             boot_error_json,
