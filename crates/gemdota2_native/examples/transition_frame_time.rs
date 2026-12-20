@@ -358,8 +358,8 @@ fn discover_pack_dir() -> PathBuf {
                         .filter_map(|e| e.metadata().ok().map(|m| m.len()))
                         .sum();
                     if best.as_ref().is_none_or(|(b_len, b_mt, _)| {
-                        (len >= 1_000_000_000, mtime, len)
-                            > (*b_len >= 1_000_000_000, *b_mt, *b_len)
+                        (len >= 400_000_000, mtime, len)
+                            > (*b_len >= 400_000_000, *b_mt, *b_len)
                     }) {
                         best = Some((len, mtime, p));
                     }
@@ -368,9 +368,10 @@ fn discover_pack_dir() -> PathBuf {
         }
     };
     let cache_path = PathBuf::from(&cache);
+    scan_root(cache_path.join("v14-g45"));
     scan_root(cache_path.join("v13-g45"));
     scan_root(cache_path);
-    best.expect("no ABI-compatible Pack v13 store directory found in GEMDOTA_PACK_CACHE")
+    best.expect("no ABI-compatible Pack store directory found in GEMDOTA_PACK_CACHE")
         .2
 }
 

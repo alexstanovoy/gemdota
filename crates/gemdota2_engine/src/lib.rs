@@ -45,8 +45,10 @@ pub mod api {
     pub use super::sight::{SightEvaluator, spot_visible};
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{
-        AbilityPress, BuffIcons, ChatLine, HudPress, MatchHud, MinimapSprites, Purchase,
-        PurchaseAvailability, Quote, QuoteParts,
+        AbilityPress, BuffIcons, ChatLine, HeroBonusContext, HudPress, MatchHud, MinimapSprites,
+        Purchase, PurchaseAvailability, Quote, QuoteParts, TooltipAuditEntry,
+        ability_specials_from_core, all_tooltip_audit_entries, item_specials_from_core,
+        talent_specials_from_core, upgrade_specials_from_core,
     };
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,

@@ -1559,6 +1559,28 @@ def cooker_isolation_manifest(package, has_build_rs=False):
                     )
 
 
+def no_cooker_gameplay_stats(name, path, text):
+    """G48: forbid gemdota2_cooker and gemdota2_assets from reading gameplay KV values or unit stats.
+
+    Gameplay numbers (AbilityValues, AbilitySpecial, unit stats, cooldowns, mana costs, etc.)
+    live exclusively in `dotaoss_core`. The cooker and pack format own strictly media,
+    localization strings, and presentation-only KV metadata.
+    """
+    if name not in ("cooker", "assets") or "/src/" not in path:
+        return
+    prod = strip_cfg_test(text)
+    forbid(
+        path,
+        prod,
+        "G48 cooker/assets must not parse gameplay stats or AbilityValues (use dotaoss_core)",
+        r'(?:heatel_dota\s*::\s*tooltips|\bTooltipData\b|\bAbilitySpecials\b|\bAbilityFxParams\b'
+        r'|"(?:AbilityValues|AbilitySpecial|AttackDamageMin|AttackDamageMax|ArmorPhysical'
+        r'|StatusHealth|StatusMana|MovementSpeed|AttributeBaseStrength|AttributeStrengthGain'
+        r'|AttributeBaseAgility|AttributeAgilityGain|AttributeBaseIntelligence'
+        r'|AttributeIntelligenceGain|MagicalResistance|AttackRate)")',
+    )
+
+
 def runtime_keys(path, text):
     # Two fields name transitions in the replay evidence schema. They never
     # name a concrete modifier. Keep registration and lookup sites covered.
@@ -1659,6 +1681,7 @@ def sources():
             no_raw_ui_painters(name, path, text)
             no_per_entity_literals(name, path, text)
             no_frame_path_io(path, text)
+            no_cooker_gameplay_stats(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

@@ -6,7 +6,7 @@ use super::{
         WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
-    hud::{MapOverview, cook_ability_specials_and_fx, cook_keymap, cook_shop_catalog},
+    hud::{MapOverview, cook_keymap, cook_shop_catalog},
     install::{compiled, mount_digest},
     partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
     world::{read_map_overview, resolve_map_frame},
@@ -15,10 +15,10 @@ use crate::{Error, Result};
 use dotaoss_proto::{AbilityId, FullRecord, MapId, ReplayRecord, ServerMsg, SideRecord};
 use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_assets::{
-    AbilitySpecials, Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt,
-    HeroScriptMeta, IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle,
-    NamedPath, Pack, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
-    ShopCatalog, SoundBank, SourceSound, Texture, Tier, UnitCombatMeta,
+    Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
+    IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
+    ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, SoundBank,
+    SourceSound, Texture, Tier, UnitCombatMeta,
     texture::{Class, Role},
 };
 use heatel::{
@@ -547,14 +547,14 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         .map(|(name, appearance)| AppearanceBinding { name, appearance })
         .collect();
 
-    // 3b. Parse `npc_abilities.txt` and each selected hero script once for ability icon overrides
-    //     (`AbilityTextureName`), innate flags, specials/FxParams, particle hints, and audio scripts.
+    // 3b. Parse `npc_abilities.txt` and each selected hero script once for presentation-only
+    //     metadata: ability icon overrides (`AbilityTextureName`), innate flags, particle hints,
+    //     and audio scripts. Gameplay values live exclusively in `dotaoss_core`.
     let mut ability_texture_names: BTreeMap<String, String> = BTreeMap::new();
     let mut innate_ability_keys: BTreeSet<String> = BTreeSet::new();
     let mut ability_particle_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut hero_particle_dirs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut hero_precached_particles: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut hero_script_blobs: Vec<Vec<u8>> = Vec::new();
     let mut cook_hero_scripts = Vec::new();
     let npc_abilities_bytes = install.read("scripts/npc/npc_abilities.txt").ok();
     if let Some(bytes) = &npc_abilities_bytes
@@ -631,9 +631,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 )?;
             }
         }
-        if options.include_hud {
-            hero_script_blobs.push(bytes);
-        }
         if options.include_audio {
             cook_hero_scripts.push(NamedPath {
                 name: hero_name.clone(),
@@ -643,7 +640,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, HUD art, ShopCatalog,
-    //    DefaultKeymap, and AbilitySpecials.
+    //    and DefaultKeymap.
     let mut hud_layouts = Vec::new();
     let mut hud_layout_manifest = Vec::new();
     let mut fonts = Vec::new();
@@ -655,8 +652,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut item_icons: Vec<IconArt> = Vec::new();
     let mut shop_catalog = ShopCatalog::default();
     let mut default_keymap = DefaultKeymap::default();
-    let mut ability_specials = AbilitySpecials::default();
-    let mut ability_fx_params = Vec::new();
     let mut scene_worlds: Vec<SceneWorldEntry> = Vec::new();
     let mut ui_particles: Vec<NamedParticle> = Vec::new();
 
@@ -1009,45 +1004,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .into_iter()
             .map(|(id, texture)| IconArt { id, texture })
             .collect();
-
-        // Cooked KV AbilitySpecials for participating abilities and all items.
-        let mut script_blobs: Vec<Vec<u8>> = Vec::new();
-        if let Ok(bytes) = install.read("scripts/npc/items.txt") {
-            script_blobs.push(bytes);
-        }
-        if let Some(bytes) = npc_abilities_bytes {
-            script_blobs.push(bytes);
-        }
-        script_blobs.extend(hero_script_blobs);
-        let script_refs: Vec<&[u8]> = script_blobs.iter().map(Vec::as_slice).collect();
-        let filter = match options.heroes {
-            HeroSelection::All => None,
-            HeroSelection::List(_) => {
-                let mut allowed: BTreeSet<String> =
-                    abilities.iter().map(|k| k.to_ascii_lowercase()).collect();
-                for hero_name in &selected_heroes {
-                    if let Some(hero_id) = dotaoss_core::hero_by_key(hero_name)
-                        && let Some(def) = dotaoss_core::hero_def(hero_id)
-                        && let Some(talents) = def.talents
-                    {
-                        for talent in talents {
-                            allowed.insert(talent.key().to_ascii_lowercase());
-                        }
-                    }
-                }
-                for def in &dotaoss_core::ITEMS {
-                    if !def.key.is_empty() {
-                        allowed.insert(def.key.to_ascii_lowercase());
-                    }
-                }
-                for key in &item_keys {
-                    allowed.insert(key.to_ascii_lowercase());
-                }
-                Some(allowed)
-            }
-        };
-        (ability_specials, ability_fx_params) =
-            cook_ability_specials_and_fx(&script_refs, filter.as_ref())?;
     }
 
     // 5. Particles & 6. Audio for participating heroes & abilities.
@@ -1237,9 +1193,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         ability_icons,
         item_icons,
         shop_catalog,
-        ability_specials,
         ability_particles,
-        ability_fx_params,
         unit_combat_meta,
         selection_particles,
     };

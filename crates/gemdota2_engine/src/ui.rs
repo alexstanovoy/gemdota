@@ -14,12 +14,15 @@ use dotaoss_proto::{
     Inflictor, ItemId, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot, Target,
     Team, UnitKind, UnitView, Vec2,
 };
-use gemdota2_assets::AbilitySpecials;
 use gemdota2_ui::{
     ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
     Ui, UiText, UiTime, Viewport, Work, hud,
 };
 pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
+pub use tooltip::{
+    HeroBonusContext, TooltipAuditEntry, ability_specials_from_core, all_tooltip_audit_entries,
+    item_specials_from_core, talent_specials_from_core, upgrade_specials_from_core,
+};
 
 // Ability buttons use 0..N, topbar focus portraits use TOP_FOCUS_BASE + slot,
 // shop products use 1<<16 + item, shop UI controls use 1<<17 + idx,
@@ -200,7 +203,6 @@ pub struct MatchHud {
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
     buff_icons: BuffIcons,
-    ability_specials: BTreeMap<String, Vec<gemdota2_ui::SpecialValue>>,
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
@@ -264,7 +266,6 @@ impl MatchHud {
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
             buff_icons: BuffIcons::default(),
-            ability_specials: BTreeMap::new(),
             minimap: None,
             map_bounds: None,
             minimap_frustum: None,
@@ -455,27 +456,6 @@ impl MatchHud {
         let wx = min_x + ((i64::from(uv[0].raw()) * i64::from(span_x)) >> 16) as i32;
         let wy = min_y + span_y - ((i64::from(uv[1].raw()) * i64::from(span_y)) >> 16) as i32;
         Some(Vec2::from_ints(wx, wy))
-    }
-
-    /// Supply cooked ability/item KV special values for generic `%var%` tooltip expansion.
-    /// Pre-converts into shared `Arc<str>` slices once so hovering incurs zero per-frame allocations.
-    pub fn set_ability_specials(&mut self, ability_specials: AbilitySpecials) {
-        self.ability_specials = ability_specials
-            .entries
-            .into_iter()
-            .map(|entry| {
-                let converted = entry
-                    .values
-                    .into_iter()
-                    .filter(|val| !val.levels.is_empty())
-                    .map(|val| gemdota2_ui::SpecialValue {
-                        name: Arc::from(val.name.as_str()),
-                        levels: val.levels.iter().map(|s| Arc::from(s.as_str())).collect(),
-                    })
-                    .collect();
-                (entry.key, converted)
-            })
-            .collect();
     }
 
     /// Register natural display dimensions for a stock Panorama image so CSS aspect rules resolve.
@@ -1035,7 +1015,6 @@ impl MatchHud {
         let art = tooltip::TooltipArt {
             ability_icons: &self.ability_icons,
             item_icons: &self.item_icons,
-            ability_specials: &self.ability_specials,
             ability_hosts: &self.ability_hosts,
             ability_buttons: &self.ability_buttons,
             abilities: &self.abilities,
@@ -1056,10 +1035,12 @@ impl MatchHud {
         let Some(p) = player else {
             return hud::TalentTreeView::default();
         };
-        let Some(hero_def) = dotaoss_core::hero_def(p.hero) else {
-            return hud::TalentTreeView::default();
-        };
-        let Some(tree) = hero_def.talents else {
+        let talent_keys: [&'static str; 8] = if let Some(keys) = dotaoss_core::hero_talent_keys(p.hero)
+        {
+            *keys
+        } else if let Some(tree) = dotaoss_core::hero_def(p.hero).and_then(|d| d.talents) {
+            core::array::from_fn(|i| tree[i].key())
+        } else {
             return hud::TalentTreeView::default();
         };
         let tv = frame.shop_view().talents.iter().find(|t| t.slot == p.slot);
@@ -1085,15 +1066,10 @@ impl MatchHud {
         });
         let make_choice = |slot_idx: u8| -> hud::TalentChoice {
             let slot = TalentSlot(slot_idx);
-            let talent = tree[usize::from(slot_idx)];
-            let key = talent.key();
+            let key = talent_keys[usize::from(slot_idx)];
             let token_key = format!("DOTA_Tooltip_ability_{key}");
             let name = self.hud.ui.token(&token_key).ok();
-            let specials = self
-                .ability_specials
-                .get(&key.to_ascii_lowercase())
-                .cloned()
-                .unwrap_or_default();
+            let specials = tooltip::talent_specials_from_core(p.hero, key);
             let is_learned = learned.has(slot);
             let is_learnable = may_learn.has(slot);
             let action = (can_command && is_learnable).then(|| {

@@ -6,19 +6,90 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_core::{
-    Behavior, Dec, Dispel, EffectSource, EffectStat, Laying, Pierces, ability_data, effect_source,
-    effect_stat, rules,
+    AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectSource, EffectStat, HERO_LEVELUP,
+    Laying, Pierces, SCEPTER_BONUS, SHARD_BONUS, ability_data, effect_source, effect_stat,
+    hero_data, rules, upgrade_option,
 };
 use dotaoss_proto::{
-    AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, Inflictor, ItemId, PlayerView,
-    UnitView,
+    AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId,
+    PlayerView, Talents, UnitView,
 };
 use gemdota2_ui::{Image, LocKey, PanelId, SpecialValue, Target, Ui, hud};
+
+/// Live hero progression state driving dynamic talent, Scepter, Shard, and hero-level
+/// tooltip value resolution directly from `dotaoss_core`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeroBonusContext {
+    pub hero: Option<HeroId>,
+    pub hero_level: u8,
+    pub learned_talents: Talents,
+    pub has_scepter: bool,
+    pub has_shard: bool,
+    pub scepter_option: Option<u8>,
+    pub shard_option: Option<u8>,
+}
+
+impl HeroBonusContext {
+    fn from_views(
+        frame: &WorldFrame<'_>,
+        player: Option<&PlayerView>,
+        unit: Option<&UnitView>,
+    ) -> Self {
+        let owner_player = unit
+            .and_then(|u| u.owner)
+            .and_then(|slot| frame.players().iter().find(|p| p.slot == slot))
+            .or(player);
+        let hero = unit
+            .and_then(|u| u.hero)
+            .or_else(|| owner_player.map(|p| p.hero));
+        let hero_level = unit
+            .map(|u| u.level)
+            .or_else(|| owner_player.map(|p| p.level))
+            .unwrap_or(0);
+        let learned_talents = owner_player
+            .and_then(|p| frame.shop_view().talents.iter().find(|t| t.slot == p.slot))
+            .map_or(Talents::default(), |t| t.learned);
+        let has_scepter = owner_player.is_some_and(|p| {
+            p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
+        });
+        let has_shard = owner_player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
+        let scepter_option = owner_player
+            .and_then(|p| p.upgrades)
+            .and_then(|u| (u.scepter_option > 0).then_some(u.scepter_option));
+        let shard_option = owner_player
+            .and_then(|p| p.upgrades)
+            .and_then(|u| (u.shard_option > 0).then_some(u.shard_option));
+        Self {
+            hero,
+            hero_level,
+            learned_talents,
+            has_scepter,
+            has_shard,
+            scepter_option,
+            shard_option,
+        }
+    }
+
+    fn holds_bonus(&self, key: &str) -> bool {
+        if key == HERO_LEVELUP {
+            return false;
+        }
+        if let Some(opt) = upgrade_option(key, SCEPTER_BONUS) {
+            return self.has_scepter
+                && (opt == 0 || self.scepter_option.is_none_or(|chosen| chosen == opt));
+        }
+        if let Some(opt) = upgrade_option(key, SHARD_BONUS) {
+            return self.has_shard
+                && (opt == 0 || self.shard_option.is_none_or(|chosen| chosen == opt));
+        }
+        self.hero
+            .is_some_and(|h| dotaoss_core::has_talent_key_of(h, self.learned_talents, key))
+    }
+}
 
 pub(super) struct TooltipArt<'a> {
     pub ability_icons: &'a BTreeMap<AbilityId, Image>,
     pub item_icons: &'a BTreeMap<ItemId, Image>,
-    pub ability_specials: &'a BTreeMap<String, Vec<SpecialValue>>,
     pub ability_hosts: &'a [PanelId],
     pub ability_buttons: &'a [PanelId],
     pub abilities: &'a [hud::AbilitySlot],
@@ -49,8 +120,8 @@ pub(super) fn resolve(
                 aim: ability.aim,
                 passive: ability.passive,
             };
-            let details =
-                ability_details(ui, query, rate, art.ability_icons, art.ability_specials)?;
+            let bonus_ctx = HeroBonusContext::from_views(frame, player, unit);
+            let details = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
             // Use the freshly computed action bound in this same frame so hovering across an
             // action revision update never triggers a 1-frame stale-rebind close/reappear flicker.
             let action = art.abilities.get(index).and_then(|s| s.action);
@@ -235,8 +306,8 @@ pub(super) fn resolve(
                 aim: def.aim,
                 passive: def.passive,
             };
-            let details =
-                ability_details(ui, query, rate, art.ability_icons, art.ability_specials)?;
+            let bonus_ctx = HeroBonusContext::from_views(frame, player, unit);
+            let details = ability_details(ui, query, rate, art.ability_icons, &bonus_ctx)?;
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
@@ -543,26 +614,430 @@ fn span_to_secs(span: dotaoss_proto::GameSpan) -> u16 {
     (span.millis() / 1000).min(u32::from(u16::MAX)) as u16
 }
 
-fn cooked_specials(
-    table: &BTreeMap<String, Vec<SpecialValue>>,
+fn collapse_or_collect_levels(mut values: Vec<Arc<str>>) -> Vec<Arc<str>> {
+    if values.len() > 1 && values.iter().all(|v| v == &values[0]) {
+        values.truncate(1);
+    }
+    values
+}
+
+fn format_dec_levels(levels: &[Dec]) -> Vec<Arc<str>> {
+    collapse_or_collect_levels(
+        levels
+            .iter()
+            .map(|&d| Arc::<str>::from(format_dec(d)))
+            .collect(),
+    )
+}
+
+fn eval_ability_value_at(val: &AbilityValue, level: usize, ctx: &HeroBonusContext) -> Dec {
+    let mut out = val.talented(level, |k| ctx.holds_bonus(k));
+    if ctx.hero_level > 0 {
+        let pct: i64 = val
+            .bonuses
+            .iter()
+            .filter_map(|&(k, bonus)| match bonus {
+                Bonus::Percent(p) if ctx.holds_bonus(k) => Some(i64::from(p.0)),
+                _ => None,
+            })
+            .sum();
+        for &(_, bonus) in val.bonuses {
+            if let Bonus::HeroLevels { add, every } = bonus
+                && every > 0
+            {
+                let steps = i64::from(ctx.hero_level / every);
+                let added = i64::from(add.0) * steps * (100_000 + pct) / 100_000;
+                out = Dec(out
+                    .0
+                    .saturating_add(added.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32));
+            }
+        }
+    }
+    out
+}
+
+fn eval_ability_value_decs(val: &AbilityValue, ctx: &HeroBonusContext) -> Vec<Dec> {
+    let mut count = val.levels.len();
+    for &(k, bonus) in val.bonuses {
+        if ctx.holds_bonus(k) {
+            match bonus {
+                Bonus::Add(lvls) | Bonus::Set(lvls) | Bonus::PercentLevels(lvls) => {
+                    count = count.max(lvls.len());
+                }
+                _ => {}
+            }
+        }
+    }
+    (0..count)
+        .map(|lvl| eval_ability_value_at(val, lvl, ctx))
+        .collect()
+}
+
+fn bonus_delta_levels(bonus: Bonus) -> Vec<Arc<str>> {
+    let abs_fmt = |d: Dec| Arc::<str>::from(format_dec(Dec(d.0.saturating_abs())));
+    match bonus {
+        Bonus::Add(lvls) | Bonus::Set(lvls) | Bonus::PercentLevels(lvls) => {
+            collapse_or_collect_levels(lvls.iter().copied().map(abs_fmt).collect())
+        }
+        Bonus::Times(factor) => alloc::vec![abs_fmt(factor)],
+        Bonus::Percent(pct) => alloc::vec![abs_fmt(pct)],
+        Bonus::HeroLevels { add, .. } => alloc::vec![abs_fmt(add)],
+    }
+}
+
+fn push_unique_special(out: &mut Vec<SpecialValue>, name: &str, levels: Vec<Arc<str>>) {
+    if levels.is_empty() {
+        return;
+    }
+    let lower = name.to_ascii_lowercase();
+    if !out.iter().any(|s| s.name.as_ref() == lower) {
+        out.push(SpecialValue {
+            name: Arc::from(lower),
+            levels,
+        });
+    }
+}
+
+fn push_ability_data_specials(
+    data: &AbilityData,
+    ctx: &HeroBonusContext,
+    out: &mut Vec<SpecialValue>,
+) {
+    for val in data.values {
+        let decs = eval_ability_value_decs(val, ctx);
+        let levels = format_dec_levels(&decs);
+        push_unique_special(out, val.name, levels);
+    }
+    if data.cast_range.iter().any(|&v| v > 0) {
+        let levels = collapse_or_collect_levels(
+            data.cast_range
+                .iter()
+                .map(|v| Arc::<str>::from(v.to_string()))
+                .collect(),
+        );
+        push_unique_special(out, "abilitycastrange", levels);
+    }
+    if data.channel.iter().any(|ms| ms.0 > 0) {
+        let levels = collapse_or_collect_levels(
+            data.channel
+                .iter()
+                .map(|ms| Arc::<str>::from(format_dec(Dec(ms.0.min(i32::MAX as u32) as i32))))
+                .collect(),
+        );
+        push_unique_special(out, "abilitychanneltime", levels);
+    }
+    if data.cooldown.iter().any(|ms| ms.0 > 0) {
+        let levels = collapse_or_collect_levels(
+            data.cooldown
+                .iter()
+                .map(|ms| Arc::<str>::from(format_dec(Dec(ms.0.min(i32::MAX as u32) as i32))))
+                .collect(),
+        );
+        push_unique_special(out, "abilitycooldown", levels);
+    }
+    if data.mana.iter().any(|&v| v > 0) {
+        let levels = collapse_or_collect_levels(
+            data.mana
+                .iter()
+                .map(|v| Arc::<str>::from(v.to_string()))
+                .collect(),
+        );
+        push_unique_special(out, "abilitymanacost", levels);
+    }
+    if data.cast_point.iter().any(|ms| ms.0 > 0) {
+        let levels = collapse_or_collect_levels(
+            data.cast_point
+                .iter()
+                .map(|ms| Arc::<str>::from(format_dec(Dec(ms.0.min(i32::MAX as u32) as i32))))
+                .collect(),
+        );
+        push_unique_special(out, "abilitycastpoint", levels);
+    }
+}
+
+/// Build live `%var%` tooltip special values for an ability directly from `dotaoss_core`,
+/// applying active talents, Aghanim's Scepter, Aghanim's Shard, and hero-level scaling.
+pub fn ability_specials_from_core(
     key: &str,
+    ctx: &HeroBonusContext,
     mana: &[u16],
     cooldown_tenths: &[u32],
 ) -> Vec<SpecialValue> {
-    let mut out = table.get(key).cloned().unwrap_or_default();
-    if !mana.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitymanacost") {
-        out.push(SpecialValue {
-            name: Arc::from("abilitymanacost"),
-            levels: mana.iter().map(|v| Arc::from(v.to_string())).collect(),
-        });
+    let mut out = Vec::new();
+    if let Some(data) = ability_data(key) {
+        push_ability_data_specials(data, ctx, &mut out);
     }
-    if !cooldown_tenths.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitycooldown") {
-        out.push(SpecialValue {
-            name: Arc::from("abilitycooldown"),
-            levels: cooldown_tenths
-                .iter()
-                .map(|&v| Arc::from(format_tenths(v)))
-                .collect(),
+    if !mana.is_empty() {
+        push_unique_special(
+            &mut out,
+            "abilitymanacost",
+            collapse_or_collect_levels(mana.iter().map(|v| Arc::from(v.to_string())).collect()),
+        );
+    }
+    if !cooldown_tenths.is_empty() {
+        push_unique_special(
+            &mut out,
+            "abilitycooldown",
+            collapse_or_collect_levels(
+                cooldown_tenths
+                    .iter()
+                    .map(|&v| Arc::from(format_tenths(v)))
+                    .collect(),
+            ),
+        );
+    }
+    out
+}
+
+/// Build `%var%` and `%bonus_<var>%` tooltip special values for an ability's Aghanim's Scepter
+/// (`is_scepter = true`) or Aghanim's Shard (`is_scepter = false`) upgrade section directly
+/// from `dotaoss_core`.
+pub fn upgrade_specials_from_core(
+    key: &str,
+    base_ctx: &HeroBonusContext,
+    is_scepter: bool,
+) -> Vec<SpecialValue> {
+    let mut upgraded = *base_ctx;
+    if is_scepter {
+        upgraded.has_scepter = true;
+    } else {
+        upgraded.has_shard = true;
+    }
+    let mut out = ability_specials_from_core(key, &upgraded, &[], &[]);
+    if let Some(data) = ability_data(key) {
+        let upgrade_prefix = if is_scepter {
+            SCEPTER_BONUS
+        } else {
+            SHARD_BONUS
+        };
+        for val in data.values {
+            for &(bkey, bonus) in val.bonuses {
+                if upgrade_option(bkey, upgrade_prefix).is_some() {
+                    let delta = bonus_delta_levels(bonus);
+                    push_unique_special(
+                        &mut out,
+                        &format!("bonus_{}", val.name),
+                        delta,
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Build `{s:bonus_<var>}` / `{s:value}` special values for a hero talent directly from
+/// `dotaoss_core` (`SHARED_TALENT_ROWS` + all `AbilityValue::bonuses` of the hero's abilities).
+pub fn talent_specials_from_core(hero: HeroId, talent_key: &str) -> Vec<SpecialValue> {
+    let mut out = Vec::new();
+    let plain = HeroBonusContext::default();
+    if let Some(data) = ability_data(talent_key) {
+        push_ability_data_specials(data, &plain, &mut out);
+    }
+    if let Some(hdata) = hero_data(hero) {
+        for &ab_key in hdata.abilities.iter().chain(hdata.script_slots.iter()) {
+            let Some(ab_data) = ability_data(ab_key) else {
+                continue;
+            };
+            for val in ab_data.values {
+                for &(bkey, bonus) in val.bonuses {
+                    if bkey.eq_ignore_ascii_case(talent_key) {
+                        let levels = bonus_delta_levels(bonus);
+                        push_unique_special(&mut out, &format!("bonus_{}", val.name), levels.clone());
+                        push_unique_special(&mut out, val.name, levels.clone());
+                        push_unique_special(&mut out, "value", levels);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Build `%var%` tooltip special values for an item directly from `dotaoss_core::item_def`.
+pub fn item_specials_from_core(
+    id: ItemId,
+    rate: TickRate,
+    mana: &[u16],
+    cooldown_tenths: &[u32],
+) -> Vec<SpecialValue> {
+    let mut out = Vec::new();
+    if let Some(def) = dotaoss_core::item_def(id) {
+        for &(name, lvls) in def.values {
+            push_unique_special(&mut out, name, format_dec_levels(lvls));
+        }
+        if def.cast_range > 0 {
+            push_unique_special(
+                &mut out,
+                "abilitycastrange",
+                alloc::vec![Arc::from(def.cast_range.to_string())],
+            );
+        }
+        if def.channel_ms > 0 {
+            let dec = Dec(def.channel_ms.min(i32::MAX as u32) as i32);
+            push_unique_special(
+                &mut out,
+                "abilitychanneltime",
+                alloc::vec![Arc::from(format_dec(dec))],
+            );
+        }
+        if def.health_cost > 0 {
+            push_unique_special(
+                &mut out,
+                "abilityhealthcost",
+                alloc::vec![Arc::from(def.health_cost.to_string())],
+            );
+        }
+        if def.duration > 0 {
+            push_unique_special(
+                &mut out,
+                "abilityduration",
+                alloc::vec![Arc::from(format_tenths(ticks_to_tenths(def.duration, rate)))],
+            );
+        }
+        let charges = if def.max_charges > 0 {
+            def.max_charges
+        } else {
+            def.charges
+        };
+        if charges > 0 {
+            push_unique_special(
+                &mut out,
+                "abilitycharges",
+                alloc::vec![Arc::from(charges.to_string())],
+            );
+        }
+        if def.charge_restore_ticks > 0 {
+            push_unique_special(
+                &mut out,
+                "abilitychargerestoretime",
+                alloc::vec![Arc::from(format_tenths(ticks_to_tenths(
+                    def.charge_restore_ticks,
+                    rate,
+                )))],
+            );
+        }
+    }
+    if !mana.is_empty() {
+        push_unique_special(
+            &mut out,
+            "abilitymanacost",
+            collapse_or_collect_levels(mana.iter().map(|v| Arc::from(v.to_string())).collect()),
+        );
+    }
+    if !cooldown_tenths.is_empty() {
+        push_unique_special(
+            &mut out,
+            "abilitycooldown",
+            collapse_or_collect_levels(
+                cooldown_tenths
+                    .iter()
+                    .map(|&v| Arc::from(format_tenths(v)))
+                    .collect(),
+            ),
+        );
+    }
+    out
+}
+
+/// One tooltip localization token + `dotaoss_core`-derived specials entry used by exhaustive
+/// zero-unresolved-token gates across all heroes, abilities, Scepter/Shard upgrades, talents,
+/// and items.
+#[derive(Clone, Debug)]
+pub struct TooltipAuditEntry {
+    pub category: &'static str,
+    pub owner: &'static str,
+    pub token_key: String,
+    pub specials: Vec<SpecialValue>,
+}
+
+fn ability_has_upgrade(data: &AbilityData, is_scepter: bool) -> bool {
+    if is_scepter && data.granted_by_scepter {
+        return true;
+    }
+    if !is_scepter && data.granted_by_shard {
+        return true;
+    }
+    let prefix = if is_scepter {
+        SCEPTER_BONUS
+    } else {
+        SHARD_BONUS
+    };
+    data.values.iter().any(|val| {
+        val.bonuses
+            .iter()
+            .any(|&(k, _)| upgrade_option(k, prefix).is_some())
+    })
+}
+
+/// Enumerate every registered hero's abilities, active Scepter/Shard upgrade descriptions,
+/// talents, and every non-retired item along with the live `dotaoss_core` specials used at runtime.
+pub fn all_tooltip_audit_entries(rate: TickRate) -> Vec<TooltipAuditEntry> {
+    let mut out = Vec::new();
+    let plain = HeroBonusContext::default();
+    let mut seen_abilities = alloc::collections::BTreeSet::new();
+    for hdef in &dotaoss_core::HEROES {
+        let Some(hdata) = hero_data(hdef.id) else {
+            continue;
+        };
+        for &ab_key in hdata.abilities.iter().chain(hdata.script_slots.iter()) {
+            if ab_key == "generic_hidden"
+                || ab_key.starts_with("special_bonus_")
+                || !seen_abilities.insert(ab_key)
+            {
+                continue;
+            }
+            out.push(TooltipAuditEntry {
+                category: "ability",
+                owner: ab_key,
+                token_key: format!("DOTA_Tooltip_ability_{ab_key}_Description"),
+                specials: ability_specials_from_core(ab_key, &plain, &[], &[]),
+            });
+            if let Some(ab_data) = ability_data(ab_key) {
+                if ability_has_upgrade(ab_data, true) {
+                    out.push(TooltipAuditEntry {
+                        category: "scepter",
+                        owner: ab_key,
+                        token_key: format!("DOTA_Tooltip_ability_{ab_key}_scepter_description"),
+                        specials: upgrade_specials_from_core(ab_key, &plain, true),
+                    });
+                }
+                if ability_has_upgrade(ab_data, false) {
+                    out.push(TooltipAuditEntry {
+                        category: "shard",
+                        owner: ab_key,
+                        token_key: format!("DOTA_Tooltip_ability_{ab_key}_shard_description"),
+                        specials: upgrade_specials_from_core(ab_key, &plain, false),
+                    });
+                }
+            }
+        }
+        for &talent_key in &hdata.talents {
+            out.push(TooltipAuditEntry {
+                category: "talent",
+                owner: talent_key,
+                token_key: format!("DOTA_Tooltip_ability_{talent_key}"),
+                specials: talent_specials_from_core(hdef.id, talent_key),
+            });
+        }
+    }
+    for idef in &dotaoss_core::ITEMS {
+        if idef.retired || idef.key.is_empty() {
+            continue;
+        }
+        let mut mana = Vec::new();
+        if idef.mana_cost > 0 {
+            mana.push(idef.mana_cost.min(i32::from(u16::MAX)) as u16);
+        }
+        let mut cd = Vec::new();
+        if idef.cooldown > 0 {
+            cd.push(ticks_to_tenths(idef.cooldown, rate));
+        }
+        out.push(TooltipAuditEntry {
+            category: "item",
+            owner: idef.key,
+            token_key: format!("DOTA_Tooltip_ability_{}_Description", idef.key),
+            specials: item_specials_from_core(idef.id, rate, &mana, &cd),
         });
     }
     out
@@ -573,12 +1048,19 @@ fn ability_details(
     q: AbilityQuery,
     rate: TickRate,
     icons: &BTreeMap<AbilityId, Image>,
-    ability_specials: &BTreeMap<String, Vec<SpecialValue>>,
+    bonus_ctx: &HeroBonusContext,
 ) -> Option<hud::Details> {
     let def = dotaoss_core::ability_def(q.id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
     let name = opt_token(ui, &prefix)?;
     let description = opt_token(ui, &format!("{prefix}_Description"));
+    let core_data = ability_data(def.key);
+    let scepter_description = core_data
+        .filter(|d| ability_has_upgrade(d, true))
+        .and_then(|_| opt_token(ui, &format!("{prefix}_scepter_description")));
+    let shard_description = core_data
+        .filter(|d| ability_has_upgrade(d, false))
+        .and_then(|_| opt_token(ui, &format!("{prefix}_shard_description")));
     let lore = opt_token(ui, &format!("{prefix}_Lore"));
     let cast_key = if q.passive {
         "DOTA_ToolTip_Ability_Passive"
@@ -604,20 +1086,45 @@ fn ability_details(
         Dispel::No => Some("DOTA_ToolTip_Dispellable_No"),
         Dispel::Unstated => None,
     };
-    let mut mana: Vec<u16> = def
-        .mana
-        .iter()
-        .copied()
-        .filter(|&v| v > 0)
-        .map(|v| v.min(i32::from(u16::MAX)) as u16)
-        .collect();
+    let mut mana: Vec<u16> = if let Some(val) = core_data.and_then(|d| {
+        d.values
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case("abilitymanacost"))
+    }) {
+        eval_ability_value_decs(val, bonus_ctx)
+            .into_iter()
+            .map(|d| d.int())
+            .filter(|&v| v > 0)
+            .map(|v| v.min(i32::from(u16::MAX)) as u16)
+            .collect()
+    } else {
+        def.mana
+            .iter()
+            .copied()
+            .filter(|&v| v > 0)
+            .map(|v| v.min(i32::from(u16::MAX)) as u16)
+            .collect()
+    };
+    if mana.len() > 1 && mana.iter().all(|&v| v == mana[0]) {
+        mana.truncate(1);
+    }
     if mana.is_empty()
         && let Some(cost) = q.current_mana
         && cost > 0
     {
         mana.push(cost.min(i32::from(u16::MAX)) as u16);
     }
-    let cooldown_tenths: Vec<u32> = if !def.cooldown_ms.is_empty() {
+    let mut cooldown_tenths: Vec<u32> = if let Some(val) = core_data.and_then(|d| {
+        d.values
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case("abilitycooldown"))
+    }) {
+        eval_ability_value_decs(val, bonus_ctx)
+            .into_iter()
+            .filter(|d| d.0 > 0)
+            .map(|d| ms_to_tenths(d.0 as u32))
+            .collect()
+    } else if !def.cooldown_ms.is_empty() {
         def.cooldown_ms
             .iter()
             .filter(|ms| ms.0 > 0)
@@ -631,12 +1138,31 @@ fn ability_details(
             .map(|t| ticks_to_tenths(t, rate))
             .collect()
     };
-    let specials = cooked_specials(ability_specials, def.key, &mana, &cooldown_tenths);
+    if cooldown_tenths.len() > 1 && cooldown_tenths.iter().all(|&v| v == cooldown_tenths[0]) {
+        cooldown_tenths.truncate(1);
+    }
+    let specials = ability_specials_from_core(def.key, bonus_ctx, &mana, &cooldown_tenths);
+    let scepter_specials = if scepter_description.is_some() {
+        upgrade_specials_from_core(def.key, bonus_ctx, true)
+    } else {
+        Vec::new()
+    };
+    let shard_specials = if shard_description.is_some() {
+        upgrade_specials_from_core(def.key, bonus_ctx, false)
+    } else {
+        Vec::new()
+    };
     Some(hud::Details {
         name: Some(name),
         level: q.level.filter(|&n| n > 0),
         icon: icons.get(&q.id).cloned(),
         description,
+        has_scepter: bonus_ctx.has_scepter,
+        scepter_description,
+        scepter_specials,
+        has_shard: bonus_ctx.has_shard,
+        shard_description,
+        shard_specials,
         lore,
         cast_type: opt_token(ui, cast_key),
         target_type: None,
@@ -701,7 +1227,7 @@ fn item_details(
     if def.cooldown > 0 {
         cooldown_tenths.push(ticks_to_tenths(def.cooldown, rate));
     }
-    let specials = cooked_specials(art.ability_specials, def.key, &mana, &cooldown_tenths);
+    let specials = item_specials_from_core(q.id, rate, &mana, &cooldown_tenths);
     let cost = (def.cost > 0).then_some(def.cost);
     let gold_deficit = if q.from_shop {
         cost.zip(q.player_gold)
@@ -714,6 +1240,12 @@ fn item_details(
         level: q.level.filter(|&n| n > 0),
         icon: art.item_icons.get(&q.id).cloned(),
         description,
+        has_scepter: false,
+        scepter_description: None,
+        scepter_specials: Vec::new(),
+        has_shard: false,
+        shard_description: None,
+        shard_specials: Vec::new(),
         lore,
         cast_type: opt_token(ui, cast_key),
         target_type: None,
@@ -776,13 +1308,16 @@ fn buff_tooltip(
         }
     };
     let (inflictor_key, level) = resolve_effect_inflictor(def.key, effect, q.unit, caster);
-    let mut specials = inflictor_key
-        .and_then(|k| art.ability_specials.get(k))
-        .cloned()
-        .unwrap_or_default();
+    let mut specials = Vec::new();
     if let Some(key) = inflictor_key {
-        append_core_ability_specials(key, &mut specials);
+        let caster_ctx = HeroBonusContext::from_views(q.frame, None, caster.or(Some(q.unit)));
+        if let Some(item_id) = dotaoss_core::item_by_key(key) {
+            specials = item_specials_from_core(item_id, rate, &[], &[]);
+        } else {
+            specials = ability_specials_from_core(key, &caster_ctx, &[], &[]);
+        }
     }
+    let _ = art;
     if let Some(raw_desc) = ui.locale().get(&description) {
         synthesize_modifier_properties(raw_desc, q.unit, caster, effect, level, &mut specials);
     }
@@ -891,30 +1426,6 @@ fn format_hundredths(hundredths: i64) -> String {
         format!("{sign}{whole}.{}", frac / 10)
     } else {
         format!("{sign}{whole}.{frac:02}")
-    }
-}
-
-fn append_core_ability_specials(key: &str, specials: &mut Vec<SpecialValue>) {
-    let Some(data) = ability_data(key) else {
-        return;
-    };
-    for value in data.values {
-        if value.levels.is_empty()
-            || specials
-                .iter()
-                .any(|existing| existing.name.eq_ignore_ascii_case(value.name))
-        {
-            continue;
-        }
-        let levels = value
-            .levels
-            .iter()
-            .map(|&d| Arc::<str>::from(format_dec(d)))
-            .collect();
-        specials.push(SpecialValue {
-            name: Arc::from(value.name),
-            levels,
-        });
     }
 }
 
@@ -1409,12 +1920,13 @@ fn topbar_tooltip(
         false
     });
     if over_ult && !enemy {
-        let abilities = frame
-            .hero(p.slot)
-            .map(|h| h.observation().abilities.as_slice())
+        let hero_unit = frame.hero(p.slot).map(|h| h.observation());
+        let abilities = hero_unit
+            .map(|u| u.abilities.as_slice())
             .or_else(|| p.kit.as_ref().map(|k| k.abilities.as_slice()))?;
         let ult = super::ultimate(abilities)?;
         if ult.level.unwrap_or(0) > 0 {
+            let bonus_ctx = HeroBonusContext::from_views(frame, Some(p), hero_unit);
             let details = ability_details(
                 ui,
                 AbilityQuery {
@@ -1426,7 +1938,7 @@ fn topbar_tooltip(
                 },
                 rate,
                 art.ability_icons,
-                art.ability_specials,
+                &bonus_ctx,
             )?;
             let anchor = ult_panel.unwrap_or(panel);
             return Some(hud::Tooltip {

@@ -1,5 +1,5 @@
 //! Cooked Panorama-enabling HUD metadata: shop catalog, HUD art index,
-//! default keymap templates, and ability/item KV special values.
+//! and default keymap templates.
 use crate::{
     Error, Link, Result, Texture,
     wire::{tags, wire},
@@ -9,9 +9,6 @@ const MAX_SHOP_CATEGORIES: usize = 64;
 const MAX_SHOP_ITEMS: usize = 256;
 const MAX_KEYMAP_TEMPLATES: usize = 64;
 const MAX_KEYMAP_BINDINGS: usize = 1024;
-const MAX_ABILITY_SPECIALS: usize = 8192;
-const MAX_SPECIAL_VALUES: usize = 256;
-const MAX_SPECIAL_LEVELS: usize = 32;
 
 tags! {
     pub enum ShopTab {
@@ -179,84 +176,6 @@ impl DefaultKeymap {
             for binding in &template.bindings {
                 if binding.chord.is_empty() || binding.action.is_empty() {
                     return Err(Error::Invalid("keymap binding"));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// One cooked KV special value for an ability or item (e.g. `tooltip_channel_time = ["3"]`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpecialValue {
-    /// Lowercased KV variable name matching `%name%` placeholders case-insensitively.
-    pub name: String,
-    /// Per-level formatted decimal strings (1 entry when constant across levels).
-    pub levels: Vec<String>,
-}
-wire!(SpecialValue { name, levels });
-
-/// All cooked KV special values for one ability or item script key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AbilitySpecialEntry {
-    /// Lowercased ability/item script key (e.g. `"item_tpscroll"`, `"axe_berserkers_call"`).
-    pub key: String,
-    /// Sorted by `name`.
-    pub values: Vec<SpecialValue>,
-}
-wire!(AbilitySpecialEntry { key, values });
-
-/// Cooked ability and item KV special value table sorted by `key` for binary search.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AbilitySpecials {
-    pub entries: Vec<AbilitySpecialEntry>,
-}
-wire!(AbilitySpecials { entries });
-
-impl AbilitySpecials {
-    #[must_use]
-    pub fn get(&self, ability_or_item_key: &str) -> Option<&[SpecialValue]> {
-        let key = ability_or_item_key.to_ascii_lowercase();
-        let idx = self
-            .entries
-            .binary_search_by(|entry| entry.key.as_str().cmp(key.as_str()))
-            .ok()?;
-        Some(&self.entries[idx].values)
-    }
-
-    #[must_use]
-    pub fn value(&self, ability_or_item_key: &str, var: &str) -> Option<&[String]> {
-        let values = self.get(ability_or_item_key)?;
-        let var = var.to_ascii_lowercase();
-        let idx = values
-            .binary_search_by(|item| item.name.as_str().cmp(var.as_str()))
-            .ok()?;
-        Some(&values[idx].levels)
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        if self.entries.len() > MAX_ABILITY_SPECIALS {
-            return Err(Error::Limit("ability specials"));
-        }
-        if !self.entries.windows(2).all(|w| w[0].key < w[1].key) {
-            return Err(Error::Invalid("ability specials order"));
-        }
-        for entry in &self.entries {
-            if entry.key.is_empty() {
-                return Err(Error::Invalid("ability special key"));
-            }
-            if entry.values.len() > MAX_SPECIAL_VALUES {
-                return Err(Error::Limit("ability special values"));
-            }
-            if !entry.values.windows(2).all(|w| w[0].name < w[1].name) {
-                return Err(Error::Invalid("ability special values order"));
-            }
-            for val in &entry.values {
-                if val.name.is_empty() || val.levels.is_empty() {
-                    return Err(Error::Invalid("ability special value"));
-                }
-                if val.levels.len() > MAX_SPECIAL_LEVELS {
-                    return Err(Error::Limit("ability special levels"));
                 }
             }
         }

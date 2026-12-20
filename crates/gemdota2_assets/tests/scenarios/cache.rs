@@ -122,6 +122,6 @@ fn current_json_rejects_incompatible_schema_immediately() {
     assert!(matches!(err, Error::Incompatible { .. }));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 13 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 14 — run gemdota2_cooker cook"
     );
 }

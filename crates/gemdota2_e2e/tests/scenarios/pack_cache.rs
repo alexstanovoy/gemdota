@@ -7,10 +7,11 @@
 //! and published atomically under a per-key cross-process `flock` via a same-filesystem
 //! temp dir + `.ready` marker + rename, with stale `.tmp-*` sweep, corrupt-entry recovery,
 //! and bounded eviction.
-use gemdota2_assets::{Cache, Completion, Pack, Request};
+use gemdota2_assets::{Cache, Pack};
 use gemdota2_client::Client;
 use gemdota2_cooker::{CookOptions, cook_cache_key_hex, cook_pack};
 use gemdota2_engine::api::Instant;
+#[cfg(feature = "render")]
 use gemdota2_present::{PresentError, Presenter};
 
 /// Test-only helper pulling shards currently requested by `Client::desired_shard_requests`

@@ -125,7 +125,7 @@ def discover_pack_dir(explicit: str | None) -> Path:
         raise SystemExit("pass --pack-dir or set GEMDOTA_PACK_CACHE")
     want_shape = expected_schema_shape()
     best = None
-    for parent in (Path(cache) / "v13-g45", Path(cache)):
+    for parent in (Path(cache) / "v14-g45", Path(cache) / "v13-g45", Path(cache)):
         if not parent.is_dir():
             continue
         for child in parent.iterdir():
@@ -136,7 +136,7 @@ def discover_pack_dir(explicit: str | None) -> Path:
                 meta = json.loads(cur.read_text())
             except Exception:
                 continue
-            if meta.get("format") != 13 or meta.get("schema") != 13:
+            if meta.get("format") != 13 or meta.get("schema") != 14:
                 continue
             if meta.get("shape") != want_shape:
                 continue
@@ -145,11 +145,13 @@ def discover_pack_dir(explicit: str | None) -> Path:
                 continue
             total = sum(f.stat().st_size for f in blobs.iterdir() if f.is_file())
             mtime = cur.stat().st_mtime
-            key = (total >= 1_000_000_000, mtime, total)
+            key = (total >= 400_000_000, mtime, total)
             if best is None or key > best[0]:
                 best = (key, child)
     if best is None:
-        raise SystemExit(f"no ABI-compatible Pack v13 store found under {cache} (expected shape={want_shape})")
+        raise SystemExit(
+            f"no ABI-compatible Pack v13/schema-14 store found under {cache} (expected shape={want_shape})"
+        )
     return best[1]
 
 

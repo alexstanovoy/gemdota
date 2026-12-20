@@ -4,7 +4,7 @@
 //! - Shop search, Recipe Component Tree, Quick-Buy queue (shrinking on purchase), Sticky Slot, and zero-alloc `Buyer::for_view` quotes
 //! - Talent Tree (`StatBranchDrawer`, `%var%`, `Order::LearnTalent`), Courier mode-blind state, Chat live input + `SeatIdentity` + `UiTime` expiry, Kill Feed from `TickContext`, Minimap frustum + pings + click-pan
 use dotaoss_proto::{Audience, Cheat, HeroId, ItemId, SlotId, TalentSlot, Target, Team, Vec2};
-use gemdota2_cooker::{cook_ability_specials, cook_shop_catalog};
+use gemdota2_cooker::cook_shop_catalog;
 use gemdota2_engine::api::{
     Action, Clock, Control, Duration, HudPress, Input, Instant, MatchHud, PauseRight, Perspective,
     Phase, Speed, Tick,
@@ -31,16 +31,6 @@ fn mount_full_hud() -> MatchHud {
     )
     .unwrap();
     let mut hud = MatchHud::with_shop(stock, 8, 16, &catalog, |_| None).unwrap();
-    let ab_bytes = fixture.read("scripts/npc/npc_abilities.txt").unwrap();
-    let item_bytes = fixture.read("scripts/npc/items.txt").unwrap();
-    let axe_bytes = fixture
-        .read("scripts/npc/heroes/npc_dota_hero_axe.txt")
-        .unwrap();
-    let pudge_bytes = fixture
-        .read("scripts/npc/heroes/npc_dota_hero_pudge.txt")
-        .unwrap();
-    let specials = cook_ability_specials(&[&ab_bytes, &item_bytes, &axe_bytes, &pudge_bytes], None);
-    hud.set_ability_specials(specials.unwrap());
     let dummy_map = Image::loaded(gemdota2_ui::TextureId::new(1).unwrap(), [512, 512]).unwrap();
     hud.set_art(Default::default(), Default::default(), Some(dummy_map));
     hud.set_extra_art(
@@ -1327,160 +1317,133 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
 }
 
 #[test]
-fn exhaustive_cpu_ability_specials_percent_var_sweep() {
-    use gemdota2_ui::{Locale, SpecialValue};
-    use heatel::panorama::{Attribute, Layout, Panel as XmlPanel};
-    use std::sync::Arc;
+fn hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sections() {
+    let server = Server::solo_cheats();
+    let [mut radiant, mut dire] = server.playing([HeroId::PUDGE, HeroId::AXE]);
+    let mut hud = mount_full_hud();
+    let hover_ability = |r: &mut Client,
+                         d: &mut Client,
+                         hud: &mut MatchHud,
+                         slot: usize|
+     -> (String, String, String, String, bool, bool) {
+        for _ in 0..4 {
+            Client::step(r, d);
+        }
+        super::bind_hud(hud, r.now(), r.app()).unwrap();
+        let abilities = hud.ui().resolve(hud.ui().root(), "abilities").unwrap();
+        let ab_panel = hud
+            .ui()
+            .resolve(abilities, &format!("Ability{slot}"))
+            .unwrap();
+        let ab_btn = hud.ui().resolve(ab_panel, "AbilityButton").unwrap();
+        let pt = panel_center(hud.ui(), ab_btn);
+        let _ = hud
+            .pointer_with_modifiers(r.now(), Pointer::Mouse, PointerEvent::Move(pt), false, false)
+            .unwrap();
+        for _ in 0..15 {
+            Client::step(r, d);
+        }
+        super::bind_hud(hud, r.now(), r.app()).unwrap();
+        let win = hud
+            .ui()
+            .resolve(hud.ui().root(), "DOTATooltipAbilityWindow")
+            .unwrap();
+        let desc = hud
+            .ui()
+            .resolve(win, "DescriptionText")
+            .ok()
+            .and_then(|id| hud.ui().panel(id).ok()?.text.clone())
+            .unwrap_or_default();
+        let extra = hud
+            .ui()
+            .resolve(win, "AbilityExtraAttributes")
+            .ok()
+            .and_then(|id| hud.ui().panel(id).ok()?.text.clone())
+            .unwrap_or_default();
+        let scepter_box = hud.ui().resolve(win, "ScepterUpgradeDescription").unwrap();
+        let scepter_vis = hud.ui().panel(scepter_box).unwrap().geometry.visible;
+        let scepter_txt = hud
+            .ui()
+            .resolve(scepter_box, "ScepterUpgradeText")
+            .ok()
+            .and_then(|id| hud.ui().panel(id).ok()?.text.clone())
+            .unwrap_or_default();
+        let shard_box = hud.ui().resolve(win, "ShardUpgradeDescription").unwrap();
+        let shard_vis = hud.ui().panel(shard_box).unwrap().geometry.visible;
+        let shard_txt = hud
+            .ui()
+            .resolve(shard_box, "ShardUpgradeText")
+            .ok()
+            .and_then(|id| hud.ui().panel(id).ok()?.text.clone())
+            .unwrap_or_default();
+        (desc, extra, scepter_txt, shard_txt, scepter_vis, shard_vis)
+    };
 
-    fn find_percent_tokens(text: &str) -> Vec<&str> {
-        let mut found = Vec::new();
+    fn has_raw_percent_var(text: &str) -> bool {
         let bytes = text.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
-            if bytes[i] == b'%' {
-                let start = i + 1;
-                if start < bytes.len()
-                    && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_')
-                {
-                    let mut end = start;
-                    while end < bytes.len()
-                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                    {
-                        end += 1;
-                    }
-                    if end < bytes.len() && bytes[end] == b'%' && end - start >= 2 {
-                        found.push(&text[i..=end]);
-                        i = end + 1;
-                        continue;
-                    }
+            if bytes[i] == b'%'
+                && i + 1 < bytes.len()
+                && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            {
+                let mut j = i + 1;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'%' && j - (i + 1) >= 2 {
+                    return true;
                 }
             }
             i += 1;
         }
-        found
+        false
     }
 
-    let fixture = panorama::install();
-    let ab_bytes = fixture.read("scripts/npc/npc_abilities.txt").unwrap();
-    let item_bytes = fixture.read("scripts/npc/items.txt").unwrap();
-    let mut hero_blobs: Vec<Vec<u8>> = Vec::new();
-    let mut hero_keys: Vec<String> = Vec::new();
-    for id_raw in 1..=200_u16 {
-        let hero_id = HeroId(id_raw);
-        if let Some(key) = hero_id.key() {
-            let path = format!("scripts/npc/heroes/{key}.txt");
-            if let Some(blob) = fixture.read(&path) {
-                hero_blobs.push(blob);
-                hero_keys.push(key.to_owned());
-            }
-        }
-    }
-    let mut script_refs: Vec<&[u8]> = Vec::with_capacity(2 + hero_blobs.len());
-    script_refs.push(&ab_bytes);
-    script_refs.push(&item_bytes);
-    for blob in &hero_blobs {
-        script_refs.push(blob.as_slice());
-    }
-    let cooked = cook_ability_specials(&script_refs, None).unwrap();
+    // 1. Base Pudge Rot (slot 1): shows Scepter upgrade section with resolved radius/damage deltas.
+    let (_rot_desc_base, rot_extra_base, rot_scepter_txt, _, rot_scepter_vis, _) =
+        hover_ability(&mut radiant, &mut dire, &mut hud, 1);
+    let rot_scepter_has_no_raw = !has_raw_percent_var(&rot_scepter_txt) && !rot_scepter_txt.is_empty();
 
-    let mut locale = Locale::new("english");
-    for path in [
-        "resource/localization/dota_english.txt",
-        "resource/localization/abilities_english.txt",
-    ] {
-        let bytes = fixture.read(path).unwrap();
-        locale.extend(&bytes).unwrap();
-    }
+    // 2. Grant Aghanim's Scepter -> Rot tooltip extra attributes update live!
+    let scepter = ItemId::from_key("item_ultimate_scepter").unwrap();
+    let rs = radiant.frame().presented();
+    radiant.act(Input::Play(rs, Action::Setup(Cheat::Item { item: scepter })));
+    let (_rot_desc_scepter, rot_extra_scepter, _, _, _, _) =
+        hover_ability(&mut radiant, &mut dire, &mut hud, 1);
 
-    let layout = Layout {
-        root: Some(XmlPanel {
-            kind: "Panel".into(),
-            id: Some("Root".into()),
-            children: vec![XmlPanel {
-                kind: "Label".into(),
-                id: Some("Desc".into()),
-                attributes: vec![Attribute {
-                    name: "text".into(),
-                    value: String::new(),
-                }],
-                ..XmlPanel::default()
-            }],
-            ..XmlPanel::default()
-        }),
-        ..Layout::default()
-    };
-    let mut ui = Ui::from_styles(
-        DocumentId::new(98).unwrap(),
-        Viewport::new(1280, 720).unwrap(),
-        layout,
-        |_| Ok(Default::default()),
-    )
-    .unwrap();
-    ui.set_locale(Arc::new(locale));
-    ui.flush();
-    let root = ui.root();
-    let desc_id = ui.resolve(root, "Desc").unwrap();
+    // 3. Base Pudge Meat Hook (slot 0): shows Shard upgrade section with resolved tokens.
+    let (_hook_desc_base, hook_extra_base, _, hook_shard_txt, _, hook_shard_vis) =
+        hover_ability(&mut radiant, &mut dire, &mut hud, 0);
+    let hook_shard_has_no_raw = !has_raw_percent_var(&hook_shard_txt) && !hook_shard_txt.is_empty();
 
-    let mut checked_descriptions = 0usize;
-    let mut expanded_vars = 0usize;
-    let mut missing_tokens: Vec<(String, String)> = Vec::new();
-    let mut missing_cook_keys = 0usize;
-    for entry in &cooked.entries {
-        let specials: Vec<SpecialValue> = entry
-            .values
-            .iter()
-            .map(|v| SpecialValue {
-                name: Arc::from(v.name.as_str()),
-                levels: v.levels.iter().map(|l| Arc::from(l.as_str())).collect(),
-            })
-            .collect();
-        let candidates = [
-            format!("DOTA_Tooltip_ability_{}_Description", entry.key),
-            format!("DOTA_Tooltip_ability_{}", entry.key),
-        ];
-        for tok_name in candidates {
-            let Ok(tok) = ui.token(&tok_name) else {
-                continue;
-            };
-            checked_descriptions += 1;
-            ui.set_specials(root, Some(1), specials.clone()).unwrap();
-            ui.set_token(desc_id, Some(tok)).unwrap();
-            ui.flush();
-            if let Some(rendered) = ui.panel(desc_id).unwrap().text.as_deref() {
-                let leftovers = find_percent_tokens(rendered);
-                if leftovers.is_empty() {
-                    expanded_vars += 1;
-                } else {
-                    for bad in leftovers {
-                        // Every cooked special key that failed to expand is a hard engine bug;
-                        // track Valve-orphaned placeholders separately so cook regressions show up.
-                        let key_name = &bad[1..bad.len() - 1];
-                        if entry
-                            .values
-                            .iter()
-                            .any(|v| v.name.eq_ignore_ascii_case(key_name))
-                        {
-                            missing_tokens.push((entry.key.clone(), bad.to_owned()));
-                        } else {
-                            missing_cook_keys += 1;
-                        }
-                    }
-                }
-            }
-        }
+    // 4. Level up to 25 and learn Hook Damage & Hook Cooldown talents -> Meat Hook (slot 0) updates live!
+    let rs = radiant.frame().presented();
+    radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 24 })));
+    for _ in 0..4 {
+        Client::step(&mut radiant, &mut dire);
     }
+    // Learn one talent per tier (lvl 10, 15, 20, 25): includes Pudge Meat Hook damage & cooldown!
+    for slot in [TalentSlot(0), TalentSlot(2), TalentSlot(4), TalentSlot(6)] {
+        let rs = radiant.frame().presented();
+        radiant.act(Input::Play(rs, Action::LearnTalent(slot)));
+        Client::step(&mut radiant, &mut dire);
+    }
+    let (_hook_desc_tal, hook_extra_tal, _, _, _, _) =
+        hover_ability(&mut radiant, &mut dire, &mut hud, 0);
+
     expect(
         (
-            hero_keys.len() >= 100,
-            cooked.entries.len() >= 1000,
-            checked_descriptions >= 1000,
-            expanded_vars * 100 / checked_descriptions.max(1) >= 90,
-            missing_cook_keys * 100 / checked_descriptions.max(1) <= 10,
-            missing_tokens,
+            rot_scepter_vis,
+            rot_scepter_has_no_raw,
+            rot_extra_base != rot_extra_scepter,
+            hook_shard_vis,
+            hook_shard_has_no_raw,
+            hook_extra_base != hook_extra_tal,
         ),
         Expected::contract(
-            "exhaustive CPU sweep cooks all heroes/abilities/items AbilitySpecials and expands every cooked %var% token across every string",
-            (true, true, true, true, true, Vec::new()),
+            "HUD ability tooltips render stock Scepter/Shard sections cleanly and update live numbers when hero gains Scepter or learns talents",
+            (true, true, true, true, true, true),
         ),
     );
 }

@@ -490,36 +490,54 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
 }
 
 #[test]
-fn all_cooked_ability_specials_expand_percent_tokens() {
-    use gemdota2_cooker::cook_ability_specials;
-    use gemdota2_ui::{DocumentId, Locale, SpecialValue, Ui, Viewport};
+fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
+    use gemdota2_engine::api::{TickRate, all_tooltip_audit_entries};
+    use gemdota2_ui::{DocumentId, Locale, Ui, Viewport};
     use heatel::panorama::{Attribute, Layout, Panel};
     use std::sync::Arc;
+
+    fn find_unresolved_tokens(rendered: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let bytes = rendered.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let start = i + 1;
+                if start < bytes.len()
+                    && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_')
+                {
+                    let mut j = start;
+                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
+                    {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'%' && j - start >= 2 {
+                        out.push(rendered[i..=j].to_owned());
+                        i = j + 1;
+                        continue;
+                    }
+                }
+            } else if bytes[i] == b'{'
+                && let Some(rel) = bytes[i + 1..].iter().position(|&b| b == b'}')
+            {
+                let end = i + 1 + rel;
+                let inner = &rendered[i + 1..end];
+                if inner.contains(':') {
+                    out.push(rendered[i..=end].to_owned());
+                    i = end + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
 
     let dota_dir = std::path::PathBuf::from(
         std::env::var_os("DOTA_DIR").expect("DOTA_DIR must point to Dota game/dota"),
     );
     let source = heatel::DirSource::new(&dota_dir);
     let vpk = heatel::Vpk::open(&source, "pak01_dir.vpk").expect("open Dota pak01_dir.vpk");
-
-    let mut script_blobs = Vec::new();
-    for path in ["scripts/npc/items.txt", "scripts/npc/npc_abilities.txt"] {
-        if let Ok(bytes) = vpk.read_file(&source, path) {
-            script_blobs.push(bytes);
-        }
-    }
-    let hero_paths: Vec<String> = vpk
-        .entries()
-        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
-        .map(|e| e.path())
-        .collect();
-    for path in &hero_paths {
-        if let Ok(bytes) = vpk.read_file(&source, path) {
-            script_blobs.push(bytes);
-        }
-    }
-    let script_refs: Vec<&[u8]> = script_blobs.iter().map(Vec::as_slice).collect();
-    let cooked = cook_ability_specials(&script_refs, None).expect("cook all AbilitySpecials");
 
     let mut locale = Locale::new("english");
     for loc_path in [
@@ -559,104 +577,98 @@ fn all_cooked_ability_specials_expand_percent_tokens() {
     ui.flush();
     let desc = ui.resolve(ui.root(), "Desc").unwrap();
 
-    let mut checked_descriptions = 0usize;
-    let mut expanded_tokens = 0usize;
+    let rate = TickRate::new(30).expect("30 Hz");
+    let entries = all_tooltip_audit_entries(rate);
+    let mut abilities_checked = 0usize;
+    let mut scepter_checked = 0usize;
+    let mut shard_checked = 0usize;
+    let mut talents_checked = 0usize;
+    let mut items_checked = 0usize;
     let mut failures = Vec::new();
 
-    for entry in &cooked.entries {
-        let token_key = format!("DOTA_Tooltip_ability_{}_Description", entry.key);
-        let Ok(tok) = locale
-            .token(&token_key)
-            .or_else(|_| locale.token(&format!("DOTA_Tooltip_Ability_{}_Description", entry.key)))
-        else {
+    // Upstream `dotaoss_core` currently keeps these 3 standalone passive unique talents on the
+    // talent block without imported `AbilityData` rows (see `dotaoss_core::ability_draft`).
+    // Never hardcode per-talent numbers in `gemdota2`; pin the exact upstream gap set so any
+    // regression fails immediately and upstream fixes surface as an unexpected pass to remove!
+    const UPSTREAM_DOTAOSS_CORE_TALENT_GAP: &[&str] = &[
+        "special_bonus_unique_beastmaster_5",
+        "special_bonus_unique_beastmaster_6",
+        "special_bonus_unique_faceless_void_4",
+    ];
+    let mut upstream_gap_seen = Vec::new();
+    for entry in entries {
+        let Ok(tok) = locale.token(&entry.token_key) else {
             continue;
         };
         let raw = locale.get(&tok).unwrap_or("");
-        if !raw.contains('%') {
-            continue;
+        match entry.category {
+            "ability" => abilities_checked += 1,
+            "scepter" => scepter_checked += 1,
+            "shard" => shard_checked += 1,
+            "talent" => talents_checked += 1,
+            "item" => items_checked += 1,
+            _ => {}
         }
-        let specials: Vec<SpecialValue> = entry
-            .values
-            .iter()
-            .filter(|v| !v.levels.is_empty())
-            .map(|v| SpecialValue {
-                name: Arc::from(v.name.as_str()),
-                levels: v.levels.iter().map(|l| Arc::from(l.as_str())).collect(),
-            })
-            .collect();
-        ui.set_specials(desc, Some(1), specials).unwrap();
+        ui.set_specials(desc, Some(1), entry.specials).unwrap();
         ui.set_token(desc, Some(tok)).unwrap();
         ui.flush();
-        checked_descriptions += 1;
-
         let rendered = ui.panel(desc).unwrap().text.as_deref().unwrap_or("");
-        let bytes = rendered.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                let mut j = i + 1;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > i + 1 && j < bytes.len() && bytes[j] == b'%' {
-                    let var = &rendered[i + 1..j];
-                    if entry
-                        .values
-                        .iter()
-                        .any(|v| v.name.eq_ignore_ascii_case(var))
-                    {
-                        failures.push(format!(
-                            "{}: cooked special %{var}% failed to expand in {rendered:?}",
-                            entry.key
-                        ));
-                    }
-                    i = j + 1;
-                    continue;
-                }
+        let is_unresolved = if rendered.is_empty() {
+            !raw.trim().is_empty()
+        } else {
+            !find_unresolved_tokens(rendered).is_empty()
+        };
+        if is_unresolved {
+            if entry.category == "talent"
+                && UPSTREAM_DOTAOSS_CORE_TALENT_GAP.contains(&entry.owner)
+            {
+                upstream_gap_seen.push(entry.owner);
+                continue;
             }
-            i += 1;
-        }
-        let raw_bytes = raw.as_bytes();
-        let mut k = 0;
-        while k < raw_bytes.len() {
-            if raw_bytes[k] == b'%' {
-                if k + 1 < raw_bytes.len() && raw_bytes[k + 1] == b'%' {
-                    k += 2;
-                    continue;
-                }
-                let mut j = k + 1;
-                while j < raw_bytes.len()
-                    && (raw_bytes[j].is_ascii_alphanumeric() || raw_bytes[j] == b'_')
-                {
-                    j += 1;
-                }
-                if j > k + 1 && j < raw_bytes.len() && raw_bytes[j] == b'%' {
-                    let var = &raw[k + 1..j];
-                    if entry
-                        .values
-                        .iter()
-                        .any(|v| v.name.eq_ignore_ascii_case(var))
-                    {
-                        expanded_tokens += 1;
-                    }
-                    k = j + 1;
-                    continue;
-                }
+            if rendered.is_empty() {
+                failures.push(format!(
+                    "{}:{}: unresolved dialog var in raw={raw:?}",
+                    entry.category, entry.owner
+                ));
+            } else {
+                let leftovers = find_unresolved_tokens(rendered);
+                failures.push(format!(
+                    "{}:{}: unresolved {leftovers:?} in {rendered:?}",
+                    entry.category, entry.owner
+                ));
             }
-            k += 1;
         }
+    }
+    upstream_gap_seen.sort_unstable();
+
+    eprintln!(
+        "tooltip audit: abilities={abilities_checked} scepter={scepter_checked} shard={shard_checked} talents={talents_checked} items={items_checked} failures={} upstream_gap={}",
+        failures.len(),
+        upstream_gap_seen.len()
+    );
+    for f in failures.iter().take(40) {
+        eprintln!("  UNRESOLVED: {f}");
     }
 
     expect(
         (
-            cooked.entries.len() > 500,
-            checked_descriptions > 400,
-            expanded_tokens > 1000,
+            abilities_checked >= 500,
+            scepter_checked + shard_checked >= 179,
+            talents_checked >= 900,
+            items_checked >= 200,
+            upstream_gap_seen,
             failures,
         ),
         Expected::contract(
-            "Exhaustive AbilitySpecials coverage: all cooked ability/item %var% tokens expand cleanly across Dota 7.42a",
-            (true, true, true, Vec::new()),
+            "Zero unresolved %var% or {s:var} tooltip tokens across all 128 heroes (abilities, active Scepter/Shard upgrades, talents) and all items from dotaoss_core",
+            (
+                true,
+                true,
+                true,
+                true,
+                UPSTREAM_DOTAOSS_CORE_TALENT_GAP.to_vec(),
+                Vec::new(),
+            ),
         ),
     );
 }

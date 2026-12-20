@@ -515,20 +515,7 @@ fn pack_v13_cooked_fields_roundtrip() {
     );
     assert!(boot_desc.default_keymap.template("WASD").is_some());
 
-    // 7. AbilitySpecials (including TP Scroll tooltip_channel_time & hero abilities).
-    let tp_channel = match_desc
-        .ability_specials
-        .value("item_tpscroll", "tooltip_channel_time")
-        .expect("item_tpscroll tooltip_channel_time cooked");
-    assert_eq!(tp_channel, &["3".to_owned()]);
-    assert!(
-        match_desc
-            .ability_specials
-            .get("axe_berserkers_call")
-            .is_some_and(|v| !v.is_empty())
-    );
-
-    // 8. Static world geometry cooks into compact WorldChunks + StaticPropGroups
+    // 7. Static world geometry cooks into compact WorldChunks + StaticPropGroups
     //    (zero dead raw static Model shards in world closure) while hero base models keep
     //    Model.source and wearables omit Model.source.
     assert!(

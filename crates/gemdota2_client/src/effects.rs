@@ -7,7 +7,7 @@ use dotaoss_proto::{
     UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
-    AbilityFxParams, AssetState, Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
+    AssetState, Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
     dota_7029_constants::{
         SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
         SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
@@ -230,7 +230,6 @@ impl FxTerrain for TerrainGridTrace {
 pub struct EffectStage {
     stream: EffectStream,
     compiled: BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    fx_params: BTreeMap<AbilityId, AbilityFxParams>,
     sprite_templates: BTreeMap<AbilityId, Vec<Option<SystemSpriteSpec>>>,
     unit_projectiles: BTreeMap<String, Arc<SystemDefinition>>,
     unit_projectile_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
@@ -257,7 +256,6 @@ impl EffectStage {
     pub fn reset_compiled(&mut self) {
         self.stream.clear();
         self.compiled.clear();
-        self.fx_params.clear();
         self.sprite_templates.clear();
         self.unit_projectiles.clear();
         self.unit_projectile_sprites.clear();
@@ -383,15 +381,6 @@ impl EffectStage {
             textures_out,
         );
         for (&ab_id, def) in &self.compiled {
-            if !self.fx_params.contains_key(&ab_id)
-                && let Some(ab_def) = dotaoss_core::ability_def(ab_id)
-                && let Ok(idx) = desc
-                    .ability_fx_params
-                    .binary_search_by(|p| p.ability.as_str().cmp(ab_def.key))
-            {
-                self.fx_params
-                    .insert(ab_id, desc.ability_fx_params[idx].clone());
-            }
             self.sprite_templates.entry(ab_id).or_insert_with(|| {
                 let mut sprites = Vec::new();
                 collect_system_sprites(def, pack, assets, &mut sprites);
@@ -481,11 +470,9 @@ impl EffectStage {
             let Some(definition) = self.compiled.get(&cast.ability()).cloned() else {
                 continue;
             };
-            let params = self.fx_params.get(&cast.ability());
             let continuous = has_continuous_emitter(&definition);
             let duration_micros = if continuous {
-                params
-                    .and_then(|p| p.duration_secs_for(cast.level()))
+                ability_fx_duration_secs(cast.ability(), cast.level())
                     .map(|secs| libm::roundf(secs * 1_000_000.0) as i64)
                     .filter(|&us| us > 0)
             } else {
@@ -510,7 +497,7 @@ impl EffectStage {
             let point_pos = cast
                 .point()
                 .map(|pt| FxVec3::from_array(world_pos(pt, terrain)));
-            let radius = params.and_then(|p| p.radius_for(cast.level()));
+            let radius = ability_fx_radius(cast.ability(), cast.level());
             let spatial_cps = spatial_cp_mask(&definition);
 
             let mut points = ControlPoints::default();
@@ -1607,25 +1594,81 @@ fn to_particle_row(p: Particle) -> ParticleRow {
     }
 }
 
+fn dec_level_positive(levels: &[dotaoss_core::Dec], level: Option<u8>) -> Option<f32> {
+    if levels.is_empty() {
+        return None;
+    }
+    let idx = level
+        .and_then(|l| usize::from(l).checked_sub(1))
+        .unwrap_or(0);
+    let dec = levels.get(idx).or_else(|| levels.last()).copied()?;
+    (dec.0 > 0).then(|| dec.0 as f32 / 1000.0)
+}
+
+fn ability_fx_radius(ability: AbilityId, level: Option<u8>) -> Option<f32> {
+    let key = dotaoss_core::ability_def(ability)?.key;
+    let data = dotaoss_core::ability_data(key)?;
+    let val = data
+        .values
+        .iter()
+        .find(|v| v.name == "radius" && v.aoe && v.levels.iter().any(|d| d.0 > 0))
+        .or_else(|| {
+            data.values
+                .iter()
+                .find(|v| v.aoe && v.levels.iter().any(|d| d.0 > 0))
+        })?;
+    dec_level_positive(val.levels, level)
+}
+
+fn ability_fx_duration_secs(ability: AbilityId, level: Option<u8>) -> Option<f32> {
+    let key = dotaoss_core::ability_def(ability)?.key;
+    let data = dotaoss_core::ability_data(key)?;
+    if let Some(val) = data
+        .values
+        .iter()
+        .find(|v| v.name.eq_ignore_ascii_case("abilityduration") && v.levels.iter().any(|d| d.0 > 0))
+        .or_else(|| {
+            data.values.iter().find(|v| {
+                v.name.eq_ignore_ascii_case("abilitychanneltime") && v.levels.iter().any(|d| d.0 > 0)
+            })
+        })
+    {
+        return dec_level_positive(val.levels, level);
+    }
+    if !data.channel.is_empty() && data.channel.iter().any(|ms| ms.0 > 0) {
+        let idx = level
+            .and_then(|l| usize::from(l).checked_sub(1))
+            .unwrap_or(0);
+        let ms = data.channel.get(idx).or_else(|| data.channel.last()).copied()?;
+        return (ms.0 > 0).then(|| ms.0 as f32 / 1000.0);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn ability_fx_params_preserves_zero_level_alignment() {
-        let params = AbilityFxParams {
-            ability: "test_spell".into(),
-            radius: vec![None, Some(250.0), Some(325.0)],
-            duration_secs: vec![None, None, Some(2.5), Some(3.5)],
-        };
-        assert_eq!(params.radius_for(Some(1)), None);
-        assert_eq!(params.radius_for(Some(2)), Some(250.0));
-        assert_eq!(params.radius_for(Some(3)), Some(325.0));
-        assert_eq!(params.radius_for(Some(4)), Some(325.0));
-        assert_eq!(params.duration_secs_for(Some(1)), None);
-        assert_eq!(params.duration_secs_for(Some(2)), None);
-        assert_eq!(params.duration_secs_for(Some(3)), Some(2.5));
-        assert_eq!(params.duration_secs_for(Some(4)), Some(3.5));
+    fn dec_level_positive_preserves_zero_level_alignment() {
+        use dotaoss_core::Dec;
+        let levels = [Dec::of("0"), Dec::of("250"), Dec::of("325")];
+        assert_eq!(dec_level_positive(&levels, Some(1)), None);
+        assert_eq!(dec_level_positive(&levels, Some(2)), Some(250.0));
+        assert_eq!(dec_level_positive(&levels, Some(3)), Some(325.0));
+        assert_eq!(dec_level_positive(&levels, Some(4)), Some(325.0));
+        // Real dotaoss_core ability lookup: first registered ability with an AoE radius value.
+        let sample = dotaoss_core::ABILITIES
+            .iter()
+            .find(|a| {
+                dotaoss_core::ability_data(a.key).is_some_and(|d| {
+                    d.values
+                        .iter()
+                        .any(|v| v.aoe && v.levels.iter().any(|x| x.0 > 0))
+                })
+            })
+            .expect("at least one AoE ability in dotaoss_core");
+        assert!(ability_fx_radius(sample.id, Some(1)).is_some_and(|r| r > 0.0));
     }
 
     #[test]

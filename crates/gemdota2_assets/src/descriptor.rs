@@ -1,9 +1,9 @@
 //! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    AbilitySpecials, Appearance, Asset, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
-    MinimapArt, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
-    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
+    Appearance, Asset, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame, MinimapArt,
+    ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel, SourcePanorama,
+    SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
@@ -234,47 +234,6 @@ pub struct ParticleBinding {
 }
 wire!(ParticleBinding { ability, path, set });
 
-/// Cooked per-ability spatial and duration parameters derived from Dota KV metadata
-/// (`affected_by_aoe_increase`, `AbilityDuration`, `AbilityChannelTime`), preserving
-/// exact per-level index alignment (`None` for zero/non-positive levels).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct AbilityFxParams {
-    pub ability: String,
-    pub radius: Vec<Option<f32>>,
-    pub duration_secs: Vec<Option<f32>>,
-}
-wire!(AbilityFxParams {
-    ability,
-    radius,
-    duration_secs
-});
-
-impl AbilityFxParams {
-    #[must_use]
-    pub fn radius_for(&self, level: Option<u8>) -> Option<f32> {
-        level_value(&self.radius, level)
-    }
-
-    #[must_use]
-    pub fn duration_secs_for(&self, level: Option<u8>) -> Option<f32> {
-        level_value(&self.duration_secs, level)
-    }
-}
-
-fn level_value(values: &[Option<f32>], level: Option<u8>) -> Option<f32> {
-    if values.is_empty() {
-        return None;
-    }
-    let idx = level
-        .and_then(|l| usize::from(l).checked_sub(1))
-        .unwrap_or(0);
-    if idx < values.len() {
-        values[idx]
-    } else {
-        values.last().copied().flatten()
-    }
-}
-
 /// Unit/hero template name to cooked `Appearance` link for O(1) on-demand residency.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearanceBinding {
@@ -388,8 +347,8 @@ wire!(MapAssets {
     minimap
 });
 
-/// Slim descriptor stored inside the `boot` bucket — ZERO match-only tables (`ability_specials`,
-/// `ability_fx_params`, `unit_combat_meta`, `shop_catalog`, `ability_particles`, or item icons).
+/// Slim descriptor stored inside the `boot` bucket — ZERO match-only tables (`unit_combat_meta`,
+/// `shop_catalog`, `ability_particles`, or item icons).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BootDescriptor {
     /// Primary map ID (`MapId::0`) cooked into this pack.
@@ -610,6 +569,8 @@ impl BootDescriptor {
 }
 
 /// Match-only descriptor stored inside the `match_core` bucket — never fetched or parsed on Menu boot!
+/// Carries strictly media, icons, shop layout, and presentation metadata (zero gameplay values;
+/// gameplay rules and tooltip numbers come directly from `dotaoss_core`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchDescriptor {
     pub minimap: Option<Link<Texture>>,
@@ -617,9 +578,7 @@ pub struct MatchDescriptor {
     pub ability_icons: Vec<IconArt>,
     pub item_icons: Vec<IconArt>,
     pub shop_catalog: ShopCatalog,
-    pub ability_specials: AbilitySpecials,
     pub ability_particles: Vec<ParticleBinding>,
-    pub ability_fx_params: Vec<AbilityFxParams>,
     pub unit_combat_meta: Vec<UnitCombatMeta>,
     pub selection_particles: Vec<NamedParticle>,
 }
@@ -629,9 +588,7 @@ wire!(MatchDescriptor {
     ability_icons,
     item_icons,
     shop_catalog,
-    ability_specials,
     ability_particles,
-    ability_fx_params,
     unit_combat_meta,
     selection_particles,
 });
@@ -685,7 +642,6 @@ impl MatchDescriptor {
             self.ability_icons.len(),
             self.item_icons.len(),
             self.ability_particles.len(),
-            self.ability_fx_params.len(),
             self.unit_combat_meta.len(),
             self.selection_particles.len(),
         ];
@@ -705,31 +661,7 @@ impl MatchDescriptor {
         for sel in &self.selection_particles {
             validate_path(&sel.path)?;
         }
-        for fx in &self.ability_fx_params {
-            if fx.ability.is_empty()
-                || fx.ability.len() > 256
-                || fx.ability.chars().any(char::is_control)
-                || fx.radius.len() > 32
-                || fx.duration_secs.len() > 32
-                || fx
-                    .radius
-                    .iter()
-                    .chain(&fx.duration_secs)
-                    .flatten()
-                    .any(|&v| !v.is_finite() || v <= 0.0)
-            {
-                return Err(Error::Invalid("ability fx params"));
-            }
-        }
-        if !self
-            .ability_fx_params
-            .windows(2)
-            .all(|w| w[0].ability < w[1].ability)
-        {
-            return Err(Error::Invalid("ability fx params order"));
-        }
         self.shop_catalog.validate()?;
-        self.ability_specials.validate()?;
         for path in self.ability_particles.iter().map(|entry| &entry.path) {
             validate_path(path)?;
         }

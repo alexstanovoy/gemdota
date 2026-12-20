@@ -1156,6 +1156,44 @@ class Gates(unittest.TestCase):
             with self.subTest(probe=idx, path=path), self.assertRaisesRegex(SystemExit, "G44"):
                 gates.no_frame_path_io(path, snippet)
 
+    def test_g48_forbids_cooker_and_assets_gameplay_kv_parsing(self):
+        good = (
+            'let model = node.trimmed("Model");\n'
+            'let radius = node.trimmed("RingRadius");\n'
+            'let hbo = node.trimmed("HealthBarOffset");\n'
+            'let anim = node.trimmed("AbilityCastAnimation");\n'
+            '#[cfg(test)]\nmod tests { const OK: &str = "AbilityValues"; }\n'
+        )
+        gates.no_cooker_gameplay_stats("cooker", "crates/gemdota2_cooker/src/catalog.rs", good)
+        gates.no_cooker_gameplay_stats("assets", "crates/gemdota2_assets/src/descriptor.rs", good)
+        gates.no_cooker_gameplay_stats(
+            "cooker",
+            "crates/gemdota2_cooker/tests/scenarios/world.rs",
+            'let _ = "AbilityValues";',
+        )
+        for crate, path in (
+            ("cooker", "crates/gemdota2_cooker/src/hud.rs"),
+            ("cooker", "crates/gemdota2_cooker/src/scoped.rs"),
+            ("assets", "crates/gemdota2_assets/src/descriptor.rs"),
+            ("assets", "crates/gemdota2_assets/src/hud.rs"),
+        ):
+            for bad in (
+                'use heatel_dota::tooltips::TooltipData;\n',
+                'let parsed = TooltipData::read(&[], &[], scripts);\n',
+                'pub struct AbilitySpecials {}\n',
+                'pub struct AbilityFxParams {}\n',
+                'let v = node.get("AbilityValues");\n',
+                'let v = node.get("AbilitySpecial");\n',
+                'let dmg = node.trimmed("AttackDamageMin");\n',
+                'let armor = node.trimmed("ArmorPhysical");\n',
+                'let hp = node.trimmed("StatusHealth");\n',
+                'let ms = node.trimmed("MovementSpeed");\n',
+                'let str_base = node.trimmed("AttributeBaseStrength");\n',
+                'let bat = node.trimmed("AttackRate");\n',
+            ):
+                with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G48"):
+                    gates.no_cooker_gameplay_stats(crate, path, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

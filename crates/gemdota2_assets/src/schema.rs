@@ -366,7 +366,7 @@ assets! {
 /// Pod vertex layout drift, or enum discriminant change mutates `SCHEMA_SHAPE` and
 /// fails `G47` unless `SCHEMA_VERSION` is bumped intentionally.
 pub const SCHEMA_SHAPE: [u8; 32] = shape_combine(
-    "gemdota2.schema.v13",
+    "gemdota2.schema.v14",
     &[
         Tier::SHAPE,
         Kind::SHAPE,

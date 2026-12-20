@@ -1,5 +1,5 @@
 //! Interactive Talent Tree (`DOTAHudTalentDisplay` pips + `DOTAStatBranch` drawer).
-//! Driven strictly by authoritative `TalentView` + cooked `AbilitySpecials`, mode-blind.
+//! Driven strictly by authoritative `TalentView` and `dotaoss_core` data, mode-blind.
 use crate::{
     ActionId, Document, Error, LocKey, PanelId, Ratio, SpecialValue, Stock, Ui,
     stock::{element, root, widget},

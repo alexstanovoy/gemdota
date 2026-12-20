@@ -32,13 +32,12 @@ pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, Missin
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use descriptor::{
-    AbilityFxParams, AppearanceBinding, BootDescriptor, HeroScriptMeta, MapAssets, MatchDescriptor,
-    NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
-    UnitCombatMeta,
+    AppearanceBinding, BootDescriptor, HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle,
+    NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, UnitCombatMeta,
 };
 pub use hud::{
-    AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, IconArt, KeyBinding,
-    KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
+    DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, ShopCatalog,
+    ShopCategory, ShopItem, ShopTab,
 };
 pub use index::{CurrentIndex, format_hex32, parse_hex32};
 pub use loader::{

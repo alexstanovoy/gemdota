@@ -1121,7 +1121,6 @@ pub fn build_hud_with_shared(
         innate: reg_path(gemdota2_assets::dota_7029_constants::INNATE_ABILITY_ICON_PATH)?,
     };
     match_hud.set_buff_icons(buff_icons);
-    match_hud.set_ability_specials(match_desc.ability_specials.clone());
 
     let stock_paths = match_hud.stock_image_paths();
     let mut any_pending_stock = false;

@@ -30,6 +30,12 @@ pub struct Details {
     pub level: Option<u16>,
     pub icon: Option<Image>,
     pub description: Option<LocKey>,
+    pub has_scepter: bool,
+    pub scepter_description: Option<LocKey>,
+    pub scepter_specials: Vec<SpecialValue>,
+    pub has_shard: bool,
+    pub shard_description: Option<LocKey>,
+    pub shard_specials: Vec<SpecialValue>,
     pub lore: Option<LocKey>,
     pub cast_type: Option<LocKey>,
     pub target_type: Option<LocKey>,
@@ -197,13 +203,14 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     details.styles.push(StyleInclude {
         path: HUD_CSS_INCLUDE.into(),
     });
+    let aghs = stock.layout("DOTAAghsDescription")?;
     let details_root = root(&mut details)?;
+    let html_attr = || Attribute {
+        name: "html".into(),
+        value: "true".into(),
+    };
     {
         let desc_box = element(details_root, "AbilityDescriptionContainer")?;
-        let html_attr = || Attribute {
-            name: "html".into(),
-            value: "true".into(),
-        };
         let mut plain = widget("Label", "DescriptionText".into());
         plain.attributes.push(html_attr());
         desc_box.children.push(plain);
@@ -217,6 +224,32 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
             desc_box.children.push(body);
         }
     }
+    let scepter_hdr = aghs
+        .snippets
+        .iter()
+        .find(|s| s.name == "InlineScepterHeader")
+        .map(|s| s.panel.clone());
+    let shard_hdr = aghs
+        .snippets
+        .iter()
+        .find(|s| s.name == "InlineShardHeader")
+        .map(|s| s.panel.clone());
+    for (box_id, hdr_opt, body_id) in [
+        ("ScepterUpgradeDescription", scepter_hdr, "ScepterUpgradeText"),
+        ("ShardUpgradeDescription", shard_hdr, "ShardUpgradeText"),
+    ] {
+        let box_panel = element(details_root, box_id)?;
+        if box_panel.children.is_empty() {
+            if let Some(hdr) = hdr_opt {
+                box_panel.children.push(hdr);
+            }
+            let mut body = widget("Label", body_id.into());
+            body.classes.push("AbilityDescription".into());
+            body.attributes.push(html_attr());
+            box_panel.children.push(body);
+        }
+    }
+    doc.register(aghs)?;
     doc.register(details)
 }
 
@@ -571,6 +604,40 @@ impl Tooltips {
             let show = !extra_html.is_empty();
             ui.set_visible(extra_panel, show)?;
             ui.set_rich_html(extra_panel, show.then_some(extra_html.as_str()))?;
+        }
+
+        for (box_id, body_id, inline_cls, owned_cls, owned, desc_tok, upgrade_specials) in [
+            (
+                "ScepterUpgradeDescription",
+                "ScepterUpgradeText",
+                "InlineScepterDescription",
+                "HeroHasScepter",
+                d.has_scepter,
+                &d.scepter_description,
+                &d.scepter_specials,
+            ),
+            (
+                "ShardUpgradeDescription",
+                "ShardUpgradeText",
+                "InlineShardDescription",
+                "HeroHasShard",
+                d.has_shard,
+                &d.shard_description,
+                &d.shard_specials,
+            ),
+        ] {
+            if let Ok(box_panel) = ui.resolve(id, box_id) {
+                let show = !item && desc_tok.is_some();
+                ui.set_visible(box_panel, show)?;
+                ui.toggle(box_panel, inline_cls, show)?;
+                ui.toggle(box_panel, owned_cls, show && owned)?;
+                if show {
+                    ui.set_specials(box_panel, d.level, upgrade_specials.clone())?;
+                }
+                if let Ok(body_lbl) = ui.resolve(box_panel, body_id) {
+                    ui.set_token(body_lbl, show.then(|| desc_tok.clone()).flatten())?;
+                }
+            }
         }
 
         for (key, field, token) in [
@@ -936,10 +1003,7 @@ fn format_special_attributes(
     let mut extras = Vec::new();
     for spec in specials {
         if spec.levels.is_empty()
-            || matches!(
-                spec.name.as_ref(),
-                "abilitymanacost" | "abilitycooldown" | "abilitycastrange"
-            )
+            || matches!(spec.name.as_ref(), "abilitymanacost" | "abilitycooldown")
         {
             continue;
         }
