@@ -71,6 +71,14 @@ impl DecodedLru {
         self.evict_to_budget(0);
     }
 
+    fn remove(&mut self, ordinal: usize) {
+        if let Some((_, evicted)) = self.entries.remove(&ordinal) {
+            self.resident_bytes = self
+                .resident_bytes
+                .saturating_sub(Self::entry_bytes(&evicted));
+        }
+    }
+
     fn evict_to_budget(&mut self, incoming: u64) {
         while self.resident_bytes.saturating_add(incoming) > self.max_bytes {
             let Some((&victim_ord, _)) = self.entries.iter().min_by_key(|(_, (seq, _))| *seq)
@@ -526,6 +534,26 @@ impl NativePackLoader {
         {
             c.extend(ids);
         }
+    }
+
+    /// Evict an ordinal from both the scheduler (`Loader::mark_evicted`) and the decoded
+    /// completion cache so a subsequent `sync_wants` cleanly re-reads it from disk and frees
+    /// the backing `AlignedBuf` immediately.
+    pub fn mark_evicted(&mut self, ordinal: usize) {
+        self.decoded_cache.remove(ordinal);
+        let cancelled = if let Some(loader) = &mut self.loader {
+            loader.mark_evicted(ordinal);
+            loader.take_cancelled()
+        } else {
+            Vec::new()
+        };
+        self.record_cancelled(cancelled);
+    }
+
+    /// Drop a bucket's cached decoded `Completion` copy after `Assets::release_blobs` so the
+    /// multi-MiB `AlignedBuf` is not kept alive by `decoded_cache`.
+    pub fn drop_cached(&mut self, ordinal: usize) {
+        self.decoded_cache.remove(ordinal);
     }
 
     /// Reconcile the scheduler's wanted sets at host monotonic time `now_ns`, cancelling

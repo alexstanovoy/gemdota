@@ -279,6 +279,9 @@ pub struct Client {
     load_error_from_loader: bool,
     failed_load_ordinals: BTreeSet<usize>,
     menu_idle_frames: u32,
+    cpu_residency_budget: u64,
+    pending_evictions: Vec<gemdota2_assets::BucketId>,
+    pending_cache_drops: Vec<gemdota2_assets::BucketId>,
     last_glyph_check_rev: u64,
     initial_camera_framed: bool,
     scene_revision: u64,
@@ -351,6 +354,9 @@ impl Client {
             load_error_from_loader: false,
             failed_load_ordinals: BTreeSet::new(),
             menu_idle_frames: 0,
+            cpu_residency_budget: 256 << 20,
+            pending_evictions: Vec::new(),
+            pending_cache_drops: Vec::new(),
             last_glyph_check_rev: 0,
             initial_camera_framed: false,
             scene_revision: 1,
@@ -576,6 +582,199 @@ impl Client {
             .map(gemdota2_assets::Assets::census)
     }
 
+    /// Configure the bounded CPU residency budget (bytes) enforced by LRU eviction across
+    /// screen transitions (default: 256 MiB).
+    pub fn set_cpu_residency_budget(&mut self, max_bytes: u64) {
+        self.cpu_residency_budget = max_bytes;
+    }
+
+    /// Drain evicted [`gemdota2_assets::BucketId`]s so native/web hosts reset them in `Loader`
+    /// via `Loader::mark_evicted` before the next `sync_wants`.
+    pub fn take_evicted_buckets(&mut self) -> Vec<gemdota2_assets::BucketId> {
+        std::mem::take(&mut self.pending_evictions)
+    }
+
+    /// Drain bucket IDs whose CPU GPU/rig blobs were released so native hosts can also drop
+    /// their decoded-cache copy and return the freed `AlignedBuf` RAM immediately.
+    pub fn take_released_blob_buckets(&mut self) -> Vec<gemdota2_assets::BucketId> {
+        std::mem::take(&mut self.pending_cache_drops)
+    }
+
+    /// Release GPU/rig bulk arenas (`Texture`, `WorldChunk`, `Model`, `SourceModel`) for
+    /// uploaded buckets, returning freed CPU RAM bytes.
+    pub fn release_uploaded_blobs(
+        &mut self,
+        at: Instant,
+        buckets: Vec<gemdota2_assets::BucketId>,
+    ) -> u64 {
+        if buckets.is_empty() {
+            return 0;
+        }
+        let before = self
+            .session
+            .app()
+            .assets()
+            .map_or(0, |a| a.census().resident_bytes);
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        let tracked = buckets.clone();
+        if self
+            .session
+            .asset_with(at, AssetEvent::ReleaseBlobs(buckets), |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })
+            .is_ok()
+        {
+            self.pending_cache_drops.extend(tracked);
+        }
+        let after = self
+            .session
+            .app()
+            .assets()
+            .map_or(0, |a| a.census().resident_bytes);
+        before.saturating_sub(after)
+    }
+
+    /// Advance the deterministic LRU clock on currently active buckets.
+    pub fn touch_buckets(&mut self, at: Instant, buckets: Vec<gemdota2_assets::BucketId>) {
+        if buckets.is_empty() {
+            return;
+        }
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        let _ = self
+            .session
+            .asset_with(at, AssetEvent::TouchBuckets(buckets), |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            });
+    }
+
+    /// Evict specific buckets back to `Pending` and enqueue them for `Loader::mark_evicted`.
+    pub fn evict_buckets(
+        &mut self,
+        at: Instant,
+        buckets: Vec<gemdota2_assets::BucketId>,
+    ) -> Vec<gemdota2_assets::BucketId> {
+        if buckets.is_empty() {
+            return Vec::new();
+        }
+        let before = self.session.app().residency_version();
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        let evicted = buckets.clone();
+        if self
+            .session
+            .asset_with(at, AssetEvent::EvictBuckets(buckets), |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })
+            .is_ok()
+        {
+            self.pending_evictions.extend(evicted.iter().copied());
+            self.pending_cache_drops.extend(evicted.iter().copied());
+            if self.session.app().residency_version() != before {
+                self.invalidate_shard_plan_cache();
+                self.bump_scene_revision();
+            }
+            evicted
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Compute the pinned bucket set that must never be LRU-evicted while active (Boot, Menu,
+    /// Settings, HudIcons, active Dashboard scenes, plus active/pending match buckets).
+    #[must_use]
+    pub fn pinned_buckets(&self) -> BTreeSet<gemdota2_assets::BucketId> {
+        let mut pinned = BTreeSet::new();
+        let Some(pack) = self.session.app().pack() else {
+            return pinned;
+        };
+        let mut seeds = Vec::new();
+        seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::Boot));
+        seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::Menu));
+        seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::Settings));
+        seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::HudIcons));
+        for scene in &self.hydrated.needed_scene_worlds {
+            seeds.extend_from_slice(pack.scene_buckets(scene));
+        }
+        let in_match = matches!(
+            self.phase(),
+            Phase::Starting | Phase::Playing | Phase::Ended(_)
+        );
+        if in_match || self.pending_transition.is_some() {
+            seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::MatchCore));
+            if let Some(map) = self.target_match_map_id() {
+                seeds.extend_from_slice(pack.map_buckets(map.0));
+            }
+            let (heroes, _) = self.active_heroes_and_abilities();
+            for hero in heroes {
+                seeds.extend_from_slice(pack.hero_buckets(hero.0));
+            }
+        }
+        for req in pack.expand_bucket_requests(&seeds, AssetEpoch::new(1)) {
+            pinned.insert(req.bucket());
+        }
+        pinned
+    }
+
+    /// Evict least-recently-used unpinned buckets until `census.resident_bytes` fits within
+    /// `cpu_residency_budget`. Returns the evicted [`gemdota2_assets::BucketId`]s.
+    pub fn enforce_residency_budget(&mut self, at: Instant) -> Vec<gemdota2_assets::BucketId> {
+        let pinned = self.pinned_buckets();
+        let to_evict = match self.session.app().assets() {
+            Some(assets) => assets.plan_lru_evictions(&pinned, self.cpu_residency_budget),
+            None => Vec::new(),
+        };
+        self.evict_buckets(at, to_evict)
+    }
+
+    /// Evict blob-released match/map/unit/hero buckets when leaving a match or switching maps
+    /// so re-entry cleanly streams fresh CPU vertex/texture/rig blobs with zero pop-in.
+    pub fn evict_blob_released_match_buckets(
+        &mut self,
+        at: Instant,
+    ) -> Vec<gemdota2_assets::BucketId> {
+        let to_evict = {
+            let app = self.session.app();
+            let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+                return Vec::new();
+            };
+            pack.buckets()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, spec)| {
+                    let bid = gemdota2_assets::BucketId(i as u16);
+                    let is_match_role = matches!(
+                        spec.role,
+                        gemdota2_assets::BucketRole::MatchCore
+                            | gemdota2_assets::BucketRole::MapCommon
+                            | gemdota2_assets::BucketRole::MapDemo
+                            | gemdota2_assets::BucketRole::MapDota
+                            | gemdota2_assets::BucketRole::UnitsCommon
+                            | gemdota2_assets::BucketRole::UnitsLane
+                            | gemdota2_assets::BucketRole::UnitsNeutrals
+                            | gemdota2_assets::BucketRole::UnitsRoshan
+                            | gemdota2_assets::BucketRole::UnitsExtras
+                            | gemdota2_assets::BucketRole::Hero
+                    );
+                    (is_match_role && assets.is_bucket_blob_released(bid)).then_some(bid)
+                })
+                .collect()
+        };
+        self.evict_buckets(at, to_evict)
+    }
+
+    #[must_use]
+    pub fn is_live_match_gpu_ready(&self) -> bool {
+        self.live_match_gpu_ready
+    }
+
     pub(crate) fn invalidate_shard_plan_cache(&self) {
         *self.shard_plan_cache.borrow_mut() = None;
     }
@@ -670,6 +869,13 @@ impl Client {
             audio_needed_hash: self.audio.needed_clips_fingerprint(),
             menu_dashboard_mounted: self.menu.has_dashboard(),
             settings_open: self.menu.settings_open() || self.settings_requested,
+            menu_idle_tier: if self.menu_idle_frames >= 30 {
+                2
+            } else if self.menu_idle_frames >= 10 {
+                1
+            } else {
+                0
+            },
         })
     }
 
@@ -719,7 +925,8 @@ impl Client {
                 | (u64::from(key.compiled_audio_ready) << 2)
                 | (u64::from(key.fallback_fonts_requested) << 3)
                 | (u64::from(key.menu_dashboard_mounted) << 4)
-                | (u64::from(key.settings_open) << 5),
+                | (u64::from(key.settings_open) << 5)
+                | (u64::from(key.menu_idle_tier) << 6),
         );
         h.max(1)
     }
@@ -757,6 +964,7 @@ impl Client {
             audio_needed_clips: &audio_clips,
             menu_dashboard_mounted: key.menu_dashboard_mounted,
             settings_open: key.settings_open,
+            menu_idle_tier: key.menu_idle_tier,
         });
         let result = f(&built);
         *self.shard_plan_cache.borrow_mut() = Some((key, built));
@@ -2156,6 +2364,7 @@ impl Client {
         self.initial_camera_framed = false;
         self.set_active_map(None);
         self.invalidate_shard_plan_cache();
+        let _ = self.enforce_residency_budget(at);
     }
 
     /// Record an unexpected host transport close (EOF/drop) so the UI enters `Phase::Disconnected`

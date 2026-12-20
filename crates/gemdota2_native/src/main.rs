@@ -444,8 +444,16 @@ impl WindowHost {
             self.presenter.hydrate_pack(at);
             self.initial_hydrated = true;
         }
+        let evicted = self.presenter.take_evicted_buckets();
+        let released = self.presenter.take_released_blob_buckets();
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         if let Some(loader) = &mut self.pack_loader {
+            for bid in evicted {
+                loader.mark_evicted(bid.index());
+            }
+            for bid in released {
+                loader.drop_cached(bid.index());
+            }
             let now_ns = engine_now(self.origin, &mut self.clock).nanos();
             loader.sync_wants(now_ns, &blocking, &prefetch);
         }

@@ -240,6 +240,9 @@ pub fn sequence_graph(
     let AssetState::Ready(raw) = assets.get(key) else {
         return None;
     };
+    if raw.is_blob_released() {
+        return None;
+    }
     let parsed = match heatel::Resource::parse(&raw.bytes)
         .ok()
         .and_then(|resource| SequenceGraph::read(&resource).ok())

@@ -460,10 +460,15 @@ impl WebClient {
     pub fn desired_pack_jobs(&mut self) -> Result<String, String> {
         let now_ns = self.clock.now().map_or(0, |t| t.nanos());
         let sig = self.presenter.pack_work_signature();
+        let evicted = self.presenter.take_evicted_buckets();
+        let _ = self.presenter.take_released_blob_buckets();
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         let Some(mounted) = &mut self.pack else {
             return Ok("{\"jobs\":[],\"cancel\":[]}".to_owned());
         };
+        for bid in evicted {
+            mounted.loader.mark_evicted(bid.index());
+        }
         mounted.last_work_sig = Some(sig);
         mounted.loader.sync_wants(now_ns, &blocking, &prefetch);
         let mut jobs: Vec<LoadJob> = Vec::new();

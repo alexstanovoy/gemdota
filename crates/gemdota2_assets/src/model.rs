@@ -178,6 +178,12 @@ impl Positions {
             Self::Wide(v) => v.byte_len(),
         }
     }
+    pub fn clear(&mut self) -> usize {
+        match self {
+            Self::Compact(v) => v.clear(),
+            Self::Wide(v) => v.clear(),
+        }
+    }
     pub fn get(&self, index: usize) -> Option<[i64; 3]> {
         match self {
             Self::Compact(v) => v.get(index).map(|v| v.map(i64::from)),
@@ -271,6 +277,38 @@ impl Model {
             .flat_map(|mesh| &mesh.primitives)
             .map(|p| p.indices.len() / 3)
             .sum()
+    }
+
+    /// Whether this model's GPU vertex/index bulk buffers have been released after upload.
+    #[must_use]
+    pub fn is_blob_released(&self) -> bool {
+        self.meshes.iter().any(|mesh| {
+            mesh.buffers.iter().any(|vb| vb.positions.is_empty())
+                || mesh.primitives.iter().any(|p| p.indices.is_empty())
+        })
+    }
+
+    /// Release CPU vertex and index bulk spans across all meshes while preserving bones,
+    /// attachments, skins, hitboxes, cloth, and morph metadata.
+    pub fn release_blobs(&mut self) -> usize {
+        let mut freed = 0usize;
+        for mesh in &mut self.meshes {
+            for vb in &mut mesh.buffers {
+                freed = freed
+                    .saturating_add(vb.positions.clear())
+                    .saturating_add(vb.normals.clear())
+                    .saturating_add(vb.tangents.clear())
+                    .saturating_add(vb.skin.clear())
+                    .saturating_add(vb.secondary.clear());
+                for attr in &mut vb.attributes {
+                    freed = freed.saturating_add(attr.values.clear());
+                }
+            }
+            for prim in &mut mesh.primitives {
+                freed = freed.saturating_add(prim.indices.clear());
+            }
+        }
+        freed
     }
 
     pub fn material(&self, primitive: &Primitive, skin: usize) -> Option<Link<Material>> {

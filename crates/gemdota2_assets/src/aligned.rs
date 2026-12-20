@@ -350,6 +350,72 @@ impl BulkBytes {
     pub const fn is_empty(&self) -> bool {
         self.span.len == 0
     }
+
+    /// Drop the reference to the backing [`AlignedBuf`] and return the previous span byte length.
+    pub fn clear(&mut self) -> usize {
+        let len = self.span.len as usize;
+        self.buf = AlignedBuf::empty();
+        self.span = ByteSpan { offset: 0, len: 0 };
+        len
+    }
+
+    /// Rebind this span into a compact newly allocated [`AlignedBuf`] so an earlier giant
+    /// bundle arena can be freed immediately after GPU upload.
+    pub(crate) fn rebind_aligned(&mut self, buf: AlignedBuf, span: ByteSpan) {
+        self.buf = buf;
+        self.span = span;
+    }
+}
+
+/// Compact a set of retained [`BulkBytes`] into one fresh tightly sized 16-byte-aligned
+/// [`AlignedBuf`], dropping every reference to the original bundle arena and returning
+/// the new arena byte length.
+pub(crate) fn repack_bulk_bytes(items: &mut [&mut BulkBytes]) -> usize {
+    let mut total = 0usize;
+    for item in items.iter() {
+        if !item.is_empty() {
+            total = total
+                .next_multiple_of(BULK_ALIGN)
+                .saturating_add(item.len());
+        }
+    }
+    if total == 0 {
+        for item in items.iter_mut() {
+            let _ = item.clear();
+        }
+        return 0;
+    }
+    let Ok(mut out) = AlignedBufMut::zeroed(total) else {
+        return total;
+    };
+    let mut spans = Vec::with_capacity(items.len());
+    {
+        let dst = out.as_bytes_mut();
+        let mut cursor = 0usize;
+        for item in items.iter() {
+            if item.is_empty() {
+                spans.push(ByteSpan { offset: 0, len: 0 });
+                continue;
+            }
+            cursor = cursor.next_multiple_of(BULK_ALIGN);
+            let len = item.len();
+            dst[cursor..cursor + len].copy_from_slice(item.as_slice());
+            spans.push(ByteSpan {
+                offset: cursor as u32,
+                len: len as u32,
+            });
+            cursor += len;
+        }
+    }
+    let frozen = out.freeze();
+    for (item, span) in items.iter_mut().zip(spans) {
+        if span.len == 0 {
+            let _ = item.clear();
+        } else {
+            item.rebind_aligned(frozen.clone(), span);
+        }
+    }
+    total
 }
 
 impl Shape for BulkBytes {
@@ -511,6 +577,14 @@ impl<T: bytemuck::Pod> BulkSlice<T> {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.span.len == 0
+    }
+
+    /// Drop the reference to the backing [`AlignedBuf`] and return the previous span byte length.
+    pub fn clear(&mut self) -> usize {
+        let len = self.span.len as usize;
+        self.buf = AlignedBuf::empty();
+        self.span = ByteSpan { offset: 0, len: 0 };
+        len
     }
 }
 

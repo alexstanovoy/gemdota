@@ -31,6 +31,7 @@ pub(crate) struct ShardPlanKey {
     pub audio_needed_hash: u64,
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
+    pub menu_idle_tier: u8,
 }
 
 /// Cached full bucket plan split into critical-path (`blocking`) and background (`prefetch`)
@@ -171,6 +172,7 @@ pub(crate) struct PlanInputs<'a> {
     pub audio_needed_clips: &'a [&'a str],
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
+    pub menu_idle_tier: u8,
 }
 
 /// Build the full residency-independent `blocking` + `prefetch` bucket plan using cooked
@@ -238,6 +240,20 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
             prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::HudIcons));
             if !inputs.settings_open {
                 prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+            }
+            // Tiered idle background prefetch while idling on Main Menu (>= 10 steady frames for
+            // MatchCore, >= 30 steady frames for Demo map); immediately preempted by Priority::Blocking
+            // when the player launches any match, and never triggered during immediate Play clicks.
+            if inputs.menu_idle_tier >= 1 {
+                prefetch_bids.extend_from_slice(pack.plan_buckets(Screen::MatchCore));
+            }
+            if inputs.menu_idle_tier >= 2 {
+                let demo_bids = pack.map_buckets(dotaoss_core::DEMO_ID.0);
+                if !demo_bids.is_empty() {
+                    prefetch_bids.extend_from_slice(demo_bids);
+                } else if let Some(map_id) = default_map_id {
+                    prefetch_bids.extend_from_slice(pack.map_buckets(map_id));
+                }
             }
         }
     }

@@ -211,6 +211,18 @@ impl Texture {
         self.data.len()
     }
 
+    /// Whether this texture's CPU mip payload has been released after GPU upload.
+    #[must_use]
+    pub const fn is_blob_released(&self) -> bool {
+        self.data.is_empty() && self.mip_count > 0
+    }
+
+    /// Release the CPU mip payload while retaining dimensions, format, packing, and sprite sheet
+    /// metadata so UI layout queries and resident GPU page lookups continue working cleanly.
+    pub fn release_blobs(&mut self) -> usize {
+        self.data.clear()
+    }
+
     fn layout(&self, level: usize) -> (usize, usize) {
         let [x, y] = self
             .storage()

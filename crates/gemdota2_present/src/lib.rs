@@ -411,6 +411,21 @@ impl Presenter {
         self.client.pack_work_signature()
     }
 
+    /// Configure the bounded CPU residency budget enforced across transitions.
+    pub fn set_cpu_residency_budget(&mut self, max_bytes: u64) {
+        self.client.set_cpu_residency_budget(max_bytes);
+    }
+
+    /// Drain evicted bucket IDs so hosts reset them in `Loader::mark_evicted`.
+    pub fn take_evicted_buckets(&mut self) -> Vec<gemdota2_assets::BucketId> {
+        self.client.take_evicted_buckets()
+    }
+
+    /// Drain bucket IDs whose CPU blobs were released so native hosts drop cached copies.
+    pub fn take_released_blob_buckets(&mut self) -> Vec<gemdota2_assets::BucketId> {
+        self.client.take_released_blob_buckets()
+    }
+
     #[must_use]
     pub fn transition_state(&self) -> TransitionState {
         self.client.transition_state()
@@ -1342,14 +1357,18 @@ impl Presenter {
                 cursor.target_link() != target_match_world
                     || (pending_transition.is_none() && !in_match)
             });
+            let mut released_world = false;
             if admitted_mismatch || cursor_mismatch {
                 let released = scene.release_main_world()?;
+                released_world = released;
                 #[cfg(feature = "snapshot")]
                 if released {
                     scene.signature = None;
                 }
-                #[cfg(not(feature = "snapshot"))]
-                let _ = released;
+            }
+            if released_world {
+                let _ = self.client.evict_blob_released_match_buckets(at);
+                let _ = self.client.enforce_residency_budget(at);
             }
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
@@ -1455,6 +1474,49 @@ impl Presenter {
                     && world_ready
                     && actors_ready,
             );
+        }
+        // Release GPU/rig bulk CPU arenas right after steady upload completes (Wave P4)
+        // so Texture / WorldChunk / Model / SourceModel payloads are not duplicated in CPU RAM.
+        let release_candidates: Vec<gemdota2_assets::BucketId> = {
+            let app = self.client.session().app();
+            let scene_world_admitted = self.scene.as_ref().is_some_and(|s| s.world_admitted);
+            let match_steady_ready = in_match
+                && self.client.pending_transition_target().is_none()
+                && self.client.is_live_match_gpu_ready()
+                && scene_world_admitted;
+            if match_steady_ready
+                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
+            {
+                pack.buckets()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, spec)| {
+                        let bid = gemdota2_assets::BucketId(i as u16);
+                        let is_match_3d = matches!(
+                            spec.role,
+                            gemdota2_assets::BucketRole::MatchCore
+                                | gemdota2_assets::BucketRole::MapCommon
+                                | gemdota2_assets::BucketRole::MapDemo
+                                | gemdota2_assets::BucketRole::MapDota
+                                | gemdota2_assets::BucketRole::UnitsCommon
+                                | gemdota2_assets::BucketRole::UnitsLane
+                                | gemdota2_assets::BucketRole::UnitsNeutrals
+                                | gemdota2_assets::BucketRole::UnitsRoshan
+                                | gemdota2_assets::BucketRole::UnitsExtras
+                                | gemdota2_assets::BucketRole::Hero
+                        );
+                        (is_match_3d
+                            && assets.is_bucket_ready(bid)
+                            && !assets.is_bucket_blob_released(bid))
+                        .then_some(bid)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        if !release_candidates.is_empty() {
+            let _ = self.client.release_uploaded_blobs(at, release_candidates);
         }
         let unplanned = self.client.unplanned_reactive_templates();
         if unplanned > self.last_logged_unplanned_templates {

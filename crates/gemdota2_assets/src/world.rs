@@ -101,6 +101,13 @@ impl WorldChunkVertices {
             Self::Terrain(v) => v.byte_len(),
         }
     }
+
+    pub fn clear(&mut self) -> usize {
+        match self {
+            Self::Static(v) => v.clear(),
+            Self::Terrain(v) => v.clear(),
+        }
+    }
 }
 
 crate::aligned::bundle_wire_enum!(WorldChunkVertices {
@@ -140,6 +147,17 @@ impl WorldChunk {
         self.vertices
             .byte_len()
             .saturating_add(self.indices.byte_len())
+    }
+
+    /// Whether this chunk's CPU vertex/index buffers have been released after GPU upload.
+    #[must_use]
+    pub fn is_blob_released(&self) -> bool {
+        self.vertices.is_empty() || self.indices.is_empty()
+    }
+
+    /// Release CPU vertex and index bulk spans after GPU upload.
+    pub fn release_blobs(&mut self) -> usize {
+        self.vertices.clear().saturating_add(self.indices.clear())
     }
 
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {

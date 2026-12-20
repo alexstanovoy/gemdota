@@ -212,6 +212,18 @@ impl Loader {
         }
     }
 
+    /// Reset an evicted bucket back to `Idle` so a subsequent `sync_wants` / `want` cleanly
+    /// re-fetches it from disk or OPFS. Cancels any in-flight job on that ordinal.
+    pub fn mark_evicted(&mut self, ordinal: usize) {
+        if let Some(slot) = self.buckets.get_mut(ordinal) {
+            if let BucketState::InFlight { job, .. } = *slot {
+                self.in_flight.remove(&job);
+                self.pending_cancels.push(job);
+            }
+            *slot = BucketState::Idle;
+        }
+    }
+
     pub fn want(&mut self, requests: impl IntoIterator<Item = Request>, priority: Priority) {
         for req in requests {
             if !self.matches(req) {
@@ -754,5 +766,33 @@ mod tests {
             Some(CompleteOutcome::Ready(reqs[0]))
         );
         assert_eq!(loader.next_retry_at_ns(), None);
+    }
+
+    #[test]
+    fn mark_evicted_resets_ready_bucket_so_sync_wants_refetches() {
+        let pack = make_pack(512, 2);
+        let epoch = Epoch::new(1);
+        let reqs: Vec<Request> = pack.requests(epoch).collect();
+        let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 2);
+
+        loader.sync_wants(0, &[reqs[0]], &[]);
+        let mut jobs = Vec::new();
+        loader.poll_jobs(&mut jobs);
+        assert_eq!(jobs.len(), 1);
+        assert!(matches!(
+            loader.complete(jobs[0].id, 1, JobOutcome::Ready),
+            Some(CompleteOutcome::Ready(_))
+        ));
+
+        loader.sync_wants(2, &[reqs[0]], &[]);
+        jobs.clear();
+        loader.poll_jobs(&mut jobs);
+        assert!(jobs.is_empty());
+
+        loader.mark_evicted(0);
+        loader.sync_wants(3, &[reqs[0]], &[]);
+        loader.poll_jobs(&mut jobs);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].request.ordinal(), 0);
     }
 }

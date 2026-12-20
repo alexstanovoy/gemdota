@@ -95,6 +95,30 @@ impl Client {
         };
         let boot_desc = self.session.app().boot_descriptor();
         let planned_templates = plan::planned_templates_for_map(pack, boot_desc, map, &heroes);
+        let target_buckets: Vec<gemdota2_assets::BucketId> = {
+            let mut seeds = Vec::new();
+            seeds.extend_from_slice(pack.plan_buckets(gemdota2_assets::Screen::MatchCore));
+            seeds.extend_from_slice(pack.map_buckets(map.0));
+            for &hero in &heroes {
+                seeds.extend_from_slice(pack.hero_buckets(hero.0));
+            }
+            pack.expand_bucket_requests(&seeds, gemdota2_assets::Epoch::new(1))
+                .into_iter()
+                .map(|r| r.bucket())
+                .collect()
+        };
+        let released_targets: Vec<gemdota2_assets::BucketId> = self
+            .session
+            .app()
+            .assets()
+            .map(|assets| {
+                target_buckets
+                    .iter()
+                    .copied()
+                    .filter(|&bid| assets.is_bucket_blob_released(bid))
+                    .collect()
+            })
+            .unwrap_or_default();
         self.pending_transition = Some(PendingLocalMatch {
             cfg,
             since: at,
@@ -102,6 +126,11 @@ impl Client {
             templates_planned: boot_desc.is_some(),
             rigs_prewarmed: false,
         });
+        if !released_targets.is_empty() {
+            let _ = self.evict_buckets(at, released_targets);
+        }
+        self.touch_buckets(at, target_buckets);
+        self.menu_idle_frames = 0;
         self.transition_committed = false;
         self.last_load_error = None;
         self.load_error_from_loader = false;

@@ -955,6 +955,10 @@ impl Pack {
         self.entries.get(slot).map(|e| e.id.kind)
     }
 
+    pub(crate) fn entry_bucket(&self, slot: usize) -> Option<BucketId> {
+        self.entries.get(slot).and_then(|e| e.bucket)
+    }
+
     #[must_use]
     pub fn entry_refs(&self, slot: usize) -> Option<&[Id]> {
         self.entries.get(slot).map(|e| e.refs.as_slice())
@@ -1071,8 +1075,9 @@ impl Pack {
             request,
             primary_range,
             slots: slots.into(),
+            meta_heap_bytes: meta_heap,
             heap_bytes,
-            pages: pages.into(),
+            pages: std::sync::Arc::new(pages),
         })
     }
 }

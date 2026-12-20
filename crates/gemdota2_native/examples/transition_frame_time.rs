@@ -137,6 +137,12 @@ fn pump_one(presenter: &mut Presenter, loader: &mut NativePackLoader, sim: &mut 
     if count > 0 {
         presenter.hydrate_pack(sim.next());
     }
+    for bid in presenter.take_evicted_buckets() {
+        loader.mark_evicted(bid.index());
+    }
+    for bid in presenter.take_released_blob_buckets() {
+        loader.drop_cached(bid.index());
+    }
     let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
     loader.sync_wants(sim.now_ns(), &blocking, &prefetch);
     count

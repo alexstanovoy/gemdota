@@ -172,6 +172,7 @@ pub trait Asset: Shape + Clone + Send + Sync + 'static {
 macro_rules! assets {
     ($($name:ident = $tag:literal $(=> $custom:ident)?),+ $(,)?) => {
         tags! {pub enum Kind { $($name = $tag),+ }}
+        #[derive(Clone)]
         pub enum Page { $($name(Box<$name>)),+ }
 
         $(impl Asset for $name {
@@ -297,6 +298,32 @@ macro_rules! assets {
                 let heap_bytes = before_budget.saturating_sub(meta.remaining_budget()) + size;
                 Ok((page, heap_bytes))
             }
+
+            /// Clear large GPU/rig bulk payloads (`Texture`, `WorldChunk`, `Model`, `SourceModel`)
+            /// while keeping metadata, audio, particles, and Panorama payloads intact.
+            pub(crate) fn release_gpu_blobs(&mut self) -> usize {
+                match self {
+                    Self::Texture(v) => v.release_blobs(),
+                    Self::WorldChunk(v) => v.release_blobs(),
+                    Self::Model(v) => v.release_blobs(),
+                    Self::SourceModel(v) => v.release_blobs(),
+                    _ => 0,
+                }
+            }
+
+            /// Collect mutable references to retained non-GPU [`BulkBytes`] spans so a bucket
+            /// can compact them into a fresh tiny [`AlignedBuf`] and free the original multi-MiB arena.
+            pub(crate) fn collect_retained_bulk<'a>(&'a mut self, out: &mut Vec<&'a mut BulkBytes>) {
+                match self {
+                    Self::SourceParticle(v) => out.push(&mut v.bytes),
+                    Self::SourceSound(v) => out.push(&mut v.bytes),
+                    Self::SourcePanorama(v) => out.push(&mut v.bytes),
+                    Self::SourceSnapshot(v) => out.push(&mut v.bytes),
+                    Self::SourceMap(v) => out.push(&mut v.bytes),
+                    Self::SoundBank(v) => out.push(&mut v.bytes),
+                    _ => {}
+                }
+            }
         }
     };
     (@codec bulk) => {
@@ -328,6 +355,15 @@ macro_rules! sources {
             fn validate(&self, _: Tier) -> Result<Vec<Id>> {
                 if self.bytes.is_empty() { return Err(Error::Invalid(stringify!($ty))); }
                 Ok(Vec::new())
+            }
+            /// Whether this opaque source blob has been released after CPU hydration.
+            #[must_use]
+            pub const fn is_blob_released(&self) -> bool {
+                self.bytes.is_empty()
+            }
+            /// Release the backing bulk bytes.
+            pub fn release_blobs(&mut self) -> usize {
+                self.bytes.clear()
             }
         })+
     }

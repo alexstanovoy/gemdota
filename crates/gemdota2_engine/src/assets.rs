@@ -1,7 +1,7 @@
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, BootDescriptor, Completion, Epoch, Error,
+    Appearance, AssetKey, AssetState, Assets, BootDescriptor, BucketId, Completion, Epoch, Error,
     MatchDescriptor, Model, Pack, Request, SourceModel, TemplateId,
 };
 
@@ -17,6 +17,13 @@ pub enum AssetEvent {
     Ready(Completion),
     FetchFailed(Request),
     Rejected(Request),
+    /// Release CPU GPU/rig bulk arenas (`Texture`, `WorldChunk`, `Model`, `SourceModel`) for
+    /// uploaded buckets while retaining metadata, audio, particles, and Panorama bytes.
+    ReleaseBlobs(alloc::vec::Vec<BucketId>),
+    /// Advance the deterministic LRU clock and mark active buckets as recently used.
+    TouchBuckets(alloc::vec::Vec<BucketId>),
+    /// Evict buckets back to `Pending` so `Loader` can cleanly re-fetch them on re-entry.
+    EvictBuckets(alloc::vec::Vec<BucketId>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +204,27 @@ impl Resources {
                 .assets
                 .failed(&mounted.pack, request, true)
                 .map(|()| true),
+            AssetEvent::ReleaseBlobs(buckets) => {
+                let _ = mounted.assets.release_blobs(buckets);
+                Ok(false)
+            }
+            AssetEvent::TouchBuckets(buckets) => {
+                mounted.assets.touch_buckets(buckets);
+                Ok(false)
+            }
+            AssetEvent::EvictBuckets(buckets) => {
+                let mut freed = 0u64;
+                for bid in buckets {
+                    freed = freed.saturating_add(mounted.assets.evict_bucket(&mounted.pack, bid));
+                }
+                if freed > 0 {
+                    self.appearances
+                        .retain(|_, &mut key| matches!(mounted.assets.get(key), AssetState::Ready(_)));
+                    self.bindings
+                        .retain(|_, &mut key| matches!(mounted.assets.get(key), AssetState::Ready(_)));
+                }
+                Ok(freed > 0)
+            }
             AssetEvent::Mount { .. } => unreachable!("mount handled above"),
         };
         match result {

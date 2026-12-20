@@ -1409,3 +1409,134 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
         drop(pack.decode_flat(*req, &mutated));
     }
 }
+
+#[test]
+fn release_blobs_drops_80pct_cpu_ram_and_lru_eviction_rehydrates_cleanly() {
+    use crate::{
+        BucketRole, BucketSpec, PartitionLayout, SourceModel, SourceSound, Texture, TextureParts,
+        texture::{Format, Packing},
+    };
+    use std::collections::BTreeSet;
+
+    let mut writer = Writer::new(identity(), 8 << 20).unwrap();
+    let tex_a = Link::<Texture>::from_digest([0x11; 16]);
+    let tex_b = Link::<Texture>::from_digest([0x22; 16]);
+    let snd_a = Link::<SourceSound>::from_digest([0x33; 16]);
+    let sm_b = Link::<SourceModel>::from_digest([0x44; 16]);
+
+    let make_tex = |seed: u8| {
+        Texture::new(TextureParts {
+            format: Format::Bc3,
+            packing: Packing::Plain,
+            srgb: true,
+            extent: [512, 512],
+            display: [512, 512],
+            layers: 1,
+            cube: false,
+            volume: false,
+            levels: vec![vec![seed; 128 * 128 * 16]],
+            sequences: Vec::new(),
+        })
+        .unwrap()
+    };
+    writer.insert(tex_a, &make_tex(0xAA)).unwrap();
+    writer
+        .insert(
+            snd_a,
+            &SourceSound {
+                bytes: vec![0x55; 1024].into(),
+            },
+        )
+        .unwrap();
+    writer.insert(tex_b, &make_tex(0xBB)).unwrap();
+    writer
+        .insert(
+            sm_b,
+            &SourceModel {
+                bytes: vec![0x77; 128 * 1024].into(),
+            },
+        )
+        .unwrap();
+
+    let layout = PartitionLayout {
+        boot_descriptor: None,
+        match_descriptor: None,
+        buckets: vec![
+            BucketSpec {
+                name: "bucket_a".into(),
+                role: BucketRole::Hero,
+                primary: vec![tex_a.id(), snd_a.id()],
+                extra: Vec::new(),
+                deps: Vec::new(),
+            },
+            BucketSpec {
+                name: "bucket_b".into(),
+                role: BucketRole::MapDemo,
+                primary: vec![tex_b.id(), sm_b.id()],
+                extra: Vec::new(),
+                deps: Vec::new(),
+            },
+        ],
+        plans: Vec::new(),
+        maps: Vec::new(),
+        heroes: Vec::new(),
+        units: Vec::new(),
+        scenes: Vec::new(),
+        ui_particles: Vec::new(),
+    };
+    let encoded = writer
+        .finish_partitioned(layout, |raw| {
+            Ok((Codec::Lz4, lz4_flex::block::compress(raw)))
+        })
+        .unwrap();
+    let pack =
+        Pack::open_manifest(&encoded.manifest, Some(encoded.root_b3), Some(identity())).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let reqs: Vec<Request> = pack.requests(assets.epoch()).collect();
+    for &req in &reqs {
+        let comp = pack
+            .decode(req, &encoded.bundles[req.ordinal()].bytes)
+            .unwrap();
+        assets.publish(comp).unwrap();
+    }
+
+    let before_bytes = assets.census().resident_bytes;
+    let freed = assets.release_blobs([BucketId(0), BucketId(1)]);
+    let after_release = assets.census().resident_bytes;
+    assert!(freed > 0);
+    assert!(
+        after_release * 5 < before_bytes,
+        "release_blobs must cut resident CPU RAM by >80% (before={before_bytes}, after={after_release})"
+    );
+    assert!(assets.is_bucket_blob_released(BucketId(0)));
+    assert!(assets.is_bucket_blob_released(BucketId(1)));
+    let AssetState::Ready(t_a) = assets.get(pack.key(tex_a).unwrap()) else {
+        panic!("tex_a metadata must remain Ready");
+    };
+    assert_eq!(t_a.display(), [512, 512]);
+    assert!(t_a.is_blob_released());
+    let AssetState::Ready(s_a) = assets.get(pack.key(snd_a).unwrap()) else {
+        panic!("snd_a must remain Ready");
+    };
+    assert_eq!(s_a.bytes.as_slice(), &[0x55; 1024]);
+
+    assets.touch_buckets([BucketId(0)]);
+    let pinned = BTreeSet::new();
+    let tight_budget = assets.census().resident_bytes.saturating_sub(1);
+    let evicted = assets.evict_lru_to_budget(&pack, &pinned, tight_budget);
+    assert_eq!(evicted, vec![BucketId(1)]);
+    assert!(!assets.is_bucket_ready(BucketId(1)));
+    assert!(matches!(
+        assets.get(pack.key(tex_b).unwrap()),
+        AssetState::Pending
+    ));
+
+    let comp_b = pack.decode(reqs[1], &encoded.bundles[1].bytes).unwrap();
+    assets.publish(comp_b).unwrap();
+    assert!(assets.is_bucket_ready(BucketId(1)));
+    assert!(!assets.is_bucket_blob_released(BucketId(1)));
+    let AssetState::Ready(t_b) = assets.get(pack.key(tex_b).unwrap()) else {
+        panic!("tex_b must be Ready after re-hydration");
+    };
+    assert_eq!(t_b.gpu_bytes(), 128 * 128 * 16);
+}
