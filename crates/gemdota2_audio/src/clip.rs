@@ -184,7 +184,7 @@ fn mp3(file: &[u8], channels: u16, rate: u32) -> Result<Vec<f32>, &'static str> 
 }
 
 // The RIFF header is rebuilt by heatel, with optional loop metadata before the PCM.
-fn wav(file: &[u8], bits: u16) -> Result<Vec<f32>, &'static str> {
+pub(crate) fn wav_pcm16(file: &[u8], bits: u16) -> Result<Vec<i16>, &'static str> {
     let mut chunks = file.get(12..).ok_or("short WAVE header")?;
     for _ in 0..64 {
         let Some((header, tail)) = chunks.split_first_chunk::<8>() else {
@@ -194,15 +194,12 @@ fn wav(file: &[u8], bits: u16) -> Result<Vec<f32>, &'static str> {
         let bytes = tail.get(..size).ok_or("invalid WAVE chunk size")?;
         if &header[..4] == b"data" {
             return match bits {
-                8 => Ok(bytes
-                    .iter()
-                    .map(|&b| (f32::from(b) - 128.) / 128.)
-                    .collect()),
+                8 => Ok(bytes.iter().map(|&b| (i16::from(b) - 128) << 8).collect()),
                 16 if size.is_multiple_of(2) => Ok(bytes
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.)
+                    .map(|&b| i16::from_le_bytes(b))
                     .collect()),
                 _ => Err("unsupported PCM sample width"),
             };
@@ -210,6 +207,13 @@ fn wav(file: &[u8], bits: u16) -> Result<Vec<f32>, &'static str> {
         chunks = tail.get(size + size % 2..).ok_or("short WAVE padding")?;
     }
     Err("missing WAVE data")
+}
+
+fn wav(file: &[u8], bits: u16) -> Result<Vec<f32>, &'static str> {
+    Ok(wav_pcm16(file, bits)?
+        .into_iter()
+        .map(|s| f32::from(s) / 32768.)
+        .collect())
 }
 
 /// Immutable clip registrations. The host supplies a budget for resident PCM,

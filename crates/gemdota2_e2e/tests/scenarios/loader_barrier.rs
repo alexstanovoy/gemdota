@@ -2592,12 +2592,6 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
 
     let stats = presenter.mount_stats();
     let dropped_cpu_ram = peak_bytes > 0 && steady_bytes * 2 < peak_bytes;
-    assert!(
-        missing_rigs.is_empty() && missing_gpu.is_empty(),
-        "late-spawned units failed to build rig or upload GPU model after blob release: missing_rigs={missing_rigs:?} missing_gpu={missing_gpu:?} errors.rig={} residency_failures={}",
-        stats.errors.rig,
-        presenter.residency_failures()
-    );
     expect(
         (
             dropped_cpu_ram,
@@ -2605,12 +2599,24 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
             !observed_boars.is_empty(),
             !observed_neutrals.is_empty(),
             all_late_rigs_and_gpu_ok,
+            missing_rigs,
+            missing_gpu,
             stats.errors.rig,
             presenter.residency_failures(),
         ),
         Expected::contract(
             "After >= 64 steady frames with >50% CPU RAM release, late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps all build rigs and GPU models with 0 rig errors and 0 residency failures",
-            (true, true, true, true, true, 0_u32, 0_u64),
+            (
+                true,
+                true,
+                true,
+                true,
+                true,
+                Vec::<String>::new(),
+                Vec::<String>::new(),
+                0_u32,
+                0_u64,
+            ),
         ),
     );
 }

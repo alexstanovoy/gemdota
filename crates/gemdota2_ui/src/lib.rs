@@ -205,7 +205,6 @@ struct Node {
     inherited_changed: bool,
     style_resolved: bool,
     children_deferred: bool,
-    text_deferred: bool,
     visible: bool,
     children: Vec<usize>,
     hit: bool,
@@ -622,7 +621,7 @@ impl Ui {
                             self.nodes[i].children_deferred = true;
                             i = self.nodes[i].end;
                         } else {
-                            if self.nodes[i].text_deferred || self.nodes[i].binding.rich {
+                            if self.nodes[i].binding.rich {
                                 self.dirty_text.push(i);
                             }
                             if std::mem::take(&mut self.nodes[i].children_deferred) {
@@ -656,9 +655,7 @@ impl Ui {
                         || children_shown != prev_children_shown;
                     let old = &self.rows[i].style;
                     if !collapsed
-                        && (old.text.case != style.text.case
-                            || self.nodes[i].text_deferred
-                            || self.nodes[i].binding.rich)
+                        && (old.text.case != style.text.case || self.nodes[i].binding.rich)
                     {
                         self.dirty_text.push(i);
                     }
@@ -782,5 +779,129 @@ mod tests {
             "stale pending_transition must not snap a later unrelated class change"
         );
         assert!(ui.has_motion());
+    }
+
+    #[test]
+    fn collapsed_subtree_expanded_matches_eager_style_and_layout() {
+        let css = r#"
+            #Root { width: 1280px; height: 720px; flow-children: down; }
+            #Drawer {
+                width: 400px; height: fit-children;
+                flow-children: down;
+                padding: 12px;
+                background-color: #202428ff;
+                visibility: collapse;
+            }
+            #Drawer.Open { visibility: visible; }
+            #Drawer .Row {
+                width: 100%; height: 48px;
+                margin-bottom: 8px;
+                flow-children: right;
+            }
+            #Drawer.Open .Row.Highlight {
+                background-color: #4488ccff;
+                opacity: 0.85;
+            }
+            #Drawer .Row .Badge {
+                width: 32px; height: 32px;
+                background-color: #ffcc00ff;
+                border-radius: 4px;
+            }
+        "#;
+        let make_layout = |start_open: bool| Layout {
+            styles: vec![StyleInclude {
+                path: "test.css".into(),
+            }],
+            root: Some(Panel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![Panel {
+                    kind: "Panel".into(),
+                    id: Some("Drawer".into()),
+                    classes: if start_open {
+                        vec!["Open".into()]
+                    } else {
+                        vec![]
+                    },
+                    children: vec![
+                        Panel {
+                            kind: "Panel".into(),
+                            id: Some("Row1".into()),
+                            classes: vec!["Row".into(), "Highlight".into()],
+                            children: vec![Panel {
+                                kind: "Panel".into(),
+                                id: Some("Badge1".into()),
+                                classes: vec!["Badge".into()],
+                                ..Panel::default()
+                            }],
+                            ..Panel::default()
+                        },
+                        Panel {
+                            kind: "Panel".into(),
+                            id: Some("Row2".into()),
+                            classes: vec!["Row".into()],
+                            children: vec![Panel {
+                                kind: "Panel".into(),
+                                id: Some("Badge2".into()),
+                                classes: vec!["Badge".into()],
+                                ..Panel::default()
+                            }],
+                            ..Panel::default()
+                        },
+                    ],
+                    ..Panel::default()
+                }],
+                ..Panel::default()
+            }),
+            ..Layout::default()
+        };
+        let sheet = parse_css(css).unwrap();
+
+        // Reference UI: starts open and is styled/laid out eagerly from frame 0.
+        let mut eager = Ui::from_styles(
+            DocumentId::new(403).unwrap(),
+            Viewport::new(1280, 720).unwrap(),
+            make_layout(true),
+            |_| Ok(sheet.clone()),
+        )
+        .unwrap();
+        eager.flush();
+        eager.present(UiTime::from_micros(0)).unwrap();
+
+        // Deferred UI: starts collapsed (children_deferred = true), then opens on frame 1.
+        let mut deferred = Ui::from_styles(
+            DocumentId::new(404).unwrap(),
+            Viewport::new(1280, 720).unwrap(),
+            make_layout(false),
+            |_| Ok(sheet.clone()),
+        )
+        .unwrap();
+        let initial_work = deferred.flush();
+        deferred.present(UiTime::from_micros(0)).unwrap();
+        assert!(
+            initial_work.styled <= 2,
+            "collapsed subtree should defer styling descendants, styled={}",
+            initial_work.styled
+        );
+
+        let drawer = deferred.resolve(deferred.root(), "Drawer").unwrap();
+        deferred.toggle(drawer, "Open", true).unwrap();
+        deferred.flush();
+        deferred.present(UiTime::from_micros(16_667)).unwrap();
+
+        for name in ["Drawer", "Row1", "Badge1", "Row2", "Badge2"] {
+            let e_id = eager.resolve(eager.root(), name).unwrap();
+            let d_id = deferred.resolve(deferred.root(), name).unwrap();
+            let e_panel = eager.panel(e_id).unwrap();
+            let d_panel = deferred.panel(d_id).unwrap();
+            assert_eq!(
+                d_panel.style, e_panel.style,
+                "expanded panel {name} style must match eagerly styled panel"
+            );
+            assert_eq!(
+                d_panel.geometry.rect, e_panel.geometry.rect,
+                "expanded panel {name} layout rect must match eagerly styled panel"
+            );
+        }
     }
 }

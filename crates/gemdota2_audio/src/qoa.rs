@@ -1,9 +1,10 @@
-//! Compact pure-safe-Rust QOA (Quite OK Audio) codec and versioned `GD2AUD\0\x01`
+//! Compact pure-safe-Rust QOA-derived (Quite OK Audio) codec and versioned `GD2AUD\0\x01`
 //! cooked sound container preserving exact frame counts, loop ranges, and Source 2
 //! [`Lipsync`] metadata.
 //!
-//! Replaces uncompressed PCM WAV `.vsnd_c` payloads (~3.2 bits/sample, ~5x smaller
-//! than 16-bit PCM) while leaving MP3 `.vsnd_c` clips untouched for bounded streaming.
+//! Uses QOA's LMS + 3-bit residual slice coding inside a custom versioned header (not a
+//! standalone `.qoa` file) to replace uncompressed PCM WAV `.vsnd_c` payloads (~3.2 bits/sample,
+//! ~5x smaller than 16-bit PCM) while leaving MP3 `.vsnd_c` clips untouched for bounded streaming.
 use crate::{AudioError, Clip};
 use heatel::{
     Budget,
@@ -546,7 +547,7 @@ pub fn transcode_vsnd_wav(vsnd_bytes: &[u8]) -> Result<Option<Vec<u8>>, AudioErr
     if rate == 0 || rate > 384_000 || !matches!(channels, 1 | 2) {
         return Ok(None);
     }
-    let Ok(pcm16) = wav_pcm16(&sound.file(), sound.bits_per_sample()) else {
+    let Ok(pcm16) = crate::clip::wav_pcm16(&sound.file(), sound.bits_per_sample()) else {
         return Ok(None);
     };
     if pcm16.is_empty() || !pcm16.len().is_multiple_of(usize::from(channels)) {
@@ -568,17 +569,17 @@ pub fn transcode_vsnd_wav(vsnd_bytes: &[u8]) -> Result<Option<Vec<u8>>, AudioErr
                 .ok_or(AudioError::InvalidFormat("loop end overflow"))?,
             None => frames,
         };
-        if start < end && end <= frames {
-            flags |= FLAG_HAS_LOOP;
-            (start, end)
-        } else {
-            (0, 0)
+        if start >= end || end > frames {
+            return Err(AudioError::InvalidFormat("invalid loop bounds"));
         }
+        flags |= FLAG_HAS_LOOP;
+        (start, end)
     } else {
         (0, 0)
     };
 
-    let lips = Lipsync::parse(vsnd_bytes, &mut budget).unwrap_or_default();
+    let lips =
+        Lipsync::parse(vsnd_bytes, &mut budget).map_err(|e| AudioError::Resource(e.to_string()))?;
     let lips_bytes = if !lips.is_empty() {
         flags |= FLAG_HAS_LIPSYNC;
         encode_lipsync(&lips)?
@@ -602,31 +603,6 @@ pub fn transcode_vsnd_wav(vsnd_bytes: &[u8]) -> Result<Option<Vec<u8>>, AudioErr
     out.extend_from_slice(&lips_bytes);
     out.extend_from_slice(&qoa);
     Ok(Some(out))
-}
-
-fn wav_pcm16(file: &[u8], bits: u16) -> Result<Vec<i16>, &'static str> {
-    let mut chunks = file.get(12..).ok_or("short WAVE header")?;
-    for _ in 0..64 {
-        let Some((header, tail)) = chunks.split_first_chunk::<8>() else {
-            break;
-        };
-        let size = u32::from_le_bytes(header[4..].try_into().expect("four bytes")) as usize;
-        let bytes = tail.get(..size).ok_or("invalid WAVE chunk size")?;
-        if &header[..4] == b"data" {
-            return match bits {
-                8 => Ok(bytes.iter().map(|&b| (i16::from(b) - 128) << 8).collect()),
-                16 if size.is_multiple_of(2) => Ok(bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&b| i16::from_le_bytes(b))
-                    .collect()),
-                _ => Err("unsupported PCM sample width"),
-            };
-        }
-        chunks = tail.get(size + size % 2..).ok_or("short WAVE padding")?;
-    }
-    Err("missing WAVE data")
 }
 
 #[cfg(test)]

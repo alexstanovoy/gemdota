@@ -5,10 +5,12 @@ pub mod bundle;
 mod tests;
 mod writer;
 
+#[cfg(test)]
+pub use bundle::pack_decoded_bundle_flat;
 pub use bundle::{
     BUNDLE_MAGIC, DecodedBundle, FLAT_HEADER_LEN, FrameRow, bundle_raw_digest, compress_frame_lz4,
-    decode_bundle_wire, decompress_frame, encode_bundle, pack_decoded_bundle_flat,
-    parse_flat_header, transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
+    decode_bundle_wire, decompress_frame, encode_bundle, parse_flat_header,
+    transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
 };
 pub use writer::{BucketSpec, EncodedBundle, EncodedStore, PartitionLayout, Writer};
 

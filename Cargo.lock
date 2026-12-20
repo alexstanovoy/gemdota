@@ -1223,6 +1223,7 @@ name = "gemdota2_ui"
 version = "0.1.0"
 dependencies = [
  "gemdota2_gpu_types",
+ "gemdota2_wire",
  "harfrust",
  "heatel",
  "heatel_dota",

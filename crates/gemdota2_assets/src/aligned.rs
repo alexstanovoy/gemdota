@@ -45,19 +45,10 @@ pub struct ByteSpan {
 }
 wire!(ByteSpan { offset, len });
 
-#[derive(Clone)]
-enum AlignedBacking {
-    /// 16-byte-aligned backing used when decompressing directly into bulk frames.
-    Chunks(Arc<Vec<Chunk16>>),
-    /// 8-byte-aligned backing adopted zero-copy from an owned `Vec<u8>` (e.g. WASM
-    /// `Uint8Array::to_vec()`), eliminating a redundant full-buffer zero-fill pass.
-    Bytes(Arc<Vec<u8>>),
-}
-
-/// Immutable aligned shared byte buffer (`#![forbid(unsafe_code)]`).
+/// Immutable 16-byte-aligned shared byte buffer (`#![forbid(unsafe_code)]`).
 #[derive(Clone)]
 pub struct AlignedBuf {
-    backing: AlignedBacking,
+    chunks: Arc<Vec<Chunk16>>,
     len: usize,
 }
 
@@ -89,7 +80,7 @@ impl AlignedBufMut {
     #[must_use]
     pub fn freeze(self) -> AlignedBuf {
         AlignedBuf {
-            backing: AlignedBacking::Chunks(self.chunks),
+            chunks: self.chunks,
             len: self.len,
         }
     }
@@ -99,29 +90,8 @@ impl AlignedBuf {
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            backing: AlignedBacking::Chunks(Arc::new(Vec::new())),
+            chunks: Arc::new(Vec::new()),
             len: 0,
-        }
-    }
-
-    /// Adopt an owned `Vec<u8>` zero-copy when its allocation is at least 8-byte aligned
-    /// (covering every `BulkSlice<T>` `Pod` element alignment `<= 8`), falling back to an
-    /// aligned copy otherwise.
-    pub fn from_vec_aligned(bytes: Vec<u8>) -> Result<Self> {
-        if bytes.len() > MAX_BUNDLE_RAW {
-            return Err(Error::Limit("aligned bulk buffer"));
-        }
-        if bytes.is_empty() {
-            return Ok(Self::empty());
-        }
-        if (bytes.as_ptr() as usize).is_multiple_of(8) {
-            let len = bytes.len();
-            Ok(Self {
-                backing: AlignedBacking::Bytes(Arc::new(bytes)),
-                len,
-            })
-        } else {
-            Ok(Self::from_bytes(&bytes))
         }
     }
 
@@ -134,19 +104,14 @@ impl AlignedBuf {
         let mut chunks = vec![Chunk16([0; 16]); chunk_count];
         bytemuck::cast_slice_mut::<Chunk16, u8>(&mut chunks)[..bytes.len()].copy_from_slice(bytes);
         Self {
-            backing: AlignedBacking::Chunks(Arc::new(chunks)),
+            chunks: Arc::new(chunks),
             len: bytes.len(),
         }
     }
 
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        match &self.backing {
-            AlignedBacking::Chunks(chunks) => {
-                &bytemuck::cast_slice::<Chunk16, u8>(chunks)[..self.len]
-            }
-            AlignedBacking::Bytes(bytes) => &bytes[..self.len],
-        }
+        &bytemuck::cast_slice::<Chunk16, u8>(&self.chunks)[..self.len]
     }
 
     #[must_use]

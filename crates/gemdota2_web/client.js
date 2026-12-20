@@ -9,7 +9,6 @@ export function toMicros(ms) {
 const FETCH_TIMEOUT_MS = 30_000;
 const DEFAULT_JOB_WATCHDOG_MS = 35_000;
 const MAX_WORKER_POOL = 4;
-const WORKER_PIPELINE_DEPTH = 1;
 const MAX_CONSECUTIVE_SPAWN_FAILURES = 3;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 
@@ -87,13 +86,10 @@ export async function loadWebPack(
     if (!manifestResp.ok) throw new Error(`manifest HTTP ${manifestResp.status}`);
     const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
 
-    // 2. Size worker pool BEFORE mounting so Loader::max_in_flight matches worker slots * pipeline depth (P1-6).
+    // 2. Size worker pool BEFORE mounting so Loader::max_in_flight matches worker slots (P1-6).
     const hw = typeof navigator !== "undefined" ? (navigator.hardwareConcurrency || MAX_WORKER_POOL) : MAX_WORKER_POOL;
     const poolSize = Math.max(1, Math.min(concurrency, MAX_WORKER_POOL, hw));
-    const slotQueueDepth = poolSize >= 2 && concurrency >= 4 ? WORKER_PIPELINE_DEPTH : 1;
-    const meta = JSON.parse(
-        client.mount_pack_manifest(rootB3, manifestBytes, poolSize * slotQueueDepth),
-    );
+    const meta = JSON.parse(client.mount_pack_manifest(rootB3, manifestBytes, poolSize));
 
     const slots = [];
     const pendingJobs = [];
@@ -117,9 +113,7 @@ export async function loadWebPack(
             if ((job.priority ?? 0) === 0) return true;
         }
         for (const slot of slots) {
-            for (const job of slot.activeJobs) {
-                if ((job.priority ?? 0) === 0) return true;
-            }
+            if (slot.activeJob && (slot.activeJob.priority ?? 0) === 0) return true;
         }
         return false;
     }
@@ -202,39 +196,28 @@ export async function loadWebPack(
         }
     }
 
-    // N-P1-2: Idle watchdog armed on head job AND re-armed on every worker progress heartbeat.
+    // N-P1-2: Idle watchdog armed on active job AND re-armed on every worker progress heartbeat.
     function armWatchdog(slot) {
         clearWatchdog(slot);
-        const head = slot.activeJobs[0];
-        if (head && watchdogMs > 0) {
+        const job = slot.activeJob;
+        if (job && watchdogMs > 0) {
             slot.watchdog = setTimeout(() => {
-                if (slot.activeJobs[0] && slot.activeJobs[0].job_id === head.job_id) {
-                    respawnSlot(slot, `watchdog stall (${watchdogMs}ms) on bucket ${head.bucket}`);
+                if (slot.activeJob && slot.activeJob.job_id === job.job_id) {
+                    respawnSlot(slot, `watchdog stall (${watchdogMs}ms) on bucket ${job.bucket}`);
                 }
             }, watchdogMs);
         }
     }
 
-    function removeSlotJob(slot, jobId) {
-        const idx = slot.activeJobs.findIndex(j => j.job_id === jobId);
-        if (idx < 0) return null;
-        const [job] = slot.activeJobs.splice(idx, 1);
-        jobToSlot.delete(job.job_id);
-        inFlight = Math.max(0, inFlight - 1);
-        if (idx === 0) {
-            armWatchdog(slot);
-        }
-        return job;
-    }
-
-    function clearAllSlotJobs(slot) {
+    function takeSlotJob(slot) {
         clearWatchdog(slot);
-        const jobs = slot.activeJobs.splice(0, slot.activeJobs.length);
-        for (const job of jobs) {
+        const job = slot.activeJob;
+        slot.activeJob = null;
+        if (job) {
             jobToSlot.delete(job.job_id);
             inFlight = Math.max(0, inFlight - 1);
         }
-        return jobs;
+        return job;
     }
 
     function failAllPendingOnPoolDeath(reason) {
@@ -260,17 +243,17 @@ export async function loadWebPack(
         resolveDrainIfIdle();
     }
 
-    // P1-2 + N-P1-1: Fail the dead worker's active/queued jobs as transient, terminate, and respawn up to
+    // P1-2 + N-P1-1: Fail the dead worker's active job as transient, terminate, and respawn up to
     // MAX_CONSECUTIVE_SPAWN_FAILURES consecutive failures (preventing unbounded respawn storms).
     function respawnSlot(slot, reason) {
         if (closed) return;
-        const failedJobs = clearAllSlotJobs(slot);
+        const failedJob = takeSlotJob(slot);
         try {
             slot.worker?.terminate();
         } catch {}
         slot.worker = null;
 
-        for (const failedJob of failedJobs) {
+        if (failedJob) {
             try {
                 client.pack_bundle_failed(
                     BigInt(failedJob.job_id),
@@ -307,7 +290,7 @@ export async function loadWebPack(
     function attachWorkerToSlot(slot) {
         const worker = new Worker(workerUrl, { type: "module" });
         slot.worker = worker;
-        slot.activeJobs = [];
+        slot.activeJob = null;
         slot.watchdog = null;
         if (wasmModule) {
             worker.postMessage({ type: "init", wasm_module: wasmModule });
@@ -322,7 +305,7 @@ export async function loadWebPack(
             if (msg.type === "gc_done") return;
             if (msg.type === "progress") {
                 // N-P1-2: Re-arm idle watchdog on every live download progress heartbeat.
-                if (slot.activeJobs[0] && slot.activeJobs[0].job_id === msg.job_id) {
+                if (slot.activeJob && slot.activeJob.job_id === msg.job_id) {
                     armWatchdog(slot);
                 }
                 return;
@@ -339,7 +322,7 @@ export async function loadWebPack(
                 respawnSlot(slot, msg.error ?? "wasm trap");
                 return;
             }
-            removeSlotJob(slot, msg.job_id);
+            takeSlotJob(slot);
             if (msg.cancelled) {
                 dispatchAvailable();
                 return;
@@ -425,35 +408,18 @@ export async function loadWebPack(
         dispatchAvailable();
     }
 
-    function pickLeastLoadedSlot() {
-        let best = null;
-        for (const slot of slots) {
-            if (slot.dead || !slot.worker || slot.activeJobs.length >= slotQueueDepth) {
-                continue;
-            }
-            if (best === null || slot.activeJobs.length < best.activeJobs.length) {
-                best = slot;
-                if (best.activeJobs.length === 0) break;
-            }
-        }
-        return best;
-    }
-
     function dispatchPendingOnly() {
         if (closed || poolFatalError !== null) {
             return;
         }
-        while (pendingJobs.length > 0) {
-            const slot = pickLeastLoadedSlot();
-            if (!slot) break;
+        for (const slot of slots) {
+            if (pendingJobs.length === 0) break;
+            if (slot.dead || !slot.worker || slot.activeJob !== null) continue;
             const job = pendingJobs.shift();
-            const wasEmpty = slot.activeJobs.length === 0;
-            slot.activeJobs.push(job);
+            slot.activeJob = job;
             jobToSlot.set(job.job_id, slot);
             inFlight++;
-            if (wasEmpty) {
-                armWatchdog(slot);
-            }
+            armWatchdog(slot);
             const payload = {
                 ...job,
                 store_base: root,
@@ -474,7 +440,7 @@ export async function loadWebPack(
     for (let i = 0; i < poolSize; i++) {
         const slot = {
             worker: null,
-            activeJobs: [],
+            activeJob: null,
             watchdog: null,
             consecutiveSpawnFailures: 0,
             dead: false,
@@ -529,7 +495,7 @@ export async function loadWebPack(
     function close() {
         closed = true;
         for (const slot of slots) {
-            clearAllSlotJobs(slot);
+            takeSlotJob(slot);
             try {
                 slot.worker?.terminate();
             } catch {}

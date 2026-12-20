@@ -46,10 +46,11 @@ pub mod api {
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, HeroBonusContext, HudPress, MatchHud, MinimapSprites,
-        Purchase, PurchaseAvailability, Quote, QuoteParts, TooltipAuditEntry,
-        ability_specials_from_core, all_tooltip_audit_entries, item_specials_from_core,
-        talent_specials_from_core, upgrade_specials_from_core,
+        Purchase, PurchaseAvailability, Quote, QuoteParts, ability_specials_from_core,
+        item_specials_from_core, talent_specials_from_core, upgrade_specials_from_core,
     };
+    #[cfg(any(test, feature = "snapshot"))]
+    pub use super::ui::{TooltipAuditEntry, all_tooltip_audit_entries};
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
         Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext, UnitSample,

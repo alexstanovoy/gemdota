@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod locale;
+
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// Wire decoding failure.

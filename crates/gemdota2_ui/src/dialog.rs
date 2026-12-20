@@ -7,10 +7,14 @@ use heatel::keyvalues::{decode_text, ordered_localization_table};
 use crate::{Case, Error, PanelId, TextStyle, Ui, Work};
 
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-const MAX_LOCALE_ENTRIES: usize = 1 << 20;
-const COOKED_LOCALE_PREFIX: &[u8; 7] = b"GD2LOC\0";
-pub const COOKED_LOCALE_MAGIC: &[u8; 8] = b"GD2LOC\0\x01";
-const COOKED_LOCALE_HEADER: usize = 20;
+pub use gemdota2_wire::locale::COOKED_LOCALE_MAGIC;
+use gemdota2_wire::{
+    WireError,
+    locale::{
+        COOKED_LOCALE_HEADER, COOKED_LOCALE_PREFIX, MAX_LOCALE_ENTRIES, encode_cooked_locale,
+        read_varint_u32,
+    },
+};
 
 /// Compact, sorted, flat binary localization table (`GD2LOC\0\x01`) with O(log N) lookup
 /// and zero per-entry heap allocations. Lengths are LEB128-varint delta-encoded on disk
@@ -23,34 +27,10 @@ pub struct CookedLocale {
     count: usize,
 }
 
-fn read_varint_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, Error> {
-    let mut val = 0u32;
-    let mut shift = 0u32;
-    for _ in 0..5 {
-        let b = *bytes
-            .get(*pos)
-            .ok_or(Error::InvalidBinding("cooked locale varint eof"))?;
-        *pos += 1;
-        val |= u32::from(b & 0x7f)
-            .checked_shl(shift)
-            .ok_or(Error::InvalidBinding("cooked locale varint overflow"))?;
-        if b & 0x80 == 0 {
-            return Ok(val);
-        }
-        shift += 7;
-    }
-    Err(Error::InvalidBinding("cooked locale varint too long"))
-}
-
-fn write_varint_u32(mut val: u32, out: &mut Vec<u8>) {
-    loop {
-        let byte = (val & 0x7f) as u8;
-        val >>= 7;
-        if val == 0 {
-            out.push(byte);
-            break;
-        }
-        out.push(byte | 0x80);
+fn map_wire_err(err: WireError) -> Error {
+    match err {
+        WireError::Invalid(what) => Error::InvalidBinding(what),
+        WireError::Limit(what) => Error::Limit(what),
     }
 }
 
@@ -71,12 +51,24 @@ impl CookedLocale {
         if count > MAX_LOCALE_ENTRIES {
             return Err(Error::Limit("cooked locale entries"));
         }
+        // P2-5: Validate payload bounds BEFORE allocating `key_offsets`/`val_offsets` so a tiny
+        // header bomb cannot trigger multi-megabyte transient allocation. Each entry requires at
+        // least 2 varint length bytes (1 byte key len + 1 byte val len) plus its slab bytes.
+        let payload_len = bytes.len() - COOKED_LOCALE_HEADER;
+        let min_bytes = count
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(keys_len))
+            .and_then(|v| v.checked_add(vals_len))
+            .ok_or(Error::InvalidBinding("cooked locale offset overflow"))?;
+        if min_bytes > payload_len {
+            return Err(Error::InvalidBinding("cooked locale truncated payload"));
+        }
         let mut pos = COOKED_LOCALE_HEADER;
         let mut key_offsets = Vec::with_capacity(count + 1);
         let mut acc_k = 0u32;
         key_offsets.push(0);
         for _ in 0..count {
-            let len = read_varint_u32(bytes, &mut pos)?;
+            let len = read_varint_u32(bytes, &mut pos).map_err(map_wire_err)?;
             acc_k = acc_k
                 .checked_add(len)
                 .filter(|&v| v as usize <= keys_len)
@@ -90,7 +82,7 @@ impl CookedLocale {
         let mut acc_v = 0u32;
         val_offsets.push(0);
         for _ in 0..count {
-            let len = read_varint_u32(bytes, &mut pos)?;
+            let len = read_varint_u32(bytes, &mut pos).map_err(map_wire_err)?;
             acc_v = acc_v
                 .checked_add(len)
                 .filter(|&v| v as usize <= vals_len)
@@ -140,38 +132,7 @@ impl CookedLocale {
 
     /// Encode a sorted `BTreeMap` of lowercased keys -> strings into `GD2LOC\0\x01`.
     pub fn encode(entries: &BTreeMap<String, String>) -> Result<Vec<u8>, Error> {
-        let count = u32::try_from(entries.len())
-            .ok()
-            .filter(|&n| (n as usize) <= MAX_LOCALE_ENTRIES)
-            .ok_or(Error::Limit("cooked locale entries"))?;
-        let keys_len: usize = entries.keys().map(String::len).sum();
-        let vals_len: usize = entries.values().map(String::len).sum();
-        let (Ok(keys_len_u32), Ok(vals_len_u32)) =
-            (u32::try_from(keys_len), u32::try_from(vals_len))
-        else {
-            return Err(Error::Limit("cooked locale payload size"));
-        };
-        let mut out =
-            Vec::with_capacity(COOKED_LOCALE_HEADER + entries.len() * 3 + keys_len + vals_len);
-        out.extend_from_slice(COOKED_LOCALE_MAGIC);
-        out.extend_from_slice(&count.to_le_bytes());
-        out.extend_from_slice(&keys_len_u32.to_le_bytes());
-        out.extend_from_slice(&vals_len_u32.to_le_bytes());
-        for key in entries.keys() {
-            let len = u32::try_from(key.len()).map_err(|_| Error::Limit("cooked locale key"))?;
-            write_varint_u32(len, &mut out);
-        }
-        for val in entries.values() {
-            let len = u32::try_from(val.len()).map_err(|_| Error::Limit("cooked locale val"))?;
-            write_varint_u32(len, &mut out);
-        }
-        for key in entries.keys() {
-            out.extend_from_slice(key.as_bytes());
-        }
-        for val in entries.values() {
-            out.extend_from_slice(val.as_bytes());
-        }
-        Ok(out)
+        encode_cooked_locale(entries).map_err(map_wire_err)
     }
 
     #[inline]
@@ -240,6 +201,9 @@ impl Locale {
             fallback: Some(fallback),
         }
     }
+    /// Precedence: in-memory overrides (`entries`: built-in `DotaOSS_*` strings and runtime
+    /// `Locale::extend` layers) take priority over cooked binary tables (`cooked`, newest first),
+    /// then walk `fallback` locales in order.
     fn lookup(&self, key: &str) -> Option<&str> {
         let mut source = Some(self);
         while let Some(locale) = source {
@@ -967,7 +931,6 @@ impl Ui {
         self.dirty_text.dedup();
         for n in 0..self.dirty_text.len() {
             let i = self.dirty_text[n];
-            self.nodes[i].text_deferred = false;
             let (text, runs) = self
                 .format_label(i)
                 .map_or_else(|| (None, Vec::new()), |(s, r)| (Some(s), r));

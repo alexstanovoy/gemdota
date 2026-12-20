@@ -20,9 +20,11 @@ use gemdota2_ui::{
 };
 pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
 pub use tooltip::{
-    HeroBonusContext, TooltipAuditEntry, ability_specials_from_core, all_tooltip_audit_entries,
-    item_specials_from_core, talent_specials_from_core, upgrade_specials_from_core,
+    HeroBonusContext, ability_specials_from_core, item_specials_from_core,
+    talent_specials_from_core, upgrade_specials_from_core,
 };
+#[cfg(any(test, feature = "snapshot"))]
+pub use tooltip::{TooltipAuditEntry, all_tooltip_audit_entries};
 
 // Ability buttons use 0..N, topbar focus portraits use TOP_FOCUS_BASE + slot,
 // shop products use 1<<16 + item, shop UI controls use 1<<17 + idx,

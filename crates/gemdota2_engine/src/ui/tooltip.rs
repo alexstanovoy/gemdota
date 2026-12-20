@@ -219,7 +219,6 @@ pub(super) fn resolve(
                     index,
                 },
                 rate,
-                art,
             );
         }
         if let Some(index) = hud.debuff_panels().iter().position(|&id| id == cursor) {
@@ -233,7 +232,6 @@ pub(super) fn resolve(
                     index,
                 },
                 rate,
-                art,
             );
         }
         if cursor == hud.gold_panel() {
@@ -946,6 +944,7 @@ pub fn item_specials_from_core(
 /// One tooltip localization token + `dotaoss_core`-derived specials entry used by exhaustive
 /// zero-unresolved-token gates across all heroes, abilities, Scepter/Shard upgrades, talents,
 /// and items.
+#[cfg(any(test, feature = "snapshot"))]
 #[derive(Clone, Debug)]
 pub struct TooltipAuditEntry {
     pub category: &'static str,
@@ -975,6 +974,7 @@ fn ability_has_upgrade(data: &AbilityData, is_scepter: bool) -> bool {
 
 /// Enumerate every registered hero's abilities, active Scepter/Shard upgrade descriptions,
 /// talents, and every non-retired item along with the live `dotaoss_core` specials used at runtime.
+#[cfg(any(test, feature = "snapshot"))]
 pub fn all_tooltip_audit_entries(rate: TickRate) -> Vec<TooltipAuditEntry> {
     let mut out = Vec::new();
     let plain = HeroBonusContext::default();
@@ -1272,12 +1272,7 @@ struct BuffQuery<'a> {
     index: usize,
 }
 
-fn buff_tooltip(
-    ui: &Ui,
-    q: BuffQuery<'_>,
-    rate: TickRate,
-    art: &TooltipArt<'_>,
-) -> Option<hud::Tooltip> {
+fn buff_tooltip(ui: &Ui, q: BuffQuery<'_>, rate: TickRate) -> Option<hud::Tooltip> {
     let effect = visible_effects(q.unit, q.harmful).nth(q.index)?;
     let def = dotaoss_core::effect_def(effect.id)?;
     let caster = effect
@@ -1320,7 +1315,6 @@ fn buff_tooltip(
             specials = ability_specials_from_core(key, &caster_ctx, &[], &[]);
         }
     }
-    let _ = art;
     if let Some(raw_desc) = ui.locale().get(&description) {
         synthesize_modifier_properties(raw_desc, q.unit, caster, effect, level, &mut specials);
     }
@@ -2188,5 +2182,146 @@ mod tests {
         assert_eq!(format_tenths(ticks_to_tenths(15, rate)), "0.5");
         assert_eq!(format_tenths(ticks_to_tenths(450, rate)), "15");
         assert_eq!(format_tenths(ticks_to_tenths(2_700, rate)), "90");
+    }
+
+    #[test]
+    fn tooltip_specials_match_dotaoss_core_values_across_levels_and_bonuses() {
+        let mut checked_abilities = 0usize;
+        let mut checked_plain = 0usize;
+        let mut checked_talented = 0usize;
+        let mut checked_hero_level_bonus = 0usize;
+        let mut checked_scepter_shard = 0usize;
+
+        for hdef in &dotaoss_core::HEROES {
+            let Some(hdata) = hero_data(hdef.id) else {
+                continue;
+            };
+            let plain_ctx = HeroBonusContext::default();
+            let boosted_ctx = HeroBonusContext {
+                hero: Some(hdef.id),
+                hero_level: 18,
+                learned_talents: Talents { bits: u8::MAX },
+                has_scepter: true,
+                has_shard: true,
+                scepter_option: None,
+                shard_option: None,
+            };
+
+            for &ab_key in hdata.abilities.iter() {
+                if ab_key == "generic_hidden" || ab_key.starts_with("special_bonus_") {
+                    continue;
+                }
+                let Some(ab_data) = ability_data(ab_key) else {
+                    continue;
+                };
+                checked_abilities += 1;
+
+                // Plain (no talents/scepter/shard, hero level 0): every value must match
+                // `dotaoss_core::AbilityValue::at(level)` exactly.
+                let plain_specials = ability_specials_from_core(ab_key, &plain_ctx, &[], &[]);
+                for val in ab_data.values {
+                    if val.levels.is_empty() {
+                        continue;
+                    }
+                    let expected_decs: Vec<Dec> =
+                        (0..val.levels.len()).map(|lvl| val.at(lvl)).collect();
+                    let actual_decs = eval_ability_value_decs(val, &plain_ctx);
+                    assert_eq!(
+                        actual_decs, expected_decs,
+                        "plain eval drifted from dotaoss_core::AbilityValue::at for {ab_key}.{}",
+                        val.name
+                    );
+                    if let Some(sp) = plain_specials
+                        .iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(val.name))
+                    {
+                        assert_eq!(
+                            sp.levels,
+                            format_dec_levels(&expected_decs),
+                            "formatted plain tooltip special drifted for {ab_key}.{}",
+                            val.name
+                        );
+                        checked_plain += 1;
+                    }
+                }
+
+                // Boosted (all hero talents + Scepter + Shard + hero_level=18): values without
+                // HeroLevels must match `AbilityValue::talented` exactly; values with HeroLevels
+                // must apply the exact hero-level scaling on top of `talented`.
+                let boosted_specials = ability_specials_from_core(ab_key, &boosted_ctx, &[], &[]);
+                for val in ab_data.values {
+                    if val.bonuses.is_empty() {
+                        continue;
+                    }
+                    let has_hero_levels = val
+                        .bonuses
+                        .iter()
+                        .any(|&(_, b)| matches!(b, Bonus::HeroLevels { every, .. } if every > 0));
+                    let actual_decs = eval_ability_value_decs(val, &boosted_ctx);
+                    if actual_decs.is_empty() {
+                        continue;
+                    }
+                    for (lvl, &got) in actual_decs.iter().enumerate() {
+                        let base = val.talented(lvl, |k| boosted_ctx.holds_bonus(k));
+                        if !has_hero_levels {
+                            assert_eq!(
+                                got, base,
+                                "talented/upgrade eval drifted from dotaoss_core for {ab_key}.{} lvl {lvl}",
+                                val.name
+                            );
+                            checked_talented += 1;
+                        } else {
+                            assert!(
+                                got.0 != base.0
+                                    || val.bonuses.iter().all(|&(_, b)| {
+                                        !matches!(b, Bonus::HeroLevels { add, every } if every > 0 && add.0 != 0 && 18 / every > 0)
+                                    }),
+                                "HeroLevels bonus failed to scale {ab_key}.{} at hero_level=18",
+                                val.name
+                            );
+                            checked_hero_level_bonus += 1;
+                        }
+                    }
+                    if let Some(sp) = boosted_specials
+                        .iter()
+                        .find(|s| s.name.eq_ignore_ascii_case(val.name))
+                    {
+                        assert_eq!(
+                            sp.levels,
+                            format_dec_levels(&actual_decs),
+                            "formatted boosted tooltip special drifted for {ab_key}.{}",
+                            val.name
+                        );
+                    }
+                    if val
+                        .bonuses
+                        .iter()
+                        .any(|&(k, _)| k.starts_with(SCEPTER_BONUS) || k.starts_with(SHARD_BONUS))
+                    {
+                        checked_scepter_shard += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            checked_abilities >= 400,
+            "expected >= 400 hero abilities verified against dotaoss_core, got {checked_abilities}"
+        );
+        assert!(
+            checked_plain >= 2000,
+            "expected >= 2000 plain AbilityValue specials verified, got {checked_plain}"
+        );
+        assert!(
+            checked_talented >= 500,
+            "expected >= 500 talented/scepter/shard AbilityValue evaluations verified, got {checked_talented}"
+        );
+        assert!(
+            checked_hero_level_bonus >= 1,
+            "expected >= 1 HeroLevels scaling bonus verified, got {checked_hero_level_bonus}"
+        );
+        assert!(
+            checked_scepter_shard >= 100,
+            "expected >= 100 scepter/shard bonus specials verified, got {checked_scepter_shard}"
+        );
     }
 }

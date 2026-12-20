@@ -227,7 +227,6 @@ impl Ui {
             inherited_changed: false,
             style_resolved: false,
             children_deferred: false,
-            text_deferred: false,
             inline: self.css.inline(attr("style"))?,
             visible: flag("visible", true),
             children: Vec::with_capacity(count),

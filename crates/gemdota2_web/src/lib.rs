@@ -561,9 +561,11 @@ impl WebClient {
                 };
                 let bulk = if bulk_len > 0 {
                     let bulk_start = (FLAT_HEADER_LEN + meta_len) as u32;
-                    AlignedBuf::from_vec_aligned(
-                        flat_bytes.subarray(bulk_start, total_len as u32).to_vec(),
-                    )?
+                    let mut bulk_mut = gemdota2_assets::AlignedBufMut::zeroed(bulk_len)?;
+                    flat_bytes
+                        .subarray(bulk_start, total_len as u32)
+                        .copy_to(bulk_mut.as_bytes_mut());
+                    bulk_mut.freeze()
                 } else {
                     AlignedBuf::empty()
                 };

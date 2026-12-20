@@ -24,7 +24,7 @@ pub mod world;
 pub use world::World;
 mod wire;
 
-pub use aligned::{AlignedBuf, BulkBytes, BulkSlice, ByteSpan};
+pub use aligned::{AlignedBuf, AlignedBufMut, BulkBytes, BulkSlice, ByteSpan};
 pub use appearance::{
     AnimBindings, Appearance, AttackAnimData, CastAnimData, ModifierTier, Selection,
 };

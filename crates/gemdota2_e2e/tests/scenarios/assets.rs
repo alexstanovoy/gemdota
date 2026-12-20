@@ -1,6 +1,6 @@
 use gemdota2_assets::{
     AssetState, BulkBytes, Identity, Link, Pack, SourceModel, Tier, Writer,
-    pack::bundle::{decode_bundle_wire, pack_decoded_bundle_flat},
+    pack::bundle::decode_bundle_wire_to_flat,
 };
 use gemdota2_engine::api::{AssetEvent, ClientApp, Clock, Duration};
 use gemdota2_feed::Session;
@@ -103,7 +103,7 @@ fn cas_bundle_responses_share_the_verified_manifest_and_publish_only_at_completi
             request.byte_len(),
         ),
     );
-    let decoded = decode_bundle_wire(
+    let flat = decode_bundle_wire_to_flat(
         request.ordinal() as u16,
         Some(request.digest()),
         request.raw_len(),
@@ -111,7 +111,6 @@ fn cas_bundle_responses_share_the_verified_manifest_and_publish_only_at_completi
         wire,
     )
     .unwrap();
-    let flat = pack_decoded_bundle_flat(request.ordinal() as u16, &decoded).unwrap();
     let completion = pack.decode_flat(request, &flat).unwrap();
     let ready = at.after(Duration::from_nanos(37)).unwrap();
     app.push_asset(ready, AssetEvent::Ready(completion))

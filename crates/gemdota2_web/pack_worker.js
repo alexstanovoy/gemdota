@@ -22,8 +22,6 @@ let useOpfsSync = false;
 let cacheApi = null;
 
 const activeControllers = new Map();
-const jobQueue = [];
-let pumpingJobQueue = false;
 const bgPersistQueue = [];
 let bgPersistBytes = 0;
 const bgFlushWaiters = [];
@@ -684,34 +682,6 @@ async function processJob(job) {
     }
 }
 
-function enqueueWorkerJob(job) {
-    jobQueue.push(job);
-    if (pumpingJobQueue) return;
-    pumpingJobQueue = true;
-    (async () => {
-        try {
-            while (jobQueue.length > 0) {
-                const next = jobQueue.shift();
-                if (!next) break;
-                try {
-                    await processJob(next);
-                } catch (err) {
-                    const fatal = isWasmTrap(err);
-                    postFail(next, err, { rejected: !fatal, fatalWorker: fatal });
-                }
-            }
-        } finally {
-            pumpingJobQueue = false;
-            if (jobQueue.length > 0) {
-                const next = jobQueue.shift();
-                if (next) enqueueWorkerJob(next);
-            } else {
-                scheduleBgPersist();
-            }
-        }
-    })();
-}
-
 self.addEventListener("message", event => {
     const msg = event.data;
     if (!msg) return;
@@ -724,15 +694,7 @@ self.addEventListener("message", event => {
     }
     if (msg.type === "cancel") {
         const ctrl = activeControllers.get(msg.job_id);
-        if (ctrl) {
-            ctrl.abort();
-            return;
-        }
-        const idx = jobQueue.findIndex(j => j.job_id === msg.job_id);
-        if (idx >= 0) {
-            const [removed] = jobQueue.splice(idx, 1);
-            postCancelled(removed);
-        }
+        if (ctrl) ctrl.abort();
         return;
     }
     if (msg.type === "gc") {
@@ -750,5 +712,8 @@ self.addEventListener("message", event => {
         scheduleBgPersist();
         return;
     }
-    enqueueWorkerJob(msg);
+    processJob(msg).catch(err => {
+        const fatal = isWasmTrap(err);
+        postFail(msg, err, { rejected: !fatal, fatalWorker: fatal });
+    });
 });

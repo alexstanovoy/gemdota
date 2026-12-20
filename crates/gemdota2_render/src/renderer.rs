@@ -1508,44 +1508,6 @@ impl Renderer {
         }
     }
 
-    /// Append one overlay texture page, reusing an already-cached `RenderDevice` view via
-    /// `(key, meta)` before invoking `make_page` (borrowing zero-copy `Page<'a>` on misses).
-    /// Returns `(page_id, cache_hit)`.
-    pub fn add_overlay_page_cached_lazy<'a>(
-        &mut self,
-        key: Option<ResidencyKey>,
-        meta: Option<crate::TexturePageMeta>,
-        make_page: impl FnOnce() -> Page<'a>,
-    ) -> Result<(OverlayPageId, bool), Error> {
-        if let (Some(k), Some(m)) = (key, meta)
-            && let Some((view, bytes)) = self
-                .render_device
-                .cached_overlay_texture(k, m.format, m.size, m.layers, m.mips)
-        {
-            if self.state.paint.is_none() {
-                return Err(Error::Invalid("no overlay"));
-            }
-            if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
-                return Err(Error::Limit("GPU payload"));
-            }
-            let paint = self
-                .state
-                .paint
-                .as_mut()
-                .expect("validated overlay present");
-            let id = paint.add_cached_page_view(m, bytes, view);
-            let shared = paint.page_entry(id.get() as usize);
-            if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-                underlay.add_shared_page_view(sheet, view);
-            }
-            self.resident_bytes = self.resident_bytes.saturating_add(bytes);
-            return Ok((id, true));
-        }
-        let page = make_page();
-        let id = self.add_overlay_page_cached(key, &page)?;
-        Ok((id, false))
-    }
-
     /// Sparsely populate static overlay page slot `index` on demand, reusing `RenderDevice`'s
     /// immutable overlay cache before invoking `make_page`. Returns `cache_hit`.
     pub fn set_overlay_page_cached_lazy<'a>(
@@ -1643,80 +1605,6 @@ impl Renderer {
         }
         self.resident_bytes = self.resident_bytes.saturating_sub(prev);
         Ok(())
-    }
-
-    /// True if `key` is already cached for `(meta)` in `RenderDevice`'s immutable overlay cache.
-    #[must_use]
-    pub fn has_cached_overlay_page(&self, key: ResidencyKey, meta: crate::TexturePageMeta) -> bool {
-        self.render_device
-            .cached_overlay_texture(key, meta.format, meta.size, meta.layers, meta.mips)
-            .is_some()
-    }
-
-    /// Incrementally append one overlay texture page without rebuilding the GPU scene.
-    pub fn add_overlay_page(&mut self, page: &Page<'_>) -> Result<OverlayPageId, Error> {
-        self.add_overlay_page_cached(None, page)
-    }
-
-    /// Incrementally append one overlay texture page, sharing immutable GPU texture
-    /// residency through `RenderDevice` when `key` is provided.
-    pub fn add_overlay_page_cached(
-        &mut self,
-        key: Option<ResidencyKey>,
-        page: &Page<'_>,
-    ) -> Result<OverlayPageId, Error> {
-        let next_id = {
-            let paint = self
-                .state
-                .paint
-                .as_ref()
-                .ok_or(Error::Invalid("no overlay"))?;
-            OverlayPageId::new(paint.page_count() as u32)
-        };
-        let limits = Limits::portable();
-        texture::validate_overlay_page(page, next_id, &self.device, &limits)?;
-        let bytes = page.data.len() as u64;
-        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
-            return Err(Error::Limit("GPU payload"));
-        }
-        let paint = self
-            .state
-            .paint
-            .as_mut()
-            .expect("validated overlay present");
-        let id = paint.add_page(&self.render_device, key, page);
-        let shared = paint.page_entry(id.get() as usize);
-        if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-            underlay.add_shared_page_view(sheet, view);
-        }
-        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
-        Ok(id)
-    }
-
-    /// Append a shared 1×1 transparent placeholder overlay page without charging extra GPU budget,
-    /// preserving `OverlayPageId` alignment when a real overlay texture exceeds `max_bytes`.
-    pub fn add_overlay_page_placeholder(&mut self) -> Result<OverlayPageId, Error> {
-        let dummy = [0u8; 4];
-        let page = Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: crate::PageFormat::Rgba8UnormSrgb,
-            data: &dummy,
-        };
-        let key = Some(ResidencyKey::from_bytes(b"render.overlay.placeholder"));
-        let paint = self
-            .state
-            .paint
-            .as_mut()
-            .ok_or(Error::Invalid("no overlay"))?;
-        let id = paint.add_page(&self.render_device, key, &page);
-        let shared = paint.page_entry(id.get() as usize);
-        if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
-            underlay.add_shared_page_view(sheet, view);
-        }
-        Ok(id)
     }
 
     /// Publish a UI-only cut without collecting borrowed deltas. Mixed

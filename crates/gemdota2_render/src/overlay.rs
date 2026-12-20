@@ -410,33 +410,6 @@ impl Paint {
         self.push_page_view(sheet, 0, view)
     }
 
-    pub fn add_cached_page_view(
-        &mut self,
-        meta: crate::TexturePageMeta,
-        bytes: u64,
-        view: wgpu::TextureView,
-    ) -> OverlayPageId {
-        let sheet = Sheet {
-            scale: std::array::from_fn(|i| meta.display[i] as f32 / meta.size[i] as f32),
-            layers: meta.layers,
-        };
-        self.push_page_view(sheet, bytes, view)
-    }
-
-    pub fn add_page(
-        &mut self,
-        rd: &RenderDevice,
-        key: Option<ResidencyKey>,
-        page: &crate::Page<'_>,
-    ) -> OverlayPageId {
-        let view = rd.upload_cached_overlay_page(key, page, false);
-        let sheet = Sheet {
-            scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
-            layers: page.layers,
-        };
-        self.push_page_view(sheet, page.data.len() as u64, view)
-    }
-
     /// Place or replace a static overlay page at an exact sparse `index`, extending intermediate
     /// untouched slots with lightweight atlas placeholders and deferring bind-group creation until
     /// a drawn run actually references that chunk/mask. Returns previous GPU bytes held at `index`.

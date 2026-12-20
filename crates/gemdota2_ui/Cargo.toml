@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 gemdota2_gpu_types.workspace = true
+gemdota2_wire.workspace = true
 heatel = { workspace = true, features = ["kv", "panorama"] }
 harfrust = { workspace = true, features = ["std"] }
 read-fonts = { workspace = true, features = ["std"] }
