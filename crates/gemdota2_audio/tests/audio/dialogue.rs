@@ -403,3 +403,97 @@ fn an_unready_interrupt_cannot_steal_an_audible_line_or_bypass_order_privacy() {
                 && matches!(cmd.action,Action::Stop{id,reason:End::Interrupted,..} if id==playing))
     );
 }
+
+/// The line an objective announcement selects for `viewer`, or `None` when stock stays silent.
+fn announced(viewer: Option<Side>, announcement: Announcement) -> Option<String> {
+    let (_, bank, book, _) = fixture(
+        "scripts/talker/response_rules_announcer.vrr",
+        "soundevents/voscripts/game_sounds_vo_announcer.vsndevts",
+    );
+    let mut e = AudioEngine::new(
+        bank.clone(),
+        Epoch::default(),
+        viewer.map_or(Perspective::Spectator, |side| Perspective::Player {
+            seat: 1,
+            team: u16::from(side == Side::Dire),
+        }),
+        Seed {
+            match_id: 99,
+            perspective: 1,
+        },
+        Sample(0),
+        AudioTime::default(),
+    );
+    let id = e.register_book(book).unwrap();
+    e.announce(request(0, 1), id, viewer, announcement)
+        .unwrap()?;
+    let event = e.pending_events().next().expect("announced line is queued");
+    Some(bank.name(event).to_owned())
+}
+
+fn attacked(team: Side, building: Building, lane: Option<Lane>) -> Announcement {
+    Announcement::Structure {
+        team,
+        building,
+        lane,
+        denied: None,
+        destroyed: false,
+    }
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn an_attacked_structure_is_announced_to_its_own_side_and_named_by_team_to_spectators() {
+    let tower = attacked(Side::Radiant, Building::Tower, Some(Lane::Top));
+    assert_eq!(
+        announced(Some(Side::Radiant), tower).as_deref(),
+        Some("announcer_announcer_twr_attack_yr_top")
+    );
+    assert_eq!(announced(Some(Side::Dire), tower), None);
+    assert_eq!(
+        announced(None, tower).as_deref(),
+        Some("announcer_announcer_twr_attack_rad_top")
+    );
+    let barracks = attacked(Side::Dire, Building::Barracks, Some(Lane::Bottom));
+    assert_eq!(
+        announced(Some(Side::Dire), barracks).as_deref(),
+        Some("announcer_announcer_rax_attack_yr_bot")
+    );
+    assert_eq!(announced(Some(Side::Radiant), barracks), None);
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn an_attacked_ancient_glyph_scan_and_draft_clock_select_their_stock_lines() {
+    let fort = attacked(Side::Dire, Building::Fort, None);
+    assert_eq!(
+        announced(Some(Side::Dire), fort).as_deref(),
+        Some("announcer_announcer_anc_attack_yr")
+    );
+    assert_eq!(announced(Some(Side::Radiant), fort), None);
+    assert_eq!(
+        announced(None, fort).as_deref(),
+        Some("announcer_announcer_anc_attack_dire")
+    );
+    assert_eq!(
+        announced(Some(Side::Dire), Announcement::Glyph(Side::Radiant)).as_deref(),
+        Some("announcer_announcer_fort_rad")
+    );
+    // Stock tells a scan to spectators alone, so a player learns nothing about the enemy's.
+    assert_eq!(
+        announced(None, Announcement::Scan(Side::Dire)).as_deref(),
+        Some("announcer_announcer_scan_dire_01")
+    );
+    assert_eq!(
+        announced(Some(Side::Radiant), Announcement::Scan(Side::Dire)),
+        None
+    );
+    assert_eq!(
+        announced(Some(Side::Radiant), Announcement::PickTime(10)).as_deref(),
+        Some("announcer_announcer_count_pick_10")
+    );
+    assert_eq!(
+        announced(Some(Side::Radiant), Announcement::PickTime(7)),
+        None
+    );
+}

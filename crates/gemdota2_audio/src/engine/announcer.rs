@@ -135,6 +135,8 @@ pub enum Building {
     Tower,
     Barracks,
     Shrine,
+    /// The Ancient. Its fall is told as [`Announcement::Winner`].
+    Fort,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -159,6 +161,13 @@ pub enum Announcement {
     CourierLost(Side),
     RoshanKilled(Side),
     Winner(Side),
+    Glyph(Side),
+    Scan(Side),
+    /// The draft opens under this `DOTA_GAMEMODE` number.
+    GameMode(u8),
+    SelectHero,
+    /// Whole seconds left to pick.
+    PickTime(u16),
 }
 impl Announcement {
     fn facts(self, viewer: Option<Side>) -> Vec<(&'static str, String)> {
@@ -195,6 +204,20 @@ impl Announcement {
                 }
                 "hero_kill".into()
             }
+            Self::GameMode(mode) => {
+                out.push(("announce_gamemode", mode.to_string()));
+                return out;
+            }
+            Self::SelectHero => {
+                out.push(("line", "announcer_announcer_now_select".into()));
+                return out;
+            }
+            Self::PickTime(seconds) => {
+                out.push(("line", format!("announcer_announcer_count_pick_{seconds}")));
+                return out;
+            }
+            Self::Glyph(team) => format!("glyph_used_{}", team.label()),
+            Self::Scan(team) => format!("{}_scan", team.label()),
             Self::CourierLost(team) => format!("courier_lost_{}", team.label()),
             Self::RoshanKilled(team) => format!("roshan_killed_{}", team.label()),
             Self::MegaCreeps(team) => match viewer {
@@ -223,17 +246,23 @@ impl Announcement {
                 if let Some(deny) = denied {
                     out.push(("deny", u8::from(deny).to_string()));
                 }
-                let prefix = match viewer {
-                    None => format!("{}_", team.label()),
-                    Some(v) if v == team => String::new(),
-                    Some(_) => "enemy_".into(),
-                };
                 let noun = match building {
                     Building::Tower => "tower",
                     Building::Barracks => "barracks",
                     Building::Shrine => "shrine",
+                    Building::Fort => "fort",
                 };
-                let action = if destroyed { "killed" } else { "under_attack" };
+                // An attack names its side in a separate fact, a fall in the event itself.
+                let prefix = match viewer {
+                    Some(v) if v == team => String::new(),
+                    Some(_) => "enemy_".into(),
+                    None if destroyed => format!("{}_", team.label()),
+                    None => String::new(),
+                };
+                if !destroyed {
+                    out.push(("team_attacked", team.label().into()));
+                }
+                let action = if destroyed { "killed" } else { "attacked" };
                 format!("{prefix}{noun}_{action}")
             }
         };
