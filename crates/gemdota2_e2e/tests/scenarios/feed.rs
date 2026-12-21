@@ -111,11 +111,11 @@ fn invalid_opening_never_publishes_a_match() {
     let at = Clock::new(Manual::default()).now().unwrap();
     app.push_server(
         at,
-        ServerMsg::Spectate(dotaoss_proto::FullRecord::new(
+        ServerMsg::Spectate(Box::new(dotaoss_proto::FullRecord::new(
             dotaoss_proto::Tick::new(1),
             dotaoss_proto::WorldView::default(),
             vec![],
-        )),
+        ))),
     )
     .unwrap();
     expect(
@@ -699,9 +699,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                     ready: false,
                 }],
                 same_heroes: true,
-                pick: PickPhase::Selecting {
+                pick: Box::new(PickPhase::Selecting {
                     left: dotaoss_proto::GameSpan::from_millis(30_000),
-                },
+                }),
                 heroes: vec![HeroId::AXE, HeroId::PUDGE],
             },
         )
@@ -836,9 +836,9 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
             ServerMsg::LobbyState {
                 slots: vec![],
                 same_heroes: true,
-                pick: PickPhase::Selecting {
+                pick: Box::new(PickPhase::Selecting {
                     left: dotaoss_proto::GameSpan::from_millis(30_000),
-                },
+                }),
                 heroes: vec![HeroId::AXE],
             },
         )

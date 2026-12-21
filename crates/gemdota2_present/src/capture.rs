@@ -1421,7 +1421,7 @@ fn prepare_capture_scene_cpu(
             }
             let pool: Vec<_> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
             let pick = if *captains_mode {
-                PickPhase::CaptainsMode(CaptainsModeState {
+                PickPhase::CaptainsMode(Box::new(CaptainsModeState {
                     phase: CaptainsModePhase::Ban {
                         index: 0,
                         team: Team::Radiant,
@@ -1435,7 +1435,7 @@ fn prepare_capture_scene_cpu(
                     phase_left: dotaoss_proto::GameSpan::from_millis(30_000),
                     radiant_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
                     dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
-                })
+                }))
             } else {
                 PickPhase::Selecting {
                     left: dotaoss_proto::GameSpan::from_millis(28_000),
@@ -1447,7 +1447,7 @@ fn prepare_capture_scene_cpu(
                 ServerMsg::LobbyState {
                     slots,
                     same_heroes: false,
-                    pick,
+                    pick: Box::new(pick),
                     heroes: pool,
                 },
             )?;

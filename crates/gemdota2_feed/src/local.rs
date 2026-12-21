@@ -273,7 +273,7 @@ impl LocalSession {
                         self.pending_orders.push(OutgoingOrder {
                             seq: *seq,
                             unit: *unit,
-                            order: *order,
+                            order: order.clone(),
                             seen: seen.unwrap_or(Tick::ZERO),
                             queue: *queue,
                         });
@@ -307,7 +307,7 @@ impl LocalSession {
                         Vec::new(),
                         Vec::new(),
                     );
-                    app.push_server(at, ServerMsg::Tick(pause_record))?;
+                    app.push_server(at, ServerMsg::Tick(Box::new(pause_record)))?;
                     app.advance_to(at, &mut *on_tick)?;
                 }
             } else if self.local.machine().pause().is_some() {

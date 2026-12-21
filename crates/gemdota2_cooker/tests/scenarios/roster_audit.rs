@@ -163,8 +163,8 @@ fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_ico
         core_units_checked += 1;
     }
     assert_eq!(
-        core_units_checked, 328,
-        "expected 328 core unit templates verified"
+        core_units_checked, 335,
+        "expected 335 core unit templates verified"
     );
     println!(
         "128-hero & core unit audit OK: 128 heroes, {total_wearables} wearables (max_hero_bones={max_hero_bones}, max_wearable_bones={max_wearable_bones}), {core_units_checked} core unit templates (max_unit_bones={max_unit_bones})"

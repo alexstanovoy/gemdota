@@ -12,7 +12,7 @@ use super::{
     world::{read_map_overview, resolve_map_frame},
 };
 use crate::{Error, Result};
-use dotaoss_proto::{AbilityId, FullRecord, MapId, ReplayRecord, ServerMsg, SideRecord};
+use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
@@ -162,7 +162,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
             let ReplayRecord::Msg(msg) = record else {
                 continue;
             };
-            match msg {
+            let view = match &msg {
                 ServerMsg::MatchStart { info } => {
                     map = Some(MapChoice::from_map_id(info.map));
                     for pick in &info.picks {
@@ -171,46 +171,48 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                             collect_hero_abilities(def.key, &mut abilities);
                         }
                     }
+                    None
                 }
-                ServerMsg::Spectate(FullRecord { view, .. })
-                | ServerMsg::Tick(SideRecord { view, .. }) => {
-                    ticks = ticks.max(view.tick.index());
-                    for unit in &view.units {
-                        if let Some(key) = unit.template.and_then(|t| t.key()) {
-                            templates.insert(key.to_owned());
+                ServerMsg::Spectate(rec) => Some(&rec.view),
+                ServerMsg::Tick(rec) => Some(&rec.view),
+                _ => None,
+            };
+            if let Some(view) = view {
+                ticks = ticks.max(view.tick.index());
+                for unit in &view.units {
+                    if let Some(key) = unit.template.and_then(|t| t.key()) {
+                        templates.insert(key.to_owned());
+                    }
+                    if let Some(hero) = unit.hero
+                        && let Some(def) = dotaoss_core::hero_def(hero)
+                    {
+                        heroes.insert(def.key.to_owned());
+                    }
+                    for ab in &unit.abilities {
+                        if let Some(def) = dotaoss_core::ability_def(ab.id) {
+                            abilities.insert(def.key.to_owned());
                         }
-                        if let Some(hero) = unit.hero
-                            && let Some(def) = dotaoss_core::hero_def(hero)
-                        {
-                            heroes.insert(def.key.to_owned());
+                    }
+                    for item in unit.items.iter().flatten().chain(&unit.town_portal) {
+                        if let Some(def) = dotaoss_core::item_def(item.id) {
+                            items.insert(def.key.to_owned());
                         }
-                        for ab in &unit.abilities {
-                            if let Some(def) = dotaoss_core::ability_def(ab.id) {
-                                abilities.insert(def.key.to_owned());
-                            }
-                        }
-                        for item in unit.items.iter().flatten().chain(&unit.town_portal) {
+                    }
+                    if let Some(neutral) = &unit.neutral
+                        && let Some(def) = dotaoss_core::item_def(neutral.artifact)
+                    {
+                        items.insert(def.key.to_owned());
+                    }
+                }
+                for player in &view.players {
+                    if let Some(stash) = &player.stash {
+                        for item in stash.iter().flatten() {
                             if let Some(def) = dotaoss_core::item_def(item.id) {
                                 items.insert(def.key.to_owned());
                             }
                         }
-                        if let Some(neutral) = &unit.neutral
-                            && let Some(def) = dotaoss_core::item_def(neutral.artifact)
-                        {
-                            items.insert(def.key.to_owned());
-                        }
-                    }
-                    for player in &view.players {
-                        if let Some(stash) = &player.stash {
-                            for item in stash.iter().flatten() {
-                                if let Some(def) = dotaoss_core::item_def(item.id) {
-                                    items.insert(def.key.to_owned());
-                                }
-                            }
-                        }
                     }
                 }
-                _ => {}
             }
         }
         if player.finished() {

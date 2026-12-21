@@ -1083,7 +1083,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     clock.port_mut().nanos = 1_000_000_000;
     let t0 = clock.now().unwrap();
     // 1. CaptainPick -> BecomeCaptain emits Input::Draft(DraftAction::SetCaptain(SlotId(0))).
-    let cm_cap = PickPhase::CaptainsMode(CaptainsModeState {
+    let cm_cap = PickPhase::CaptainsMode(Box::new(CaptainsModeState {
         phase: CaptainsModePhase::CaptainPick,
         first_pick: Team::Radiant,
         radiant_captain: None,
@@ -1094,7 +1094,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         phase_left: dotaoss_proto::GameSpan::from_millis(20_000),
         radiant_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
         dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
-    });
+    }));
     let lobby_cap = LobbyView {
         same_heroes: false,
         slot: Some(SlotId(0)),
@@ -1124,7 +1124,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     );
 
     // 2. Ban turn -> inspect Axe + click CaptainsModeBanButton emits Input::Draft(CmBan(AXE)).
-    let cm_ban = PickPhase::CaptainsMode(CaptainsModeState {
+    let cm_ban = PickPhase::CaptainsMode(Box::new(CaptainsModeState {
         phase: CaptainsModePhase::Ban {
             index: 0,
             team: Team::Radiant,
@@ -1138,7 +1138,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         phase_left: dotaoss_proto::GameSpan::from_millis(25_000),
         radiant_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
         dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
-    });
+    }));
     let lobby_ban = LobbyView {
         same_heroes: false,
         slot: Some(SlotId(0)),
@@ -1173,7 +1173,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     );
 
     // 3. Pick turn -> inspect Pudge + click CaptainsModeSelectButton emits Input::Draft(CmPick(PUDGE)).
-    let cm_pick = PickPhase::CaptainsMode(CaptainsModeState {
+    let cm_pick = PickPhase::CaptainsMode(Box::new(CaptainsModeState {
         phase: CaptainsModePhase::Pick {
             index: 0,
             team: Team::Radiant,
@@ -1187,7 +1187,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         phase_left: dotaoss_proto::GameSpan::from_millis(25_000),
         radiant_reserve: dotaoss_proto::GameSpan::from_millis(120_000),
         dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
-    });
+    }));
     let lobby_pick = LobbyView {
         same_heroes: false,
         slot: Some(SlotId(0)),
@@ -1222,7 +1222,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     );
 
     // 4. HeroAssign -> local team drafted pool allows LockIn(PUDGE) and rejects un-drafted SVEN.
-    let cm_assign = PickPhase::CaptainsMode(CaptainsModeState {
+    let cm_assign = PickPhase::CaptainsMode(Box::new(CaptainsModeState {
         phase: CaptainsModePhase::HeroAssign,
         first_pick: Team::Radiant,
         radiant_captain: Some(SlotId(0)),
@@ -1233,7 +1233,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         phase_left: dotaoss_proto::GameSpan::from_millis(15_000),
         radiant_reserve: dotaoss_proto::GameSpan::from_millis(110_000),
         dire_reserve: dotaoss_proto::GameSpan::from_millis(130_000),
-    });
+    }));
     let lobby_assign = LobbyView {
         same_heroes: false,
         slot: Some(SlotId(0)),
@@ -1372,7 +1372,7 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
                     },
                 ],
                 same_heroes: false,
-                pick: PickPhase::Waiting,
+                pick: Box::new(PickPhase::Waiting),
                 heroes: vec![HeroId::AXE, HeroId::PUDGE],
             },
         )

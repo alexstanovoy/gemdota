@@ -77,7 +77,9 @@ impl Action {
             Self::Scan(at) => Order::Scan { at },
             Self::Buyback => Order::Buyback,
             #[cfg(feature = "snapshot")]
-            Self::Setup(cheat) => Order::Cheat { cheat },
+            Self::Setup(cheat) => Order::Cheat {
+                cheat: alloc::boxed::Box::new(cheat),
+            },
             Self::Move(pos) => Order::Move {
                 target: Target::Pos(pos),
             },
@@ -145,7 +147,10 @@ impl RoutedOrder {
     pub fn queued(&self) -> bool {
         self.queued
     }
-    pub fn order(&self) -> Order {
+    pub fn order(&self) -> &Order {
+        &self.order
+    }
+    pub fn into_order(self) -> Order {
         self.order
     }
 }

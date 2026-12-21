@@ -157,7 +157,10 @@ pub fn ingest_tick(
     on_tick: impl FnMut(TickContext<'_>),
 ) -> Result<(), AppError<SyntheticFault>> {
     let tick = view.tick;
-    app.push_server(at, ServerMsg::Spectate(FullRecord::new(tick, view, events)))?;
+    app.push_server(
+        at,
+        ServerMsg::Spectate(Box::new(FullRecord::new(tick, view, events))),
+    )?;
     app.advance_to(at, on_tick)
 }
 
@@ -215,7 +218,7 @@ impl SessionPort for SyntheticSession {
             } => {
                 self.seats = slots;
                 self.same_heroes = same_heroes;
-                self.pick = pick;
+                self.pick = *pick;
                 self.heroes = heroes;
                 Ok(Update::Lobby)
             }
@@ -285,9 +288,9 @@ impl SessionPort for SyntheticSession {
         let outgoing = OutgoingOrder {
             seq,
             unit: order.unit(),
-            order: order.order(),
             seen: Tick::new(order.seen()),
             queue: order.queued(),
+            order: order.into_order(),
         };
         if let Err(err) = enqueue(outgoing) {
             return Ok(Err(err));
