@@ -2462,7 +2462,26 @@ impl Resources for PackParticleResources<'_> {
             AssetState::Missing(_) => return Err(format!("particle missing {path}")),
         };
         let resource = heatel::Resource::parse(&src.bytes).map_err(|e| e.to_string())?;
-        Decoded::read(&resource).map_err(|e| e.to_string())
+        let mut decoded = Decoded::read(&resource).map_err(|e| e.to_string())?;
+        if let Some(snap_path) = decoded.system.snapshot_file.clone()
+            && let Ok(snap_link) =
+                Link::<gemdota2_assets::SourceSnapshot>::source_snapshot(&snap_path)
+            && let Some(snap_key) = self.pack.key(snap_link)
+        {
+            match self.assets.get(snap_key) {
+                AssetState::Ready(snap_src) => {
+                    if let Ok(snap_res) = heatel::Resource::parse(&snap_src.bytes) {
+                        decoded.system.snapshot = heatel::particle::Snapshot::read(&snap_res).ok();
+                    }
+                }
+                AssetState::Pending => {
+                    self.saw_pending.set(true);
+                    return Err(format!("snapshot pending {snap_path}"));
+                }
+                AssetState::Missing(_) => {}
+            }
+        }
+        Ok(decoded)
     }
 
     fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId> {
@@ -2551,6 +2570,12 @@ pub fn compile_particle_set(
         AssetState::Pending => return (None, true),
         AssetState::Missing(_) => return (None, false),
     };
+    if set.snapshots.iter().any(|&snap_link| {
+        pack.key(snap_link)
+            .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+    }) {
+        return (None, true);
+    }
     if set.textures.iter().any(|&tex_link| {
         pack.key(tex_link)
             .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))

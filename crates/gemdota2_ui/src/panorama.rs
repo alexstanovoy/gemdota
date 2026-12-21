@@ -18,6 +18,8 @@ const MAX_GRADIENTS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PanoramaError {
+    #[error("panorama glyph atlas full")]
+    GlyphAtlasFull,
     #[error("panorama limit exceeded: {0}")]
     Limit(&'static str),
     #[error("invalid panorama state: {0}")]
@@ -172,6 +174,14 @@ fn resolve_active_clip(
     active
 }
 
+/// Shelf-packed R8 glyph atlas occupancy snapshot for one `Panorama` surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlyphAtlasStats {
+    pub side: u32,
+    pub used_rows: u32,
+    pub glyph_count: usize,
+}
+
 pub struct Panorama {
     document: DocumentId,
     fonts: Arc<Fonts>,
@@ -209,6 +219,20 @@ impl Panorama {
             had_blur_fallback: false,
             baseline: true,
         })
+    }
+
+    #[must_use]
+    pub fn atlas_side(&self) -> u32 {
+        self.side
+    }
+
+    #[must_use]
+    pub fn glyph_atlas_stats(&self) -> GlyphAtlasStats {
+        GlyphAtlasStats {
+            side: self.side,
+            used_rows: self.bottom,
+            glyph_count: self.glyphs.len(),
+        }
     }
 
     /// Call once per publication, immediately after `draw_list` or `refresh`.
@@ -841,7 +865,7 @@ impl Panorama {
         }
         let [x, y] = self.cursor;
         if y + h >= self.side {
-            return Err(PanoramaError::Limit("glyph atlas full"));
+            return Err(PanoramaError::GlyphAtlasFull);
         }
         self.bottom = self.bottom.max(y + h);
         self.cursor[0] += w + 1;

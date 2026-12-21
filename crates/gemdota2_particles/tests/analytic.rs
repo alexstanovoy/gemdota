@@ -190,6 +190,40 @@ fn radius_and_color_use_the_declared_easing_curve() {
 }
 
 #[test]
+fn chained_interpolate_radius_skips_later_windows_until_their_start_time() {
+    let mut f = fixture();
+    f.0.emitters.push(burst(1., 0.));
+    f.0.constants.radius = 10.;
+    f.0.operators
+        .push(stage(source::Operator::InterpolateRadius {
+            time: [0., 0.5],
+            start_scale: Literal(0.),
+            end_scale: Literal(1.),
+            ease: false,
+            bias: 0.5,
+        }));
+    f.0.operators
+        .push(stage(source::Operator::InterpolateRadius {
+            time: [0.5, 1.],
+            start_scale: Literal(1.),
+            end_scale: Literal(0.),
+            ease: false,
+            bias: 0.5,
+        }));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(250_000), &points)
+        .unwrap();
+    assert!((sim.root().particles().radius()[0] - 5.0).abs() < 1e-4);
+    sim.advance(GameTime::from_micros(500_000), &points)
+        .unwrap();
+    assert!((sim.root().particles().radius()[0] - 10.0).abs() < 1e-4);
+    sim.advance(GameTime::from_micros(750_000), &points)
+        .unwrap();
+    assert!((sim.root().particles().radius()[0] - 5.0).abs() < 1e-4);
+}
+
+#[test]
 fn interleaved_emitters_reserve_in_birth_order_and_keep_independent_draws() {
     let mut f = fixture();
     f.0.emitters = vec![continuous(2.), burst(1., 0.25)];

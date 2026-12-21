@@ -90,9 +90,9 @@
         linear,
         0% 0%,
         100% 100%,
-        from(#071018dc),
-        color-stop(0.5, #0a11195c),
-        to(#0d121bef)
+        from(#070e15e8),
+        color-stop(0.52, #0a11197a),
+        to(#0d121bf2)
     );
 }
 .QueueContent {

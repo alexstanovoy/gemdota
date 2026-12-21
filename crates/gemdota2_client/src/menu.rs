@@ -1589,6 +1589,40 @@ impl MenuStage {
         }
     }
 
+    #[must_use]
+    pub fn surface_glyph_atlas_side(&self, which: MenuSurfaceKind) -> Option<u32> {
+        match which {
+            MenuSurfaceKind::Dashboard => {
+                self.dashboard.as_ref().map(|(_, s)| s.glyph_atlas_side())
+            }
+            MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| s.glyph_atlas_side()),
+            MenuSurfaceKind::Selection => {
+                self.selection.as_ref().map(|(_, s)| s.glyph_atlas_side())
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn surface_glyph_atlas_stats(
+        &self,
+        which: MenuSurfaceKind,
+    ) -> Option<(gemdota2_engine::api::GlyphAtlasStats, u64)> {
+        match which {
+            MenuSurfaceKind::Dashboard => self
+                .dashboard
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            MenuSurfaceKind::Settings => self
+                .settings
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            MenuSurfaceKind::Selection => self
+                .selection
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+        }
+    }
+
     pub fn publication(&self, phase: Phase) -> Option<&Publication> {
         if self.settings_open() {
             return self.settings.as_ref().map(|(_, s)| &s.publication);

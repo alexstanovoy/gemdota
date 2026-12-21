@@ -177,6 +177,8 @@ pub(crate) struct GpuScene {
     has_underlay: bool,
     overlay_page_generation: u64,
     overlay_atlas_generation: u64,
+    overlay_glyph_side: u32,
+    underlay_glyph_side: u32,
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
     uploaded_overlay_slots: BTreeSet<usize>,
@@ -1109,6 +1111,11 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn active_glyph_atlas_stats(&self) -> Option<(gemdota2_engine::api::GlyphAtlasStats, u64)> {
+        self.client.active_glyph_atlas_stats()
+    }
+
+    #[must_use]
     pub fn rejoin_key(&self) -> Option<dotaoss_proto::SeatKey> {
         self.client.rejoin_key()
     }
@@ -1711,7 +1718,14 @@ impl Presenter {
             .then(|| self.client.active_publication(prepared.phase))
             .flatten();
         let atlas_gen = self.client.overlay_atlas_generation();
-        if scene.has_overlay && scene.overlay_atlas_generation != atlas_gen {
+        let desired_glyph_side = self.client.overlay_glyph_atlas_side();
+        if scene.has_overlay && scene.overlay_glyph_side != desired_glyph_side {
+            scene
+                .renderer
+                .resize_overlay_glyph_atlas(desired_glyph_side)?;
+            scene.overlay_glyph_side = desired_glyph_side;
+            scene.overlay_atlas_generation = atlas_gen;
+        } else if scene.has_overlay && scene.overlay_atlas_generation != atlas_gen {
             debug_assert!(
                 prepared.overlay_atlas_fresh_baseline
                     && ui_pub.is_some_and(|p| p
@@ -1733,6 +1747,13 @@ impl Presenter {
                     renderer.apply(batch)
                 })?;
         if scene.has_underlay {
+            let desired_underlay_side = self.client.world_overlay_glyph_atlas_side();
+            if scene.underlay_glyph_side != desired_underlay_side {
+                scene
+                    .renderer
+                    .resize_underlay_glyph_atlas(desired_underlay_side)?;
+                scene.underlay_glyph_side = desired_underlay_side;
+            }
             if prepared.world_overlay_ready
                 && let Some(pub_ref) = self.client.world_overlay_publication()
             {
@@ -2626,6 +2647,8 @@ impl GpuScene {
             has_underlay: false,
             overlay_page_generation: 0,
             overlay_atlas_generation: 0,
+            overlay_glyph_side: 0,
+            underlay_glyph_side: 0,
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
             uploaded_overlay_slots: BTreeSet::new(),
@@ -2742,10 +2765,8 @@ impl GpuScene {
     /// Enable primary overlay and world-bar underlay surfaces once mounted (T3).
     fn ensure_overlay_surfaces(&mut self, client: &Client) -> Result<bool, PresentError> {
         let mut enabled = false;
-        if (client.has_overlay() && !self.has_overlay)
-            || (client.has_world_overlay() && !self.has_underlay)
-        {
-            let glyph_side = gemdota2_client::hud::GLYPH_ATLAS_SIDE;
+        if client.has_overlay() && !self.has_overlay {
+            let glyph_side = client.overlay_glyph_atlas_side();
             let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
             let glyph_atlas = Page {
                 size: [glyph_side; 2],
@@ -2755,20 +2776,30 @@ impl GpuScene {
                 format: PageFormat::R8Unorm,
                 data: &glyph_bytes,
             };
-            if client.has_overlay() && !self.has_overlay {
-                self.renderer
-                    .ensure_overlay(&glyph_atlas, gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY)?;
-                self.has_overlay = true;
-                self.uploaded_overlay_slots.clear();
-                self.overlay_page_generation = client.overlay_page_generation();
-                self.overlay_atlas_generation = client.overlay_atlas_generation();
-                enabled = true;
-            }
-            if client.has_world_overlay() && !self.has_underlay {
-                self.renderer.ensure_underlay(&glyph_atlas, 4096)?;
-                self.has_underlay = true;
-                enabled = true;
-            }
+            self.renderer
+                .ensure_overlay(&glyph_atlas, gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY)?;
+            self.has_overlay = true;
+            self.overlay_glyph_side = glyph_side;
+            self.uploaded_overlay_slots.clear();
+            self.overlay_page_generation = client.overlay_page_generation();
+            self.overlay_atlas_generation = client.overlay_atlas_generation();
+            enabled = true;
+        }
+        if client.has_world_overlay() && !self.has_underlay {
+            let glyph_side = client.world_overlay_glyph_atlas_side();
+            let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
+            let glyph_atlas = Page {
+                size: [glyph_side; 2],
+                display: [glyph_side; 2],
+                layers: 1,
+                mips: 1,
+                format: PageFormat::R8Unorm,
+                data: &glyph_bytes,
+            };
+            self.renderer.ensure_underlay(&glyph_atlas, 4096)?;
+            self.has_underlay = true;
+            self.underlay_glyph_side = glyph_side;
+            enabled = true;
         }
         Ok(enabled)
     }

@@ -404,6 +404,30 @@ impl Paint {
         Some((*self.pages.get(index)?, self.views.get(index)?.clone()))
     }
 
+    /// Replace the mutable R8 glyph atlas texture (slot 0) and any sparse placeholder slots
+    /// referencing the old atlas, invalidating bind groups so subsequent draws sample the new atlas.
+    /// Returns the previous GPU byte charge held by slot 0.
+    pub fn replace_glyph_atlas(&mut self, view: wgpu::TextureView, bytes: u64) -> u64 {
+        let old_atlas = self.atlas.clone();
+        let new_atlas = view.texture().clone();
+        let prev_bytes = self.page_bytes[OverlayPageId::ATLAS.get() as usize];
+        self.atlas = new_atlas;
+        self.page_bytes[OverlayPageId::ATLAS.get() as usize] = bytes;
+        self.pages[OverlayPageId::ATLAS.get() as usize] = Sheet {
+            scale: [1.0, 1.0],
+            layers: 1,
+        };
+        for slot in &mut self.views {
+            if slot.texture() == &old_atlas {
+                *slot = view.clone();
+            }
+        }
+        self.groups.fill(None);
+        self.blur_groups.fill(None);
+        self.mask_groups.fill(None);
+        prev_bytes
+    }
+
     /// Mirror an already-uploaded static overlay `TextureView` into this surface without
     /// duplicating GPU memory or double-counting `page_bytes`.
     pub fn add_shared_page_view(&mut self, sheet: Sheet, view: wgpu::TextureView) -> OverlayPageId {

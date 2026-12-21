@@ -299,6 +299,7 @@ pub struct Client {
     last_at: Instant,
     settings_requested: bool,
     overlay_atlas_generation: u64,
+    overlay_glyph_side: u32,
 }
 
 impl Client {
@@ -374,6 +375,7 @@ impl Client {
             last_at: at,
             settings_requested: false,
             overlay_atlas_generation: 0,
+            overlay_glyph_side: hud::glyph_atlas_side_for_viewport(clamped),
         }
     }
 
@@ -2212,6 +2214,45 @@ impl Client {
         self.overlay_atlas_generation
     }
 
+    /// Current R8 glyph atlas side length (`512` <= 1080p, `1024` @ 1440p, `2048` @ 4K+)
+    /// required by the active primary overlay `UiSurface`.
+    #[must_use]
+    pub fn overlay_glyph_atlas_side(&self) -> u32 {
+        self.overlay_glyph_side
+    }
+
+    /// Current R8 glyph atlas side length required by the world-space underlay `UiSurface`.
+    #[must_use]
+    pub fn world_overlay_glyph_atlas_side(&self) -> u32 {
+        self.world_overlay
+            .glyph_atlas_side()
+            .unwrap_or_else(|| hud::glyph_atlas_side_for_viewport(self.viewport))
+    }
+
+    /// Active primary overlay glyph atlas telemetry `(stats, overflow_retries)`.
+    #[must_use]
+    pub fn active_glyph_atlas_stats(&self) -> Option<(gemdota2_engine::api::GlyphAtlasStats, u64)> {
+        match self.last_active_surface {
+            ActiveSurface::ModalOverDashboard
+            | ActiveSurface::ModalOverSelection
+            | ActiveSurface::ModalOverHud => self
+                .modal_surface
+                .as_ref()
+                .map(|s| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
+            ActiveSurface::Settings => self
+                .menu
+                .surface_glyph_atlas_stats(menu::MenuSurfaceKind::Settings),
+            ActiveSurface::Selection => self
+                .menu
+                .surface_glyph_atlas_stats(menu::MenuSurfaceKind::Selection),
+            ActiveSurface::Dashboard => self
+                .menu
+                .surface_glyph_atlas_stats(menu::MenuSurfaceKind::Dashboard),
+            ActiveSurface::Hud => self.hud.glyph_atlas_stats(),
+            ActiveSurface::None => None,
+        }
+    }
+
     #[must_use]
     pub fn overlay_page_keys(&self) -> &[ResidencyKey] {
         self.overlay_pages.keys()
@@ -2276,6 +2317,32 @@ impl Client {
                 .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::Dashboard),
             ActiveSurface::Hud => self.hud.last_refresh_was_fresh_baseline(),
             ActiveSurface::None => false,
+        }
+    }
+
+    fn active_surface_glyph_atlas_side(&self, surface: ActiveSurface) -> u32 {
+        let fallback = hud::glyph_atlas_side_for_viewport(self.viewport);
+        match surface {
+            ActiveSurface::ModalOverDashboard
+            | ActiveSurface::ModalOverSelection
+            | ActiveSurface::ModalOverHud => self
+                .modal_surface
+                .as_ref()
+                .map_or(fallback, hud::UiSurface::glyph_atlas_side),
+            ActiveSurface::Settings => self
+                .menu
+                .surface_glyph_atlas_side(menu::MenuSurfaceKind::Settings)
+                .unwrap_or(fallback),
+            ActiveSurface::Selection => self
+                .menu
+                .surface_glyph_atlas_side(menu::MenuSurfaceKind::Selection)
+                .unwrap_or(fallback),
+            ActiveSurface::Dashboard => self
+                .menu
+                .surface_glyph_atlas_side(menu::MenuSurfaceKind::Dashboard)
+                .unwrap_or(fallback),
+            ActiveSurface::Hud => self.hud.glyph_atlas_side().unwrap_or(fallback),
+            ActiveSurface::None => fallback,
         }
     }
 
@@ -4681,6 +4748,9 @@ impl Client {
         // never wipe the live held surface's glyph atlas (R3-1).
         let overlay_atlas_fresh_baseline =
             ui_ready && self.active_surface_fresh_atlas_baseline(target_surface);
+        if ui_ready {
+            self.overlay_glyph_side = self.active_surface_glyph_atlas_side(target_surface);
+        }
         if overlay_atlas_fresh_baseline {
             self.overlay_atlas_generation = self.overlay_atlas_generation.wrapping_add(1);
         }

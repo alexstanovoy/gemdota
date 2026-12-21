@@ -334,6 +334,7 @@ pub struct LastPresent {
     pub game_micros: i64,
     pub offscreen_blur: bool,
     pub offscreen_scene_panel: bool,
+    pub offscreen_particle_scene_rows: usize,
     pub blur_regions: Vec<BlurRegionSnapshot>,
     pub scene_panel_regions: Vec<ScenePanelRegionSnapshot>,
 }
@@ -401,6 +402,15 @@ impl LastPresent {
             })
             .collect();
 
+        let offscreen_particle_scene_rows = prepared
+            .draw
+            .overlay
+            .offscreen
+            .particle_scenes
+            .iter()
+            .map(|ps| ps.particles.rows.len())
+            .sum();
+
         Self {
             frame_digest_blake3: digest.to_hex(),
             camera: CameraSnapshot {
@@ -426,6 +436,7 @@ impl LastPresent {
             game_micros,
             offscreen_blur: offscreen_flags.0,
             offscreen_scene_panel: offscreen_flags.1,
+            offscreen_particle_scene_rows,
             blur_regions,
             scene_panel_regions,
         }
@@ -738,6 +749,16 @@ pub struct UiSnapshot {
     pub offscreen_blur: bool,
     #[serde(default)]
     pub offscreen_scene_panel: bool,
+    #[serde(default)]
+    pub offscreen_particle_scene_rows: usize,
+    #[serde(default)]
+    pub glyph_atlas_side: u32,
+    #[serde(default)]
+    pub glyph_atlas_used_rows: u32,
+    #[serde(default)]
+    pub glyph_atlas_glyph_count: usize,
+    #[serde(default)]
+    pub glyph_atlas_overflows: u64,
     #[serde(default)]
     pub blur_regions: Vec<BlurRegionSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1731,6 +1752,13 @@ async fn execute_capture_from_prepared(
     ui_snapshot.complex_clip_fallbacks = presenter.complex_clip_fallbacks();
     ui_snapshot.offscreen_blur = last.offscreen_blur;
     ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
+    ui_snapshot.offscreen_particle_scene_rows = last.offscreen_particle_scene_rows;
+    if let Some((stats, overflows)) = presenter.active_glyph_atlas_stats() {
+        ui_snapshot.glyph_atlas_side = stats.side;
+        ui_snapshot.glyph_atlas_used_rows = stats.used_rows;
+        ui_snapshot.glyph_atlas_glyph_count = stats.glyph_count;
+        ui_snapshot.glyph_atlas_overflows = overflows;
+    }
     let mut blur_regions = last.blur_regions;
     let mut scene_panel_regions = last.scene_panel_regions;
     let ui_layers: Vec<&gemdota2_ui::Ui> = presenter
@@ -1981,6 +2009,11 @@ fn empty_ui_snapshot() -> UiSnapshot {
         complex_clip_fallbacks: 0,
         offscreen_blur: false,
         offscreen_scene_panel: false,
+        offscreen_particle_scene_rows: 0,
+        glyph_atlas_side: 0,
+        glyph_atlas_used_rows: 0,
+        glyph_atlas_glyph_count: 0,
+        glyph_atlas_overflows: 0,
         blur_regions: Vec::new(),
         scene_panel_regions: Vec::new(),
         panels: Vec::new(),
@@ -2179,6 +2212,11 @@ fn snapshot_ui(
         complex_clip_fallbacks: 0,
         offscreen_blur: false,
         offscreen_scene_panel: false,
+        offscreen_particle_scene_rows: 0,
+        glyph_atlas_side: 0,
+        glyph_atlas_used_rows: 0,
+        glyph_atlas_glyph_count: 0,
+        glyph_atlas_overflows: 0,
         blur_regions: Vec::new(),
         scene_panel_regions: Vec::new(),
         panels,

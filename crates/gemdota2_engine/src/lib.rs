@@ -70,5 +70,5 @@ pub mod api {
         FrameHeader, Instance, InstanceKey, SceneChange, TemplateId, Transform,
         overlay::{OverlayClip, OverlayMask, OverlayQuad, OverlayRange, PaintRegion, PaintSource},
     };
-    pub use gemdota2_ui::draw::{OverlayCut, Panorama, PanoramaError};
+    pub use gemdota2_ui::draw::{GlyphAtlasStats, OverlayCut, Panorama, PanoramaError};
 }

@@ -2173,7 +2173,7 @@ impl TimeRange {
         }
     }
 
-    fn bounds(self) -> [f32; 2] {
+    pub(crate) fn bounds(self) -> [f32; 2] {
         match self {
             Self::Seconds(bounds) | Self::Lifetime(bounds) => bounds,
         }
@@ -3909,6 +3909,9 @@ impl Operator {
                 ease,
                 bias,
             } => {
+                if particle.time(time) < time.bounds()[0] {
+                    return;
+                }
                 let range = context
                     .coefficients
                     .radius(particle, context, scale, ordinal);

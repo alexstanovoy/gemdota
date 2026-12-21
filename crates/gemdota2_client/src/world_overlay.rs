@@ -80,6 +80,11 @@ impl WorldOverlayStage {
     }
 
     #[must_use]
+    pub fn glyph_atlas_side(&self) -> Option<u32> {
+        self.surface.as_ref().map(|(_, s)| s.glyph_atlas_side())
+    }
+
+    #[must_use]
     pub fn bars(&self) -> Option<&WorldBars> {
         self.surface.as_ref().map(|(b, _)| b)
     }

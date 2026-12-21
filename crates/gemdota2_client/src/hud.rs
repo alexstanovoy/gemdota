@@ -10,7 +10,8 @@ use gemdota2_draw::{
     scene_panel_atlas_cell,
 };
 use gemdota2_engine::api::{
-    ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama, PanoramaError,
+    ClientApp, GlyphAtlasStats, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama,
+    PanoramaError,
 };
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
@@ -21,7 +22,31 @@ use gemdota2_ui::{
 use std::collections::BTreeMap;
 
 pub const GLYPH_ATLAS_SIDE: u32 = 512;
+pub const GLYPH_ATLAS_MAX_SIDE: u32 = 4096;
 pub const DEFAULT_OVERLAY_CAPACITY: u32 = 4096;
+
+/// Select the base shelf-packed R8 glyph atlas side length for a physical viewport.
+/// 720p/1080p stay at `512×512` (256 KiB); HiDPI viewports above 1080p start at
+/// `1024×1024` (1 MiB, ample headroom for 4K HUD/Menu ~64–84 rows) and grow
+/// dynamically up to `GLYPH_ATLAS_MAX_SIDE` on `PanoramaError::GlyphAtlasFull`.
+#[must_use]
+pub const fn glyph_atlas_side_for_viewport(viewport: [u32; 2]) -> u32 {
+    let max_dim = if viewport[0] > viewport[1] {
+        viewport[0]
+    } else {
+        viewport[1]
+    };
+    if max_dim > 1920 {
+        1024
+    } else {
+        GLYPH_ATLAS_SIDE
+    }
+}
+
+fn draw_list_viewport_size(list: &DrawList) -> [u32; 2] {
+    let (_, size) = list.viewport().physical_bounds();
+    [size[0].max(1) as u32, size[1].max(1) as u32]
+}
 
 /// Which reserved dynamic offscreen slots (`1..5`) have valid GPU content this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +99,10 @@ pub struct UiSurface {
     pub regions: BTreeMap<String, PaintRegion>,
     pub clamped_frames: u64,
     pub complex_clip_fallbacks: u64,
+    pub glyph_atlas_overflows: u64,
+    base_glyph_side: u32,
+    grown_glyph_side: u32,
+    glyph_side: u32,
     prev_offscreen_active: [bool; 3],
     prev_blur_uvs: Vec<Option<[u32; 4]>>,
     prev_scene_uvs: Vec<(PanelId, [u32; 4])>,
@@ -96,7 +125,8 @@ impl UiSurface {
         paths: Vec<String>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<Self, PanoramaError> {
-        let adapter = Panorama::new(&list, GLYPH_ATLAS_SIDE)?;
+        let base_glyph_side = glyph_atlas_side_for_viewport(draw_list_viewport_size(&list));
+        let adapter = Panorama::new(&list, base_glyph_side)?;
         Ok(Self {
             list,
             adapter,
@@ -108,6 +138,10 @@ impl UiSurface {
             regions,
             clamped_frames: 0,
             complex_clip_fallbacks: 0,
+            glyph_atlas_overflows: 0,
+            base_glyph_side,
+            grown_glyph_side: 0,
+            glyph_side: base_glyph_side,
             prev_offscreen_active: [false; 3],
             prev_blur_uvs: Vec::new(),
             prev_scene_uvs: Vec::new(),
@@ -117,13 +151,50 @@ impl UiSurface {
         })
     }
 
-    pub fn invalidate(&mut self, ui: &Ui) -> Result<(), PanoramaError> {
-        self.list = ui.draw_list();
-        self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE)?;
+    fn rebuild_glyph_atlas(&mut self, side: u32) -> Result<(), PanoramaError> {
+        self.glyph_side = side;
+        self.adapter = Panorama::new(&self.list, side)?;
         self.publication = Publication::default();
         self.atlas_fresh_baseline = true;
         self.last_refresh_was_fresh_baseline = false;
         Ok(())
+    }
+
+    /// Single authoritative glyph atlas sizing rule shared by all refresh paths:
+    /// `target = max(base_tier(viewport), grown_side)`. Resets `grown_side` only when
+    /// the document, font set, or viewport base tier changes (or on explicit `invalidate`).
+    fn sync_glyph_atlas_tier(
+        &mut self,
+        viewport: [u32; 2],
+        force_reset: bool,
+    ) -> Result<(), PanoramaError> {
+        let base_side = glyph_atlas_side_for_viewport(viewport);
+        if force_reset || base_side != self.base_glyph_side {
+            self.base_glyph_side = base_side;
+            self.grown_glyph_side = 0;
+        }
+        let target_side = self.base_glyph_side.max(self.grown_glyph_side);
+        if force_reset || target_side != self.glyph_side {
+            self.rebuild_glyph_atlas(target_side)?;
+        }
+        Ok(())
+    }
+
+    fn try_grow_glyph_atlas(&mut self) -> Result<bool, PanoramaError> {
+        if self.glyph_side >= GLYPH_ATLAS_MAX_SIDE {
+            return Ok(false);
+        }
+        self.glyph_atlas_overflows = self.glyph_atlas_overflows.saturating_add(1);
+        let next_side = (self.glyph_side * 2).min(GLYPH_ATLAS_MAX_SIDE);
+        self.grown_glyph_side = next_side;
+        self.rebuild_glyph_atlas(next_side)?;
+        Ok(true)
+    }
+
+    pub fn invalidate(&mut self, ui: &Ui) -> Result<(), PanoramaError> {
+        self.list = ui.draw_list();
+        let viewport = draw_list_viewport_size(&self.list);
+        self.sync_glyph_atlas_tier(viewport, true)
     }
 
     pub fn refresh_with_offscreen(
@@ -147,15 +218,11 @@ impl UiSurface {
         list: DrawList,
         available: OffscreenAvailability,
     ) -> Result<DetectedOffscreen, PanoramaError> {
-        let reset = self.list.document() != list.document()
+        let doc_or_fonts_changed = self.list.document() != list.document()
             || !std::sync::Arc::ptr_eq(self.list.font_set(), list.font_set());
         self.list = list;
-        if reset {
-            self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE)?;
-            self.publication = Publication::default();
-            self.atlas_fresh_baseline = true;
-            self.last_refresh_was_fresh_baseline = false;
-        }
+        let viewport = draw_list_viewport_size(&self.list);
+        self.sync_glyph_atlas_tier(viewport, doc_or_fonts_changed)?;
         self.finish_refresh_offscreen(available, true)
     }
 
@@ -164,25 +231,31 @@ impl UiSurface {
         self.last_refresh_was_fresh_baseline
     }
 
-    fn finish_refresh_offscreen(
+    #[must_use]
+    pub fn glyph_atlas_side(&self) -> u32 {
+        self.glyph_side
+    }
+
+    #[must_use]
+    pub fn glyph_atlas_stats(&self) -> GlyphAtlasStats {
+        self.adapter.glyph_atlas_stats()
+    }
+
+    #[must_use]
+    pub fn glyph_atlas_overflows(&self) -> u64 {
+        self.glyph_atlas_overflows
+    }
+
+    fn compile_refresh_pass(
         &mut self,
         available: OffscreenAvailability,
         always_full: bool,
-    ) -> Result<DetectedOffscreen, PanoramaError> {
-        let packed_blur = if available.blur {
-            pack_blur_layers(self.list.blur_layers())
-        } else {
-            Vec::new()
-        };
-        let PackedOffscreenScenes {
-            scene_panels,
-            scene_regions,
-            particle_scenes,
-            particle_regions,
-        } = pack_scene_and_particle_panels(&self.list, available);
-        let scene_active = !scene_panels.is_empty();
-        let particle_active = !particle_scenes.is_empty();
-
+        packed_blur: &[Option<PackedBlur>],
+        scene_regions: &BTreeMap<PanelId, PaintRegion>,
+        particle_regions: &BTreeMap<PanelId, PaintRegion>,
+    ) -> Result<Option<BlurPass>, PanoramaError> {
+        let scene_active = !scene_regions.is_empty();
+        let particle_active = !particle_regions.is_empty();
         let paths = &self.paths;
         let texture_regions = &self.texture_regions;
         let regions = &self.regions;
@@ -216,7 +289,7 @@ impl UiSurface {
             .begin_refresh(&mut self.raw, &self.list, resolve_base)?;
 
         let (blur, resolved_blur) = if available.blur {
-            build_blur_pass(self.raw.blur_layers(), &packed_blur, self.raw.side())
+            build_blur_pass(self.raw.blur_layers(), packed_blur, self.raw.side())
         } else {
             (None, Vec::new())
         };
@@ -260,6 +333,44 @@ impl UiSurface {
                 other => resolve_base(other),
             },
         )?;
+        Ok(blur)
+    }
+
+    fn finish_refresh_offscreen(
+        &mut self,
+        available: OffscreenAvailability,
+        always_full: bool,
+    ) -> Result<DetectedOffscreen, PanoramaError> {
+        let viewport = draw_list_viewport_size(&self.list);
+        self.sync_glyph_atlas_tier(viewport, false)?;
+        let packed_blur = if available.blur {
+            pack_blur_layers(self.list.blur_layers())
+        } else {
+            Vec::new()
+        };
+        let PackedOffscreenScenes {
+            scene_panels,
+            scene_regions,
+            particle_scenes,
+            particle_regions,
+        } = pack_scene_and_particle_panels(&self.list, available);
+
+        let mut retried = false;
+        let blur = loop {
+            match self.compile_refresh_pass(
+                available,
+                always_full || retried,
+                &packed_blur,
+                &scene_regions,
+                &particle_regions,
+            ) {
+                Ok(blur) => break blur,
+                Err(PanoramaError::GlyphAtlasFull) if self.try_grow_glyph_atlas()? => {
+                    retried = true;
+                }
+                Err(err) => return Err(err),
+            }
+        };
         self.publication
             .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
         self.last_refresh_was_fresh_baseline = std::mem::take(&mut self.atlas_fresh_baseline);
@@ -440,6 +551,18 @@ impl HudStage {
         self.hud
             .as_ref()
             .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline())
+    }
+
+    #[must_use]
+    pub fn glyph_atlas_side(&self) -> Option<u32> {
+        self.hud.as_ref().map(|(_, s)| s.glyph_atlas_side())
+    }
+
+    #[must_use]
+    pub fn glyph_atlas_stats(&self) -> Option<(GlyphAtlasStats, u64)> {
+        self.hud
+            .as_ref()
+            .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows()))
     }
 
     #[must_use]

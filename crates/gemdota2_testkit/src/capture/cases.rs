@@ -5185,3 +5185,153 @@ pub fn hero_showcase_pudge_case() -> TestCase {
         verify: |cap| verify_hero_showcase_common(cap, "PUDGE", false),
     }
 }
+
+fn verify_hidpi_text_and_glyph_atlas(
+    cap: &FrameCapture,
+    expected_viewport: [u32; 2],
+    expected_atlas_side: u32,
+    require_logo_particles: bool,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.meta.viewport != expected_viewport {
+        errs.push(format!(
+            "expected viewport {:?}, got {:?}",
+            expected_viewport, cap.meta.viewport
+        ));
+    }
+    if cap.ui.glyph_atlas_side != expected_atlas_side {
+        errs.push(format!(
+            "expected glyph_atlas_side={expected_atlas_side} at {:?}, got {}",
+            expected_viewport, cap.ui.glyph_atlas_side
+        ));
+    }
+    if cap.ui.glyph_atlas_overflows != 0 {
+        errs.push(format!(
+            "glyph atlas overflowed {} times at {:?}",
+            cap.ui.glyph_atlas_overflows, expected_viewport
+        ));
+    }
+    if cap.ui.glyph_atlas_glyph_count == 0 {
+        errs.push("expected non-empty rasterized glyphs in glyph atlas".into());
+    }
+    if cap.ui.glyph_atlas_used_rows >= cap.ui.glyph_atlas_side {
+        errs.push(format!(
+            "glyph atlas used_rows={} reached side={}",
+            cap.ui.glyph_atlas_used_rows, cap.ui.glyph_atlas_side
+        ));
+    }
+    if cap.ui.clamped_frames != 0 {
+        errs.push(format!(
+            "expected clamped_frames=0, got {}",
+            cap.ui.clamped_frames
+        ));
+    }
+    if require_logo_particles && cap.ui.offscreen_particle_scene_rows == 0 {
+        errs.push(
+            "expected active #HomeButtonMap Dota logo smoke/embers particles (>0 rows)".into(),
+        );
+    }
+    let vw_q6 = (expected_viewport[0] as i32) * 64;
+    let vh_q6 = (expected_viewport[1] as i32) * 64;
+    let mut visible_text_panels = 0usize;
+    for p in &cap.ui.panels {
+        if !p.visible || p.opacity_q16 == 0 {
+            continue;
+        }
+        let Some(txt) = p.text.as_deref() else {
+            continue;
+        };
+        if txt.trim().is_empty() {
+            continue;
+        }
+        let [x, y, w, h] = p.rect_q6;
+        if w <= 0 || h <= 0 {
+            continue;
+        }
+        let [cx0, cy0, cx1, cy1] = p.clip_q6;
+        if cx1 <= cx0 || cy1 <= cy0 {
+            continue;
+        }
+        if x + w <= 0 || y + h <= 0 || x >= vw_q6 || y >= vh_q6 {
+            continue;
+        }
+        visible_text_panels += 1;
+        if x < -64 || y < -64 || x + w > vw_q6 + 128 || y + h > vh_q6 + 128 {
+            errs.push(format!(
+                "visible text panel {:?} ({txt:?}) overflows viewport {:?}: rect_q6={:?}",
+                p.id, expected_viewport, p.rect_q6
+            ));
+        }
+    }
+    if visible_text_panels < 10 {
+        errs.push(format!(
+            "expected >=10 visible text panels at {:?}, got {visible_text_panels}",
+            expected_viewport
+        ));
+    }
+    errs
+}
+
+/// Main Menu at `1920×1080` with Dota logo smoke/embers and stock queue cards.
+#[must_use]
+pub fn menu_dashboard_1080p_case() -> TestCase {
+    TestCase {
+        id: "menu_dashboard_1080p",
+        description: "Main Menu at 1920x1080: Dota logo smoke/embers, 512px glyph atlas, balanced queue card lighting",
+        build: |replay, pack| {
+            let mut spec = build_menu_dashboard_home_play_replays(replay, pack);
+            spec.id = "menu_dashboard_1080p".to_owned();
+            spec.viewport = [1920, 1080];
+            spec
+        },
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [1920, 1080], 512, true),
+    }
+}
+
+/// Main Menu at `3840×2160` (4K HiDPI): adaptive 1024px glyph atlas, zero eviction/overflow, Dota logo smoke/embers.
+#[must_use]
+pub fn menu_dashboard_4k_case() -> TestCase {
+    TestCase {
+        id: "menu_dashboard_4k",
+        description: "Main Menu at 3840x2160 (4K HiDPI): 1024px glyph atlas, zero overflow/clipping, crisp 2x glyphs, Dota logo smoke/embers",
+        build: |replay, pack| {
+            let mut spec = build_menu_dashboard_home_play_replays(replay, pack);
+            spec.id = "menu_dashboard_4k".to_owned();
+            spec.viewport = [3840, 2160];
+            spec
+        },
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 1024, true),
+    }
+}
+
+/// Dense In-Match HUD + Shop + Item Tooltip at `1920×1080`.
+#[must_use]
+pub fn hud_match_1080p_case() -> TestCase {
+    TestCase {
+        id: "hud_match_1080p",
+        description: "In-Match HUD + Shop Basics + Item Tooltip at 1920x1080",
+        build: |replay, pack| {
+            let mut spec = build_hud_shop_basics_green_use_tooltip(replay, pack);
+            spec.id = "hud_match_1080p".to_owned();
+            spec.viewport = [1920, 1080];
+            spec
+        },
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [1920, 1080], 512, false),
+    }
+}
+
+/// Dense In-Match HUD + Shop + Item Tooltip at `3840×2160` (4K HiDPI).
+#[must_use]
+pub fn hud_match_4k_case() -> TestCase {
+    TestCase {
+        id: "hud_match_4k",
+        description: "In-Match HUD + Shop Basics + Item Tooltip at 3840x2160 (4K HiDPI): 1024px glyph atlas, zero eviction/overflow, crisp 2x glyphs",
+        build: |replay, pack| {
+            let mut spec = build_hud_shop_basics_green_use_tooltip(replay, pack);
+            spec.id = "hud_match_4k".to_owned();
+            spec.viewport = [3840, 2160];
+            spec
+        },
+        verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 1024, false),
+    }
+}

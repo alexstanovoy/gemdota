@@ -2208,6 +2208,11 @@ fn parse_entity_bool(entity: &Value, keys: &[&str]) -> Option<bool> {
     })
 }
 
+fn normalize_entity_targetname(raw: &str) -> &str {
+    // Source 2 compiled entity lumps prefix prefab-scoped targetnames with `[PR#]`.
+    raw.strip_prefix("[PR#]").unwrap_or(raw)
+}
+
 fn extract_scene_world_entities(
     install: &Install,
     world_path: &str,
@@ -2221,6 +2226,7 @@ fn extract_scene_world_entities(
         "ZFar",
         "UseScreenAspectRatio",
         "start_active",
+        "targetname",
     ]);
     let Ok(lumps) = install.entities_with_keys(world_path, &keys) else {
         return (cameras, particles);
@@ -2255,7 +2261,9 @@ fn extract_scene_world_entities(
                 let use_screen_aspect =
                     parse_entity_bool(&entity, &["UseScreenAspectRatio", "usescreenaspectratio"])
                         .unwrap_or(true);
-                let name = entity.text("targetname").unwrap_or_default().to_owned();
+                let name =
+                    normalize_entity_targetname(entity.text("targetname").unwrap_or_default())
+                        .to_owned();
                 if cameras.len() < 256 && name.len() <= 128 {
                     cameras.push(SceneCamera {
                         name,
@@ -2458,6 +2466,37 @@ mod tests {
         assert!(
             !default_portrait.activity.is_empty(),
             "parse_ordered must extract DefaultActivity / PortraitAnimationActivity from portraits.txt"
+        );
+    }
+
+    #[test]
+    fn panorama_scene_camera_targetname_strips_prefab_prefix() {
+        let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let core_dir = dir.parent().expect("dota parent").join("core");
+        let mut install = Install::open(&dir)
+            .expect("open install")
+            .with_core(&core_dir)
+            .expect("open core");
+        install
+            .push_fallback_overlay("maps/scenes/home_button.vpk")
+            .expect("push home_button overlay");
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let (cameras, particles) = extract_scene_world_entities(
+            &install,
+            "maps/scenes/home_button/world.vwrld_c",
+            &mut plan,
+        );
+        assert_eq!(cameras[0].name, "shot_camera");
+        assert_eq!(
+            particles.len(),
+            1,
+            "expected start_active ui_home_default only: {:?}",
+            particles.iter().map(|p| &p.path).collect::<Vec<_>>()
+        );
+        assert!(
+            particles[0].path.ends_with("ui_home_button_default.vpcf"),
+            "expected ui_home_button_default.vpcf, got {}",
+            particles[0].path
         );
     }
 }

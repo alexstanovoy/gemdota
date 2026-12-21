@@ -12,7 +12,7 @@ use gemdota2_gpu_types::overlay::{
     BLUR_ATLAS_SIZE, BLUR_GUTTER, BlendMode, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS,
     MAX_BLUR_REGIONS, OverlayGradient, PaintRegion, RadialClip, ShadowMode, blur_atlas_cell,
 };
-pub use retained::{OverlayBlurLayer, OverlayCut, Panorama, PanoramaError};
+pub use retained::{GlyphAtlasStats, OverlayBlurLayer, OverlayCut, Panorama, PanoramaError};
 use std::{ops::Range, sync::Arc};
 
 pub const FORMAT_VERSION: u32 = 1;

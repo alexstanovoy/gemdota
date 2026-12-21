@@ -544,6 +544,7 @@ fn native_vs_web_deterministic_parity() {
     let pack_5v5 = five_v_five_pack_dir(native);
     let pack_playable = playable_showcase_pack_dir(native);
     let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
+    all.push(cases::hud_match_4k_case());
     let showcase_5v5 = cases::five_v_five_showcase_case();
     let showcase_5v5_heroes = [
         cases::hero_showcase_cm_case(),
@@ -551,6 +552,7 @@ fn native_vs_web_deterministic_parity() {
     ];
     let playable_cases = [
         cases::hero_showcase_sf_case(),
+        cases::menu_dashboard_4k_case(),
         cases::demo_hero_sf_spawn_case(),
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
@@ -2680,6 +2682,207 @@ fn menu_heroes_grid_and_showcase_captures() {
         panic!(
             "clicking DemoHeroStartButton on DOTAHeroPageNewV2 must launch Hero Demo as SHADOW_FIEND, got phase={:?} heroes={heroes:?}",
             client.phase()
+        );
+    }
+}
+
+#[test]
+fn hidpi_4k_menu_and_match_hud_captures() {
+    let native = native_harness();
+    let fx = fixture(native);
+
+    for tc in [
+        cases::menu_dashboard_1080p_case(),
+        cases::menu_dashboard_4k_case(),
+        cases::hud_match_1080p_case(),
+        cases::hud_match_4k_case(),
+    ] {
+        let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
+        let cap = assert_repeat_deterministic(native, &spec)
+            .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", tc.id));
+        if let Some(out) = capture_out_dir() {
+            save_capture_pair(&out.join("single"), tc.id, &cap).expect("save hidpi capture");
+        }
+        eprintln!(
+            "HIDPI_CAPTURE {}: viewport={:?} glyph_atlas={}x{} used_rows={} glyphs={} overflows={} ui_fx_rows={} clamped={}",
+            tc.id,
+            cap.meta.viewport,
+            cap.ui.glyph_atlas_side,
+            cap.ui.glyph_atlas_side,
+            cap.ui.glyph_atlas_used_rows,
+            cap.ui.glyph_atlas_glyph_count,
+            cap.ui.glyph_atlas_overflows,
+            cap.ui.offscreen_particle_scene_rows,
+            cap.ui.clamped_frames,
+        );
+        let errs = tc.verify(&cap);
+        expect(
+            errs,
+            Expected::contract(
+                "1080p and 4K HiDPI menu/HUD renders satisfy glyph atlas, text bounds, and zero-clipping contracts",
+                Vec::new(),
+            ),
+        );
+    }
+
+    // Live GPU Presenter resize E2E: 1280x720 (512px) -> 3840x2160 (1024px) -> 1280x720 (512px),
+    // exercising `Renderer::resize_overlay_glyph_atlas` / `Paint::replace_glyph_atlas` and reading
+    // back rendered glyph pixels inside `TopBarHeroes` at every viewport!
+    let make_target = |vp: [u32; 2], label: &str| {
+        native.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: vp[0],
+                height: vp[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let count_bright_glyph_px = |rgba: &[u8], vp: [u32; 2], rect: [u32; 4]| -> (usize, u8) {
+        let mut bright = 0usize;
+        let mut max_luma = 0u8;
+        let x0 = rect[0].min(vp[0]);
+        let y0 = rect[1].min(vp[1]);
+        let x1 = rect[0].saturating_add(rect[2]).min(vp[0]);
+        let y1 = rect[1].saturating_add(rect[3]).min(vp[1]);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * vp[0] + x) * 4) as usize;
+                let luma = ((u16::from(rgba[off]) * 54
+                    + u16::from(rgba[off + 1]) * 183
+                    + u16::from(rgba[off + 2]) * 19)
+                    >> 8) as u8;
+                max_luma = max_luma.max(luma);
+                if luma >= 140 {
+                    bright += 1;
+                }
+            }
+        }
+        (bright, max_luma)
+    };
+    let panel_rect = |presenter: &gemdota2_present::Presenter, name: &str| -> [u32; 4] {
+        let ui = presenter.client().active_ui().expect("active dashboard UI");
+        let id = ui.resolve(ui.root(), name).expect(name);
+        let phys = ui
+            .viewport()
+            .physical(ui.panel(id).expect(name).geometry.bounds());
+        phys.map(|v| (v.raw() / 64).max(0) as u32)
+    };
+
+    let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
+    let mut at = clock.now().expect("t0");
+    let mut presenter =
+        gemdota2_present::Presenter::new(gemdota2_feed::Match::network(), at, [1280, 720]);
+    gemdota2_testkit::capture::native::mount_pack_any(presenter.client_mut(), at, &fx.pack_dir)
+        .expect("mount pack on live-resize Presenter");
+    presenter.hydrate_pack(at);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            [1280, 720],
+            gemdota2_render::Batching::Indirect,
+        )
+        .expect("attach Vulkan GPU for live-resize capture");
+
+    // Stage 1: 720p (512px glyph atlas).
+    let target_720 = make_target([1280, 720], "live-resize-720p");
+    let view_720 = target_720.create_view(&wgpu::TextureViewDescriptor::default());
+    presenter
+        .present(at, &view_720)
+        .expect("present 720p baseline");
+    let snap_720 = pollster::block_on(presenter.snapshot(&target_720)).expect("readback 720p");
+    let (stats_720, ovf_720) = presenter
+        .active_glyph_atlas_stats()
+        .expect("glyph stats 720p");
+    let (px_720, luma_720) = count_bright_glyph_px(
+        &snap_720.color,
+        [1280, 720],
+        panel_rect(&presenter, "QueueActionLabel0"),
+    );
+    if stats_720.side != 512 || ovf_720 != 0 || px_720 < 40 || luma_720 < 150 {
+        panic!(
+            "live-resize 720p baseline invalid: stats={stats_720:?} ovf={ovf_720} px={px_720} max_luma={luma_720}"
+        );
+    }
+
+    // Stage 2: live GPU resize -> 4K (1024px glyph atlas via Renderer::resize_overlay_glyph_atlas).
+    at = at
+        .after(gemdota2_engine::api::Duration::from_nanos(100_000_000))
+        .expect("advance clock");
+    presenter.resize([3840, 2160]).expect("live resize to 4K");
+    let target_4k = make_target([3840, 2160], "live-resize-4k");
+    let view_4k = target_4k.create_view(&wgpu::TextureViewDescriptor::default());
+    presenter
+        .present(at, &view_4k)
+        .expect("present 4K after live GPU resize");
+    let snap_4k = pollster::block_on(presenter.snapshot(&target_4k)).expect("readback 4K");
+    let (stats_4k, ovf_4k) = presenter
+        .active_glyph_atlas_stats()
+        .expect("glyph stats 4K");
+    let (px_4k, luma_4k) = count_bright_glyph_px(
+        &snap_4k.color,
+        [3840, 2160],
+        panel_rect(&presenter, "QueueActionLabel0"),
+    );
+    if let Some(out) = capture_out_dir() {
+        gemdota2_testkit::capture::save_png(
+            &out.join("single").join("menu_live_resize_4k.png"),
+            3840,
+            2160,
+            &snap_4k.color,
+        )
+        .expect("save live-resize 4K PNG");
+    }
+    if stats_4k.side != 1024
+        || ovf_4k != 0
+        || stats_4k.glyph_count == 0
+        || px_4k < px_720 * 4
+        || luma_4k < 150
+    {
+        panic!(
+            "live-resize 4K GPU glyph readback invalid: stats={stats_4k:?} ovf={ovf_4k} px_4k={px_4k} (720p={px_720}) max_luma={luma_4k}"
+        );
+    }
+
+    // Stage 3: live GPU resize back -> 720p (shrinks GPU glyph atlas 1024 -> 512 cleanly).
+    at = at
+        .after(gemdota2_engine::api::Duration::from_nanos(100_000_000))
+        .expect("advance clock");
+    presenter
+        .resize([1280, 720])
+        .expect("live resize back to 720p");
+    presenter
+        .present(at, &view_720)
+        .expect("present 720p after shrink resize");
+    let snap_back = pollster::block_on(presenter.snapshot(&target_720)).expect("readback 720p");
+    let (stats_back, ovf_back) = presenter
+        .active_glyph_atlas_stats()
+        .expect("glyph stats back 720p");
+    let (px_back, luma_back) = count_bright_glyph_px(
+        &snap_back.color,
+        [1280, 720],
+        panel_rect(&presenter, "QueueActionLabel0"),
+    );
+    if let Some(out) = capture_out_dir() {
+        gemdota2_testkit::capture::save_png(
+            &out.join("single").join("menu_live_resize_back_720p.png"),
+            1280,
+            720,
+            &snap_back.color,
+        )
+        .expect("save live-resize-back 720p PNG");
+    }
+    if stats_back.side != 512 || ovf_back != 0 || px_back < 40 || luma_back < 150 {
+        panic!(
+            "live-resize back to 720p GPU glyph readback invalid: stats={stats_back:?} ovf={ovf_back} px_back={px_back} max_luma={luma_back}"
         );
     }
 }

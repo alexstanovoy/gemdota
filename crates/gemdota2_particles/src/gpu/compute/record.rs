@@ -1170,6 +1170,9 @@ impl Deferred {
                 ease,
                 bias,
             } => {
+                if p.time(time) < time.bounds()[0] {
+                    return;
+                }
                 let [a, b] = ctx.coefficients.radius(p, ctx, scale, ordinal);
                 let t = p.progress(time);
                 let t = if ease {

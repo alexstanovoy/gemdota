@@ -1545,6 +1545,79 @@ impl Renderer {
         }
     }
 
+    /// Reallocate the primary overlay R8 glyph atlas to `side × side` (zero-initialized),
+    /// preserving all resident static and dynamic overlay pages.
+    pub fn resize_overlay_glyph_atlas(&mut self, side: u32) -> Result<(), Error> {
+        self.resize_paint_glyph_atlas(false, side)
+    }
+
+    /// Reallocate the world-space underlay R8 glyph atlas to `side × side` (zero-initialized).
+    pub fn resize_underlay_glyph_atlas(&mut self, side: u32) -> Result<(), Error> {
+        self.resize_paint_glyph_atlas(true, side)
+    }
+
+    fn resize_paint_glyph_atlas(&mut self, underlay: bool, side: u32) -> Result<(), Error> {
+        let Some(current_width) = (if underlay {
+            self.state.underlay.as_ref().map(|p| p.atlas.width())
+        } else {
+            self.state.paint.as_ref().map(|p| p.atlas.width())
+        }) else {
+            return Ok(());
+        };
+        if current_width == side {
+            if underlay {
+                if let Some(p) = self.state.underlay.as_ref() {
+                    self.render_device.zero_r8_texture(&p.atlas);
+                }
+            } else if let Some(p) = self.state.paint.as_ref() {
+                self.render_device.zero_r8_texture(&p.atlas);
+            }
+            return Ok(());
+        }
+        let bytes = u64::from(side) * u64::from(side);
+        let prev_bytes = u64::from(current_width) * u64::from(current_width);
+        let next_resident = self
+            .resident_bytes
+            .saturating_sub(prev_bytes)
+            .saturating_add(bytes);
+        if next_resident > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let zeros = vec![0u8; bytes as usize];
+        let page = Page {
+            size: [side, side],
+            display: [side, side],
+            layers: 1,
+            mips: 1,
+            format: crate::PageFormat::R8Unorm,
+            data: &zeros,
+        };
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        texture::validate_overlay_page(&page, OverlayPageId::ATLAS, &self.device, &limits)?;
+        let view = self
+            .render_device
+            .upload_cached_overlay_page(None, &page, true);
+        let replaced = if underlay {
+            self.state
+                .underlay
+                .as_mut()
+                .expect("validated underlay")
+                .replace_glyph_atlas(view, bytes)
+        } else {
+            self.state
+                .paint
+                .as_mut()
+                .expect("validated overlay")
+                .replace_glyph_atlas(view, bytes)
+        };
+        self.resident_bytes = self
+            .resident_bytes
+            .saturating_sub(replaced)
+            .saturating_add(bytes);
+        self.previous = None;
+        Ok(())
+    }
+
     /// Sparsely populate static overlay page slot `index` on demand, reusing `RenderDevice`'s
     /// immutable overlay cache before invoking `make_page`. Returns `cache_hit`.
     pub fn set_overlay_page_cached_lazy<'a>(
