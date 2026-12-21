@@ -474,6 +474,18 @@ impl Ui {
                 if from == to && existing.is_none() {
                     continue;
                 }
+                // Panorama gradients live in `style.background_gradient` rather than the flat
+                // RGBA `background` channel; interpolating `background` while either side uses a
+                // gradient overwrites the gradient with a stale flat color mid-transition.
+                // Snap gradient transitions immediately and clear any in-flight flat track.
+                if name == "background-color"
+                    && (old.background_gradient.is_some() || style.background_gradient.is_some())
+                {
+                    if let Some(index) = existing {
+                        tracks.swap_remove(index);
+                    }
+                    continue;
+                }
                 let mut spec = timing(style, name);
                 if let (Some(timing), Some((_, extra_delay))) = (&mut spec, transition_override) {
                     timing.delay = timing.delay.max(extra_delay);
@@ -616,5 +628,84 @@ mod tests {
                 passes: 2,
             }
         );
+    }
+
+    #[test]
+    fn background_color_transition_skips_when_either_side_is_gradient() {
+        use crate::{DocumentId, Ui, UiTime, Viewport};
+        use heatel::panorama::{Layout, Panel, StyleInclude, parse_css};
+
+        let css = r#"
+            #Root { width: 640px; height: 360px; }
+            #Box {
+                width: 100px; height: 40px;
+                background-color: #141e28ff;
+                transition-property: background-color;
+                transition-duration: 0.2s;
+                transition-timing-function: linear;
+            }
+            #Box.Solid2 { background-color: #c8c8c8ff; }
+            #Box.Grad { background-color: gradient(linear, 0% 0%, 0% 100%, from(#0a141eff), to(#505a64ff)); }
+        "#;
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "test.css".into(),
+            }],
+            root: Some(Panel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![Panel {
+                    kind: "Panel".into(),
+                    id: Some("Box".into()),
+                    ..Panel::default()
+                }],
+                ..Panel::default()
+            }),
+            ..Layout::default()
+        };
+        let sheet = parse_css(css).unwrap();
+        let mut ui = Ui::from_styles(
+            DocumentId::new(403).unwrap(),
+            Viewport::new(640, 360).unwrap(),
+            layout,
+            |_| Ok(sheet.clone()),
+        )
+        .unwrap();
+        ui.flush();
+        let bx = ui.resolve(ui.root(), "Box").unwrap();
+        ui.present(UiTime::from_micros(0)).unwrap();
+
+        // 1. Solid -> gradient must not spawn a flat-color interpolation track.
+        ui.toggle(bx, "Grad", true).unwrap();
+        ui.present(UiTime::from_micros(100_000)).unwrap();
+        assert!(
+            !ui.has_motion(),
+            "expected no flat background-color track for solid -> gradient"
+        );
+        assert!(ui.panel(bx).unwrap().style.background_gradient.is_some());
+
+        // 2. Gradient -> solid snaps immediately instead of interpolating stale fallback RGB.
+        ui.toggle(bx, "Grad", false).unwrap();
+        ui.present(UiTime::from_micros(200_000)).unwrap();
+        assert!(
+            !ui.has_motion(),
+            "expected no flat background-color track for gradient -> solid"
+        );
+        assert_eq!(
+            ui.panel(bx).unwrap().style.background,
+            Some([20, 30, 40, 255])
+        );
+
+        // 3. Solid -> solid2 spawns a transition track; switching to gradient cancels it immediately.
+        ui.toggle(bx, "Solid2", true).unwrap();
+        ui.present(UiTime::from_micros(300_000)).unwrap();
+        assert!(ui.has_motion(), "solid -> solid2 should start a transition");
+        ui.toggle(bx, "Grad", true).unwrap();
+        ui.present(UiTime::from_micros(350_000)).unwrap();
+        assert!(
+            !ui.has_motion(),
+            "in-flight flat background-color track must clear when target uses a gradient"
+        );
+        assert!(ui.panel(bx).unwrap().style.background_gradient.is_some());
     }
 }
