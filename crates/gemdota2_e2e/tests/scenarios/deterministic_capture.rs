@@ -581,6 +581,7 @@ fn native_vs_web_deterministic_parity() {
         cases::hero_showcase_sf_case(),
         cases::menu_dashboard_4k_case(),
         cases::demo_hero_sf_spawn_case(),
+        cases::demo_hero_cheat_panel_case(),
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
     ];
@@ -2322,6 +2323,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
     let _gpu = super::gpu_permit();
     let review_cases = [
         cases::demo_hero_sf_spawn_case(),
+        cases::demo_hero_cheat_panel_case(),
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
     ];

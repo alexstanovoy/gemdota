@@ -94,6 +94,16 @@ impl Ui {
         Ok(())
     }
 
+    /// Pass pointer hits through this container itself while keeping descendants interactive.
+    pub(crate) fn set_hittest(&mut self, id: PanelId, hit: bool) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.nodes[i].hit != hit {
+            self.nodes[i].hit = hit;
+            self.invalidate(i, false);
+        }
+        Ok(())
+    }
+
     pub fn set_enabled(&mut self, id: PanelId, enabled: bool) -> Result<(), Error> {
         let i = self.check(id)?;
         if self.rows[i].state.disabled == enabled {

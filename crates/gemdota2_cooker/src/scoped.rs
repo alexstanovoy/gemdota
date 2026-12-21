@@ -2,8 +2,8 @@
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     closure::{
-        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK, ROOT_SETTINGS,
-        ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
+        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK,
+        ROOT_SETTINGS, ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
     hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
@@ -255,6 +255,19 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
 const DEMO_LOOSE_FILES: &[&str] = &[
     "resource/overviews/hero_demo_main.txt",
     "materials/overviews/hero_demo_main.vmat_c",
+    "resource/addon_english.txt",
+    "panorama/layout/custom_game/hud_hero_demo.vxml_c",
+    "panorama/styles/hud_hero_demo.vcss_c",
+    "panorama/images/refresh_icon_png.vtex_c",
+    "panorama/images/control_icons/single_arrow_left_png.vtex_c",
+    "panorama/images/settings/settings_rock_texture_png.vtex_c",
+    "panorama/images/heroes/npc_dota_neutral_kobold_taskmaster_png.vtex_c",
+    "panorama/images/hud/facets/icons/healing_png.vtex_c",
+    "panorama/images/hud/facets/icons/xp_png.vtex_c",
+    "panorama/scripts/hud_hero_demo.vjs_c",
+    "scripts/vscripts/addon_game_mode.lua",
+    "scripts/vscripts/events.lua",
+    "scripts/vscripts/lm_take_no_damage.lua",
 ];
 
 fn push_demo_digest_files(demo_root: &Path, digest_files: &mut Vec<(String, PathBuf)>) {
@@ -663,6 +676,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     if options.include_hud {
+        let demo_root = game_root.join("dota_addons/hero_demo");
+        let demo_dir_mounted = options.map == MapChoice::Demo
+            || (options.include_world
+                && options.map == MapChoice::Dota
+                && options.include_demo_map);
+        if !demo_dir_mounted && demo_root.is_dir() {
+            install.push_fallback_dir(&demo_root)?;
+            push_demo_digest_files(&demo_root, &mut digest_files);
+        }
         let closure = PanoramaClosure::walk(&install)?;
         let (boot_pano_ids, image_ids_by_path) = closure.schedule_with_ids(&mut plan)?;
         roots.boot.extend(boot_pano_ids);
@@ -832,6 +854,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             let logical = "panorama/localization/panorama_english.txt".to_owned();
             raw_locale_tables.push(fs::read(&core_pano_loc)?);
             digest_files.push((logical, core_pano_loc));
+        }
+        let demo_addon_loc = game_root.join("dota_addons/hero_demo/resource/addon_english.txt");
+        if demo_addon_loc.is_file() {
+            raw_locale_tables.push(fs::read(&demo_addon_loc)?);
         }
         if !raw_locale_tables.is_empty() {
             let (cooked_loc, _) = cook_locale_table(raw_locale_tables.iter().map(Vec::as_slice))?;
@@ -1223,6 +1249,12 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         scene_worlds,
         ui_particles,
     };
+    let hero_demo = if options.include_hud {
+        super::hero_demo::cook_hero_demo_addon(&install, &mut plan, &mut roots.match_core)?
+    } else {
+        None
+    };
+
     let match_descriptor = MatchDescriptor {
         minimap,
         minimap_art,
@@ -1232,6 +1264,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         ability_particles,
         unit_combat_meta,
         selection_particles,
+        hero_demo,
     };
     roots.boot_descriptor = Some(plan.set_boot_descriptor(boot_descriptor.clone()));
     roots.match_descriptor = Some(plan.set_match_descriptor(match_descriptor.clone()));

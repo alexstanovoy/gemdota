@@ -1,6 +1,7 @@
 //! One binding for the stock HUD. Data comes from the displayed cut.
 //! The latest observation participates in command admission only.
 pub(crate) mod controls;
+mod hero_demo;
 mod shop;
 mod tooltip;
 use crate::api::{
@@ -18,6 +19,7 @@ use gemdota2_ui::{
     ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
     Ui, UiText, UiTime, Viewport, Work, hud,
 };
+pub use hero_demo::{DemoContext, DemoHostCommand, HeroDemoArt, ResolvedDemoEvent};
 pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
 pub use tooltip::{
     HeroBonusContext, ability_specials_from_core, hero_ability_tooltip, item_specials_from_core,
@@ -108,6 +110,7 @@ pub enum HudPress {
     Scan(Presented, dotaoss_proto::SlotId),
     Ability(AbilityPress),
     Command(Input),
+    Commands(Vec<Input>),
     FocusWorld(Vec2),
     MinimapPing(Vec2),
     LeaveMatch,
@@ -212,6 +215,8 @@ pub struct MatchHud {
     sight: crate::sight::SightEvaluator,
     pings: Vec<TimedPing>,
     transport: TransportState,
+    hero_demo: hero_demo::HeroDemoState,
+    minimap_dragging: bool,
     keys: Option<crate::keys::Keys>,
     hotkeys_dirty: bool,
     last_hotkey_commandable: Option<bool>,
@@ -238,6 +243,7 @@ impl MatchHud {
                 revision: 0,
             })
             .collect::<Vec<_>>();
+        let hero_demo = hero_demo::HeroDemoState::new(hud.hero_demo_controls());
         Self {
             controls: Default::default(),
             shop: Default::default(),
@@ -279,6 +285,8 @@ impl MatchHud {
                 speed_quarters: Speed::Normal.quarters(),
                 ..TransportState::default()
             },
+            hero_demo,
+            minimap_dragging: false,
             keys: None,
             hotkeys_dirty: true,
             last_hotkey_commandable: None,
@@ -289,6 +297,13 @@ impl MatchHud {
 
     pub fn set_alt_held(&mut self, held: bool) {
         self.alt_held = held;
+    }
+
+    /// True while the user is actively dragging a HUD control (minimap, timeline scrubber,
+    /// scrollbar, or pressed HUD control), during which camera edge-pan must stay suppressed.
+    #[must_use]
+    pub fn is_dragging_control(&self) -> bool {
+        self.transport.scrubbing || self.minimap_dragging || self.hud.ui.captured().is_some()
     }
 
     /// Synchronize active key bindings so `<DOTAHotkey>` HUD panels reflect live bindings.
@@ -795,6 +810,17 @@ impl MatchHud {
         }
         let talents = self.build_talents(frame, player, can_command);
         let transport = self.build_transport(snap, frame, player);
+        let hero_demo = self.hero_demo.build_view(
+            &self.hud.ui,
+            &self.hero_portraits,
+            self.shown,
+            hero_demo::HeroDemoFrame {
+                snap,
+                frame,
+                player,
+                unit,
+            },
+        );
         let tip = self.resolve_tooltip(frame, player, unit);
         let mut shop = self.shop.view();
         let tick = frame.header().tick;
@@ -895,6 +921,7 @@ impl MatchHud {
             top,
             talents,
             transport,
+            hero_demo,
         };
         let work = self.hud.bind(now, &facts)?;
         self.shown = Some(DisplayedHud {
@@ -1604,6 +1631,18 @@ impl MatchHud {
     ) -> Result<Option<HudPress>, Error> {
         if matches!(event, PointerEvent::Lost) {
             self.transport.scrubbing = false;
+            self.minimap_dragging = false;
+        }
+        if matches!(event, PointerEvent::Up(_)) {
+            self.minimap_dragging = false;
+        }
+        if let PointerEvent::Move(pt) = event
+            && self.minimap_dragging
+            && let Some(uv) = self.hud.minimap_uv(pt)
+            && let Some(world) = self.minimap_uv_to_world(uv)
+        {
+            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
+            return Ok(Some(HudPress::FocusWorld(world)));
         }
         if let PointerEvent::Up(_) = event
             && self.transport.scrubbing
@@ -1648,6 +1687,7 @@ impl MatchHud {
                     );
                     return Ok(Some(HudPress::MinimapPing(world)));
                 }
+                self.minimap_dragging = true;
                 return Ok(Some(HudPress::FocusWorld(world)));
             }
             return Ok(None);
@@ -1667,6 +1707,9 @@ impl MatchHud {
             }
             if action.key() == MENU_SCOREBOARD_KEY {
                 return Ok(Some(HudPress::ToggleScoreboard));
+            }
+            if let Some(press) = self.hero_demo.resolve_action(self.shown, action) {
+                return Ok(Some(press));
             }
             if action.key() == TRANSPORT_COLLAPSE_KEY {
                 self.transport.collapsed = !self.transport.collapsed;

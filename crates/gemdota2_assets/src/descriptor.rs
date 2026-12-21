@@ -7,7 +7,7 @@ use crate::{
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
-    wire::wire,
+    wire::{wire, wire_enum},
 };
 
 const MAX_TABLE: usize = 32_768;
@@ -577,6 +577,159 @@ impl BootDescriptor {
     }
 }
 
+/// Argument shape passed by a Hero Demo Panorama JS wrapper when firing an addon event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeroDemoArgKind {
+    #[default]
+    None,
+    /// `"<hero_id>:<facet>"` (e.g. `SpawnAlly` / `SpawnEnemy`).
+    SelectedHeroIdFacet,
+    /// `"npc_dota_hero_<name>"` (e.g. `SpawnSelf` / `DOTADemoHeroEquippedItems`).
+    SelectedHeroKey,
+    /// Selected entity index (e.g. `LevelUpSelectedHeroes`, `ChangeTeam`).
+    SelectedEntity,
+    /// Selected entity index excluding the local player's own real hero (`RemoveSelectedHeroes`).
+    SelectedNonOwnEntity,
+}
+wire_enum!(HeroDemoArgKind {
+    0 => None,
+    1 => SelectedHeroIdFacet,
+    2 => SelectedHeroKey,
+    3 => SelectedEntity,
+    4 => SelectedNonOwnEntity,
+});
+
+/// Cooked server-side `events.lua` handler metadata for one Hero Demo custom game event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeroDemoHandler {
+    pub event: String,
+    pub calls: Vec<String>,
+    pub strings: Vec<String>,
+    pub constants: Vec<String>,
+    pub other_team: Option<bool>,
+}
+wire!(HeroDemoHandler {
+    event,
+    calls,
+    strings,
+    constants,
+    other_team,
+});
+
+/// Cooked client-side `hud_hero_demo.vjs_c` JS wrapper metadata mapping `onactivate` -> event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeroDemoJsAction {
+    pub js_fn: String,
+    pub event: String,
+    pub argument_kind: HeroDemoArgKind,
+}
+wire!(HeroDemoJsAction {
+    js_fn,
+    event,
+    argument_kind,
+});
+
+/// Cooked unit spawner entry (lane creep or neutral camp unit) from `hud_hero_demo.vjs_c`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeroDemoUnitSpawner {
+    /// Unit key whose portrait is displayed (e.g. `"npc_dota_creep_goodguys_melee"`).
+    pub icon_unit: String,
+    /// Unit key dispatched to `SpawnUnitButtonPressed` (e.g. `"npc_dota_creep_goodguys_melee_upgraded"`).
+    pub spawn_unit: String,
+    /// Cooked portrait texture (`panorama/images/heroes/<icon_unit>_png.vtex_c`), if present.
+    pub icon: Option<Link<Texture>>,
+}
+wire!(HeroDemoUnitSpawner {
+    icon_unit,
+    spawn_unit,
+    icon,
+});
+
+/// Cooked stock emoticon texture resolved via `scripts/emoticons.txt` for `<DOTAEmoticon>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeroDemoEmoticon {
+    pub alias: String,
+    pub texture: Link<Texture>,
+}
+wire!(HeroDemoEmoticon { alias, texture });
+
+/// Cooked Hero Demo addon script metadata parsed from `dota_addons/hero_demo/` at cook time,
+/// feeding `dotaoss_client::hero_demo` without hard-coding button mappings or unit lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeroDemoAddon {
+    pub handlers: Vec<HeroDemoHandler>,
+    pub js_actions: Vec<HeroDemoJsAction>,
+    /// `[Normal, Super, Mega]` lane creep spawner tiers from `OnCreepTypeSelected`.
+    pub lane_creep_tiers: Vec<Vec<HeroDemoUnitSpawner>>,
+    /// `[Small, Medium, Large, Ancient]` neutral camp lists from `CreateNeutralSpawningButtons`.
+    pub neutral_camps: Vec<Vec<HeroDemoUnitSpawner>>,
+    /// Stock emoticon textures used by `<DOTAEmoticon>` nodes inside `hud_hero_demo.vxml_c`.
+    pub emoticons: Vec<HeroDemoEmoticon>,
+}
+wire!(HeroDemoAddon {
+    handlers,
+    js_actions,
+    lane_creep_tiers,
+    neutral_camps,
+    emoticons,
+});
+
+impl HeroDemoAddon {
+    pub(crate) fn referenced_links(&self, out: &mut Vec<Id>) {
+        for tier in &self.lane_creep_tiers {
+            for sp in tier {
+                if let Some(icon) = sp.icon {
+                    out.push(icon.id());
+                }
+            }
+        }
+        for camp in &self.neutral_camps {
+            for sp in camp {
+                if let Some(icon) = sp.icon {
+                    out.push(icon.id());
+                }
+            }
+        }
+        for emo in &self.emoticons {
+            out.push(emo.texture.id());
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.handlers.len() > 256 || self.js_actions.len() > 256 || self.emoticons.len() > 256 {
+            return Err(Error::Limit("hero demo addon table"));
+        }
+        for h in &self.handlers {
+            if h.event.is_empty()
+                || h.calls.len() > 256
+                || h.strings.len() > 256
+                || h.constants.len() > 256
+            {
+                return Err(Error::Invalid("hero demo handler"));
+            }
+        }
+        for js in &self.js_actions {
+            if js.js_fn.is_empty() || js.event.is_empty() {
+                return Err(Error::Invalid("hero demo js action"));
+            }
+        }
+        if self.lane_creep_tiers.len() > 8 || self.neutral_camps.len() > 8 {
+            return Err(Error::Limit("hero demo spawner group count"));
+        }
+        for tier in &self.lane_creep_tiers {
+            if tier.len() > 64 {
+                return Err(Error::Limit("hero demo lane creep tier"));
+            }
+        }
+        for camp in &self.neutral_camps {
+            if camp.len() > 64 {
+                return Err(Error::Limit("hero demo neutral camp"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Match-only descriptor stored inside the `match_core` bucket — never fetched or parsed on Menu boot!
 /// Carries strictly media, icons, shop layout, and presentation metadata (zero gameplay values;
 /// gameplay rules and tooltip numbers come directly from `dotaoss_core`).
@@ -590,6 +743,7 @@ pub struct MatchDescriptor {
     pub ability_particles: Vec<ParticleBinding>,
     pub unit_combat_meta: Vec<UnitCombatMeta>,
     pub selection_particles: Vec<NamedParticle>,
+    pub hero_demo: Option<HeroDemoAddon>,
 }
 wire!(MatchDescriptor {
     minimap,
@@ -600,6 +754,7 @@ wire!(MatchDescriptor {
     ability_particles,
     unit_combat_meta,
     selection_particles,
+    hero_demo,
 });
 
 impl MatchDescriptor {
@@ -643,6 +798,9 @@ impl MatchDescriptor {
         for p in &self.selection_particles {
             out.push(p.set.id());
         }
+        if let Some(addon) = &self.hero_demo {
+            addon.referenced_links(&mut out);
+        }
         out
     }
 
@@ -673,6 +831,9 @@ impl MatchDescriptor {
         self.shop_catalog.validate()?;
         for path in self.ability_particles.iter().map(|entry| &entry.path) {
             validate_path(path)?;
+        }
+        if let Some(addon) = &self.hero_demo {
+            addon.validate()?;
         }
         Ok(Vec::new())
     }

@@ -59,6 +59,13 @@ pub enum Action {
     Buyback,
     Glyph,
     Scan(Vec2),
+    Cheat(dotaoss_proto::Cheat),
+    /// Entity-scoped cheat dispatched to selected controllable units (derived from addon
+    /// metadata via `dotaoss_client::hero_demo::hero_demo_acts_on_entity`).
+    UnitCheat {
+        cheat: dotaoss_proto::Cheat,
+        skip_own_hero: bool,
+    },
     #[cfg(feature = "snapshot")]
     Setup(dotaoss_proto::Cheat),
     Hold,
@@ -76,6 +83,9 @@ impl Action {
             Self::Glyph => Order::Glyph,
             Self::Scan(at) => Order::Scan { at },
             Self::Buyback => Order::Buyback,
+            Self::Cheat(cheat) | Self::UnitCheat { cheat, .. } => Order::Cheat {
+                cheat: alloc::boxed::Box::new(cheat),
+            },
             #[cfg(feature = "snapshot")]
             Self::Setup(cheat) => Order::Cheat {
                 cheat: alloc::boxed::Box::new(cheat),

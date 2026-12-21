@@ -4788,7 +4788,191 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     } else {
         errs.push("missing visible portraitHUD panel in demo_hero_sf_spawn".into());
     }
+    // When only the player's own hero is selected, stock REMOVE must render disabled (dimmed
+    // opacity ~0.3, not full-brightness enabled) and unsupported +DUMMY stays hidden.
+    if find_panel(&cap.ui.panels, "SpawnDummyButton").is_some_and(|p| p.visible) {
+        errs.push(
+            "expected #SpawnDummyButton hidden in demo_hero_sf_spawn until target dummy has a template row"
+                .into(),
+        );
+    }
+    if let Some(remove_lbl) = cap.ui.panels.iter().find(|p| {
+        p.visible
+            && p.text
+                .as_deref()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("REMOVE"))
+    }) {
+        let btn_opacity = cap
+            .ui
+            .panels
+            .iter()
+            .find(|p| Some(p.slot) == remove_lbl.parent_slot)
+            .map_or(remove_lbl.opacity_q16, |p| p.opacity_q16);
+        if btn_opacity >= 30_000 {
+            errs.push(format!(
+                "expected REMOVE button disabled (dimmed opacity_q16 < 30000) when only own hero is selected in demo_hero_sf_spawn, got {btn_opacity}"
+            ));
+        }
+    } else {
+        errs.push("missing visible REMOVE button label in demo_hero_sf_spawn".into());
+    }
     verify_playable_frame_basics(cap, "demo_hero_sf_spawn", &mut errs);
+    errs
+}
+
+/// Stock Dota 7029 Hero Demo cheat panel (`hud_hero_demo.vxml_c` / `hud_hero_demo.vcss_c`):
+/// expanded panel driving real Hero Demo cheats (`Level Up`, `Free Spells`, `+Enemy`).
+#[must_use]
+pub fn demo_hero_cheat_panel_case() -> TestCase {
+    TestCase {
+        id: "demo_hero_cheat_panel",
+        description: "Stock Dota 7029 Hero Demo cheat panel expanded on left edge driving live Level Up, Free Spells, and +Enemy hero cheats",
+        build: build_demo_hero_cheat_panel,
+        verify: verify_demo_hero_cheat_panel,
+    }
+}
+
+fn build_demo_hero_cheat_panel(_replay: &Path, pack: &Path) -> FrameSpec {
+    let click_panel = |steps: &mut Vec<PointerStep>, id: &str| {
+        steps.push(PointerStep::panel_gesture(
+            &["HudHeroDemoRoot", id],
+            PointerGesture::Move,
+            16_000_000,
+        ));
+        steps.push(PointerStep::panel_gesture(
+            &["HudHeroDemoRoot", id],
+            PointerGesture::Down,
+            16_000_000,
+        ));
+        steps.push(PointerStep::panel_gesture(
+            &["HudHeroDemoRoot", id],
+            PointerGesture::Up,
+            120_000_000,
+        ));
+    };
+    let mut pointer_steps = Vec::new();
+    click_panel(&mut pointer_steps, "LevelUpSelectedHeroesButton");
+    click_panel(&mut pointer_steps, "FreeSpellsButton");
+    click_panel(&mut pointer_steps, "SpawnEnemyButton");
+    // Park cursor near center-right and settle past live playout delay (~100 ms) so
+    // the spawned enemy hero model and checkbox visual state are displayed in the captured cut.
+    pointer_steps.push(PointerStep::move_pixel([720, 360], 250_000_000));
+    FrameSpec {
+        id: "demo_hero_cheat_panel".to_owned(),
+        scene: CaptureScene::HeroDemo {
+            hero_id: HeroId::SHADOW_FIEND.0,
+            steps: 6,
+        },
+        replay_path: None,
+        replay_bytes: None,
+        pack_dir: pack.to_path_buf(),
+        tick: 0,
+        play_from_tick: None,
+        fraction_q16: 0,
+        perspective: CapturePerspective::Radiant,
+        viewport: DEFAULT_VIEWPORT,
+        camera: CameraTarget::KeepInitial,
+        zoom_steps: 0,
+        key_steps: Vec::new(),
+        pointer_steps,
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn verify_demo_hero_cheat_panel(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let Some(root) = find_panel(&cap.ui.panels, "HudHeroDemoRoot") else {
+        errs.push("missing #HudHeroDemoRoot panel in demo_hero_cheat_panel".into());
+        return errs;
+    };
+    if !root.visible {
+        errs.push("expected #HudHeroDemoRoot visible in demo_hero_cheat_panel".into());
+    }
+    if root.classes.iter().any(|c| c == "Minimized") {
+        errs.push("expected #HudHeroDemoRoot expanded (not .Minimized)".into());
+    }
+    for id in [
+        "SpawnUnitsCategory",
+        "EditUnitsCategory",
+        "GlobalCategory",
+        "SpawnHeroButton",
+        "SpawnHeroName",
+        "SpawnSelfButton",
+        "SpawnAllyButton",
+        "SpawnEnemyButton",
+        "LevelUpSelectedHeroesButton",
+        "LevelMaxSelectedHeroesButton",
+        "FreeSpellsButton",
+        "SpawnCreepsButton",
+        "TowersEnabledButton",
+        "NightEnabledButton",
+        "ControlPanelSlideThumb",
+    ] {
+        let ok = find_panel(&cap.ui.panels, id)
+            .is_some_and(|p| p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0);
+        if !ok {
+            errs.push(format!(
+                "expected stock Hero Demo panel #{id} visible with non-zero rect"
+            ));
+        }
+    }
+    if find_panel(&cap.ui.panels, "SpawnDummyButton").is_some_and(|p| p.visible) {
+        errs.push("expected #SpawnDummyButton hidden until target dummy has a template row".into());
+    }
+    if find_panel(&cap.ui.panels, "MultiplayerCategory").is_some_and(|p| p.visible) {
+        errs.push("expected #MultiplayerCategory hidden in solo Hero Demo".into());
+    }
+    if let Some(lbl) = find_panel(&cap.ui.panels, "SpawnHeroName") {
+        let text = lbl.text.as_deref().unwrap_or("").trim();
+        if text.is_empty() || text.starts_with('#') || text.contains('{') {
+            errs.push(format!(
+                "expected localized #SpawnHeroName text, got {text:?}"
+            ));
+        }
+    }
+    // Verify Level Up button raised Shadow Fiend to >= level 2 (both authoritative unit snapshot
+    // and HUD #LevelLabel) and +Enemy spawned a real drawn 3D Dire hero with non-null template.
+    let sf_key = dotaoss_core::hero_def(HeroId::SHADOW_FIEND)
+        .map(|h| h.key)
+        .unwrap_or_default();
+    let sf_unit =
+        cap.world.units.iter().find(|u| {
+            u.kind == "Hero" && u.team == "Radiant" && u.template.as_deref() == Some(sf_key)
+        });
+    match sf_unit {
+        Some(sf) if sf.drawn && sf.level >= 2 => {}
+        Some(sf) => errs.push(format!(
+            "expected Shadow Fiend drawn at level >= 2 after Level Up, got drawn={} level={}",
+            sf.drawn, sf.level
+        )),
+        None => errs.push("expected Shadow Fiend alive in demo_hero_cheat_panel".into()),
+    }
+    let hud_level = find_panel(&cap.ui.panels, "LevelLabel")
+        .and_then(|p| p.text.as_deref())
+        .and_then(|t| t.trim().parse::<u8>().ok())
+        .unwrap_or(0);
+    if hud_level < 2 {
+        errs.push(format!(
+            "expected HUD #LevelLabel >= 2 after clicking Level Up, got {hud_level}"
+        ));
+    }
+    let spawned_enemy = cap
+        .world
+        .units
+        .iter()
+        .find(|u| u.kind == "Hero" && u.team == "Dire");
+    match spawned_enemy {
+        Some(enemy) if enemy.template.is_some() && enemy.drawn => {}
+        Some(enemy) => errs.push(format!(
+            "expected spawned Dire enemy hero visible and drawn with non-null template, got template={:?} drawn={}",
+            enemy.template, enemy.drawn
+        )),
+        None => errs.push(format!(
+            "expected spawned Dire enemy hero after clicking #SpawnEnemyButton (units={})",
+            cap.world.units.len()
+        )),
+    }
+    verify_playable_frame_basics(cap, "demo_hero_cheat_panel", &mut errs);
     errs
 }
 

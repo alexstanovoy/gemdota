@@ -1,0 +1,747 @@
+//! Data-driven Hero Demo panel controller: maps stock `hud_hero_demo.vxml_c` controls and
+//! cooked [`HeroDemoAddon`] script metadata through a client-provided resolver backed by
+//! `dotaoss_client::hero_demo`, keeping `gemdota2_engine` `#![no_std]` with zero hand-mapped
+//! button constants, rune tables, or per-button match arms.
+use super::{DisplayedHud, HudPress, MatchHud};
+use crate::api::{Action, Control, Input, MatchSnapshot, PauseRight, WorldFrame};
+use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
+use dotaoss_proto::{Cheat, CheatSwitches, HeroId, Vec2};
+use gemdota2_assets::{HeroDemoAddon, HeroDemoArgKind};
+use gemdota2_ui::{ActionId, Error, Image, PlayerText, Ui, UiText, hud};
+
+const _: () = assert!(hud::DEMO_HERO_PICKER_CAPACITY >= dotaoss_core::HEROES.len());
+
+const HERO_DEMO_CONTROL_BASE: u32 = (1 << 21) + 1;
+const HERO_DEMO_CONTROL_MAX: u32 = 192;
+const HERO_DEMO_SEARCH_KEY: u32 = (1 << 21) + 200;
+const HERO_DEMO_PICK_HERO_BASE: u32 = (1 << 21) + 256;
+const HERO_DEMO_LANE_CREEP_BASE: u32 = (1 << 21) + 512;
+const HERO_DEMO_NEUTRAL_BASE: u32 = (1 << 21) + 640;
+const HERO_DEMO_SEARCH_MAX_CHARS: usize = 32;
+
+/// Host-side action produced by a Hero Demo button (non-cheat transport/leave commands).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoHostCommand {
+    Pause,
+    Disconnect,
+}
+
+/// Snapshot of current Hero Demo state passed into the client-supplied addon resolver.
+#[derive(Clone, Copy, Debug)]
+pub struct DemoContext {
+    pub cheats: CheatSwitches,
+    pub night: bool,
+    pub invulnerable: bool,
+    pub hero_at: Vec2,
+    pub spawn_hero: Option<HeroId>,
+}
+
+/// Resolved effect of a single Hero Demo addon button press or toggle query.
+#[derive(Clone, Debug, Default)]
+pub struct ResolvedDemoEvent {
+    pub supported: bool,
+    pub cheats: Vec<Cheat>,
+    pub host_command: Option<DemoHostCommand>,
+    pub switch_state: Option<bool>,
+    pub acts_on_entity: bool,
+}
+
+/// Stateless resolver callback supplied by `gemdota2_client` using `dotaoss_client::hero_demo`.
+pub type HeroDemoResolverFn =
+    fn(&HeroDemoAddon, DemoContext, &str, HeroDemoArgKind, Option<&str>) -> ResolvedDemoEvent;
+
+/// Hydrated Hero Demo addon metadata, textures, and resolver supplied by the client.
+#[derive(Clone)]
+pub struct HeroDemoArt {
+    pub addon: HeroDemoAddon,
+    pub emoticons: Vec<(String, Image)>,
+    pub unit_icons: BTreeMap<String, Image>,
+    pub resolve: HeroDemoResolverFn,
+}
+
+#[derive(Clone, Debug)]
+enum ParsedControl {
+    ToggleMinimized,
+    TogglePicker,
+    ClosePicker,
+    ToggleAdvanced(hud::HeroDemoAdvanced),
+    CloseAdvanced,
+    CreepTier(usize),
+    AddonEvent {
+        event: String,
+        literal_arg: Option<String>,
+    },
+    JsWrapper(String),
+    Unsupported,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct HeroDemoState {
+    art: Option<HeroDemoArt>,
+    parsed_controls: Vec<ParsedControl>,
+    visible: bool,
+    minimized: bool,
+    advanced: hud::HeroDemoAdvanced,
+    picker_open: bool,
+    search_focused: bool,
+    search_text: String,
+    search_query: Option<PlayerText>,
+    creep_tier: usize,
+    spawn_hero: Option<HeroId>,
+    picker_heroes: Vec<HeroId>,
+    active_lane_units: Vec<String>,
+    active_neutral_units: [Vec<String>; hud::DEMO_NEUTRAL_CAMP_COUNT],
+    demo_ctx: Option<DemoContext>,
+    paused: bool,
+    can_pause: bool,
+    can_remove_selected: bool,
+    revision: u64,
+}
+
+pub(super) struct HeroDemoFrame<'a> {
+    pub(super) snap: &'a MatchSnapshot<'a>,
+    pub(super) frame: &'a WorldFrame<'a>,
+    pub(super) player: Option<&'a dotaoss_proto::PlayerView>,
+    pub(super) unit: Option<&'a dotaoss_proto::UnitView>,
+}
+
+impl HeroDemoState {
+    pub(super) fn new(onactivates: &[String]) -> Self {
+        Self {
+            parsed_controls: onactivates.iter().map(|s| parse_onactivate(s)).collect(),
+            revision: 1,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn set_art(&mut self, art: HeroDemoArt) {
+        self.art = Some(art);
+        self.bump_revision();
+    }
+
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1).max(1);
+    }
+
+    pub(super) fn search_focused(&self) -> bool {
+        self.visible && self.picker_open && self.search_focused
+    }
+
+    pub(super) fn set_search_focused(&mut self, focused: bool) {
+        if self.search_focused != focused {
+            self.search_focused = focused;
+            self.bump_revision();
+        }
+    }
+
+    pub(super) fn close_picker(&mut self) {
+        if self.picker_open || self.search_focused || !self.search_text.is_empty() {
+            self.picker_open = false;
+            self.search_focused = false;
+            self.search_text.clear();
+            self.search_query = None;
+            self.bump_revision();
+        }
+    }
+
+    pub(super) fn push_search_char(&mut self, ch: char) -> Result<(), Error> {
+        if !self.search_focused() || self.search_text.chars().count() >= HERO_DEMO_SEARCH_MAX_CHARS
+        {
+            return Ok(());
+        }
+        self.search_text.push(ch);
+        self.search_query = Some(PlayerText::new(&self.search_text)?);
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub(super) fn backspace_search(&mut self) -> Result<(), Error> {
+        if !self.search_focused() {
+            return Ok(());
+        }
+        if self.search_text.pop().is_some() {
+            self.search_query = if self.search_text.is_empty() {
+                None
+            } else {
+                Some(PlayerText::new(&self.search_text)?)
+            };
+            self.bump_revision();
+        }
+        Ok(())
+    }
+
+    pub(super) fn build_view(
+        &mut self,
+        ui: &Ui,
+        hero_portraits: &BTreeMap<HeroId, Image>,
+        shown: Option<DisplayedHud>,
+        input: HeroDemoFrame<'_>,
+    ) -> hud::HeroDemoView {
+        let HeroDemoFrame {
+            snap,
+            frame,
+            player,
+            unit,
+        } = input;
+        let Some(cheats) = frame.cheats() else {
+            self.visible = false;
+            return hud::HeroDemoView::default();
+        };
+        let visible =
+            snap.authority.seat.is_some() && snap.authority.seek.is_none() && frame.is_hero_demo();
+        self.visible = visible;
+        if !visible {
+            self.advanced = hud::HeroDemoAdvanced::None;
+            self.close_picker();
+            return hud::HeroDemoView::default();
+        }
+        let stamp = frame.presented();
+        if shown.is_some_and(|d| d.stamp.match_id != stamp.match_id) {
+            self.minimized = false;
+            self.advanced = hud::HeroDemoAdvanced::None;
+            self.close_picker();
+            self.creep_tier = 0;
+            self.spawn_hero = None;
+            self.bump_revision();
+        }
+
+        let seat = snap.authority.seat;
+        let own_hero_id = seat.and_then(|slot| frame.own_hero_entity(slot));
+        let hero_at = own_hero_id
+            .and_then(|id| frame.unit(id))
+            .map(|u| u.observation().pos)
+            .unwrap_or(Vec2::ZERO);
+        let spawn_hero = self
+            .spawn_hero
+            .or_else(|| player.map(|p| p.hero))
+            .or_else(|| dotaoss_core::HEROES.first().map(|h| h.id));
+        self.spawn_hero = spawn_hero;
+
+        let invulnerable =
+            unit.is_some_and(|u| u.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0);
+        self.demo_ctx = Some(DemoContext {
+            cheats,
+            night: frame.night(),
+            invulnerable,
+            hero_at,
+            spawn_hero,
+        });
+        self.paused = snap.pause.is_some();
+        self.can_pause = matches!(
+            snap.authority.pause,
+            PauseRight::Request | PauseRight::Local
+        );
+
+        let new_can_remove = seat.is_some_and(|slot| {
+            snap.selected_units.iter().any(|&id| {
+                Some(id) != own_hero_id
+                    && frame
+                        .unit(id)
+                        .is_some_and(|u| frame.unit_controllable_by(u.observation(), slot))
+            })
+        });
+        if new_can_remove != self.can_remove_selected {
+            self.can_remove_selected = new_can_remove;
+            self.bump_revision();
+        }
+
+        let rev = self.revision;
+        let act = |key: u32| ActionId::new(key, rev);
+
+        let has_lane_creeps = self
+            .art
+            .as_ref()
+            .is_some_and(|a| !a.addon.lane_creep_tiers.is_empty());
+
+        let mut controls = Vec::with_capacity(self.parsed_controls.len());
+        for (idx, parsed) in self.parsed_controls.iter().enumerate() {
+            let key = HERO_DEMO_CONTROL_BASE + idx as u32;
+            let ctrl = match parsed {
+                ParsedControl::ToggleMinimized => hud::HeroDemoControlView {
+                    visible: true,
+                    action: Some(act(key)),
+                    selected: false,
+                },
+                ParsedControl::TogglePicker => hud::HeroDemoControlView {
+                    visible: true,
+                    action: Some(act(key)),
+                    selected: self.picker_open,
+                },
+                ParsedControl::ClosePicker => hud::HeroDemoControlView {
+                    visible: true,
+                    action: self.picker_open.then(|| act(key)),
+                    selected: false,
+                },
+                ParsedControl::ToggleAdvanced(tab) => hud::HeroDemoControlView {
+                    visible: true,
+                    action: Some(act(key)),
+                    selected: self.advanced == *tab,
+                },
+                ParsedControl::CloseAdvanced => hud::HeroDemoControlView {
+                    visible: true,
+                    action: (self.advanced != hud::HeroDemoAdvanced::None).then(|| act(key)),
+                    selected: false,
+                },
+                ParsedControl::CreepTier(tier) => hud::HeroDemoControlView {
+                    visible: has_lane_creeps,
+                    action: has_lane_creeps.then(|| act(key)),
+                    selected: self.creep_tier == *tier,
+                },
+                ParsedControl::AddonEvent { event, literal_arg } => self.eval_control_view(
+                    event,
+                    HeroDemoArgKind::None,
+                    literal_arg.as_deref(),
+                    key,
+                ),
+                ParsedControl::JsWrapper(js_fn) => {
+                    if let Some(js) = self
+                        .art
+                        .as_ref()
+                        .and_then(|a| a.addon.js_actions.iter().find(|j| j.js_fn == *js_fn))
+                    {
+                        self.eval_control_view(&js.event, js.argument_kind, None, key)
+                    } else {
+                        hud::HeroDemoControlView::default()
+                    }
+                }
+                ParsedControl::Unsupported => hud::HeroDemoControlView::default(),
+            };
+            controls.push(ctrl);
+        }
+
+        let (lane_creeps, neutral_camps) = self.build_spawner_views(rev);
+        let picker_options = if self.picker_open {
+            self.build_picker_options(ui, hero_portraits, spawn_hero, rev)
+        } else {
+            Vec::new()
+        };
+
+        let spawn_hero_name = spawn_hero
+            .and_then(dotaoss_core::hero_def)
+            .and_then(|def| ui.token(def.key).ok())
+            .map(UiText::Token);
+        let spawn_hero_portrait = spawn_hero.and_then(|h| hero_portraits.get(&h).cloned());
+        let emoticons = self
+            .art
+            .as_ref()
+            .map(|a| a.emoticons.clone())
+            .unwrap_or_default();
+
+        hud::HeroDemoView {
+            visible: true,
+            minimized: self.minimized,
+            advanced: self.advanced,
+            picker_open: self.picker_open,
+            spawn_hero_name,
+            spawn_hero_portrait,
+            picker_options,
+            search_action: Some(act(HERO_DEMO_SEARCH_KEY)),
+            search_focused: self.search_focused,
+            search_query: self.search_query.clone(),
+            lane_creeps,
+            neutral_camps,
+            controls,
+            emoticons,
+        }
+    }
+
+    fn eval_control_view(
+        &self,
+        event: &str,
+        arg_kind: HeroDemoArgKind,
+        literal_arg: Option<&str>,
+        key: u32,
+    ) -> hud::HeroDemoControlView {
+        let Some(art) = self.art.as_ref() else {
+            return hud::HeroDemoControlView::default();
+        };
+        let Some(demo_ctx) = self.demo_ctx else {
+            return hud::HeroDemoControlView::default();
+        };
+        let resolved = (art.resolve)(&art.addon, demo_ctx, event, arg_kind, literal_arg);
+        if !resolved.supported {
+            return hud::HeroDemoControlView::default();
+        }
+        let enabled = match resolved.host_command {
+            Some(DemoHostCommand::Pause) => self.can_pause,
+            Some(DemoHostCommand::Disconnect) => true,
+            None if arg_kind == HeroDemoArgKind::SelectedNonOwnEntity => self.can_remove_selected,
+            None => !resolved.cheats.is_empty(),
+        };
+        let selected = resolved
+            .switch_state
+            .unwrap_or_else(|| match resolved.host_command {
+                Some(DemoHostCommand::Pause) => self.paused,
+                _ => {
+                    demo_ctx.invulnerable
+                        && resolved
+                            .cheats
+                            .iter()
+                            .any(|c| matches!(c, Cheat::Invulnerable { .. }))
+                }
+            });
+        hud::HeroDemoControlView {
+            visible: true,
+            action: enabled.then(|| ActionId::new(key, self.revision)),
+            selected,
+        }
+    }
+
+    fn build_spawner_views(
+        &mut self,
+        rev: u64,
+    ) -> (
+        Vec<hud::HeroDemoSpawnerOption>,
+        [Vec<hud::HeroDemoSpawnerOption>; hud::DEMO_NEUTRAL_CAMP_COUNT],
+    ) {
+        self.active_lane_units.clear();
+        for camp in &mut self.active_neutral_units {
+            camp.clear();
+        }
+        let mut lane_out = Vec::new();
+        let mut camps_out: [Vec<hud::HeroDemoSpawnerOption>; hud::DEMO_NEUTRAL_CAMP_COUNT] =
+            core::array::from_fn(|_| Vec::new());
+        let (Some(art), Some(demo_ctx)) = (self.art.as_ref(), self.demo_ctx) else {
+            return (lane_out, camps_out);
+        };
+        if let Some(tier) = art.addon.lane_creep_tiers.get(self.creep_tier) {
+            for sp in tier.iter().take(hud::DEMO_LANE_CREEP_CAPACITY) {
+                let res = (art.resolve)(
+                    &art.addon,
+                    demo_ctx,
+                    "SpawnUnitButtonPressed",
+                    HeroDemoArgKind::None,
+                    Some(&sp.spawn_unit),
+                );
+                if res.cheats.is_empty() {
+                    continue;
+                }
+                let idx = self.active_lane_units.len();
+                self.active_lane_units.push(sp.spawn_unit.clone());
+                lane_out.push(hud::HeroDemoSpawnerOption {
+                    icon: art.unit_icons.get(&sp.icon_unit).cloned(),
+                    action: Some(ActionId::new(HERO_DEMO_LANE_CREEP_BASE + idx as u32, rev)),
+                });
+            }
+        }
+        for (camp_idx, camp) in art
+            .addon
+            .neutral_camps
+            .iter()
+            .take(hud::DEMO_NEUTRAL_CAMP_COUNT)
+            .enumerate()
+        {
+            for sp in camp.iter().take(hud::DEMO_NEUTRAL_CAMP_CAPACITY) {
+                let res = (art.resolve)(
+                    &art.addon,
+                    demo_ctx,
+                    "SpawnUnitButtonPressed",
+                    HeroDemoArgKind::None,
+                    Some(&sp.spawn_unit),
+                );
+                if res.cheats.is_empty() {
+                    continue;
+                }
+                let idx = self.active_neutral_units[camp_idx].len();
+                self.active_neutral_units[camp_idx].push(sp.spawn_unit.clone());
+                let key = HERO_DEMO_NEUTRAL_BASE
+                    + (camp_idx * hud::DEMO_NEUTRAL_CAMP_CAPACITY + idx) as u32;
+                camps_out[camp_idx].push(hud::HeroDemoSpawnerOption {
+                    icon: art.unit_icons.get(&sp.icon_unit).cloned(),
+                    action: Some(ActionId::new(key, rev)),
+                });
+            }
+        }
+        (lane_out, camps_out)
+    }
+
+    fn build_picker_options(
+        &mut self,
+        ui: &Ui,
+        hero_portraits: &BTreeMap<HeroId, Image>,
+        spawn_hero: Option<HeroId>,
+        rev: u64,
+    ) -> Vec<hud::HeroDemoPickOption> {
+        let locale = ui.locale();
+        let query = self.search_text.trim().to_lowercase();
+        let mut entries: Vec<(String, HeroId)> = dotaoss_core::HEROES
+            .iter()
+            .filter(|def| hero_portraits.is_empty() || hero_portraits.contains_key(&def.id))
+            .filter_map(|def| {
+                let display = ui
+                    .token(def.key)
+                    .ok()
+                    .and_then(|tok| locale.get(&tok))
+                    .unwrap_or(def.key)
+                    .to_lowercase();
+                if !query.is_empty() && !display.contains(&query) {
+                    return None;
+                }
+                Some((display, def.id))
+            })
+            .collect();
+        entries
+            .sort_by(|(a_name, a_id), (b_name, b_id)| a_name.cmp(b_name).then(a_id.0.cmp(&b_id.0)));
+        self.picker_heroes.clear();
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, hero_id))| {
+                self.picker_heroes.push(hero_id);
+                hud::HeroDemoPickOption {
+                    portrait: hero_portraits.get(&hero_id).cloned(),
+                    action: Some(ActionId::new(HERO_DEMO_PICK_HERO_BASE + i as u32, rev)),
+                    selected: Some(hero_id) == spawn_hero,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn resolve_action(
+        &mut self,
+        shown: Option<DisplayedHud>,
+        action: ActionId,
+    ) -> Option<HudPress> {
+        if !self.visible || action.revision() != self.revision {
+            return None;
+        }
+        let key = action.key();
+        if key == HERO_DEMO_SEARCH_KEY {
+            self.search_focused = true;
+            self.bump_revision();
+            return Some(HudPress::HudStateChanged);
+        }
+        if let Some(idx) = key.checked_sub(HERO_DEMO_PICK_HERO_BASE)
+            && (idx as usize) < hud::DEMO_HERO_PICKER_CAPACITY
+            && let Some(&hero_id) = self.picker_heroes.get(idx as usize)
+        {
+            self.spawn_hero = Some(hero_id);
+            self.close_picker();
+            return Some(HudPress::HudStateChanged);
+        }
+        if let Some(idx) = key.checked_sub(HERO_DEMO_LANE_CREEP_BASE)
+            && (idx as usize) < hud::DEMO_LANE_CREEP_CAPACITY
+            && let Some(unit_name) = self.active_lane_units.get(idx as usize).cloned()
+        {
+            return self.dispatch_addon_event(
+                shown,
+                "SpawnUnitButtonPressed",
+                HeroDemoArgKind::None,
+                Some(&unit_name),
+            );
+        }
+        if let Some(offset) = key.checked_sub(HERO_DEMO_NEUTRAL_BASE) {
+            let camp_idx = (offset as usize) / hud::DEMO_NEUTRAL_CAMP_CAPACITY;
+            let slot_idx = (offset as usize) % hud::DEMO_NEUTRAL_CAMP_CAPACITY;
+            if let Some(unit_name) = self
+                .active_neutral_units
+                .get(camp_idx)
+                .and_then(|c| c.get(slot_idx))
+                .cloned()
+            {
+                return self.dispatch_addon_event(
+                    shown,
+                    "SpawnUnitButtonPressed",
+                    HeroDemoArgKind::None,
+                    Some(&unit_name),
+                );
+            }
+        }
+        let ctrl_idx = key.checked_sub(HERO_DEMO_CONTROL_BASE)?;
+        if ctrl_idx >= HERO_DEMO_CONTROL_MAX {
+            return None;
+        }
+        let parsed = self.parsed_controls.get(ctrl_idx as usize)?.clone();
+        match parsed {
+            ParsedControl::ToggleMinimized => {
+                self.minimized = !self.minimized;
+                if self.minimized {
+                    self.advanced = hud::HeroDemoAdvanced::None;
+                    self.close_picker();
+                }
+                self.bump_revision();
+                Some(HudPress::HudStateChanged)
+            }
+            ParsedControl::TogglePicker => {
+                if self.picker_open {
+                    self.close_picker();
+                } else {
+                    self.picker_open = true;
+                    self.search_focused = true;
+                    self.advanced = hud::HeroDemoAdvanced::None;
+                    self.bump_revision();
+                }
+                Some(HudPress::HudStateChanged)
+            }
+            ParsedControl::ClosePicker => {
+                self.close_picker();
+                Some(HudPress::HudStateChanged)
+            }
+            ParsedControl::ToggleAdvanced(tab) => {
+                self.advanced = if self.advanced == tab {
+                    hud::HeroDemoAdvanced::None
+                } else {
+                    self.close_picker();
+                    tab
+                };
+                self.bump_revision();
+                Some(HudPress::HudStateChanged)
+            }
+            ParsedControl::CloseAdvanced => {
+                self.advanced = hud::HeroDemoAdvanced::None;
+                self.bump_revision();
+                Some(HudPress::HudStateChanged)
+            }
+            ParsedControl::CreepTier(tier) => {
+                self.creep_tier = tier;
+                self.bump_revision();
+                Some(HudPress::HudStateChanged)
+            }
+            ParsedControl::AddonEvent { event, literal_arg } => self.dispatch_addon_event(
+                shown,
+                &event,
+                HeroDemoArgKind::None,
+                literal_arg.as_deref(),
+            ),
+            ParsedControl::JsWrapper(js_fn) => {
+                let (event, arg_kind) = {
+                    let js = self
+                        .art
+                        .as_ref()?
+                        .addon
+                        .js_actions
+                        .iter()
+                        .find(|j| j.js_fn == js_fn)?;
+                    (js.event.clone(), js.argument_kind)
+                };
+                self.dispatch_addon_event(shown, &event, arg_kind, None)
+            }
+            ParsedControl::Unsupported => None,
+        }
+    }
+
+    fn dispatch_addon_event(
+        &self,
+        shown: Option<DisplayedHud>,
+        event: &str,
+        arg_kind: HeroDemoArgKind,
+        literal_arg: Option<&str>,
+    ) -> Option<HudPress> {
+        let art = self.art.as_ref()?;
+        let demo_ctx = self.demo_ctx?;
+        let resolved = (art.resolve)(&art.addon, demo_ctx, event, arg_kind, literal_arg);
+        if !resolved.supported {
+            return None;
+        }
+        match resolved.host_command {
+            Some(DemoHostCommand::Pause) => {
+                let ctrl = if self.paused {
+                    Control::Resume
+                } else {
+                    Control::Pause
+                };
+                return Some(HudPress::Command(Input::Transport(ctrl)));
+            }
+            Some(DemoHostCommand::Disconnect) => return Some(HudPress::LeaveMatch),
+            None => {}
+        }
+        let displayed = shown?;
+        displayed.command_seat?;
+        let stamp = displayed.stamp;
+        let skip_own = arg_kind == HeroDemoArgKind::SelectedNonOwnEntity;
+        let mut inputs: Vec<Input> = resolved
+            .cheats
+            .into_iter()
+            .map(|cheat| {
+                let action = if resolved.acts_on_entity {
+                    Action::UnitCheat {
+                        cheat,
+                        skip_own_hero: skip_own,
+                    }
+                } else {
+                    Action::Cheat(cheat)
+                };
+                Input::Play(stamp, action)
+            })
+            .collect();
+        match inputs.len() {
+            0 => None,
+            1 => inputs.pop().map(HudPress::Command),
+            _ => Some(HudPress::Commands(inputs)),
+        }
+    }
+}
+
+fn parse_onactivate(raw: &str) -> ParsedControl {
+    let trimmed = raw.trim();
+    let Some((name, rest)) = trimmed.split_once('(') else {
+        return ParsedControl::Unsupported;
+    };
+    let fn_name = name.trim();
+    let args = rest.trim().strip_suffix(')').unwrap_or(rest.trim()).trim();
+    match fn_name {
+        "SlideThumbActivate" => ParsedControl::ToggleMinimized,
+        "ToggleHeroPicker" => ParsedControl::TogglePicker,
+        "CloseHeroPicker" => ParsedControl::ClosePicker,
+        "CloseAdvancedSettings" => ParsedControl::CloseAdvanced,
+        "ToggleAdvancedSettings" => match args.parse::<u32>().ok() {
+            Some(0) => ParsedControl::ToggleAdvanced(hud::HeroDemoAdvanced::Spawn),
+            Some(2) => ParsedControl::ToggleAdvanced(hud::HeroDemoAdvanced::Global),
+            _ => ParsedControl::Unsupported,
+        },
+        "OnCreepTypeSelected" => match args.parse::<usize>().ok() {
+            Some(tier @ 0..=2) => ParsedControl::CreepTier(tier),
+            _ => ParsedControl::Unsupported,
+        },
+        "FireCustomGameEvent_Str" => {
+            let mut parts = args.split(',').map(unquote_arg);
+            let Some(event) = parts.next().filter(|s| !s.is_empty()) else {
+                return ParsedControl::Unsupported;
+            };
+            let literal_arg = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            ParsedControl::AddonEvent {
+                event: event.to_owned(),
+                literal_arg,
+            }
+        }
+        other if !other.is_empty() => ParsedControl::JsWrapper(other.to_owned()),
+        _ => ParsedControl::Unsupported,
+    }
+}
+
+fn unquote_arg(s: &str) -> &str {
+    let t = s.trim();
+    t.strip_prefix('\'')
+        .and_then(|v| v.strip_suffix('\''))
+        .or_else(|| t.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
+        .unwrap_or(t)
+        .trim()
+}
+
+impl MatchHud {
+    /// Supply cooked Hero Demo addon metadata, emoticons, and unit spawner icons.
+    pub fn set_hero_demo_addon(&mut self, art: HeroDemoArt) {
+        self.hero_demo.set_art(art);
+    }
+
+    #[must_use]
+    pub fn hero_demo_search_focused(&self) -> bool {
+        self.hero_demo.search_focused()
+    }
+
+    pub fn set_hero_demo_search_focused(&mut self, focused: bool) {
+        self.hero_demo.set_search_focused(focused);
+    }
+
+    pub fn close_hero_demo_picker(&mut self) {
+        self.hero_demo.close_picker();
+    }
+
+    pub fn hero_demo_search_push_char(&mut self, ch: char) -> Result<(), Error> {
+        self.hero_demo.push_search_char(ch)
+    }
+
+    pub fn hero_demo_search_backspace(&mut self) -> Result<(), Error> {
+        self.hero_demo.backspace_search()
+    }
+}

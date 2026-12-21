@@ -15,6 +15,9 @@ const MAX_CLOSURE_LAYOUTS: usize = 4096;
 const MAX_CLOSURE_STYLESHEETS: usize = 8192;
 const MAX_SVG_DIM: u32 = 2048;
 
+/// Stock Dota 7029 Hero Demo addon HUD layout (loose under `dota_addons/hero_demo/`).
+pub const HERO_DEMO_HUD_LAYOUT_PATH: &str = "panorama/layout/custom_game/hud_hero_demo.vxml_c";
+
 /// Minimal static screen roots; everything referenced inside them (including
 /// `<DOTAHudPreGame>` inside `<DOTAHud>`) is discovered transitively.
 pub const STATIC_ROOTS: &[&str] = &["DOTAHud", "PopupSettingsReborn", "DOTADashboard"];
@@ -437,7 +440,10 @@ fn static_root_mask(tag: &str) -> u8 {
 fn dynamic_path_mask(path: &str) -> u8 {
     if path.contains("dashboard_background") || path.contains("dashboard_tabs_heroes") {
         ROOT_DASHBOARD
-    } else if path.contains("dota_hud_") || path.contains("selection_box") {
+    } else if path.contains("dota_hud_")
+        || path.contains("selection_box")
+        || path == HERO_DEMO_HUD_LAYOUT_PATH
+    {
         ROOT_HUD
     } else {
         ROOT_CORE
@@ -600,6 +606,31 @@ impl PanoramaClosure {
                 path.to_owned(),
                 dynamic_path_mask(path),
                 format!("DYNAMIC_ROOT_PATHS ({reason})"),
+            ));
+        }
+
+        // Stock Hero Demo addon HUD overlay (`dota_addons/hero_demo/`), included whenever
+        // the Hero Demo loose addon directory is mounted on `install`.
+        if install.contains(HERO_DEMO_HUD_LAYOUT_PATH) {
+            if !parsed.contains_key(HERO_DEMO_HUD_LAYOUT_PATH) {
+                let bytes = install.read(HERO_DEMO_HUD_LAYOUT_PATH)?;
+                let resource = Resource::parse(&bytes)?;
+                let mut layout_budget = Budget::new(64 << 20);
+                let layout = layout_from_resource(&resource, &mut layout_budget)?;
+                let mut source_budget = Budget::new(64 << 20);
+                let images =
+                    source_from_resource(&resource, SourceKind::Layout, &mut source_budget)
+                        .map(|src| src.images)
+                        .unwrap_or_default();
+                parsed.insert(
+                    HERO_DEMO_HUD_LAYOUT_PATH.to_owned(),
+                    ParsedLayout { layout, images },
+                );
+            }
+            layout_queue.push((
+                HERO_DEMO_HUD_LAYOUT_PATH.to_owned(),
+                dynamic_path_mask(HERO_DEMO_HUD_LAYOUT_PATH),
+                "HERO_DEMO_HUD_LAYOUT_PATH (stock Hero Demo cheat panel)".into(),
             ));
         }
 
@@ -1215,5 +1246,71 @@ mod tests {
             raw_kib = report.raw_bytes / 1024,
             "HUD closure pack cooked"
         );
+    }
+
+    #[test]
+    fn hero_demo_hud_layout_cooks_cleanly() {
+        let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR"));
+        let game_root = dota_dir.parent().expect("game root");
+        let core_dir = game_root.join("core");
+        let demo_root = game_root.join("dota_addons/hero_demo");
+        let mut install = Install::open(&dota_dir)
+            .expect("open dota")
+            .with_core(&core_dir)
+            .expect("open core");
+        install
+            .push_fallback_dir(&demo_root)
+            .expect("mount hero_demo");
+        let closure = PanoramaClosure::walk(&install).expect("walk closure with hero_demo");
+        assert!(
+            closure
+                .layouts
+                .iter()
+                .any(|p| p == HERO_DEMO_HUD_LAYOUT_PATH),
+            "expected hud_hero_demo in closure layouts"
+        );
+        assert!(
+            closure
+                .stylesheets
+                .iter()
+                .any(|p| p == "panorama/styles/hud_hero_demo.vcss_c"),
+            "expected hud_hero_demo.vcss_c in closure stylesheets"
+        );
+        assert!(
+            closure
+                .manifest
+                .iter()
+                .any(|e| e.name == "DOTAUIHeroPicker"),
+            "expected DOTAUIHeroPicker in closure manifest"
+        );
+        let addon_loc = std::fs::read(demo_root.join("resource/addon_english.txt"))
+            .expect("read hero_demo addon_english.txt");
+        let (cooked_bytes, entry_count) =
+            crate::hud::cook_locale_table([addon_loc.as_slice()]).expect("cook addon locale");
+        assert!(
+            cooked_bytes.starts_with(gemdota2_wire::locale::COOKED_LOCALE_MAGIC)
+                && entry_count >= 50,
+            "expected valid GD2LOC cooked addon locale table, got entries={entry_count}"
+        );
+        let decoded = heatel::keyvalues::decode_text(&addon_loc).expect("decode addon_english.txt");
+        let entries = heatel::keyvalues::ordered_localization_table(&decoded);
+        for token in [
+            "SpawnUnits_ButtonCategory",
+            "EditUnits_ButtonCategory",
+            "Global_ButtonCategory",
+            "FreeSpells_Button",
+            "LevelUpSelectedHeroes_Button",
+            "MaxLevelUpSelectedHeroes_Button",
+            "QuitDemo_Button",
+        ] {
+            let needle = token.to_ascii_lowercase();
+            assert!(
+                entries.iter().any(|(k, _)| k.eq_ignore_ascii_case(token))
+                    && cooked_bytes
+                        .windows(needle.len())
+                        .any(|w| w == needle.as_bytes()),
+                "expected hero_demo locale token {token:?} in cooked table"
+            );
+        }
     }
 }

@@ -32,6 +32,7 @@ pub enum KeyRoute {
     Aim(Aim),
     Quick(Aim),
     Issue(Input),
+    IssueBatch(alloc::vec::Vec<Input>),
 }
 
 #[derive(Clone, Copy)]

@@ -33,9 +33,10 @@ pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, Missin
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use descriptor::{
-    AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroScriptMeta, MapAssets,
-    MatchDescriptor, NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter,
-    SceneWorldEntry, UnitCombatMeta,
+    AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon, HeroDemoArgKind,
+    HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction, HeroDemoUnitSpawner, HeroScriptMeta,
+    MapAssets, MatchDescriptor, NamedParticle, NamedPath, ParticleBinding, SceneCamera,
+    SceneParticleEmitter, SceneWorldEntry, UnitCombatMeta,
 };
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, ShopCatalog,

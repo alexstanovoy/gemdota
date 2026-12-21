@@ -11,7 +11,13 @@ pub use controls::{
     TormentorTimer, Winner,
 };
 mod feed;
+mod hero_demo;
 mod scoreboard;
+pub use hero_demo::{
+    DEMO_HERO_PICKER_CAPACITY, DEMO_LANE_CREEP_CAPACITY, DEMO_NEUTRAL_CAMP_CAPACITY,
+    DEMO_NEUTRAL_CAMP_COUNT, HeroDemoAdvanced, HeroDemoControlView, HeroDemoPickOption,
+    HeroDemoSpawnerOption, HeroDemoView,
+};
 mod shop;
 pub use scoreboard::{ScoreRow, Scoreboard};
 mod slots;
@@ -90,6 +96,7 @@ pub struct HudFacts<'a> {
     pub top: TopBar,
     pub talents: TalentTreeView,
     pub transport: TransportView,
+    pub hero_demo: HeroDemoView,
     pub gold: i32,
     pub flipped: bool,
 }
@@ -106,6 +113,7 @@ pub struct Hud {
     status: status::Status,
     talents: talents::Talents,
     transport: transport::Transport,
+    hero_demo: hero_demo::HeroDemo,
     minimap: PanelId,
     minimap_frame: PanelId,
     coin: PanelId,
@@ -151,6 +159,7 @@ impl Hud {
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         talents::compose(&mut stock, &mut doc)?;
         transport::compose(&mut stock, &mut doc)?;
+        hero_demo::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
         let mut ui =
             stock.mount_with_styles(doc, |path| (path == HUD_CSS_PATH).then_some(HUD_CSS))?;
@@ -167,6 +176,7 @@ impl Hud {
         let status = status::Status::new(&mut ui)?;
         let talents = talents::Talents::new(&mut ui)?;
         let transport = transport::Transport::new(&mut ui)?;
+        let hero_demo = hero_demo::HeroDemo::new(&mut ui)?;
         Ok(Self {
             ui,
             slots,
@@ -179,6 +189,7 @@ impl Hud {
             status,
             talents,
             transport,
+            hero_demo,
             minimap,
             minimap_frame,
             coin,
@@ -273,6 +284,9 @@ impl Hud {
     pub fn shop_item_at_panel(&self, panel: PanelId) -> Option<ItemId> {
         self.shop.item_at_panel(&self.ui, panel)
     }
+    pub fn hero_demo_controls(&self) -> &[String] {
+        self.hero_demo.control_onactivates()
+    }
 
     pub fn resize(&mut self, viewport: crate::Viewport) {
         self.ui.resize(viewport);
@@ -305,6 +319,7 @@ impl Hud {
         let root_panel = self.ui.root();
         self.transport
             .bind(&mut self.ui, root_panel, &facts.transport)?;
+        self.hero_demo.bind(&mut self.ui, &facts.hero_demo)?;
         if self.last_gold != Some(facts.gold) {
             self.ui.number(self.coin, "gold", facts.gold)?;
             self.last_gold = Some(facts.gold);

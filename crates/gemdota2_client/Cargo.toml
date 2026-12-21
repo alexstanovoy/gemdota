@@ -24,6 +24,7 @@ deterministic-render = [
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }
+dotaoss_client.workspace = true
 dotaoss_core.workspace = true
 dotaoss_proto.workspace = true
 gemdota2_anim.workspace = true

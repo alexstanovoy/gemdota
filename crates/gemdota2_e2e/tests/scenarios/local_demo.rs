@@ -1297,3 +1297,656 @@ fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
         ),
     );
 }
+
+fn panel_center_px(ui: &Ui, pid: gemdota2_ui::PanelId) -> [u32; 2] {
+    let bounds = ui.panel(pid).expect("panel").geometry.bounds();
+    let phys = ui.viewport().physical(bounds);
+    [
+        ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) / 2) / 64).clamp(0, 1279) as u32,
+        ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) / 2) / 64).clamp(0, 719) as u32,
+    ]
+}
+
+#[test]
+fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state() {
+    let dota_dir =
+        std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+    let mut opts = CookOptions::for_map(
+        dota_dir,
+        MapChoice::Dota,
+        HeroSelection::List(vec![
+            "npc_dota_hero_nevermore".to_owned(),
+            "npc_dota_hero_axe".to_owned(),
+        ]),
+    );
+    opts.include_demo_map = true;
+    opts.include_world = false;
+    opts.include_particles = false;
+    opts.include_audio = false;
+    opts.include_all_units = false;
+    opts.skip_mips = 1;
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&opts);
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut client = Client::new(Match::network(), t0, [1280, 720]);
+    client
+        .mount_pack(t0, std::sync::Arc::clone(&pack))
+        .expect("mount pack");
+    super::pack_cache::pump_client_needed(&mut client, &cache, &pack, t0);
+    client.hydrate_pack(t0);
+
+    let step = |client: &mut Client, clock: &mut Clock<Manual>, ticks: usize| {
+        for _ in 0..ticks {
+            clock.port_mut().nanos += 33_333_334;
+            let t = clock.now().expect("step t");
+            super::pack_cache::pump_client_needed(client, &cache, &pack, t);
+            client.advance_frame(t).expect("advance frame");
+            client.hydrate_pack(t);
+            let _ = client.prepare_frame(t).expect("prepare frame");
+        }
+    };
+
+    // 1. Practice match (RulePreset::Default) must keep stock #HudHeroDemoRoot collapsed.
+    client
+        .launch_practice(t0, HeroId::SHADOW_FIEND)
+        .expect("launch practice");
+    step(&mut client, &mut clock, 4);
+    let practice_visible = {
+        let ui = client.hud_ui().expect("practice HUD");
+        let root = ui
+            .resolve(ui.root(), "HudHeroDemoRoot")
+            .expect("HudHeroDemoRoot");
+        ui.panel(root).expect("panel").geometry.visible
+    };
+    expect(
+        practice_visible,
+        Expected::contract("practice match hides #HudHeroDemoRoot", false),
+    );
+
+    // 2. Hero Demo match mounts and shows stock #HudHeroDemoRoot expanded.
+    let t_demo = clock.now().expect("t_demo");
+    client
+        .launch_demo(t_demo, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    step(&mut client, &mut clock, 6);
+
+    let demo_root_id = {
+        let ui = client.hud_ui().expect("demo HUD");
+        ui.resolve(ui.root(), "HudHeroDemoRoot")
+            .expect("HudHeroDemoRoot mounted")
+    };
+    let (demo_visible, initially_minimized, multiplayer_hidden, hero_name_text) = {
+        let ui = client.hud_ui().expect("demo HUD");
+        let p = ui.panel(demo_root_id).expect("root");
+        let mp = ui
+            .resolve(demo_root_id, "MultiplayerCategory")
+            .expect("MultiplayerCategory");
+        let lbl = ui
+            .resolve(demo_root_id, "SpawnHeroName")
+            .expect("SpawnHeroName");
+        (
+            p.geometry.visible,
+            p.classes.iter().any(|c| c == "Minimized"),
+            !ui.panel(mp).expect("mp").geometry.visible,
+            ui.panel(lbl).expect("lbl").text.clone().unwrap_or_default(),
+        )
+    };
+    expect(
+        (
+            demo_visible,
+            initially_minimized,
+            multiplayer_hidden,
+            !hero_name_text.is_empty()
+                && !hero_name_text.contains('{')
+                && !hero_name_text.starts_with('#'),
+        ),
+        Expected::contract(
+            "Hero Demo shows #HudHeroDemoRoot expanded, hides #MultiplayerCategory, and resolves #SpawnHeroName",
+            (true, false, true, true),
+        ),
+    );
+
+    // 3. Collapse and re-expand drawer via #ControlPanelSlideThumb.
+    let thumb_px = {
+        let ui = client.hud_ui().expect("hud");
+        child_center_px(ui, demo_root_id, "ControlPanelSlideThumb")
+    };
+    click_px(&mut client, &mut clock, thumb_px);
+    step(&mut client, &mut clock, 12);
+    let collapsed = client
+        .hud_ui()
+        .expect("hud")
+        .panel(demo_root_id)
+        .expect("root")
+        .classes
+        .iter()
+        .any(|c| c == "Minimized");
+    let thumb_px_collapsed = {
+        let ui = client.hud_ui().expect("hud");
+        child_center_px(ui, demo_root_id, "ControlPanelSlideThumb")
+    };
+    click_px(&mut client, &mut clock, thumb_px_collapsed);
+    step(&mut client, &mut clock, 12);
+    let expanded = !client
+        .hud_ui()
+        .expect("hud")
+        .panel(demo_root_id)
+        .expect("root")
+        .classes
+        .iter()
+        .any(|c| c == "Minimized");
+    expect(
+        (collapsed, expanded),
+        Expected::contract(
+            "clicking #ControlPanelSlideThumb toggles .Minimized collapse and expand cleanly",
+            (true, true),
+        ),
+    );
+
+    let click_demo_id = |client: &mut Client, clock: &mut Clock<Manual>, id: &str| {
+        let px = {
+            let ui = client.hud_ui().expect("hud");
+            child_center_px(ui, demo_root_id, id)
+        };
+        click_px(client, clock, px);
+        step(client, clock, 6);
+    };
+    let click_demo_act = |client: &mut Client, clock: &mut Clock<Manual>, needle: &str| {
+        let px = {
+            let ui = client.hud_ui().expect("hud");
+            let pid = gemdota2_testkit::find_panel_by_onactivate(ui, demo_root_id, needle)
+                .unwrap_or_else(|| panic!("missing panel with onactivate containing {needle:?}"));
+            panel_center_px(ui, pid)
+        };
+        click_px(client, clock, px);
+        step(client, clock, 6);
+    };
+
+    // 3b. Unsupported backend controls (+DUMMY without template row, Madstone) stay hidden, and
+    // REMOVE starts disabled when only the player's own hero is selected.
+    let (dummy_hidden, madstone_hidden, remove_initially_disabled) = {
+        let ui = client.hud_ui().expect("hud");
+        let dummy = ui
+            .resolve(demo_root_id, "SpawnDummyButton")
+            .expect("SpawnDummyButton");
+        let madstone = gemdota2_testkit::find_panel_by_onactivate(
+            ui,
+            demo_root_id,
+            "GiveMadstoneButtonPressed",
+        )
+        .expect("GiveMadstoneButtonPressed");
+        let remove =
+            gemdota2_testkit::find_panel_by_onactivate(ui, demo_root_id, "RemoveSelectedHeroes")
+                .expect("RemoveSelectedHeroes");
+        (
+            !ui.panel(dummy).expect("dummy").geometry.visible,
+            !ui.panel(madstone).expect("madstone").geometry.visible,
+            ui.panel(remove).expect("remove").state.disabled,
+        )
+    };
+    expect(
+        (dummy_hidden, madstone_hidden, remove_initially_disabled),
+        Expected::contract(
+            "unsupported +DUMMY & Madstone stay hidden and REMOVE is disabled when only own hero is selected",
+            (true, true, true),
+        ),
+    );
+
+    // 4. Level Up (+1 -> level 2) and Level Max (-> level 30 with abilities learned).
+    click_demo_id(&mut client, &mut clock, "LevelUpSelectedHeroesButton");
+    let lvl_after_one = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("hero")
+            .observation()
+            .level
+    };
+    click_demo_id(&mut client, &mut clock, "LevelMaxSelectedHeroesButton");
+    let (lvl_after_max, learned_abs) = {
+        let t = clock.now().expect("t");
+        let snap = client.session().snapshot(t);
+        let obs = snap
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("hero")
+            .observation();
+        (
+            obs.level,
+            obs.abilities
+                .iter()
+                .filter(|a| a.level.unwrap_or(0) > 0)
+                .count(),
+        )
+    };
+    expect(
+        (lvl_after_one, lvl_after_max, learned_abs >= 4),
+        Expected::contract(
+            "Level Up raises hero to 2 and Level Max raises hero to 30 with maxed abilities",
+            (2, 30, true),
+        ),
+    );
+
+    // 5. Free Spells, Creeps, Towers, Night toggles update authoritative CheatSwitches & time of day.
+    let (fs0, creeps0, towers0, night0) = {
+        let t = clock.now().expect("t");
+        let snap = client.session().snapshot(t);
+        let f = snap.frame.as_ref().expect("frame");
+        let c = f.cheats().expect("cheats");
+        (c.free_spells, c.creeps, c.towers, f.night())
+    };
+    click_demo_id(&mut client, &mut clock, "FreeSpellsButton");
+    click_demo_id(&mut client, &mut clock, "SpawnCreepsButton");
+    click_demo_id(&mut client, &mut clock, "TowersEnabledButton");
+    click_demo_id(&mut client, &mut clock, "NightEnabledButton");
+    let (fs1, creeps1, towers1, night1) = {
+        let t = clock.now().expect("t");
+        let snap = client.session().snapshot(t);
+        let f = snap.frame.as_ref().expect("frame");
+        let c = f.cheats().expect("cheats");
+        (c.free_spells, c.creeps, c.towers, f.night())
+    };
+    expect(
+        (
+            fs1 != fs0,
+            creeps1 != creeps0,
+            towers1 != towers0,
+            night1 != night0,
+        ),
+        Expected::contract(
+            "Free Spells, Creeps, Towers, and Night toggles flip authoritative match switches",
+            (true, true, true, true),
+        ),
+    );
+
+    // Turn Free Spells back off, cast Shadowraze (slot 0), verify cooldown > 0, then Refresh Spells!
+    if fs1 {
+        click_demo_id(&mut client, &mut clock, "FreeSpellsButton");
+    }
+    {
+        clock.port_mut().nanos += 16_000_000;
+        let t = clock.now().expect("t");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .presented();
+        client
+            .input(
+                t,
+                Input::Play(
+                    stamp,
+                    Action::Cast(AbilitySlot(0), dotaoss_proto::Target::None),
+                ),
+            )
+            .expect("cast Shadowraze");
+        step(&mut client, &mut clock, 20);
+    }
+    let cd_before_refresh = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("hero")
+            .observation()
+            .abilities[0]
+            .cooldown_left
+            .count()
+    };
+    click_demo_act(&mut client, &mut clock, "RefreshSpellsButtonPressed");
+    let cd_after_refresh = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("hero")
+            .observation()
+            .abilities[0]
+            .cooldown_left
+            .count()
+    };
+    expect(
+        (cd_before_refresh > 0, cd_after_refresh == 0),
+        Expected::contract(
+            "Refresh Spells clears active ability cooldown to zero",
+            (true, true),
+        ),
+    );
+
+    // 6. Invulnerability, Scepter, and Shard buttons update authoritative hero state.
+    click_demo_act(&mut client, &mut clock, "ToggleInvulnerability");
+    click_demo_act(&mut client, &mut clock, "ScepterSelectedHeroes");
+    click_demo_act(&mut client, &mut clock, "ShardSelectedHeroes");
+    let (invuln_on, has_scepter, has_shard) = {
+        let t = clock.now().expect("t");
+        let snap = client.session().snapshot(t);
+        let f = snap.frame.as_ref().expect("frame");
+        let obs = f.hero(SlotId(0)).expect("hero").observation();
+        let p = f
+            .players()
+            .iter()
+            .find(|p| p.slot == SlotId(0))
+            .expect("player");
+        (
+            obs.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0,
+            p.upgrades.is_some_and(|u| u.scepter_blessing),
+            p.upgrades.is_some_and(|u| u.shard),
+        )
+    };
+    expect(
+        (invuln_on, has_scepter, has_shard),
+        Expected::contract(
+            "Invuln, Scepter, and Shard buttons toggle authoritative unit status and upgrades",
+            (true, true, true),
+        ),
+    );
+
+    // 7. Spawn Enemy hero, verify REMOVE enables only once spawned enemy is selected, then remove it.
+    let units_before_spawns = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .units()
+            .count()
+    };
+    click_demo_id(&mut client, &mut clock, "SpawnEnemyButton");
+    let (units_after_spawns, spawned_enemy_id) = {
+        let t = clock.now().expect("t");
+        let snap = client.session().snapshot(t);
+        let f = snap.frame.as_ref().expect("f");
+        let enemy = f
+            .units()
+            .find(|u| {
+                u.observation().kind == dotaoss_proto::UnitKind::Hero
+                    && u.observation().team == dotaoss_proto::Team::Dire
+            })
+            .map(|u| u.observation().id);
+        (f.units().count(), enemy)
+    };
+    expect(
+        (
+            units_after_spawns > units_before_spawns,
+            spawned_enemy_id.is_some(),
+        ),
+        Expected::contract("Spawn Enemy creates a live enemy hero unit", (true, true)),
+    );
+    if let Some(enemy_id) = spawned_enemy_id {
+        clock.port_mut().nanos += 16_000_000;
+        let t = clock.now().expect("t");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .presented();
+        client
+            .input(t, Input::Select(stamp, enemy_id))
+            .expect("select enemy");
+        step(&mut client, &mut clock, 3);
+        let remove_enabled_on_enemy = {
+            let ui = client.hud_ui().expect("hud");
+            let remove = gemdota2_testkit::find_panel_by_onactivate(
+                ui,
+                demo_root_id,
+                "RemoveSelectedHeroes",
+            )
+            .expect("RemoveSelectedHeroes");
+            !ui.panel(remove).expect("remove").state.disabled
+        };
+        click_demo_act(&mut client, &mut clock, "RemoveSelectedHeroes");
+        let enemy_gone = {
+            let t = clock.now().expect("t");
+            client
+                .session()
+                .snapshot(t)
+                .frame
+                .as_ref()
+                .expect("f")
+                .unit(enemy_id)
+                .is_none()
+        };
+        let remove_disabled_again = {
+            let ui = client.hud_ui().expect("hud");
+            let remove = gemdota2_testkit::find_panel_by_onactivate(
+                ui,
+                demo_root_id,
+                "RemoveSelectedHeroes",
+            )
+            .expect("RemoveSelectedHeroes");
+            ui.panel(remove).expect("remove").state.disabled
+        };
+        expect(
+            (remove_enabled_on_enemy, enemy_gone, remove_disabled_again),
+            Expected::contract(
+                "REMOVE enables on selected spawned enemy, removes it, and disables again on own hero",
+                (true, true, true),
+            ),
+        );
+    }
+
+    // 7b. Open stock HeroPickerCard picker, filter via #HeroSearchTextEntry ("axe"), and pick Axe.
+    click_demo_id(&mut client, &mut clock, "SpawnHeroButton");
+    let visible_cards_before_search = {
+        let ui = client.hud_ui().expect("hud");
+        let list = ui.resolve(demo_root_id, "HeroList").expect("HeroList");
+        ui.descendants(list)
+            .expect("desc")
+            .iter()
+            .filter(|p| p.classes.iter().any(|c| c == "HeroPickerCard") && p.geometry.visible)
+            .count()
+    };
+    for code in ["KeyA", "KeyX", "KeyE"] {
+        clock.port_mut().nanos += 16_000_000;
+        let t = clock.now().expect("key t");
+        client
+            .on_key(t, code, gemdota2_client::Modifiers::default(), true, false)
+            .expect("type search char");
+    }
+    step(&mut client, &mut clock, 3);
+    let visible_cards_after_search = {
+        let ui = client.hud_ui().expect("hud");
+        let list = ui.resolve(demo_root_id, "HeroList").expect("HeroList");
+        ui.descendants(list)
+            .expect("desc")
+            .iter()
+            .filter(|p| p.classes.iter().any(|c| c == "HeroPickerCard") && p.geometry.visible)
+            .count()
+    };
+    click_demo_id(&mut client, &mut clock, "DemoHeroPick0");
+    let picked_name = {
+        let ui = client.hud_ui().expect("hud");
+        let lbl = ui
+            .resolve(demo_root_id, "SpawnHeroName")
+            .expect("SpawnHeroName");
+        ui.panel(lbl).expect("lbl").text.clone().unwrap_or_default()
+    };
+    expect(
+        (
+            visible_cards_before_search >= 2,
+            visible_cards_after_search == 1,
+            picked_name.eq_ignore_ascii_case("Axe"),
+        ),
+        Expected::contract(
+            "stock HeroPickerCard grid filters live via #HeroSearchTextEntry and selects Axe",
+            (true, true, true),
+        ),
+    );
+
+    // 7c. Open Advanced Spawn flyout: verify 7 distinct rune emoticon textures, Super lane creep
+    // tier spawn, and Neutral camp spawn via Cheat::DemoSpawnUnit.
+    click_demo_act(&mut client, &mut clock, "ToggleAdvancedSettings(0)");
+    let distinct_rune_textures = {
+        let ui = client.hud_ui().expect("hud");
+        let adv_spawn = ui
+            .resolve(demo_root_id, "AdvancedSpawnSettings")
+            .expect("AdvancedSpawnSettings");
+        let mut tex_ids = std::collections::BTreeSet::new();
+        for p in ui.descendants(adv_spawn).expect("desc") {
+            if p.kind == "DOTAEmoticon"
+                && let Some(img) = p.image.as_ref()
+                && let gemdota2_ui::ImageSource::Texture(tid) = img.source()
+            {
+                tex_ids.insert(tid.get());
+            }
+        }
+        tex_ids.len()
+    };
+    click_demo_act(&mut client, &mut clock, "OnCreepTypeSelected(1)");
+    let melee_before = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .units()
+            .filter(|u| u.observation().kind == dotaoss_proto::UnitKind::CreepMelee)
+            .count()
+    };
+    click_demo_id(&mut client, &mut clock, "DemoLaneCreep0");
+    let melee_after = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .units()
+            .filter(|u| u.observation().kind == dotaoss_proto::UnitKind::CreepMelee)
+            .count()
+    };
+    click_demo_id(&mut client, &mut clock, "DemoNeutralCamp0_0");
+    let has_neutral = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .units()
+            .any(|u| u.observation().neutral_creep.is_some())
+    };
+    click_demo_id(&mut client, &mut clock, "CloseButton");
+    expect(
+        (
+            distinct_rune_textures == 7,
+            melee_after > melee_before,
+            has_neutral,
+        ),
+        Expected::contract(
+            "Advanced Spawn exposes 7 distinct rune emoticon textures and spawns lane creeps & neutral camps via DemoSpawnUnit",
+            (true, true, true),
+        ),
+    );
+
+    // 8. Re-select own hero, Reset Hero returns level back to 1.
+    let own_id = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("own hero")
+            .observation()
+            .id
+    };
+    {
+        clock.port_mut().nanos += 16_000_000;
+        let t = clock.now().expect("t");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .presented();
+        client
+            .input(t, Input::Select(stamp, own_id))
+            .expect("select own");
+        step(&mut client, &mut clock, 3);
+    }
+    click_demo_act(&mut client, &mut clock, "ResetSelectedHeroes");
+    let lvl_after_reset = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId(0)))
+            .expect("hero")
+            .observation()
+            .level
+    };
+    expect(
+        lvl_after_reset,
+        Expected::contract("Reset Hero restores level to 1", 1),
+    );
+
+    // 9. Open Advanced Global flyout -> toggle All Vision -> close flyout.
+    let av0 = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .cheats()
+            .expect("c")
+            .all_vision
+    };
+    click_demo_act(&mut client, &mut clock, "ToggleAdvancedSettings(2)");
+    click_demo_id(&mut client, &mut clock, "AllVisionButton");
+    let av1 = {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .cheats()
+            .expect("c")
+            .all_vision
+    };
+    click_demo_id(&mut client, &mut clock, "CloseButton");
+    let adv_closed = {
+        let ui = client.hud_ui().expect("hud");
+        let c = ui
+            .resolve(demo_root_id, "AdvancedSettingsContainer")
+            .expect("adv");
+        !ui.panel(c).expect("c").geometry.visible
+    };
+    expect(
+        (av1 != av0, adv_closed),
+        Expected::contract(
+            "Advanced Global flyout toggles All Vision and CloseButton closes it cleanly",
+            (true, true),
+        ),
+    );
+}

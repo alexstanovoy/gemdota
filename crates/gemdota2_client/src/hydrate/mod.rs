@@ -1209,6 +1209,48 @@ pub fn build_hud_with_shared(
         record_ui_image(opt);
     }
     match_hud.set_buff_icons(buff_icons);
+    if let Some(addon) = &match_desc.hero_demo {
+        let mut emoticons = Vec::with_capacity(addon.emoticons.len());
+        for emo in &addon.emoticons {
+            if let Some(img) = register_texture(emo.texture).ok()? {
+                // Emoticon textures are horizontal animated strips (`w > h`); crop frame 0 square.
+                let icon = match (img.source(), img.dimensions()) {
+                    (gemdota2_ui::ImageSource::Texture(tid), Some([w, h])) if w > h && h > 0 => {
+                        let u1 = (((u64::from(h) << 16) + u64::from(w) / 2) / u64::from(w))
+                            .clamp(1, 65536) as u32;
+                        UiImage::loaded_region(*tid, [h, h], [0, 0, u1, 65536]).unwrap_or(img)
+                    }
+                    _ => img,
+                };
+                record_ui_image(Some(&icon));
+                emoticons.push((emo.alias.clone(), icon));
+            }
+        }
+        let mut unit_icons = BTreeMap::new();
+        for group in addon
+            .lane_creep_tiers
+            .iter()
+            .chain(addon.neutral_camps.iter())
+        {
+            for sp in group {
+                if unit_icons.contains_key(&sp.icon_unit) {
+                    continue;
+                }
+                if let Some(link) = sp.icon
+                    && let Some(img) = register_texture(link).ok()?
+                {
+                    record_ui_image(Some(&img));
+                    unit_icons.insert(sp.icon_unit.clone(), img);
+                }
+            }
+        }
+        match_hud.set_hero_demo_addon(gemdota2_engine::api::HeroDemoArt {
+            addon: addon.clone(),
+            emoticons,
+            unit_icons,
+            resolve: resolve_hero_demo_addon_event,
+        });
+    }
 
     let stock_paths = match_hud.stock_image_paths();
     for raw in &stock_paths {
@@ -2753,6 +2795,72 @@ impl Hydrated {
             .fold(0_u32, u32::saturating_add);
         errors.rig = errors.rig.saturating_add(lazy_clip_errors);
         errors
+    }
+}
+
+fn resolve_hero_demo_addon_event(
+    addon: &gemdota2_assets::HeroDemoAddon,
+    ctx: gemdota2_engine::api::DemoContext,
+    event: &str,
+    arg_kind: gemdota2_assets::HeroDemoArgKind,
+    literal_arg: Option<&str>,
+) -> gemdota2_engine::api::ResolvedDemoEvent {
+    let handler = addon.handlers.iter().find(|h| h.event == event);
+    let owned_arg: Option<String> = match arg_kind {
+        gemdota2_assets::HeroDemoArgKind::None => literal_arg.map(str::to_owned),
+        gemdota2_assets::HeroDemoArgKind::SelectedHeroIdFacet => {
+            ctx.spawn_hero.map(|h| format!("{}:0", h.0))
+        }
+        gemdota2_assets::HeroDemoArgKind::SelectedHeroKey => ctx
+            .spawn_hero
+            .and_then(dotaoss_core::hero_def)
+            .map(|def| def.key.to_owned()),
+        gemdota2_assets::HeroDemoArgKind::SelectedEntity
+        | gemdota2_assets::HeroDemoArgKind::SelectedNonOwnEntity => Some(String::from("0")),
+    };
+    let empty: [String; 0] = [];
+    let effect = dotaoss_client::hero_demo::AddonEffect {
+        event,
+        calls: handler.map_or(&empty[..], |h| h.calls.as_slice()),
+        strings: handler.map_or(&empty[..], |h| h.strings.as_slice()),
+        constants: handler.map_or(&empty[..], |h| h.constants.as_slice()),
+        other_team: handler.and_then(|h| h.other_team),
+        argument: owned_arg.as_deref(),
+    };
+    let demo_state = dotaoss_client::hero_demo::DemoState {
+        cheats: ctx.cheats,
+        night: ctx.night,
+        invulnerable: ctx.invulnerable,
+        hero_at: ctx.hero_at,
+    };
+    let cheats = dotaoss_client::hero_demo::hero_demo_cheats(&effect, &demo_state);
+    let host_command =
+        dotaoss_client::hero_demo::hero_demo_host_command(&effect).map(|cmd| match cmd {
+            dotaoss_client::hero_demo::HostCommand::Pause => {
+                gemdota2_engine::api::DemoHostCommand::Pause
+            }
+            dotaoss_client::hero_demo::HostCommand::Disconnect => {
+                gemdota2_engine::api::DemoHostCommand::Disconnect
+            }
+        });
+    let switch_state = dotaoss_client::hero_demo::hero_demo_switch(&effect, &demo_state);
+    let acts_on_entity = dotaoss_client::hero_demo::hero_demo_acts_on_entity(&effect);
+
+    // Hide CreateUnitByName controls whose fixed target unit has no dotaoss registry template row
+    // (cannot render a 3D mesh until dotaoss registers the template).
+    let missing_unit_template = effect.argument.is_none()
+        && effect.calls.iter().any(|c| c == "CreateUnitByName")
+        && !effect
+            .strings
+            .iter()
+            .any(|s| dotaoss_proto::UnitTemplateId::of_key(s).is_some());
+    let supported = (!cheats.is_empty() || host_command.is_some()) && !missing_unit_template;
+    gemdota2_engine::api::ResolvedDemoEvent {
+        supported,
+        cheats,
+        host_command,
+        switch_state,
+        acts_on_entity,
     }
 }
 

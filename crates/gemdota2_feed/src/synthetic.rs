@@ -60,6 +60,7 @@ impl SyntheticSession {
             Start {
                 match_id: 0,
                 map: dotaoss_core::DOTA_ID,
+                preset: dotaoss_proto::RulePreset::Default,
                 objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate,
                 perspective: Perspective::Team(team),
@@ -81,6 +82,7 @@ impl SyntheticSession {
             Start {
                 match_id: 0,
                 map: dotaoss_core::DOTA_ID,
+                preset: dotaoss_proto::RulePreset::Default,
                 objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate,
                 perspective: Perspective::Spectator,
@@ -108,6 +110,7 @@ impl SyntheticSession {
             Start {
                 match_id: 0,
                 map: dotaoss_core::DOTA_ID,
+                preset: dotaoss_proto::RulePreset::Default,
                 objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate,
                 perspective,

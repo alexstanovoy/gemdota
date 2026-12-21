@@ -987,6 +987,7 @@ name = "gemdota2_client"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "dotaoss_client",
  "dotaoss_core",
  "dotaoss_proto",
  "gemdota2_anim",

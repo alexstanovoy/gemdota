@@ -15,6 +15,7 @@ mod coverage;
 mod deform;
 mod fields;
 mod heightfield;
+mod hero_demo;
 mod hud;
 mod install;
 mod materials;

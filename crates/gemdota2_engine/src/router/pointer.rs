@@ -103,6 +103,10 @@ impl InputRouter {
                         self.cancel();
                         KeyRoute::Issue(command)
                     }
+                    Some(crate::api::HudPress::Commands(commands)) => {
+                        self.cancel();
+                        KeyRoute::IssueBatch(commands)
+                    }
                     Some(crate::api::HudPress::FocusWorld(pos)) => KeyRoute::FocusWorld(pos),
                     Some(crate::api::HudPress::MinimapPing(pos)) => KeyRoute::MinimapPing(pos),
                     _ => KeyRoute::Ignored,
@@ -110,6 +114,7 @@ impl InputRouter {
             }
             Gesture::Move => match button {
                 Some(crate::api::HudPress::Command(command)) => KeyRoute::Issue(command),
+                Some(crate::api::HudPress::FocusWorld(pos)) => KeyRoute::FocusWorld(pos),
                 _ => KeyRoute::Ignored,
             },
             Gesture::Up => match self.captured.take() {
@@ -119,6 +124,10 @@ impl InputRouter {
                         crate::api::HudPress::Command(command) => {
                             self.cancel();
                             KeyRoute::Issue(command)
+                        }
+                        crate::api::HudPress::Commands(commands) => {
+                            self.cancel();
+                            KeyRoute::IssueBatch(commands)
                         }
                         crate::api::HudPress::Ability(ability) => {
                             self.ability(ability, input.shift)

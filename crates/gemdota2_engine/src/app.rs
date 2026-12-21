@@ -169,6 +169,7 @@ pub enum DraftAction {
 pub struct Start {
     pub match_id: u64,
     pub map: dotaoss_proto::MapId,
+    pub preset: dotaoss_proto::RulePreset,
     pub objectives: dotaoss_proto::ObjectiveSet,
     pub rate: TickRate,
     pub perspective: Perspective,
@@ -1076,7 +1077,10 @@ impl<S: SessionPort> ClientApp<S> {
                 let slot = auth.seat.ok_or(InputError::Unauthorized)?;
                 let queued = matches!(input, Input::QueueOrder(..));
                 let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
-                let is_global = matches!(action, Action::Glyph | Action::Scan(_) | Action::Buyback);
+                let is_global = matches!(
+                    action,
+                    Action::Glyph | Action::Scan(_) | Action::Buyback | Action::Cheat(_)
+                );
                 let is_group_order = matches!(
                     action,
                     Action::Move(_)
@@ -1084,9 +1088,25 @@ impl<S: SessionPort> ClientApp<S> {
                         | Action::Follow(_)
                         | Action::Stop
                         | Action::Hold
+                        | Action::UnitCheat { .. }
                 );
+                let skip_own_hero = matches!(
+                    action,
+                    Action::UnitCheat {
+                        skip_own_hero: true,
+                        ..
+                    }
+                );
+                let own_hero = world.hero_entity(slot);
                 let targets: Vec<Option<EntityId>> = if is_global {
                     alloc::vec![None]
+                } else if skip_own_hero {
+                    self.selected_group
+                        .iter()
+                        .copied()
+                        .filter(|&id| Some(id) != own_hero && world.is_unit_controllable(id, slot))
+                        .map(Some)
+                        .collect()
                 } else if is_group_order {
                     let owned: Vec<Option<EntityId>> = self
                         .selected_group

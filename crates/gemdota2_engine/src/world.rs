@@ -209,6 +209,7 @@ enum Playout {
 pub struct World {
     scope: Scope,
     map: dotaoss_proto::MapId,
+    preset: dotaoss_proto::RulePreset,
     objectives: dotaoss_proto::ObjectiveSet,
     rate: TickRate,
     pregame: u32,
@@ -243,6 +244,7 @@ impl World {
                 epoch: 0,
             },
             map: start.map,
+            preset: start.preset,
             objectives: start.objectives,
             rate: start.rate,
             pregame: start.pregame,
@@ -303,9 +305,7 @@ impl World {
     }
 
     pub(crate) fn hero_entity(&self, seat: SlotId) -> Option<EntityId> {
-        let view = &self.records.back()?.view;
-        let id = view.player(seat)?.unit?;
-        view.units.iter().any(|u| u.id == id).then_some(id)
+        own_hero_entity(&self.records.back()?.view, seat)
     }
 
     pub(crate) fn slot_for_team(&self, team: Team, preferred: Option<SlotId>) -> Option<SlotId> {
@@ -567,6 +567,7 @@ impl World {
             scan: earlier.scan,
             radars: &earlier.radars,
             map: self.map,
+            preset: self.preset,
             objectives: self.objectives,
             bosses: earlier.bosses,
             rate: self.rate,
@@ -586,6 +587,7 @@ pub struct WorldFrame<'a> {
     scan: Option<ScanState>,
     radars: &'a [dotaoss_proto::RadarView],
     map: dotaoss_proto::MapId,
+    preset: dotaoss_proto::RulePreset,
     objectives: dotaoss_proto::ObjectiveSet,
     bosses: BossFalls,
     rate: TickRate,
@@ -604,6 +606,15 @@ impl<'a> WorldFrame<'a> {
     }
     pub fn map_id(&self) -> dotaoss_proto::MapId {
         self.map
+    }
+    pub fn preset(&self) -> dotaoss_proto::RulePreset {
+        self.preset
+    }
+    pub fn is_hero_demo(&self) -> bool {
+        self.preset == dotaoss_proto::RulePreset::HeroDemo
+    }
+    pub fn cheats(&self) -> Option<dotaoss_proto::CheatSwitches> {
+        self.earlier.cheats
     }
     pub fn objectives(&self) -> dotaoss_proto::ObjectiveSet {
         self.objectives
@@ -789,6 +800,13 @@ impl WorldFrame<'_> {
     pub fn hero(&self, slot: SlotId) -> Option<UnitSample<'_>> {
         self.unit(self.earlier.player(slot)?.unit?)
     }
+
+    /// Living entity ID of `seat`'s own hero in this frame, sharing the same rule as
+    /// `World::hero_entity` so HUD enablement and engine cheat routing never diverge.
+    #[must_use]
+    pub fn own_hero_entity(&self, seat: SlotId) -> Option<EntityId> {
+        own_hero_entity(self.earlier, seat)
+    }
 }
 
 impl World {
@@ -947,6 +965,22 @@ impl World {
                 order: action.order(),
             });
         }
+        if matches!(action, Action::Cheat(_) | Action::UnitCheat { .. }) {
+            if observed.cheats.is_none() || latest.cheats.is_none() {
+                return Err(InputError::Unauthorized);
+            }
+            if explicit_unit.is_none()
+                && (matches!(action, Action::Cheat(_))
+                    || observed.player(slot).and_then(|p| p.unit).is_none())
+            {
+                return Ok(RoutedOrder {
+                    unit: None,
+                    seen: stamp.tick,
+                    queued: false,
+                    order: action.order(),
+                });
+            }
+        }
         let own_hero = observed.player(slot).and_then(|p| p.unit);
         let latest_hero = latest.player(slot).and_then(|p| p.unit);
         let (actor, wire_unit) = match explicit_unit {
@@ -998,6 +1032,11 @@ impl World {
             order: action.order(),
         })
     }
+}
+
+pub(crate) fn own_hero_entity(view: &WorldView, seat: SlotId) -> Option<EntityId> {
+    let id = view.player(seat)?.unit?;
+    view.units.iter().any(|u| u.id == id).then_some(id)
 }
 
 /// Whether `seat` is authorized to issue gameplay orders to `unit` under `dotaoss_core::admission`
@@ -1120,6 +1159,7 @@ mod tests {
         let start = Start {
             match_id: 1,
             map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate: TickRate::new(20).unwrap(),
             perspective: Perspective::Team(Team::Radiant),
@@ -1166,6 +1206,7 @@ mod tests {
         let start = Start {
             match_id: 7,
             map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate: TickRate::new(20).unwrap(),
             perspective: Perspective::Spectator,
@@ -1233,6 +1274,7 @@ mod tests {
             let start = Start {
                 match_id: 9,
                 map: dotaoss_core::DOTA_ID,
+                preset: dotaoss_proto::RulePreset::Default,
                 objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate: TickRate::new(20).unwrap(),
                 perspective,
@@ -1269,6 +1311,7 @@ mod tests {
         let start = Start {
             match_id: 11,
             map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate,
             perspective: Perspective::Spectator,
@@ -1512,6 +1555,7 @@ mod tests {
         let start = Start {
             match_id: 12,
             map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate,
             perspective: Perspective::Spectator,
@@ -1643,6 +1687,7 @@ mod tests {
         let rad_start = Start {
             match_id: 13,
             map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate: TickRate::new(30).unwrap(),
             perspective: Perspective::Team(Team::Radiant),

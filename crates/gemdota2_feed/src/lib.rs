@@ -341,6 +341,7 @@ impl SessionPort for Session {
             Some((
                 info.tick_rate().map_err(|e| Fault::Timing(e.into()))?,
                 info.map,
+                info.rules.preset,
                 info.rules.objectives,
                 info.rules.pregame_ticks.count(),
                 info.match_id,
@@ -382,7 +383,7 @@ impl SessionPort for Session {
                 _ => Update::Other,
             },
             Ingested::Started { slot, team } => {
-                let (rate, map, objectives, pregame, match_id, picks) =
+                let (rate, map, preset, objectives, pregame, match_id, picks) =
                     start.ok_or(Fault::ExpectedWelcome)?;
                 self.sync_roster_from_picks(&picks);
                 let perspective = match slot {
@@ -396,6 +397,7 @@ impl SessionPort for Session {
                 Update::Start(Start {
                     match_id,
                     map,
+                    preset,
                     objectives,
                     rate,
                     perspective,

@@ -80,3 +80,17 @@ pub mod synthetic_vmdl;
 pub mod capture;
 #[cfg(feature = "capture")]
 pub use capture::cases;
+
+/// Locate the first descendant panel of `scope` whose stock `onactivate` attribute contains `needle`.
+#[must_use]
+pub fn find_panel_by_onactivate(
+    ui: &gemdota2_ui::Ui,
+    scope: gemdota2_ui::PanelId,
+    needle: &str,
+) -> Option<gemdota2_ui::PanelId> {
+    ui.descendants(scope).ok()?.iter().find_map(|p| {
+        p.attr("onactivate")
+            .is_some_and(|v| v.contains(needle))
+            .then_some(p.id)
+    })
+}

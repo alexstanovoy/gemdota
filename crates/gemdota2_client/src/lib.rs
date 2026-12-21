@@ -3463,6 +3463,30 @@ impl Client {
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
                 return Ok(true);
             }
+            if hud.hero_demo_search_focused() {
+                if !down {
+                    return Ok(true);
+                }
+                match code {
+                    "Escape" => {
+                        hud.close_hero_demo_picker();
+                    }
+                    "Enter" | "NumpadEnter" => {
+                        hud.set_hero_demo_search_focused(false);
+                    }
+                    "Backspace" => {
+                        hud.hero_demo_search_backspace()?;
+                    }
+                    _ => {
+                        if let Some(ch) = w3c_printable_char(code, modifiers) {
+                            hud.hero_demo_search_push_char(ch)?;
+                        }
+                    }
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+                return Ok(true);
+            }
             if hud.shop_search_focused() {
                 if !down {
                     return Ok(true);
@@ -3641,6 +3665,11 @@ impl Client {
                 self.input(at, input)?;
                 if recenter_focus {
                     self.center_on_hero(at);
+                }
+            }
+            KeyRoute::IssueBatch(inputs) => {
+                for input in inputs {
+                    self.input(at, input)?;
                 }
             }
             KeyRoute::Quick(_) if auth.seat.is_some() => {
@@ -4000,6 +4029,15 @@ impl Client {
                     }
                     if recenter_focus {
                         self.center_on_hero(at);
+                    }
+                    let next_snap = self.session.snapshot(at);
+                    self.hud.bind_snapshot(self.session.app(), &next_snap)?;
+                    return Ok(hover);
+                }
+                KeyRoute::IssueBatch(inputs) => {
+                    self.flush_pending_scrub_seek(at)?;
+                    for input in inputs {
+                        self.input(at, input)?;
                     }
                     let next_snap = self.session.snapshot(at);
                     self.hud.bind_snapshot(self.session.app(), &next_snap)?;

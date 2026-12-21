@@ -229,17 +229,17 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
 
     let mut collapse: Vec<PanelId> = Vec::new();
     let mut no_pointer: Vec<PanelId> = Vec::new();
+    let mut pass_through: Vec<PanelId> = Vec::new();
 
     for panel in ui.panels() {
         let kind = panel.kind.as_str();
         let id = panel.name.as_deref();
 
         // Full-screen manager containers pass pointer events through unless a child activates.
-        if matches!(
-            kind,
-            "DOTATooltipManager" | "DOTAContextMenuManager" | "DOTACustomUIRoot"
-        ) {
+        if matches!(kind, "DOTATooltipManager" | "DOTAContextMenuManager") {
             no_pointer.push(panel.id);
+        } else if kind == "DOTACustomUIRoot" {
+            pass_through.push(panel.id);
         }
 
         // Native widgets whose C++ constructors start hidden until gameplay activates them.
@@ -394,6 +394,9 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
 
     for id in no_pointer {
         ui.pointer_active(id, false)?;
+    }
+    for id in pass_through {
+        ui.set_hittest(id, false)?;
     }
     for id in collapse {
         ui.set_visible(id, false)?;
