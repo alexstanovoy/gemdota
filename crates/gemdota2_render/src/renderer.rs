@@ -730,6 +730,34 @@ impl Renderer {
         Ok(id)
     }
 
+    /// Attach cooked sprite-sheet sequence UV rects (`[u0, v0, u1, v1]` per sequence) to an
+    /// admitted particle texture `PageId` so `sprite.wgsl` resolves per-particle sequences
+    /// identically for world GPU particles and UI `<DOTAParticleScenePanel>` sprites.
+    pub fn set_page_sheet_rects(&mut self, page: PageId, rects: &[[f32; 4]]) -> Result<(), Error> {
+        let idx = page.get() as usize;
+        if idx >= self.resident.page_views.len() {
+            return Err(Error::Invalid("sprite sheet page"));
+        }
+        if rects.is_empty() || self.resident.page_sheets[idx].is_some() {
+            return Ok(());
+        }
+        if !rects
+            .iter()
+            .all(|r| r.iter().all(|x| (0.0..=1.0).contains(x)))
+        {
+            return Err(Error::Invalid("sprite sheet uv"));
+        }
+        let bytes = size_of_val(rects) as u64;
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let added = self
+            .resident
+            .set_page_sheet_rects(&self.device, page, rects);
+        self.resident_bytes = self.resident_bytes.saturating_add(added);
+        Ok(())
+    }
+
     /// Incrementally admit a 6-face cubemap texture page by content-addressed `ResidencyKey`.
     pub fn admit_cube_page(
         &mut self,
@@ -2271,7 +2299,7 @@ impl Renderer {
                     queue: &self.queue,
                     pipelines: &pipelines,
                     fog_view: &self.render_device.unfogged_sight,
-                    page_views: &self.resident.page_views,
+                    resident: &self.resident,
                     time_secs: offscreen_time_secs,
                     max_additional_bytes: self.config.max_bytes.saturating_sub(self.resident_bytes),
                 };

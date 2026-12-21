@@ -326,7 +326,7 @@ impl LiveParticleEngine {
     }
 }
 
-fn sprite_style(draw: &SpriteDraw, first: u32) -> GpuSpriteStyle {
+fn sprite_style(draw: &SpriteDraw, first: u32, seq_count: u32) -> GpuSpriteStyle {
     GpuSpriteStyle {
         rect: draw.uv,
         scales: [draw.overbright, draw.radius_scale, draw.alpha_scale, 0.0],
@@ -336,13 +336,14 @@ fn sprite_style(draw: &SpriteDraw, first: u32) -> GpuSpriteStyle {
             first,
             draw.count,
         ],
+        sheet: [seq_count, u32::from(draw.uv[0] > draw.uv[2]), 0, 0],
     }
 }
 
 struct PooledSpriteSlot {
     style: wgpu::Buffer,
     last_style: GpuSpriteStyle,
-    cached_page: Option<(PageId, wgpu::BindGroup)>,
+    cached_page: Option<(PageId, u32, wgpu::BindGroup)>,
 }
 
 /// Reusable per-panel GPU buffers and bind groups for offscreen `<DOTAParticleScenePanel>` passes,
@@ -414,7 +415,7 @@ impl OffscreenParticlePool {
         let mut first = 0u32;
         let mut calls = 0u32;
         for (draw, slot) in self.active_draws.iter().zip(&self.slots) {
-            let Some((_, bind)) = &slot.cached_page else {
+            let Some((_, _, bind)) = &slot.cached_page else {
                 first += draw.count;
                 continue;
             };
@@ -527,7 +528,7 @@ pub(crate) struct OffscreenParticleTarget<'a> {
     pub queue: &'a wgpu::Queue,
     pub frame: &'a wgpu::Buffer,
     pub fog: &'a wgpu::TextureView,
-    pub page_views: &'a [wgpu::TextureView],
+    pub resident: &'a crate::resident::Resident,
 }
 
 impl ParticlePipelines {
@@ -546,8 +547,9 @@ impl ParticlePipelines {
             queue,
             frame,
             fog,
-            page_views,
+            resident,
         } = target;
+        let page_views = &resident.page_views;
         pool.active_draws.clear();
         pool.active_count = 0;
         if rows.is_empty() || draws.is_empty() {
@@ -643,6 +645,7 @@ impl ParticlePipelines {
                         rect: [f32::NAN; 4],
                         scales: [f32::NAN; 4],
                         flags: [u32::MAX; 4],
+                        sheet: [u32::MAX; 4],
                     },
                     cached_page: None,
                 });
@@ -650,7 +653,8 @@ impl ParticlePipelines {
         }
         let mut first = 0u32;
         for (draw, slot) in draws.iter().zip(&mut pool.slots) {
-            let next_style = sprite_style(draw, first);
+            let (sheet_rects, seq_count) = resident.page_sheet(draw.page);
+            let next_style = sprite_style(draw, first, seq_count);
             first += draw.count;
             if slot.last_style != next_style {
                 queue.write_buffer(&slot.style, 0, bytemuck::bytes_of(&next_style));
@@ -660,14 +664,15 @@ impl ParticlePipelines {
             let page_matches = slot
                 .cached_page
                 .as_ref()
-                .is_some_and(|(page, _)| *page == draw.page);
+                .is_some_and(|(page, count, _)| *page == draw.page && *count == seq_count);
             if !page_matches {
                 let bind = Sprite1 {
                     image: &page_views[draw.page.get() as usize],
                     style: &slot.style,
+                    sheet_rects,
                 }
                 .bind(device, &self.sheet_layout);
-                slot.cached_page = Some((draw.page, bind));
+                slot.cached_page = Some((draw.page, seq_count, bind));
             }
         }
         pool.active_draws.extend_from_slice(draws);
@@ -682,7 +687,7 @@ impl ParticlePipelines {
 pub(crate) struct Particles {
     motion_bind: wgpu::BindGroup,
     draw_bind: wgpu::BindGroup,
-    groups: Vec<(SpriteDraw, wgpu::BindGroup)>,
+    groups: Vec<(SpriteDraw, u32, wgpu::BindGroup)>,
     pub input: wgpu::Buffer,
     pub live: bool,
     #[cfg(feature = "snapshot")]
@@ -833,12 +838,13 @@ impl Renderer {
         }
         let device = &self.device;
         let pipelines = self.render_device.particle_pipelines();
-        let build_groups = |groups: &[SpriteDraw]| -> Vec<(SpriteDraw, wgpu::BindGroup)> {
+        let build_groups = |groups: &[SpriteDraw]| -> Vec<(SpriteDraw, u32, wgpu::BindGroup)> {
             let mut first = 0u32;
             groups
                 .iter()
                 .map(|&draw| {
-                    let style = sprite_style(&draw, first);
+                    let (sheet_rects, seq_count) = self.resident.page_sheet(draw.page);
+                    let style = sprite_style(&draw, first, seq_count);
                     first += draw.count;
                     let bind = Sprite1 {
                         image: &self.resident.page_views[draw.page.get() as usize],
@@ -847,9 +853,10 @@ impl Renderer {
                             contents: bytemuck::bytes_of(&style),
                             usage: U::UNIFORM,
                         }),
+                        sheet_rects,
                     }
                     .bind(device, &pipelines.sheet_layout);
-                    (draw, bind)
+                    (draw, seq_count, bind)
                 })
                 .collect()
         };
@@ -860,11 +867,9 @@ impl Renderer {
                 self.queue
                     .write_buffer(&existing.input, 0, bytemuck::cast_slice(rows));
             }
-            if !existing
-                .groups
+            if !existing.groups.iter().map(|&(d, s, _)| (d, s)).eq(groups
                 .iter()
-                .map(|g| g.0)
-                .eq(groups.iter().copied())
+                .map(|&d| (d, self.resident.page_sheet(d.page).1)))
             {
                 existing.groups = build_groups(groups);
             }
@@ -947,10 +952,10 @@ impl Renderer {
             *dst = span.first;
         }
         let reusable = self.particles.as_ref().is_some_and(|p| {
-            p.groups
+            p.groups.iter().map(|&(d, s, _)| (d, s)).eq(frame
+                .sprites
                 .iter()
-                .map(|g| g.0)
-                .eq(frame.sprites.iter().map(|s| s.draw))
+                .map(|s| (s.draw, self.resident.page_sheet(s.draw.page).1)))
         });
         if !reusable {
             let groups: Vec<_> = frame.sprites.iter().map(|s| s.draw).collect();
@@ -1003,7 +1008,7 @@ impl Particles {
     pub fn draw(&self, pipelines: &ParticlePipelines, pass: &mut wgpu::RenderPass<'_>) -> u32 {
         pass.set_bind_group(0, &self.draw_bind, &[]);
         let mut first = 0;
-        for (group, bind) in &self.groups {
+        for (group, _, bind) in &self.groups {
             pass.set_pipeline(if group.blend == Blend::Alpha {
                 &pipelines.alpha
             } else {

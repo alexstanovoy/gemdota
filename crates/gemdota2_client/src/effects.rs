@@ -272,6 +272,10 @@ impl EffectStage {
         self.draws_dropped
     }
 
+    pub fn record_draws_dropped(&mut self, count: u64) {
+        self.draws_dropped = self.draws_dropped.saturating_add(count);
+    }
+
     #[must_use]
     pub fn evicted_effects(&self) -> u64 {
         self.evicted_effects
@@ -1471,10 +1475,12 @@ pub(crate) struct ParticleRenderSink<'a> {
     pub birth_index: &'a mut Vec<(u64, usize)>,
     pub rows: &'a mut Vec<ParticleRow>,
     pub draws: &'a mut Vec<ParticleDraw>,
-    pub draws_dropped: Option<&'a mut u64>,
+    pub draws_dropped: &'a mut u64,
 }
 
 /// CPU sprite-row extractor used solely by offscreen `<DOTAParticleScenePanel>` widgets.
+/// Emits one `ParticleDraw` per system batch; per-particle sprite-sheet sequence UV selection
+/// happens identically for UI and world particles in `sprite.wgsl` via `sequence_lifetime.x`.
 pub(crate) fn render_sim_into(
     sim: &CpuParticleSim,
     pack: &Pack,
@@ -1484,9 +1490,7 @@ pub(crate) fn render_sim_into(
 ) {
     sim.root().render(|batch| {
         if sink.draws.len() >= MAX_PARTICLE_DRAWS {
-            if let Some(counter) = sink.draws_dropped.as_deref_mut() {
-                *counter = counter.saturating_add(1);
-            }
+            *sink.draws_dropped = sink.draws_dropped.saturating_add(1);
             return;
         }
         let Some(info) = hydrate::sprite_renderer_info(batch.renderer) else {
@@ -1498,21 +1502,6 @@ pub(crate) fn render_sim_into(
         if !tracked_textures.contains(&link) {
             return;
         }
-        let tex_opt = pack.key(link).and_then(|key| match assets.get(key) {
-            AssetState::Ready(tex) => Some(tex),
-            _ => None,
-        });
-        let seq_uv = |seq: u32| -> [f32; 4] {
-            let Some(tex) = tex_opt else {
-                return [0.0, 0.0, 1.0, 1.0];
-            };
-            let seqs = tex.sequences();
-            seqs.get(seq as usize)
-                .or_else(|| seqs.first())
-                .and_then(|s| s.frames.first())
-                .and_then(|f| f.images.first())
-                .map_or([0.0, 0.0, 1.0, 1.0], |i| i.cropped)
-        };
         sink.state.capture(batch.system);
         let captured =
             &sink.state.particles[..batch.particles.len().min(sink.state.particles.len())];
@@ -1524,34 +1513,7 @@ pub(crate) fn render_sim_into(
                 .map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i)),
         );
         sink.birth_index.sort_unstable_by_key(|&(birth, _)| birth);
-        let mut run_uv: Option<[f32; 4]> = None;
-        let mut run_count: u32 = 0;
-        let flush_run = |draws: &mut Vec<ParticleDraw>,
-                         dropped: &mut Option<&mut u64>,
-                         uv: [f32; 4],
-                         count: u32| {
-            if count == 0 {
-                return;
-            }
-            if draws.len() >= MAX_PARTICLE_DRAWS {
-                if let Some(counter) = dropped.as_deref_mut() {
-                    *counter = counter.saturating_add(1);
-                }
-                return;
-            }
-            draws.push(ParticleDraw {
-                texture: link,
-                texture_key: ResidencyKey::from_link(link),
-                count,
-                blend: info.blend,
-                orientation: info.orientation,
-                uv,
-                overbright: 1.0,
-                radius_scale: 1.0,
-                alpha_scale: 1.0,
-                ignore_fow: false,
-            });
-        };
+        let start = sink.rows.len();
         for sample in batch.samples() {
             let Ok(pos) = sink
                 .birth_index
@@ -1567,26 +1529,30 @@ pub(crate) fn render_sim_into(
             row.alpha = sample.alpha;
             row.alpha2 = 1.0;
             row.rotation = sample.roll;
+            row.sequence = sample.sequence;
             if row
                 .position
                 .iter()
                 .chain(&row.previous)
                 .all(|x| (-32768.0..32768.0).contains(x))
             {
-                let uv = seq_uv(sample.sequence);
-                if let Some(prev_uv) = run_uv
-                    && prev_uv != uv
-                {
-                    flush_run(sink.draws, &mut sink.draws_dropped, prev_uv, run_count);
-                    run_count = 0;
-                }
-                run_uv = Some(uv);
                 sink.rows.push(to_particle_row(row));
-                run_count += 1;
             }
         }
-        if let Some(uv) = run_uv {
-            flush_run(sink.draws, &mut sink.draws_dropped, uv, run_count);
+        let count = (sink.rows.len() - start) as u32;
+        if count > 0 {
+            sink.draws.push(ParticleDraw {
+                texture: link,
+                texture_key: ResidencyKey::from_link(link),
+                count,
+                blend: info.blend,
+                orientation: info.orientation,
+                uv: texture_sheet_uv(pack, assets, link),
+                overbright: 1.0,
+                radius_scale: 1.0,
+                alpha_scale: 1.0,
+                ignore_fow: false,
+            });
         }
     });
 }

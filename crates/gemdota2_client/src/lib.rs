@@ -4966,6 +4966,7 @@ impl Client {
                 }
             }
             let mut active_ui_fx = BTreeSet::new();
+            let mut ui_particle_draws_dropped = 0u64;
             for ps in detected_offscreen.particle_scenes {
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.particle_scene.",
@@ -4982,6 +4983,7 @@ impl Client {
                         sims: &mut self.ui_particle_sims,
                         textures: &mut self.hydrated.particle_textures,
                         active_keys: &mut active_ui_fx,
+                        draws_dropped: &mut ui_particle_draws_dropped,
                     };
                     let query = UiParticleQuery {
                         panel_id: ps.panel_id,
@@ -5011,6 +5013,9 @@ impl Client {
             }
             self.ui_particle_sims
                 .retain(|key, _| active_ui_fx.contains(key));
+            if ui_particle_draws_dropped > 0 {
+                self.effects.record_draws_dropped(ui_particle_draws_dropped);
+            }
         }
         self.portrait_animators
             .retain(|id, _| active_portrait_panels.contains(id));
@@ -5740,6 +5745,7 @@ struct UiParticleEvalState<'a> {
     sims: &'a mut BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
     textures: &'a mut BTreeSet<Link<Texture>>,
     active_keys: &'a mut BTreeSet<(u32, Link<ParticleSet>, u32)>,
+    draws_dropped: &'a mut u64,
 }
 
 fn compile_ui_particle_def(
@@ -5877,7 +5883,7 @@ fn evaluate_ui_particle_scene<'a>(
                 birth_index: &mut birth_index,
                 rows: &mut rows,
                 draws: &mut draws,
-                draws_dropped: None,
+                draws_dropped: state.draws_dropped,
             },
         );
     }

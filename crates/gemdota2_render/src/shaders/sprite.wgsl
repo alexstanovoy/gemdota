@@ -5,6 +5,17 @@
 @group(0) @binding(4) var sight: texture_2d<f32>;
 @group(1) @binding(0) var image: texture_2d_array<f32>;
 @group(1) @binding(1) var<uniform> style: GpuSpriteStyle;
+@group(1) @binding(2) var<storage, read> sheet_rects: array<vec4f>;
+
+fn sprite_rect(seq: u32) -> vec4f {
+    let seq_count = style.sheet.x;
+    if seq_count == 0u {
+        return style.rect;
+    }
+    let idx = select(0u, seq, seq < seq_count);
+    let r = sheet_rects[idx];
+    return select(r, vec4f(r.z, r.y, r.x, r.w), style.sheet.y != 0u);
+}
 
 struct SpriteOut {
     @builtin(position) clip: vec4f,
@@ -83,9 +94,10 @@ struct SpriteOut {
 
         let rope_world = base + side * (corner.x * rad);
         let rope_clip = frame.camera * vec4f(rope_world, 1.0);
+        let rect = sprite_rect(particle.sequence_lifetime.x);
         let rope_uv = mix(
-            style.rect.xy,
-            style.rect.zw,
+            rect.xy,
+            rect.zw,
             vec2f(corner.x * 0.5 + 0.5, select(0.0, 1.0, is_end)),
         );
         let rope_tint = vec4f(
@@ -142,7 +154,8 @@ struct SpriteOut {
         let xy = clip.xy + offset * radius * vec2f(length(camera[0].xyz), length(camera[1].xyz));
         clip = vec4f(xy, clip.zw);
     }
-    let uv = mix(style.rect.xy, style.rect.zw, corner * vec2f(0.5, -0.5) + 0.5);
+    let rect = sprite_rect(particle.sequence_lifetime.x);
+    let uv = mix(rect.xy, rect.zw, corner * vec2f(0.5, -0.5) + 0.5);
     let tint = vec4f(
         particle.color_alpha.rgb * style.scales.x,
         particle.color_alpha.a * particle.normal_alpha2.w * style.scales.z,

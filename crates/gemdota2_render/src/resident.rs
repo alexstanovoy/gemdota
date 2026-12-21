@@ -25,7 +25,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
-use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView};
+use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView, util::DeviceExt};
 
 /// Remaining GPU residency headroom reported by [`crate::Renderer::available_budget`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,6 +573,8 @@ pub(crate) struct Resident {
     page_index: BTreeMap<ResidencyKey, PageId>,
     pub(crate) page_views: Vec<TextureView>,
     pub(crate) page_metas: Vec<PageMeta>,
+    pub(crate) page_sheets: Vec<Option<(Buffer, u32)>>,
+    pub(crate) default_sheet_rects: Buffer,
     cube_index: BTreeMap<ResidencyKey, CubePageId>,
     pub(crate) cube_views: Vec<TextureView>,
     pub(crate) page_bytes: u64,
@@ -609,10 +611,18 @@ fn skinned_vertex_usage() -> U {
 
 impl Resident {
     pub(crate) fn new(device: &Device) -> Self {
+        let default_rect: [[f32; 4]; 1] = [[0.0, 0.0, 1.0, 1.0]];
+        let default_sheet_rects = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("default-sprite-sheet-rects"),
+            contents: bytemuck::cast_slice(&default_rect),
+            usage: U::STORAGE,
+        });
         Self {
             page_index: BTreeMap::new(),
             page_views: Vec::new(),
             page_metas: Vec::new(),
+            page_sheets: Vec::new(),
+            default_sheet_rects,
             cube_index: BTreeMap::new(),
             cube_views: Vec::new(),
             page_bytes: 0,
@@ -873,8 +883,41 @@ impl Resident {
         self.page_index.insert(key, id);
         self.page_views.push(view);
         self.page_metas.push(PageMeta::from_page(page));
+        self.page_sheets.push(None);
         self.page_bytes = self.page_bytes.saturating_add(page.data.len() as u64);
         Ok(id)
+    }
+
+    pub(crate) fn set_page_sheet_rects(
+        &mut self,
+        device: &Device,
+        page: PageId,
+        rects: &[[f32; 4]],
+    ) -> u64 {
+        let Some(slot) = self.page_sheets.get_mut(page.get() as usize) else {
+            return 0;
+        };
+        if slot.is_some() || rects.is_empty() {
+            return 0;
+        }
+        let bytes = bytemuck::cast_slice(rects);
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sprite-sheet-rects"),
+            contents: bytes,
+            usage: U::STORAGE,
+        });
+        let count = u32::try_from(rects.len()).unwrap_or(u32::MAX);
+        *slot = Some((buf, count));
+        let added = bytes.len() as u64;
+        self.page_bytes = self.page_bytes.saturating_add(added);
+        added
+    }
+
+    pub(crate) fn page_sheet(&self, page: PageId) -> (&Buffer, u32) {
+        self.page_sheets
+            .get(page.get() as usize)
+            .and_then(|s| s.as_ref())
+            .map_or((&self.default_sheet_rects, 0), |(buf, count)| (buf, *count))
     }
 
     pub(crate) fn admit_cube_page(

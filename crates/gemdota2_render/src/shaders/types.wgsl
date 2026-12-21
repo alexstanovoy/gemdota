@@ -246,6 +246,7 @@ struct GpuSpriteStyle {
     rect: vec4f,
     scales: vec4f,
     flags: vec4u,
+    sheet: vec4u,
 }
 
 struct GpuBlurParams {

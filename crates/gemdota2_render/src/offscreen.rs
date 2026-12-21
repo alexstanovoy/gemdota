@@ -177,7 +177,7 @@ pub(crate) struct ParticleSceneContext<'a> {
     pub queue: &'a Queue,
     pub pipelines: &'a ParticlePipelines,
     pub fog_view: &'a TextureView,
-    pub page_views: &'a [TextureView],
+    pub resident: &'a Resident,
     pub time_secs: f32,
     pub max_additional_bytes: u64,
 }
@@ -1011,7 +1011,7 @@ impl Offscreen {
                         queue: ctx.queue,
                         frame: &self.particle_frames[scene_idx],
                         fog: ctx.fog_view,
-                        page_views: ctx.page_views,
+                        resident: ctx.resident,
                     },
                     &batch.rows,
                     &batch.draws,

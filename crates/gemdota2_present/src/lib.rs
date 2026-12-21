@@ -3388,32 +3388,51 @@ impl GpuScene {
                 *particle_upload_failures = particle_upload_failures.saturating_add(1);
                 Ok(false)
             }
-            AssetState::Ready(_) => {
+            AssetState::Ready(tex) => {
+                let sheet_rects: Vec<[f32; 4]> = tex
+                    .sequences()
+                    .iter()
+                    .map(|seq| {
+                        seq.frames
+                            .first()
+                            .and_then(|f| f.images.first())
+                            .map_or([0.0, 0.0, 1.0, 1.0], |img| img.cropped)
+                    })
+                    .collect();
                 let rkey = pack_texture_residency_key(graph, link);
-                if let Some(page) = self.renderer.resident_page_id(rkey) {
-                    self.particle_pages.insert(link, page);
-                    return Ok(true);
-                }
-                match texture_page(pack, assets, link) {
-                    Ok(page) => match self.renderer.admit_page(rkey, Some(rkey), &page) {
-                        Ok(page) => {
-                            self.particle_pages.insert(link, page);
-                            Ok(true)
-                        }
-                        Err(err) if is_recoverable_residency_error(&err) => {
+                let page = if let Some(page) = self.renderer.resident_page_id(rkey) {
+                    page
+                } else {
+                    match texture_page(pack, assets, link) {
+                        Ok(page) => match self.renderer.admit_page(rkey, Some(rkey), &page) {
+                            Ok(page) => page,
+                            Err(err) if is_recoverable_residency_error(&err) => {
+                                self.failed_particles.insert(link);
+                                *particle_upload_failures =
+                                    particle_upload_failures.saturating_add(1);
+                                *residency_failures = residency_failures.saturating_add(1);
+                                return Ok(false);
+                            }
+                            Err(err) => return Err(err.into()),
+                        },
+                        Err(_) => {
                             self.failed_particles.insert(link);
                             *particle_upload_failures = particle_upload_failures.saturating_add(1);
-                            *residency_failures = residency_failures.saturating_add(1);
-                            Ok(false)
+                            return Ok(false);
                         }
-                        Err(err) => Err(err.into()),
-                    },
-                    Err(_) => {
-                        self.failed_particles.insert(link);
-                        *particle_upload_failures = particle_upload_failures.saturating_add(1);
-                        Ok(false)
+                    }
+                };
+                if !sheet_rects.is_empty()
+                    && let Err(err) = self.renderer.set_page_sheet_rects(page, &sheet_rects)
+                {
+                    if is_recoverable_residency_error(&err) {
+                        *residency_failures = residency_failures.saturating_add(1);
+                    } else {
+                        return Err(err.into());
                     }
                 }
+                self.particle_pages.insert(link, page);
+                Ok(true)
             }
         }
     }
