@@ -86,17 +86,108 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::UNIX_EPOCH,
 };
 
-// Sized to hold multiple concurrent branches' full E2E scenario pack sets (~17 distinct
-// packs per branch) without LRU thrashing while preserving strict bounded cache eviction.
+// Bounded by both entry count and total disk bytes (env-overridable via
+// `GEMDOTA_PACK_CACHE_MAX_BYTES`); holds a full scenario pack set with headroom
+// while preventing LRU thrashing and unbounded cache growth.
 const MAX_CACHE_ENTRIES: usize = 64;
+const DEFAULT_MAX_CACHE_BYTES: u64 = 16 << 30;
+const MAX_CONCURRENT_COOKS: usize = 2;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct CookPermit {
+    state: &'static (Mutex<usize>, Condvar),
+}
+
+impl Drop for CookPermit {
+    fn drop(&mut self) {
+        let mut avail = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        *avail += 1;
+        self.state.1.notify_one();
+    }
+}
+
+fn cook_permit() -> CookPermit {
+    static COOK_SEM: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    let sem = COOK_SEM.get_or_init(|| (Mutex::new(MAX_CONCURRENT_COOKS), Condvar::new()));
+    let mut avail = sem.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *avail == 0 {
+        avail = sem.1.wait(avail).unwrap_or_else(|e| e.into_inner());
+    }
+    *avail -= 1;
+    CookPermit { state: sem }
+}
+
+fn max_cache_bytes() -> u64 {
+    env::var("GEMDOTA_PACK_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_MAX_CACHE_BYTES)
+}
+
+fn leased_files() -> &'static Mutex<BTreeMap<PathBuf, File>> {
+    static LEASES: OnceLock<Mutex<BTreeMap<PathBuf, File>>> = OnceLock::new();
+    LEASES.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn has_process_lease(root: &Path, key: &str) -> bool {
+    let path = lock_file_path(root, key);
+    leased_files()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&path)
+}
+
+fn store_process_lease(root: &Path, key: &str, file: File) {
+    let path = lock_file_path(root, key);
+    leased_files()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path, file);
+}
+
+fn release_process_lease(root: &Path, key: &str) {
+    let path = lock_file_path(root, key);
+    leased_files()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&path);
+}
+
+fn lock_key_shared(root: &Path, key: &str) -> File {
+    let file = open_lock_file(root, key).expect("open per-key pack cache lock file");
+    file.lock_shared()
+        .expect("acquire shared per-key pack cache flock");
+    file
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0_u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
 
 fn key_lock(key: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -192,13 +283,15 @@ fn sweep_stale_staging_dirs(root: &Path, held_key: Option<&str>) {
     }
 }
 
-/// Evict the oldest ready pack-cache entries beyond `max_entries` ordered by `.ready` mtime,
-/// skipping `protect_key` and any entry whose lock is currently held.
-fn evict_oldest_entries(root: &Path, max_entries: usize, protect_key: &str) {
+/// Evict the oldest ready pack-cache entries beyond `max_entries` or `max_bytes` ordered
+/// by `.ready` mtime, skipping `protect_key` and any entry whose shared or exclusive lock
+/// is currently held.
+fn evict_oldest_entries(root: &Path, max_entries: usize, max_bytes: u64, protect_key: &str) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let mut ready_dirs: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    let mut ready_dirs: Vec<(std::time::SystemTime, String, PathBuf, u64)> = Vec::new();
+    let mut total_bytes = 0_u64;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -217,15 +310,17 @@ fn evict_oldest_entries(root: &Path, max_entries: usize, protect_key: &str) {
         let mtime = fs::metadata(&ready)
             .and_then(|m| m.modified())
             .unwrap_or(UNIX_EPOCH);
-        ready_dirs.push((mtime, name, path));
+        let bytes = dir_size_bytes(&path);
+        total_bytes = total_bytes.saturating_add(bytes);
+        ready_dirs.push((mtime, name, path, bytes));
     }
-    if ready_dirs.len() <= max_entries {
+    if ready_dirs.len() <= max_entries && total_bytes <= max_bytes {
         return;
     }
     ready_dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let mut remaining = ready_dirs.len();
-    for (_, key, path) in ready_dirs {
-        if remaining <= max_entries {
+    for (_, key, path, bytes) in ready_dirs {
+        if remaining <= max_entries && total_bytes <= max_bytes {
             break;
         }
         if key == protect_key {
@@ -251,6 +346,7 @@ fn evict_oldest_entries(root: &Path, max_entries: usize, protect_key: &str) {
             super::remove_dir_if_exists(&path);
         }
         remaining -= 1;
+        total_bytes = total_bytes.saturating_sub(bytes);
     }
 }
 
@@ -302,6 +398,7 @@ fn ensure_dual_pack_in(root: &Path, options: &CookOptions) -> PathBuf {
         root,
         &key_hex,
         MAX_CACHE_ENTRIES,
+        max_cache_bytes(),
         is_ready_dual_pack,
         |stage_dir| {
             let report = cook_pack(options).expect("cook Pack v13 CAS store");
@@ -317,21 +414,40 @@ fn ensure_entry_in(
     root: &Path,
     key_hex: &str,
     max_entries: usize,
+    max_bytes: u64,
     is_valid: impl Fn(&Path) -> bool,
     populate: impl FnOnce(&Path),
 ) -> PathBuf {
     let entry_dir = root.join(key_hex);
-    if is_valid(&entry_dir) {
+    fs::create_dir_all(root).expect("create pack cache root");
+
+    let lock = key_lock(key_hex);
+    let _in_proc = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Fast path: if this process already holds a shared lease (or acquires one cleanly)
+    // and the entry validates, keep the shared lease for the process lifetime so no
+    // concurrent eviction pass can remove an in-use pack.
+    if has_process_lease(root, key_hex) && is_valid(&entry_dir) {
         touch_ready_marker(&entry_dir, key_hex);
         return entry_dir;
     }
+    {
+        let shared = lock_key_shared(root, key_hex);
+        if is_valid(&entry_dir) {
+            store_process_lease(root, key_hex, shared);
+            touch_ready_marker(&entry_dir, key_hex);
+            return entry_dir;
+        }
+    }
 
-    fs::create_dir_all(root).expect("create pack cache root");
-    let lock = key_lock(key_hex);
-    let _in_proc = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let _flock = lock_key_exclusive(root, key_hex);
+    // Release any prior process-local shared lease on this key before taking the exclusive lock.
+    release_process_lease(root, key_hex);
+    let flock = lock_key_exclusive(root, key_hex);
 
     if is_valid(&entry_dir) {
+        drop(flock);
+        let shared = lock_key_shared(root, key_hex);
+        store_process_lease(root, key_hex, shared);
         touch_ready_marker(&entry_dir, key_hex);
         return entry_dir;
     }
@@ -352,7 +468,10 @@ fn ensure_entry_in(
     super::remove_dir_if_exists(&stage_dir);
     fs::create_dir_all(&stage_dir).expect("create pack cache staging dir");
 
-    populate(&stage_dir);
+    {
+        let _cook = cook_permit();
+        populate(&stage_dir);
+    }
 
     let mut ready = File::create(stage_dir.join(".ready")).expect("create .ready marker");
     ready
@@ -381,7 +500,12 @@ fn ensure_entry_in(
         }
     }
 
-    evict_oldest_entries(root, max_entries, key_hex);
+    // Downgrade from exclusive write lock to a shared process-lifetime read lease before eviction.
+    drop(flock);
+    let shared = lock_key_shared(root, key_hex);
+    store_process_lease(root, key_hex, shared);
+
+    evict_oldest_entries(root, max_entries, max_bytes, key_hex);
     entry_dir
 }
 
@@ -545,23 +669,34 @@ fn pack_cache_sweeps_stale_tmp_recovers_corrupt_and_evicts_oldest() {
     fs::create_dir_all(&corrupt_dir).expect("create corrupt entry");
     fs::write(corrupt_dir.join(".ready"), b"corrupt\n").expect("write corrupt .ready");
     let is_synthetic_valid = |d: &Path| d.join(".ready").is_file() && d.join("ok.bin").is_file();
-    let recovered = ensure_entry_in(&tmp, corrupt_key, 16, is_synthetic_valid, |stage| {
-        fs::write(stage.join("ok.bin"), b"valid").expect("write synthetic payload");
-    });
+    let recovered = ensure_entry_in(
+        &tmp,
+        corrupt_key,
+        16,
+        DEFAULT_MAX_CACHE_BYTES,
+        is_synthetic_valid,
+        |stage| {
+            fs::write(stage.join("ok.bin"), b"valid").expect("write synthetic payload");
+        },
+    );
     let corrupt_recovered = recovered == corrupt_dir && is_synthetic_valid(&corrupt_dir);
+    release_process_lease(&tmp, corrupt_key);
 
-    // 3. Bounded eviction keeps exactly the 8 newest entries ordered by .ready mtime.
+    // 3. Bounded count eviction keeps the 8 newest unleased entries while preserving an actively
+    //    shared-leased older entry (entry_00) and skipping it for the next-oldest unleased one.
     let evict_root = tmp.join("evict");
     fs::create_dir_all(&evict_root).expect("create evict root");
     for idx in 0..10_u64 {
         let dir = evict_root.join(format!("entry_{idx:02}"));
         fs::create_dir_all(&dir).expect("create entry dir");
+        fs::write(dir.join("payload.bin"), vec![0u8; 4096]).expect("write entry payload");
         let ready = File::create(dir.join(".ready")).expect("create .ready");
         ready
             .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + idx * 10))
             .expect("set deterministic .ready mtime");
     }
-    evict_oldest_entries(&evict_root, 8, "entry_09");
+    let shared_lease_00 = lock_key_shared(&evict_root, "entry_00");
+    evict_oldest_entries(&evict_root, 8, u64::MAX, "entry_09");
     let mut survivors: Vec<String> = fs::read_dir(&evict_root)
         .expect("read evict root")
         .flatten()
@@ -569,17 +704,45 @@ fn pack_cache_sweeps_stale_tmp_recovers_corrupt_and_evicts_oldest() {
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
         .collect();
     survivors.sort();
+    drop(shared_lease_00);
+
+    // 4. Byte-budget eviction trims oldest unleased entries even when count is below max_entries.
+    let bytes_root = tmp.join("evict_bytes");
+    fs::create_dir_all(&bytes_root).expect("create byte-evict root");
+    for idx in 0..4_u64 {
+        let dir = bytes_root.join(format!("blob_{idx:02}"));
+        fs::create_dir_all(&dir).expect("create blob dir");
+        fs::write(dir.join("data.bin"), vec![1u8; 10_000]).expect("write 10 KB payload");
+        let ready = File::create(dir.join(".ready")).expect("create .ready");
+        ready
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + idx * 10))
+            .expect("set .ready mtime");
+    }
+    evict_oldest_entries(&bytes_root, 64, 22_000, "blob_03");
+    let mut byte_survivors: Vec<String> = fs::read_dir(&bytes_root)
+        .expect("read byte-evict root")
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    byte_survivors.sort();
 
     expect(
-        (stale_swept, active_kept, corrupt_recovered, survivors),
+        (
+            stale_swept,
+            active_kept,
+            corrupt_recovered,
+            survivors,
+            byte_survivors,
+        ),
         Expected::contract(
-            "pack cache sweeps stale .tmp-* dirs, preserves locked .tmp-*, recovers corrupt entries, and keeps the 8 newest entries by .ready mtime",
+            "pack cache sweeps stale .tmp-* dirs, preserves locked .tmp-* and shared-leased entries, recovers corrupt entries, and enforces both count and byte-budget eviction",
             (
                 true,
                 true,
                 true,
                 vec![
-                    "entry_02".to_owned(),
+                    "entry_00".to_owned(),
                     "entry_03".to_owned(),
                     "entry_04".to_owned(),
                     "entry_05".to_owned(),
@@ -588,6 +751,7 @@ fn pack_cache_sweeps_stale_tmp_recovers_corrupt_and_evicts_oldest() {
                     "entry_08".to_owned(),
                     "entry_09".to_owned(),
                 ],
+                vec!["blob_02".to_owned(), "blob_03".to_owned()],
             ),
         ),
     );
