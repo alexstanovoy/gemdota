@@ -1067,9 +1067,23 @@ impl Client {
         self.hud.is_mounted()
     }
 
+    fn hydration_errors(&self) -> hydrate::HydrationErrors {
+        let mut errors = self.hydrated.errors;
+        let lazy_clip_errors = self
+            .hydrated
+            .sequence_graphs
+            .values()
+            .flatten()
+            .map(|graph| graph.lazy_decode_errors())
+            .fold(0_u32, u32::saturating_add);
+        errors.rig = errors.rig.saturating_add(lazy_clip_errors);
+        errors
+    }
+
     /// Diagnostic snapshot of mounted subsystems (world, terrain, actors, HUD, audio, particles).
     #[must_use]
     pub fn mount_stats(&self) -> MountStats {
+        let errors = self.hydration_errors();
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return MountStats {
@@ -1078,7 +1092,7 @@ impl Client {
                 has_menu: self.menu.has_any(),
                 has_audio: self.audio.soundtrack.is_some(),
                 has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
-                errors: self.hydrated.errors,
+                errors,
                 ..MountStats::default()
             };
         };
@@ -1100,7 +1114,7 @@ impl Client {
             has_audio: self.audio.soundtrack.is_some(),
             particle_defs: self.effects.def_count(),
             active_particles: self.effects.active_particle_count(),
-            errors: self.hydrated.errors,
+            errors,
         }
     }
 

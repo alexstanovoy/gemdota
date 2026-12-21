@@ -339,8 +339,7 @@ impl Assets {
             let all_gpu_released = !pages.iter().any(Page::has_unreleased_gpu_blob);
             let worth_repacking = all_gpu_released
                 || *reclaimable_bytes >= REPACK_MIN_RECLAIMABLE_BYTES
-                || reclaimable_bytes.saturating_mul(REPACK_MIN_FRACTION_DENOM)
-                    >= *bulk_arena_bytes;
+                || reclaimable_bytes.saturating_mul(REPACK_MIN_FRACTION_DENOM) >= *bulk_arena_bytes;
             if !worth_repacking {
                 continue;
             }

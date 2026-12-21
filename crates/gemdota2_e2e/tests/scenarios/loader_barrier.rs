@@ -2971,9 +2971,15 @@ fn sequential_frog_tiers_replay_and_pack(
                 gemdota2_testkit::Client::step(&mut radiant, &mut dire);
             }
             let stages: &[(&[&str], i32)] = &[
-                (&["npc_dota_neutral_froglet", "npc_dota_neutral_froglet_mage"], 0),
                 (
-                    &["npc_dota_neutral_grown_frog", "npc_dota_neutral_grown_frog_mage"],
+                    &["npc_dota_neutral_froglet", "npc_dota_neutral_froglet_mage"],
+                    0,
+                ),
+                (
+                    &[
+                        "npc_dota_neutral_grown_frog",
+                        "npc_dota_neutral_grown_frog_mage",
+                    ],
                     200,
                 ),
                 (

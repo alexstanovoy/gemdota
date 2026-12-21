@@ -92,6 +92,11 @@ enum ClipSlot {
     Lazy(OnceLock<Option<Clip>>),
 }
 
+struct LazyDecodeState {
+    set: AnimationSet,
+    remaining_budget: usize,
+}
+
 pub struct SequenceGraph {
     pub(crate) activities: Activities,
     pub(crate) rig: ModelRig,
@@ -99,7 +104,7 @@ pub struct SequenceGraph {
     pub(crate) cloth: Option<crate::Cloth>,
     sequences: Vec<Sequence>,
     clips: Vec<ClipSlot>,
-    lazy: Option<Mutex<AnimationSet>>,
+    lazy: Option<Mutex<LazyDecodeState>>,
     lazy_decode_errors: AtomicU32,
     masks: Vec<BoneMask>,
     parameters: Vec<Parameter>,
@@ -180,7 +185,10 @@ impl SequenceGraph {
                 set.bone_masks.shrink_to_fit();
                 set.bone_scale_sets.clear();
                 set.bone_scale_sets.shrink_to_fit();
-                Some(Mutex::new(set))
+                Some(Mutex::new(LazyDecodeState {
+                    set,
+                    remaining_budget: crate::clip::MAX_TRACK_BYTES,
+                }))
             };
             (slots, lazy)
         } else {
@@ -220,18 +228,26 @@ impl SequenceGraph {
             self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
             return None;
         };
-        let Ok(mut set) = mutex.lock() else {
+        let Ok(mut state) = mutex.lock() else {
             self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
             return None;
         };
-        let Ok(tracks) = set.decode_clip(index) else {
+        let Ok(tracks) = state.set.decode_clip(index) else {
             self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
             return None;
         };
-        // Use a deterministic per-clip budget so clip validity never depends on play order.
-        let mut clip_budget = crate::clip::MAX_CLIP_TRACK_BYTES;
-        match Clip::decode(&mut set.clips[index], tracks, &mut clip_budget) {
-            Ok(clip) => Some(clip),
+        // Enforce BOTH a per-clip cap (32 MiB) and an aggregate graph cap (256 MiB) matching
+        // eager `SequenceGraph::read` so malformed packs cannot exhaust memory across many clips.
+        let start_budget = state
+            .remaining_budget
+            .min(crate::clip::MAX_CLIP_TRACK_BYTES);
+        let mut clip_budget = start_budget;
+        match Clip::decode(&mut state.set.clips[index], tracks, &mut clip_budget) {
+            Ok(clip) => {
+                let spent = start_budget.saturating_sub(clip_budget);
+                state.remaining_budget = state.remaining_budget.saturating_sub(spent);
+                Some(clip)
+            }
             Err(_) => {
                 self.lazy_decode_errors.fetch_add(1, Ordering::Relaxed);
                 None

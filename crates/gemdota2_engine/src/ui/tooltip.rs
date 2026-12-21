@@ -2247,7 +2247,7 @@ mod tests {
 
                 // Boosted (all hero talents + Scepter + Shard + hero_level=18): values without
                 // HeroLevels must match `AbilityValue::talented` exactly; values with HeroLevels
-                // must apply the exact hero-level scaling on top of `talented`.
+                // must match `dotaoss_core::Lv::held_at_hero_level` numerically across hero levels.
                 let boosted_specials = ability_specials_from_core(ab_key, &boosted_ctx, &[], &[]);
                 for val in ab_data.values {
                     if val.bonuses.is_empty() {
@@ -2261,25 +2261,79 @@ mod tests {
                     if actual_decs.is_empty() {
                         continue;
                     }
-                    for (lvl, &got) in actual_decs.iter().enumerate() {
-                        let base = val.talented(lvl, |k| boosted_ctx.holds_bonus(k));
-                        if !has_hero_levels {
+                    if has_hero_levels {
+                        let bonus_refs: &'static [dotaoss_core::BonusRef] = Box::leak(
+                            val.bonuses
+                                .iter()
+                                .map(|&(k, _)| {
+                                    if k == HERO_LEVELUP {
+                                        dotaoss_core::BonusRef::HeroLevel
+                                    } else if let Some(opt) = upgrade_option(k, SCEPTER_BONUS) {
+                                        if opt == 0 {
+                                            dotaoss_core::BonusRef::Scepter
+                                        } else {
+                                            dotaoss_core::BonusRef::scepter_choice(opt)
+                                        }
+                                    } else if let Some(opt) = upgrade_option(k, SHARD_BONUS) {
+                                        if opt == 0 {
+                                            dotaoss_core::BonusRef::Shard
+                                        } else {
+                                            dotaoss_core::BonusRef::shard_choice(opt)
+                                        }
+                                    } else {
+                                        dotaoss_core::BonusRef::talent(
+                                            dotaoss_core::BonusRef::NO_SLOT,
+                                            k,
+                                        )
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .into_boxed_slice(),
+                        );
+                        let lv = dotaoss_core::Lv::new(val, bonus_refs);
+                        for test_hero_level in [0_u8, 1, 18, 30] {
+                            let lvl_ctx = HeroBonusContext {
+                                hero_level: test_hero_level,
+                                ..boosted_ctx
+                            };
+                            for lvl in 0..actual_decs.len() {
+                                let got = eval_ability_value_at(val, lvl, &lvl_ctx);
+                                let expected =
+                                    lv.held_at_hero_level(lvl, test_hero_level, |grantor| {
+                                        match grantor {
+                                            dotaoss_core::BonusRef::Talent { key, .. } => {
+                                                lvl_ctx.holds_bonus(key)
+                                            }
+                                            dotaoss_core::BonusRef::Scepter => lvl_ctx.has_scepter,
+                                            dotaoss_core::BonusRef::Shard => lvl_ctx.has_shard,
+                                            dotaoss_core::BonusRef::ScepterChoice(opt) => {
+                                                lvl_ctx.has_scepter
+                                                    && lvl_ctx.scepter_option == Some(opt.get())
+                                            }
+                                            dotaoss_core::BonusRef::ShardChoice(opt) => {
+                                                lvl_ctx.has_shard
+                                                    && lvl_ctx.shard_option == Some(opt.get())
+                                            }
+                                            dotaoss_core::BonusRef::HeroLevel => false,
+                                        }
+                                    });
+                                assert_eq!(
+                                    got, expected,
+                                    "HeroLevels eval drifted from dotaoss_core::Lv::held_at_hero_level for {ab_key}.{} lvl={lvl} hero_level={test_hero_level}",
+                                    val.name
+                                );
+                            }
+                        }
+                        checked_hero_level_bonus += actual_decs.len();
+                    } else {
+                        for (lvl, &got) in actual_decs.iter().enumerate() {
+                            let base = val.talented(lvl, |k| boosted_ctx.holds_bonus(k));
                             assert_eq!(
                                 got, base,
                                 "talented/upgrade eval drifted from dotaoss_core for {ab_key}.{} lvl {lvl}",
                                 val.name
                             );
                             checked_talented += 1;
-                        } else {
-                            assert!(
-                                got.0 != base.0
-                                    || val.bonuses.iter().all(|&(_, b)| {
-                                        !matches!(b, Bonus::HeroLevels { add, every } if every > 0 && add.0 != 0 && 18 / every > 0)
-                                    }),
-                                "HeroLevels bonus failed to scale {ab_key}.{} at hero_level=18",
-                                val.name
-                            );
-                            checked_hero_level_bonus += 1;
                         }
                     }
                     if let Some(sp) = boosted_specials
