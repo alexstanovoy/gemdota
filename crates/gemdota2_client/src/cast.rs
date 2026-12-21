@@ -2,7 +2,8 @@
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph & script decoding strictly to `hydrate`).
 use crate::hydrate::{self, Hydrated};
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, EntityId, Fixed, SlotId, StatusFlags, UnitActionPhase, UnitTemplateId,
+    AbilityId, ActivityFlags, EntityId, EventKind, Fixed, SlotId, StatusFlags, UnitActionPhase,
+    UnitTemplateId, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -20,7 +21,7 @@ use gemdota2_draw::{
     ActorDraw, DrawKey, DrawPass, Instance, ResidencyKey, Transform as DrawTransform,
 };
 use gemdota2_engine::api::{
-    ClientApp, PickMesh, Picker, TerrainGrid, UnitSample, WorldFrame, ability_key,
+    ClientApp, PickMesh, Picker, TerrainGrid, TickContext, UnitSample, WorldFrame, ability_key,
 };
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -34,6 +35,12 @@ pub const HERO_MODEL_POOL_CAPACITY: usize = 8;
 
 /// Fixed per-model GPU instance pool capacity for non-hero units (creeps, structures, summons).
 pub const UNIT_MODEL_POOL_CAPACITY: usize = 64;
+
+/// Maximum simultaneous retained corpses (oldest evicted deterministically if exceeded).
+const MAX_ACTIVE_CORPSES: usize = 64;
+/// Bounded per-epoch metadata cache mapping live non-illusion/non-structure units to their
+/// template and activity modifiers so `EventKind::UnitDeathPose` spawns the matching rig.
+const MAX_TRACKED_UNIT_META: usize = 1024;
 
 // Overlay slots 0..=2 belong to CastBindings gestures (Default, Absolute, Attack);
 // slot 3 belongs to ACT_DOTA_CONSTANT_LAYER.
@@ -162,6 +169,8 @@ pub struct ActorRig {
     pub skin: u16,
     pub is_hero: bool,
     pub scale: f32,
+    /// Scaled world-space upper Z extent derived from `.vmdl_c` geometry/hitboxes for terrain sink.
+    pub bounds_height: f32,
     pub graph: Arc<SequenceGraph>,
     pub bone_count: usize,
     pub activities: StandardActivities,
@@ -1150,11 +1159,124 @@ fn rate_from_bp(rate_bp: u32) -> Rate {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CorpseUnitMeta {
+    template: UnitTemplateId,
+    modifiers: ActivityFlags,
+}
+
+struct CorpseState {
+    epoch: u64,
+    template: UnitTemplateId,
+    instance_key: InstanceKey,
+    death_time: GameTime,
+    pos: Vec2,
+    bracket: [BracketTransform; 2],
+    modifiers: ActivityFlags,
+    clip_duration_us: i64,
+    anim: Option<ActorAnim>,
+}
+
+struct StagedActorDraw<'a> {
+    rig: &'a ActorRig,
+    anim: &'a mut ActorAnim,
+    key: InstanceKey,
+    bracket: [BracketTransform; 2],
+    instance: Instance,
+    at: GameTime,
+}
+
+fn push_staged_actor_draws(
+    actors: &mut Vec<ActorDraw>,
+    per_model_counts: &mut BTreeMap<(Link<Model>, u16), usize>,
+    actors_capped: &mut u64,
+    staged: StagedActorDraw<'_>,
+) -> bool {
+    let StagedActorDraw {
+        rig,
+        anim,
+        key,
+        bracket,
+        instance,
+        at,
+    } = staged;
+    let pool_cap = if rig.is_hero {
+        HERO_MODEL_POOL_CAPACITY
+    } else {
+        UNIT_MODEL_POOL_CAPACITY
+    };
+    let base_count = per_model_counts.entry((rig.model, rig.skin)).or_insert(0);
+    if *base_count >= pool_cap {
+        *actors_capped = actors_capped.saturating_add(1);
+        return false;
+    }
+    *base_count += 1;
+
+    anim.staged_wearables.clear();
+    let base_bones = u16::try_from(rig.bone_count).unwrap_or(u16::MAX);
+    let base_digest = animator_digest(rig.model, base_bones, &anim.animator, at);
+    actors.push(ActorDraw {
+        draw_key: DrawKey {
+            pass: DrawPass::Opaque,
+            variant: rig.skin,
+            material_key: ResidencyKey::ZERO,
+            mesh_key: ResidencyKey::from_link(rig.model),
+            instance_key: key,
+            part: 0,
+        },
+        model: rig.model,
+        skin: rig.skin,
+        is_hero: rig.is_hero,
+        offscreen: false,
+        bracket,
+        instance,
+        bone_count: base_bones,
+        anim_digest: base_digest,
+    });
+    for (idx, wearable) in rig.wearables.iter().enumerate() {
+        let w_count = per_model_counts
+            .entry((wearable.model, wearable.skin))
+            .or_insert(0);
+        if *w_count >= pool_cap {
+            *actors_capped = actors_capped.saturating_add(1);
+            continue;
+        }
+        *w_count += 1;
+        let part = (idx + 1) as u32;
+        anim.staged_wearables.push((part, idx));
+        let w_bones = u16::try_from(wearable.bone_merge.len()).unwrap_or(u16::MAX);
+        let w_digest = wearable_anim_digest(base_digest, wearable.model, wearable.merge_digest);
+        actors.push(ActorDraw {
+            draw_key: DrawKey {
+                pass: DrawPass::Opaque,
+                variant: wearable.skin,
+                material_key: ResidencyKey::ZERO,
+                mesh_key: ResidencyKey::from_link(wearable.model),
+                instance_key: key,
+                part,
+            },
+            model: wearable.model,
+            skin: wearable.skin,
+            is_hero: rig.is_hero,
+            offscreen: false,
+            bracket,
+            instance,
+            bone_count: w_bones,
+            anim_digest: w_digest,
+        });
+    }
+    true
+}
+
 /// CPU actor stage owning shared per-template `ActorRig`s and `EntityId`-keyed GPU `Animator`s.
 #[derive(Default)]
 pub struct Cast {
     rigs: BTreeMap<UnitTemplateId, ActorRig>,
     anims: BTreeMap<EntityId, ActorAnim>,
+    unit_meta: BTreeMap<EntityId, CorpseUnitMeta>,
+    corpses: BTreeMap<EntityId, CorpseState>,
+    last_observed_epoch: Option<u64>,
+    last_observed_time: Option<GameTime>,
     attempted_templates: BTreeSet<UnitTemplateId>,
     last_residency_version: u64,
     actors_capped: u64,
@@ -1166,6 +1288,10 @@ impl Cast {
     pub fn reset(&mut self) {
         self.rigs.clear();
         self.anims.clear();
+        self.unit_meta.clear();
+        self.corpses.clear();
+        self.last_observed_epoch = None;
+        self.last_observed_time = None;
         self.attempted_templates.clear();
         self.last_residency_version = 0;
         self.actors_capped = 0;
@@ -1174,12 +1300,139 @@ impl Cast {
     }
 
     /// Clear per-match entity pose animators while retaining already-warmed `ActorRig`s
-    /// across match transitions so commit frames incur zero rig re-parsing (P1-4).
+    /// across match transitions so commit frames incur zero rig re-parsing.
     pub fn reset_match_entities(&mut self) {
         self.anims.clear();
+        self.unit_meta.clear();
+        self.corpses.clear();
+        self.last_observed_epoch = None;
+        self.last_observed_time = None;
         self.actors_capped = 0;
         self.pose_errors = 0;
         self.pick_errors = 0;
+    }
+
+    /// Observe one authoritative tick (shared identically by Live and Replay) to track
+    /// non-illusion/non-structure unit templates and schedule deterministic `ACT_DOTA_DIE`
+    /// corpses strictly from audience-scoped `EventKind::UnitDeathPose`, retiring immediately
+    /// on `EventKind::UnitRespawned` or alive reappearance.
+    pub fn observe_tick(&mut self, ctx: &TickContext<'_>) {
+        let epoch = ctx.epoch();
+        let game_time = ctx.game_time();
+        let jumped_back =
+            game_time.is_some_and(|gt| self.last_observed_time.is_some_and(|prev| gt < prev));
+        if self.last_observed_epoch.is_some_and(|prev| prev != epoch) || jumped_back {
+            self.unit_meta.clear();
+            self.corpses.clear();
+        }
+        self.last_observed_epoch = Some(epoch);
+        if let Some(gt) = game_time {
+            self.last_observed_time = Some(gt);
+        }
+
+        if let Some(death_time) = game_time {
+            for fact in ctx.facts() {
+                match fact.event() {
+                    EventKind::UnitRespawned { unit, .. } => {
+                        self.corpses.remove(unit);
+                    }
+                    EventKind::UnitDeathPose {
+                        unit: dead_id,
+                        at,
+                        facing,
+                        ..
+                    } => {
+                        let meta = ctx
+                            .view()
+                            .and_then(|v| v.unit(*dead_id))
+                            .filter(|u| !u.is_illusion && !dotaoss_core::kind_def(u.kind).structure)
+                            .and_then(|u| {
+                                Some(CorpseUnitMeta {
+                                    template: u.template?,
+                                    modifiers: u.activity.modifiers,
+                                })
+                            })
+                            .or_else(|| self.unit_meta.remove(dead_id));
+                        let Some(meta) = meta else {
+                            continue;
+                        };
+                        if !self.corpses.contains_key(dead_id)
+                            && self.corpses.len() >= MAX_ACTIVE_CORPSES
+                            && let Some(oldest_id) = self
+                                .corpses
+                                .iter()
+                                .min_by_key(|(id, c)| (c.death_time, **id))
+                                .map(|(&id, _)| id)
+                        {
+                            self.corpses.remove(&oldest_id);
+                        }
+                        let xform = BracketTransform {
+                            xy: [at.x.raw, at.y.raw],
+                            facing: facing.brads,
+                        };
+                        self.corpses.insert(
+                            *dead_id,
+                            CorpseState {
+                                epoch,
+                                template: meta.template,
+                                instance_key: InstanceKey {
+                                    slot: dead_id.index(),
+                                    generation: dead_id.generation(),
+                                },
+                                death_time,
+                                pos: *at,
+                                bracket: [xform, xform],
+                                modifiers: meta.modifiers,
+                                clip_duration_us: 0,
+                                anim: None,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if let Some(view) = ctx.view() {
+            for unit in &view.units {
+                if !unit.is_illusion
+                    && !dotaoss_core::kind_def(unit.kind).structure
+                    && let Some(template) = unit.template
+                {
+                    if !self.unit_meta.contains_key(&unit.id)
+                        && self.unit_meta.len() >= MAX_TRACKED_UNIT_META
+                    {
+                        self.unit_meta.pop_first();
+                    }
+                    self.unit_meta.insert(
+                        unit.id,
+                        CorpseUnitMeta {
+                            template,
+                            modifiers: unit.activity.modifiers,
+                        },
+                    );
+                }
+                if let Some(gt) = game_time
+                    && unit.hp > 0
+                    && self
+                        .corpses
+                        .get(&unit.id)
+                        .is_some_and(|c| c.death_time <= gt)
+                {
+                    self.corpses.remove(&unit.id);
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn active_corpse_count(&self) -> usize {
+        self.corpses.values().filter(|c| c.anim.is_some()).count()
+    }
+
+    #[must_use]
+    pub fn has_corpse(&self, id: EntityId) -> bool {
+        self.corpses.get(&id).is_some_and(|c| c.anim.is_some())
     }
 
     #[must_use]
@@ -1212,7 +1465,10 @@ impl Cast {
     #[cfg(any(test, feature = "snapshot"))]
     #[must_use]
     pub fn pose_palette(&self, id: EntityId) -> Option<Vec<Bone>> {
-        let anim = self.anims.get(&id)?;
+        let anim = self
+            .anims
+            .get(&id)
+            .or_else(|| self.corpses.get(&id).and_then(|c| c.anim.as_ref()))?;
         let rig = self.rigs.get(&anim.template)?;
         let state = anim.animator.state(anim.last_time)?;
         let mut sampler = PoseSampler::new(&rig.graph);
@@ -1222,19 +1478,22 @@ impl Cast {
         Some(solved.iter().copied().map(Bone).collect())
     }
 
-    /// Iterate all currently staged live actors with their `Animator<'static>` and staged
-    /// wearable merge bindings for `Renderer::set_animation_with_wearables`.
+    /// Iterate all currently staged live and dying actors with their `Animator<'static>` and
+    /// staged wearable merge bindings for `Renderer::set_animation_with_wearables`.
     pub fn animated_actors(&self) -> impl Iterator<Item = LiveAnimatedActor<'_>> {
-        self.anims.values().filter_map(|anim| {
-            let rig = self.rigs.get(&anim.template)?;
-            Some(LiveAnimatedActor {
-                instance_key: anim.instance_key,
-                program_revision: anim.program_revision,
-                animator: &anim.animator,
-                rig,
-                staged_wearables: &anim.staged_wearables,
+        self.anims
+            .values()
+            .chain(self.corpses.values().filter_map(|c| c.anim.as_ref()))
+            .filter_map(|anim| {
+                let rig = self.rigs.get(&anim.template)?;
+                Some(LiveAnimatedActor {
+                    instance_key: anim.instance_key,
+                    program_revision: anim.program_revision,
+                    animator: &anim.animator,
+                    rig,
+                    staged_wearables: &anim.staged_wearables,
+                })
             })
-        })
     }
 
     /// Resolve the currently inspected hero's live rig and cooked portrait framing for `<DOTAPortrait>`.
@@ -1270,8 +1529,53 @@ impl Cast {
             .map(|(&tpl, rig)| (tpl, rig))
     }
 
-    /// Ensure CPU `ActorRig`s exist for all currently visible unit templates whose pack
-    /// models and sequence graphs are resident. Returns `true` if any new rig was built.
+    fn try_build_and_insert_rig(
+        &mut self,
+        hydrated: &mut Hydrated,
+        pack: &Pack,
+        assets: &Assets,
+        template: UnitTemplateId,
+        appearance: &Appearance,
+        appearance_key: Option<AssetKey<Appearance>>,
+    ) -> bool {
+        self.attempted_templates.insert(template);
+        let Some(rig) = build_single_rig(
+            hydrated,
+            RigBuildContext {
+                pack,
+                assets,
+                template,
+                appearance,
+                appearance_key,
+            },
+        ) else {
+            return false;
+        };
+        if self.rigs.insert(template, rig).is_some() {
+            self.anims.retain(|_, anim| anim.template != template);
+            for corpse in self.corpses.values_mut() {
+                if corpse.template == template {
+                    corpse.anim = None;
+                }
+            }
+        }
+        true
+    }
+
+    fn rig_needs_build(
+        &self,
+        template: UnitTemplateId,
+        chosen_key: Option<AssetKey<Appearance>>,
+    ) -> bool {
+        !self.attempted_templates.contains(&template)
+            && self
+                .rigs
+                .get(&template)
+                .is_none_or(|existing| existing.appearance_key != chosen_key)
+    }
+
+    /// Ensure CPU `ActorRig`s exist for all currently visible unit templates and active corpses
+    /// whose pack models and sequence graphs are resident. Returns `true` if any new rig was built.
     pub fn sync_rigs(
         &mut self,
         hydrated: &mut Hydrated,
@@ -1299,37 +1603,37 @@ impl Cast {
                 let chosen_key = template
                     .key()
                     .and_then(|key| app.appearance_key_by_name(key));
-                let needs_rebuild = self
-                    .rigs
-                    .get(&template)
-                    .is_none_or(|existing| existing.appearance_key != chosen_key);
-                if !needs_rebuild || self.attempted_templates.contains(&template) {
+                if !self.rig_needs_build(template, chosen_key) {
                     continue;
                 }
-                let appearance = template
+                let Some(appearance) = template
                     .key()
                     .and_then(|key| app.appearance_by_name(key))
-                    .or_else(|| app.appearance(&unit).ok().map(|art| art.appearance));
-                let Some(appearance) = appearance else {
+                    .or_else(|| app.appearance(&unit).ok().map(|art| art.appearance))
+                else {
                     continue;
                 };
-                self.attempted_templates.insert(template);
-                if let Some(rig) = build_single_rig(
-                    hydrated,
-                    RigBuildContext {
-                        pack,
-                        assets,
-                        template,
-                        appearance,
-                        appearance_key: chosen_key,
-                    },
-                ) {
-                    if self.rigs.insert(template, rig).is_some() {
-                        self.anims.retain(|_, anim| anim.template != template);
-                    }
-                    added = true;
-                }
+                added |= self.try_build_and_insert_rig(
+                    hydrated, pack, assets, template, appearance, chosen_key,
+                );
             }
+        }
+        // Also ensure rigs exist for recently deceased corpses (e.g. after replay seek past death).
+        let corpse_templates: Vec<UnitTemplateId> =
+            self.corpses.values().map(|c| c.template).collect();
+        for template in corpse_templates {
+            let chosen_key = template
+                .key()
+                .and_then(|key| app.appearance_key_by_name(key));
+            if !self.rig_needs_build(template, chosen_key) {
+                continue;
+            }
+            let Some(appearance) = template.key().and_then(|key| app.appearance_by_name(key))
+            else {
+                continue;
+            };
+            added |= self
+                .try_build_and_insert_rig(hydrated, pack, assets, template, appearance, chosen_key);
         }
         added
     }
@@ -1359,11 +1663,7 @@ impl Cast {
                 continue;
             };
             let chosen_key = app.appearance_key_by_name(name);
-            let needs_rebuild = self
-                .rigs
-                .get(&template)
-                .is_none_or(|existing| existing.appearance_key != chosen_key);
-            if !needs_rebuild || self.attempted_templates.contains(&template) {
+            if !self.rig_needs_build(template, chosen_key) {
                 continue;
             }
             let Some(appearance) = app.appearance_by_name(name) else {
@@ -1377,30 +1677,16 @@ impl Cast {
                 all_done = false;
                 break;
             }
-            self.attempted_templates.insert(template);
             built += 1;
-            if let Some(rig) = build_single_rig(
-                hydrated,
-                RigBuildContext {
-                    pack,
-                    assets,
-                    template,
-                    appearance,
-                    appearance_key: chosen_key,
-                },
-            ) {
-                if self.rigs.insert(template, rig).is_some() {
-                    self.anims.retain(|_, anim| anim.template != template);
-                }
-                added = true;
-            }
+            added |= self
+                .try_build_and_insert_rig(hydrated, pack, assets, template, appearance, chosen_key);
         }
         (added, all_done)
     }
 
-    /// Update persistent `Animator`s for every visible rigged unit and emit canonical `ActorDraw`s
-    /// sorted strictly by `DrawKey`, deterministically capping instances per `(model, skin)`
-    /// to its pool capacity so >8 same-model heroes/illusions never overflow GPU model pools.
+    /// Update persistent `Animator`s for every visible rigged unit and retained dying corpse,
+    /// emitting canonical `ActorDraw`s sorted strictly by `DrawKey` and deterministically capping
+    /// instances per `(model, skin)` to its pool capacity.
     pub fn stage_actors(
         &mut self,
         frame: &WorldFrame<'_>,
@@ -1412,26 +1698,25 @@ impl Cast {
         let mut units: Vec<_> = frame.units().collect();
         units.sort_by_key(UnitSample::key);
         let at = frame.game_time();
+        let epoch = frame.header().epoch;
+
         for unit in units {
             let obs = unit.observation();
+            // Clear any corpse entry immediately if its EntityId reappeared alive
+            // (respawn, Aegis, Reincarnation, or Demo Hero reset).
+            if self
+                .corpses
+                .get(&obs.id)
+                .is_some_and(|c| c.death_time <= at)
+            {
+                self.corpses.remove(&obs.id);
+            }
             let Some(template) = obs.template else {
                 continue;
             };
             let Some(rig) = self.rigs.get(&template) else {
                 continue;
             };
-            let pool_cap = if rig.is_hero {
-                HERO_MODEL_POOL_CAPACITY
-            } else {
-                UNIT_MODEL_POOL_CAPACITY
-            };
-            let base_count = per_model_counts.entry((rig.model, rig.skin)).or_insert(0);
-            if *base_count >= pool_cap {
-                self.actors_capped = self.actors_capped.saturating_add(1);
-                continue;
-            }
-            *base_count += 1;
-
             active_entities.insert(obs.id);
             let key = unit.key();
             let anim = self
@@ -1442,7 +1727,6 @@ impl Cast {
                 *anim = ActorAnim::new(template, key, rig);
             }
             anim.drive(rig, &unit, frame, &mut self.pose_errors);
-            anim.staged_wearables.clear();
 
             let z: Fixed = terrain.height_at(obs.pos);
             let mut transform = DrawTransform::IDENTITY;
@@ -1454,62 +1738,118 @@ impl Cast {
                 radius: 256,
                 tint: [1.0; 4],
             };
-            let bracket = unit.bracket();
-            let base_bones = u16::try_from(rig.bone_count).unwrap_or(u16::MAX);
-            let base_digest = animator_digest(rig.model, base_bones, &anim.animator, at);
-
-            actors.push(ActorDraw {
-                draw_key: DrawKey {
-                    pass: DrawPass::Opaque,
-                    variant: rig.skin,
-                    material_key: ResidencyKey::ZERO,
-                    mesh_key: ResidencyKey::from_link(rig.model),
-                    instance_key: key,
-                    part: 0,
+            let _ = push_staged_actor_draws(
+                &mut actors,
+                &mut per_model_counts,
+                &mut self.actors_capped,
+                StagedActorDraw {
+                    rig,
+                    anim,
+                    key,
+                    bracket: unit.bracket(),
+                    instance,
+                    at,
                 },
-                model: rig.model,
-                skin: rig.skin,
-                is_hero: rig.is_hero,
-                offscreen: false,
-                bracket,
-                instance,
-                bone_count: base_bones,
-                anim_digest: base_digest,
-            });
-            for (idx, wearable) in rig.wearables.iter().enumerate() {
-                let w_count = per_model_counts
-                    .entry((wearable.model, wearable.skin))
-                    .or_insert(0);
-                if *w_count >= pool_cap {
-                    self.actors_capped = self.actors_capped.saturating_add(1);
+            );
+        }
+
+        // Prune corpses from a previous epoch (e.g. replay seek / reset) and drive active corpses
+        // deterministically via `ACT_DOTA_DIE` -> `dota_unit_sink_delay` hold -> `dota_unit_sink_speed`
+        // opaque terrain sink until the scaled mesh height is submerged beneath ground.
+        use gemdota2_assets::dota_7029_constants::{UNIT_SINK_DELAY_SECS, UNIT_SINK_SPEED};
+        let sink_delay_us = libm::roundf(UNIT_SINK_DELAY_SECS * 1_000_000.0) as i64;
+        self.corpses.retain(|_, corpse| corpse.epoch == epoch);
+        let mut retired_corpses = Vec::new();
+        let rigs = &self.rigs;
+        let pose_errors = &mut self.pose_errors;
+        let actors_capped = &mut self.actors_capped;
+        for (&entity_id, corpse) in &mut self.corpses {
+            if active_entities.contains(&entity_id) {
+                continue;
+            }
+            if at < corpse.death_time {
+                corpse.anim = None;
+                continue;
+            }
+            let Some(rig) = rigs.get(&corpse.template) else {
+                continue;
+            };
+            let Some(die_act) = rig.activities.die else {
+                retired_corpses.push(entity_id);
+                continue;
+            };
+            if corpse.anim.is_none() {
+                let mut anim = ActorAnim::new(corpse.template, corpse.instance_key, rig);
+                let mods = rig.activities.collect_modifiers(corpse.modifiers);
+                anim.force_base(
+                    entity_id,
+                    (BaseMode::Dead, Some(die_act), Phase::Death),
+                    &mods,
+                    corpse.death_time,
+                    pose_errors,
+                );
+                if anim.base_mode != BaseMode::Dead {
+                    retired_corpses.push(entity_id);
                     continue;
                 }
-                *w_count += 1;
-                let part = (idx + 1) as u32;
-                anim.staged_wearables.push((part, idx));
-                let w_bones = u16::try_from(wearable.bone_merge.len()).unwrap_or(u16::MAX);
-                let w_digest =
-                    wearable_anim_digest(base_digest, wearable.model, wearable.merge_digest);
-                actors.push(ActorDraw {
-                    draw_key: DrawKey {
-                        pass: DrawPass::Opaque,
-                        variant: wearable.skin,
-                        material_key: ResidencyKey::ZERO,
-                        mesh_key: ResidencyKey::from_link(wearable.model),
-                        instance_key: key,
-                        part,
-                    },
-                    model: wearable.model,
-                    skin: wearable.skin,
-                    is_hero: rig.is_hero,
-                    offscreen: false,
-                    bracket,
-                    instance,
-                    bone_count: w_bones,
-                    anim_digest: w_digest,
-                });
+                let clip_us = anim
+                    .animator
+                    .current(Slot::Base)
+                    .and_then(|seg| rig.graph.duration(seg.sequence, anim.animator.drivers()))
+                    .map_or(0, |span| i64::from(span.0));
+                corpse.clip_duration_us = clip_us;
+                corpse.anim = Some(anim);
             }
+            let elapsed_us = at.0.saturating_sub(corpse.death_time.0);
+            let hold_end_us = corpse.clip_duration_us.saturating_add(sink_delay_us);
+            let sink_depth_units = rig.bounds_height.max(1.0);
+            let sink_duration_us =
+                libm::roundf((sink_depth_units / UNIT_SINK_SPEED) * 1_000_000.0) as i64;
+            let total_us = hold_end_us.saturating_add(sink_duration_us);
+            if elapsed_us >= total_us {
+                retired_corpses.push(entity_id);
+                continue;
+            }
+            let Some(anim) = corpse.anim.as_mut() else {
+                continue;
+            };
+            anim.drain_markers(at, rig);
+            anim.last_time = at;
+
+            let sink_units = if elapsed_us > hold_end_us {
+                (((elapsed_us - hold_end_us) as f32 * 1e-6) * UNIT_SINK_SPEED).min(sink_depth_units)
+            } else {
+                0.0
+            };
+            let sink_q16 = libm::roundf(sink_units * 65536.0) as i32;
+            let z: Fixed = terrain.height_at(corpse.pos);
+            let mut transform = DrawTransform::IDENTITY;
+            transform.origin[2] = z.raw.saturating_sub(sink_q16);
+            transform.scale = rig.scale;
+            let instance = Instance {
+                from: transform,
+                to: transform,
+                radius: 256,
+                tint: [1.0; 4],
+            };
+            let _ = push_staged_actor_draws(
+                &mut actors,
+                &mut per_model_counts,
+                actors_capped,
+                StagedActorDraw {
+                    rig,
+                    anim,
+                    key: corpse.instance_key,
+                    bracket: corpse.bracket,
+                    instance,
+                    at,
+                },
+            );
         }
+        for id in retired_corpses {
+            self.corpses.remove(&id);
+        }
+
         self.anims.retain(|id, _| active_entities.contains(id));
         actors.sort_by_key(|a| a.draw_key);
         actors
@@ -1720,13 +2060,16 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     });
 
     let activities = StandardActivities::resolve(&graph);
+    let scale = appearance.scale.q16() as f32 / 65536.0;
+    let bounds_height = model_top_height(model, lod, scale);
 
     Some(ActorRig {
         appearance_key,
         model: appearance.base.model,
         skin: appearance.base.skin,
         is_hero: appearance.hero.is_some(),
-        scale: appearance.scale.q16() as f32 / 65536.0,
+        scale,
+        bounds_height,
         graph,
         bone_count: model.bones.len(),
         activities,
@@ -1736,6 +2079,48 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         wearables,
         portrait,
     })
+}
+
+/// Derive the scaled world-space upper Z extent of `model` directly from its cooked LOD vertex
+/// buffers (or hitboxes if vertex bulk was already released) so terrain sink submerges every
+/// model by its true physical height rather than a hardcoded constant.
+fn model_top_height(model: &Model, lod: gemdota2_assets::model::Lod, scale: f32) -> f32 {
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    for mesh in model.visible(lod, model.default_mask) {
+        for vb in &mesh.buffers {
+            match &vb.positions {
+                gemdota2_assets::model::Positions::Compact(pts) => {
+                    for p in pts.as_slice() {
+                        let z = p[2] as f32 / 65536.0;
+                        min_z = min_z.min(z);
+                        max_z = max_z.max(z);
+                    }
+                }
+                gemdota2_assets::model::Positions::Wide(pts) => {
+                    for p in pts.as_slice() {
+                        let z = p[2] as f32 / 65536.0;
+                        min_z = min_z.min(z);
+                        max_z = max_z.max(z);
+                    }
+                }
+            }
+        }
+        if !max_z.is_finite() {
+            for hb in &mesh.hitboxes {
+                let [lo, hi] = hb.ordered_corners();
+                min_z = min_z.min(lo[2] as f32 / 65536.0);
+                max_z = max_z.max(hi[2] as f32 / 65536.0);
+            }
+        }
+    }
+    if max_z.is_finite() && min_z.is_finite() {
+        let span = (max_z - min_z).max(0.0);
+        max_z.max(span).max(1.0) * scale.max(0.01)
+    } else {
+        // Fallback only when a synthetic test model has neither positions nor hitboxes.
+        1.0
+    }
 }
 
 #[cfg(test)]

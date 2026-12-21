@@ -389,20 +389,34 @@ impl Client {
         self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
     }
 
+    /// Run `f` against `self.session` with shared tick observers (`Cast`, `EffectStage`,
+    /// `AudioStage`) wired cleanly without duplicating split-borrow plumbing.
+    pub(crate) fn observe_session<R>(
+        &mut self,
+        f: impl FnOnce(&mut Match, &mut dyn FnMut(TickContext<'_>)) -> R,
+    ) -> R {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let cast = &mut self.cast;
+        let terrain = &self.terrain;
+        let mut on_tick = |ctx: TickContext<'_>| {
+            cast.observe_tick(&ctx);
+            effects.observe_tick(terrain, &ctx);
+            audio.observe_tick(terrain, &ctx);
+        };
+        f(&mut self.session, &mut on_tick)
+    }
+
     /// Mount a validated Pack v13 manifest into `ClientApp`'s single `Resources` residency owner.
     /// Returns the allocated `AssetEpoch`. `BootDescriptor` and `MatchDescriptor` hydrate
     /// automatically when their `boot` and `match_core` buckets publish.
     pub fn mount_pack(&mut self, at: Instant, pack: Arc<Pack>) -> Result<AssetEpoch, ClientError> {
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
         let next_graph = pack.graph();
         let same_pack = self.last_mounted_pack_graph == Some(next_graph);
-        self.session
-            .asset_with(at, AssetEvent::Mount { pack }, |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
+        self.observe_session(|session, obs| {
+            session.asset_with(at, AssetEvent::Mount { pack }, obs)
+        })?;
         self.unit_combat_meta.clear();
         self.last_mounted_pack_graph = Some(next_graph);
         if same_pack {
@@ -500,14 +514,9 @@ impl Client {
     ) -> Result<(), ClientError> {
         let ordinal = completion.request().ordinal();
         let before = self.session.app().residency_version();
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        self.session
-            .asset_with(at, AssetEvent::Ready(completion), |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
+        self.observe_session(|session, obs| {
+            session.asset_with(at, AssetEvent::Ready(completion), obs)
+        })?;
         if self.session.app().residency_version() != before {
             self.bump_scene_revision();
             // R3-1: Only auto-clear errors that `on_pack_failed` itself recorded once every
@@ -539,18 +548,12 @@ impl Client {
         let abort_blocking = self.pending_transition.is_some() && self.is_blocking_shard(request);
         let is_blocking = abort_blocking || self.is_blocking_shard(request);
         let before = self.session.app().residency_version();
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
         let event = if rejected {
             AssetEvent::Rejected(request)
         } else {
             AssetEvent::FetchFailed(request)
         };
-        self.session.asset_with(at, event, |ctx| {
-            observe_tick(audio, effects, terrain, &ctx);
-        })?;
+        self.observe_session(|session, obs| session.asset_with(at, event, obs))?;
         if self.session.app().residency_version() != before {
             self.bump_scene_revision();
         }
@@ -650,22 +653,17 @@ impl Client {
             .app()
             .assets()
             .map_or(0, |a| a.census().resident_bytes);
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
         if self
-            .session
-            .asset_with(
-                at,
-                AssetEvent::ReleaseBlobs {
-                    slots: consumed_slots,
-                    max_repack_bytes,
-                },
-                |ctx| {
-                    observe_tick(audio, effects, terrain, &ctx);
-                },
-            )
+            .observe_session(|session, obs| {
+                session.asset_with(
+                    at,
+                    AssetEvent::ReleaseBlobs {
+                        slots: consumed_slots,
+                        max_repack_bytes,
+                    },
+                    obs,
+                )
+            })
             .is_ok()
         {
             self.pending_cache_drops.extend(touched_buckets);
@@ -683,16 +681,9 @@ impl Client {
         if buckets.is_empty() {
             return;
         }
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        drop(
-            self.session
-                .asset_with(at, AssetEvent::TouchBuckets(buckets), |ctx| {
-                    observe_tick(audio, effects, terrain, &ctx);
-                }),
-        );
+        drop(self.observe_session(|session, obs| {
+            session.asset_with(at, AssetEvent::TouchBuckets(buckets), obs)
+        }));
     }
 
     /// Evict specific buckets back to `Pending` and enqueue them for `Loader::mark_evicted`.
@@ -705,15 +696,10 @@ impl Client {
             return Vec::new();
         }
         let before = self.session.app().residency_version();
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
         let evicted = buckets.clone();
         if self
-            .session
-            .asset_with(at, AssetEvent::EvictBuckets(buckets), |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
+            .observe_session(|session, obs| {
+                session.asset_with(at, AssetEvent::EvictBuckets(buckets), obs)
             })
             .is_ok()
         {
@@ -2610,6 +2596,7 @@ impl Client {
         self.session.reset_network();
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
+        self.cast.reset_match_entities();
         self.clear_requested_templates();
         self.pending_transition = None;
         self.transition_committed = false;
@@ -3193,36 +3180,19 @@ impl Client {
             }
             _ => {}
         }
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        self.session.input_with(at, input, |ctx| {
-            observe_tick(audio, effects, terrain, &ctx);
-        })?;
+        self.observe_session(|session, obs| session.input_with(at, input, obs))?;
         self.sync_epoch_and_audio(at)
     }
 
     pub fn asset_event(&mut self, at: Instant, event: AssetEvent) -> Result<(), ClientError> {
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        self.session.asset_with(at, event, |ctx| {
-            observe_tick(audio, effects, terrain, &ctx);
-        })?;
+        self.observe_session(|session, obs| session.asset_with(at, event, obs))?;
         self.bump_scene_revision();
         Ok(())
     }
 
     pub fn on_server_frame(&mut self, at: Instant, frame: &[u8]) -> Result<(), ClientError> {
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        if let Err(err) = self.session.receive_frame(at, frame, |ctx| {
-            observe_tick(audio, effects, terrain, &ctx);
-        }) {
+        if let Err(err) = self.observe_session(|session, obs| session.receive_frame(at, frame, obs))
+        {
             self.menu.report_connection_error(err.to_string());
             return Err(err.into());
         }
@@ -3230,13 +3200,7 @@ impl Client {
     }
 
     pub fn on_server_msg(&mut self, at: Instant, msg: ServerMsg) -> Result<(), ClientError> {
-        self.audio.seat = self.session.app().authority().seat;
-        let audio = &mut self.audio;
-        let effects = &mut self.effects;
-        let terrain = &self.terrain;
-        if let Err(err) = self.session.receive_msg(at, msg, |ctx| {
-            observe_tick(audio, effects, terrain, &ctx);
-        }) {
+        if let Err(err) = self.observe_session(|session, obs| session.receive_msg(at, msg, obs)) {
             self.menu.report_connection_error(err.to_string());
             return Err(err.into());
         }
@@ -4182,15 +4146,7 @@ impl Client {
             self.sync_epoch_and_audio(at)?;
         }
 
-        self.audio.seat = self.session.app().authority().seat;
-        {
-            let audio = &mut self.audio;
-            let effects = &mut self.effects;
-            let terrain = &self.terrain;
-            self.session.advance(at, |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
-        }
+        self.observe_session(|session, obs| session.advance(at, obs))?;
 
         self.update_audio_listener(at);
         self.audio.advance_horizon(at);
@@ -5129,9 +5085,7 @@ impl Client {
         };
 
         let actors = match &snap.frame {
-            Some(frame) if !self.holding_live_match_surface() => {
-                self.cast.stage_actors(frame, &self.terrain)
-            }
+            Some(frame) if !suppress_world => self.cast.stage_actors(frame, &self.terrain),
             _ => Vec::new(),
         };
         if target_surface == ActiveSurface::Hud
@@ -5180,7 +5134,7 @@ impl Client {
             (false, OverlayFrame::default())
         };
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
-            frame: if self.holding_live_match_surface() {
+            frame: if suppress_world {
                 None
             } else {
                 snap.frame.as_ref()
@@ -5979,16 +5933,6 @@ fn evaluate_ui_particle_scene<'a>(
             live_effects_digest: ResidencyKey::ZERO,
         },
     )
-}
-
-fn observe_tick(
-    audio: &mut audio::AudioStage,
-    effects: &mut effects::EffectStage,
-    terrain: &TerrainGrid,
-    ctx: &TickContext<'_>,
-) {
-    effects.observe_tick(terrain, ctx);
-    audio.observe_tick(terrain, ctx);
 }
 
 /// Read a Pack v13 `Pack` into a `Client` (or `Presenter`) from an already-decoded bundle source.

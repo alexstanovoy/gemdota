@@ -269,6 +269,12 @@ pub enum CaptureScene {
         #[serde(default)]
         steps: u32,
     },
+    LiveDeathCorpse {
+        hero_id: u16,
+        victim_hero_id: u16,
+        #[serde(default)]
+        post_death_steps: u32,
+    },
 }
 
 impl CaptureScene {
@@ -279,7 +285,7 @@ impl CaptureScene {
 
     #[must_use]
     pub const fn has_world(&self) -> bool {
-        self.is_match() || matches!(self, Self::HeroDemo { .. })
+        self.is_match() || matches!(self, Self::HeroDemo { .. } | Self::LiveDeathCorpse { .. })
     }
 }
 
@@ -645,6 +651,10 @@ pub struct UnitSnapshot {
     pub drawn: bool,
 }
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldSnapshot {
     pub tick: u32,
@@ -652,6 +662,8 @@ pub struct WorldSnapshot {
     pub units: Vec<UnitSnapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_attack_projectile_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub active_corpses: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1505,10 +1517,100 @@ fn prepare_capture_scene_cpu(
             } else {
                 base
             };
+            presenter.client_mut().set_gpu_upload_barrier(false);
             presenter.launch_demo(t, dotaoss_proto::HeroId(*hero_id))?;
             presenter.hydrate_pack(t);
             let tick_span_ns = 33_333_334_u64;
             for _ in 0..*steps {
+                t = advance_ns(t, tick_span_ns)?;
+                presenter.step_headless(t)?;
+            }
+            t
+        }
+        CaptureScene::LiveDeathCorpse {
+            hero_id,
+            victim_hero_id,
+            post_death_steps,
+        } => {
+            let mut t = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            let tick_span_ns = 33_333_334_u64;
+            presenter.client_mut().set_gpu_upload_barrier(false);
+            presenter.launch_demo(t, dotaoss_proto::HeroId(*hero_id))?;
+            presenter.hydrate_pack(t);
+            for _ in 0..6 {
+                t = advance_ns(t, tick_span_ns)?;
+                presenter.step_headless(t)?;
+            }
+            // Spawn enemy hero beside the player's hero in live Hero Demo.
+            let (stamp, sf_pos) = {
+                let snap = presenter.match_snapshot(t);
+                let f = snap
+                    .frame
+                    .as_ref()
+                    .ok_or_else(|| PresentError::Capture("missing live hero demo frame".into()))?;
+                let pos = f
+                    .hero(SlotId(0))
+                    .ok_or_else(|| PresentError::Capture("missing local demo hero".into()))?
+                    .observation()
+                    .pos;
+                (f.presented(), pos)
+            };
+            let victim_pos = dotaoss_proto::Vec2::from_ints(
+                (sf_pos.x.raw >> 16) + 180,
+                (sf_pos.y.raw >> 16) + 40,
+            );
+            presenter.input(
+                t,
+                Input::Play(
+                    stamp,
+                    gemdota2_engine::api::Action::Cheat(dotaoss_proto::Cheat::CreateHero {
+                        hero: dotaoss_proto::HeroId(*victim_hero_id),
+                        enemy: true,
+                        at: victim_pos,
+                    }),
+                ),
+            )?;
+            let mut victim_id = None;
+            for _ in 0..12 {
+                t = advance_ns(t, tick_span_ns)?;
+                presenter.step_headless(t)?;
+                if let Some(view) = presenter.client().world_view(t)
+                    && let Some(u) = view.units.iter().find(|u| {
+                        u.hero == Some(dotaoss_proto::HeroId(*victim_hero_id))
+                            && u.team == Team::Dire
+                    })
+                {
+                    victim_id = Some(u.id);
+                    break;
+                }
+            }
+            let victim_id = victim_id
+                .ok_or_else(|| PresentError::Capture("spawned live victim hero missing".into()))?;
+            for _ in 0..6 {
+                t = advance_ns(t, tick_span_ns)?;
+                presenter.step_headless(t)?;
+            }
+            let stamp = presenter
+                .match_snapshot(t)
+                .frame
+                .as_ref()
+                .ok_or_else(|| PresentError::Capture("missing frame before kill".into()))?
+                .presented();
+            presenter.input(
+                t,
+                Input::Play(
+                    stamp,
+                    gemdota2_engine::api::Action::Cheat(dotaoss_proto::Cheat::Destroy {
+                        target: dotaoss_proto::Target::Unit(victim_id),
+                    }),
+                ),
+            )?;
+            let steps = (*post_death_steps).max(1);
+            for _ in 0..steps {
                 t = advance_ns(t, tick_span_ns)?;
                 presenter.step_headless(t)?;
             }
@@ -1714,6 +1816,7 @@ async fn execute_capture_from_prepared(
             kinds.into_iter().collect()
         })
         .unwrap_or_default();
+    let active_corpses = presenter.client().cast().active_corpse_count();
     let world = match presenter.world_view(at) {
         Some(view) => snapshot_world(
             &view,
@@ -1723,12 +1826,14 @@ async fn execute_capture_from_prepared(
                     .is_some_and(|slot| drawn_visible_slots.contains(&slot))
             },
             auto_attack_projectile_sources,
+            active_corpses,
         ),
         None if !spec.scene.has_world() => WorldSnapshot {
             tick: 0,
             viewer: None,
             units: Vec::new(),
             auto_attack_projectile_sources: Vec::new(),
+            active_corpses,
         },
         None => {
             return Err(PresentError::Capture(
@@ -1901,6 +2006,7 @@ fn snapshot_world(
     view: &WorldView,
     is_drawn: impl Fn(gemdota2_engine::api::InstanceKey) -> bool,
     auto_attack_projectile_sources: Vec<String>,
+    active_corpses: usize,
 ) -> WorldSnapshot {
     let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
     for p in &view.players {
@@ -1994,6 +2100,7 @@ fn snapshot_world(
         viewer: view.viewer.map(|t| format!("{t:?}")),
         units,
         auto_attack_projectile_sources,
+        active_corpses,
     }
 }
 

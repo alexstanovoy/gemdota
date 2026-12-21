@@ -584,6 +584,7 @@ fn native_vs_web_deterministic_parity() {
         cases::demo_hero_cheat_panel_case(),
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
+        cases::death_animation_corpse_live_case(),
     ];
     let sniper_cone_cases = [
         cases::fog_sniper_sight_cone_off_case(),
@@ -2326,6 +2327,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
         cases::demo_hero_cheat_panel_case(),
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
+        cases::death_animation_corpse_live_case(),
     ];
     let mut failures = Vec::new();
     let mut proj_frac0_hashes: Option<(String, String)> = None;

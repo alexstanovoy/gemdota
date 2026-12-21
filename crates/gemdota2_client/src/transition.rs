@@ -1,5 +1,5 @@
 //! Atomic prepare-then-commit transition barrier and screen readiness tracking.
-use crate::{Client, ClientError, observe_tick, plan};
+use crate::{Client, ClientError, plan};
 use dotaoss_proto::{HeroId, MapId};
 use gemdota2_engine::api::{Instant, Phase};
 use std::collections::BTreeSet;
@@ -299,25 +299,19 @@ impl Client {
     ) -> Result<(), ClientError> {
         let map = cfg.map;
         let heroes = cfg.all_heroes();
-        {
-            let audio = &mut self.audio;
-            let effects = &mut self.effects;
-            let terrain = &self.terrain;
-            let prepared = match prepared {
-                Some(p) => p,
-                None => gemdota2_feed::PreparedLocalMatch::build(cfg, seed_at)?,
-            };
-            self.session.start_local_prepared(prepared, at, |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })?;
-        }
+        // Preserve already pre-warmed actor rigs; only clear per-entity pose animators
+        // and corpse state before tick 0 of the new match is observed.
+        self.cast.reset_match_entities();
+        let prepared = match prepared {
+            Some(p) => p,
+            None => gemdota2_feed::PreparedLocalMatch::build(cfg, seed_at)?,
+        };
+        self.observe_session(|session, obs| session.start_local_prepared(prepared, at, obs))?;
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
         self.last_epoch = None;
         self.initial_camera_framed = false;
         self.live_match_gpu_ready = true;
-        // Preserve already pre-warmed actor rigs; only clear per-entity pose animators (P1-4).
-        self.cast.reset_match_entities();
         self.set_active_map(Some(map));
         for hero in heroes {
             if self.requested_heroes.insert(hero) {

@@ -175,6 +175,14 @@ pub const SELECTION_RING_CP2_NON_HERO_FLAG: f32 = 1.0;
 /// Runtime shadow ambient light scale (`1.5`). [source: convar:r_dota_shadow_ambient_light=1.5]
 pub const SHADOW_AMBIENT_LIGHT_SCALE: f32 = 1.5;
 
+// --- Corpse Retention ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
+
+/// Post-death fallen pose hold before terrain sink begins (`2.0` s). [source: convar:dota_unit_sink_delay=2.0]
+pub const UNIT_SINK_DELAY_SECS: f32 = 2.0;
+
+/// Corpse vertical sink speed (`50.0` world units/sec). [source: convar:dota_unit_sink_speed=50.0]
+pub const UNIT_SINK_SPEED: f32 = 50.0;
+
 // --- Minimap Marker Tints (`libclient.so` defaults + explicit UNVERIFIED set) ---
 
 /// Default minimap Radiant/friendly marker RGBA (`0, 255, 0, 255`). [source: convar:dota_friendly_color=0,255,0,255]

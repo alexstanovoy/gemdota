@@ -6029,3 +6029,336 @@ pub fn fog_sniper_sight_cone_with_ally_behind_case() -> TestCase {
         },
     }
 }
+
+/// Recorded deterministic `dotaoss` death replay using Shadow Fiend and Lina (both resident in
+/// `playable_showcase_pack_dir`) for unified Live/Replay `ACT_DOTA_DIE` corpse verification.
+pub struct DeathCorpseReplay {
+    pub bytes: Vec<u8>,
+    pub focus_xy: [i32; 2],
+    pub alive_tick: u32,
+    pub death_tick: u32,
+    pub corpse_tick: u32,
+    pub lina_id: dotaoss_proto::EntityId,
+    pub sf_id: dotaoss_proto::EntityId,
+    pub unseen_death_tick: u32,
+}
+
+pub fn death_corpse_replay() -> &'static DeathCorpseReplay {
+    static DEATH_REPLAY: OnceLock<DeathCorpseReplay> = OnceLock::new();
+    DEATH_REPLAY.get_or_init(|| {
+        let path = env::temp_dir().join(format!(
+            "gemdota2_death_corpse_capture_{}.drp",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path).ok();
+        let focus_xy;
+        let alive_tick;
+        let death_tick;
+        let corpse_tick;
+        let lina_id;
+        let sf_id;
+        let unseen_death_tick;
+        {
+            let server = crate::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::LINA]);
+
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::StartGame)));
+            crate::Client::step(&mut radiant, &mut dire);
+
+            let (t1_x, t1_y) = radiant
+                .frame()
+                .snapshot()
+                .units
+                .iter()
+                .filter(|u| u.team == Team::Radiant && u.kind == UnitKind::Tower)
+                .min_by_key(|u| {
+                    let dx = (u.pos.x.raw >> 16) - MID_CENTER;
+                    let dy = (u.pos.y.raw >> 16) - MID_CENTER;
+                    i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
+                })
+                .map(|u| (u.pos.x.raw >> 16, u.pos.y.raw >> 16))
+                .expect("Radiant Mid T1 tower");
+
+            let sf_pos = Vec2::from_ints(t1_x + 40, t1_y - 120);
+            let lina_pos = Vec2::from_ints(t1_x + 210, t1_y + 20);
+            focus_xy = [t1_x + 125, t1_y - 50];
+
+            // First: while Dire Lina is still inside Dire fountain (Radiant Fog of War),
+            // spawn a Dire creep there and destroy it so `unseen_death_tick` tests FoW suppression.
+            let dire_fountain_pos = dire
+                .frame()
+                .snapshot()
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::LINA))
+                .expect("Dire Lina at fountain")
+                .pos;
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: false,
+                    at: dire_fountain_pos,
+                }),
+            ));
+            for _ in 0..4 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            let fog_creep_id = dire
+                .frame()
+                .snapshot()
+                .units
+                .iter()
+                .find(|u| {
+                    u.team == Team::Dire
+                        && matches!(u.kind, UnitKind::CreepMelee | UnitKind::CreepRanged)
+                })
+                .expect("Dire fountain creep")
+                .id;
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Destroy {
+                    target: Target::Unit(fog_creep_id),
+                }),
+            ));
+            for _ in 0..6 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            unseen_death_tick = radiant.frame().header().tick;
+
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Teleport { at: sf_pos }),
+            ));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Teleport { at: lina_pos }),
+            ));
+            for _ in 0..8 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            let snap_alive = radiant.frame().snapshot();
+            sf_id = snap_alive
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::SHADOW_FIEND))
+                .expect("Radiant SF alive")
+                .id;
+            lina_id = snap_alive
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::LINA))
+                .expect("Dire Lina visible to Radiant before death")
+                .id;
+            alive_tick = radiant.frame().header().tick;
+
+            // Kill visible Dire Lina cleanly via Cheat::Suicide -> emits EventKind::Died and
+            // drops Lina from frame.units() on death_tick.
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(ds, Action::Setup(Cheat::Suicide)));
+            let mut found_death_tick = None;
+            for _ in 0..10 {
+                crate::Client::step(&mut radiant, &mut dire);
+                if radiant.frame().snapshot().unit(lina_id).is_none() {
+                    found_death_tick = Some(radiant.frame().header().tick);
+                    break;
+                }
+            }
+            death_tick = found_death_tick.expect("Lina dropped from alive units on death tick");
+
+            // Advance 18 ticks (~0.6 s) into ACT_DOTA_DIE for the mid-fall visual capture.
+            for _ in 0..18 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            corpse_tick = radiant.frame().header().tick;
+
+            for _ in 0..4 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            radiant.act(Input::Leave);
+            dire.act(Input::EndTurn);
+            radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        }
+        let bytes = fs::read(&path).expect("read recorded death corpse replay");
+        let _ = fs::remove_file(&path).ok();
+        DeathCorpseReplay {
+            bytes,
+            focus_xy,
+            alive_tick,
+            death_tick,
+            corpse_tick,
+            lina_id,
+            sf_id,
+            unseen_death_tick,
+        }
+    })
+}
+
+/// Visual capture of a TRUE LIVE (`Link::Local`) match death: killed enemy hero (`Lina`) playing
+/// `ACT_DOTA_DIE` ~0.67 s after `EventKind::UnitDeathPose` beside living Shadow Fiend, with ZERO
+/// Replay transport bar, ZERO overhead HP bar over the corpse, and desaturated TopBar `.Dead`
+/// portrait with visible respawn countdown timer (Native == Web parity).
+#[must_use]
+pub fn death_animation_corpse_live_case() -> TestCase {
+    TestCase {
+        id: "death_animation_corpse_live",
+        description: "True live Link::Local hero death playing ACT_DOTA_DIE with zero Replay transport bar, zero corpse HP bar, and TopBar dead portrait greyscale + respawn timer",
+        build: |_replay, pack| FrameSpec {
+            id: "death_animation_corpse_live".to_owned(),
+            scene: CaptureScene::LiveDeathCorpse {
+                hero_id: HeroId::SHADOW_FIEND.0,
+                victim_hero_id: HeroId::LINA.0,
+                post_death_steps: 20,
+            },
+            replay_path: None,
+            replay_bytes: None,
+            pack_dir: pack.to_path_buf(),
+            tick: 0,
+            play_from_tick: None,
+            fraction_q16: 0,
+            perspective: CapturePerspective::Radiant,
+            viewport: DEFAULT_VIEWPORT,
+            camera: CameraTarget::KeepInitial,
+            zoom_steps: -4,
+            key_steps: Vec::new(),
+            pointer_steps: Vec::new(),
+            batching: CaptureBatching::Indirect,
+        },
+        verify: |cap| {
+            let mut errs = Vec::new();
+            // Must be TRUE live match (no Replay transport bar or "FREE CAMERA" replay label).
+            if find_panel(&cap.ui.panels, "PlaybackControls").is_some_and(|p| p.visible)
+                || cap.ui.panels.iter().any(|p| {
+                    p.visible && p.text.as_deref().is_some_and(|t| t.contains("FREE CAMERA"))
+                })
+            {
+                errs.push(
+                    "death_animation_corpse_live must be a true live match with ZERO Replay transport bar"
+                        .into(),
+                );
+            }
+            let alive_heroes: Vec<_> = cap
+                .world
+                .units
+                .iter()
+                .filter(|u| u.kind == "Hero")
+                .collect();
+            if alive_heroes.len() != 1 {
+                errs.push(format!(
+                    "expected exactly 1 alive hero (SF; Lina dropped from WorldView on death), got {}",
+                    alive_heroes.len()
+                ));
+            }
+            if cap.world.active_corpses != 1 {
+                errs.push(format!(
+                    "expected exactly 1 active ACT_DOTA_DIE corpse (Lina), got {}",
+                    cap.world.active_corpses
+                ));
+            }
+            // Verify TopBar #DirePlayer0 reflects Lina's death: .Dead class, visible respawn timer
+            // countdown text, and greyscale portrait (low RGB chroma after 0.2s CSS transition).
+            let is_descendant = |mut slot: u32, anc: u32| -> bool {
+                for _ in 0..32 {
+                    if slot == anc {
+                        return true;
+                    }
+                    let Some(p) = cap.ui.panels.iter().find(|p| p.slot == slot) else {
+                        return false;
+                    };
+                    let Some(par) = p.parent_slot else {
+                        return false;
+                    };
+                    slot = par;
+                }
+                false
+            };
+            if let Some(dire0) = find_panel(&cap.ui.panels, "DirePlayer0") {
+                if !dire0.classes.iter().any(|c| c == "Dead") {
+                    errs.push("expected TopBar #DirePlayer0 to carry .Dead class".into());
+                }
+                let respawn_lbl = cap
+                    .ui
+                    .panels
+                    .iter()
+                    .find(|p| p.id == "RespawnTimerLabel" && is_descendant(p.slot, dire0.slot));
+                match respawn_lbl {
+                    Some(lbl)
+                        if lbl.visible
+                            && lbl.opacity_q16 >= 50_000
+                            && lbl
+                                .text
+                                .as_deref()
+                                .and_then(|t| t.trim().parse::<u32>().ok())
+                                .is_some_and(|secs| secs >= 1) => {}
+                    Some(lbl) => errs.push(format!(
+                        "expected visible TopBar #DirePlayer0 #RespawnTimerLabel with countdown >= 1, got vis={} op={} text={:?}",
+                        lbl.visible, lbl.opacity_q16, lbl.text
+                    )),
+                    None => errs.push(
+                        "missing TopBar #DirePlayer0 #RespawnTimerLabel in death_animation_corpse_live"
+                            .into(),
+                    ),
+                }
+                if let Some(hero_img) = cap
+                    .ui
+                    .panels
+                    .iter()
+                    .find(|p| p.id == "HeroImage" && is_descendant(p.slot, dire0.slot))
+                    && let Some([x0, y0, x1, y1]) = clipped_panel_px(hero_img, cap.meta.viewport)
+                {
+                    let mut chroma_sum = 0u64;
+                    let mut count = 0u64;
+                    let w = cap.meta.viewport[0];
+                    for y in (y0 + 2)..y1.saturating_sub(2) {
+                        for x in (x0 + 2)..x1.saturating_sub(2) {
+                            let off = ((y * w + x) * 4) as usize;
+                            let r = cap.rgba8[off];
+                            let g = cap.rgba8[off + 1];
+                            let b = cap.rgba8[off + 2];
+                            let hi = r.max(g).max(b);
+                            let lo = r.min(g).min(b);
+                            chroma_sum += u64::from(hi - lo);
+                            count += 1;
+                        }
+                    }
+                    let mean_chroma = if count > 0 {
+                        chroma_sum as f64 / count as f64
+                    } else {
+                        255.0
+                    };
+                    if mean_chroma > 8.0 {
+                        errs.push(format!(
+                            "expected desaturated greyscale TopBar #DirePlayer0 #HeroImage (mean chroma <= 8.0), got {mean_chroma:.2}"
+                        ));
+                    }
+                } else {
+                    errs.push("missing clipped TopBar #DirePlayer0 #HeroImage".into());
+                }
+            } else {
+                errs.push("missing TopBar #DirePlayer0 in death_animation_corpse_live".into());
+            }
+            // At least 2 animated hero/unit palettes (living SF + dying Lina corpse + wearables).
+            if cap.gpu.palette_count < 2 || cap.gpu.non_identity_bones == 0 {
+                errs.push(format!(
+                    "expected GPU-skinned living hero + dying corpse palettes, got palettes={} non_identity_bones={}",
+                    cap.gpu.palette_count, cap.gpu.non_identity_bones
+                ));
+            }
+            if cap.gpu.visible_instances < 40 || cap.gpu.visible_triangles < 1000 {
+                errs.push(format!(
+                    "expected rich 3D scene with dying corpse, got instances={} tris={}",
+                    cap.gpu.visible_instances, cap.gpu.visible_triangles
+                ));
+            }
+            errs
+        },
+    }
+}
+
+/// Visual capture of the unified boot-time shader precompilation loading screen (`#BootLoadingOverlay`)
+/// showing the progress bar and `"Compiling shaders (compiled / total)"` label (Native == Web parity).
+#[must_use]
