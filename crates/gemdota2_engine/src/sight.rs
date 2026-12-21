@@ -119,6 +119,7 @@ pub fn spot_visible(
     let target_tier = terrain.tier(at);
     sources.iter().any(|src| {
         at.within(src.pos, src.radius)
+            && dotaoss_core::SightCone::permits(src.cone, src.pos, at)
             && forest.spot_clear(
                 src.pos,
                 terrain.tier(src.pos),
@@ -141,4 +142,45 @@ fn standing_rooted<'a>(all: &'a [Vec2], felled: &[u32]) -> impl Iterator<Item = 
         .copied()
         .enumerate()
         .filter_map(move |(i, pos)| (!down[i]).then_some(pos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotaoss_core::SightCone;
+    use dotaoss_proto::{Angle, Fixed};
+
+    #[test]
+    fn spot_visible_enforces_sight_cone_without_blacking_out_allies() {
+        let mut eval = SightEvaluator::new();
+        let (terrain, pits, forest) = eval.sync(MapId::DOTA, &[], &[]);
+        let origin = Vec2::from_ints(9216, 9216);
+        let front = Vec2::from_ints(9600, 9216);
+        let behind = Vec2::from_ints(8800, 9216);
+        let cone = dotaoss_core::EFFECTS
+            .iter()
+            .find_map(|def| SightCone::from_effects(Angle::from_brads(0), [def.id].into_iter()))
+            .expect("dotaoss_core must expose a directional SightCone effect");
+
+        let restricted = [SightCircle {
+            pos: origin,
+            radius: Fixed::from_int(1400),
+            flying: true,
+            cone: Some(cone),
+        }];
+        assert!(spot_visible(terrain, pits, forest, &restricted, front));
+        assert!(!spot_visible(terrain, pits, forest, &restricted, behind));
+
+        let with_ally = [
+            restricted[0],
+            SightCircle {
+                pos: Vec2::from_ints(8600, 9216),
+                radius: Fixed::from_int(800),
+                flying: true,
+                cone: None,
+            },
+        ];
+        assert!(spot_visible(terrain, pits, forest, &with_ally, front));
+        assert!(spot_visible(terrain, pits, forest, &with_ally, behind));
+    }
 }

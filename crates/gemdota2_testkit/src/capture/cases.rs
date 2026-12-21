@@ -5335,3 +5335,441 @@ pub fn hud_match_4k_case() -> TestCase {
         verify: |cap| verify_hidpi_text_and_glyph_atlas(cap, [3840, 2160], 1024, false),
     }
 }
+
+/// Recorded live `dotaoss` Sniper Take Aim (`SightCone` 140°) replay capturing three states at
+/// the exact same Sniper position and camera:
+/// 1. `off_tick`: Take Aim OFF (full 360° vision — NW pocket behind Sniper brightly lit),
+/// 2. `alone_tick`: Take Aim ON alone (140° forward cone lit, NW pocket behind darkened in FoW),
+/// 3. `with_ally_tick`: Take Aim ON with an allied unit behind Sniper (shared team vision lifts FoW).
+pub struct SniperSightConeReplay {
+    pub bytes: Vec<u8>,
+    pub focus_xy: [i32; 2],
+    pub off_tick: u32,
+    pub alone_tick: u32,
+    pub with_ally_tick: u32,
+}
+
+pub fn sniper_sight_cone_replay() -> &'static SniperSightConeReplay {
+    static SNIPER_REPLAY: OnceLock<SniperSightConeReplay> = OnceLock::new();
+    SNIPER_REPLAY.get_or_init(|| {
+        let path = env::temp_dir().join(format!(
+            "gemdota2_sniper_sight_cone_capture_{}.drp",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path).ok();
+        let focus_xy;
+        let off_tick;
+        let alone_tick;
+        let with_ally_tick;
+        {
+            let server = crate::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::SNIPER, HeroId::LINA]);
+
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::StartGame)));
+            crate::Client::step(&mut radiant, &mut dire);
+
+            // Flat mid-river corridor (NW <-> SE, tier 0, >2500u from Radiant T1 Mid so no
+            // allied building reveals behind Sniper).
+            let sniper_start = Vec2::from_ints(9160, 9270);
+            let sniper_face_target = Vec2::from_ints(9440, 8990);
+            let front_dire_creep = Vec2::from_ints(9760, 8670);
+            // Place Dire Lina 180° behind Sniper (>720u > Lina's 670 attack range, teleported
+            // AFTER Take Aim engages so she never attacks from vision or triggers attack-reveal).
+            let behind_lina = Vec2::from_ints(8680, 9750);
+            let behind_ally_creep = Vec2::from_ints(8600, 9830);
+
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 7 })));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Teleport { at: sniper_start }),
+            ));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: true,
+                    at: front_dire_creep,
+                }),
+            ));
+            crate::Client::step(&mut radiant, &mut dire);
+
+            // Learn Take Aim (AbilitySlot(2)) and turn Sniper cleanly SE along the river.
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(2))));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Move(sniper_face_target)));
+            for _ in 0..10 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Stop));
+            crate::Client::step(&mut radiant, &mut dire);
+
+            // Control tick BEFORE Take Aim: Sniper stands at the exact same position and facing
+            // with full 360° vision (SightCone == None), illuminating the NW pocket behind him.
+            let snap_off = radiant.frame().snapshot();
+            let sniper_off = snap_off
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::SNIPER))
+                .expect("Radiant Sniper in Take-Aim-off control snapshot");
+            assert!(
+                dotaoss_core::SightCone::from_unit(sniper_off).is_none(),
+                "Sniper must have no SightCone before casting Take Aim"
+            );
+            off_tick = radiant.frame().header().tick;
+
+            // Activate Take Aim so Sniper's personal SightCone (140 deg) engages, then place Lina behind.
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(2), Target::None)));
+            crate::Client::step(&mut radiant, &mut dire);
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Teleport { at: behind_lina }),
+            ));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(ds, Action::Stop));
+            for _ in 0..2 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+
+            let snap_alone = radiant.frame().snapshot();
+            let sniper = snap_alone
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::SNIPER))
+                .expect("Radiant Sniper in alone snapshot");
+            assert!(
+                dotaoss_core::SightCone::from_unit(sniper).is_some(),
+                "Sniper must have active Take Aim SightCone at alone_tick"
+            );
+            let front_visible_alone = snap_alone.units.iter().any(|u| {
+                u.team == Team::Dire
+                    && matches!(
+                        u.kind,
+                        UnitKind::CreepMelee
+                            | UnitKind::CreepRanged
+                            | UnitKind::CreepFlagbearer
+                            | UnitKind::CreepSiege
+                    )
+                    && u.pos
+                        .within(front_dire_creep, dotaoss_proto::Fixed::from_int(500))
+            });
+            assert!(
+                front_visible_alone,
+                "Dire creep inside Sniper's 140-degree forward cone must be visible in Radiant view"
+            );
+            assert!(
+                !snap_alone
+                    .units
+                    .iter()
+                    .any(|u| u.hero == Some(HeroId::LINA)),
+                "Dire Lina behind Sniper must be hidden by Sniper's 140-degree SightCone when alone"
+            );
+            focus_xy = [sniper.pos.x.raw >> 16, sniper.pos.y.raw >> 16];
+            alone_tick = radiant.frame().header().tick;
+
+            // Spawn an allied Radiant unit behind Sniper while Take Aim is STILL active:
+            // shared team vision must reveal behind Sniper (zero teammate blackout).
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: false,
+                    at: behind_ally_creep,
+                }),
+            ));
+            for _ in 0..3 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            let snap_ally = radiant.frame().snapshot();
+            let sniper_after = snap_ally
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::SNIPER))
+                .expect("Radiant Sniper in with_ally snapshot");
+            assert!(
+                dotaoss_core::SightCone::from_unit(sniper_after).is_some(),
+                "Sniper must still have active Take Aim SightCone at with_ally_tick"
+            );
+            assert!(
+                snap_ally.units.iter().any(|u| u.hero == Some(HeroId::LINA)),
+                "Allied unit behind Sniper must reveal Dire Lina under shared team vision"
+            );
+            with_ally_tick = radiant.frame().header().tick;
+
+            for _ in 0..4 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            radiant.act(Input::Leave);
+            dire.act(Input::EndTurn);
+            radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        }
+        let bytes = fs::read(&path).expect("read recorded sniper sight cone replay");
+        let _ = fs::remove_file(&path).ok();
+        SniperSightConeReplay {
+            bytes,
+            focus_xy,
+            off_tick,
+            alone_tick,
+            with_ally_tick,
+        }
+    })
+}
+
+/// Shared screen-space rect over the flat NW Radiant riverbank directly behind Sniper:
+/// lit at ~99 luma when Take Aim is OFF (`360°` vision) or when an ally stands behind him,
+/// and darkened to ~71 luma in FoW when Sniper is alone with Take Aim (`140°` `SightCone`) active.
+pub const SNIPER_BEHIND_NW_RECT: [f32; 4] = [0.14, 0.20, 0.28, 0.32];
+const SNIPER_FRONT_BANK_RECT: [f32; 4] = [0.14, 0.56, 0.34, 0.72];
+const SNIPER_FRONT_RIVER_RECT: [f32; 4] = [0.54, 0.62, 0.72, 0.82];
+
+/// Control capture at identical Sniper position/camera BEFORE casting Take Aim (`SightCone` OFF):
+/// Sniper's unrestricted 360° 1800u vision illuminates the NW pocket behind him.
+#[must_use]
+pub fn fog_sniper_sight_cone_off_case() -> TestCase {
+    TestCase {
+        id: "fog_sniper_sight_cone_off",
+        description: "Sniper Take Aim OFF control: unrestricted 360-degree vision illuminates both SE river and NW behind-Sniper pocket",
+        build: |_replay, pack| {
+            let rec = sniper_sight_cone_replay();
+            FrameSpec {
+                id: "fog_sniper_sight_cone_off".to_owned(),
+                scene: CaptureScene::Match,
+                replay_path: None,
+                replay_bytes: Some(rec.bytes.clone()),
+                pack_dir: pack.to_path_buf(),
+                tick: rec.off_tick,
+                play_from_tick: None,
+                fraction_q16: 0,
+                perspective: CapturePerspective::Radiant,
+                viewport: DEFAULT_VIEWPORT,
+                camera: CameraTarget::FocusPoint(rec.focus_xy),
+                zoom_steps: -3,
+                key_steps: Vec::new(),
+                pointer_steps: Vec::new(),
+                batching: CaptureBatching::Indirect,
+            }
+        },
+        verify: |cap| {
+            let mut errs = Vec::new();
+            if cap.meta.perspective != CapturePerspective::Radiant {
+                errs.push(format!(
+                    "expected Radiant perspective, got {:?}",
+                    cap.meta.perspective
+                ));
+            }
+            if cap.gpu.visible_instances < 50 || cap.gpu.visible_triangles < 1000 {
+                errs.push(format!(
+                    "expected rich world draws, got instances={} tris={}",
+                    cap.gpu.visible_instances, cap.gpu.visible_triangles
+                ));
+            }
+            let [x0, y0, x1, y1] = SNIPER_BEHIND_NW_RECT;
+            let behind_nw = mean_luma_rect(cap, x0, y0, x1, y1);
+            if !behind_nw.is_finite() || behind_nw < 85.0 {
+                errs.push(format!(
+                    "expected lit NW riverbank behind Sniper with Take Aim OFF, got luma={behind_nw:.1}"
+                ));
+            }
+            if !(cap.view.fog_light > 0.0 && cap.view.fog_light < 1.0) {
+                errs.push(format!(
+                    "expected active FoW fog_light in (0,1), got {}",
+                    cap.view.fog_light
+                ));
+            }
+            errs
+        },
+    }
+}
+
+pub fn mean_luma_rect(cap: &FrameCapture, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let w = cap.meta.viewport[0] as usize;
+    let h = cap.meta.viewport[1] as usize;
+    let px0 = ((w as f32 * x0).round() as usize).min(w.saturating_sub(1));
+    let px1 = ((w as f32 * x1).round() as usize).clamp(px0 + 1, w);
+    let py0 = ((h as f32 * y0).round() as usize).min(h.saturating_sub(1));
+    let py1 = ((h as f32 * y1).round() as usize).clamp(py0 + 1, h);
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    for y in py0..py1 {
+        for x in px0..px1 {
+            let idx = (y * w + x) * 4;
+            let r = f64::from(cap.rgba8[idx]);
+            let g = f64::from(cap.rgba8[idx + 1]);
+            let b = f64::from(cap.rgba8[idx + 2]);
+            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum / count as f64) as f32
+    }
+}
+
+/// Sniper Take Aim 140° personal `SightCone` FoW (alone): forward SE wedge lit, behind NW darkened.
+#[must_use]
+pub fn fog_sniper_sight_cone_alone_case() -> TestCase {
+    TestCase {
+        id: "fog_sniper_sight_cone_alone",
+        description: "Sniper Take Aim 140-degree SightCone alone: SE forward cone illuminated with Lina visible, NW behind darkened in FoW",
+        build: |_replay, pack| {
+            let rec = sniper_sight_cone_replay();
+            FrameSpec {
+                id: "fog_sniper_sight_cone_alone".to_owned(),
+                scene: CaptureScene::Match,
+                replay_path: None,
+                replay_bytes: Some(rec.bytes.clone()),
+                pack_dir: pack.to_path_buf(),
+                tick: rec.alone_tick,
+                play_from_tick: None,
+                fraction_q16: 0,
+                perspective: CapturePerspective::Radiant,
+                viewport: DEFAULT_VIEWPORT,
+                camera: CameraTarget::FocusPoint(rec.focus_xy),
+                zoom_steps: -3,
+                key_steps: Vec::new(),
+                pointer_steps: Vec::new(),
+                batching: CaptureBatching::Indirect,
+            }
+        },
+        verify: |cap| {
+            let mut errs = Vec::new();
+            if cap.meta.perspective != CapturePerspective::Radiant {
+                errs.push(format!(
+                    "expected Radiant perspective, got {:?}",
+                    cap.meta.perspective
+                ));
+            }
+            if cap.world.viewer.as_deref() != Some("Radiant") {
+                errs.push(format!(
+                    "expected WorldView viewer Radiant, got {:?}",
+                    cap.world.viewer
+                ));
+            }
+            if cap.gpu.visible_instances < 50 || cap.gpu.visible_triangles < 1000 {
+                errs.push(format!(
+                    "expected rich world draws, got instances={} tris={}",
+                    cap.gpu.visible_instances, cap.gpu.visible_triangles
+                ));
+            }
+            // Same Radiant riverbank terrain: inside Sniper's forward cone vs darkened behind him.
+            let [fx0, fy0, fx1, fy1] = SNIPER_FRONT_BANK_RECT;
+            let [bx0, by0, bx1, by1] = SNIPER_BEHIND_NW_RECT;
+            let [rx0, ry0, rx1, ry1] = SNIPER_FRONT_RIVER_RECT;
+            let front_bank = mean_luma_rect(cap, fx0, fy0, fx1, fy1);
+            let behind_nw = mean_luma_rect(cap, bx0, by0, bx1, by1);
+            let front_river = mean_luma_rect(cap, rx0, ry0, rx1, ry1);
+            let drawn_heroes = cap
+                .world
+                .units
+                .iter()
+                .filter(|u| u.kind == "Hero" && u.drawn)
+                .count();
+            if drawn_heroes != 1 {
+                errs.push(format!(
+                    "expected only 1 drawn hero (Sniper; Lina behind cone hidden), got {drawn_heroes}"
+                ));
+            }
+            if !front_bank.is_finite() || !behind_nw.is_finite() || front_bank <= behind_nw + 30.0 {
+                errs.push(format!(
+                    "expected lit forward riverbank ({front_bank:.1}) brighter than fogged NW behind ({behind_nw:.1})"
+                ));
+            }
+            if !front_river.is_finite() || front_river < 45.0 {
+                errs.push(format!(
+                    "expected lit SE forward river water ({front_river:.1}) >= 45.0"
+                ));
+            }
+            if !(cap.view.fog_light > 0.0 && cap.view.fog_light < 1.0) {
+                errs.push(format!(
+                    "expected active FoW fog_light in (0,1), got {}",
+                    cap.view.fog_light
+                ));
+            }
+            errs
+        },
+    }
+}
+
+/// Sniper Take Aim 140° personal `SightCone` with an allied unit standing behind him:
+/// shared team vision reveals behind Sniper without blacking out teammates.
+#[must_use]
+pub fn fog_sniper_sight_cone_with_ally_behind_case() -> TestCase {
+    TestCase {
+        id: "fog_sniper_sight_cone_with_ally_behind",
+        description: "Sniper Take Aim 140-degree SightCone with ally behind: shared team vision illuminates NW behind Sniper and reveals enemy creep",
+        build: |_replay, pack| {
+            let rec = sniper_sight_cone_replay();
+            FrameSpec {
+                id: "fog_sniper_sight_cone_with_ally_behind".to_owned(),
+                scene: CaptureScene::Match,
+                replay_path: None,
+                replay_bytes: Some(rec.bytes.clone()),
+                pack_dir: pack.to_path_buf(),
+                tick: rec.with_ally_tick,
+                play_from_tick: None,
+                fraction_q16: 0,
+                perspective: CapturePerspective::Radiant,
+                viewport: DEFAULT_VIEWPORT,
+                camera: CameraTarget::FocusPoint(rec.focus_xy),
+                zoom_steps: -3,
+                key_steps: Vec::new(),
+                pointer_steps: Vec::new(),
+                batching: CaptureBatching::Indirect,
+            }
+        },
+        verify: |cap| {
+            let mut errs = Vec::new();
+            if cap.meta.perspective != CapturePerspective::Radiant {
+                errs.push(format!(
+                    "expected Radiant perspective, got {:?}",
+                    cap.meta.perspective
+                ));
+            }
+            if cap.world.viewer.as_deref() != Some("Radiant") {
+                errs.push(format!(
+                    "expected WorldView viewer Radiant, got {:?}",
+                    cap.world.viewer
+                ));
+            }
+            if cap.gpu.visible_instances < 50 || cap.gpu.visible_triangles < 1000 {
+                errs.push(format!(
+                    "expected rich world draws, got instances={} tris={}",
+                    cap.gpu.visible_instances, cap.gpu.visible_triangles
+                ));
+            }
+            let [rx0, ry0, rx1, ry1] = SNIPER_FRONT_RIVER_RECT;
+            let [bx0, by0, bx1, by1] = SNIPER_BEHIND_NW_RECT;
+            let front_se = mean_luma_rect(cap, rx0, ry0, rx1, ry1);
+            let behind_nw = mean_luma_rect(cap, bx0, by0, bx1, by1);
+            let drawn_heroes = cap
+                .world
+                .units
+                .iter()
+                .filter(|u| u.kind == "Hero" && u.drawn)
+                .count();
+            if drawn_heroes < 2 {
+                errs.push(format!(
+                    "expected >= 2 drawn heroes (Sniper + ally-revealed Lina behind him), got {drawn_heroes}"
+                ));
+            }
+            if !behind_nw.is_finite()
+                || !front_se.is_finite()
+                || behind_nw < 85.0
+                || front_se < 45.0
+            {
+                errs.push(format!(
+                    "expected both SE forward ({front_se:.1}) and NW ally-revealed ({behind_nw:.1}) ground illuminated"
+                ));
+            }
+            errs
+        },
+    }
+}

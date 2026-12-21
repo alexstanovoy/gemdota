@@ -76,6 +76,26 @@ pub(super) fn playable_showcase_pack_dir(native: &NativeHarness) -> &'static Pat
     })
 }
 
+pub(super) fn sniper_sight_cone_pack_dir(native: &NativeHarness) -> &'static PathBuf {
+    static PACK_SNIPER: OnceLock<PathBuf> = OnceLock::new();
+    PACK_SNIPER.get_or_init(|| {
+        let rec = cases::sniper_sight_cone_replay();
+        let tmp = env::temp_dir().join(format!(
+            "gemdota2_sniper_cone_inspect_{}.drp",
+            std::process::id()
+        ));
+        fs::write(&tmp, &rec.bytes).expect("write temp sniper cone replay for inspect");
+        let summary = inspect_replay(&tmp).expect("inspect sniper cone replay");
+        super::remove_if_exists(&tmp);
+        let dota_dir = gemdota2_testkit::resolve_dota_dir();
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = native.asset_tier();
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        super::pack_cache::ensure_dual_pack(&options)
+    })
+}
+
 pub(super) fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
     FIXTURE.get_or_init(|| {
         let workspace_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -543,6 +563,7 @@ fn native_vs_web_deterministic_parity() {
 
     let pack_5v5 = five_v_five_pack_dir(native);
     let pack_playable = playable_showcase_pack_dir(native);
+    let pack_sniper = sniper_sight_cone_pack_dir(native);
     let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
     all.push(cases::hud_match_4k_case());
     let showcase_5v5 = cases::five_v_five_showcase_case();
@@ -557,6 +578,11 @@ fn native_vs_web_deterministic_parity() {
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
     ];
+    let sniper_cone_cases = [
+        cases::fog_sniper_sight_cone_off_case(),
+        cases::fog_sniper_sight_cone_alone_case(),
+        cases::fog_sniper_sight_cone_with_ally_behind_case(),
+    ];
     let mut specs: Vec<_> = all
         .iter()
         .map(|tc| tc.build_spec(&fx.replay_path, &fx.pack_dir))
@@ -569,6 +595,10 @@ fn native_vs_web_deterministic_parity() {
     }
     for tc in playable_cases {
         specs.push(tc.build_spec(&fx.replay_path, pack_playable));
+        all.push(tc);
+    }
+    for tc in sniper_cone_cases {
+        specs.push(tc.build_spec(&fx.replay_path, pack_sniper));
         all.push(tc);
     }
 
@@ -2883,6 +2913,81 @@ fn hidpi_4k_menu_and_match_hud_captures() {
     if stats_back.side != 512 || ovf_back != 0 || px_back < 40 || luma_back < 150 {
         panic!(
             "live-resize back to 720p GPU glyph readback invalid: stats={stats_back:?} ovf={ovf_back} px_back={px_back} max_luma={luma_back}"
+        );
+    }
+}
+
+#[test]
+fn sniper_sight_cone_fow_captures() {
+    let native = native_harness();
+    let fx = fixture(native);
+    let pack_sniper = sniper_sight_cone_pack_dir(native);
+
+    let off_tc = cases::fog_sniper_sight_cone_off_case();
+    let alone_tc = cases::fog_sniper_sight_cone_alone_case();
+    let ally_tc = cases::fog_sniper_sight_cone_with_ally_behind_case();
+    let off_spec = off_tc.build_spec(&fx.replay_path, pack_sniper);
+    let alone_spec = alone_tc.build_spec(&fx.replay_path, pack_sniper);
+    let ally_spec = ally_tc.build_spec(&fx.replay_path, pack_sniper);
+
+    let off_cap = assert_repeat_deterministic(native, &off_spec)
+        .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", off_tc.id));
+    let alone_cap = assert_repeat_deterministic(native, &alone_spec)
+        .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", alone_tc.id));
+    let ally_cap = assert_repeat_deterministic(native, &ally_spec)
+        .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", ally_tc.id));
+
+    if let Some(out) = capture_out_dir() {
+        save_capture_pair(&out.join("single"), off_tc.id, &off_cap)
+            .expect("save sniper sight cone off control capture");
+        save_capture_pair(&out.join("single"), alone_tc.id, &alone_cap)
+            .expect("save sniper sight cone alone capture");
+        save_capture_pair(&out.join("single"), ally_tc.id, &ally_cap)
+            .expect("save sniper sight cone with ally capture");
+    }
+
+    expect(
+        off_tc.verify(&off_cap),
+        Expected::contract(
+            "Sniper Take Aim OFF illuminates NW pocket behind him with full 360-deg vision",
+            Vec::new(),
+        ),
+    );
+    expect(
+        alone_tc.verify(&alone_cap),
+        Expected::contract(
+            "Sniper Take Aim alone illuminates forward 140-deg cone and darkens FoW behind him",
+            Vec::new(),
+        ),
+    );
+    expect(
+        ally_tc.verify(&ally_cap),
+        Expected::contract(
+            "Sniper Take Aim with ally behind illuminates behind Sniper via shared team vision",
+            Vec::new(),
+        ),
+    );
+
+    // Direct same-camera pixel-level A/B/C proof on the NW riverbank directly behind Sniper:
+    // 1. Enabling Take Aim (`off -> alone`) sharply darkens NW strictly due to Sniper's SightCone.
+    // 2. Spawning an ally behind Sniper (`alone -> with_ally`) sharply lifts NW via shared team vision.
+    let [x0, y0, x1, y1] = cases::SNIPER_BEHIND_NW_RECT;
+    let off_nw = cases::mean_luma_rect(&off_cap, x0, y0, x1, y1);
+    let alone_nw = cases::mean_luma_rect(&alone_cap, x0, y0, x1, y1);
+    let ally_nw = cases::mean_luma_rect(&ally_cap, x0, y0, x1, y1);
+    eprintln!(
+        "SNIPER_SIGHT_CONE_LUMA: off_nw={off_nw:.1} alone_nw={alone_nw:.1} ally_nw={ally_nw:.1} cone_drop={:+.1} ally_lift={:+.1}",
+        alone_nw - off_nw,
+        ally_nw - alone_nw
+    );
+    if !off_nw.is_finite() || !alone_nw.is_finite() || off_nw <= alone_nw + 20.0 {
+        panic!(
+            "enabling Take Aim SightCone must sharply darken NW behind Sniper: off_nw={off_nw:.1}, alone_nw={alone_nw:.1}"
+        );
+    }
+    if !ally_nw.is_finite() || !alone_nw.is_finite() || ally_nw <= alone_nw + 20.0 {
+        panic!(
+            "adding an ally behind Sniper must lift NW FoW darkness sharply: alone_nw={alone_nw:.1}, ally_nw={ally_nw:.1}"
         );
     }
 }

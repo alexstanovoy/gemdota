@@ -1030,45 +1030,71 @@ pub fn unit_controllable_by(
     facts.controls(unit)
 }
 
-/// One authorized circular vision source in fixed-point world coordinates.
+/// One authorized circular (optionally cone-restricted) vision source in fixed-point world coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SightCircle {
     pub pos: dotaoss_proto::Vec2,
     pub radius: dotaoss_proto::Fixed,
     pub flying: bool,
+    pub cone: Option<dotaoss_core::SightCone>,
 }
 
-/// Collect sight circles authorized for `perspective` from `frame` via `dotaoss_core::PointSight`.
+/// Collect sight circles authorized for `perspective` from `frame` directly from each
+/// living unit's `vision_radius` (with `pit_vision` and personal `SightCone`) and
+/// `vision_grant` (unrestricted).
 /// `Perspective::Team(team)` collects only that team's sight; `Perspective::Spectator` (`Fog: Both Teams`)
 /// collects the union `Radiant ∪ Dire` so areas seen by neither team remain fogged.
 /// Shared by both 3D world Fog-of-War rasterization and the Minimap FoW overlay.
-/// Excludes dead units (`hp <= 0`), honors `vision_radius`, `FLYING_VISION`, `pit_vision`, and `vision_grant`.
 #[must_use]
 pub fn collect_perspective_sight(
     frame: &WorldFrame<'_>,
     perspective: Perspective,
 ) -> Vec<SightCircle> {
     let map = dotaoss_core::map_of(frame.map_id());
-    let terrain = dotaoss_core::terrain_of(map);
+    let include_team = |team: Team| match perspective {
+        Perspective::Team(p) => team == p,
+        Perspective::Spectator => matches!(team, Team::Radiant | Team::Dire),
+    };
     let mut out = Vec::new();
     for unit in frame.units() {
         let obs = unit.observation();
         if obs.hp <= 0 {
             continue;
         }
-        let tier = terrain.tier(obs.pos);
-        for (sight_team, eye) in dotaoss_core::PointSight::from_unit(obs, map, tier) {
-            let include = match perspective {
-                Perspective::Team(team) => sight_team == team,
-                Perspective::Spectator => matches!(sight_team, Team::Radiant | Team::Dire),
-            };
-            if include {
+        if include_team(obs.team)
+            && let Some(raw_radius) = obs.vision_radius
+        {
+            let pit_blind = dotaoss_core::unit_definition(
+                map,
+                dotaoss_core::UnitIdentity {
+                    kind: obs.kind,
+                    hero: obs.hero,
+                    neutral: obs.neutral_creep,
+                    team: obs.team,
+                    pos: obs.pos,
+                },
+            )
+            .is_some_and(|def| def.pit_blind);
+            let radius = dotaoss_core::pit_vision(raw_radius, pit_blind, obs.pos, map.boss_zones);
+            if radius > dotaoss_proto::Fixed::ZERO {
                 out.push(SightCircle {
-                    pos: eye.pos,
-                    radius: eye.radius,
-                    flying: eye.flying,
+                    pos: obs.pos,
+                    radius,
+                    flying: obs.statuses.bits & dotaoss_proto::StatusFlags::FLYING_VISION != 0,
+                    cone: dotaoss_core::SightCone::from_unit(obs),
                 });
             }
+        }
+        if let Some((grant_team, radius)) = obs.vision_grant
+            && include_team(grant_team)
+            && radius > dotaoss_proto::Fixed::ZERO
+        {
+            out.push(SightCircle {
+                pos: obs.pos,
+                radius,
+                flying: false,
+                cone: None,
+            });
         }
     }
     out

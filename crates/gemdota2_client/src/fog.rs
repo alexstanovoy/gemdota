@@ -283,6 +283,9 @@ pub fn rasterize_sight_block(
                     },
                     y: wy_fixed,
                 };
+                if !dotaoss_core::SightCone::permits(src.cone, src.pos, at) {
+                    continue;
+                }
                 let target_tier = terrain.tier(at);
                 if !forest.spot_clear(src.pos, viewer_tier, src.flying, at, target_tier, pits) {
                     continue;
@@ -341,6 +344,7 @@ mod tests {
                 pos: low,
                 radius: Fixed::from_int(1400),
                 flying: false,
+                cone: None,
             }],
             terrain,
             pits,
@@ -365,6 +369,7 @@ mod tests {
                 pos: low,
                 radius: Fixed::from_int(1400),
                 flying: true,
+                cone: None,
             }],
             terrain,
             pits,
@@ -412,6 +417,7 @@ mod tests {
             pos: viewer,
             radius: Fixed::from_int(1000),
             flying: false,
+            cone: None,
         }];
         let mut standing_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
         let (t, p, f_stand) = eval.sync(MapId::DOTA, &[], &[]);
@@ -475,5 +481,106 @@ mod tests {
         assert!(initial.bytes.iter().all(|&b| b == 255));
         assert!(grid.update(None, bounds).is_none());
         assert!(grid.update(None, None).is_none());
+    }
+
+    #[test]
+    fn sight_cone_restricts_only_own_viewer_arc_while_preserving_allied_team_vision() {
+        use dotaoss_core::SightCone;
+        use dotaoss_proto::Angle;
+
+        let mut eval = SightEvaluator::new();
+        let (terrain, pits, forest) = eval.sync(MapId::DOTA, &[], &[]);
+        // Flat mid-river origin with clear ground in all four cardinal directions.
+        let sniper_pos = Vec2::from_ints(9216, 9216);
+        let front = Vec2::from_ints(9600, 9216);
+        // +55° off East (inside the 140° / ±70° forward cone).
+        let edge_inside = Vec2::from_ints(9445, 9543);
+        // +90° off East (outside the ±70° half-angle).
+        let side_outside = Vec2::from_ints(9216, 9600);
+        // Directly behind (-180°).
+        let behind = Vec2::from_ints(8800, 9216);
+        let cone = dotaoss_core::EFFECTS
+            .iter()
+            .find_map(|def| SightCone::from_effects(Angle::from_brads(0), [def.id].into_iter()))
+            .expect("dotaoss_core must expose a directional SightCone effect");
+
+        let sniper_only = [SightCircle {
+            pos: sniper_pos,
+            radius: Fixed::from_int(1600),
+            flying: true,
+            cone: Some(cone),
+        }];
+        let mut alone_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
+        rasterize_sight_block(
+            FOG_GRID_SIZE,
+            DOTA_BOUNDS,
+            &sniper_only,
+            terrain,
+            pits,
+            forest,
+            &mut alone_buf,
+        );
+        assert_eq!(
+            sample_world(&alone_buf, FOG_GRID_SIZE, DOTA_BOUNDS, sniper_pos),
+            255,
+            "viewer's own tile must stay revealed"
+        );
+        assert_eq!(
+            sample_world(&alone_buf, FOG_GRID_SIZE, DOTA_BOUNDS, front),
+            255,
+            "target directly ahead inside 140-degree cone must be revealed"
+        );
+        assert_eq!(
+            sample_world(&alone_buf, FOG_GRID_SIZE, DOTA_BOUNDS, edge_inside),
+            255,
+            "target at +55 deg inside 140-degree cone must be revealed"
+        );
+        assert_eq!(
+            sample_world(&alone_buf, FOG_GRID_SIZE, DOTA_BOUNDS, side_outside),
+            0,
+            "target at +90 deg outside 140-degree cone must be darkened in FoW"
+        );
+        assert_eq!(
+            sample_world(&alone_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
+            0,
+            "target behind viewer must be darkened in FoW when alone"
+        );
+
+        // Shared team vision invariant: adding an allied viewer behind Sniper must reveal behind
+        // Sniper without blacking out teammates or clipping Sniper's forward cone.
+        let with_ally = [
+            sniper_only[0],
+            SightCircle {
+                pos: Vec2::from_ints(8600, 9216),
+                radius: Fixed::from_int(700),
+                flying: true,
+                cone: None,
+            },
+        ];
+        let mut ally_buf = vec![0u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
+        rasterize_sight_block(
+            FOG_GRID_SIZE,
+            DOTA_BOUNDS,
+            &with_ally,
+            terrain,
+            pits,
+            forest,
+            &mut ally_buf,
+        );
+        assert_eq!(
+            sample_world(&ally_buf, FOG_GRID_SIZE, DOTA_BOUNDS, front),
+            255,
+            "forward cone target stays revealed with ally behind"
+        );
+        assert_eq!(
+            sample_world(&ally_buf, FOG_GRID_SIZE, DOTA_BOUNDS, behind),
+            255,
+            "ally behind Sniper must reveal behind him under shared team vision"
+        );
+        assert_eq!(
+            sample_world(&ally_buf, FOG_GRID_SIZE, DOTA_BOUNDS, side_outside),
+            0,
+            "region outside both Sniper's cone and ally's vision stays fogged"
+        );
     }
 }
