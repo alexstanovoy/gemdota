@@ -6,12 +6,8 @@ use gemdota2_render::{self as gpu, Projection, Renderer, Sample};
 use gemdota2_testkit::{Client, Expected, Server, expect};
 
 fn device() -> (wgpu::Device, wgpu::Queue) {
-    let ctx = pollster::block_on(gemdota2_present::gpu::request_headless(
-        Some("e2e-device"),
-        true,
-    ))
-    .unwrap();
-    (ctx.device, ctx.queue)
+    let native = super::deterministic_capture::native_harness();
+    (native.device().clone(), native.queue().clone())
 }
 
 #[test]

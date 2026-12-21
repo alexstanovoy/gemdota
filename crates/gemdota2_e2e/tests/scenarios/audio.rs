@@ -4,32 +4,42 @@ use gemdota2_audio::{
 };
 use gemdota2_engine::api::{Marker, Soundtrack, Speed, TickRate};
 use gemdota2_testkit::{Expected, expect};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+fn shared_axe_audio() -> &'static (gemdota2_testkit::Install, Cooker, Vec<u8>, Vec<u8>) {
+    static SHARED: OnceLock<(gemdota2_testkit::Install, Cooker, Vec<u8>, Vec<u8>)> =
+        OnceLock::new();
+    SHARED.get_or_init(|| {
+        let install = gemdota2_testkit::Install::open();
+        let mut read = |path: &str| install.read(path);
+        let mut cooker = Cooker::default();
+        cooker
+            .load(&mut read, "soundevents/soundevents_manifest.vrman")
+            .unwrap();
+        cooker
+            .npc(
+                &mut read,
+                "scripts/npc/heroes/npc_dota_hero_axe.txt",
+                "npc_dota_hero_axe",
+            )
+            .unwrap();
+        let mixers = read("scripts/soundmixers.txt").unwrap();
+        let vmix = read("sounds/graphs/__main__.vmix_c").unwrap();
+        (install, cooker, mixers, vmix)
+    })
+}
 
 fn install_event(root: &str) -> (Arc<Catalog>, Media) {
-    let install = gemdota2_testkit::Install::open();
-    let mut read = |path: &str| install.read(path);
-    let mut cooker = Cooker::default();
-    cooker
-        .load(&mut read, "soundevents/soundevents_manifest.vrman")
-        .unwrap();
-    cooker
-        .npc(
-            &mut read,
-            "scripts/npc/heroes/npc_dota_hero_axe.txt",
-            "npc_dota_hero_axe",
-        )
-        .unwrap();
-    let routing = Routing::read(
-        &read("scripts/soundmixers.txt").unwrap(),
-        Some(&read("sounds/graphs/__main__.vmix_c").unwrap()),
-    )
-    .unwrap();
+    let (install, cooker, mixers, vmix) = shared_axe_audio();
+    let routing = Routing::read(mixers, Some(vmix)).unwrap();
     let catalog = Catalog::compile(&cooker.graph, routing, [root]).unwrap();
     let mut media = Media::new(16 << 20);
     for id in catalog.clips() {
         media
-            .insert(id, Clip::decode(&read(catalog.path(id)).unwrap()).unwrap())
+            .insert(
+                id,
+                Clip::decode(&install.read(catalog.path(id)).unwrap()).unwrap(),
+            )
             .unwrap();
     }
     (Arc::new(catalog), media)

@@ -92,9 +92,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-// Sized to hold the full E2E scenario suite's distinct cooked pack subsets (~15 packs)
-// with an explicit cross-process upper bound so cache eviction remains strictly enforced.
-const MAX_CACHE_ENTRIES: usize = 16;
+// Sized to hold multiple concurrent branches' full E2E scenario pack sets (~17 distinct
+// packs per branch) without LRU thrashing while preserving strict bounded cache eviction.
+const MAX_CACHE_ENTRIES: usize = 64;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 

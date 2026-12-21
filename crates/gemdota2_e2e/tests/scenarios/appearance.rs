@@ -4,7 +4,10 @@ use gemdota2_cooker::{Catalog, Cosmetics, Install, Plan};
 use gemdota2_engine::api::{AppError, AssetError, AssetEvent, ClientApp, Clock, Duration};
 use gemdota2_feed::Session;
 use gemdota2_testkit::{Expected, Manual, Server, expect};
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 #[test]
 fn a_disclosed_template_resolves_its_actual_model_and_animation_source() {
@@ -124,9 +127,10 @@ fn picking_the_stock_tower_box_selects_the_displayed_tower_before_the_ground() {
 
 type Key = gemdota2_assets::AssetKey<gemdota2_assets::Appearance>;
 
+#[derive(Clone)]
 pub(super) struct ActorPack {
     index: Arc<Pack>,
-    shards: Vec<Vec<u8>>,
+    shards: Arc<Vec<Vec<u8>>>,
     keys: Vec<(
         dotaoss_proto::UnitTemplateId,
         Key,
@@ -134,25 +138,44 @@ pub(super) struct ActorPack {
     )>,
 }
 
-impl ActorPack {
-    pub(super) fn cook(actors: impl IntoIterator<Item = dotaoss_proto::UnitTemplateId>) -> Self {
+fn shared_cook_inputs() -> &'static (Install, Catalog, Cosmetics) {
+    static INPUTS: OnceLock<(Install, Catalog, Cosmetics)> = OnceLock::new();
+    INPUTS.get_or_init(|| {
         let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
         let catalog = Catalog::read(&install).unwrap();
         let cosmetics = Cosmetics::read(&install).unwrap();
+        (install, catalog, cosmetics)
+    })
+}
+
+impl ActorPack {
+    pub(super) fn cook(actors: impl IntoIterator<Item = dotaoss_proto::UnitTemplateId>) -> Self {
+        let mut unique = Vec::new();
+        for actor in actors {
+            if !unique.contains(&actor) {
+                unique.push(actor);
+            }
+        }
+        static CACHE: OnceLock<Mutex<BTreeMap<Vec<dotaoss_proto::UnitTemplateId>, ActorPack>>> =
+            OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+        if let Ok(guard) = cache.lock()
+            && let Some(hit) = guard.get(&unique)
+        {
+            return hit.clone();
+        }
+        let (install, catalog, cosmetics) = shared_cook_inputs();
         let mut plan = Plan::new(Tier::Bc, 0);
         let mut links = Vec::new();
-        for actor in actors {
-            if links.iter().any(|&(id, _, _)| id == actor) {
-                continue;
-            }
+        for &actor in &unique {
             let template = catalog.named(actor.key().unwrap()).unwrap();
             let appearance = cosmetics
-                .assemble(&install, template, &[], &mut plan)
+                .assemble(install, template, &[], &mut plan)
                 .unwrap();
             links.push((actor, plan.appearance(appearance).unwrap(), template.id));
         }
         // Memory-only fixture. No synthetic identity reaches the shared cache.
-        let cooked = plan.cook(&install, [0; 32]).unwrap();
+        let cooked = plan.cook(install, [0; 32]).unwrap();
         let index = Arc::new(
             Pack::open_manifest(
                 &cooked.store.manifest,
@@ -165,11 +188,15 @@ impl ActorPack {
             .into_iter()
             .map(|(id, link, template)| (id, index.key(link).unwrap(), template))
             .collect();
-        Self {
+        let pack = Self {
             index,
-            shards: cooked.store.bundles.into_iter().map(|b| b.bytes).collect(),
+            shards: Arc::new(cooked.store.bundles.into_iter().map(|b| b.bytes).collect()),
             keys,
+        };
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(unique, pack.clone());
         }
+        pack
     }
 
     fn publish(&self, epoch: gemdota2_assets::Epoch, mut send: impl FnMut(AssetEvent)) {
