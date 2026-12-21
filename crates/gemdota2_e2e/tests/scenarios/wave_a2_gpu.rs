@@ -63,6 +63,7 @@ fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
 
 #[test]
 fn resize_preserves_hud_and_scene() {
+    let _gpu = super::gpu_permit();
     let (bytes, target_tick) = record_two_same_heroes("resize");
     let feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
     let ability_count = feed
@@ -206,6 +207,7 @@ fn resize_preserves_hud_and_scene() {
 
 #[test]
 fn entity_id_keyed_actors_do_not_clobber() {
+    let _gpu = super::gpu_permit();
     let (bytes, action_tick) = record_two_same_heroes("actors");
     let feed = Match::recording(bytes, at(0), Perspective::Spectator).unwrap();
 
@@ -283,6 +285,7 @@ fn entity_id_keyed_actors_do_not_clobber() {
 
 #[test]
 fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
+    let _gpu = super::gpu_permit();
     let (bytes, target_tick) = record_two_same_heroes("rebase");
     let feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
     let ability_count = feed
@@ -395,6 +398,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
 
 #[test]
 fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
+    let _gpu = super::gpu_permit();
     use dotaoss_proto::{EntityId, Role, ServerMsg};
     use gemdota2_engine::api::Duration;
 

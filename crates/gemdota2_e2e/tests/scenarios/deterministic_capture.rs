@@ -246,6 +246,7 @@ fn record_mid_solo_replay(path: &Path) {
 
 #[test]
 fn hero_mid_day_spectator() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let tc = cases::find_case("hero_mid_day_spectator").expect("registered case");
@@ -315,6 +316,7 @@ fn record_four_quadrant_replay(path: &Path) {
 
 #[test]
 fn minimap_hero_icons_accurate_in_all_four_quadrants() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
 
@@ -396,6 +398,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
 
 #[test]
 fn map_mid_day_radiant_fow() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let rad_tc = cases::find_case("map_mid_day_radiant_fow").expect("registered case");
@@ -493,6 +496,7 @@ fn map_mid_day_radiant_fow() {
 
 #[test]
 fn map_mid_night_spectator() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let night_tc = cases::find_case("map_mid_night_spectator").expect("registered case");
@@ -521,6 +525,7 @@ fn map_mid_night_spectator() {
 
 #[test]
 fn hud_hover_tooltips_and_camera_stability() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
@@ -556,6 +561,7 @@ fn hud_hover_tooltips_and_camera_stability() {
 
 #[test]
 fn native_vs_web_deterministic_parity() {
+    let _web = super::web_permit();
     let native = native_harness();
     eprintln!("NATIVE_CAPTURE_ADAPTER: {:?}", native.adapter_info());
     let web = WebHarness::discover().expect("Chromium WebGPU harness");
@@ -779,6 +785,7 @@ fn verify_animation_pose_progression(
 
 #[test]
 fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gpu_palettes() {
+    let _gpu = super::gpu_permit();
     use dotaoss_proto::SlotId;
     use gemdota2_draw::Bone;
     use gemdota2_engine::api::{Clock, Control, Duration, Perspective, Tick};
@@ -955,6 +962,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
 
 #[test]
 fn live_and_recorded_execute_capture_produce_identical_frames() {
+    let _gpu = super::gpu_permit();
     use dotaoss_proto::{Role, SlotId};
     use gemdota2_engine::api::{Clock, Duration};
     use gemdota2_feed::Match;
@@ -1099,6 +1107,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
 
 #[test]
 fn hud_tooltip_fade_and_hover_delay() {
+    let _gpu = super::gpu_permit();
     use gemdota2_testkit::capture::PointerStep;
 
     let native = native_harness();
@@ -1180,6 +1189,7 @@ fn hud_tooltip_fade_and_hover_delay() {
 
 #[test]
 fn hud_tooltips_have_zero_unexpanded_percent_tokens() {
+    let _gpu = super::gpu_permit();
     use gemdota2_testkit::capture::PointerStep;
 
     let native = native_harness();
@@ -1548,6 +1558,7 @@ fn panorama_motion_colors_shadows_keyframes() {
 
 #[test]
 fn hud_offscreen_blur_and_scene_panel() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let tc = cases::find_case("hud_offscreen_blur_and_scene_panel")
@@ -1570,6 +1581,7 @@ fn hud_offscreen_blur_and_scene_panel() {
 
 #[test]
 fn wave_b2_hud_widgets_and_transport_bar_captures() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
 
@@ -1618,6 +1630,7 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
 
 #[test]
 fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
+    let _gpu = super::gpu_permit();
     use gemdota2_client::hud::{OffscreenAvailability, UiSurface};
     use gemdota2_draw::{GameTime, OwnedPage, PageFormat, Sample};
     use gemdota2_engine::api::FrameHeader;
@@ -1987,6 +2000,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
 
 #[test]
 fn menu_dashboard_settings_and_hero_pick_captures() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     for id in [
@@ -2115,6 +2129,7 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
 
 #[test]
 fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
+    let _web = super::web_permit();
     let native = native_harness();
     let fx = fixture(native);
 
@@ -2240,6 +2255,7 @@ fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
 
 #[test]
 fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let pack_playable = playable_showcase_pack_dir(native);
@@ -2510,6 +2526,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
 
 #[test]
 fn menu_heroes_grid_and_showcase_captures() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let pack_playable = playable_showcase_pack_dir(native);
@@ -2793,6 +2810,7 @@ fn menu_heroes_grid_and_showcase_captures() {
 
 #[test]
 fn hidpi_4k_menu_and_match_hud_captures() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
 
@@ -3039,6 +3057,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
 
 #[test]
 fn sniper_sight_cone_fow_captures() {
+    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let pack_sniper = sniper_sight_cone_pack_dir(native);

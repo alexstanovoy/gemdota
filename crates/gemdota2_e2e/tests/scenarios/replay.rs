@@ -387,18 +387,18 @@ fn record_action_solo_replay(path: &std::path::Path) {
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
-    let ctx = pollster::block_on(gemdota2_present::gpu::request_headless(
-        Some("e2e-replay"),
-        true,
-    ))
-    .expect("Vulkan GPU device");
-    let tier = gemdota2_present::gpu::asset_tier(ctx.tier.expect("BC/ETC2/ASTC"));
-    (ctx.device, ctx.queue, tier)
+    let native = super::deterministic_capture::native_harness();
+    (
+        native.device().clone(),
+        native.queue().clone(),
+        native.asset_tier(),
+    )
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
+    let _gpu = super::gpu_permit();
     use gemdota2_cooker::{inspect_replay, options_from_replay};
     use gemdota2_present::{Presenter, feed_all_shards};
     use gemdota2_render::Batching;

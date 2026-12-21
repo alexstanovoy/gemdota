@@ -128,6 +128,7 @@ fn lcg_shuffle(mut indices: Vec<usize>, mut state: u64) -> Vec<usize> {
 
 #[test]
 fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
+    let _gpu = super::gpu_permit();
     let ctx = pollster::block_on(gpu::request_headless(Some("residency-perm"), true))
         .expect("headless GPU");
     let tier = ctx.tier.expect("compression tier");
@@ -236,6 +237,7 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
 
 #[test]
 fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
+    let _gpu = super::gpu_permit();
     let ctx1 = pollster::block_on(gpu::request_headless(Some("residency-dev1"), true))
         .expect("headless GPU 1");
     let tier = ctx1.tier.expect("compression tier");
@@ -327,6 +329,7 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
 
 #[test]
 fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
+    let _gpu = super::gpu_permit();
     let ctx = pollster::block_on(gpu::request_headless(Some("residency-demand"), true))
         .expect("headless GPU");
     let tier = ctx.tier.expect("compression tier");
@@ -419,6 +422,7 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
 
 #[test]
 fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_movement() {
+    let _gpu = super::gpu_permit();
     let ctx = pollster::block_on(gpu::request_headless(Some("residency-portrait"), true))
         .expect("headless GPU");
     let tier = ctx.tier.expect("compression tier");
@@ -557,6 +561,7 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
 
 #[test]
 fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
+    let _gpu = super::gpu_permit();
     let ctx = pollster::block_on(gpu::request_headless(Some("residency-exhaust"), true))
         .expect("headless GPU");
     let tier = ctx.tier.expect("compression tier");
@@ -634,6 +639,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
 
 #[test]
 fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
+    let _gpu = super::gpu_permit();
     let ctx = pollster::block_on(gpu::request_headless(Some("residency-ui-fx-10m"), true))
         .expect("headless GPU");
     let tier = ctx.tier.expect("compression tier");
@@ -696,6 +702,7 @@ fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
 
 #[test]
 fn text_gradient_spans_full_label_box_across_varying_glyph_heights() {
+    let _gpu = super::gpu_permit();
     let ctx = pollster::block_on(gpu::request_headless(Some("residency-text-grad"), true))
         .expect("headless GPU");
     let size = [128_u32, 64_u32];

@@ -32,7 +32,19 @@ use std::{
     fs::{self, File},
     io::BufWriter,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_sibling(path: &Path) -> PathBuf {
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("capture");
+    path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -272,14 +284,18 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<()
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file = File::create(path)?;
-    let writer = BufWriter::new(file);
-    let mut encoder = png::Encoder::new(writer, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let mut png_writer = encoder.write_header()?;
-    png_writer.write_image_data(rgba8)?;
+    let tmp = temp_sibling(path);
+    {
+        let file = File::create(&tmp)?;
+        let writer = BufWriter::new(file);
+        let mut encoder = png::Encoder::new(writer, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut png_writer = encoder.write_header()?;
+        png_writer.write_image_data(rgba8)?;
+    }
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -289,7 +305,9 @@ pub fn save_json(path: &Path, capture: &FrameCapture) -> Result<(), CaptureError
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(capture)?;
-    fs::write(path, json)?;
+    let tmp = temp_sibling(path);
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 

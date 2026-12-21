@@ -116,6 +116,7 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
 
 #[test]
 fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating() {
+    let _gpu = super::gpu_permit();
     use fx::gpu::compute::Error;
     let ctx = pollster::block_on(gemdota2_present::gpu::request_headless_with_limits(
         Some("e2e-effects-5-storage"),
@@ -138,6 +139,7 @@ fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating
 
 #[test]
 fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
+    let _gpu = super::gpu_permit();
     use dotaoss_proto::{HeroId, UnitKind};
     use gemdota2_client::{Client, effects::EffectStage};
     use gemdota2_engine::api::{Duration, TerrainGrid};

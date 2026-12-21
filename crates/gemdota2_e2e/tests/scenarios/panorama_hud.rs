@@ -126,6 +126,7 @@ fn record_hud_replay(path: &Path) {
 
 #[test]
 fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
+    let _gpu = super::gpu_permit();
     let dota_dir =
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let work =

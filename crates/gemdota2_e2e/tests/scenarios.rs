@@ -76,6 +76,61 @@ mod scenarios {
         hud.bind(&snap, app.quotes_for(&snap))
     }
 
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    struct Semaphore {
+        state: std::sync::Mutex<usize>,
+        cv: std::sync::Condvar,
+    }
+
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    impl Semaphore {
+        const fn new(permits: usize) -> Self {
+            Self {
+                state: std::sync::Mutex::new(permits),
+                cv: std::sync::Condvar::new(),
+            }
+        }
+
+        fn acquire(&'static self) -> Permit {
+            let mut avail = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            while *avail == 0 {
+                avail = self.cv.wait(avail).unwrap_or_else(|e| e.into_inner());
+            }
+            *avail -= 1;
+            Permit { sem: self }
+        }
+    }
+
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(crate) struct Permit {
+        sem: &'static Semaphore,
+    }
+
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            let mut avail = self.sem.state.lock().unwrap_or_else(|e| e.into_inner());
+            *avail += 1;
+            self.sem.cv.notify_one();
+        }
+    }
+
+    /// Cap concurrent heavy Vulkan GPU E2E tests to keep VRAM bounded while pure-CPU
+    /// scenarios run freely across all host cores.
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(crate) fn gpu_permit() -> Permit {
+        static GPU_SEM: Semaphore = Semaphore::new(2);
+        GPU_SEM.acquire()
+    }
+
+    /// Cap concurrent headless Chromium WebGPU E2E tests to 1 to prevent Dawn/GPU
+    /// contention while native Vulkan and pure-CPU tests overlap cleanly.
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(crate) fn web_permit() -> Permit {
+        static WEB_SEM: Semaphore = Semaphore::new(1);
+        WEB_SEM.acquire()
+    }
+
     pub(crate) fn remove_if_exists(path: &std::path::Path) {
         if let Err(err) = std::fs::remove_file(path)
             && err.kind() != std::io::ErrorKind::NotFound

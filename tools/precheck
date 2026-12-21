@@ -14,7 +14,7 @@ cargo clippy --locked --workspace --all-targets --all-features --profile test-re
 # Build fresh wasm32 capture module before tests so Chromium gates never run stale WASM (P2-a).
 cargo build --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown \
     --features snapshot,deterministic-render --quiet
-# Run install and device checks serially. Performance probes are separate.
+# Run workspace tests in parallel; heavy GPU/Chromium E2E scenarios self-bound concurrency.
 cargo test --no-fail-fast --locked --workspace --all-features --profile test-release --quiet -- \
-    --include-ignored --skip cost_of_projected_fight_and_full_vmix_at_240_hz --test-threads=1
+    --include-ignored --skip cost_of_projected_fight_and_full_vmix_at_240_hz
 cargo check --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown --quiet

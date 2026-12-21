@@ -300,6 +300,7 @@ struct FiveVFiveStressSummary {
 
 #[test]
 fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
+    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let dota_dir = resolve_dota_dir();
     let mut options = CookOptions::for_map(dota_dir, MapChoice::Dota, HeroSelection::All);
@@ -720,6 +721,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
 
 #[test]
 fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
+    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::five_v_five_pack_dir(native);
     let (replay_bytes, start_tick, _showcase_tick) = cases::five_v_five_replay();

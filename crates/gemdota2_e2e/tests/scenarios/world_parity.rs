@@ -124,6 +124,7 @@ fn luma(rgb: [f64; 3]) -> f64 {
 
 #[test]
 fn cooked_dota_world_lighting_upload_and_fow_parity() {
+    let _gpu = super::gpu_permit();
     let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let capture_dir = std::env::var_os("GEMDOTA2_CAPTURE_DIR").map(PathBuf::from);
     let temp_work =

@@ -17,6 +17,7 @@ fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
 
 #[test]
 fn every_animated_vertex_matches_independent_wide_integer_skinning() {
+    let _gpu = super::gpu_permit();
     // An explicit pose fixture. No inferred gameplay transition.
     verify_pose(Some("berserkers_call"));
 }

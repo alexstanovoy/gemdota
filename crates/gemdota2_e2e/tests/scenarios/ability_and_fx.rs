@@ -30,6 +30,7 @@ const SPELL: AbilityId = AbilityId::BERSERKERS_CALL;
 
 #[test]
 fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render() {
+    let _gpu = super::gpu_permit();
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let frame = player.frame();
@@ -369,6 +370,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
 
 #[test]
 fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
+    let _gpu = super::gpu_permit();
     // 1. Live SoloMid fog-of-war: enemy hero starts concealed in Dire fountain.
     let solo = Server::solo();
     let [mut radiant, _dire] = solo.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -585,6 +587,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
 
 #[test]
 fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
+    let _gpu = super::gpu_permit();
     let at = |ms: u64| {
         Clock::new(Manual {
             nanos: ms * 1_000_000,
