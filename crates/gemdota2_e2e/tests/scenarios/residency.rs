@@ -156,8 +156,15 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
         )
         .expect("open recording");
         let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+        // Fresh RenderDevice per permutation so SharedCaches texture views cannot bleed across runs.
         presenter
-            .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+            .attach_gpu(
+                native.device().clone(),
+                native.queue().clone(),
+                FORMAT,
+                VIEWPORT,
+                Batching::Indirect,
+            )
             .expect("attach GPU");
         let epoch = presenter
             .mount_pack(at(0), Arc::clone(&pack))
@@ -357,7 +364,13 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     })
     .expect("initial match shards");
     match_presenter
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach GPU");
     match_presenter
         .input(
@@ -423,8 +436,15 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
             .mount_pack_cached(presenter.client_mut(), at(0), &fix.pack_dir)
             .expect("mount cached pack");
         presenter.hydrate_pack(at(0));
+        // Fresh RenderDevice per tick so SharedCaches views cannot carry from tick 0 to tick 1.
         presenter
-            .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+            .attach_gpu(
+                native.device().clone(),
+                native.queue().clone(),
+                FORMAT,
+                VIEWPORT,
+                Batching::Indirect,
+            )
             .expect("attach GPU");
         presenter
             .input(
@@ -553,8 +573,15 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
         .mount_pack_cached(presenter.client_mut(), at(0), &fix.pack_dir)
         .expect("mount cached pack");
     presenter.hydrate_pack(at(0));
+    // Fresh RenderDevice so GPU texture upload budget accounting runs cold without cached views.
     presenter
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach GPU");
     presenter
         .input(

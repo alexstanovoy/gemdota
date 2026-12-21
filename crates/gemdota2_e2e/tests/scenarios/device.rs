@@ -12,6 +12,7 @@ fn device() -> (wgpu::Device, wgpu::Queue) {
 
 #[test]
 fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
+    let _gpu = super::gpu_permit();
     verify_pose(None);
 }
 

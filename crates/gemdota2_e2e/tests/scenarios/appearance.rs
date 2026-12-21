@@ -148,6 +148,66 @@ fn shared_cook_inputs() -> &'static (Install, Catalog, Cosmetics) {
     })
 }
 
+const MAX_ACTOR_PACK_CACHE: usize = 32;
+
+struct CachedActorPack {
+    pack: ActorPack,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ActorPackCache {
+    entries: BTreeMap<Vec<dotaoss_proto::UnitTemplateId>, CachedActorPack>,
+    next_tick: u64,
+}
+
+impl ActorPackCache {
+    fn get(&mut self, key: &[dotaoss_proto::UnitTemplateId]) -> Option<ActorPack> {
+        let tick = self.next_tick;
+        let entry = self.entries.get_mut(key)?;
+        self.next_tick = tick.wrapping_add(1);
+        entry.last_used = tick;
+        Some(entry.pack.clone())
+    }
+
+    fn insert(&mut self, key: Vec<dotaoss_proto::UnitTemplateId>, pack: ActorPack) {
+        let tick = self.next_tick;
+        self.next_tick = tick.wrapping_add(1);
+        self.entries.insert(
+            key.clone(),
+            CachedActorPack {
+                pack,
+                last_used: tick,
+            },
+        );
+        while self.entries.len() > MAX_ACTOR_PACK_CACHE {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .filter(|(k, _)| *k != &key)
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+}
+
+type ActorPackLockTable = BTreeMap<Vec<dotaoss_proto::UnitTemplateId>, Arc<Mutex<()>>>;
+
+fn actor_pack_lock(key: &[dotaoss_proto::UnitTemplateId]) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<ActorPackLockTable>> = OnceLock::new();
+    let table = LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = table.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(key.to_vec())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
 impl ActorPack {
     pub(super) fn cook(actors: impl IntoIterator<Item = dotaoss_proto::UnitTemplateId>) -> Self {
         let mut unique = Vec::new();
@@ -156,13 +216,16 @@ impl ActorPack {
                 unique.push(actor);
             }
         }
-        static CACHE: OnceLock<Mutex<BTreeMap<Vec<dotaoss_proto::UnitTemplateId>, ActorPack>>> =
-            OnceLock::new();
-        let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-        if let Ok(guard) = cache.lock()
-            && let Some(hit) = guard.get(&unique)
-        {
-            return hit.clone();
+        static CACHE: OnceLock<Mutex<ActorPackCache>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(ActorPackCache::default()));
+        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&unique) {
+            return hit;
+        }
+        // Serialize concurrent cooks for the same actor list so parallel tests share one cook.
+        let key_lock = actor_pack_lock(&unique);
+        let _inflight = key_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&unique) {
+            return hit;
         }
         let (install, catalog, cosmetics) = shared_cook_inputs();
         let mut plan = Plan::new(Tier::Bc, 0);
@@ -193,9 +256,10 @@ impl ActorPack {
             shards: Arc::new(cooked.store.bundles.into_iter().map(|b| b.bytes).collect()),
             keys,
         };
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(unique, pack.clone());
-        }
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(unique, pack.clone());
         pack
     }
 

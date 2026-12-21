@@ -115,7 +115,7 @@ mod scenarios {
         }
     }
 
-    /// Cap concurrent heavy Vulkan GPU E2E tests to keep VRAM bounded while pure-CPU
+    /// Cap concurrent heavy Vulkan GPU E2E tests to 4 to keep VRAM bounded while pure-CPU
     /// scenarios run freely across all host cores.
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn gpu_permit() -> Permit {
@@ -123,13 +123,22 @@ mod scenarios {
         GPU_SEM.acquire()
     }
 
-    /// Cap concurrent headless Chromium WebGPU E2E tests to 2 (each with an isolated
-    /// temp profile dir and ephemeral localhost server) so the long parity suite never
-    /// serializes behind or blocks the 4 shorter end-user Web checks.
+    /// Cap concurrent live headless Chromium WebGPU browser processes to 2 across the
+    /// entire test binary (1 permit per live browser instance; each owns an isolated temp
+    /// profile dir and ephemeral localhost server).
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn web_permit() -> Permit {
         static WEB_SEM: Semaphore = Semaphore::new(2);
         WEB_SEM.acquire()
+    }
+
+    /// Acquire both a GPU permit and a Web browser permit in strict GPU -> Web order so
+    /// mixed Native+Web tests account for both backends without deadlock risk.
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(crate) fn gpu_and_web_permit() -> (Permit, Permit) {
+        let gpu = gpu_permit();
+        let web = web_permit();
+        (gpu, web)
     }
 
     pub(crate) fn remove_if_exists(path: &std::path::Path) {

@@ -331,320 +331,337 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
         .as_ref()
         .map_or("", |p| p.activity.as_str());
 
-    let kits = all_hero_kits();
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 12)
-        .min(kits.len().max(1));
-    let chunk_size = kits.len().div_ceil(workers);
-    let chunk_results: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = kits
-            .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    let mut failures = Vec::new();
-                    let mut posed_portrait_heroes = 0usize;
-                    let mut pickable_heroes = 0usize;
-                    let mut showcase_loadout_heroes = 0usize;
-                    let mut distinct_pedestals = BTreeSet::new();
-                    let mut hovering_heroes: Vec<String> = Vec::new();
-                    let mut no_loadout_activity_heroes: Vec<String> = Vec::new();
-                    let mut gated_only_loadout_heroes: Vec<String> = Vec::new();
-                    let mut axe_loadout: Option<gemdota2_assets::LoadoutPortrait> = None;
-                    let mut sf_loadout: Option<gemdota2_assets::LoadoutPortrait> = None;
+    #[derive(Default)]
+    struct HeroSweep {
+        failures: Vec<String>,
+        posed_portrait: bool,
+        pickable: bool,
+        showcase_loadout: bool,
+        pedestal: Option<gemdota2_assets::Id>,
+        hovering: bool,
+        no_loadout_activity: bool,
+        gated_only_loadout: bool,
+        axe_loadout: Option<gemdota2_assets::LoadoutPortrait>,
+        sf_loadout: Option<gemdota2_assets::LoadoutPortrait>,
+    }
 
-                    for hero_def in chunk {
-                        let key = hero_def.key;
-                        let Ok(idx) = desc
-                            .appearances
-                            .binary_search_by(|b| b.name.as_str().cmp(key))
-                        else {
-                            failures.push(format!("{key}: missing appearance binding in descriptor"));
-                            continue;
-                        };
-                        let Some(app_key) = pack.key(desc.appearances[idx].appearance) else {
-                            failures.push(format!("{key}: appearance link missing from pack"));
-                            continue;
-                        };
-                        let AssetState::Ready(appearance) = assets.get(app_key) else {
-                            failures.push(format!("{key}: appearance not ready in Assets"));
-                            continue;
-                        };
-                        let Some(portrait) = &appearance.portrait else {
-                            failures.push(format!("{key}: missing cooked Portrait framing"));
-                            continue;
-                        };
-                        let Some(model_key) = pack.key(appearance.base.model) else {
-                            failures.push(format!("{key}: base model link missing"));
-                            continue;
-                        };
-                        let AssetState::Ready(model) = assets.get(model_key) else {
-                            failures.push(format!("{key}: base model not ready"));
-                            continue;
-                        };
-                        let Some(src_key) = model.source.and_then(|s| pack.key(s)) else {
-                            failures.push(format!("{key}: base source model link missing"));
-                            continue;
-                        };
-                        let AssetState::Ready(src) = assets.get(src_key) else {
-                            failures.push(format!("{key}: base source model not ready"));
-                            continue;
-                        };
-                        let Ok(res) = heatel::Resource::parse(&src.bytes) else {
-                            failures.push(format!("{key}: SourceModel resource parse failed"));
-                            continue;
-                        };
-                        let Ok(graph) = SequenceGraph::read(&res) else {
-                            failures.push(format!("{key}: SequenceGraph::read failed"));
-                            continue;
-                        };
-                        if graph.bind_pose().len() != model.bones.len() {
-                            failures.push(format!(
-                                "{key}: bind_pose len {} != model bones {}",
-                                graph.bind_pose().len(),
-                                model.bones.len()
-                            ));
-                            continue;
-                        }
+    #[derive(Default)]
+    struct SweepTotals {
+        failures: Vec<String>,
+        posed_portrait_heroes: usize,
+        pickable_heroes: usize,
+        showcase_loadout_heroes: usize,
+        distinct_pedestals: BTreeSet<gemdota2_assets::Id>,
+        hovering_heroes: Vec<String>,
+        no_loadout_activity_heroes: Vec<String>,
+        gated_only_loadout_heroes: Vec<String>,
+        axe_loadout: Option<gemdota2_assets::LoadoutPortrait>,
+        sf_loadout: Option<gemdota2_assets::LoadoutPortrait>,
+    }
 
-                        if let Some(template) = UnitTemplateId::of_key(key)
-                            && let Some(level) = model.levels().next()
-                            && PickMesh::from_model(
-                                template,
-                                appearance.scale.q16(),
-                                model,
-                                &graph,
-                                level,
-                                model.default_mask,
-                                "default",
-                            )
-                            .or_else(|_| {
-                                PickMesh::from_model(
-                                    template,
-                                    appearance.scale.q16(),
-                                    model,
-                                    &graph,
-                                    level,
-                                    model.default_mask,
-                                    "select_low",
-                                )
-                            })
-                            .is_ok()
-                        {
-                            pickable_heroes += 1;
-                        } else {
-                            failures.push(format!("{key}: PickMesh::from_model failed"));
-                        }
-
-                        let Some(portrait_seq) =
-                            gemdota2_client::pick_portrait_activity(&graph, &portrait.activity, "")
-                        else {
-                            failures.push(format!(
-                                "{key}: cooked Portrait activity {:?} did not resolve in SequenceGraph",
-                                portrait.activity
-                            ));
-                            continue;
-                        };
-
-                        let mut animator = Animator::new(&graph);
-                        let draw_key = AnimDrawKey {
-                            match_id: AnimMatchId(1),
-                            perspective: AnimPerspective(0),
-                            instance: AnimInstanceId(u64::from(hero_def.id.0) + 1),
-                            occurrence: AnimOccurrenceId(1),
-                            role: 0,
-                            path: 0,
-                            ordinal: 0,
-                        };
-                        if let Err(err) = animator.start(
-                            AnimSlot::Base,
-                            AnimIntent {
-                                selection: Selection::Named(portrait_seq),
-                                phase: AnimPhase::Rest,
-                                key: draw_key,
-                                timing: AnimTiming {
-                                    at: AnimGameTime(0),
-                                    age: Age::ZERO,
-                                    rate: AnimRate::NORMAL,
-                                },
-                            },
-                        ) {
-                            failures.push(format!("{key}: animator.start failed: {err:?}"));
-                            continue;
-                        }
-                        let posed_bones = animator.state(AnimGameTime(350_000)).and_then(|state| {
-                            let mut sampler = PoseSampler::new(&graph);
-                            sampler.sample(state).ok()?;
-                            let mut solver = anim_gpu::Palette::new(&graph).ok()?;
-                            let solved = solver.solve(sampler.local()).ok()?;
-                            Some(solved.to_vec())
-                        });
-                        if posed_bones.as_ref().map(Vec::len) == Some(model.bones.len()) {
-                            posed_portrait_heroes += 1;
-                        } else {
-                            failures.push(format!(
-                                "{key}: Animator+Palette solve mismatch (got {:?}, expected {})",
-                                posed_bones.as_ref().map(Vec::len),
-                                model.bones.len()
-                            ));
-                        }
-
-                        // Data-driven full-body showcase sweep via exact production `pick_portrait_activity` and
-                        // `view::portrait_view` (scripts/npc/portraits_full_body_loadout.txt).
-                        let loadout = desc
-                            .hero_art
-                            .binary_search_by_key(&hero_def.id.0, |entry| entry.hero_id)
-                            .ok()
-                            .and_then(|i| desc.hero_art[i].loadout.as_ref());
-                        let Some(loadout) = loadout else {
-                            failures.push(format!("{key}: missing cooked HeroArt::loadout"));
-                            continue;
-                        };
-                        if hero_def.id == HeroId::AXE {
-                            axe_loadout = Some(loadout.clone());
-                        } else if hero_def.id == HeroId::SHADOW_FIEND {
-                            sf_loadout = Some(loadout.clone());
-                        }
-                        if let Some(bg_link) = loadout.background_model {
-                            distinct_pedestals.insert(bg_link.id());
-                            let bg_ready = pack
-                                .key(bg_link)
-                                .is_some_and(|k| matches!(assets.get(k), AssetState::Ready(_)));
-                            if !bg_ready {
-                                failures.push(format!("{key}: cooked loadout background_model not ready"));
-                            }
-                        } else {
-                            hovering_heroes.push(key.to_owned());
-                        }
-                        match graph
-                            .activity(loadout.portrait.activity.as_str())
-                            .and_then(|act| graph.variants(act))
-                        {
-                            None => no_loadout_activity_heroes.push(key.to_owned()),
-                            Some(variants)
-                                if !variants
-                                    .iter()
-                                    .any(|v| v.required.is_empty() && v.weight > 0) =>
-                            {
-                                gated_only_loadout_heroes.push(key.to_owned());
-                            }
-                            Some(_) => {}
-                        }
-                        let Some(loadout_seq) = gemdota2_client::pick_portrait_activity(
-                            &graph,
-                            &loadout.portrait.activity,
-                            default_portrait_activity,
-                        ) else {
-                            failures.push(format!(
-                                "{key}: production pick_portrait_activity returned None"
-                            ));
-                            continue;
-                        };
-                        let loadout_pose_ok = {
-                            let mut la = Animator::new(&graph);
-                            la.start(
-                                AnimSlot::Base,
-                                AnimIntent {
-                                    selection: Selection::Named(loadout_seq),
-                                    phase: AnimPhase::Rest,
-                                    key: draw_key,
-                                    timing: AnimTiming {
-                                        at: AnimGameTime(0),
-                                        age: Age::ZERO,
-                                        rate: AnimRate::NORMAL,
-                                    },
-                                },
-                            )
-                            .ok()
-                            .and_then(|_| la.state(AnimGameTime(350_000)))
-                            .and_then(|state| {
-                                let mut sampler = PoseSampler::new(&graph);
-                                sampler.sample(state).ok()?;
-                                let mut solver = anim_gpu::Palette::new(&graph).ok()?;
-                                Some(solver.solve(sampler.local()).ok()?.len())
-                            }) == Some(model.bones.len())
-                        };
-                        let (pview, _) = gemdota2_client::view::portrait_view(
-                            &loadout.portrait,
-                            &gemdota2_ui::draw::ScenePanelAttrs::default(),
-                            gemdota2_draw::Sample::START,
-                            16.0 / 9.0,
-                            false,
-                        );
-                        let origin_w = pview.view_projection[3][3];
-                        let origin_ndc_y = pview.view_projection[3][1] / origin_w;
-                        let vp_finite = pview
-                            .view_projection
-                            .iter()
-                            .flatten()
-                            .all(|v| v.is_finite());
-                        let ndc_floor_min = if loadout.background_model.is_some() {
-                            -0.98
-                        } else {
-                            // Hovering heroes (e.g. Gyrocopter, Bane) float above z=0 so their ground origin
-                            // can sit just below the bottom frustum edge (~ -1.005).
-                            -1.10
-                        };
-                        if loadout_pose_ok
-                            && vp_finite
-                            && origin_w > 1.0
-                            && (ndc_floor_min..=0.0).contains(&origin_ndc_y)
-                        {
-                            showcase_loadout_heroes += 1;
-                        } else {
-                            failures.push(format!(
-                                "{key}: loadout pose/camera check failed (pose_ok={loadout_pose_ok}, finite={vp_finite}, w={origin_w:.2}, ndc_y={origin_ndc_y:.3})"
-                            ));
-                        }
-                    }
-
-                    (
-                        failures,
-                        posed_portrait_heroes,
-                        pickable_heroes,
-                        showcase_loadout_heroes,
-                        distinct_pedestals,
-                        hovering_heroes,
-                        no_loadout_activity_heroes,
-                        gated_only_loadout_heroes,
-                        axe_loadout,
-                        sf_loadout,
-                    )
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("roster sweep worker"))
-            .collect()
-    });
-
-    let mut failures = Vec::new();
-    let mut posed_portrait_heroes = 0usize;
-    let mut pickable_heroes = 0usize;
-    let mut showcase_loadout_heroes = 0usize;
-    let mut distinct_pedestals = BTreeSet::new();
-    let mut hovering_heroes: Vec<String> = Vec::new();
-    let mut no_loadout_activity_heroes: Vec<String> = Vec::new();
-    let mut gated_only_loadout_heroes: Vec<String> = Vec::new();
-    let mut axe_loadout: Option<gemdota2_assets::LoadoutPortrait> = None;
-    let mut sf_loadout: Option<gemdota2_assets::LoadoutPortrait> = None;
-    for (f, posed, pickable, showcase, peds, hov, no_lo, gated_lo, axe, sf) in chunk_results {
-        failures.extend(f);
-        posed_portrait_heroes += posed;
-        pickable_heroes += pickable;
-        showcase_loadout_heroes += showcase;
-        distinct_pedestals.extend(peds);
-        hovering_heroes.extend(hov);
-        no_loadout_activity_heroes.extend(no_lo);
-        gated_only_loadout_heroes.extend(gated_lo);
-        if axe.is_some() {
-            axe_loadout = axe;
-        }
-        if sf.is_some() {
-            sf_loadout = sf;
+    impl SweepTotals {
+        fn merge(&mut self, key: &str, hero: HeroSweep) {
+            self.failures.extend(hero.failures);
+            self.posed_portrait_heroes += usize::from(hero.posed_portrait);
+            self.pickable_heroes += usize::from(hero.pickable);
+            self.showcase_loadout_heroes += usize::from(hero.showcase_loadout);
+            if let Some(ped) = hero.pedestal {
+                self.distinct_pedestals.insert(ped);
+            }
+            if hero.hovering {
+                self.hovering_heroes.push(key.to_owned());
+            }
+            if hero.no_loadout_activity {
+                self.no_loadout_activity_heroes.push(key.to_owned());
+            }
+            if hero.gated_only_loadout {
+                self.gated_only_loadout_heroes.push(key.to_owned());
+            }
+            if hero.axe_loadout.is_some() {
+                self.axe_loadout = hero.axe_loadout;
+            }
+            if hero.sf_loadout.is_some() {
+                self.sf_loadout = hero.sf_loadout;
+            }
         }
     }
+
+    let kits = all_hero_kits();
+    let per_hero = gemdota2_testkit::par_map(&kits, 12, |_, hero_def| {
+        let mut out = HeroSweep::default();
+        let key = hero_def.key;
+        let Ok(idx) = desc
+            .appearances
+            .binary_search_by(|b| b.name.as_str().cmp(key))
+        else {
+            out.failures
+                .push(format!("{key}: missing appearance binding in descriptor"));
+            return out;
+        };
+        let Some(app_key) = pack.key(desc.appearances[idx].appearance) else {
+            out.failures
+                .push(format!("{key}: appearance link missing from pack"));
+            return out;
+        };
+        let AssetState::Ready(appearance) = assets.get(app_key) else {
+            out.failures
+                .push(format!("{key}: appearance not ready in Assets"));
+            return out;
+        };
+        let Some(portrait) = &appearance.portrait else {
+            out.failures
+                .push(format!("{key}: missing cooked Portrait framing"));
+            return out;
+        };
+        let Some(model_key) = pack.key(appearance.base.model) else {
+            out.failures.push(format!("{key}: base model link missing"));
+            return out;
+        };
+        let AssetState::Ready(model) = assets.get(model_key) else {
+            out.failures.push(format!("{key}: base model not ready"));
+            return out;
+        };
+        let Some(src_key) = model.source.and_then(|s| pack.key(s)) else {
+            out.failures
+                .push(format!("{key}: base source model link missing"));
+            return out;
+        };
+        let AssetState::Ready(src) = assets.get(src_key) else {
+            out.failures
+                .push(format!("{key}: base source model not ready"));
+            return out;
+        };
+        let Ok(res) = heatel::Resource::parse(&src.bytes) else {
+            out.failures
+                .push(format!("{key}: SourceModel resource parse failed"));
+            return out;
+        };
+        let Ok(graph) = SequenceGraph::read(&res) else {
+            out.failures
+                .push(format!("{key}: SequenceGraph::read failed"));
+            return out;
+        };
+        if graph.bind_pose().len() != model.bones.len() {
+            out.failures.push(format!(
+                "{key}: bind_pose len {} != model bones {}",
+                graph.bind_pose().len(),
+                model.bones.len()
+            ));
+            return out;
+        }
+
+        if let Some(template) = UnitTemplateId::of_key(key)
+            && let Some(level) = model.levels().next()
+            && PickMesh::from_model(
+                template,
+                appearance.scale.q16(),
+                model,
+                &graph,
+                level,
+                model.default_mask,
+                "default",
+            )
+            .or_else(|_| {
+                PickMesh::from_model(
+                    template,
+                    appearance.scale.q16(),
+                    model,
+                    &graph,
+                    level,
+                    model.default_mask,
+                    "select_low",
+                )
+            })
+            .is_ok()
+        {
+            out.pickable = true;
+        } else {
+            out.failures
+                .push(format!("{key}: PickMesh::from_model failed"));
+        }
+
+        let Some(portrait_seq) =
+            gemdota2_client::pick_portrait_activity(&graph, &portrait.activity, "")
+        else {
+            out.failures.push(format!(
+                "{key}: cooked Portrait activity {:?} did not resolve in SequenceGraph",
+                portrait.activity
+            ));
+            return out;
+        };
+
+        let mut animator = Animator::new(&graph);
+        let draw_key = AnimDrawKey {
+            match_id: AnimMatchId(1),
+            perspective: AnimPerspective(0),
+            instance: AnimInstanceId(u64::from(hero_def.id.0) + 1),
+            occurrence: AnimOccurrenceId(1),
+            role: 0,
+            path: 0,
+            ordinal: 0,
+        };
+        if let Err(err) = animator.start(
+            AnimSlot::Base,
+            AnimIntent {
+                selection: Selection::Named(portrait_seq),
+                phase: AnimPhase::Rest,
+                key: draw_key,
+                timing: AnimTiming {
+                    at: AnimGameTime(0),
+                    age: Age::ZERO,
+                    rate: AnimRate::NORMAL,
+                },
+            },
+        ) {
+            out.failures
+                .push(format!("{key}: animator.start failed: {err:?}"));
+            return out;
+        }
+        let posed_bones = animator.state(AnimGameTime(350_000)).and_then(|state| {
+            let mut sampler = PoseSampler::new(&graph);
+            sampler.sample(state).ok()?;
+            let mut solver = anim_gpu::Palette::new(&graph).ok()?;
+            let solved = solver.solve(sampler.local()).ok()?;
+            Some(solved.to_vec())
+        });
+        if posed_bones.as_ref().map(Vec::len) == Some(model.bones.len()) {
+            out.posed_portrait = true;
+        } else {
+            out.failures.push(format!(
+                "{key}: Animator+Palette solve mismatch (got {:?}, expected {})",
+                posed_bones.as_ref().map(Vec::len),
+                model.bones.len()
+            ));
+        }
+
+        // Data-driven full-body showcase sweep via exact production `pick_portrait_activity` and
+        // `view::portrait_view` (scripts/npc/portraits_full_body_loadout.txt).
+        let loadout = desc
+            .hero_art
+            .binary_search_by_key(&hero_def.id.0, |entry| entry.hero_id)
+            .ok()
+            .and_then(|i| desc.hero_art[i].loadout.as_ref());
+        let Some(loadout) = loadout else {
+            out.failures
+                .push(format!("{key}: missing cooked HeroArt::loadout"));
+            return out;
+        };
+        if hero_def.id == HeroId::AXE {
+            out.axe_loadout = Some(loadout.clone());
+        } else if hero_def.id == HeroId::SHADOW_FIEND {
+            out.sf_loadout = Some(loadout.clone());
+        }
+        if let Some(bg_link) = loadout.background_model {
+            out.pedestal = Some(bg_link.id());
+            let bg_ready = pack
+                .key(bg_link)
+                .is_some_and(|k| matches!(assets.get(k), AssetState::Ready(_)));
+            if !bg_ready {
+                out.failures
+                    .push(format!("{key}: cooked loadout background_model not ready"));
+            }
+        } else {
+            out.hovering = true;
+        }
+        match graph
+            .activity(loadout.portrait.activity.as_str())
+            .and_then(|act| graph.variants(act))
+        {
+            None => out.no_loadout_activity = true,
+            Some(variants)
+                if !variants
+                    .iter()
+                    .any(|v| v.required.is_empty() && v.weight > 0) =>
+            {
+                out.gated_only_loadout = true;
+            }
+            Some(_) => {}
+        }
+        let Some(loadout_seq) = gemdota2_client::pick_portrait_activity(
+            &graph,
+            &loadout.portrait.activity,
+            default_portrait_activity,
+        ) else {
+            out.failures.push(format!(
+                "{key}: production pick_portrait_activity returned None"
+            ));
+            return out;
+        };
+        let loadout_pose_ok = {
+            let mut la = Animator::new(&graph);
+            la.start(
+                AnimSlot::Base,
+                AnimIntent {
+                    selection: Selection::Named(loadout_seq),
+                    phase: AnimPhase::Rest,
+                    key: draw_key,
+                    timing: AnimTiming {
+                        at: AnimGameTime(0),
+                        age: Age::ZERO,
+                        rate: AnimRate::NORMAL,
+                    },
+                },
+            )
+            .ok()
+            .and_then(|_| la.state(AnimGameTime(350_000)))
+            .and_then(|state| {
+                let mut sampler = PoseSampler::new(&graph);
+                sampler.sample(state).ok()?;
+                let mut solver = anim_gpu::Palette::new(&graph).ok()?;
+                Some(solver.solve(sampler.local()).ok()?.len())
+            }) == Some(model.bones.len())
+        };
+        let (pview, _) = gemdota2_client::view::portrait_view(
+            &loadout.portrait,
+            &gemdota2_ui::draw::ScenePanelAttrs::default(),
+            gemdota2_draw::Sample::START,
+            16.0 / 9.0,
+            false,
+        );
+        let origin_w = pview.view_projection[3][3];
+        let origin_ndc_y = pview.view_projection[3][1] / origin_w;
+        let vp_finite = pview
+            .view_projection
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite());
+        let ndc_floor_min = if loadout.background_model.is_some() {
+            -0.98
+        } else {
+            // Hovering heroes (e.g. Gyrocopter, Bane) float above z=0 so their ground origin
+            // can sit just below the bottom frustum edge (~ -1.005).
+            -1.10
+        };
+        if loadout_pose_ok
+            && vp_finite
+            && origin_w > 1.0
+            && (ndc_floor_min..=0.0).contains(&origin_ndc_y)
+        {
+            out.showcase_loadout = true;
+        } else {
+            out.failures.push(format!(
+                "{key}: loadout pose/camera check failed (pose_ok={loadout_pose_ok}, finite={vp_finite}, w={origin_w:.2}, ndc_y={origin_ndc_y:.3})"
+            ));
+        }
+        out
+    });
+
+    let mut totals = SweepTotals::default();
+    for (hero_def, sweep) in kits.iter().zip(per_hero) {
+        totals.merge(hero_def.key, sweep);
+    }
+    let SweepTotals {
+        mut failures,
+        posed_portrait_heroes,
+        pickable_heroes,
+        showcase_loadout_heroes,
+        distinct_pedestals,
+        mut hovering_heroes,
+        mut no_loadout_activity_heroes,
+        mut gated_only_loadout_heroes,
+        axe_loadout,
+        sf_loadout,
+    } = totals;
 
     hovering_heroes.sort();
     no_loadout_activity_heroes.sort();

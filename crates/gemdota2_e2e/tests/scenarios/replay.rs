@@ -430,7 +430,6 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     native
         .mount_pack_cached(presenter.client_mut(), at(0), &pack_dir)
         .expect("mount cached pack");
-    presenter.hydrate_pack(at(0));
     {
         let app = presenter.session().app();
         let boot = app.boot_descriptor().expect("boot descriptor hydrated");

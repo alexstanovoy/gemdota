@@ -546,9 +546,16 @@ fn retarget_mid_world_upload_releases_partial_world() {
     // 1. Retargeted presenter: start Practice (dota world), upload partway (3 frames while Waiting),
     //    then retarget to Demo (Shadow Fiend) and finish commit.
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice on both sides so SharedCaches texture views cannot mask partial-world release.
     let mut retargeted = Presenter::new(Match::network(), at(0), VIEWPORT);
     retargeted
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach retarget GPU");
     retargeted
         .mount_pack(at(0), Arc::clone(&pack))
@@ -612,7 +619,13 @@ fn retarget_mid_world_upload_releases_partial_world() {
     //    seed and game_time match identically).
     let mut fresh = Presenter::new(Match::network(), at(0), VIEWPORT);
     fresh
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach fresh GPU");
     fresh
         .mount_pack(at(0), Arc::clone(&pack))
@@ -937,9 +950,16 @@ fn chunked_commit_digest_equals_instant_digest() {
 
     // 1. Chunked path: present Menu first, then launch_demo and step bounded chunked upload until commit.
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice on both sides so chunked vs instant GPU uploads run independently.
     let mut chunked = Presenter::new(Match::network(), at(0), VIEWPORT);
     chunked
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach chunked GPU");
     chunked
         .mount_pack(at(0), Arc::clone(&pack))
@@ -973,7 +993,13 @@ fn chunked_commit_digest_equals_instant_digest() {
     //    unbounded one-shot admission.
     let mut instant = Presenter::new(Match::network(), at(0), VIEWPORT);
     instant
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach instant GPU");
     instant
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1234,9 +1260,16 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
 
     // 1. Menu -> Replay inside ONE Presenter reusing the same Arc<Pack> (Native host sequence).
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice on both sides so same-pack Menu->Replay vs fresh replay run independent uploads.
     let mut from_menu = Presenter::new(Match::network(), at(0), VIEWPORT);
     from_menu
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach menu->replay GPU");
     from_menu
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1319,7 +1352,13 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         .expect("open fresh recording");
     let mut fresh = Presenter::new(fresh_session, at(32_000_000), VIEWPORT);
     fresh
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach fresh replay GPU");
     fresh
         .mount_pack(at(32_000_000), Arc::clone(&pack))
@@ -2074,9 +2113,12 @@ fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error(
 fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    let _web = super::web_permit();
-    let report = gemdota2_testkit::capture::run_end_user_web_boot_checks(pack_dir)
-        .expect("run real headless Chromium end-user index.html boot checks");
+    // Each of the 4 fault cases acquires one browser permit around its own Chromium launch.
+    let report = gemdota2_testkit::capture::run_end_user_web_boot_checks_with_gate(
+        pack_dir,
+        super::web_permit,
+    )
+    .expect("run real headless Chromium end-user index.html boot checks");
 
     expect(
         (
@@ -2106,9 +2148,16 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
     let pack = Arc::new(cache.open_current().expect("open playable Pack v14"));
 
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice so post-release/eviction re-entry exercises genuine texture uploads.
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -2445,6 +2494,7 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
     let pack = Arc::new(cache.open_current().expect("open late-spawn Pack v14"));
 
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice so late-spawn summons/neutrals after blob release exercise real uploads.
     let mut presenter = Presenter::new(
         Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
             .expect("open late-spawn replay"),
@@ -2452,7 +2502,13 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
         VIEWPORT,
     );
     presenter
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -2751,6 +2807,7 @@ fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
     let pack = Arc::new(cache.open_current().expect("open shared-cubemap pack"));
 
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice so shared-cubemap late spawns after blob release exercise real uploads.
     let mut presenter = Presenter::new(
         Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
             .expect("open shared-cubemap replay"),
@@ -2758,7 +2815,13 @@ fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
         VIEWPORT,
     );
     presenter
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -2963,6 +3026,7 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
     let pack = Arc::new(cache.open_current().expect("open frog-tiers pack"));
 
     let _gpu = super::gpu_permit();
+    // Fresh RenderDevice so sequential frog-tier cubemaps after blob release exercise real uploads.
     let mut presenter = Presenter::new(
         Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
             .expect("open frog-tiers replay"),
@@ -2970,7 +3034,13 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
         VIEWPORT,
     );
     presenter
-        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))

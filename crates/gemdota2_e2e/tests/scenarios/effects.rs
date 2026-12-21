@@ -12,6 +12,7 @@ pub(super) mod device;
 
 #[test]
 fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
+    let _gpu = super::gpu_permit();
     let now = Clock::new(Manual::default()).now().unwrap();
     let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 3, now);
     let actor = EntityId::new(12, 4);

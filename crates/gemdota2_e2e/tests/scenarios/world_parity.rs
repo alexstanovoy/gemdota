@@ -155,7 +155,6 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     native
         .mount_pack_cached(presenter.client_mut(), at(0), &pack_dir)
         .expect("mount cached pack");
-    presenter.hydrate_pack(at(0));
 
     // Audit cooked WorldChunks + lighting directly from ClientApp's single residency owner.
     let (expected_chunks, expected_prop_groups) = {

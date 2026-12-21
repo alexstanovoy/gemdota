@@ -568,7 +568,7 @@ fn native_vs_web_deterministic_parity() {
     let pack_5v5 = five_v_five_pack_dir(native);
     let pack_playable = playable_showcase_pack_dir(native);
     let pack_sniper = sniper_sight_cone_pack_dir(native);
-    let _web = super::web_permit();
+    let (_gpu, _web) = super::gpu_and_web_permit();
     let web = WebHarness::discover().expect("Chromium WebGPU harness");
     let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
     all.push(cases::hud_match_4k_case());
@@ -680,46 +680,21 @@ fn native_vs_web_deterministic_parity() {
 
     let policy = ParityPolicy::native_vs_web();
     let out_dir = capture_out_dir();
-    let total = all.len();
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 12)
-        .min(total.max(1));
-    let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    type ParitySlot = Option<(Vec<String>, gemdota2_testkit::capture::CaptureComparison)>;
-    let results: std::sync::Mutex<Vec<ParitySlot>> =
-        std::sync::Mutex::new((0..total).map(|_| None).collect());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= total {
-                        break;
-                    }
-                    let tc = &all[idx];
-                    let nat = &native_caps[idx];
-                    let wb = &web_caps[idx];
-                    let errs = tc.verify(nat);
-                    let cmp = compare_captures(nat, wb, &policy);
-                    if let Some(dir) = &out_dir {
-                        save_capture_pair(&dir.join("single"), tc.id, nat)
-                            .expect("save single capture pair");
-                        save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
-                            .expect("write parity review artifacts");
-                    }
-                    if let Ok(mut guard) = results.lock() {
-                        guard[idx] = Some((errs, cmp));
-                    }
-                }
-            });
+    let results = gemdota2_testkit::par_map(&all, 12, |idx, tc| {
+        let nat = &native_caps[idx];
+        let wb = &web_caps[idx];
+        let errs = tc.verify(nat);
+        let cmp = compare_captures(nat, wb, &policy);
+        if let Some(dir) = &out_dir {
+            save_capture_pair(&dir.join("single"), tc.id, nat).expect("save single capture pair");
+            save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
+                .expect("write parity review artifacts");
         }
+        (errs, cmp)
     });
 
     let mut all_failures = Vec::new();
-    let mut results = results.into_inner().expect("parity results lock");
-    for (idx, ((tc, nat), wb)) in all.iter().zip(&native_caps).zip(&web_caps).enumerate() {
-        let (errs, cmp) = results[idx].take().expect("parity result entry");
+    for (((tc, nat), wb), (errs, cmp)) in all.iter().zip(&native_caps).zip(&web_caps).zip(results) {
         for err in errs {
             all_failures.push(format!("{} structural verify failed: {err}", tc.id));
         }
@@ -2202,7 +2177,7 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
 fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
     let native = native_harness();
     let fx = fixture(native);
-    let _web = super::web_permit();
+    let (_gpu, _web) = super::gpu_and_web_permit();
 
     let ids = [
         "hero_mid_day_spectator",

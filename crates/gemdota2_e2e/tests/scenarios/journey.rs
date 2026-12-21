@@ -18,6 +18,7 @@ const SPELL: AbilityId = AbilityId::BERSERKERS_CALL;
 
 #[test]
 fn join_chat_pick_move_attack_and_cast_through_the_live_presentation() {
+    let _gpu = super::gpu_permit();
     let server = Server::demo();
     let mut player = server.connect("june");
     player.until("lobby", |app| app.lobby().seats.len() == 2);
