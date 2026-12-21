@@ -2130,10 +2130,11 @@ fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_v
             (4..=12).contains(&report.broken_worker_hits),
             report.broken_worker_hits_stable_after_pause,
             report.cross_origin_notice.is_some(),
+            report.audio_device_404_booted_cleanly,
         ),
         Expected::contract(
-            "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (>=13 hits, then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, stable across >=500ms wall-clock pause), and cross-origin ?pack=",
-            (true, true, true, true, true, true, true, true),
+            "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (>=13 hits, then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, stable across >=500ms wall-clock pause), cross-origin ?pack=, and still boots cleanly to Main Menu when /audio/device.js returns HTTP 404",
+            (true, true, true, true, true, true, true, true, true),
         ),
     );
 }

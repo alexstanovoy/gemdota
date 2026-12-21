@@ -539,17 +539,86 @@ function canvasPixel(canvas, event) {
     ];
 }
 
-export function bindWebClient({ client, canvas, socket = null, packLoader = null }) {
+export function bindWebClient({
+    client,
+    canvas,
+    socket = null,
+    packLoader = null,
+}) {
     const controller = new AbortController();
     const { signal } = controller;
     let activeSocket = null;
     let socketController = null;
     let activePackLoader = packLoader;
+    let closed = false;
     let lastMs = 0;
     const stamp = ms => {
         if (ms > lastMs) lastMs = ms;
         return toMicros(lastMs);
     };
+
+    // Lazy-load `./audio/device.js` on the first user gesture so missing/blocked audio scripts
+    // degrade non-fatally ("audio unavailable") and never prevent Main Menu boot.
+    let audioTarget = null;
+    let audio = null;
+    let audioInitPromise = null;
+    let audioUnavailable = false;
+    const ensureAudioFromGesture = event => {
+        if (
+            closed
+            || audioUnavailable
+            || !event.isTrusted
+            || typeof client.attach_audio !== "function"
+            || typeof AudioContext === "undefined"
+        ) {
+            return;
+        }
+        if (audio) {
+            audio.enable();
+            return;
+        }
+        if (audioInitPromise) return;
+        audioInitPromise = import("./audio/device.js")
+            .then(({ audioDevice, localAudioTarget }) => {
+                if (closed) return;
+                audioTarget = localAudioTarget(rate => {
+                    if (closed) throw new Error("client closed");
+                    const device = client.attach_audio(rate);
+                    let released = false;
+                    return {
+                        render(samples) {
+                            if (closed || released) return;
+                            device.render(samples);
+                        },
+                        close() {
+                            if (released) return;
+                            released = true;
+                            try {
+                                device.close();
+                            } finally {
+                                device.free();
+                            }
+                        },
+                    };
+                });
+                audio = audioDevice(audioTarget, status => {
+                    if (status.type === "failure") {
+                        console.warn("Web audio output error:", status.error);
+                    }
+                });
+                audio.enable();
+            })
+            .catch(err => {
+                audioUnavailable = true;
+                console.warn("Web audio unavailable:", err);
+            })
+            .finally(() => {
+                audioInitPromise = null;
+            });
+    };
+    for (const name of ["pointerdown", "keydown", "touchend"]) {
+        window.addEventListener(name, ensureAudioFromGesture, { signal, capture: true });
+    }
 
     function flush() {
         if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
@@ -634,6 +703,7 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
             } else if (kind === "disconnect") {
                 flush();
                 detachSocket(true);
+                audio?.reanchor();
                 client.disconnect(stamp(ms));
             }
         }
@@ -699,6 +769,25 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
     window.addEventListener("keydown", handleKey(true), { signal });
     window.addEventListener("keyup", handleKey(false), { signal });
 
+    function close() {
+        if (closed) return;
+        closed = true;
+        audio?.close();
+        audioTarget?.close();
+        activePackLoader?.close?.();
+        detachSocket(true);
+        controller.abort();
+    }
+
+    window.addEventListener("pagehide", event => {
+        if (!event.persisted) close();
+    }, { signal });
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && !closed) {
+            audio?.reanchor();
+        }
+    }, { signal });
+
     return {
         stamp,
         setPackLoader(loader) {
@@ -708,7 +797,7 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
             processHostCommands(timeStampMs);
             flush();
             // Advance WebClient host clock first so pack_work_dirty() observes expired backoff
-            // retries (N-P0-1); run pumpNeeded in finally so a throwing present() never stalls loads (Nit 7).
+            // retries; run pumpNeeded in finally so a throwing present() never stalls loads.
             try {
                 return client.present(stamp(timeStampMs));
             } finally {
@@ -716,10 +805,6 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
             }
         },
         flush,
-        close() {
-            activePackLoader?.close?.();
-            detachSocket(true);
-            controller.abort();
-        },
+        close,
     };
 }

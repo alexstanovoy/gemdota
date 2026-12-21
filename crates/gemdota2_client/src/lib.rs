@@ -2124,8 +2124,15 @@ impl Client {
             self.bump_scene_revision();
         }
         if let Some((routing, media, track, audio_epoch, world_epoch, seat)) = mounted_audio {
-            self.audio
-                .install(routing, media, track, audio_epoch, world_epoch, seat);
+            self.audio.install(audio::AudioInstall {
+                now: at,
+                routing,
+                media,
+                soundtrack: track,
+                epoch: audio_epoch,
+                world_epoch,
+                seat,
+            });
         }
     }
 
@@ -3110,8 +3117,15 @@ impl Client {
         let epoch = soundtrack.epoch();
         self.audio.epoch_gen = self.audio.epoch_gen.max(epoch.playout);
         let seat = self.session.app().authority().seat;
-        self.audio
-            .install(routing, media, soundtrack, epoch, None, seat);
+        self.audio.install(audio::AudioInstall {
+            now: self.last_at,
+            routing,
+            media,
+            soundtrack,
+            epoch,
+            world_epoch: None,
+            seat,
+        });
     }
 
     pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {

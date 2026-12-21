@@ -5,6 +5,7 @@
 //! verify structural invariants, bitwise same-backend repeat determinism, and
 //! Native-vs-Web parity while exporting inspectable PNG/JSON artifacts for review.
 pub mod cases;
+mod cdp;
 pub mod compare;
 pub mod native;
 pub mod web;
@@ -22,7 +23,8 @@ pub use gemdota2_present::capture::{
 };
 pub use native::NativeHarness;
 pub use web::{
-    EndUserWebBootReport, EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebHarness,
+    EndUserWebAudioReport, EndUserWebBootReport, EndUserWebLateSpawnReport,
+    EndUserWebLifecycleReport, WebHarness, run_end_user_web_audio_check,
     run_end_user_web_boot_checks, run_end_user_web_boot_checks_with_gate,
     run_end_user_web_late_spawn_check, run_end_user_web_lifecycle_check,
 };

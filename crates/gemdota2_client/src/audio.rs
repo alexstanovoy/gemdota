@@ -15,12 +15,28 @@ use std::{
     sync::Arc,
 };
 
+/// Ring capacity in 48 kHz stereo frames shared by `AudioStage` and `DeviceSupervisor`.
+const AUDIO_RING_CAPACITY: usize = 4096;
 /// Bounded audio blocks mixed per frame (16 * 512 = 8192 frames ~ 170 ms at 48 kHz).
 const MAX_AUDIO_BLOCKS_PER_FRAME: usize = 16;
 const AUDIO_BLOCK_FRAMES: u64 = 512;
+/// Target output ring lead when an audio device is attached (4 * 512 = 2048 frames ~ 42.7 ms
+/// at 48 kHz), matching the 4-slot AudioWorklet prefetch pipeline while leaving half of the
+/// 4096-frame ring free for jitter headroom.
+const AUDIO_OUTPUT_LEAD_FRAMES: u64 = 4 * AUDIO_BLOCK_FRAMES;
 /// Bounded per-frame lazy `.vsnd_c` decode budget to prevent frame hitching during teamfight spikes.
 const MAX_LAZY_CLIPS_PER_PUMP: usize = 8;
 const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 4 << 20;
+
+pub(crate) struct AudioInstall {
+    pub(crate) now: Instant,
+    pub(crate) routing: Arc<Routing>,
+    pub(crate) media: Media,
+    pub(crate) soundtrack: Soundtrack,
+    pub(crate) epoch: AudioEpoch,
+    pub(crate) world_epoch: Option<u64>,
+    pub(crate) seat: Option<SlotId>,
+}
 
 pub struct AudioStage {
     pub(crate) supervisor: DeviceSupervisor,
@@ -54,7 +70,8 @@ impl AudioStage {
             AudioEpoch::default(),
             AudioSample(0),
         );
-        let supervisor = DeviceSupervisor::new(mixer, 4096).expect("valid audio ring capacity");
+        let supervisor =
+            DeviceSupervisor::new(mixer, AUDIO_RING_CAPACITY).expect("valid audio ring capacity");
         Self {
             supervisor,
             media: Media::new(16 << 20),
@@ -154,32 +171,30 @@ impl AudioStage {
         self.committed = at;
         self.world_epoch = None;
         self.last_speed = None;
+        self.last_audio_at = None;
     }
 
-    pub(crate) fn install(
-        &mut self,
-        routing: Arc<Routing>,
-        media: Media,
-        soundtrack: Soundtrack,
-        epoch: AudioEpoch,
-        world_epoch: Option<u64>,
-        seat: Option<SlotId>,
-    ) {
+    pub(crate) fn install(&mut self, spec: AudioInstall) {
         let at = self.horizon;
-        let mut mixer = Mixer::new(routing, epoch, at);
+        let mut mixer = Mixer::new(spec.routing, spec.epoch, at);
         mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
-        self.media = media;
+        self.media = spec.media;
         self.clip_lru.clear();
         self.failed_clips.clear();
-        self.soundtrack = Some(soundtrack);
+        self.soundtrack = Some(spec.soundtrack);
         self.committed = at;
-        self.world_epoch = world_epoch;
-        self.seat = seat;
+        self.world_epoch = spec.world_epoch;
+        self.seat = spec.seat;
         self.last_speed = None;
+        self.last_audio_at = Some(spec.now);
     }
 
     pub(crate) fn advance_horizon(&mut self, at: Instant) {
+        if self.soundtrack.is_none() {
+            self.last_audio_at = Some(at);
+            return;
+        }
         if let Some(prev) = self.last_audio_at {
             if let Ok(elapsed) = at.since(prev) {
                 let delta_frames =
@@ -234,6 +249,7 @@ impl AudioStage {
         self.world_epoch = Some(world_epoch);
         self.seat = seat;
         self.last_speed = None;
+        self.last_audio_at = None;
         Ok(())
     }
 
@@ -322,9 +338,33 @@ impl AudioStage {
         if self.soundtrack.is_none() {
             return Ok(());
         }
-        let written = self.supervisor.metrics().written.0;
+        let metrics = self.supervisor.metrics();
+        let written = metrics.written.0;
         let cap = written.saturating_add(MAX_AUDIO_BLOCKS_PER_FRAME as u64 * AUDIO_BLOCK_FRAMES);
-        let target = AudioSample(self.horizon.0.min(cap).max(self.committed.0));
+        let ring_limit = if metrics.active {
+            let lead_target = metrics.played.0.saturating_add(AUDIO_OUTPUT_LEAD_FRAMES);
+            let max_ring = metrics.played.0.saturating_add(AUDIO_RING_CAPACITY as u64);
+            // Keep audio horizon locked within the active hardware/AudioWorklet ring window
+            // (`[played + lead, played + ring_capacity]`) so `AudioEngine` never commits past
+            // what `DeviceSupervisor::produce` can actually mix into the ring.
+            self.horizon = AudioSample(
+                self.horizon
+                    .0
+                    .max(lead_target)
+                    .min(max_ring)
+                    .max(self.committed.0),
+            );
+            max_ring
+        } else {
+            cap
+        };
+        let target = AudioSample(
+            self.horizon
+                .0
+                .min(cap)
+                .min(ring_limit)
+                .max(self.committed.0),
+        );
         if target > self.committed {
             let mut budget = LazyDecodeBudget::default();
             if let (Some(pack), Some(assets)) = (pack, assets) {

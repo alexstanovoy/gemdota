@@ -2,7 +2,7 @@
 //! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `pack_worker.js`,
 //! `.drp` replays, and unified Pack v13 CAS stores over an in-process localhost
 //! HTTP/1.1 keep-alive server driving a persistent headless Chromium WebGPU worker.
-use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec};
+use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec, cdp::CdpClient};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -32,6 +32,8 @@ static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 const PACK_WORKER_JS: &str = include_str!("../../../gemdota2_web/pack_worker.js");
 const CLIENT_JS: &str = include_str!("../../../gemdota2_web/client.js");
 const INDEX_HTML: &str = include_str!("../../../gemdota2_web/index.html");
+const AUDIO_DEVICE_JS: &str = include_str!("../../../gemdota2_web/audio/device.js");
+const AUDIO_WORKLET_JS: &str = include_str!("../../../gemdota2_web/audio/worklet.js");
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
@@ -590,7 +592,12 @@ struct ChildGuard {
 }
 
 impl ChildGuard {
-    fn spawn(chromium: &Path, profile_dir: &Path, url: &str) -> Result<Self, CaptureError> {
+    fn spawn_with_args(
+        chromium: &Path,
+        profile_dir: &Path,
+        url: &str,
+        extra_args: &[&str],
+    ) -> Result<Self, CaptureError> {
         let mut cmd = Command::new(chromium);
         cmd.arg("--headless=new")
             .arg("--no-sandbox")
@@ -599,8 +606,11 @@ impl ChildGuard {
             .arg("--use-angle=vulkan")
             .arg("--enable-features=Vulkan")
             .arg("--disable-vulkan-surface")
-            .arg("--ignore-gpu-blocklist")
-            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg("--ignore-gpu-blocklist");
+        for arg in extra_args {
+            cmd.arg(arg);
+        }
+        cmd.arg(format!("--user-data-dir={}", profile_dir.display()))
             .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -614,6 +624,10 @@ impl ChildGuard {
             .spawn()
             .map_err(|e| CaptureError::Web(format!("spawn {}: {e}", chromium.display())))?;
         Ok(Self { child: Some(child) })
+    }
+
+    fn spawn(chromium: &Path, profile_dir: &Path, url: &str) -> Result<Self, CaptureError> {
+        Self::spawn_with_args(chromium, profile_dir, url, &[])
     }
 
     fn kill_tree(child: &mut Child) {
@@ -828,6 +842,26 @@ fn serve_get(
             stream,
             "text/javascript; charset=utf-8",
             PACK_WORKER_JS.as_bytes(),
+            head_only,
+            keep_alive,
+        )?;
+        return Ok(keep_alive);
+    }
+    if path == "/audio/device.js" {
+        send_bytes(
+            stream,
+            "application/javascript; charset=utf-8",
+            AUDIO_DEVICE_JS.as_bytes(),
+            head_only,
+            keep_alive,
+        )?;
+        return Ok(keep_alive);
+    }
+    if path == "/audio/worklet.js" {
+        send_bytes(
+            stream,
+            "application/javascript; charset=utf-8",
+            AUDIO_WORKLET_JS.as_bytes(),
             head_only,
             keep_alive,
         )?;
@@ -1281,6 +1315,8 @@ pub struct EndUserWebBootReport {
     pub broken_worker_hits_stable_after_pause: bool,
     /// Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
     pub cross_origin_notice: Option<String>,
+    /// Case 5: Missing `/audio/device.js` (HTTP 404) stays non-fatal and Main Menu still boots cleanly.
+    pub audio_device_404_booted_cleanly: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -1308,6 +1344,22 @@ pub struct EndUserWebLateSpawnReport {
     pub rig_errors: u64,
     pub residency_failures: u64,
     pub missing: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct EndUserWebAudioReport {
+    pub before_gesture_contexts: u32,
+    pub contexts_created: u32,
+    pub context_state: String,
+    pub sample_rate: u32,
+    pub worklet_loaded: bool,
+    pub worklet_node_created: bool,
+    pub worklet_started: bool,
+    pub blocks_delivered: u64,
+    pub non_zero_samples: u64,
+    pub peak_abs: f64,
+    pub console_errors: Vec<String>,
+    pub page_errors: Vec<String>,
 }
 
 const E2E_LATE_SPAWN_HTML: &str = r#"<!doctype html>
@@ -1567,14 +1619,123 @@ const E2E_NOTICE_OBSERVER_SCRIPT: &str = r#"<script>
 </script>
 </body>"#;
 
+const E2E_AUDIO_OBSERVER_SCRIPT: &str = r#"<script>
+(() => {
+    const spy = {
+        contextsCreated: 0,
+        contextState: "",
+        sampleRate: 0,
+        workletLoaded: false,
+        workletNodeCreated: false,
+        workletStarted: false,
+        blocksDelivered: 0,
+        nonZeroSamples: 0,
+        peakAbs: 0,
+        pumpTicks: 0,
+        consoleErrors: [],
+        consoleWarnings: [],
+        pageErrors: [],
+    };
+    window.__gemdotaAudioSpy = spy;
+    window.addEventListener("load", () => {
+        const p = document.getElementById("pump");
+        if (p) p.addEventListener("animationiteration", () => { spy.pumpTicks += 1; });
+    });
+
+    const origConsoleErr = console.error.bind(console);
+    console.error = (...args) => {
+        spy.consoleErrors.push(args.map(String).join(" "));
+        origConsoleErr(...args);
+    };
+    const origConsoleWarn = console.warn.bind(console);
+    console.warn = (...args) => {
+        spy.consoleWarnings.push(args.map(String).join(" "));
+        origConsoleWarn(...args);
+    };
+    window.addEventListener("error", ev => {
+        spy.pageErrors.push(String(ev.error?.stack ?? ev.message ?? ev));
+    });
+    window.addEventListener("unhandledrejection", ev => {
+        spy.pageErrors.push(String(ev.reason?.stack ?? ev.reason ?? ev));
+    });
+
+    const origPortPost = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function(message, transfer) {
+        if (
+            message &&
+            typeof message === "object" &&
+            message.samples instanceof Float32Array &&
+            typeof message.frame === "number" &&
+            typeof message.generation === "number"
+        ) {
+            spy.blocksDelivered += 1;
+            const buf = message.samples;
+            for (let i = 0; i < buf.length; ++i) {
+                const a = Math.abs(buf[i]);
+                if (a > 1e-6) {
+                    spy.nonZeroSamples += 1;
+                    if (a > spy.peakAbs) spy.peakAbs = a;
+                }
+            }
+        }
+        return transfer !== undefined
+            ? origPortPost.call(this, message, transfer)
+            : origPortPost.call(this, message);
+    };
+
+    const OrigAudioContext = window.AudioContext;
+    if (OrigAudioContext) {
+        window.AudioContext = function(...args) {
+            const ctx = new OrigAudioContext(...args);
+            spy.contextsCreated += 1;
+            spy.sampleRate = ctx.sampleRate || 0;
+            spy.contextState = ctx.state || "";
+            ctx.addEventListener("statechange", () => {
+                spy.contextState = ctx.state || "";
+                if (ctx.sampleRate) spy.sampleRate = ctx.sampleRate;
+            });
+            if (ctx.audioWorklet && typeof ctx.audioWorklet.addModule === "function") {
+                const origAdd = ctx.audioWorklet.addModule.bind(ctx.audioWorklet);
+                ctx.audioWorklet.addModule = async (...margs) => {
+                    const res = await origAdd(...margs);
+                    spy.workletLoaded = true;
+                    return res;
+                };
+            }
+            return ctx;
+        };
+        window.AudioContext.prototype = OrigAudioContext.prototype;
+    }
+
+    const OrigWorkletNode = window.AudioWorkletNode;
+    if (OrigWorkletNode) {
+        window.AudioWorkletNode = function(ctx, name, options) {
+            const node = new OrigWorkletNode(ctx, name, options);
+            if (name === "gemdota2-stereo") {
+                spy.workletNodeCreated = true;
+                node.port.addEventListener("message", ev => {
+                    if (ev.data && ev.data.type === "started") {
+                        spy.workletStarted = true;
+                    }
+                });
+            }
+            return node;
+        };
+        window.AudioWorkletNode.prototype = OrigWorkletNode.prototype;
+    }
+})();
+</script>"#;
+
 #[derive(Clone, Copy)]
 enum EndUserFaultMode {
     Menu404,
     Menu503ExhaustThenRecover,
     BrokenWorker404,
     CrossOriginReject,
+    AudioDeviceJs404,
     LifecycleCycle,
     LateSpawnReplay,
+    IndexHtmlAudio,
 }
 
 struct EndUserServerState {
@@ -1685,6 +1846,17 @@ fn handle_end_user_conn(
                     head_only,
                     keep_alive,
                 )?;
+            } else if matches!(state.mode, EndUserFaultMode::IndexHtmlAudio) {
+                let with_spy =
+                    INDEX_HTML.replace("<head>", &format!("<head>\n{E2E_AUDIO_OBSERVER_SCRIPT}"));
+                let observed = with_spy.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    observed.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
             } else {
                 let observed = INDEX_HTML.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
                 send_bytes(
@@ -1708,6 +1880,33 @@ fn handle_end_user_conn(
                 &mut stream,
                 "text/javascript; charset=utf-8",
                 CLIENT_JS.as_bytes(),
+                head_only,
+                keep_alive,
+            )?;
+        } else if path == "/audio/device.js" {
+            if matches!(state.mode, EndUserFaultMode::AudioDeviceJs404) {
+                send_simple(
+                    &mut stream,
+                    404,
+                    "Not Found",
+                    "text/plain",
+                    b"missing audio/device.js",
+                    keep_alive,
+                )?;
+            } else {
+                send_bytes(
+                    &mut stream,
+                    "text/javascript; charset=utf-8",
+                    AUDIO_DEVICE_JS.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            }
+        } else if path == "/audio/worklet.js" {
+            send_bytes(
+                &mut stream,
+                "text/javascript; charset=utf-8",
+                AUDIO_WORKLET_JS.as_bytes(),
                 head_only,
                 keep_alive,
             )?;
@@ -1785,8 +1984,10 @@ fn handle_end_user_conn(
                     }
                     EndUserFaultMode::BrokenWorker404
                     | EndUserFaultMode::CrossOriginReject
+                    | EndUserFaultMode::AudioDeviceJs404
                     | EndUserFaultMode::LifecycleCycle
-                    | EndUserFaultMode::LateSpawnReplay => {}
+                    | EndUserFaultMode::LateSpawnReplay
+                    | EndUserFaultMode::IndexHtmlAudio => {}
                 }
             }
             let file_path = state.pack_dir.join(rel);
@@ -1833,6 +2034,105 @@ struct EndUserCaseResult {
     menu_503_hits: u64,
 }
 
+struct EndUserServer {
+    port: u16,
+    state: Arc<EndUserServerState>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl EndUserServer {
+    fn spawn(
+        pack_dir: &Path,
+        pkg_dir: &Path,
+        menu_blob_rel: &str,
+        replay_bytes: &[u8],
+        mode: EndUserFaultMode,
+    ) -> Result<Self, CaptureError> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let state = Arc::new(EndUserServerState {
+            pack_dir: pack_dir.to_path_buf(),
+            pkg_dir: pkg_dir.to_path_buf(),
+            menu_blob_rel: menu_blob_rel.to_owned(),
+            replay_bytes: replay_bytes.to_vec(),
+            mode,
+            menu_503_hits: AtomicU64::new(0),
+            worker_404_hits: AtomicU64::new(0),
+            events: Mutex::new(Vec::new()),
+            cv: Condvar::new(),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let srv_state = Arc::clone(&state);
+        let srv_stop = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
+            while !srv_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        drop(stream.set_nonblocking(false));
+                        drop(stream.set_nodelay(true));
+                        workers.retain(|h| !h.is_finished());
+                        let s = Arc::clone(&srv_state);
+                        let st = Arc::clone(&srv_stop);
+                        workers.push(thread::spawn(move || {
+                            drop(handle_end_user_conn(stream, &s, &st));
+                        }));
+                    }
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                drop(w.join());
+            }
+        });
+        Ok(Self {
+            port,
+            state,
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for EndUserServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            drop(h.join());
+        }
+    }
+}
+
+struct TempProfile(PathBuf);
+
+impl TempProfile {
+    fn create(tag: &str) -> Result<Self, CaptureError> {
+        let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "gemdota2-end-user-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempProfile {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
 fn run_one_end_user_case(
     ctx: &EndUserCaseCtx<'_>,
     mode: EndUserFaultMode,
@@ -1840,54 +2140,20 @@ fn run_one_end_user_case(
     timeout: Duration,
     mut done: impl FnMut(&[(bool, String)], &EndUserServerState, u64) -> bool,
 ) -> Result<EndUserCaseResult, CaptureError> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
-    let state = Arc::new(EndUserServerState {
-        pack_dir: ctx.pack_dir.to_path_buf(),
-        pkg_dir: ctx.pkg_dir.to_path_buf(),
-        menu_blob_rel: ctx.menu_blob_rel.to_owned(),
-        replay_bytes: ctx.replay_bytes.to_vec(),
+    let server = EndUserServer::spawn(
+        ctx.pack_dir,
+        ctx.pkg_dir,
+        ctx.menu_blob_rel,
+        ctx.replay_bytes,
         mode,
-        menu_503_hits: AtomicU64::new(0),
-        worker_404_hits: AtomicU64::new(0),
-        events: Mutex::new(Vec::new()),
-        cv: Condvar::new(),
-    });
-    let stop = Arc::new(AtomicBool::new(false));
-    let srv_state = Arc::clone(&state);
-    let srv_stop = Arc::clone(&stop);
-    let server_handle = thread::spawn(move || {
-        let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
-        while !srv_stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    drop(stream.set_nonblocking(false));
-                    drop(stream.set_nodelay(true));
-                    workers.retain(|h| !h.is_finished());
-                    let s = Arc::clone(&srv_state);
-                    let st = Arc::clone(&srv_stop);
-                    workers.push(thread::spawn(move || {
-                        drop(handle_end_user_conn(stream, &s, &st));
-                    }));
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
-        for w in workers {
-            drop(w.join());
-        }
-    });
+    )?;
 
-    // P2-b: Measure real wall-clock elapsed time on a dedicated 50ms ticker thread so frequent
+    // Measure real wall-clock elapsed time on a dedicated 50ms ticker thread so frequent
     // `/e2e_notice` wakeups never accelerate timeouts or the post-fatal stability pause.
     let elapsed_ms = Arc::new(AtomicU64::new(0));
     let tick_elapsed = Arc::clone(&elapsed_ms);
-    let tick_state = Arc::clone(&state);
-    let tick_stop = Arc::clone(&stop);
+    let tick_state = Arc::clone(&server.state);
+    let tick_stop = Arc::clone(&server.stop);
     let ticker_handle = thread::spawn(move || {
         while !tick_stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(50));
@@ -1896,35 +2162,33 @@ fn run_one_end_user_case(
         }
     });
 
-    let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let profile = env::temp_dir().join(format!(
-        "gemdota2-end-user-web-{}-{seq}",
-        std::process::id()
-    ));
-    drop(fs::remove_dir_all(&profile));
-    fs::create_dir_all(&profile)?;
-
-    let url = format!("http://127.0.0.1:{port}/index.html{query}");
-    let mut child = ChildGuard::spawn(ctx.chromium, &profile, &url)?;
+    let profile = TempProfile::create("web")?;
+    let url = format!("http://127.0.0.1:{}/index.html{query}", server.port);
+    let mut child = ChildGuard::spawn(ctx.chromium, profile.path(), &url)?;
     let timeout_ms = timeout.as_millis() as u64;
     let events_out = loop {
         let now_ms = elapsed_ms.load(Ordering::Relaxed);
-        let guard = state
+        let guard = server
+            .state
             .events
             .lock()
             .map_err(|_| CaptureError::Web("end-user event mutex poisoned".into()))?;
-        if done(&guard, &state, now_ms) || now_ms >= timeout_ms {
+        if done(&guard, &server.state, now_ms) || now_ms >= timeout_ms {
             break guard.clone();
         }
-        drop(state.cv.wait_timeout(guard, Duration::from_millis(50)));
+        drop(
+            server
+                .state
+                .cv
+                .wait_timeout(guard, Duration::from_millis(50)),
+        );
     };
-    let worker_hits = state.worker_404_hits.load(Ordering::Relaxed);
-    let menu_503_hits = state.menu_503_hits.load(Ordering::Relaxed);
+    let worker_hits = server.state.worker_404_hits.load(Ordering::Relaxed);
+    let menu_503_hits = server.state.menu_503_hits.load(Ordering::Relaxed);
     let _ = child.stop_and_read_stderr();
-    stop.store(true, Ordering::Relaxed);
+    server.stop.store(true, Ordering::Relaxed);
     drop(ticker_handle.join());
-    drop(server_handle.join());
-    drop(fs::remove_dir_all(&profile));
+    drop(server);
     Ok(EndUserCaseResult {
         events: events_out,
         worker_hits,
@@ -1966,7 +2230,7 @@ fn join_case<T>(
         .map_err(|_| CaptureError::Web(format!("end-user {label} thread panicked")))?
 }
 
-/// Run the 4 isolated headless Chromium end-user boot failure/recovery checks, calling
+/// Run the 5 isolated headless Chromium end-user boot failure/recovery checks, calling
 /// `acquire_browser_slot` around each individual browser launch so callers can enforce
 /// a process-wide live-browser budget without holding a nested outer permit.
 pub fn run_end_user_web_boot_checks_with_gate<G, F>(
@@ -2000,7 +2264,7 @@ where
 
     // Each case owns its own ephemeral TCP port, profile directory, and browser process,
     // acquiring a browser slot immediately before launching Chromium and releasing it on exit.
-    let (case_404, case_503, (case_worker, observed_fatal), case_xorig) =
+    let (case_404, case_503, (case_worker, observed_fatal), case_xorig, case_audio_404) =
         std::thread::scope(|scope| {
             let h_404 = scope.spawn(|| {
                 let _slot = gate();
@@ -2074,11 +2338,27 @@ where
                     },
                 )
             });
+            let h_audio_404 = scope.spawn(|| {
+                let _slot = gate();
+                // Case 5: Missing `/audio/device.js` (HTTP 404) stays non-fatal (lazy-loaded on
+                // user gesture) and Main Menu still boots cleanly and hides `#notice`.
+                run_one_end_user_case(
+                    &ctx,
+                    EndUserFaultMode::AudioDeviceJs404,
+                    "?pack=/pack",
+                    Duration::from_secs(30),
+                    |evs, _, _| {
+                        let shown = evs.iter().position(|(vis, _)| *vis);
+                        shown.is_some_and(|idx| evs[idx + 1..].iter().any(|(vis, _)| !*vis))
+                    },
+                )
+            });
             Ok::<_, CaptureError>((
                 join_case(h_404, "404")?,
                 join_case(h_503, "503")?,
                 join_case(h_worker, "worker")?,
                 join_case(h_xorig, "xorig")?,
+                join_case(h_audio_404, "audio 404")?,
             ))
         })?;
 
@@ -2112,6 +2392,20 @@ where
         .find(|(vis, txt)| *vis && txt.contains("cross-origin"))
         .map(|(_, txt)| txt.clone());
 
+    let audio_device_404_booted_cleanly = {
+        let shown = case_audio_404.events.iter().position(|(vis, _)| *vis);
+        let hid_notice = shown.is_some_and(|idx| {
+            case_audio_404.events[idx + 1..]
+                .iter()
+                .any(|(vis, _)| !*vis)
+        });
+        let no_fatal = !case_audio_404
+            .events
+            .iter()
+            .any(|(vis, txt)| *vis && (txt.contains("Asset load error") || txt.contains("failed")));
+        hid_notice && no_fatal
+    };
+
     Ok(EndUserWebBootReport {
         cold_boot_404_notice,
         cold_boot_503_exhaust_notice,
@@ -2121,6 +2415,7 @@ where
         broken_worker_hits,
         broken_worker_hits_stable_after_pause,
         cross_origin_notice,
+        audio_device_404_booted_cleanly,
     })
 }
 
@@ -2183,4 +2478,222 @@ pub fn run_end_user_web_late_spawn_check(
     })?;
     serde_json::from_str::<EndUserWebLateSpawnReport>(raw_json)
         .map_err(|e| CaptureError::Web(format!("parse late-spawn report ({raw_json}): {e}")))
+}
+
+/// Wait until the page `#pump` counter advances by at least `min_delta` ticks, bounded by
+/// `max_polls` (25ms each) so end-user Chromium checks synchronize to live present ticks
+/// instead of blind wall-clock sleeps.
+fn cdp_wait_pump_ticks(
+    cdp: &mut CdpClient,
+    spy_var: &str,
+    min_delta: u64,
+    max_polls: u32,
+) -> Result<u64, CaptureError> {
+    let expr = format!("window.{spy_var} ? window.{spy_var}.pumpTicks : 0");
+    let start = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
+    let target = start.saturating_add(min_delta);
+    for _ in 0..max_polls {
+        let cur = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
+        if cur >= target {
+            return Ok(cur);
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let last = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
+    Err(CaptureError::Web(format!(
+        "{spy_var}.pumpTicks did not advance by {min_delta} (start={start}, last={last})"
+    )))
+}
+
+/// Run real end-user headless Chromium Web Audio E2E against the real `index.html`, `client.js`,
+/// `/audio/device.js`, `/audio/worklet.js`, and fresh `gemdota2_web` WASM:
+/// boots Hero Demo (Shadow Fiend), dispatches trusted CDP user gestures, casts Shadowraze,
+/// and proves AudioContext attaches, AudioWorklet runs, 0 console/page errors occur, and
+/// non-zero stereo PCM samples are delivered to the worklet.
+pub fn run_end_user_web_audio_check(
+    pack_dir: &Path,
+) -> Result<EndUserWebAudioReport, CaptureError> {
+    let chromium = find_chromium()?;
+    let pkg_dir = resolve_web_pkg()?;
+    let server = EndUserServer::spawn(
+        pack_dir,
+        &pkg_dir,
+        "",
+        &[],
+        EndUserFaultMode::IndexHtmlAudio,
+    )?;
+    let profile = TempProfile::create("audio")?;
+
+    let url = format!(
+        "http://127.0.0.1:{}/index.html?pack=/pack&mode=demo&hero=nevermore",
+        server.port
+    );
+    let mut child = ChildGuard::spawn_with_args(
+        &chromium,
+        profile.path(),
+        &url,
+        &[
+            "--mute-audio",
+            "--autoplay-policy=user-gesture-required",
+            "--remote-debugging-port=0",
+            "--remote-allow-origins=*",
+            "--window-size=1280,720",
+        ],
+    )?;
+
+    let outcome = (|| -> Result<EndUserWebAudioReport, CaptureError> {
+        // Wait for Hero Demo to finish booting (`#notice` shown during load, then hidden once ready).
+        let mut booted = false;
+        for _ in 0..900 {
+            let guard = server
+                .state
+                .events
+                .lock()
+                .map_err(|_| CaptureError::Web("audio event mutex poisoned".into()))?;
+            let shown = guard.iter().position(|(vis, _)| *vis);
+            if shown.is_some_and(|idx| guard[idx + 1..].iter().any(|(vis, _)| !*vis)) {
+                booted = true;
+                break;
+            }
+            drop(
+                server
+                    .state
+                    .cv
+                    .wait_timeout(guard, Duration::from_millis(50)),
+            );
+        }
+        if !booted {
+            return Err(CaptureError::Web(
+                "index.html Hero Demo did not hide #notice within 45s".into(),
+            ));
+        }
+
+        let mut cdp = CdpClient::connect_page(
+            profile.path(),
+            &format!("127.0.0.1:{}/index.html", server.port),
+        )
+        .map_err(|e| CaptureError::Web(format!("cdp connect_page: {e}")))?;
+
+        // Wait for boot shader precompilation + Hero Demo GPU upload + transition commit
+        // (`document.body.dataset.screenReady === "1"` and >= 20 live present ticks)
+        // before sending gameplay keys so Hero Demo is actively in Playing phase.
+        let mut screen_ready = false;
+        for _ in 0..400 {
+            let st = cdp
+                .eval_json(
+                    "({ ready: document.body.dataset.screenReady === '1', \
+                     ticks: window.__gemdotaAudioSpy ? window.__gemdotaAudioSpy.pumpTicks : 0 })",
+                )
+                .map_err(|e| CaptureError::Web(format!("cdp wait screenReady: {e}")))?;
+            let ready = st.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ticks = st.get("ticks").and_then(|v| v.as_u64()).unwrap_or(0);
+            if ready && ticks >= 20 {
+                screen_ready = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !screen_ready {
+            return Err(CaptureError::Web(
+                "index.html Hero Demo did not reach screenReady=1 within 20s".into(),
+            ));
+        }
+
+        // Before any user gesture, AudioContext must NOT have been created.
+        let before_gesture_contexts = cdp
+            .eval_json("window.__gemdotaAudioSpy ? window.__gemdotaAudioSpy.contextsCreated : -1")
+            .map_err(|e| CaptureError::Web(format!("cdp before_gesture: {e}")))?
+            .as_u64()
+            .unwrap_or(0) as u32;
+
+        // Dispatch a real trusted mouse click on canvas center to unlock AudioContext & attach worklet.
+        cdp.dispatch_mouse("mousePressed", 640.0, 360.0, "left", 1, 1)
+            .map_err(|e| CaptureError::Web(format!("cdp mousePressed: {e}")))?;
+        cdp.dispatch_mouse("mouseReleased", 640.0, 360.0, "left", 0, 1)
+            .map_err(|e| CaptureError::Web(format!("cdp mouseReleased: {e}")))?;
+
+        let mut started = false;
+        for _ in 0..200 {
+            let val = cdp
+                .eval_json(
+                    "window.__gemdotaAudioSpy && window.__gemdotaAudioSpy.workletStarted === true",
+                )
+                .map_err(|e| CaptureError::Web(format!("cdp poll started: {e}")))?;
+            if val.as_bool() == Some(true) {
+                started = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !started {
+            let snap = cdp
+                .eval_json("JSON.stringify(window.__gemdotaAudioSpy)")
+                .map_err(|e| CaptureError::Web(format!("cdp started snap: {e}")))?;
+            return Err(CaptureError::Web(format!(
+                "AudioWorklet did not reach started state after trusted gesture: {snap}"
+            )));
+        }
+
+        // Learn Q via stock LearnAbilities hotkey (`O` then `Q`) and cast Shadowraze (`Q`)
+        // via real trusted CDP keyboard events.
+        let learn_and_cast = |cdp: &mut CdpClient| -> Result<(), CaptureError> {
+            cdp.dispatch_key("keyDown", "KeyO", "o", 79, 0)?;
+            cdp.dispatch_key("keyUp", "KeyO", "o", 79, 0)?;
+            let _ = cdp_wait_pump_ticks(cdp, "__gemdotaAudioSpy", 3, 120)?;
+            cdp.dispatch_key("keyDown", "KeyQ", "q", 81, 0)?;
+            cdp.dispatch_key("keyUp", "KeyQ", "q", 81, 0)?;
+            let _ = cdp_wait_pump_ticks(cdp, "__gemdotaAudioSpy", 6, 120)?;
+            cdp.dispatch_key("keyDown", "KeyQ", "q", 81, 0)?;
+            cdp.dispatch_key("keyUp", "KeyQ", "q", 81, 0)?;
+            Ok(())
+        };
+        learn_and_cast(&mut cdp).map_err(|e| CaptureError::Web(format!("cdp learn+cast: {e}")))?;
+
+        for step in 0..120 {
+            let non_zero = cdp
+                .eval_json("window.__gemdotaAudioSpy.nonZeroSamples")
+                .map_err(|e| CaptureError::Web(format!("cdp poll nonZero ({step}): {e}")))?
+                .as_u64()
+                .unwrap_or(0);
+            let blocks = cdp
+                .eval_json("window.__gemdotaAudioSpy.blocksDelivered")
+                .map_err(|e| CaptureError::Web(format!("cdp poll blocks ({step}): {e}")))?
+                .as_u64()
+                .unwrap_or(0);
+            if non_zero > 0 && blocks >= 4 {
+                break;
+            }
+            if step == 25 {
+                learn_and_cast(&mut cdp)
+                    .map_err(|e| CaptureError::Web(format!("cdp retry learn+cast: {e}")))?;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+
+        let snap = cdp
+            .eval_json(
+                "(() => { const s = window.__gemdotaAudioSpy; return { \
+                 before_gesture_contexts: 0, \
+                 contexts_created: s.contextsCreated, \
+                 context_state: s.contextState, \
+                 sample_rate: s.sampleRate, \
+                 worklet_loaded: s.workletLoaded, \
+                 worklet_node_created: s.workletNodeCreated, \
+                 worklet_started: s.workletStarted, \
+                 blocks_delivered: s.blocksDelivered, \
+                 non_zero_samples: s.nonZeroSamples, \
+                 peak_abs: s.peakAbs, \
+                 console_errors: s.consoleErrors, \
+                 page_errors: s.pageErrors }; })()",
+            )
+            .map_err(|e| CaptureError::Web(format!("cdp final snap: {e}")))?;
+        let mut report: EndUserWebAudioReport = serde_json::from_value(snap)?;
+        report.before_gesture_contexts = before_gesture_contexts;
+        Ok(report)
+    })();
+
+    let stderr = child.stop_and_read_stderr();
+    drop(server);
+    drop(profile);
+    outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
 }

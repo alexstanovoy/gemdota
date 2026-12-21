@@ -20,6 +20,8 @@ MIME_MAP = {
 
 
 def resolve_under(root: Path, rel: str) -> Path | None:
+    if "\x00" in rel:
+        return None
     candidate = (root / rel.lstrip("/")).resolve()
     try:
         candidate.relative_to(root)
@@ -46,6 +48,11 @@ class StoreHandler(BaseHTTPRequestHandler):
             return self.server.web_root / "client.js"
         if clean == "/pack_worker.js":
             return self.server.web_root / "pack_worker.js"
+        if clean.startswith("/audio/"):
+            target = resolve_under(self.server.audio_dir, clean[len("/audio/"):])
+            if target is not None and target.parent == self.server.audio_dir and target.suffix.lower() == ".js":
+                return target
+            return None
         if clean.startswith("/pkg/"):
             return resolve_under(self.server.pkg_dir, clean[len("/pkg/"):])
         if clean == "/replay.drp" and self.server.replay_file is not None:
@@ -96,6 +103,7 @@ def main() -> None:
 
     server = ThreadingHTTPServer((args.bind, args.port), StoreHandler)
     server.web_root = (repo / "crates" / "gemdota2_web").resolve(strict=True)
+    server.audio_dir = (server.web_root / "audio").resolve(strict=True)
     server.pkg_dir = args.pkg.resolve(strict=True)
     server.replay_file = args.replay.resolve(strict=True) if args.replay else None
     server.store_dir = args.store.resolve(strict=True) if args.store else None

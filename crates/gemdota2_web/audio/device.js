@@ -27,10 +27,12 @@ export function audioDevice(worker, status = () => {}) {
         flush();
         status({type: "failure", error: String(error), generation});
     }
+    let starved = 0;
     function receive({data}) {
         if (data.generation !== generation) return;
         if (data.type === "failure") { failed(data.error); return; }
         if (data.type === "metrics") {
+            if (typeof data.starved === "number") starved = data.starved;
             const stamp = context.getOutputTimestamp?.();
             if (stamp) {
                 data.outputTime = stamp.contextTime;
@@ -85,7 +87,9 @@ export function audioDevice(worker, status = () => {}) {
     });
     if (navigator.mediaDevices) listen(navigator.mediaDevices, "devicechange", reanchor);
     return {
+        enable: () => void enable(),
         reanchor,
+        underruns: () => starved,
         metrics: () => node?.port.postMessage({type: "metrics"}),
         async close() {
             if (closed) return;
@@ -137,4 +141,51 @@ export function serveAudio(connect) {
     };
     self.addEventListener("message", handle);
     return () => { self.removeEventListener("message", handle); stop(); };
+}
+
+// Run on the page thread when the Rust mixer lives in the main Wasm instance
+// instead of a dedicated Worker. Uses the same generation and MessagePort
+// protocol as serveAudio() so audioDevice() and worklet.js stay shared.
+export function localAudioTarget(connect) {
+    let generation = 0, current = null, source = null;
+    const stop = () => {
+        current?.close();
+        current = null;
+        source?.close?.();
+        source = null;
+    };
+    return {
+        postMessage(data) {
+            if (!data || (data.type !== "audio-bind" && data.type !== "audio-stop")) return;
+            if (data.generation <= generation) return;
+            generation = data.generation;
+            stop();
+            if (data.type === "audio-stop") return;
+            const id = generation;
+            const port = current = data.port;
+            const fail = error => {
+                if (id !== generation) return;
+                port.postMessage({generation: id, error: String(error)});
+                stop();
+            };
+            Promise.resolve()
+                .then(() => connect(data.rate, id))
+                .then(producer => {
+                    if (id !== generation || current !== port) {
+                        producer?.close?.();
+                        return;
+                    }
+                    source = producer;
+                    port.onmessage = ({data: block}) => {
+                        if (id !== generation || block.generation !== id) return;
+                        try {
+                            source.render(block.samples);
+                            port.postMessage(block, [block.samples.buffer]);
+                        } catch (error) { fail(error); }
+                    };
+                })
+                .catch(fail);
+        },
+        close: stop,
+    };
 }

@@ -1030,3 +1030,340 @@ fn cooked_pack_v14_qoa_clips_preserve_metadata_and_snr_across_sound_bank() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        path::Path,
+        process::{Command, Stdio},
+        thread,
+        time::Duration,
+    };
+
+    // 1. Verify tools/serve_web.py serves /audio/device.js and /audio/worklet.js with
+    //    application/javascript MIME and rejects path traversal and probe/ files with 404.
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root");
+    let probe_listener = TcpListener::bind(("127.0.0.1", 0)).expect("pick free port");
+    let srv_port = probe_listener.local_addr().expect("local addr").port();
+    drop(probe_listener);
+
+    let mut srv = Command::new("python3")
+        .arg(repo_root.join("tools/serve_web.py"))
+        .arg("--pkg")
+        .arg(repo_root.join("crates/gemdota2_web"))
+        .arg("--bind")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(srv_port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve_web.py");
+
+    let http_get = |path: &str| -> (u16, String, String) {
+        let mut stream = None;
+        for _ in 0..40 {
+            if let Ok(s) = TcpStream::connect(("127.0.0.1", srv_port)) {
+                stream = Some(s);
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let mut s = stream.expect("connect to serve_web.py");
+        s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{srv_port}\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write HTTP request");
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).expect("read HTTP response");
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        let content_type = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("content-type:"))
+            .map(|l| l.split_once(':').map_or("", |(_, v)| v.trim()).to_owned())
+            .unwrap_or_default();
+        (status, content_type, body.to_owned())
+    };
+
+    let (dev_status, dev_ctype, dev_body) = http_get("/audio/device.js");
+    let (wrk_status, wrk_ctype, wrk_body) = http_get("/audio/worklet.js");
+    let (trav_status, _, _) = http_get("/audio/../client.js");
+    let (enc_trav_status, _, _) = http_get("/audio/%2e%2e/client.js");
+    let (probe_status, _, _) = http_get("/audio/probe/check.py");
+    drop(srv.kill());
+    drop(srv.wait());
+
+    expect(
+        (
+            dev_status,
+            dev_ctype.starts_with("text/javascript"),
+            dev_body.contains("export function audioDevice"),
+            wrk_status,
+            wrk_ctype.starts_with("text/javascript"),
+            wrk_body.contains("registerProcessor(\"gemdota2-stereo\""),
+            trav_status,
+            enc_trav_status,
+            probe_status,
+        ),
+        Expected::contract(
+            "serve_web.py serves /audio/device.js and /audio/worklet.js with text/javascript MIME and rejects traversal and probe paths with 404",
+            (200, true, true, 200, true, true, 404, 404, 404),
+        ),
+    );
+
+    // 2. Boot REAL index.html in headless Chromium Hero Demo, perform a trusted user gesture,
+    //    cast Shadowraze, and assert AudioContext + AudioWorklet attach with zero errors and
+    //    non-zero stereo PCM samples delivered.
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let _web = super::web_permit();
+    let report = gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
+        .expect("run real headless Chromium index.html audio check");
+
+    expect(
+        (
+            report.before_gesture_contexts,
+            report.contexts_created >= 1,
+            report.context_state == "running",
+            report.sample_rate >= 8_000,
+            report.worklet_loaded,
+            report.worklet_node_created,
+            report.worklet_started,
+            report.blocks_delivered >= 4,
+            report.non_zero_samples > 0 && report.peak_abs > 1e-4,
+            report.console_errors.is_empty(),
+            report.page_errors.is_empty(),
+        ),
+        Expected::contract(
+            "Real index.html in headless Chromium respects autoplay before gesture, unlocks AudioContext + AudioWorklet on trusted click, incurs 0 console/page errors, and delivers non-zero stereo PCM samples on Hero Demo cast",
+            (
+                0, true, true, true, true, true, true, true, true, true, true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn audio_output_prefetch_lead_recovers_and_honors_master_mute() {
+    use dotaoss_proto::{AbilitySlot, HeroId, SlotId, Target};
+    use gemdota2_audio::{AudioGains, SAMPLE_RATE};
+    use gemdota2_engine::api::{
+        Action as Intent, Clock, Duration, Input, Perspective as EnginePerspective,
+    };
+    use gemdota2_feed::Match;
+    use gemdota2_present::Presenter;
+    use gemdota2_testkit::{Client, Manual, Server};
+
+    let path = std::env::temp_dir().join(format!(
+        "gemdota2_audio_prefetch_lead_{}.drp",
+        std::process::id()
+    ));
+    super::remove_if_exists(&path);
+    let actor;
+    let rate;
+    {
+        let server = Server::solo_cheats_recording(path.clone());
+        let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::LINA]);
+        actor = radiant
+            .frame()
+            .hero(SlotId(0))
+            .expect("radiant hero")
+            .observation()
+            .id;
+        rate = radiant.app().rate().expect("tick rate");
+        let t0 = radiant.frame().presented();
+        radiant.act(Input::Play(t0, Intent::Learn(AbilitySlot(0))));
+        for _ in 0..4 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let t1 = radiant.frame().presented();
+        radiant.act(Input::Play(t1, Intent::Cast(AbilitySlot(0), Target::None)));
+        for _ in 0..45 {
+            Client::step(&mut radiant, &mut dire);
+        }
+    }
+    let replay_bytes = std::fs::read(&path).expect("read replay");
+    super::remove_if_exists(&path);
+
+    let (track, catalog, media, _, _) = local_call(actor, rate);
+    let routing = catalog.routing().clone();
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().expect("base clock");
+    let session =
+        Match::recording(replay_bytes, base, EnginePerspective::Spectator).expect("open recording");
+    let mut presenter = Presenter::new(session, base, [640, 360]);
+    presenter.mount_audio(routing, media, track);
+
+    // Step one frame so the replay epoch is established, then attach a reader and immediately
+    // pull 4 x 512 stereo frames (matching AudioWorklet's 4-slot startup prefetch) BEFORE
+    // pumping further audio.
+    let mut t = base.after(Duration::from_nanos(16_666_667)).unwrap();
+    presenter.step_headless(t).expect("initial epoch step");
+
+    let mut reader = presenter
+        .supervisor_mut()
+        .attach(SAMPLE_RATE, 2)
+        .expect("attach reader");
+    let mut block = vec![0.0_f32; 512 * 2];
+    for _ in 0..4 {
+        reader.fill(&mut block);
+    }
+
+    // Pumping frames must recover past the 2048-frame prefetch gap and deliver real PCM.
+    let mut peak = 0.0_f32;
+    for _ in 0..60 {
+        t = t.after(Duration::from_nanos(16_666_667)).unwrap();
+        presenter.step_headless(t).expect("step headless");
+        reader.fill(&mut block);
+        for &s in &block {
+            peak = peak.max(s.abs());
+        }
+    }
+
+    // Muting master volume (Settings Audio) must silence subsequent output cleanly.
+    presenter.set_audio_gains(AudioGains {
+        master: 0,
+        ..AudioGains::UNITY
+    });
+    for _ in 0..24 {
+        t = t.after(Duration::from_nanos(16_666_667)).unwrap();
+        presenter.step_headless(t).expect("step headless muted");
+        reader.fill(&mut block);
+    }
+    let muted_peak = block.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+
+    expect(
+        (peak > 1e-4, muted_peak < 1e-6),
+        Expected::contract(
+            "AudioStage lead buffer catches up past 4-slot AudioWorklet startup prefetch to deliver non-zero PCM and silences cleanly when master gain is muted",
+            (true, true),
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn hero_demo_shadow_fiend_cast_produces_live_pcm() {
+    use dotaoss_proto::HeroId;
+    use gemdota2_audio::SAMPLE_RATE;
+    use gemdota2_client::Modifiers;
+    use gemdota2_engine::api::{Clock, Duration};
+    use gemdota2_feed::Match;
+    use gemdota2_present::Presenter;
+    use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
+
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let mut clock = Clock::new(Manual::default());
+    let mut t = clock.now().expect("base");
+    let mut presenter = Presenter::new(Match::network(), t, [1280, 720]);
+    mount_pack_any(presenter.client_mut(), t, pack_dir).expect("mount pack");
+    presenter.hydrate_pack(t);
+    // Simulate spending 5 seconds on boot / Main Menu before launching Hero Demo; stale
+    // boot timestamps must never jump the audio horizon ahead of tick 0 and expire casts.
+    t = t.after(Duration::from_nanos(5_000_000_000)).unwrap();
+    presenter
+        .launch_demo(t, HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    presenter.hydrate_pack(t);
+    let mut reader = presenter
+        .supervisor_mut()
+        .attach(SAMPLE_RATE, 2)
+        .expect("attach");
+    let mut block = vec![0.0_f32; 512 * 2];
+    for _ in 0..4 {
+        reader.fill(&mut block);
+    }
+    let step_ns = Duration::from_nanos(16_666_667);
+    for _ in 0..10 {
+        t = t.after(step_ns).unwrap();
+        presenter.step_headless(t).expect("step");
+    }
+    // Establish a no-cast baseline window before learning/casting Shadowraze.
+    let mut frame_block = vec![0.0_f32; 800 * 2];
+    let mut baseline_peak = 0.0_f32;
+    for _ in 0..20 {
+        t = t.after(step_ns).unwrap();
+        presenter.step_headless(t).expect("baseline step");
+        reader.fill(&mut frame_block);
+        for &s in &frame_block {
+            baseline_peak = baseline_peak.max(s.abs());
+        }
+    }
+    let started_before_cast = presenter.audio_counts().started;
+    let stats = presenter.mount_stats();
+    let c_o = presenter
+        .on_key(t, "KeyO", Modifiers::default(), true, false)
+        .unwrap();
+    let _ = presenter
+        .on_key(t, "KeyO", Modifiers::default(), false, false)
+        .unwrap();
+    t = t.after(step_ns).unwrap();
+    presenter.step_headless(t).expect("step");
+    let c_q1 = presenter
+        .on_key(t, "KeyQ", Modifiers::default(), true, false)
+        .unwrap();
+    let _ = presenter
+        .on_key(t, "KeyQ", Modifiers::default(), false, false)
+        .unwrap();
+    for _ in 0..6 {
+        t = t.after(step_ns).unwrap();
+        presenter.step_headless(t).expect("step");
+    }
+    let c_q2 = presenter
+        .on_key(t, "KeyQ", Modifiers::default(), true, false)
+        .unwrap();
+    let _ = presenter
+        .on_key(t, "KeyQ", Modifiers::default(), false, false)
+        .unwrap();
+    // Pull 800 stereo frames per 16.667 ms step (exact 1.0x 48 kHz real-time playback rate).
+    let mut peak = 0.0_f32;
+    let mut saw_raze_cooldown = false;
+    for _ in 0..80 {
+        t = t.after(step_ns).unwrap();
+        presenter.step_headless(t).expect("step");
+        if presenter.client().world_view(t).is_some_and(|v| {
+            v.units.iter().any(|u| {
+                u.hero == Some(HeroId::SHADOW_FIEND)
+                    && u.abilities
+                        .first()
+                        .is_some_and(|a| a.cooldown_left.count() > 0)
+            })
+        }) {
+            saw_raze_cooldown = true;
+        }
+        reader.fill(&mut frame_block);
+        for &s in &frame_block {
+            peak = peak.max(s.abs());
+        }
+    }
+    expect(
+        (
+            stats.has_audio,
+            c_o && c_q1 && c_q2,
+            saw_raze_cooldown,
+            presenter.audio_counts().started > started_before_cast,
+            peak > baseline_peak.max(1e-4),
+        ),
+        Expected::contract(
+            "Hero Demo Shadow Fiend accepts learn+cast keys, puts Shadowraze on cooldown, starts new cast audio, and produces PCM peak strictly above no-cast baseline",
+            (true, true, true, true, true),
+        ),
+    );
+}

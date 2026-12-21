@@ -1,7 +1,8 @@
-// Four reusable transfers go directly between the producer worker and this node.
+// Eight reusable transfers go directly between the producer and this node (start playback
+// once 2 blocks are queued, ~23 ms at 44.1 kHz, with ~93 ms headroom against main-thread stalls).
 // An expired buffer is recycled. It must never play late after an underrun.
 const BLOCK = 512;
-const SLOTS = 4;
+const SLOTS = 8;
 
 class StereoOutput extends AudioWorkletProcessor {
     constructor() {
