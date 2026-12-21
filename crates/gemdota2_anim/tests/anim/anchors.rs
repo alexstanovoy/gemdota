@@ -1,13 +1,10 @@
-mod support;
-
+use crate::support::{Install, hero};
 use gemdota2_anim::*;
 use glam::{Mat4, Quat, Vec3};
 use heatel::{Resource, keyvalues::Kv, model::ModelRig};
-use support::{Install, hero};
 
 fn install() -> &'static Install {
-    static FILES: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
-    FILES.get_or_init(Install::open)
+    crate::shared_install()
 }
 fn graph(path: &str) -> SequenceGraph {
     let data = install().bytes(&format!("{path}_c"));

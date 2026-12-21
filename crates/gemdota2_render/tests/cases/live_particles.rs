@@ -1,11 +1,4 @@
-#![cfg(all(
-    feature = "deterministic-render",
-    feature = "snapshot",
-    not(target_arch = "wasm32")
-))]
-
-#[path = "support/gpu.rs"]
-mod gpu;
+use crate::gpu;
 use gemdota2_particles::{
     self as fx,
     bridge::{self, Decoded, Resources},
@@ -69,7 +62,7 @@ fn evaluated_spell_spans_survive_both_buffer_swaps_and_match_all_cpu_words() {
         variation: 0,
         held: true,
     };
-    let (device, queue) = pollster::block_on(gpu::device());
+    let (device, queue) = crate::shared_device();
     let mut evaluator = Evaluator::new(
         &device,
         &queue,
@@ -194,7 +187,7 @@ fn evaluated_spell_spans_survive_both_buffer_swaps_and_match_all_cpu_words() {
 
 #[test]
 fn sprite_shader_resolves_per_particle_sheet_sequences_in_one_draw() {
-    let (device, queue) = pollster::block_on(gpu::device());
+    let (device, queue) = crate::shared_device();
     let size = [64u32, 32u32];
     let config = gpu::config(size, Batching::Indirect);
     let output = gpu::output(&device, config);

@@ -1,6 +1,5 @@
-mod support;
+use crate::support::Install;
 use gemdota2_audio::{Catalog, Cooker, Routing};
-use support::Install;
 
 #[test]
 #[ignore = "requires the original build 6997 archives"]

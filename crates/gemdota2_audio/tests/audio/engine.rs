@@ -1,7 +1,6 @@
-mod support;
+use crate::support::Install;
 use gemdota2_audio::*;
 use std::sync::Arc;
-use support::Install;
 
 const ROOTS: [&str; 5] = [
     "Hero_Axe.Attack",

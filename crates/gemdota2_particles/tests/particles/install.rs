@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::install;
 use gemdota2_particles::bridge;
-use support::install;
 
 #[test]
 fn authored_trees_include_repeated_delayed_and_end_cap_declarations() {
@@ -25,7 +23,7 @@ fn authored_trees_include_repeated_delayed_and_end_cap_declarations() {
 }
 
 struct WithMissing<'a> {
-    archive: &'a support::Install,
+    archive: &'a crate::support::Install,
     unavailable: String,
     cycle: bool,
 }
@@ -829,8 +827,7 @@ fn hook_chain_remaps_observed_visibility_and_requires_a_disclosed_query() {
 }
 
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
-#[path = "support/device.rs"]
-mod device;
+use crate::device;
 
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 #[test]

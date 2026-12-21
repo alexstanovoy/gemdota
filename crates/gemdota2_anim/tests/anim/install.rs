@@ -1,12 +1,10 @@
 //! Expectations transcribed directly from the 7.42a build 6997 KV, ASEQ and ANIM tables.
-mod support;
 
+use crate::support::{Install, hero};
 use gemdota2_anim::*;
-use support::{Install, hero};
 
 fn install() -> &'static Install {
-    static INSTALL: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
-    INSTALL.get_or_init(Install::open)
+    crate::shared_install()
 }
 
 fn enabled_units(install: &Install) -> impl Iterator<Item = (heatel::keyvalues::Kv, String)> + '_ {

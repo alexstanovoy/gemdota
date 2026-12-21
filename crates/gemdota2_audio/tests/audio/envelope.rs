@@ -1,8 +1,7 @@
-mod support;
+use crate::support::Install;
 use gemdota2_audio::*;
 use heatel::{Budget, kv3::Value};
 use std::sync::Arc;
-use support::Install;
 
 #[test]
 #[ignore = "requires original build 6997 archives"]

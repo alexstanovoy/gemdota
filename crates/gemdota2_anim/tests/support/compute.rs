@@ -1,6 +1,26 @@
 //! Headless verification only. The product render lane owns device and buffer lifetime.
+use std::sync::OnceLock;
 use std::time::Duration;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
+
+fn shared_device() -> (wgpu::Device, wgpu::Queue) {
+    static GPU: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
+    GPU.get_or_init(|| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .unwrap();
+        eprintln!("adapter {}", adapter.get_info().name);
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        }))
+        .unwrap()
+    })
+    .clone()
+}
 
 pub struct Compute {
     device: wgpu::Device,
@@ -21,18 +41,7 @@ impl Compute {
         bytes: u64,
         pairs: u32,
     ) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .unwrap();
-        eprintln!("adapter {}", adapter.get_info().name);
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::TIMESTAMP_QUERY,
-            ..Default::default()
-        }))
-        .unwrap();
+        let (device, queue) = shared_device();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("animation"),
             source: wgpu::ShaderSource::Wgsl(shader.into()),

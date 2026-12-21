@@ -1,12 +1,9 @@
-#![cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
-#[path = "support/compute.rs"]
-mod compute;
-mod support;
+use crate::compute_support as compute;
+use crate::support::{Install, hero};
 use gemdota2_anim::{
     gpu::{Batch, Instance, Palette, PaletteBase},
     *,
 };
-use support::{Install, hero};
 
 fn load(install: &Install, name: &str) -> SequenceGraph {
     let file = install.hero(name);
@@ -43,9 +40,9 @@ fn start(anim: &mut Animator<'_>, slot: Slot, sequence: SequenceId, at: i64, age
 #[test]
 #[ignore = "headless Vulkan and the build 6997 install"]
 fn packed_temporal_palette_matches_analytic_pose_for_every_bone() {
-    let install = Install::open();
-    let pudge = load(&install, "pudge");
-    let axe = load(&install, "axe");
+    let install = crate::shared_install();
+    let pudge = load(install, "pudge");
+    let axe = load(install, "axe");
     let mut walk = Animator::new(&pudge);
     let mut pose = PoseInputs::new(&pudge);
     pose.set(pudge.parameter("turn").unwrap(), PoseValue(-20000))
@@ -147,7 +144,7 @@ fn packed_temporal_palette_matches_analytic_pose_for_every_bone() {
 fn uploaded_morphs_follow_the_axe_flex_stream_on_original_vertex_indices() {
     use face::{Channel, FacePose, FaceRig, Flex};
     use heatel::{Model, Resource, sound::token, texture::Texture};
-    let install = Install::open();
+    let install = crate::shared_install();
     let script = install.hero("axe");
     let name = hero(&script, "axe").get("Model").unwrap().as_str().unwrap();
     let bytes = install.bytes(&format!("{name}_c"));
@@ -223,9 +220,9 @@ fn uploaded_morphs_follow_the_axe_flex_stream_on_original_vertex_indices() {
 #[test]
 #[ignore = "headless Vulkan and the build 6997 install"]
 fn model_space_mask_and_nested_directional_blend_match_cpu_at_every_joint() {
-    let install = Install::open();
-    let blood = load(&install, "bloodseeker");
-    let nested = load(&install, "bristleback");
+    let install = crate::shared_install();
+    let blood = load(install, "bloodseeker");
+    let nested = load(install, "bristleback");
     let mut upper = Animator::new(&blood);
     let mut grid = Animator::new(&nested);
     let sequence = blood.sequence_named("cast_thirst").unwrap();
@@ -291,8 +288,8 @@ fn model_space_mask_and_nested_directional_blend_match_cpu_at_every_joint() {
 #[test]
 #[ignore = "headless Vulkan and the build 7029 install"]
 fn wide_skeleton_over_256_bones_matches_cpu_at_every_joint() {
-    let install = Install::open();
-    let bex = load(&install, "bex");
+    let install = crate::shared_install();
+    let bex = load(install, "bex");
     assert!(
         bex.bind_pose().len() > 256 && bex.bind_pose().len() <= gpu::MAX_BONES,
         "expected Bex wide skeleton > 256 and <= {}, got {}",

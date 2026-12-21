@@ -1,6 +1,5 @@
-mod support;
+use crate::support::Install;
 use gemdota2_audio::*;
-use support::Install;
 
 fn table() -> (Bindings, Cooker) {
     let src = Install::open();
@@ -260,7 +259,7 @@ fn phase_and_qualified_edges_resolve_stock_layers_without_installing_cosmetic_de
     let (map, cook) = table();
     let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
     let hooks = map.bind(&bank).unwrap();
-    for line in include_str!("../data/edges_6997.tsv")
+    for line in include_str!("../../data/edges_6997.tsv")
         .lines()
         .filter(|s| !s.starts_with('#'))
     {

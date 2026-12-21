@@ -1,6 +1,5 @@
+use crate::common::{ability_bar, stock_with};
 use gemdota2_ui::{Align, Flow, LayoutUnit as U, Length, Visibility};
-mod common;
-use common::{ability_bar, stock_with};
 use heatel::panorama::read_layout;
 
 #[test]

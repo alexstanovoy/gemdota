@@ -1,24 +1,30 @@
+use std::sync::OnceLock;
 use wgpu::{Device, Queue};
 
 pub fn device() -> (Device, Queue) {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            })
-            .await
-            .expect("headless adapter");
-        eprintln!("particle device {:?}", adapter.get_info());
-        adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-                ..Default::default()
-            })
-            .await
-            .expect("compute device")
+    static GPU: OnceLock<(Device, Queue)> = OnceLock::new();
+    GPU.get_or_init(|| {
+        pollster::block_on(async {
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                })
+                .await
+                .expect("headless adapter");
+            eprintln!("particle device {:?}", adapter.get_info());
+            adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                    ..Default::default()
+                })
+                .await
+                .expect("compute device")
+        })
     })
+    .clone()
 }
 
 pub fn read(device: &Device, queue: &Queue, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u8> {

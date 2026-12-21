@@ -1,7 +1,4 @@
-#![cfg(not(target_arch = "wasm32"))]
-
-#[path = "support/install.rs"]
-mod install;
+use crate::install_support as install;
 
 use heatel::texture::{PixelFormat, TextureContent};
 

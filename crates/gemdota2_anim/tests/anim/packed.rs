@@ -1,12 +1,11 @@
-mod support;
+use crate::support::hero;
 use gemdota2_anim::{
     gpu::{Batch, Error, Instance, Palette, PaletteBase},
     *,
 };
-use support::{Install, hero};
 
 fn installed(name: &str) -> SequenceGraph {
-    let install = Install::open();
+    let install = crate::shared_install();
     let file = install.hero(name);
     let path = hero(&file, name).get("Model").unwrap().as_str().unwrap();
     let bytes = install.bytes(&format!("{path}_c"));
@@ -110,7 +109,7 @@ fn time_uniform_refuses_unwrapped_age_overflow_and_accepts_a_suspended_cursor() 
 
 #[test]
 fn sequence_graph_read_lazy_is_bit_exact_with_eager_read() {
-    let install = Install::open();
+    let install = crate::shared_install();
     for (name, sequence) in [
         ("pudge", "pudge_walkN_anim"),
         ("axe", "idle"),

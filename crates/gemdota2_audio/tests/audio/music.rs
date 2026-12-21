@@ -1,7 +1,6 @@
-mod support;
+use crate::support::Install;
 use gemdota2_audio::*;
 use std::sync::Arc;
-use support::Install;
 
 fn bank(install: &Install) -> Arc<Catalog> {
     let mut read = |p: &str| install.read(p);

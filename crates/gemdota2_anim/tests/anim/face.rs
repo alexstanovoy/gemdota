@@ -1,23 +1,21 @@
 //! The audio boundary emits ordered controller tokens and signed millionths.
-mod support;
+use crate::support::{Install, hero};
 use gemdota2_anim::{
     PoseValue,
     face::{Channel, FacePose, FaceRig, Flex},
 };
 use heatel::{Resource, face::PhonemeTable, sound::token};
-use support::{Install, hero};
 
 fn fixture() -> (&'static Install, &'static FaceRig) {
-    static FIXTURE: std::sync::OnceLock<(Install, FaceRig)> = std::sync::OnceLock::new();
-    let (install, rig) = FIXTURE.get_or_init(|| {
-        let install = Install::open();
+    static RIG: std::sync::OnceLock<FaceRig> = std::sync::OnceLock::new();
+    let install = crate::shared_install();
+    let rig = RIG.get_or_init(|| {
         let script = install.hero("axe");
         let name = hero(&script, "axe").get("Model").unwrap().as_str().unwrap();
         let bytes = install.bytes(&format!("{name}_c"));
-        let rig = FaceRig::read(&Resource::parse(&bytes).unwrap())
+        FaceRig::read(&Resource::parse(&bytes).unwrap())
             .unwrap()
-            .unwrap();
-        (install, rig)
+            .unwrap()
     });
     (install, rig)
 }

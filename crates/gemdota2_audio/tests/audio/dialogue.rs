@@ -1,7 +1,6 @@
-mod support;
+use crate::support::Install;
 use gemdota2_audio::*;
 use std::sync::Arc;
-use support::Install;
 fn request(at: u64, n: u64) -> Request {
     Request {
         epoch: Epoch::default(),

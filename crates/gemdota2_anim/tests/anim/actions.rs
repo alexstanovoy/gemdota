@@ -1,11 +1,9 @@
-mod support;
+use crate::support::{Install, hero};
 use gemdota2_anim::*;
 use heatel::keyvalues::Kv;
-use support::{Install, hero};
 
 fn install() -> &'static Install {
-    static DATA: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
-    DATA.get_or_init(Install::open)
+    crate::shared_install()
 }
 
 fn graph(unit: &Kv) -> SequenceGraph {

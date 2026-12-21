@@ -1,7 +1,5 @@
-mod real;
-
+use crate::real::install;
 use gemdota2_ui::{DocumentId, Stock, UiTime, Viewport};
-use real::install;
 
 fn mount(id: u32) -> Stock<'static> {
     install().mount(

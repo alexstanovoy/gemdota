@@ -1,9 +1,5 @@
-#![cfg(all(feature = "snapshot", not(target_arch = "wasm32")))]
-
-#[path = "support/gpu.rs"]
-mod gpu;
-#[path = "support/stock.rs"]
-pub mod stock;
+use crate::gpu;
+use crate::stock_support as stock;
 
 use gemdota2_render::{Batching, GameTime, Renderer, Sample, snapshot::Snapshot};
 use stock::{Stock, publish, view};
@@ -73,7 +69,7 @@ fn capture(
 #[test]
 fn declared_lod_zero_poses_repeat_on_fresh_device_and_match_direct_draws() {
     let stock = Stock::load();
-    let (device, queue) = pollster::block_on(gpu::device());
+    let (device, queue) = crate::shared_device();
     let fixed = capture(&stock, &device, &queue, Batching::Indirect, false, true);
     let direct = capture(&stock, &device, &queue, Batching::Direct, false, false);
     assert!(direct == fixed, "direct vs indirect");
@@ -139,7 +135,7 @@ fn reference_vertex(v: &gemdota2_render::Vertex, palette: &[gemdota2_render::Bon
 fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
     use gemdota2_render::{InstanceId, ModelId};
     let stock = Stock::load();
-    let (device, queue) = pollster::block_on(gpu::device());
+    let (device, queue) = crate::shared_device();
     let config = gpu::config([95, 53], Batching::Indirect);
     let mut renderer = stock
         .scene(1, |scene| Renderer::new(&device, &queue, config, scene))
@@ -209,7 +205,7 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
             },
         )
         .unwrap();
-    let (device, queue) = pollster::block_on(gpu::device());
+    let (device, queue) = crate::shared_device();
     let stock = Stock::load();
     let config = gpu::config([320, 180], Batching::Indirect);
     let mut renderer = stock
