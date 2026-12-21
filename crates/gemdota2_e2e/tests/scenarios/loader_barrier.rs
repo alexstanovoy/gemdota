@@ -2573,6 +2573,12 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
         peak_bytes = peak_bytes.max(bytes);
         steady_bytes = bytes;
     }
+    let (repacks_before_late, repacked_bytes_before_late) = presenter
+        .client()
+        .session()
+        .app()
+        .assets()
+        .map_or((0, 0), |a| (a.repack_count(), a.repacked_bytes()));
 
     // 2. Advance playback past tick 105 (Lycan wolves + Beastmaster boar) and past the 1:00
     //    neutral spawn clock (~65 s total), collecting every spawned summon & neutral template.
@@ -2639,11 +2645,22 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
         }
     }
 
+    let (repacks_after_late, repacked_bytes_after_late) = presenter
+        .client()
+        .session()
+        .app()
+        .assets()
+        .map_or((0, 0), |a| (a.repack_count(), a.repacked_bytes()));
+    let late_repacks = repacks_after_late.saturating_sub(repacks_before_late);
+    let late_repacked_bytes = repacked_bytes_after_late.saturating_sub(repacked_bytes_before_late);
+
     let stats = presenter.mount_stats();
     let dropped_cpu_ram = peak_bytes > 0 && steady_bytes * 2 < peak_bytes;
+    let repacks_amortized = late_repacks <= 12 && late_repacked_bytes <= 64 << 20;
     expect(
         (
             dropped_cpu_ram,
+            repacks_amortized,
             !observed_wolves.is_empty(),
             !observed_boars.is_empty(),
             !observed_neutrals.is_empty(),
@@ -2654,8 +2671,9 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
             presenter.residency_failures(),
         ),
         Expected::contract(
-            "After >= 64 steady frames with >50% CPU RAM release, late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps all build rigs and GPU models with 0 rig errors and 0 residency failures",
+            "After >= 64 steady frames with >50% CPU RAM release, late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps all build rigs and GPU models with amortized repacking (<= 12 repacks, <= 64 MiB copied), 0 rig errors, and 0 residency failures",
             (
+                true,
                 true,
                 true,
                 true,
@@ -3068,6 +3086,12 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
         peak_bytes = peak_bytes.max(b);
         steady_bytes = b;
     }
+    let (repacks_before_frogs, repacked_bytes_before_frogs) = presenter
+        .client()
+        .session()
+        .app()
+        .assets()
+        .map_or((0, 0), |a| (a.repack_count(), a.repacked_bytes()));
 
     let mut observed: BTreeMap<String, UnitTemplateId> = BTreeMap::new();
     for _ in 0..140 {
@@ -3111,11 +3135,23 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
         }
     }
 
+    let (repacks_after_frogs, repacked_bytes_after_frogs) = presenter
+        .client()
+        .session()
+        .app()
+        .assets()
+        .map_or((0, 0), |a| (a.repack_count(), a.repacked_bytes()));
+    let frog_repacks = repacks_after_frogs.saturating_sub(repacks_before_frogs);
+    let frog_repacked_bytes =
+        repacked_bytes_after_frogs.saturating_sub(repacked_bytes_before_frogs);
+
     let stats = presenter.mount_stats();
     let dropped_cpu_ram = peak_bytes > 0 && steady_bytes * 2 < peak_bytes;
+    let frog_repacks_amortized = frog_repacks <= 6 && frog_repacked_bytes <= 32 << 20;
     expect(
         (
             dropped_cpu_ram,
+            frog_repacks_amortized,
             observed.len() >= 6,
             missing_rigs,
             missing_gpu,
@@ -3123,8 +3159,9 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
             presenter.residency_failures(),
         ),
         Expected::contract(
-            "After >= 64 steady frames with >50% CPU RAM drop, sequentially spawned froglet/grown/ancient frog neutral tiers sharing cubemaps all reuse GPU cubemaps and build GPU actor models with 0 rig errors and 0 residency failures",
+            "After >= 64 steady frames with >50% CPU RAM drop, sequentially spawned froglet/grown/ancient frog neutral tiers sharing cubemaps all reuse GPU cubemaps and build GPU actor models with amortized repacking (<= 6 repacks, <= 32 MiB copied), 0 rig errors, and 0 residency failures",
             (
+                true,
                 true,
                 true,
                 Vec::<String>::new(),

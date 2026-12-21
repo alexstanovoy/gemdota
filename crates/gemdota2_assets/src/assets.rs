@@ -142,6 +142,12 @@ enum Slot {
     Ready { bucket: usize, index: usize },
 }
 
+/// Minimum reclaimable bulk bytes inside one bucket before triggering an early arena repack.
+const REPACK_MIN_RECLAIMABLE_BYTES: usize = 4 << 20;
+/// Minimum reclaimable fraction (`1 / REPACK_MIN_FRACTION_DENOM` = 25%) of the bucket's current
+/// bulk arena before triggering an early repack (otherwise deferred until threshold or final flush).
+const REPACK_MIN_FRACTION_DENOM: usize = 4;
+
 enum BucketResidency {
     Pending,
     Ready {
@@ -149,6 +155,8 @@ enum BucketResidency {
         slots: Arc<[usize]>,
         meta_heap_bytes: usize,
         heap_bytes: usize,
+        bulk_arena_bytes: usize,
+        reclaimable_bytes: usize,
         blobs_released: bool,
         last_used: u64,
     },
@@ -165,6 +173,8 @@ pub struct Assets {
     buckets: Vec<BucketResidency>,
     slots: Vec<Slot>,
     census: Census,
+    repack_count: u64,
+    repacked_bytes: u64,
 }
 
 impl Assets {
@@ -194,6 +204,8 @@ impl Assets {
             buckets,
             slots,
             census,
+            repack_count: 0,
+            repacked_bytes: 0,
         }
     }
 
@@ -205,6 +217,18 @@ impl Assets {
     #[must_use]
     pub const fn census(&self) -> Census {
         self.census
+    }
+
+    /// Cumulative count of bulk-arena compaction repacks performed by `release_consumed_entries`.
+    #[must_use]
+    pub const fn repack_count(&self) -> u64 {
+        self.repack_count
+    }
+
+    /// Cumulative retained bulk bytes copied across all arena compaction repacks.
+    #[must_use]
+    pub const fn repacked_bytes(&self) -> u64 {
+        self.repacked_bytes
     }
 
     #[must_use]
@@ -293,6 +317,8 @@ impl Assets {
                 pages,
                 meta_heap_bytes,
                 heap_bytes,
+                bulk_arena_bytes,
+                reclaimable_bytes,
                 blobs_released,
                 ..
             }) = self.buckets.get_mut(b_idx)
@@ -308,16 +334,31 @@ impl Assets {
             if cleared == 0 {
                 continue;
             }
+            *blobs_released = true;
+            *reclaimable_bytes = reclaimable_bytes.saturating_add(cleared);
+            let all_gpu_released = !pages.iter().any(Page::has_unreleased_gpu_blob);
+            let worth_repacking = all_gpu_released
+                || *reclaimable_bytes >= REPACK_MIN_RECLAIMABLE_BYTES
+                || reclaimable_bytes.saturating_mul(REPACK_MIN_FRACTION_DENOM)
+                    >= *bulk_arena_bytes;
+            if !worth_repacking {
+                continue;
+            }
             let mut retained = Vec::new();
             for page in pages.iter_mut() {
                 page.collect_retained_bulk(&mut retained);
             }
             let retained_bulk_bytes = repack_bulk_bytes(&mut retained);
+            self.repack_count = self.repack_count.saturating_add(1);
+            self.repacked_bytes = self
+                .repacked_bytes
+                .saturating_add(retained_bulk_bytes as u64);
+            *bulk_arena_bytes = retained_bulk_bytes;
+            *reclaimable_bytes = 0;
             let new_heap = meta_heap_bytes.saturating_add(retained_bulk_bytes);
             let old_heap = *heap_bytes;
             let freed = old_heap.saturating_sub(new_heap) as u64;
             *heap_bytes = new_heap;
-            *blobs_released = true;
             self.census.resident_bytes = self.census.resident_bytes.saturating_sub(freed);
             total_freed = total_freed.saturating_add(freed);
             touched.push(BucketId(b_idx as u16));
@@ -491,11 +532,16 @@ impl Assets {
                 }
             }
         }
+        let bulk_arena_bytes = completion
+            .heap_bytes
+            .saturating_sub(completion.meta_heap_bytes);
         *bucket_state = BucketResidency::Ready {
             pages,
             slots,
             meta_heap_bytes: completion.meta_heap_bytes,
             heap_bytes: completion.heap_bytes,
+            bulk_arena_bytes,
+            reclaimable_bytes: 0,
             blobs_released: false,
             last_used: self.access_clock,
         };

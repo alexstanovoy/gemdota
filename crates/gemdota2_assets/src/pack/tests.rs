@@ -1564,3 +1564,145 @@ fn release_blobs_drops_80pct_cpu_ram_and_lru_eviction_rehydrates_cleanly() {
     };
     assert_eq!(t_b.gpu_bytes(), 128 * 128 * 16);
 }
+
+#[test]
+fn release_consumed_entries_amortizes_small_releases_until_threshold_or_final_flush() {
+    use crate::{
+        BucketRole, BucketSpec, Codec, Link, PartitionLayout, SourceModel, SourceSound, Texture,
+        texture::{Format, Packing, TextureParts},
+    };
+
+    // Single bucket with ~20 MiB total bulk arena:
+    // - 5 small 512 KiB SourceModels (< 25% and < 4 MiB individually)
+    // - 1 large 4 MiB texture (triggers >= 4 MiB threshold)
+    // - 1 large 14 MiB remaining SourceModel (stays unconsumed until final flush)
+    // - 1 tiny 1 KiB retained SourceSound (non-GPU payload)
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    let mut small_sms = Vec::new();
+    for i in 0..5u8 {
+        let link = Link::<SourceModel>::from_digest([0x10 + i; 16]);
+        writer
+            .insert(
+                link,
+                &SourceModel {
+                    bytes: vec![0x20 + i; 512 * 1024].into(),
+                },
+            )
+            .unwrap();
+        small_sms.push(link);
+    }
+    let big_tex = Link::<Texture>::from_digest([0x80; 16]);
+    // 2048x2048 BC3 = 4 MiB
+    writer
+        .insert(
+            big_tex,
+            &Texture::new(TextureParts {
+                format: Format::Bc3,
+                packing: Packing::Plain,
+                srgb: true,
+                extent: [2048, 2048],
+                display: [2048, 2048],
+                layers: 1,
+                cube: false,
+                volume: false,
+                levels: vec![vec![0xAB; 512 * 512 * 16]],
+                sequences: Vec::new(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let tail_sm = Link::<SourceModel>::from_digest([0x90; 16]);
+    writer
+        .insert(
+            tail_sm,
+            &SourceModel {
+                bytes: vec![0xCD; 14 * 1024 * 1024].into(),
+            },
+        )
+        .unwrap();
+    let snd = Link::<SourceSound>::from_digest([0xA0; 16]);
+    writer
+        .insert(
+            snd,
+            &SourceSound {
+                bytes: vec![0x55; 1024].into(),
+            },
+        )
+        .unwrap();
+
+    let mut primary = Vec::new();
+    primary.extend(small_sms.iter().map(|l| l.id()));
+    primary.push(big_tex.id());
+    primary.push(tail_sm.id());
+    primary.push(snd.id());
+    let layout = PartitionLayout {
+        boot_descriptor: None,
+        match_descriptor: None,
+        buckets: vec![BucketSpec {
+            name: "neutrals".into(),
+            role: BucketRole::UnitsNeutrals,
+            primary,
+            extra: Vec::new(),
+            deps: Vec::new(),
+        }],
+        plans: Vec::new(),
+        maps: Vec::new(),
+        heroes: Vec::new(),
+        units: Vec::new(),
+        scenes: Vec::new(),
+        ui_particles: Vec::new(),
+    };
+    let encoded = writer
+        .finish_partitioned(layout, |raw| {
+            Ok((Codec::Lz4, lz4_flex::block::compress(raw)))
+        })
+        .unwrap();
+    let pack =
+        Pack::open_manifest(&encoded.manifest, Some(encoded.root_b3), Some(identity())).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let req = pack.requests(assets.epoch()).next().unwrap();
+    let comp = pack.decode(req, &encoded.bundles[0].bytes).unwrap();
+    assets.publish(comp).unwrap();
+
+    let before_bytes = assets.census().resident_bytes;
+
+    // 1. Releasing 5 small 512 KiB entries one by one (2.5 MiB total < 4 MiB and < 25% of 20.5 MiB)
+    //    must clear each blob and mark the bucket released WITHOUT doing 5 wasteful 18-20 MiB copies!
+    for &link in &small_sms {
+        let slot = pack.lookup(link.id()).unwrap();
+        let (freed, touched) = assets.release_consumed_entries(&pack, &[slot]);
+        assert_eq!(freed, 0, "sub-threshold release must defer arena repack");
+        assert!(touched.is_empty());
+        assert_eq!(assets.repack_count(), 0);
+        assert_eq!(assets.repacked_bytes(), 0);
+        assert!(assets.is_bucket_blob_released(BucketId(0)));
+        let AssetState::Ready(sm) = assets.get(pack.key(link).unwrap()) else {
+            panic!("small SourceModel must stay Ready");
+        };
+        assert!(sm.is_blob_released());
+    }
+
+    // 2. Releasing the 4 MiB texture crosses >= 4 MiB (6.5 MiB reclaimable) -> triggers 1 repack!
+    let slot_big_tex = pack.lookup(big_tex.id()).unwrap();
+    let (freed_mid, touched_mid) = assets.release_consumed_entries(&pack, &[slot_big_tex]);
+    assert!(freed_mid >= 6 * 1024 * 1024);
+    assert_eq!(touched_mid, vec![BucketId(0)]);
+    assert_eq!(assets.repack_count(), 1);
+    let AssetState::Ready(tail) = assets.get(pack.key(tail_sm).unwrap()) else {
+        panic!("unconsumed tail SourceModel must stay intact after repack");
+    };
+    assert_eq!(tail.bytes.len(), 14 * 1024 * 1024);
+
+    // 3. Releasing the final GPU/rig entry (`tail_sm`) triggers final-flush compaction,
+    //    leaving only the 1 KiB retained sound!
+    let slot_tail = pack.lookup(tail_sm.id()).unwrap();
+    let (freed_end, touched_end) = assets.release_consumed_entries(&pack, &[slot_tail]);
+    assert!(freed_end >= 13 * 1024 * 1024);
+    assert_eq!(touched_end, vec![BucketId(0)]);
+    assert_eq!(assets.repack_count(), 2);
+    assert!(assets.census().resident_bytes * 10 < before_bytes);
+    let AssetState::Ready(s) = assets.get(pack.key(snd).unwrap()) else {
+        panic!("retained sound must survive final compaction");
+    };
+    assert_eq!(s.bytes.as_slice(), &[0x55; 1024]);
+}
