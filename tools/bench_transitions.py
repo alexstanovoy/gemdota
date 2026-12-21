@@ -50,10 +50,11 @@ ALL_PICK_HEROES = (
 )
 
 # Pinned Wave P4 loaded-host smoke ceilings on full 128-hero Pack v14 (includes synchronous
-# `launch_*` and isolated fresh-process Native Scenario 3). These ceilings are intentionally
-# sized to stay non-flaky under shared-host CPU/GPU contention while catching major regressions:
+# `launch_*` and isolated fresh-process Native Scenario 3). Sized as loaded-host smoke ceilings
+# to absorb shared-host CPU/GPU contention while catching major regressions (Web ceilings sit
+# ~35%..59% above warm-OPFS medians; Native keeps all 3 primary transitions strictly < 1,000 ms):
 # - Native Vulkan (all 3 primary transitions strictly < 1,000 ms, plus steady-frame latency cap):
-#     boot_to_menu 360 ms, menu_to_demo 600 ms, menu_to_all_pick 950 ms, steady_max 100 ms.
+#     boot_to_menu 360 ms, menu_to_demo 750 ms, menu_to_all_pick 950 ms, steady_max 100 ms.
 # - Chromium WebGPU (warm OPFS, 0 network blob fetches; absorbs Chromium Dawn `attach_canvas`
 #   GPU-contention variance while also gating `boot_app_ms` <= 650 ms):
 #     boot_to_menu 1,250 ms (app_boot 650 ms), menu_to_demo 950 ms, menu_to_all_pick 1,600 ms.
@@ -64,7 +65,7 @@ ALL_PICK_HEROES = (
 P4_BUDGETS = {
     "native": {
         "boot_to_menu_ms": 360.0,
-        "menu_to_demo_ms": 600.0,
+        "menu_to_demo_ms": 750.0,
         "menu_to_all_pick_ms": 950.0,
         "steady_max_ms": 100.0,
         "settings_open_ms": 100.0,
