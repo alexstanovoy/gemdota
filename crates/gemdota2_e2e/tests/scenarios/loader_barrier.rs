@@ -2444,7 +2444,7 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
         let path =
             std::env::temp_dir().join(format!("gemdota2_p4_late_spawn_{}.drp", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        super::remove_if_exists(&path);
         {
             let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
             let [mut radiant, mut dire] = server.playing([HeroId::LYCAN, HeroId::BEASTMASTER]);

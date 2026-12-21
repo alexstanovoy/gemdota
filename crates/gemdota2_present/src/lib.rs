@@ -133,6 +133,18 @@ struct GpuTarget {
     batching: Batching,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BlobReleaseWatermark {
+    world_admitted: bool,
+    resident_pages: usize,
+    particle_pages: usize,
+    uploaded_overlays: usize,
+    actor_models: usize,
+    cached_graphs: usize,
+    pending_match_overlays: usize,
+    ready_match_buckets: usize,
+}
+
 pub(crate) struct GpuScene {
     epoch: u64,
     last_sequence: Option<u64>,
@@ -170,7 +182,7 @@ pub(crate) struct GpuScene {
     uploaded_overlay_slots: BTreeSet<usize>,
     material_texture_slots: Option<([u8; 32], BTreeSet<usize>)>,
     released_consumed_slots: BTreeSet<usize>,
-    last_release_watermark: Option<(bool, usize, usize, usize, usize, usize, usize, usize)>,
+    last_release_watermark: Option<BlobReleaseWatermark>,
     #[cfg(feature = "snapshot")]
     signature: Option<capture::SceneSignature>,
     #[cfg(feature = "snapshot")]
@@ -2215,16 +2227,16 @@ impl Presenter {
                     (is_release_role(spec.role) && assets.is_bucket_ready(bid)).then_some(bid)
                 })
                 .collect();
-            let watermark = (
-                scene.world_admitted,
-                scene.renderer.resident_page_count(),
-                scene.particle_pages.len(),
-                scene.uploaded_overlay_slots.len(),
-                scene.actor_models.len(),
-                self.client.cached_sequence_graph_count(),
+            let watermark = BlobReleaseWatermark {
+                world_admitted: scene.world_admitted,
+                resident_pages: scene.renderer.resident_page_count(),
+                particle_pages: scene.particle_pages.len(),
+                uploaded_overlays: scene.uploaded_overlay_slots.len(),
+                actor_models: scene.actor_models.len(),
+                cached_graphs: self.client.cached_sequence_graph_count(),
                 pending_match_overlays,
-                ready_match_buckets.len(),
-            );
+                ready_match_buckets: ready_match_buckets.len(),
+            };
             if scene.last_release_watermark == Some(watermark) {
                 return;
             }
