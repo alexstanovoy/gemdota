@@ -148,7 +148,7 @@ fn shared_cook_inputs() -> &'static (Install, Catalog, Cosmetics) {
     })
 }
 
-const MAX_ACTOR_PACK_CACHE: usize = 32;
+const MAX_ACTOR_PACK_CACHE: usize = 12;
 
 struct CachedActorPack {
     pack: ActorPack,

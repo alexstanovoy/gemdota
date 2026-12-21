@@ -18,11 +18,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const MAX_CACHED_PACKS: usize = 8;
-const MAX_CACHED_PACK_BYTES: usize = 4 << 30;
-const MAX_DECODE_WORKERS: usize = 12;
-const MAX_PREP_WORKERS: usize = 12;
-const PREP_CHUNK_SIZE: usize = 12;
+const MAX_CACHED_PACKS: usize = 6;
+const MAX_CACHED_PACK_BYTES: usize = 2560 << 20;
+const MAX_DECODE_WORKERS: usize = 10;
+const MAX_PREP_WORKERS: usize = 8;
+const PREP_CHUNK_SIZE: usize = 8;
 
 struct LoadedPack {
     current_hash: [u8; 32],

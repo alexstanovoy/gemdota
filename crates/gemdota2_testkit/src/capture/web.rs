@@ -130,7 +130,7 @@ try {
     await init();
     const runner = await WebCaptureRunner.init();
     await fetch("/adapter", { method: "POST", body: runner.adapter_info() });
-    const workerCount = Math.min(8, Math.max(1, navigator.hardwareConcurrency || 4));
+    const workerCount = Math.min(4, Math.max(1, navigator.hardwareConcurrency || 4));
     const workers = Array.from(
         { length: workerCount },
         () => new Worker("/pack_worker.js", { type: "module" }),

@@ -115,11 +115,11 @@ mod scenarios {
         }
     }
 
-    /// Cap concurrent heavy Vulkan GPU E2E tests to 4 to keep VRAM bounded while pure-CPU
-    /// scenarios run freely across all host cores.
+    /// Cap concurrent heavy Vulkan GPU E2E tests to 3 to keep peak VRAM and RSS bounded
+    /// while pure-CPU scenarios run freely across all host cores.
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn gpu_permit() -> Permit {
-        static GPU_SEM: Semaphore = Semaphore::new(4);
+        static GPU_SEM: Semaphore = Semaphore::new(3);
         GPU_SEM.acquire()
     }
 
