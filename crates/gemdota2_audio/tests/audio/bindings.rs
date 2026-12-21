@@ -3,16 +3,16 @@ use gemdota2_audio::*;
 use std::sync::Arc;
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires original build 7029 archives"]
 fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
     let install = Install::open();
     let mut read = |p: &str| install.read(p);
     let (mut cook, mut map) = (Cooker::default(), Bindings::read(&mut read).unwrap());
     let stats = map.inventory();
-    assert_eq!(stats.heroes, 127);
+    assert_eq!(stats.heroes, 128);
     assert_eq!(stats.items, 566);
-    assert_eq!(stats.hero_abilities, 1310);
-    assert_eq!(stats.authored_abilities, 543);
+    assert_eq!(stats.hero_abilities, 1323);
+    assert_eq!(stats.authored_abilities, 545);
     assert_eq!(stats.authored_items, 2);
     cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
         .unwrap();
@@ -22,9 +22,9 @@ fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
         cook.graph.event_names().len(),
         cook.graph.stack_names().len()
     );
-    assert_eq!(stats.units, 356);
+    assert_eq!(stats.units, 359);
     assert_eq!(stats.shared_abilities, 675);
-    assert_eq!(map.definitions(Definition::Ability).count(), 1310);
+    assert_eq!(map.definitions(Definition::Ability).count(), 1323);
     assert_eq!(map.definitions(Definition::Item).count(), 566);
     for kind in [
         Definition::Hero,

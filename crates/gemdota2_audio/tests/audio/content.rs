@@ -8,7 +8,7 @@ use heatel::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires original build 7029 archives"]
 fn full_archive_census_preserves_authored_markers_and_panorama_bindings() {
     let src = DirSource::new(std::env::var("DOTA_DIR").unwrap());
     let vpk = Vpk::open(&src, "pak01_dir.vpk").unwrap();
@@ -36,8 +36,8 @@ fn full_archive_census_preserves_authored_markers_and_panorama_bindings() {
             files += 1;
         }
     }
-    assert_eq!(seen, [1884, 1917]);
-    assert_eq!((files, graph.event_names().len()), (946, 105628));
+    assert_eq!(seen, [1908, 1944]);
+    assert_eq!((files, graph.event_names().len()), (955, 111202));
     let names: BTreeSet<_> = graph.event_names().map(str::to_ascii_lowercase).collect();
     let mut resolved = BTreeSet::new();
     let mut unresolved = BTreeSet::new();
@@ -77,13 +77,13 @@ fn full_archive_census_preserves_authored_markers_and_panorama_bindings() {
             table.animation(m);
         }
     }
-    assert_eq!(markers["AE_CL_PLAYSOUND"], 6614);
-    assert_eq!(markers["AE_CL_SPEECH"], 448);
-    assert_eq!(markers["AE_DOTA_PLAY_SOUND_ATTACK"], 188);
+    assert_eq!(markers["AE_CL_PLAYSOUND"], 6633);
+    assert_eq!(markers["AE_CL_SPEECH"], 449);
+    assert_eq!(markers["AE_DOTA_PLAY_SOUND_ATTACK"], 189);
     assert_eq!(markers["AE_CL_STOPSOUND"], 74);
     assert_eq!(markers["AE_CL_PLAYSOUND_POSITION"], 30);
     assert_eq!(markers["AE_DOTA_PLAY_SOUND_ATTACK_BACKSTAB"], 5);
-    assert_eq!(resolved.len(), 323);
+    assert_eq!(resolved.len(), 326);
     let mut cooker = Cooker::default();
     cooker.graph = graph;
     table.resolve(&cooker);
