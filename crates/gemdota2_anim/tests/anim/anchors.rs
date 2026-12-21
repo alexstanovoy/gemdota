@@ -1,11 +1,8 @@
-use crate::support::{Install, hero};
+use crate::shared_install as install;
+use crate::support::hero;
 use gemdota2_anim::*;
 use glam::{Mat4, Quat, Vec3};
 use heatel::{Resource, keyvalues::Kv, model::ModelRig};
-
-fn install() -> &'static Install {
-    crate::shared_install()
-}
 fn graph(path: &str) -> SequenceGraph {
     let data = install().bytes(&format!("{path}_c"));
     SequenceGraph::read(&Resource::parse(&data).unwrap()).unwrap_or_else(|e| panic!("{path}: {e}"))

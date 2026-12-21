@@ -1,7 +1,30 @@
 //! Headless verification only. The product render lane owns device and buffer lifetime.
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
+
+struct GpuPermit {
+    state: &'static (Mutex<usize>, Condvar),
+}
+
+impl Drop for GpuPermit {
+    fn drop(&mut self) {
+        let mut avail = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        *avail += 1;
+        self.state.1.notify_one();
+    }
+}
+
+fn gpu_permit() -> GpuPermit {
+    static GPU_SEM: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    let sem = GPU_SEM.get_or_init(|| (Mutex::new(2), Condvar::new()));
+    let mut avail = sem.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *avail == 0 {
+        avail = sem.1.wait(avail).unwrap_or_else(|e| e.into_inner());
+    }
+    *avail -= 1;
+    GpuPermit { state: sem }
+}
 
 fn shared_device() -> (wgpu::Device, wgpu::Queue) {
     static GPU: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
@@ -23,6 +46,7 @@ fn shared_device() -> (wgpu::Device, wgpu::Queue) {
 }
 
 pub struct Compute {
+    _permit: GpuPermit,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
@@ -41,6 +65,7 @@ impl Compute {
         bytes: u64,
         pairs: u32,
     ) -> Self {
+        let _permit = gpu_permit();
         let (device, queue) = shared_device();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("animation"),
@@ -101,6 +126,7 @@ impl Compute {
             count: pairs * 2,
         });
         Self {
+            _permit,
             device,
             queue,
             pipeline,

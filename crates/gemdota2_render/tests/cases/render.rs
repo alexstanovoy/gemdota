@@ -2,7 +2,7 @@ use crate::gpu;
 
 use gemdota2_render::*;
 
-fn device_and_queue() -> (wgpu::Device, wgpu::Queue) {
+fn device_and_queue() -> (crate::GpuPermit, wgpu::Device, wgpu::Queue) {
     crate::shared_device()
 }
 
@@ -101,7 +101,7 @@ fn apply(renderer: &mut Renderer, sequence: u64, changes: &[Delta<'_>]) -> Resul
 
 #[test]
 fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([17, 9], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -218,7 +218,7 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
 
 #[test]
 fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 4], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -416,7 +416,7 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
         fog_size: [1, 1],
         overlay: None,
     };
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([3, 3], Batching::Indirect);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let output = gpu::output(&device, config);
@@ -517,7 +517,7 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
 
 #[test]
 fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([3, 3], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -615,7 +615,7 @@ fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
 
 #[test]
 fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([3, 3], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -705,7 +705,7 @@ fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
         Tier::choose(F::TEXTURE_COMPRESSION_ETC2 | F::TEXTURE_COMPRESSION_ASTC),
         Ok(Tier::Astc)
     );
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([4, 4], Batching::Direct);
     let epoch = Epoch::new(10);
     let empty = Scene {
@@ -786,7 +786,7 @@ fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
 
 #[test]
 fn descending_positions_round_down_in_the_published_bracket() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([1, 1], Batching::Indirect);
     let page = white();
     let mat = unlit(0);
@@ -846,7 +846,7 @@ fn descending_positions_round_down_in_the_published_bracket() {
 
 #[test]
 fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([4, 2], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -919,7 +919,7 @@ fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
 fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
     use bytemuck::Zeroable;
     use gemdota2_render::particles::{Particle, SpriteDraw};
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1108,7 +1108,7 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
     );
     assert_eq!(materials[1].water.unwrap().normal_scale, 500.);
     assert_eq!(materials[2].exponent, 20.);
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([32, 32], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1159,7 +1159,7 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
 
 #[test]
 fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([4, 2], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1255,7 +1255,7 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
 
 #[test]
 fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 8], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1350,7 +1350,7 @@ fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
 fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurately() {
     use gemdota2_render::{Gradient, GradientStop, OpacityMask, RadialClip};
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1490,7 +1490,7 @@ fn particle_pipelines_compiled_once() {
     use bytemuck::Zeroable;
     use gemdota2_render::particles::{Particle, SpriteDraw};
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1606,7 +1606,7 @@ fn particle_pipelines_compiled_once() {
 
 #[test]
 fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1738,7 +1738,7 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
 
 #[test]
 fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([4, 4], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -1898,7 +1898,7 @@ fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
 
 #[test]
 fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 4], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -2133,7 +2133,7 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
 
 #[test]
 fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([4, 4], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -2404,7 +2404,7 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
 
 #[test]
 fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_mask() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([4, 4], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -2644,7 +2644,7 @@ fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_ma
 
 #[test]
 fn shadow_9tap_gaussian_pcf_produces_multi_level_penumbra() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let mut config = gpu::config([32, 8], Batching::Direct);
     // Low-res shadow map (16x16) ensures 9-tap Gaussian PCF spans multiple output columns cleanly.
     config.shadow_size = 16;
@@ -2764,7 +2764,7 @@ fn shadow_9tap_gaussian_pcf_produces_multi_level_penumbra() {
 
 #[test]
 fn fow_5tap_soft_filter_and_luma_power_transfer_reduce_chroma_and_smooth_boundary() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([32, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -2968,7 +2968,7 @@ fn global_lit_additive_and_forward_translucent_honor_allow_lighting_and_opacity_
 fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alpha_cleanly() {
     use gemdota2_draw::{ParticleRow, SCENE_PANEL_ATLAS_SIZE, SpriteDraw};
     use gemdota2_render::{OffscreenParticleBatch, OffscreenParticleScene};
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -3158,7 +3158,7 @@ fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alp
 
 #[test]
 fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -3397,7 +3397,7 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
         OffscreenPlan, OffscreenScenePanel, Overlay, OverlayPageId, Quad, QuadIndex,
     };
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let size = [32, 32];
     let config = gpu::config(size, Batching::Direct);
     let output = gpu::output(&device, config);
@@ -3549,7 +3549,7 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
     use gemdota2_render::particles::{Particle, SpriteDraw};
     use glam::Vec3;
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let size = [64, 64];
     let config = gpu::config(size, Batching::Direct);
     let output = gpu::output(&device, config);
@@ -3766,7 +3766,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         }
     }
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let rd = RenderDevice::new(device.clone(), queue.clone());
     assert_eq!(rd.particle_eval_pipeline_compiles(), 0);
 
@@ -4011,7 +4011,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
 fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplication() {
     use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let size = [32, 32];
     let config = gpu::config(size, Batching::Direct);
     let output = gpu::output(&device, config);
@@ -4166,7 +4166,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
 fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
     use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let size = [32, 32];
     let config = gpu::config(size, Batching::Direct);
     let output = gpu::output(&device, config);
@@ -4454,7 +4454,7 @@ fn uv_vertex(x: i32, y: i32, uv: [f32; 2]) -> Vertex {
 
 #[test]
 fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -4541,7 +4541,7 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
 
 #[test]
 fn night_height_fog_uses_exclusion_circle_and_patterned_mist() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([32, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -4671,7 +4671,7 @@ fn night_height_fog_uses_exclusion_circle_and_patterned_mist() {
 
 #[test]
 fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -4778,7 +4778,7 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
 
 #[test]
 fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let mut config = gpu::config([32, 32], Batching::Direct);
     config.max_bytes = 512 << 20;
     let output = gpu::output(&device, config);
@@ -5064,7 +5064,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
 fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint_leak() {
     use glam::Vec3;
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let mut config = gpu::config([32, 32], Batching::Direct);
     config.max_bytes = 512 << 20;
     let output = gpu::output(&device, config);
@@ -5242,7 +5242,7 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
 fn water_fresnel_force_fog_unshadowed_glint_and_distortion_signs_match_7029() {
     use glam::Vec3;
 
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -5691,7 +5691,7 @@ fn water_fresnel_force_fog_unshadowed_glint_and_distortion_signs_match_7029() {
 #[test]
 fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
     use glam::Vec3;
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -5897,7 +5897,7 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
 #[test]
 fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministically() {
     use glam::Vec3;
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([32, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -6062,7 +6062,7 @@ fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministicall
 #[test]
 fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match_7029() {
     use glam::Vec3;
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -6336,7 +6336,7 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
 #[test]
 fn specular_independence_zero_vs_one_matches_7029() {
     use glam::Vec3;
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -6445,7 +6445,7 @@ fn specular_independence_zero_vs_one_matches_7029() {
 #[test]
 fn map_without_water_runs_zero_water_or_reflection_passes() {
     use glam::Vec3;
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([16, 16], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
@@ -6562,7 +6562,7 @@ fn map_without_water_runs_zero_water_or_reflection_passes() {
 
 #[test]
 fn bloom_and_reflection_targets_resize_cleanly_at_1080p_and_4k() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let mut config = gpu::config([32, 32], Batching::Direct);
     config.max_bytes = 512 << 20;
     let pages = [
@@ -6635,7 +6635,7 @@ fn bloom_and_reflection_targets_resize_cleanly_at_1080p_and_4k() {
 
 #[test]
 fn set_point_lights_rejects_above_64_with_draw_budget() {
-    let (device, queue) = device_and_queue();
+    let (_gpu, device, queue) = device_and_queue();
     let config = gpu::config([8, 8], Batching::Direct);
     let mut renderer =
         Renderer::new(&device, &queue, config, &simple_scene(&[], &[], &[])).unwrap();

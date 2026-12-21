@@ -1,10 +1,7 @@
-use crate::support::{Install, hero};
+use crate::shared_install as install;
+use crate::support::hero;
 use gemdota2_anim::*;
 use heatel::keyvalues::Kv;
-
-fn install() -> &'static Install {
-    crate::shared_install()
-}
 
 fn graph(unit: &Kv) -> SequenceGraph {
     let path = unit.get("Model").unwrap().as_str().unwrap();

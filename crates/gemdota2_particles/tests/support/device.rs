@@ -1,3 +1,8 @@
+//! Shared headless Vulkan compute device helper for particle verification.
+//!
+//! Included via `#[path]` by both `gemdota2_particles/tests/particles.rs` and
+//! `gemdota2_e2e/tests/scenarios/effects.rs`; each crate instantiates its own
+//! process-local `OnceLock` device and enforces its own GPU concurrency permit.
 use std::sync::OnceLock;
 use wgpu::{Device, Queue};
 

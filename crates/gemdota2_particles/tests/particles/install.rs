@@ -832,6 +832,7 @@ use crate::device;
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 #[test]
 fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
+    let _gpu = crate::gpu_permit();
     use gemdota2_particles::gpu::{
         self,
         compute::{Evaluator, Launch},
@@ -1018,6 +1019,7 @@ fn splash_has_two_births_per_retired_parent_in_stable_order() {
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 #[test]
 fn profile_markers_are_ordered_and_a_refusal_cannot_emit_a_partial_phase() {
+    let _gpu = crate::gpu_permit();
     use gemdota2_particles::gpu::compute::{Error, Evaluator, Launch, Phase};
     let archive = install();
     let (device, queue) = device::device();
