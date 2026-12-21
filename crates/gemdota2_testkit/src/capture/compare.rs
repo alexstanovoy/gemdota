@@ -405,14 +405,37 @@ pub fn write_diff_png(
 }
 
 fn compute_pixel_metrics(left: &FrameCapture, right: &FrameCapture) -> PixelMetrics {
-    let w = left.image.width as usize;
-    let h = left.image.height as usize;
+    if left.image.width != right.image.width || left.image.height != right.image.height {
+        let total_pixels = (left.image.width as usize) * (left.image.height as usize);
+        return PixelMetrics {
+            total_pixels,
+            equal_pixels: 0,
+            equal_ratio: 0.0,
+            max_channel_diff: 255,
+            mean_abs_diff: 255.0,
+            ssim: 0.0,
+            delta_e2000_mean: 100.0,
+            delta_e2000_p95: 100.0,
+        };
+    }
+    compute_pixel_metrics_rgba(
+        &left.rgba8,
+        &right.rgba8,
+        left.image.width as usize,
+        left.image.height as usize,
+    )
+}
+
+fn compute_pixel_metrics_rgba(
+    left_rgba: &[u8],
+    right_rgba: &[u8],
+    w: usize,
+    h: usize,
+) -> PixelMetrics {
     let total_pixels = w * h;
     if total_pixels == 0
-        || left.image.width != right.image.width
-        || left.image.height != right.image.height
-        || left.rgba8.len() != total_pixels * 4
-        || right.rgba8.len() != total_pixels * 4
+        || left_rgba.len() != total_pixels * 4
+        || right_rgba.len() != total_pixels * 4
     {
         return PixelMetrics {
             total_pixels,
@@ -426,7 +449,7 @@ fn compute_pixel_metrics(left: &FrameCapture, right: &FrameCapture) -> PixelMetr
         };
     }
 
-    if left.rgba8 == right.rgba8 {
+    if left_rgba == right_rgba {
         return PixelMetrics {
             total_pixels,
             equal_pixels: total_pixels,
@@ -445,12 +468,11 @@ fn compute_pixel_metrics(left: &FrameCapture, right: &FrameCapture) -> PixelMetr
     let mut nonzero_des = Vec::new();
     let mut delta_e_sum = 0.0_f64;
 
-    for (a, b) in left
-        .rgba8
+    for (a, b) in left_rgba
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(right.rgba8.as_chunks::<4>().0)
+        .zip(right_rgba.as_chunks::<4>().0)
     {
         let dr = a[0].abs_diff(b[0]);
         let dg = a[1].abs_diff(b[1]);
@@ -484,7 +506,7 @@ fn compute_pixel_metrics(left: &FrameCapture, right: &FrameCapture) -> PixelMetr
     };
     let delta_e2000_mean = delta_e_sum / total_pixels as f64;
     let mean_abs_diff = sum_abs_diff as f64 / (total_pixels as f64 * 4.0);
-    let ssim = compute_ssim(&left.rgba8, &right.rgba8, w, h);
+    let ssim = compute_ssim(left_rgba, right_rgba, w, h);
 
     PixelMetrics {
         total_pixels,
@@ -748,5 +770,146 @@ mod tests {
             .collect();
         let s = compute_ssim(&rgba, &rgba, 16, 16);
         assert!((s - 1.0).abs() < 1e-12, "got {s}");
+    }
+
+    fn blur_separable_reference(
+        src: &[f64],
+        w: usize,
+        h: usize,
+        kernel: &[f64; 11],
+        tmp: &mut [f64],
+    ) -> Vec<f64> {
+        let r = 5isize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0;
+                for (ki, &weight) in kernel.iter().enumerate() {
+                    let sx = (x as isize + ki as isize - r).clamp(0, w as isize - 1) as usize;
+                    acc += src[y * w + sx] * weight;
+                }
+                tmp[y * w + x] = acc;
+            }
+        }
+        let mut out = vec![0.0_f64; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0;
+                for (ki, &weight) in kernel.iter().enumerate() {
+                    let sy = (y as isize + ki as isize - r).clamp(0, h as isize - 1) as usize;
+                    acc += tmp[sy * w + x] * weight;
+                }
+                out[y * w + x] = acc;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn blur_separable_matches_reference_bitwise() {
+        let kernel = gaussian_kernel_11();
+        for w in 0..=40usize {
+            for h in 0..=24usize {
+                let n = w * h;
+                let src: Vec<f64> = (0..n)
+                    .map(|i| {
+                        let v = (i.wrapping_mul(73) ^ (i >> 3)).wrapping_add(17) & 0xff;
+                        v as f64 + (i % 7) as f64 * 0.125
+                    })
+                    .collect();
+                let mut tmp_ref = vec![0.0_f64; n];
+                let mut tmp_opt = vec![0.0_f64; n];
+                let out_ref = blur_separable_reference(&src, w, h, &kernel, &mut tmp_ref);
+                let out_opt = blur_separable(&src, w, h, &kernel, &mut tmp_opt);
+                assert_eq!(
+                    tmp_opt.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    tmp_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "tmp mismatch at {w}x{h}"
+                );
+                assert_eq!(
+                    out_opt.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    out_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    "out mismatch at {w}x{h}"
+                );
+            }
+        }
+    }
+
+    fn reference_delta_e_metrics(left_rgba: &[u8], right_rgba: &[u8]) -> (f64, f64) {
+        let total = left_rgba.len() / 4;
+        let mut all_des: Vec<f32> = Vec::with_capacity(total);
+        let mut sum = 0.0_f64;
+        for (a, b) in left_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(right_rgba.as_chunks::<4>().0)
+        {
+            let de = if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] {
+                0.0
+            } else {
+                delta_e2000(
+                    srgb_to_lab([a[0], a[1], a[2]]),
+                    srgb_to_lab([b[0], b[1], b[2]]),
+                )
+            };
+            sum += de;
+            all_des.push(de as f32);
+        }
+        all_des.sort_unstable_by(|x, y| x.total_cmp(y));
+        let p95_idx = ((total - 1) * 95) / 100;
+        (sum / total as f64, f64::from(all_des[p95_idx]))
+    }
+
+    #[test]
+    fn compute_pixel_metrics_p95_matches_full_sort_across_zero_boundary() {
+        // 100 pixels (10x10) => p95_idx = (99 * 95) / 100 = 94.
+        // Test nonzero RGB counts 5 (zero_count=95 => p95_idx=zero_count-1),
+        // 6 (zero_count=94 => p95_idx=zero_count), and 7 (zero_count=93 => p95_idx=zero_count+1),
+        // plus alpha-only diffs that must stay in the zero-delta_e bucket.
+        let (w, h) = (10usize, 10usize);
+        let total = w * h;
+        for nonzero_rgb in [5usize, 6, 7] {
+            let mut left = vec![0u8; total * 4];
+            let mut right = vec![0u8; total * 4];
+            for i in 0..total {
+                let base = [
+                    ((i * 19 + 30) % 256) as u8,
+                    ((i * 37 + 60) % 256) as u8,
+                    ((i * 53 + 90) % 256) as u8,
+                    255,
+                ];
+                left[i * 4..i * 4 + 4].copy_from_slice(&base);
+                right[i * 4..i * 4 + 4].copy_from_slice(&base);
+            }
+            // Add 3 alpha-only differences (delta_e == 0, equal_pixels excluded).
+            for i in 0..3 {
+                right[i * 4 + 3] = 200;
+            }
+            // Add `nonzero_rgb` distinct RGB perturbations with varied magnitudes.
+            for k in 0..nonzero_rgb {
+                let idx = 20 + k * 7;
+                right[idx * 4] = right[idx * 4].wrapping_add(10 + (k as u8) * 15);
+                right[idx * 4 + 1] = right[idx * 4 + 1].wrapping_sub(5 + (k as u8) * 7);
+            }
+
+            let actual = compute_pixel_metrics_rgba(&left, &right, w, h);
+            let (ref_mean, ref_p95) = reference_delta_e_metrics(&left, &right);
+            assert_eq!(actual.equal_pixels, total - 3 - nonzero_rgb);
+            assert_eq!(
+                actual.delta_e2000_mean.to_bits(),
+                ref_mean.to_bits(),
+                "mean mismatch for nonzero_rgb={nonzero_rgb}"
+            );
+            assert_eq!(
+                actual.delta_e2000_p95.to_bits(),
+                ref_p95.to_bits(),
+                "p95 mismatch for nonzero_rgb={nonzero_rgb}"
+            );
+            if nonzero_rgb == 5 {
+                assert_eq!(actual.delta_e2000_p95, 0.0);
+            } else {
+                assert!(actual.delta_e2000_p95 > 0.0);
+            }
+        }
     }
 }

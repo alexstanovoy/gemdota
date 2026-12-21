@@ -23,14 +23,14 @@ pub use gemdota2_present::capture::{
 pub use native::NativeHarness;
 pub use web::{
     EndUserWebBootReport, EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebHarness,
-    run_end_user_web_boot_checks, run_end_user_web_late_spawn_check,
-    run_end_user_web_lifecycle_check,
+    run_end_user_web_boot_checks, run_end_user_web_boot_checks_with_gate,
+    run_end_user_web_late_spawn_check, run_end_user_web_lifecycle_check,
 };
 
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::BufWriter,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -44,6 +44,48 @@ fn temp_sibling(path: &Path) -> PathBuf {
         .and_then(|n| n.to_str())
         .unwrap_or("capture");
     path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()))
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+
+    fn defuse(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.active
+            && let Err(err) = fs::remove_file(&self.path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("cleanup temp file {}: {err}", self.path.display());
+        }
+    }
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), CaptureError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = temp_sibling(path);
+    let mut guard = TempFileGuard::new(tmp.clone());
+    {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_data()?;
+    }
+    fs::rename(&tmp, path)?;
+    guard.defuse();
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -271,7 +313,7 @@ pub fn render_and_readback(
     Ok(pixels)
 }
 
-/// Write tight row-major RGBA8 pixels as a compressed PNG file.
+/// Write tight row-major RGBA8 pixels as a compressed PNG file atomically.
 pub fn save_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(), CaptureError> {
     let expected = (width as usize) * (height as usize) * 4;
     if rgba8.len() != expected {
@@ -285,30 +327,34 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<()
         fs::create_dir_all(parent)?;
     }
     let tmp = temp_sibling(path);
+    let mut guard = TempFileGuard::new(tmp.clone());
     {
         let file = File::create(&tmp)?;
-        let writer = BufWriter::new(file);
-        let mut encoder = png::Encoder::new(writer, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut png_writer = encoder.write_header()?;
-        png_writer.write_image_data(rgba8)?;
+        let mut buf_writer = BufWriter::new(file);
+        {
+            let mut encoder = png::Encoder::new(&mut buf_writer, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            let mut png_writer = encoder.write_header()?;
+            png_writer.write_image_data(rgba8)?;
+            png_writer.finish()?;
+        }
+        buf_writer.flush()?;
+        let file = buf_writer
+            .into_inner()
+            .map_err(|e| CaptureError::Io(e.into_error()))?;
+        file.sync_data()?;
     }
     fs::rename(&tmp, path)?;
+    guard.defuse();
     Ok(())
 }
 
-/// Write a `FrameCapture`'s structured JSON metadata (excluding raw pixel bytes).
+/// Write a `FrameCapture`'s structured JSON metadata (excluding raw pixel bytes) atomically.
 pub fn save_json(path: &Path, capture: &FrameCapture) -> Result<(), CaptureError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let json = serde_json::to_string_pretty(capture)?;
-    let tmp = temp_sibling(path);
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    write_bytes_atomic(path, json.as_bytes())
 }
 
 /// Save `<dir>/<prefix>.png` and `<dir>/<prefix>.json` together.
@@ -345,7 +391,7 @@ pub fn save_comparison_artifacts(
     save_capture_pair(&case_dir, "web", web)?;
     write_diff_png(native, web, &case_dir.join("diff.png"))?;
     let cmp_json = serde_json::to_string_pretty(comparison)?;
-    fs::write(case_dir.join("compare.json"), cmp_json)?;
+    write_bytes_atomic(&case_dir.join("compare.json"), cmp_json.as_bytes())?;
     Ok(case_dir)
 }
 
@@ -377,4 +423,48 @@ pub fn mean_rgb_center(capture: &FrameCapture) -> [f64; 3] {
 #[must_use]
 pub fn luma_rgb(rgb: [f64; 3]) -> f64 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_writers_create_valid_png_and_clean_temp_files_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "gemdota2_testkit_atomic_{}_{}",
+            std::process::id(),
+            ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        }
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let png_path = dir.join("ok.png");
+        save_png(&png_path, 2, 2, &[255u8; 16]).expect("save valid 2x2 png");
+        let decoded = png::Decoder::new(std::io::BufReader::new(
+            File::open(&png_path).expect("open saved png"),
+        ))
+        .read_info()
+        .expect("decode saved png");
+        assert_eq!((decoded.info().width, decoded.info().height), (2, 2));
+
+        // Force rename failure by targeting an existing directory path; temp sibling must be cleaned up.
+        let blocking_dir = dir.join("blocked");
+        fs::create_dir_all(&blocking_dir).expect("create blocking dir");
+        assert!(save_png(&blocking_dir, 2, 2, &[0u8; 16]).is_err());
+        assert!(write_bytes_atomic(&blocking_dir, b"{}").is_err());
+
+        let leftover_temps: Vec<_> = fs::read_dir(&dir)
+            .expect("read temp dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftover_temps.is_empty(),
+            "temp files leaked on error: {leftover_temps:?}"
+        );
+        fs::remove_dir_all(&dir).expect("remove temp dir");
+    }
 }

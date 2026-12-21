@@ -1933,20 +1933,61 @@ fn run_one_end_user_case(
 }
 
 /// Run real end-user headless Chromium failure & recovery E2E scenarios against the real
-/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + fresh `gemdota2_web` WASM.
+/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + fresh `gemdota2_web` WASM,
+/// bounding concurrent headless browsers to at most 2.
 pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootReport, CaptureError> {
+    struct SlotGuard<'a> {
+        state: &'a (Mutex<usize>, Condvar),
+    }
+    impl Drop for SlotGuard<'_> {
+        fn drop(&mut self) {
+            let mut avail = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            *avail += 1;
+            self.state.1.notify_one();
+        }
+    }
+    let cap = (Mutex::new(2usize), Condvar::new());
+    run_end_user_web_boot_checks_with_gate(pack_dir, || {
+        let mut avail = cap.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *avail == 0 {
+            avail = cap.1.wait(avail).unwrap_or_else(|e| e.into_inner());
+        }
+        *avail -= 1;
+        SlotGuard { state: &cap }
+    })
+}
+
+fn join_case<T>(
+    handle: thread::ScopedJoinHandle<'_, Result<T, CaptureError>>,
+    label: &str,
+) -> Result<T, CaptureError> {
+    handle
+        .join()
+        .map_err(|_| CaptureError::Web(format!("end-user {label} thread panicked")))?
+}
+
+/// Run the 4 isolated headless Chromium end-user boot failure/recovery checks, calling
+/// `acquire_browser_slot` around each individual browser launch so callers can enforce
+/// a process-wide live-browser budget without holding a nested outer permit.
+pub fn run_end_user_web_boot_checks_with_gate<G, F>(
+    pack_dir: &Path,
+    acquire_browser_slot: F,
+) -> Result<EndUserWebBootReport, CaptureError>
+where
+    F: Fn() -> G + Sync,
+{
     let chromium = find_chromium()?;
-    // P2-a: Always use mtime-checked `resolve_web_pkg()` instead of a potentially stale `web-pkg`.
+    // Always use mtime-checked `resolve_web_pkg()` instead of a potentially stale `web-pkg`.
     let pkg_dir = resolve_web_pkg()?;
     let cache = gemdota2_assets::Cache::new(pack_dir);
     let pack = cache
         .open_current()
-        .map_err(|e| CaptureError::Pack(e.to_string()))?;
+        .map_err(|e| CaptureError::Pack(format!("open pack for web boot checks: {e}")))?;
     let menu_bucket = pack
         .buckets()
         .iter()
         .find(|b| b.role == gemdota2_assets::BucketRole::Menu)
-        .ok_or_else(|| CaptureError::Pack("pack missing Menu bucket".into()))?;
+        .ok_or_else(|| CaptureError::Pack("playable pack missing Menu bucket".into()))?;
     let menu_blob_rel = format!("blobs/{}.gd2b", blake3::Hash::from(menu_bucket.bundle_b3));
     let ctx = EndUserCaseCtx {
         chromium: &chromium,
@@ -1955,13 +1996,15 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
         menu_blob_rel: &menu_blob_rel,
         replay_bytes: &[],
     };
+    let gate = &acquire_browser_slot;
 
-    // Run the 4 isolated headless Chromium end-user boot failure/recovery cases concurrently
-    // (each owns its own ephemeral TCP port, profile directory, and browser process).
+    // Each case owns its own ephemeral TCP port, profile directory, and browser process,
+    // acquiring a browser slot immediately before launching Chromium and releasing it on exit.
     let (case_404, case_503, (case_worker, observed_fatal), case_xorig) =
         std::thread::scope(|scope| {
             let h_404 = scope.spawn(|| {
-                // Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
+                let _slot = gate();
+                // Case 1: Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
                 run_one_end_user_case(
                     &ctx,
                     EndUserFaultMode::Menu404,
@@ -1974,7 +2017,8 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
                 )
             });
             let h_503 = scope.spawn(|| {
-                // Case 2 (N-P0-1): Cold boot with HTTP 503 exhaustion (9 hits) + 1st backoff retry fail (10..=12)
+                let _slot = gate();
+                // Case 2: Cold boot with HTTP 503 exhaustion (9 hits) + 1st backoff retry fail (10..=12)
                 // MUST surface error notice, then recover cleanly on hit 13 and hide `#notice`!
                 run_one_end_user_case(
                     &ctx,
@@ -1990,7 +2034,8 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
                 )
             });
             let h_worker = scope.spawn(|| {
-                // Case 3 (N-P1-1): Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
+                let _slot = gate();
+                // Case 3: Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
                 // and surface visible fatal error in `#notice` (zero unbounded respawn storm!).
                 let mut observed_fatal: Option<(u64, u64)> = None;
                 let res = run_one_end_user_case(
@@ -2016,7 +2061,8 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
                 Ok::<_, CaptureError>((res, observed_fatal))
             });
             let h_xorig = scope.spawn(|| {
-                // Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
+                let _slot = gate();
+                // Case 4: Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
                 run_one_end_user_case(
                     &ctx,
                     EndUserFaultMode::CrossOriginReject,
@@ -2029,18 +2075,10 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
                 )
             });
             Ok::<_, CaptureError>((
-                h_404
-                    .join()
-                    .map_err(|_| CaptureError::Web("end-user 404 thread panicked".into()))??,
-                h_503
-                    .join()
-                    .map_err(|_| CaptureError::Web("end-user 503 thread panicked".into()))??,
-                h_worker
-                    .join()
-                    .map_err(|_| CaptureError::Web("end-user worker thread panicked".into()))??,
-                h_xorig
-                    .join()
-                    .map_err(|_| CaptureError::Web("end-user xorig thread panicked".into()))??,
+                join_case(h_404, "404")?,
+                join_case(h_503, "503")?,
+                join_case(h_worker, "worker")?,
+                join_case(h_xorig, "xorig")?,
             ))
         })?;
 

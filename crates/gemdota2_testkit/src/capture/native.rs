@@ -19,6 +19,7 @@ use std::{
 };
 
 const MAX_CACHED_PACKS: usize = 8;
+const MAX_CACHED_PACK_BYTES: usize = 4 << 30;
 const MAX_DECODE_WORKERS: usize = 12;
 const MAX_PREP_WORKERS: usize = 12;
 const PREP_CHUNK_SIZE: usize = 12;
@@ -27,6 +28,64 @@ struct LoadedPack {
     current_hash: [u8; 32],
     pack: Arc<Pack>,
     bundles: Vec<Completion>,
+    raw_bytes: usize,
+}
+
+struct CachedPackEntry {
+    pack: Arc<LoadedPack>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct PackCacheState {
+    entries: BTreeMap<PathBuf, CachedPackEntry>,
+    next_tick: u64,
+    total_bytes: usize,
+}
+
+impl PackCacheState {
+    fn get(&mut self, canonical: &Path, current_hash: [u8; 32]) -> Option<Arc<LoadedPack>> {
+        let tick = self.next_tick;
+        let entry = self.entries.get_mut(canonical)?;
+        if entry.pack.current_hash != current_hash {
+            return None;
+        }
+        self.next_tick = tick.wrapping_add(1);
+        entry.last_used = tick;
+        Some(Arc::clone(&entry.pack))
+    }
+
+    fn insert(&mut self, canonical: PathBuf, loaded: Arc<LoadedPack>) {
+        if let Some(old) = self.entries.remove(&canonical) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.pack.raw_bytes);
+        }
+        let tick = self.next_tick;
+        self.next_tick = tick.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(loaded.raw_bytes);
+        self.entries.insert(
+            canonical.clone(),
+            CachedPackEntry {
+                pack: loaded,
+                last_used: tick,
+            },
+        );
+        while self.entries.len() > 1
+            && (self.entries.len() > MAX_CACHED_PACKS || self.total_bytes > MAX_CACHED_PACK_BYTES)
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .filter(|(k, _)| *k != &canonical)
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.pack.raw_bytes);
+            }
+        }
+    }
 }
 
 /// Headless native Vulkan deterministic capture harness.
@@ -36,7 +95,8 @@ pub struct NativeHarness {
     adapter_info: wgpu::AdapterInfo,
     tier: gemdota2_render::Tier,
     session: Mutex<CaptureSession>,
-    packs: Mutex<BTreeMap<PathBuf, Arc<LoadedPack>>>,
+    packs: Mutex<PackCacheState>,
+    pack_locks: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
 impl NativeHarness {
@@ -53,7 +113,8 @@ impl NativeHarness {
             adapter_info: ctx.info,
             tier,
             session: Mutex::new(session),
-            packs: Mutex::new(BTreeMap::new()),
+            packs: Mutex::new(PackCacheState::default()),
+            pack_locks: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -157,23 +218,43 @@ impl NativeHarness {
         .map_err(|e| CaptureError::Present(e.to_string()))
     }
 
+    fn pack_decode_lock(&self, canonical: &Path) -> Arc<Mutex<()>> {
+        let mut guard = self.pack_locks.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            guard
+                .entry(canonical.to_path_buf())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
     fn load_pack_cached(&self, pack_dir: &Path) -> Result<Arc<LoadedPack>, CaptureError> {
         let canonical = fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
         let cur_bytes = fs::read(canonical.join("current.json"))?;
         let current_hash = *blake3::hash(&cur_bytes).as_bytes();
-        if let Ok(guard) = self.packs.lock()
-            && let Some(cached) = guard.get(&canonical)
-            && cached.current_hash == current_hash
+        if let Some(hit) = self
+            .packs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&canonical, current_hash)
         {
-            return Ok(Arc::clone(cached));
+            return Ok(hit);
+        }
+        // Serialize concurrent decodes for the same pack path so duplicate parallel decodes never occur.
+        let path_lock = self.pack_decode_lock(&canonical);
+        let _inflight = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = self
+            .packs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&canonical, current_hash)
+        {
+            return Ok(hit);
         }
         let loaded = Arc::new(decode_pack_any(&canonical, current_hash)?);
-        if let Ok(mut guard) = self.packs.lock() {
-            if guard.len() >= MAX_CACHED_PACKS {
-                guard.clear();
-            }
-            guard.insert(canonical, Arc::clone(&loaded));
-        }
+        self.packs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(canonical, Arc::clone(&loaded));
         Ok(loaded)
     }
 }
@@ -286,41 +367,15 @@ impl CaptureBackend for NativeHarness {
 
         while start < specs.len() {
             let end = (start + PREP_CHUNK_SIZE).min(specs.len());
-            let chunk_len = end - start;
-            let workers = std::thread::available_parallelism()
-                .map_or(4, |n| n.get())
-                .clamp(1, MAX_PREP_WORKERS)
-                .min(chunk_len);
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let prepared_slots: Mutex<Vec<Option<Result<PreparedCaptureCpu, CaptureError>>>> =
-                Mutex::new((0..chunk_len).map(|_| None).collect());
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| {
-                        loop {
-                            let local = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if local >= chunk_len {
-                                break;
-                            }
-                            let res = build_cpu(start + local);
-                            if let Ok(mut guard) = prepared_slots.lock() {
-                                guard[local] = Some(res);
-                            }
-                        }
-                    });
-                }
-            });
-            let mut guard = prepared_slots
-                .into_inner()
-                .map_err(|_| CaptureError::Present("capture prep slots poisoned".into()))?;
+            let indices: Vec<usize> = (start..end).collect();
+            let prepared_chunk =
+                crate::par_map(&indices, MAX_PREP_WORKERS, |_, &idx| build_cpu(idx));
             let mut session = self
                 .session
                 .lock()
                 .map_err(|_| CaptureError::Present("capture session lock poisoned".into()))?;
-            for slot in &mut guard {
-                let prepared = slot
-                    .take()
-                    .ok_or_else(|| CaptureError::Present("missing prepared capture".into()))??;
+            for res in prepared_chunk {
+                let prepared = res?;
                 let cap = pollster::block_on(execute_prepared_capture_cached(
                     &mut session,
                     prepared,
@@ -383,10 +438,15 @@ fn decode_pack_any(pack_dir: &Path, current_hash: [u8; 32]) -> Result<LoadedPack
             .load(&pack, req)
             .map_err(|e| CaptureError::Pack(format!("decode bundle {}: {e}", req.ordinal())))
     })?;
+    let raw_bytes = bundles
+        .iter()
+        .map(|b| usize::try_from(b.request().raw_len()).unwrap_or(0))
+        .sum();
     Ok(LoadedPack {
         current_hash,
         pack,
         bundles,
+        raw_bytes,
     })
 }
 
@@ -400,38 +460,7 @@ where
     if requests.len() <= 2 {
         return requests.iter().copied().map(decode).collect();
     }
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, MAX_DECODE_WORKERS)
-        .min(requests.len());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<Result<Completion, CaptureError>>>> =
-        Mutex::new((0..requests.len()).map(|_| None).collect());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= requests.len() {
-                        break;
-                    }
-                    let res = decode(requests[idx]);
-                    if let Ok(mut guard) = results.lock() {
-                        guard[idx] = Some(res);
-                    }
-                }
-            });
-        }
-    });
-    let mut guard = results
-        .into_inner()
-        .map_err(|_| CaptureError::Pack("bundle decode results poisoned".into()))?;
-    let mut out = Vec::with_capacity(requests.len());
-    for slot in &mut guard {
-        let res = slot
-            .take()
-            .ok_or_else(|| CaptureError::Pack("missing decoded bundle".into()))?;
-        out.push(res?);
-    }
-    Ok(out)
+    crate::par_map(requests, MAX_DECODE_WORKERS, |_, &req| decode(req))
+        .into_iter()
+        .collect()
 }

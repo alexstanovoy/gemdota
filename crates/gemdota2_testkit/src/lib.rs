@@ -54,6 +54,9 @@ pub use mix::mix_offline;
 mod network;
 pub use network::ScriptedNetwork;
 
+mod par;
+pub use par::par_map;
+
 #[cfg(any(feature = "cook", feature = "capture"))]
 pub use gemdota2_cooker::{HeroKit, all_hero_kits};
 
