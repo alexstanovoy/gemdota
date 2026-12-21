@@ -274,7 +274,7 @@ impl Client {
         if !rigs_ready && !self.prewarm_transition_rigs(usize::MAX) {
             return Ok(false);
         }
-        if self.gpu_upload_barrier && !gpu_ready {
+        if self.gpu_upload_barrier && (!gpu_ready || !self.shaders_ready()) {
             return Ok(false);
         }
         let Some(pending) = self.pending_transition.take() else {
@@ -374,6 +374,16 @@ impl Client {
     /// blocking asset plan resolved and hydrated.
     #[must_use]
     pub fn screen_ready(&self) -> ScreenReadiness {
+        if self.boot_error.is_none()
+            && let Some((compiled, total)) = self.shader_warm_progress
+            && total > 0
+            && compiled < total
+        {
+            return ScreenReadiness::Loading {
+                ready: compiled,
+                total,
+            };
+        }
         if let Some((_, ready, total)) = self.pending_progress_with_gpu() {
             return ScreenReadiness::Loading { ready, total };
         }

@@ -1,0 +1,16 @@
+<root>
+    <styles>
+        <include src="s2r://panorama/styles/dotastyles.vcss_c" />
+        <include src="s2r://panorama/styles/pre_loading_screen.vcss_c" />
+        <include src="s2r://panorama/styles/gemdota/boot_loading.vcss_c" />
+    </styles>
+    <Panel id="BootLoadingOverlay" class="BootLoadingOverlay">
+        <Panel id="DotaPreLoadingRootBackground" />
+        <Panel id="DotaPreLoadingRootVignette" />
+        <Panel id="BootLoadingCard" class="BootLoadingCard">
+            <Label id="BootLoadingTitle" class="BootLoadingTitle" text="#DotaOSS_Boot_Title" />
+            <ProgressBar id="BootShaderProgressBar" class="BootShaderProgressBar" min="0" max="100" value="0" />
+            <Label id="BootShaderProgressLabel" class="BootShaderProgressLabel" text="#DotaOSS_Boot_CompilingShaders" />
+        </Panel>
+    </Panel>
+</root>

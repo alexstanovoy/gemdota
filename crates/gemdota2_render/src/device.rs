@@ -1,7 +1,7 @@
 //! Single centralized WebGPU adapter/device limits bridge (G28) and reusable
 //! device-scoped shader, pipeline, sampler, and immutable texture cache (`RenderDevice`).
 use crate::{
-    Batching, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
+    Batching, Blend, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
     gpu::{
         Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuPointLight,
         GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2,
@@ -191,7 +191,7 @@ impl TextureCacheKey {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct SurfacePipelineKey {
     shadow: bool,
     blend: u8,
@@ -202,9 +202,71 @@ struct SurfacePipelineKey {
     overlay_bias: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShaderWarmProgress {
+    pub compiled: u32,
+    pub total: u32,
+}
+
+impl ShaderWarmProgress {
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        self.total == 0 || self.compiled >= self.total
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PrecompileOp {
+    Overlay,
+    Composite,
+    Blur,
+    PortraitBg,
+    Sky,
+    Atmosphere,
+    Bloom,
+    Geometry(pipeline::GeometryPipelineKey),
+    Particles,
+    Cull,
+    Animation,
+    WearableMerge,
+    ParticleEval,
+}
+
+const PRECOMPILE_OP_COUNT: usize = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT + 5;
+
+const fn build_precompile_ops() -> [PrecompileOp; PRECOMPILE_OP_COUNT] {
+    let mut out = [PrecompileOp::Overlay; PRECOMPILE_OP_COUNT];
+    out[0] = PrecompileOp::Overlay;
+    out[1] = PrecompileOp::Composite;
+    out[2] = PrecompileOp::Blur;
+    out[3] = PrecompileOp::PortraitBg;
+    out[4] = PrecompileOp::Sky;
+    out[5] = PrecompileOp::Atmosphere;
+    out[6] = PrecompileOp::Bloom;
+    let mut k = 0usize;
+    while k < pipeline::REACHABLE_GEOMETRY_KEY_COUNT {
+        out[7 + k] = PrecompileOp::Geometry(pipeline::REACHABLE_GEOMETRY_KEYS[k]);
+        k += 1;
+    }
+    let tail = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT;
+    out[tail] = PrecompileOp::Particles;
+    out[tail + 1] = PrecompileOp::Cull;
+    out[tail + 2] = PrecompileOp::Animation;
+    out[tail + 3] = PrecompileOp::WearableMerge;
+    out[tail + 4] = PrecompileOp::ParticleEval;
+    out
+}
+
+/// Ordered boot-time shader precompilation schedule generated directly from
+/// `pipeline::REACHABLE_GEOMETRY_KEYS` plus all UI, offscreen, post-process, particle, and
+/// compute pipelines. Overlay and Composite run first so the boot loading screen paints on frame 1.
+const PRECOMPILE_OPS: [PrecompileOp; PRECOMPILE_OP_COUNT] = build_precompile_ops();
+
 #[derive(Default)]
 struct DeviceCaches {
-    match_pipelines_warmed: bool,
+    precompile_format: Option<PageFormat>,
+    precompile_cursor: usize,
+    post_boot_compiles: Vec<String>,
     terrain_module: Option<wgpu::ShaderModule>,
     water_module: Option<wgpu::ShaderModule>,
     sky_pipeline: Option<wgpu::RenderPipeline>,
@@ -569,57 +631,106 @@ impl RenderDevice {
         Ok(upload_lut_3d(&self.device, &self.queue, bytes))
     }
 
-    /// Pre-compile match-only WGSL modules and pipelines while a local-match transition barrier
-    /// is waiting on off-thread asset decoding so the commit frame incurs zero shader compile hitch.
-    /// Cold Boot -> Main Menu never calls this, keeping Cold Boot pipeline compilation minimal.
-    pub fn warm_match_pipelines(&self) {
-        if self
+    /// Total number of discrete boot-time shader precompilation steps.
+    #[must_use]
+    pub const fn precompile_total() -> u32 {
+        PRECOMPILE_OPS.len() as u32
+    }
+
+    /// Current boot-time shader precompilation progress on this device.
+    #[must_use]
+    pub fn precompile_progress(&self) -> ShaderWarmProgress {
+        let compiled = self
             .caches
-            .with(|c| c.match_pipelines_warmed)
-            .unwrap_or(false)
-        {
-            return;
+            .with(|c| c.precompile_cursor)
+            .unwrap_or(0)
+            .min(PRECOMPILE_OPS.len()) as u32;
+        ShaderWarmProgress {
+            compiled,
+            total: Self::precompile_total(),
         }
-        let dummy = crate::Image {
-            page: crate::PageId::new(0),
-            layer: 0,
-        };
-        let mut terrain_mat = Material::unlit(dummy);
-        terrain_mat.surface = Surface::MultiBlend;
-        for shadow in [false, true] {
-            for mirrored in [false, true] {
-                let _ = self.terrain_pipeline(terrain_mat, shadow, mirrored);
-            }
-        }
-        let mut water_mat = Material::unlit(dummy);
-        water_mat.surface = Surface::Water;
-        let _ = self.water_pipeline(water_mat);
-        for blend in [crate::Blend::Opaque, crate::Blend::Alpha] {
-            for double_sided in [false, true] {
-                let mut mat = Material::unlit(dummy);
-                mat.surface = Surface::GlobalLit;
-                mat.blend = blend;
-                mat.double_sided = double_sided;
-                for family in [VertexFamily::Static, VertexFamily::Skinned] {
-                    let _ = self.surface_pipeline(mat, false, false, family, false);
+    }
+
+    /// Compile up to `max_steps` next shader/pipeline steps in deterministic order so the host
+    /// can paint live loading progress smoothly across frames before entering Main Menu.
+    pub fn precompile_step(&self, format: PageFormat, max_steps: usize) -> ShaderWarmProgress {
+        let total = PRECOMPILE_OPS.len();
+        let mut cursor = self
+            .caches
+            .with_mut(|c| {
+                if c.precompile_format != Some(format) {
+                    c.precompile_format = Some(format);
+                    c.precompile_cursor = 0;
+                    c.post_boot_compiles.clear();
                 }
-                if blend == crate::Blend::Opaque {
-                    for family in [VertexFamily::Static, VertexFamily::Skinned] {
-                        let _ = self.surface_pipeline(mat, true, false, family, false);
-                    }
+                c.precompile_cursor
+            })
+            .unwrap_or(0);
+        let fixed = cfg!(feature = "deterministic-render");
+        let end = cursor.saturating_add(max_steps).min(total);
+        while cursor < end {
+            match PRECOMPILE_OPS[cursor] {
+                PrecompileOp::Overlay => {
+                    let _ = self.overlay_pipelines(format);
+                }
+                PrecompileOp::Composite => {
+                    let _ = self.composite_pipeline(format);
+                }
+                PrecompileOp::Blur => {
+                    let _ = self.blur_pipeline();
+                }
+                PrecompileOp::PortraitBg => {
+                    let _ = self.portrait_bg_pipeline();
+                }
+                PrecompileOp::Sky => {
+                    let _ = self.sky_pipeline();
+                }
+                PrecompileOp::Atmosphere => {
+                    let _ = self.atmosphere_pipeline();
+                }
+                PrecompileOp::Bloom => {
+                    let _ = self.bloom_pipelines();
+                }
+                PrecompileOp::Geometry(key) => {
+                    let _ = self.geometry_pipeline(key, fixed);
+                }
+                PrecompileOp::Particles => {
+                    let _ = self.particle_pipelines();
+                }
+                PrecompileOp::Cull => {
+                    let _ = self.cull_pipeline();
+                }
+                PrecompileOp::Animation => {
+                    let _ = self.animation_pipeline();
+                }
+                PrecompileOp::WearableMerge => {
+                    let _ = self.wearable_merge_pipeline();
+                }
+                PrecompileOp::ParticleEval => {
+                    let _ = self.particle_eval_pipeline();
                 }
             }
+            cursor += 1;
         }
-        let _ = self.sky_pipeline();
-        let _ = self.atmosphere_pipeline();
-        let _ = self.bloom_pipelines();
-        let _ = self.portrait_bg_pipeline();
-        let _ = self.particle_pipelines();
-        let _ = self.cull_pipeline();
-        let _ = self.animation_pipeline();
-        let _ = self.wearable_merge_pipeline();
-        let _ = self.particle_eval_pipeline();
-        self.caches.with_mut(|c| c.match_pipelines_warmed = true);
+        self.caches.with_mut(|c| {
+            c.precompile_cursor = cursor;
+        });
+        ShaderWarmProgress {
+            compiled: cursor as u32,
+            total: total as u32,
+        }
+    }
+
+    /// Compile all remaining shader/pipeline steps for `format` immediately.
+    pub fn precompile_all(&self, format: PageFormat) -> ShaderWarmProgress {
+        self.precompile_step(format, PRECOMPILE_OPS.len())
+    }
+
+    /// Drain diagnostic labels of any pipelines compiled lazily after boot precompilation finished.
+    pub fn drain_post_boot_compiles(&self) -> Vec<String> {
+        self.caches
+            .with_mut(|c| std::mem::take(&mut c.post_boot_compiles))
+            .unwrap_or_default()
     }
 
     /// Release cached content-addressed texture views (e.g. between unrelated packs).
@@ -652,18 +763,20 @@ impl RenderDevice {
             .flatten()
     }
 
-    fn cached_map<K: Ord + Copy, V: Clone>(
+    fn cached_map<K: Ord + Copy + std::fmt::Debug, V: Clone>(
         &self,
+        label: &'static str,
         map: impl Fn(&DeviceCaches) -> &BTreeMap<K, V>,
         map_mut: impl Fn(&mut DeviceCaches) -> &mut BTreeMap<K, V>,
         key: K,
         build: impl FnOnce() -> V,
     ) -> V {
-        self.cached_map_counted(map, map_mut, key, 1, build)
+        self.cached_map_counted(label, map, map_mut, key, 1, build)
     }
 
-    fn cached_map_counted<K: Ord + Copy, V: Clone>(
+    fn cached_map_counted<K: Ord + Copy + std::fmt::Debug, V: Clone>(
         &self,
+        label: &'static str,
         map: impl Fn(&DeviceCaches) -> &BTreeMap<K, V>,
         map_mut: impl Fn(&mut DeviceCaches) -> &mut BTreeMap<K, V>,
         key: K,
@@ -683,9 +796,58 @@ impl RenderDevice {
             if matches!(entry, std::collections::btree_map::Entry::Vacant(_)) {
                 entry.or_insert_with(|| compiled.clone());
                 caches.pipeline_compiles = caches.pipeline_compiles.saturating_add(compile_count);
+                if caches.precompile_cursor >= PRECOMPILE_OPS.len()
+                    && caches.post_boot_compiles.len() < 32
+                {
+                    caches.post_boot_compiles.push(format!("{label}:{key:?}"));
+                }
             }
         });
         compiled
+    }
+
+    pub(crate) fn geometry_pipeline(
+        &self,
+        key: pipeline::GeometryPipelineKey,
+        fixed: bool,
+    ) -> wgpu::RenderPipeline {
+        let dummy = crate::Image {
+            page: crate::PageId::new(0),
+            layer: 0,
+        };
+        match key {
+            pipeline::GeometryPipelineKey::Water { double_sided } => {
+                let mut mat = Material::unlit(dummy);
+                mat.surface = Surface::Water;
+                mat.double_sided = double_sided;
+                self.water_pipeline(mat)
+            }
+            pipeline::GeometryPipelineKey::Terrain {
+                shadow,
+                double_sided,
+                mirrored,
+            } => {
+                let mut mat = Material::unlit(dummy);
+                mat.surface = Surface::MultiBlend;
+                mat.double_sided = double_sided;
+                self.terrain_pipeline(mat, shadow, mirrored)
+            }
+            pipeline::GeometryPipelineKey::Surface {
+                shadow,
+                blend,
+                double_sided,
+                family,
+                mirrored,
+                overlay_bias,
+            } => {
+                let mut mat = Material::unlit(dummy);
+                mat.surface = Surface::GlobalLit;
+                mat.blend = blend;
+                mat.double_sided = double_sided;
+                mat.overlay_bias = overlay_bias;
+                self.surface_pipeline(mat, shadow, fixed, family, mirrored)
+            }
+        }
     }
 
     pub(crate) fn surface_pipeline(
@@ -704,11 +866,15 @@ impl RenderDevice {
         }
         let key = SurfacePipelineKey {
             shadow,
-            blend: material.blend as u8,
+            blend: if shadow || mirrored {
+                Blend::Opaque as u8
+            } else {
+                material.blend as u8
+            },
             double_sided: material.double_sided,
             fixed_skin: fixed && family == VertexFamily::Skinned,
             family: family as u8,
-            mirrored,
+            mirrored: !shadow && mirrored,
             overlay_bias: !shadow && material.overlay_bias,
         };
         let pipe_layout = if shadow {
@@ -717,6 +883,7 @@ impl RenderDevice {
             &self.surface_main_layout
         };
         self.cached_map(
+            "surface",
             |c| &c.surface,
             |c| &mut c.surface,
             key,
@@ -739,6 +906,7 @@ impl RenderDevice {
 
     fn cached_slot_counted<V: Clone>(
         &self,
+        label: &'static str,
         get: impl Fn(&DeviceCaches) -> Option<V>,
         set: impl FnOnce(&mut DeviceCaches, V),
         compile_count: u64,
@@ -752,6 +920,12 @@ impl RenderDevice {
             if get(caches).is_none() {
                 set(caches, built.clone());
                 caches.pipeline_compiles = caches.pipeline_compiles.saturating_add(compile_count);
+                if (compile_count > 0 || label == "particles")
+                    && caches.precompile_cursor >= PRECOMPILE_OPS.len()
+                    && caches.post_boot_compiles.len() < 32
+                {
+                    caches.post_boot_compiles.push(label.to_owned());
+                }
             }
         });
         built
@@ -759,15 +933,17 @@ impl RenderDevice {
 
     fn cached_slot<V: Clone>(
         &self,
+        label: &'static str,
         get: impl Fn(&DeviceCaches) -> Option<V>,
         set: impl FnOnce(&mut DeviceCaches, V),
         build: impl FnOnce() -> V,
     ) -> V {
-        self.cached_slot_counted(get, set, 0, build)
+        self.cached_slot_counted(label, get, set, 0, build)
     }
 
     pub(crate) fn sky_pipeline(&self) -> wgpu::RenderPipeline {
         self.cached_slot_counted(
+            "sky",
             |c| c.sky_pipeline.clone(),
             |c, p| c.sky_pipeline = Some(p),
             1,
@@ -785,6 +961,7 @@ impl RenderDevice {
 
     pub(crate) fn atmosphere_pipeline(&self) -> wgpu::RenderPipeline {
         self.cached_slot_counted(
+            "atmosphere",
             |c| c.atmosphere_pipeline.clone(),
             |c, p| c.atmosphere_pipeline = Some(p),
             1,
@@ -814,6 +991,7 @@ impl RenderDevice {
         wgpu::RenderPipeline,
     ) {
         self.cached_slot_counted(
+            "bloom",
             |c| c.bloom_pipelines.clone(),
             |c, p| c.bloom_pipelines = Some(p),
             3,
@@ -853,6 +1031,7 @@ impl RenderDevice {
 
     pub(crate) fn blur_pipeline(&self) -> wgpu::RenderPipeline {
         self.cached_slot_counted(
+            "blur",
             |c| c.blur_pipeline.clone(),
             |c, p| c.blur_pipeline = Some(p),
             1,
@@ -869,6 +1048,7 @@ impl RenderDevice {
 
     pub(crate) fn portrait_bg_pipeline(&self) -> wgpu::RenderPipeline {
         self.cached_slot_counted(
+            "portrait_bg",
             |c| c.portrait_bg_pipeline.clone(),
             |c, p| c.portrait_bg_pipeline = Some(p),
             1,
@@ -889,6 +1069,7 @@ impl RenderDevice {
 
     pub(crate) fn particle_pipelines(&self) -> DeviceShared<ParticlePipelines> {
         self.cached_slot(
+            "particles",
             |c| c.particle_pipelines.as_ref().map(DeviceShared::clone),
             |c, p| c.particle_pipelines = Some(p),
             || DeviceShared::new(ParticlePipelines::new(&self.device)),
@@ -903,6 +1084,7 @@ impl RenderDevice {
 
     fn terrain_module(&self) -> wgpu::ShaderModule {
         self.cached_slot(
+            "terrain_module",
             |c| c.terrain_module.clone(),
             |c, m| c.terrain_module = Some(m),
             || {
@@ -917,6 +1099,7 @@ impl RenderDevice {
 
     fn water_module(&self) -> wgpu::ShaderModule {
         self.cached_slot(
+            "water_module",
             |c| c.water_module.clone(),
             |c, m| c.water_module = Some(m),
             || {
@@ -942,6 +1125,7 @@ impl RenderDevice {
             &self.terrain_main_layout
         };
         self.cached_map(
+            "terrain",
             |c| &c.terrain,
             |c| &mut c.terrain,
             key,
@@ -965,6 +1149,7 @@ impl RenderDevice {
 
     pub(crate) fn water_pipeline(&self, material: Material) -> wgpu::RenderPipeline {
         self.cached_map(
+            "water",
             |c| &c.water,
             |c| &mut c.water,
             material.double_sided,
@@ -988,6 +1173,7 @@ impl RenderDevice {
 
     pub(crate) fn composite_pipeline(&self, format: PageFormat) -> wgpu::RenderPipeline {
         self.cached_map(
+            "composite",
             |c| &c.composite,
             |c| &mut c.composite,
             format as u8,
@@ -1011,6 +1197,7 @@ impl RenderDevice {
         wgpu::RenderPipeline,
     ) {
         self.cached_map_counted(
+            "overlay",
             |c| &c.overlay,
             |c| &mut c.overlay,
             format as u8,
@@ -1028,11 +1215,12 @@ impl RenderDevice {
 
     fn cached_compute(
         &self,
+        label: &'static str,
         get: impl Fn(&DeviceCaches) -> Option<wgpu::ComputePipeline>,
         set: impl FnOnce(&mut DeviceCaches, wgpu::ComputePipeline),
         build: impl FnOnce() -> wgpu::ComputePipeline,
     ) -> wgpu::ComputePipeline {
-        self.cached_slot_counted(get, set, 1, build)
+        self.cached_slot_counted(label, get, set, 1, build)
     }
 
     fn build_compute(
@@ -1057,6 +1245,7 @@ impl RenderDevice {
 
     pub(crate) fn cull_pipeline(&self) -> wgpu::ComputePipeline {
         self.cached_compute(
+            "cull",
             |c| c.cull_pipeline.clone(),
             |c, p| c.cull_pipeline = Some(p),
             || {
@@ -1073,6 +1262,7 @@ impl RenderDevice {
 
     pub(crate) fn animation_pipeline(&self) -> wgpu::ComputePipeline {
         self.cached_compute(
+            "animation",
             |c| c.animation_pipeline.clone(),
             |c, p| c.animation_pipeline = Some(p),
             || {
@@ -1089,6 +1279,7 @@ impl RenderDevice {
 
     pub(crate) fn wearable_merge_pipeline(&self) -> wgpu::ComputePipeline {
         self.cached_compute(
+            "wearable_merge",
             |c| c.wearable_merge_pipeline.clone(),
             |c, p| c.wearable_merge_pipeline = Some(p),
             || {
@@ -1105,6 +1296,7 @@ impl RenderDevice {
 
     pub(crate) fn particle_eval_pipeline(&self) -> wgpu::ComputePipeline {
         self.cached_compute(
+            "particle_eval",
             |c| c.particle_eval_pipeline.clone(),
             |c, p| {
                 c.particle_eval_pipeline = Some(p);

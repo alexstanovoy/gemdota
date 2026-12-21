@@ -3170,3 +3170,379 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
         ),
     );
 }
+
+#[test]
+fn boot_shader_precompile_blocks_menu_shows_progress_and_eliminates_match_compile_stalls() {
+    let _gpu = super::gpu_permit();
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open playable pack"));
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter.set_incremental_shader_precompile(true);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach fresh Vulkan RenderDevice");
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount playable pack");
+    pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+
+    let total = gemdota2_present::api::RenderDevice::precompile_total();
+    let initial_progress = presenter.shader_warm_progress().expect("gpu attached");
+    let initial_ready = presenter.is_screen_ready();
+    let initial_readiness = presenter.screen_ready();
+
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // Frame 1: compiles Overlay + Composite (2 steps) and renders the visible #BootLoadingOverlay
+    // progress card without stalling or entering Main Menu.
+    let mut t_ns = 16_000_000_u64;
+    let first_present = presenter.present(at(t_ns), &view).expect("boot frame 1");
+    let after_frame_1 = presenter.shader_warm_progress().expect("frame 1 progress");
+    let (overlay_vis_1, bar_vis_1, label_1) = {
+        let ui = presenter.active_ui().expect("dashboard UI");
+        let ov = ui
+            .resolve(ui.root(), "BootLoadingOverlay")
+            .expect("overlay");
+        let bar = ui.resolve(ui.root(), "BootShaderProgressBar").expect("bar");
+        let lbl = ui
+            .resolve(ui.root(), "BootShaderProgressLabel")
+            .expect("label");
+        (
+            ui.panel(ov).expect("ov").geometry.visible,
+            ui.panel(bar).expect("bar").geometry.visible,
+            ui.panel(lbl).expect("lbl").text.clone().unwrap_or_default(),
+        )
+    };
+
+    // Interactive Dashboard clicks and keys MUST be blocked while shaders are compiling:
+    // clicking TopBarHeroes (or pressing Escape/Settings) must not navigate or open Settings.
+    let topbar_heroes_px = {
+        let ui = presenter
+            .client()
+            .dashboard_ui()
+            .expect("dashboard UI mounted");
+        let id = ui.resolve(ui.root(), "TopBarHeroes").expect("TopBarHeroes");
+        let phys = ui
+            .viewport()
+            .physical(ui.panel(id).expect("p").geometry.bounds());
+        [
+            ((phys[0].raw() + phys[2].raw() / 2) / 64).max(0) as u32,
+            ((phys[1].raw() + phys[3].raw() / 2) / 64).max(0) as u32,
+        ]
+    };
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        t_ns += 1_000_000;
+        let _ = presenter
+            .on_event(
+                at(t_ns),
+                HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture,
+                    pixel: topbar_heroes_px,
+                    shift: false,
+                },
+            )
+            .expect("blocked click during shader compile");
+    }
+    let blocked_view_unchanged =
+        presenter.client().dashboard_view() == gemdota2_present::DashboardView::Home;
+    let blocked_settings_closed = !presenter.settings_open();
+
+    let mut mid_label = String::new();
+    let mut progress_steps = vec![after_frame_1.compiled];
+    let mut frames = 1u32;
+    while !presenter.shaders_ready() && frames < 64 {
+        t_ns += 16_000_000;
+        let _ = presenter
+            .present(at(t_ns), &view)
+            .expect("incremental boot shader frame");
+        frames += 1;
+        let p = presenter.shader_warm_progress().expect("progress");
+        progress_steps.push(p.compiled);
+        if mid_label.is_empty() && p.compiled > after_frame_1.compiled && p.compiled < p.total {
+            let ui = presenter.active_ui().expect("dashboard UI");
+            let lbl = ui
+                .resolve(ui.root(), "BootShaderProgressLabel")
+                .expect("label");
+            mid_label = ui.panel(lbl).expect("lbl").text.clone().unwrap_or_default();
+        }
+    }
+
+    let final_progress = presenter.shader_warm_progress().expect("final progress");
+    let ready_after_compile = presenter.is_screen_ready();
+    let overlay_hidden_after_compile = {
+        let ui = presenter.active_ui().expect("dashboard UI");
+        ui.resolve(ui.root(), "BootLoadingOverlay")
+            .ok()
+            .and_then(|ov| ui.panel(ov).ok())
+            .is_none_or(|p| !p.geometry.visible)
+    };
+    let strictly_monotonic = progress_steps.windows(2).all(|w| w[1] > w[0]);
+
+    // Main Menu MUST now be interactive: clicking TopBarHeroes navigates to Heroes grid.
+    for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+        t_ns += 1_000_000;
+        let _ = presenter
+            .on_event(
+                at(t_ns),
+                HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture,
+                    pixel: topbar_heroes_px,
+                    shift: false,
+                },
+            )
+            .expect("unlocked TopBarHeroes click");
+    }
+    let unlocked_navigated_heroes =
+        presenter.client().dashboard_view() == gemdota2_present::DashboardView::Heroes;
+
+    // Now launch Hero Demo -> commit -> steady frames -> open Shop: MUST incur ZERO additional
+    // shader pipeline compiles because 100% of render & compute pipelines compiled during boot!
+    let compiles_after_boot = presenter.pipeline_compiles();
+    t_ns += 16_000_000;
+    presenter
+        .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
+        .expect("launch Hero Demo after boot precompile");
+    for _ in 0..96 {
+        t_ns += 16_000_000;
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let _ = presenter.present(at(t_ns), &view).expect("step demo");
+        if presenter.phase() == Phase::Playing && presenter.last_world_upload_stats().is_some() {
+            break;
+        }
+    }
+    for _ in 0..4 {
+        t_ns += 16_000_000;
+        let _ = presenter.present(at(t_ns), &view).expect("steady demo");
+    }
+    t_ns += 16_000_000;
+    let shop_opened = presenter.toggle_shop(at(t_ns)).expect("open shop");
+    t_ns += 16_000_000;
+    let _ = presenter.present(at(t_ns), &view).expect("present shop");
+    let demo_additional_compiles = presenter
+        .pipeline_compiles()
+        .saturating_sub(compiles_after_boot);
+
+    // Return to Dashboard and launch full `dota` map All Pick practice: MUST ALSO incur ZERO
+    // additional shader pipeline compiles (covers water, terrain, reflections, and all blends).
+    t_ns += 16_000_000;
+    presenter.client_mut().leave_to_dashboard(at(t_ns));
+    let _ = presenter.present(at(t_ns), &view).expect("return to menu");
+    let compiles_before_all_pick = presenter.pipeline_compiles();
+    t_ns += 16_000_000;
+    presenter
+        .launch_all_pick_5v5(
+            at(t_ns),
+            [
+                HeroId::SHADOW_FIEND,
+                HeroId::LINA,
+                HeroId::SHADOW_FIEND,
+                HeroId::LINA,
+                HeroId::SHADOW_FIEND,
+                HeroId::LINA,
+                HeroId::SHADOW_FIEND,
+                HeroId::LINA,
+                HeroId::SHADOW_FIEND,
+                HeroId::LINA,
+            ],
+        )
+        .expect("launch All Pick practice on full dota map");
+    for _ in 0..96 {
+        t_ns += 16_000_000;
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(t_ns));
+        let _ = presenter.present(at(t_ns), &view).expect("step all pick");
+        if presenter.phase() == Phase::Playing && presenter.last_world_upload_stats().is_some() {
+            break;
+        }
+    }
+    for _ in 0..4 {
+        t_ns += 16_000_000;
+        let _ = presenter.present(at(t_ns), &view).expect("steady all pick");
+    }
+    let all_pick_phase = presenter.phase();
+    let all_pick_additional_compiles = presenter
+        .pipeline_compiles()
+        .saturating_sub(compiles_before_all_pick);
+    let post_boot_keys = presenter.post_boot_compile_keys().to_vec();
+
+    // Replay deep link on a fresh GPU MUST ALSO show in-canvas #BootLoadingOverlay while
+    // compiling shaders and then transition cleanly to Playing with 0 post-boot compiles.
+    let replay_rec = gemdota2_testkit::capture::cases::playable_combat_replay();
+    let mut replay_boot = Presenter::new(
+        Match::recording(replay_rec.bytes.clone(), at(0), Perspective::Spectator)
+            .expect("open playable replay"),
+        at(0),
+        VIEWPORT,
+    );
+    replay_boot.set_incremental_shader_precompile(true);
+    replay_boot
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach fresh GPU for replay deep link");
+    replay_boot
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack for replay deep link");
+    pump_client_needed(replay_boot.client_mut(), &cache, &pack, at(1_000_000));
+    let mut rt_ns = 16_000_000_u64;
+    let mut replay_saw_overlay = false;
+    let mut replay_compiles_at_ready = None;
+    for _ in 0..64 {
+        let _ = replay_boot
+            .present(at(rt_ns), &view)
+            .expect("present replay boot");
+        if !replay_boot.shaders_ready() {
+            if replay_boot
+                .active_ui()
+                .and_then(|ui| {
+                    let ov = ui.resolve(ui.root(), "BootLoadingOverlay").ok()?;
+                    Some(ui.panel(ov).ok()?.geometry.visible)
+                })
+                .unwrap_or(false)
+            {
+                replay_saw_overlay = true;
+            }
+        } else {
+            replay_compiles_at_ready.get_or_insert_with(|| replay_boot.pipeline_compiles());
+            if replay_boot.phase() == Phase::Playing
+                && replay_boot.last_world_upload_stats().is_some()
+            {
+                break;
+            }
+        }
+        rt_ns += 16_000_000;
+    }
+    let replay_post_boot_compiles = replay_compiles_at_ready.map_or(u64::MAX, |c| {
+        replay_boot.pipeline_compiles().saturating_sub(c)
+    });
+
+    // Direct match launch queued while shaders are still compiling (e.g. `?mode=demo`):
+    // even with 100% of Demo shards resident, match commit MUST stay blocked until shaders == 100%.
+    let mut direct_demo = Presenter::new(Match::network(), at(0), VIEWPORT);
+    direct_demo.set_incremental_shader_precompile(true);
+    direct_demo
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach fresh GPU for direct demo launch");
+    direct_demo
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack for direct demo");
+    pump_client_needed(direct_demo.client_mut(), &cache, &pack, at(1_000_000));
+    direct_demo
+        .launch_demo(at(2_000_000), HeroId::SHADOW_FIEND)
+        .expect("queue launch_demo during boot");
+    pump_client_needed(direct_demo.client_mut(), &cache, &pack, at(3_000_000));
+    let mut dt_ns = 16_000_000_u64;
+    let mut saw_blocked_match_with_overlay = false;
+    let mut committed_before_shaders_ready = false;
+    for _ in 0..64 {
+        let _ = direct_demo
+            .present(at(dt_ns), &view)
+            .expect("present direct demo boot");
+        if !direct_demo.shaders_ready() {
+            if direct_demo.phase() == Phase::Playing {
+                committed_before_shaders_ready = true;
+            }
+            if direct_demo.phase() == Phase::Offline
+                && direct_demo
+                    .active_ui()
+                    .and_then(|ui| {
+                        let ov = ui.resolve(ui.root(), "BootLoadingOverlay").ok()?;
+                        Some(ui.panel(ov).ok()?.geometry.visible)
+                    })
+                    .unwrap_or(false)
+            {
+                saw_blocked_match_with_overlay = true;
+            }
+        } else if direct_demo.phase() == Phase::Playing
+            && direct_demo.last_world_upload_stats().is_some()
+        {
+            break;
+        }
+        dt_ns += 16_000_000;
+    }
+
+    expect(
+        (
+            total >= 35,
+            initial_progress.compiled == 0 && initial_progress.total == total,
+            initial_ready,
+            initial_readiness == ScreenReadiness::Loading { ready: 0, total },
+            first_present.is_some(),
+            after_frame_1.compiled == 2 && after_frame_1.total == total,
+            overlay_vis_1 && bar_vis_1,
+            label_1 == format!("Compiling shaders (2 / {total})"),
+            mid_label.starts_with("Compiling shaders (")
+                && mid_label.ends_with(&format!(" / {total})")),
+            strictly_monotonic && frames >= 5,
+            blocked_view_unchanged && blocked_settings_closed,
+        ),
+        Expected::contract(
+            "fresh RenderDevice starts at 0/total, blocks Main Menu input, steps shader precompilation incrementally across frames with live #BootLoadingOverlay progress label",
+            (
+                true, true, false, true, true, true, true, true, true, true, true,
+            ),
+        ),
+    );
+    expect(
+        (
+            final_progress.compiled == total && final_progress.total == total,
+            ready_after_compile,
+            overlay_hidden_after_compile,
+            unlocked_navigated_heroes,
+            shop_opened,
+            demo_additional_compiles,
+            all_pick_phase,
+            all_pick_additional_compiles,
+            post_boot_keys,
+        ),
+        Expected::contract(
+            "once 100% shaders compile, #BootLoadingOverlay hides, Main Menu unlocks, and Demo + All Pick incur 0 post-boot pipeline compiles",
+            (
+                true,
+                true,
+                true,
+                true,
+                true,
+                0_u64,
+                Phase::Playing,
+                0_u64,
+                Vec::<String>::new(),
+            ),
+        ),
+    );
+    expect(
+        (
+            replay_saw_overlay,
+            replay_post_boot_compiles,
+            saw_blocked_match_with_overlay,
+            committed_before_shaders_ready,
+            direct_demo.phase(),
+            direct_demo.shaders_ready(),
+        ),
+        Expected::contract(
+            "Replay deep links show in-canvas #BootLoadingOverlay while compiling with 0 post-boot compiles, and direct match launch stays blocked until 100% shaders compile",
+            (true, 0_u64, true, false, Phase::Playing, true),
+        ),
+    );
+}

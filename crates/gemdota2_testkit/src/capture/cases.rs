@@ -6362,3 +6362,171 @@ pub fn death_animation_corpse_live_case() -> TestCase {
 /// Visual capture of the unified boot-time shader precompilation loading screen (`#BootLoadingOverlay`)
 /// showing the progress bar and `"Compiling shaders (compiled / total)"` label (Native == Web parity).
 #[must_use]
+pub fn loading_shader_progress_bar_case() -> TestCase {
+    TestCase {
+        id: "loading_shader_progress_bar",
+        description: "Boot-time shader precompilation loading overlay with progress bar and exact (compiled / total) counter covering Dashboard before Main Menu unlocks",
+        build: |_replay, pack| {
+            let total = gemdota2_present::api::RenderDevice::precompile_total();
+            let compiled = total / 2;
+            FrameSpec {
+                id: "loading_shader_progress_bar".to_owned(),
+                scene: CaptureScene::BootShaderLoading { compiled, total },
+                replay_path: None,
+                replay_bytes: None,
+                pack_dir: pack.to_path_buf(),
+                tick: 0,
+                play_from_tick: None,
+                fraction_q16: 0,
+                perspective: CapturePerspective::Spectator,
+                viewport: DEFAULT_VIEWPORT,
+                camera: CameraTarget::KeepInitial,
+                zoom_steps: 0,
+                key_steps: Vec::new(),
+                pointer_steps: Vec::new(),
+                batching: CaptureBatching::Indirect,
+            }
+        },
+        verify: |cap| {
+            let mut errs = Vec::new();
+            let total = gemdota2_present::api::RenderDevice::precompile_total();
+            let compiled = total / 2;
+            let expected_label = format!("Compiling shaders ({compiled} / {total})");
+
+            let alpha0 = cap
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] < 255)
+                .count();
+            if alpha0 > 0 {
+                errs.push(format!(
+                    "expected opaque loading_shader_progress_bar frame, found {alpha0} transparent pixels"
+                ));
+            }
+
+            for panel_id in [
+                "BootLoadingOverlay",
+                "BootLoadingCard",
+                "BootLoadingTitle",
+                "BootShaderProgressBar",
+                "BootShaderProgressLabel",
+            ] {
+                match find_panel(&cap.ui.panels, panel_id) {
+                    Some(p) if p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0 => {}
+                    Some(p) => errs.push(format!(
+                        "panel #{panel_id} must be visible with non-zero rect, got visible={} rect={:?}",
+                        p.visible, p.rect_q6
+                    )),
+                    None => errs.push(format!("missing #{panel_id} panel")),
+                }
+            }
+
+            if let Some(overlay) = find_panel(&cap.ui.panels, "BootLoadingOverlay") {
+                let w = overlay.rect_q6[2] / 64;
+                let h = overlay.rect_q6[3] / 64;
+                if w < cap.meta.viewport[0] as i32 - 2 || h < cap.meta.viewport[1] as i32 - 2 {
+                    errs.push(format!(
+                        "#BootLoadingOverlay must cover full viewport {:?}, got {w}x{h}",
+                        cap.meta.viewport
+                    ));
+                }
+            }
+
+            if let Some(title) = find_panel(&cap.ui.panels, "BootLoadingTitle") {
+                let text = title.text.as_deref().unwrap_or("").trim();
+                if text.is_empty() || text.contains('#') {
+                    errs.push(format!(
+                        "#BootLoadingTitle must resolve localized title text, got {text:?}"
+                    ));
+                }
+            }
+
+            if let Some(label) = find_panel(&cap.ui.panels, "BootShaderProgressLabel") {
+                let text = label.text.as_deref().unwrap_or("").trim();
+                if text != expected_label {
+                    errs.push(format!(
+                        "#BootShaderProgressLabel expected {expected_label:?}, got {text:?}"
+                    ));
+                }
+            }
+
+            // Verify all 4 borders of #BootLoadingCard are visibly rendered (distinct from inner card fill
+            // and outer background — guards against sub-pixel border dropout at 720p scale).
+            if let Some(card) = find_panel(&cap.ui.panels, "BootLoadingCard") {
+                let cx0 = (card.rect_q6[0] / 64).max(0) as u32;
+                let cy0 = (card.rect_q6[1] / 64).max(0) as u32;
+                let cx1 = ((card.rect_q6[0] + card.rect_q6[2] - 1) / 64)
+                    .clamp(0, cap.meta.viewport[0] as i32 - 1) as u32;
+                let cy1 = ((card.rect_q6[1] + card.rect_q6[3] - 1) / 64)
+                    .clamp(0, cap.meta.viewport[1] as i32 - 1) as u32;
+                let cw = cx1.saturating_sub(cx0) + 1;
+                let ch = cy1.saturating_sub(cy0) + 1;
+                let mid_x = cx0 + cw / 2;
+                let mid_y = cy0 + ch / 2;
+                let w = cap.meta.viewport[0];
+                let px_at = |x: u32, y: u32| -> [u8; 3] {
+                    let off = ((y * w + x) * 4) as usize;
+                    [cap.rgba8[off], cap.rgba8[off + 1], cap.rgba8[off + 2]]
+                };
+                let body = px_at(cx0 + 8, mid_y);
+                let max_edge_diff =
+                    |xs: std::ops::RangeInclusive<u32>, ys: std::ops::RangeInclusive<u32>| -> u8 {
+                        let mut best = 0u8;
+                        for y in ys {
+                            for x in xs.clone() {
+                                let p = px_at(x, y);
+                                let d = p[0]
+                                    .abs_diff(body[0])
+                                    .max(p[1].abs_diff(body[1]))
+                                    .max(p[2].abs_diff(body[2]));
+                                best = best.max(d);
+                            }
+                        }
+                        best
+                    };
+                let top_d = max_edge_diff(mid_x..=mid_x, cy0..=(cy0 + 1).min(cy1));
+                let bot_d = max_edge_diff(mid_x..=mid_x, cy1.saturating_sub(1)..=cy1);
+                let left_d = max_edge_diff(cx0..=(cx0 + 1).min(cx1), mid_y..=mid_y);
+                let right_d = max_edge_diff(cx1.saturating_sub(1)..=cx1, mid_y..=mid_y);
+                for (side, diff) in [
+                    ("top", top_d),
+                    ("bottom", bot_d),
+                    ("left", left_d),
+                    ("right", right_d),
+                ] {
+                    if diff < 25 {
+                        errs.push(format!(
+                            "#BootLoadingCard {side} border missing/faint at 720p: max_channel_diff={diff} body_rgb={body:?} card_px=[{cx0},{cy0},{cw},{ch}]"
+                        ));
+                    }
+                }
+            }
+
+            // Verify visible colored progress fill pixels inside #BootShaderProgressBar (left half bright stock fill vs right half dark track).
+            if let Some(bar) = find_panel(&cap.ui.panels, "BootShaderProgressBar") {
+                let bx0 = (bar.rect_q6[0] / 64).max(0) as u32;
+                let by0 = (bar.rect_q6[1] / 64).max(0) as u32;
+                let bw = (bar.rect_q6[2] / 64).max(1) as u32;
+                let bh = (bar.rect_q6[3] / 64).max(1) as u32;
+                let w = cap.meta.viewport[0];
+                let sample_y = (by0 + bh / 2).min(cap.meta.viewport[1] - 1);
+                let left_x = (bx0 + bw / 4).min(w - 1);
+                let right_x = (bx0 + (bw * 3) / 4).min(w - 1);
+                let l_off = ((sample_y * w + left_x) * 4) as usize;
+                let r_off = ((sample_y * w + right_x) * 4) as usize;
+                let left_r = cap.rgba8[l_off];
+                let right_r = cap.rgba8[r_off];
+                if left_r <= right_r.saturating_add(40) {
+                    errs.push(format!(
+                        "#BootShaderProgressBar fill not visible at 50%: left_rgb={:?} right_rgb={:?} bar_px=[{bx0},{by0},{bw},{bh}]",
+                        &cap.rgba8[l_off..l_off + 3],
+                        &cap.rgba8[r_off..r_off + 3],
+                    ));
+                }
+            }
+            errs
+        },
+    }
+}

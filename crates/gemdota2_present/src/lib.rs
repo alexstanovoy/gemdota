@@ -41,8 +41,8 @@ use gemdota2_render::{
     LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
     OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
     OffscreenScenePanel, Page, PageId, Projection, RenderDevice, Renderer, Scene,
-    StaticWorldHandle, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
-    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
+    ShaderWarmProgress, StaticWorldHandle, TexturePageMeta, Upload, WearableMerge,
+    WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
     pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
@@ -59,6 +59,9 @@ const DEFAULT_GPU_MAX_BYTES: u64 = 1024 << 20;
 const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 /// Shared static identity bone palette passed only when spawning a new animated body.
 static IDENTITY_PALETTE: [Bone; MAX_ANIM_BONES] = [Bone::IDENTITY; MAX_ANIM_BONES];
+
+/// Default number of boot shader pipeline steps compiled per interactive loading frame.
+const DEFAULT_SHADER_PRECOMPILE_BATCH: usize = 4;
 
 /// Extra slots reserved per GPU actor model pool so isolated offscreen portraits
 /// never contend with live match hero clones or illusions.
@@ -219,6 +222,10 @@ pub struct Presenter {
     actors_capped: u64,
     last_logged_unplanned_templates: u64,
     match_steady_frames: u32,
+    incremental_shader_precompile: bool,
+    shader_precompile_batch: usize,
+    shader_precompile_auto: bool,
+    post_boot_compile_keys: Vec<String>,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
     #[cfg(feature = "snapshot")]
@@ -250,6 +257,10 @@ impl Presenter {
             actors_capped: 0,
             last_logged_unplanned_templates: 0,
             match_steady_frames: 0,
+            incremental_shader_precompile: false,
+            shader_precompile_batch: DEFAULT_SHADER_PRECOMPILE_BATCH,
+            shader_precompile_auto: true,
+            post_boot_compile_keys: Vec::new(),
             #[cfg(feature = "snapshot")]
             capture_pool: None,
             #[cfg(feature = "snapshot")]
@@ -273,6 +284,13 @@ impl Presenter {
 
     pub fn set_hydration_cache(&mut self, cache: Arc<gemdota2_client::hydrate::HydrationCache>) {
         self.client.set_hydration_cache(cache);
+    }
+
+    /// Enable incremental per-frame boot shader precompilation on subsequent `attach_gpu` /
+    /// `attach_render_device` calls so interactive hosts render live `#BootLoadingOverlay`
+    /// progress across frames instead of compiling all pipelines synchronously on attach.
+    pub fn set_incremental_shader_precompile(&mut self, enabled: bool) {
+        self.incremental_shader_precompile = enabled;
     }
 
     pub fn attach_gpu(
@@ -300,6 +318,11 @@ impl Presenter {
         let page_format = from_wgpu_format(format)?;
         self.client.resize(clamped);
         let replacing_gpu = self.gpu.is_some();
+        let warm = if self.incremental_shader_precompile {
+            render_device.precompile_progress()
+        } else {
+            render_device.precompile_all(page_format)
+        };
         self.gpu = Some(GpuTarget {
             render_device,
             format: page_format,
@@ -308,11 +331,96 @@ impl Presenter {
         });
         self.scene = None;
         self.match_steady_frames = 0;
+        self.shader_precompile_auto = true;
+        self.client.set_gpu_upload_barrier(true);
+        self.client
+            .set_shader_warm_progress(warm.compiled, warm.total);
         if replacing_gpu {
             let at = self.client.last_instant();
             let _ = self.client.evict_blob_released_buckets(at, true);
         }
         Ok(())
+    }
+
+    /// Current boot-time shader precompilation progress `(compiled, total)`, if a GPU is attached.
+    #[must_use]
+    pub fn shader_warm_progress(&self) -> Option<ShaderWarmProgress> {
+        self.client
+            .shader_warm_progress()
+            .map(|(compiled, total)| ShaderWarmProgress { compiled, total })
+    }
+
+    /// Whether boot-time shader precompilation has completed (or no GPU is attached).
+    #[must_use]
+    pub fn shaders_ready(&self) -> bool {
+        self.client.shaders_ready()
+    }
+
+    /// Diagnostic labels of any pipelines lazily compiled after boot precompilation completed.
+    #[must_use]
+    pub fn post_boot_compile_keys(&self) -> &[String] {
+        &self.post_boot_compile_keys
+    }
+
+    /// Configure how many shader/pipeline steps compile per interactive loading frame.
+    pub fn set_shader_precompile_batch(&mut self, batch: usize) {
+        self.shader_precompile_batch = batch.max(1);
+    }
+
+    /// Compile up to `max_steps` boot shader/pipeline steps immediately and sync progress to UI.
+    pub fn precompile_shaders_step(&mut self, max_steps: usize) -> ShaderWarmProgress {
+        let Some(gpu) = &self.gpu else {
+            return ShaderWarmProgress::default();
+        };
+        let progress = gpu.render_device.precompile_step(gpu.format, max_steps);
+        self.client
+            .set_shader_warm_progress(progress.compiled, progress.total);
+        progress
+    }
+
+    /// Compile all remaining boot shader/pipeline steps immediately and mark shaders ready.
+    pub fn precompile_all_shaders(&mut self) -> ShaderWarmProgress {
+        let Some(gpu) = &self.gpu else {
+            return ShaderWarmProgress::default();
+        };
+        let progress = gpu.render_device.precompile_all(gpu.format);
+        self.shader_precompile_auto = true;
+        self.client
+            .set_shader_warm_progress(progress.compiled, progress.total);
+        progress
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn set_shader_warm_progress_for_capture(&mut self, compiled: u32, total: u32) {
+        if let Some(gpu) = &self.gpu {
+            // Ensure overlay + composite pipelines exist so the loading overlay renders cleanly.
+            let _ = gpu.render_device.precompile_step(gpu.format, 2);
+        }
+        self.shader_precompile_auto = false;
+        self.client.set_shader_warm_progress(compiled, total);
+    }
+
+    fn step_boot_shader_precompile(&mut self) {
+        if !self.shader_precompile_auto
+            || self.client.shaders_ready()
+            || self.client.boot_error().is_some()
+        {
+            return;
+        }
+        let Some(gpu) = &self.gpu else {
+            return;
+        };
+        let cur = gpu.render_device.precompile_progress();
+        // On frame 1 (0 compiled), compile only Overlay + Composite (2 steps) so the loading
+        // screen paints immediately without stalling, then step `shader_precompile_batch` per frame.
+        let slice = if cur.compiled == 0 {
+            2
+        } else {
+            self.shader_precompile_batch
+        };
+        let next = gpu.render_device.precompile_step(gpu.format, slice);
+        self.client
+            .set_shader_warm_progress(next.compiled, next.total);
     }
 
     #[cfg(feature = "snapshot")]
@@ -1194,6 +1302,7 @@ impl Presenter {
         at: Instant,
         output: &wgpu::TextureView,
     ) -> Result<Option<FrameStats>, PresentError> {
+        self.step_boot_shader_precompile();
         self.client.advance_frame(at)?;
         if self.gpu.is_none() {
             if self.client.sync_scene_state(at)?.is_some() {
@@ -1215,6 +1324,7 @@ impl Presenter {
         at: Instant,
         surface: &gpu::SurfaceState<'_>,
     ) -> Result<bool, PresentError> {
+        self.step_boot_shader_precompile();
         self.client.advance_frame(at)?;
         if self.gpu.is_none() {
             if self.client.sync_scene_state(at)?.is_some() {
@@ -1333,13 +1443,11 @@ impl Presenter {
         at: Instant,
         cut: FrameHeader,
     ) -> Result<Option<PreparedRender>, PresentError> {
-        let (gpu_size, render_device) = {
-            let gpu = self
-                .gpu
-                .as_ref()
-                .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?;
-            (gpu.size, gpu.render_device.clone())
-        };
+        let gpu_size = self
+            .gpu
+            .as_ref()
+            .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?
+            .size;
 
         // Rebuild `GpuScene` ONLY when switching to a different pack graph; map switches,
         // retargets, and aborted uploads reclaim static world groups in place so `Renderer`,
@@ -1462,10 +1570,9 @@ impl Presenter {
         // Pipelined GPU staging during pending local-match transitions (P1-4):
         // start pre-warming rigs, overlay pages, actor models, world chunks, and particles as
         // soon as each closure arrives, sharing one per-frame `TransitionBudget`.
+        // Boot-time precompilation already warms 100% of render & compute pipelines before
+        // Main Menu entry, so transitions incur zero lazy shader compile stalls.
         if let Some(target) = self.client.pending_transition_target() {
-            // Overlap match-only GPU shader/pipeline compilation behind background asset decoding
-            // while the transition barrier is up (zero cost on Cold Boot -> Main Menu).
-            render_device.warm_match_pipelines();
             let rigs_done = self.client.prewarm_transition_rigs(64);
             let mut counters = ResidencyCounters {
                 overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
@@ -1869,87 +1976,8 @@ impl Presenter {
             }
         }
 
-        let mut offscreen_backgrounds = Vec::with_capacity(offscreen.scene_panels.len());
-        let plan = OffscreenPlan {
-            blur: offscreen.blur.clone(),
-            scene_panels: offscreen
-                .scene_panels
-                .iter()
-                .map(|sp| {
-                    // Always run each scene panel even when it has zero instances yet
-                    // (map background / streaming / pool cap) so its atlas cell clears cleanly.
-                    let instances = sp
-                        .actor_key
-                        .map(|key| scene.projection.instance_ids_for_key(key, true))
-                        .unwrap_or_default();
-                    let static_slot_ranges = sp
-                        .world_link
-                        .and_then(|wlink| scene.scene_worlds.get(&wlink))
-                        .map(|handle| handle.slot_ranges().to_vec())
-                        .unwrap_or_default();
-                    let bg = sp.background.as_ref().and_then(|bg| {
-                        scene
-                            .portrait_bg_pages
-                            .get(&bg.texture)
-                            .copied()
-                            .map(|page| OffscreenPortraitBg {
-                                page,
-                                tints: bg.tints,
-                                ycocg: bg.ycocg,
-                            })
-                    });
-                    offscreen_backgrounds.push(bg);
-                    OffscreenScenePanel {
-                        atlas_rect: sp.atlas_rect,
-                        view: sp.view,
-                        instances,
-                        static_slot_ranges,
-                        clear_color: sp.clear_color,
-                    }
-                })
-                .collect(),
-            particle_scenes: offscreen
-                .particle_scenes
-                .iter()
-                .map(|ps| OffscreenParticleScene {
-                    atlas_rect: ps.atlas_rect,
-                    view: ps.view,
-                    clear_color: ps.clear_color,
-                })
-                .collect(),
-        };
-        let offscreen_particles: Vec<OffscreenParticleBatch> = offscreen
-            .particle_scenes
-            .iter()
-            .map(|ps| {
-                let mut rows = Vec::with_capacity(ps.particles.rows.len());
-                let mut draws =
-                    Vec::with_capacity(ps.particles.draws.len().min(MAX_PARTICLE_DRAWS));
-                let mut cursor = 0usize;
-                for draw in &ps.particles.draws {
-                    let end = cursor.saturating_add(draw.count as usize);
-                    if draws.len() < MAX_PARTICLE_DRAWS
-                        && let Some(&page) = scene.particle_pages.get(&draw.texture)
-                        && end <= ps.particles.rows.len()
-                    {
-                        rows.extend_from_slice(&ps.particles.rows[cursor..end]);
-                        draws.push(SpriteDraw {
-                            page,
-                            count: draw.count,
-                            blend: draw.blend,
-                            orientation: draw.orientation,
-                            uv: draw.uv,
-                            overbright: draw.overbright,
-                            radius_scale: draw.radius_scale,
-                            alpha_scale: draw.alpha_scale,
-                            ignore_fow: draw.ignore_fow,
-                        });
-                    }
-                    cursor = end;
-                }
-                OffscreenParticleBatch { rows, draws }
-            })
-            .collect();
+        let (plan, offscreen_backgrounds, offscreen_particles) =
+            build_offscreen_plan(self.client.boot_shader_loading_active(), offscreen, scene);
         #[cfg(feature = "snapshot")]
         let offscreen_flags = (plan.blur.is_some(), !plan.scene_panels.is_empty());
         scene.renderer.set_offscreen(plan);
@@ -2019,8 +2047,9 @@ impl Presenter {
             .max(draw_copy_bytes)
             .min(free_for_live.saturating_sub(eval_bytes));
         let eval_headroom = free_for_live.saturating_sub(copy_reserve);
+        let render_device = &self.gpu.as_ref().expect("gpu attached above").render_device;
         let dispatch_outcome = match scene.live_particles.dispatch(
-            &render_device,
+            render_device,
             prepared.draw.game_time,
             &live_inputs,
             &actions,
@@ -2104,6 +2133,14 @@ impl Presenter {
     }
 
     fn finalize_after_render(&mut self, ready: PreparedRender, stats: FrameStats) {
+        if let Some(gpu) = &self.gpu {
+            for key in gpu.render_device.drain_post_boot_compiles() {
+                tracing::debug!(pipeline = %key, "post-boot pipeline compile");
+                if self.post_boot_compile_keys.len() < 32 {
+                    self.post_boot_compile_keys.push(key);
+                }
+            }
+        }
         if let Some(scene) = &mut self.scene {
             scene.last_sequence = Some(ready.prepared.cut.sequence);
         }
@@ -3637,4 +3674,99 @@ fn animation_program_key(
         }
     }
     ResidencyKey(*h.finalize().as_bytes())
+}
+
+fn build_offscreen_plan(
+    boot_occluded: bool,
+    offscreen: &gemdota2_draw::OffscreenPasses,
+    scene: &GpuScene,
+) -> (
+    OffscreenPlan,
+    Vec<Option<OffscreenPortraitBg>>,
+    Vec<OffscreenParticleBatch>,
+) {
+    if boot_occluded {
+        return (OffscreenPlan::default(), Vec::new(), Vec::new());
+    }
+    let mut offscreen_backgrounds = Vec::with_capacity(offscreen.scene_panels.len());
+    let plan = OffscreenPlan {
+        blur: offscreen.blur.clone(),
+        scene_panels: offscreen
+            .scene_panels
+            .iter()
+            .map(|sp| {
+                // Always run each scene panel even when it has zero instances yet
+                // (map background / streaming / pool cap) so its atlas cell clears cleanly.
+                let instances = sp
+                    .actor_key
+                    .map(|key| scene.projection.instance_ids_for_key(key, true))
+                    .unwrap_or_default();
+                let static_slot_ranges = sp
+                    .world_link
+                    .and_then(|wlink| scene.scene_worlds.get(&wlink))
+                    .map(|handle| handle.slot_ranges().to_vec())
+                    .unwrap_or_default();
+                let bg = sp.background.as_ref().and_then(|bg| {
+                    scene
+                        .portrait_bg_pages
+                        .get(&bg.texture)
+                        .copied()
+                        .map(|page| OffscreenPortraitBg {
+                            page,
+                            tints: bg.tints,
+                            ycocg: bg.ycocg,
+                        })
+                });
+                offscreen_backgrounds.push(bg);
+                OffscreenScenePanel {
+                    atlas_rect: sp.atlas_rect,
+                    view: sp.view,
+                    instances,
+                    static_slot_ranges,
+                    clear_color: sp.clear_color,
+                }
+            })
+            .collect(),
+        particle_scenes: offscreen
+            .particle_scenes
+            .iter()
+            .map(|ps| OffscreenParticleScene {
+                atlas_rect: ps.atlas_rect,
+                view: ps.view,
+                clear_color: ps.clear_color,
+            })
+            .collect(),
+    };
+    let offscreen_particles = offscreen
+        .particle_scenes
+        .iter()
+        .map(|ps| {
+            let mut rows = Vec::with_capacity(ps.particles.rows.len());
+            let mut draws = Vec::with_capacity(ps.particles.draws.len().min(MAX_PARTICLE_DRAWS));
+            let mut cursor = 0usize;
+            for draw in &ps.particles.draws {
+                let end = cursor.saturating_add(draw.count as usize);
+                if draws.len() < MAX_PARTICLE_DRAWS
+                    && let Some(&page) = scene.particle_pages.get(&draw.texture)
+                    && end <= ps.particles.rows.len()
+                {
+                    rows.extend_from_slice(&ps.particles.rows[cursor..end]);
+                    draws.push(SpriteDraw {
+                        page,
+                        count: draw.count,
+                        blend: draw.blend,
+                        orientation: draw.orientation,
+                        uv: draw.uv,
+                        overbright: draw.overbright,
+                        radius_scale: draw.radius_scale,
+                        alpha_scale: draw.alpha_scale,
+                        ignore_fow: draw.ignore_fow,
+                    });
+                }
+                cursor = end;
+            }
+            OffscreenParticleBatch { rows, draws }
+        })
+        .collect();
+    (plan, offscreen_backgrounds, offscreen_particles)
 }

@@ -389,26 +389,11 @@ impl SurfacePass {
             .map(|entry| {
                 let material = materials[entry.bucket.material as usize];
                 let shadow = entry.bucket.plane_base != 0;
-                let kind = match material.surface {
-                    Surface::Water => 1u8,
-                    Surface::MultiBlend => 2u8,
-                    _ => 0u8,
-                };
-                let family = entry.vertex_family;
-                let overlay_bias = !shadow && material.overlay_bias;
-                let key = (
-                    shadow,
-                    kind,
-                    material.blend,
-                    material.double_sided,
-                    family,
-                    overlay_bias,
-                );
+                let key = geometry_pipeline_key(material, shadow, entry.vertex_family, false);
                 if let Some(index) = keys.iter().position(|&other| key == other) {
                     return index;
                 }
-                self.variants
-                    .push(rd.surface_pipeline(material, shadow, fixed, family, false));
+                self.variants.push(rd.geometry_pipeline(key, fixed));
                 keys.push(key);
                 keys.len() - 1
             })
@@ -421,19 +406,11 @@ impl SurfacePass {
                 if shadow || material.surface == Surface::Water || material.blend != Blend::Opaque {
                     return None;
                 }
-                let is_terrain = material.surface == Surface::MultiBlend;
-                let family = entry.vertex_family;
-                let key = (
-                    is_terrain,
-                    material.double_sided,
-                    family,
-                    material.overlay_bias,
-                );
+                let key = geometry_pipeline_key(material, false, entry.vertex_family, true);
                 if let Some(index) = reflect_keys.iter().position(|&other| key == other) {
                     return Some(index);
                 }
-                self.reflect_variants
-                    .push(rd.surface_pipeline(material, false, fixed, family, true));
+                self.reflect_variants.push(rd.geometry_pipeline(key, fixed));
                 reflect_keys.push(key);
                 Some(reflect_keys.len() - 1)
             })
@@ -1127,5 +1104,263 @@ impl Composite {
             targets,
             color_lut,
         );
+    }
+}
+
+/// Canonical key for every world/scene geometry pipeline reachable from `sync_draws`.
+/// Both boot precompilation (`device.rs`) and runtime draw lookup (`sync_draws`) route
+/// through this enum so no reachable geometry variant can be omitted from boot precompile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GeometryPipelineKey {
+    Water {
+        double_sided: bool,
+    },
+    Terrain {
+        shadow: bool,
+        double_sided: bool,
+        mirrored: bool,
+    },
+    Surface {
+        shadow: bool,
+        blend: Blend,
+        double_sided: bool,
+        family: VertexFamily,
+        mirrored: bool,
+        overlay_bias: bool,
+    },
+}
+
+pub(crate) const REACHABLE_GEOMETRY_KEY_COUNT: usize = 2 + 6 + 4 + 8 + 24;
+
+const fn build_reachable_geometry_keys() -> [GeometryPipelineKey; REACHABLE_GEOMETRY_KEY_COUNT] {
+    let mut out = [GeometryPipelineKey::Water {
+        double_sided: false,
+    }; REACHABLE_GEOMETRY_KEY_COUNT];
+    let mut idx = 0;
+    let bools = [false, true];
+    let families = [VertexFamily::Static, VertexFamily::Skinned];
+    let blends = [Blend::Opaque, Blend::Alpha, Blend::Additive];
+
+    // Water: never shadow, never mirrored, static vertices.
+    let mut ds = 0;
+    while ds < bools.len() {
+        out[idx] = GeometryPipelineKey::Water {
+            double_sided: bools[ds],
+        };
+        idx += 1;
+        ds += 1;
+    }
+
+    // Terrain (MultiBlend): main, shadow, and mirrored reflection (never shadow+mirrored).
+    let terrain_modes = [(false, false), (true, false), (false, true)];
+    let mut m = 0;
+    while m < terrain_modes.len() {
+        let (shadow, mirrored) = terrain_modes[m];
+        let mut ds = 0;
+        while ds < bools.len() {
+            out[idx] = GeometryPipelineKey::Terrain {
+                shadow,
+                double_sided: bools[ds],
+                mirrored,
+            };
+            idx += 1;
+            ds += 1;
+        }
+        m += 1;
+    }
+
+    // Surface shadow casters: opaque only, never mirrored, never overlay_bias.
+    let mut fam = 0;
+    while fam < families.len() {
+        let mut ds = 0;
+        while ds < bools.len() {
+            out[idx] = GeometryPipelineKey::Surface {
+                shadow: true,
+                blend: Blend::Opaque,
+                double_sided: bools[ds],
+                family: families[fam],
+                mirrored: false,
+                overlay_bias: false,
+            };
+            idx += 1;
+            ds += 1;
+        }
+        fam += 1;
+    }
+
+    // Surface mirrored reflections: opaque only, never shadow.
+    let mut fam = 0;
+    while fam < families.len() {
+        let mut ds = 0;
+        while ds < bools.len() {
+            let mut ob = 0;
+            while ob < bools.len() {
+                out[idx] = GeometryPipelineKey::Surface {
+                    shadow: false,
+                    blend: Blend::Opaque,
+                    double_sided: bools[ds],
+                    family: families[fam],
+                    mirrored: true,
+                    overlay_bias: bools[ob],
+                };
+                idx += 1;
+                ob += 1;
+            }
+            ds += 1;
+        }
+        fam += 1;
+    }
+
+    // Surface main pass: all blends x static/skinned x double_sided x overlay_bias.
+    let mut bl = 0;
+    while bl < blends.len() {
+        let mut fam = 0;
+        while fam < families.len() {
+            let mut ds = 0;
+            while ds < bools.len() {
+                let mut ob = 0;
+                while ob < bools.len() {
+                    out[idx] = GeometryPipelineKey::Surface {
+                        shadow: false,
+                        blend: blends[bl],
+                        double_sided: bools[ds],
+                        family: families[fam],
+                        mirrored: false,
+                        overlay_bias: bools[ob],
+                    };
+                    idx += 1;
+                    ob += 1;
+                }
+                ds += 1;
+            }
+            fam += 1;
+        }
+        bl += 1;
+    }
+
+    assert!(idx == REACHABLE_GEOMETRY_KEY_COUNT);
+    out
+}
+
+pub(crate) const REACHABLE_GEOMETRY_KEYS: [GeometryPipelineKey; REACHABLE_GEOMETRY_KEY_COUNT] =
+    build_reachable_geometry_keys();
+
+pub(crate) fn geometry_pipeline_key(
+    material: Material,
+    shadow: bool,
+    family: VertexFamily,
+    mirrored: bool,
+) -> GeometryPipelineKey {
+    match material.surface {
+        Surface::Water => GeometryPipelineKey::Water {
+            double_sided: material.double_sided,
+        },
+        Surface::MultiBlend => GeometryPipelineKey::Terrain {
+            shadow,
+            double_sided: material.double_sided,
+            mirrored: !shadow && mirrored,
+        },
+        _ => GeometryPipelineKey::Surface {
+            shadow,
+            blend: if shadow || mirrored {
+                Blend::Opaque
+            } else {
+                material.blend
+            },
+            double_sided: material.double_sided,
+            family,
+            mirrored: !shadow && mirrored,
+            overlay_bias: !shadow && material.overlay_bias,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reachable_geometry_keys_match_all_valid_sync_draws_combinations() {
+        let dummy = crate::Image {
+            page: crate::PageId::new(0),
+            layer: 0,
+        };
+        let surfaces = [
+            Surface::GlobalLit,
+            Surface::Hero,
+            Surface::Crystal,
+            Surface::MultiBlend,
+            Surface::Water,
+        ];
+        let blends = [Blend::Opaque, Blend::Alpha, Blend::Additive];
+        let mut produced = Vec::new();
+
+        for &surface in &surfaces {
+            let families: &[VertexFamily] = match surface {
+                Surface::Water => &[VertexFamily::Static],
+                Surface::MultiBlend => &[VertexFamily::Terrain],
+                _ => &[VertexFamily::Static, VertexFamily::Skinned],
+            };
+            for &blend in &blends {
+                if matches!(surface, Surface::Water | Surface::MultiBlend) && blend != Blend::Opaque
+                {
+                    continue;
+                }
+                for double_sided in [false, true] {
+                    for overlay_bias in [false, true] {
+                        let mut mat = Material::unlit(dummy);
+                        mat.surface = surface;
+                        mat.blend = blend;
+                        mat.double_sided = double_sided;
+                        mat.overlay_bias = overlay_bias;
+                        for &family in families {
+                            // Main pass (non-shadow, non-mirrored)
+                            let main_key = geometry_pipeline_key(mat, false, family, false);
+                            if !produced.contains(&main_key) {
+                                produced.push(main_key);
+                            }
+                            // Shadow pass (opaque, non-water only)
+                            if surface != Surface::Water && blend == Blend::Opaque {
+                                let shadow_key = geometry_pipeline_key(mat, true, family, false);
+                                if !produced.contains(&shadow_key) {
+                                    produced.push(shadow_key);
+                                }
+                            }
+                            // Reflection pass (opaque, non-water, non-shadow only)
+                            if surface != Surface::Water && blend == Blend::Opaque {
+                                let reflect_key = geometry_pipeline_key(mat, false, family, true);
+                                if !produced.contains(&reflect_key) {
+                                    produced.push(reflect_key);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Exact bijection: every reachable key is in REACHABLE_GEOMETRY_KEYS with no duplicates
+        // and no unreachable extras (such as shadow+mirrored or shadow+translucent).
+        assert_eq!(
+            produced.len(),
+            REACHABLE_GEOMETRY_KEYS.len(),
+            "reachable geometry pipeline count mismatch"
+        );
+        for key in &produced {
+            assert!(
+                REACHABLE_GEOMETRY_KEYS.contains(key),
+                "missing reachable geometry pipeline key: {key:?}"
+            );
+        }
+        for (i, a) in REACHABLE_GEOMETRY_KEYS.iter().enumerate() {
+            assert!(
+                !REACHABLE_GEOMETRY_KEYS[i + 1..].contains(a),
+                "duplicate geometry pipeline key: {a:?}"
+            );
+            assert!(
+                produced.contains(a),
+                "unreachable key in REACHABLE_GEOMETRY_KEYS: {a:?}"
+            );
+        }
     }
 }

@@ -16,9 +16,9 @@ use gemdota2_engine::api::{
 use gemdota2_ui::{
     Image as UiImage, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
     menu::{
-        ActiveMatchDock, Amount, Dashboard, DashboardState, FieldKind, HeroFilter, HeroShowcaseTab,
-        LadderFilter, LadderRow, LobbiesTab, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard,
-        RecordingRow, ResetScope, SettingAction, SettingValue, Settings,
+        ActiveMatchDock, Amount, BootLoading, Dashboard, DashboardState, FieldKind, HeroFilter,
+        HeroShowcaseTab, LadderFilter, LadderRow, LobbiesTab, LobbyRow, MenuAction, MenuPage,
+        ProfileTab, QueueCard, RecordingRow, ResetScope, SettingAction, SettingValue, Settings,
     },
 };
 use std::{
@@ -404,6 +404,7 @@ impl SettingsStore {
 }
 
 pub struct MenuStage {
+    boot_loading: Option<(BootLoading, UiSurface)>,
     dashboard: Option<(Dashboard, UiSurface)>,
     settings: Option<(Settings, UiSurface)>,
     selection: Option<(SelectionScreen, UiSurface)>,
@@ -441,6 +442,7 @@ pub struct MenuStage {
     dashboard_ability_icons: BTreeMap<AbilityId, UiImage>,
     recording_perspective: Perspective,
     recordings: Vec<LocalRecording>,
+    shader_loading: Option<(u32, u32)>,
     commands: VecDeque<HostCommand>,
     rebind_errors: u64,
 }
@@ -448,6 +450,7 @@ pub struct MenuStage {
 impl Default for MenuStage {
     fn default() -> Self {
         Self {
+            boot_loading: None,
             dashboard: None,
             settings: None,
             selection: None,
@@ -485,6 +488,7 @@ impl Default for MenuStage {
             dashboard_ability_icons: BTreeMap::new(),
             recording_perspective: Perspective::Spectator,
             recordings: Vec::new(),
+            shader_loading: None,
             commands: VecDeque::new(),
             rebind_errors: 0,
         }
@@ -505,12 +509,35 @@ pub fn accept_setting_key(key: &str, caps: &MenuCapabilities) -> bool {
 impl MenuStage {
     #[must_use]
     pub fn has_any(&self) -> bool {
-        self.dashboard.is_some() || self.settings.is_some() || self.selection.is_some()
+        self.boot_loading.is_some()
+            || self.dashboard.is_some()
+            || self.settings.is_some()
+            || self.selection.is_some()
+    }
+
+    #[must_use]
+    pub fn has_boot_loading(&self) -> bool {
+        self.boot_loading.is_some()
     }
 
     #[must_use]
     pub fn has_dashboard(&self) -> bool {
         self.dashboard.is_some()
+    }
+
+    pub fn set_shader_loading(&mut self, progress: Option<(u32, u32)>) -> bool {
+        if self.shader_loading != progress {
+            self.shader_loading = progress;
+            if let Some((compiled, total)) = progress
+                && let Some((screen, surface)) = &mut self.boot_loading
+                && screen.sync(compiled, total).is_ok()
+            {
+                return surface.invalidate(screen.ui()).is_ok();
+            }
+            true
+        } else {
+            false
+        }
     }
 
     #[must_use]
@@ -534,9 +561,13 @@ impl MenuStage {
 
     #[must_use]
     pub fn has_missing_glyphs(&self) -> bool {
-        self.dashboard
+        self.boot_loading
             .as_ref()
-            .is_some_and(|(d, _)| d.ui.has_missing_glyphs())
+            .is_some_and(|(b, _)| b.ui().has_missing_glyphs())
+            || self
+                .dashboard
+                .as_ref()
+                .is_some_and(|(d, _)| d.ui.has_missing_glyphs())
             || self
                 .settings
                 .as_ref()
@@ -548,6 +579,9 @@ impl MenuStage {
     }
 
     pub fn set_fonts(&mut self, fonts: Arc<gemdota2_ui::Fonts>) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.apply_fonts(screen.ui_mut(), Arc::clone(&fonts))?;
+        }
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.apply_fonts(&mut dash.ui, Arc::clone(&fonts))?;
         }
@@ -938,6 +972,7 @@ impl MenuStage {
     }
 
     pub fn clear(&mut self) {
+        self.boot_loading = None;
         self.dashboard = None;
         self.settings = None;
         self.selection = None;
@@ -967,6 +1002,20 @@ impl MenuStage {
         if self.searching.take().is_some() {
             self.bump_dashboard_revision();
         }
+    }
+
+    pub fn mount_boot_loading(
+        &mut self,
+        mut screen: BootLoading,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        if let Some((compiled, total)) = self.shader_loading {
+            screen.sync(compiled, total)?;
+            screen.ui_mut().flush();
+        }
+        let surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
+        self.boot_loading = Some((screen, surface));
+        Ok(())
     }
 
     pub fn mount_dashboard(
@@ -1043,6 +1092,10 @@ impl MenuStage {
         mut resolve_tex: impl FnMut(&[Link<Texture>]) -> Vec<Option<PaintRegion>>,
         regions: &BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.regions.extend(regions.clone());
+            surface.invalidate(screen.ui())?;
+        }
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.texture_regions = resolve_tex(&surface.texture_links);
             surface.regions.extend(regions.clone());
@@ -1216,6 +1269,9 @@ impl MenuStage {
     }
 
     pub fn resize(&mut self, viewport: Viewport) {
+        if let Some((screen, _)) = &mut self.boot_loading {
+            screen.resize(viewport);
+        }
         if let Some((dash, _)) = &mut self.dashboard {
             dash.resize(viewport);
         }
@@ -1228,6 +1284,9 @@ impl MenuStage {
     }
 
     pub fn invalidate(&mut self) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
+            surface.invalidate(screen.ui())?;
+        }
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.invalidate(&dash.ui)?;
         }
@@ -1235,6 +1294,13 @@ impl MenuStage {
             surface.invalidate(&settings.ui)?;
         }
         if let Some((screen, surface)) = &mut self.selection {
+            surface.invalidate(screen.ui())?;
+        }
+        Ok(())
+    }
+
+    pub fn invalidate_boot_loading(&mut self) -> Result<(), ClientError> {
+        if let Some((screen, surface)) = &mut self.boot_loading {
             surface.invalidate(screen.ui())?;
         }
         Ok(())
@@ -1259,6 +1325,11 @@ impl MenuStage {
             surface.invalidate(screen.ui())?;
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn boot_loading_ui(&self) -> Option<&Ui> {
+        self.boot_loading.as_ref().map(|(s, _)| s.ui())
     }
 
     #[must_use]
@@ -1338,6 +1409,12 @@ impl MenuStage {
         shared: Option<&crate::hydrate::PanoramaShared>,
     ) -> Result<bool, ClientError> {
         let mut changed = false;
+        if let Some((screen, surface)) = &mut self.boot_loading
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, screen.ui_mut(), shared)
+        {
+            surface.invalidate(screen.ui())?;
+            changed = true;
+        }
         if let Some((dash, surface)) = &mut self.dashboard
             && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut dash.ui, shared)
         {
@@ -1565,6 +1642,7 @@ impl MenuStage {
     #[must_use]
     pub fn surface_publication(&self, which: MenuSurfaceKind) -> Option<&Publication> {
         match which {
+            MenuSurfaceKind::BootLoading => self.boot_loading.as_ref().map(|(_, s)| &s.publication),
             MenuSurfaceKind::Dashboard => self.dashboard.as_ref().map(|(_, s)| &s.publication),
             MenuSurfaceKind::Settings => self.settings.as_ref().map(|(_, s)| &s.publication),
             MenuSurfaceKind::Selection => self.selection.as_ref().map(|(_, s)| &s.publication),
@@ -1574,6 +1652,10 @@ impl MenuStage {
     #[must_use]
     pub fn surface_fresh_atlas_baseline(&self, which: MenuSurfaceKind) -> bool {
         match which {
+            MenuSurfaceKind::BootLoading => self
+                .boot_loading
+                .as_ref()
+                .is_some_and(|(_, s)| s.last_refresh_was_fresh_baseline()),
             MenuSurfaceKind::Dashboard => self
                 .dashboard
                 .as_ref()
@@ -1592,6 +1674,10 @@ impl MenuStage {
     #[must_use]
     pub fn surface_glyph_atlas_side(&self, which: MenuSurfaceKind) -> Option<u32> {
         match which {
+            MenuSurfaceKind::BootLoading => self
+                .boot_loading
+                .as_ref()
+                .map(|(_, s)| s.glyph_atlas_side()),
             MenuSurfaceKind::Dashboard => {
                 self.dashboard.as_ref().map(|(_, s)| s.glyph_atlas_side())
             }
@@ -1608,6 +1694,10 @@ impl MenuStage {
         which: MenuSurfaceKind,
     ) -> Option<(gemdota2_engine::api::GlyphAtlasStats, u64)> {
         match which {
+            MenuSurfaceKind::BootLoading => self
+                .boot_loading
+                .as_ref()
+                .map(|(_, s)| (s.glyph_atlas_stats(), s.glyph_atlas_overflows())),
             MenuSurfaceKind::Dashboard => self
                 .dashboard
                 .as_ref()
@@ -2419,6 +2509,18 @@ impl MenuStage {
         lobby: LobbyView<'_>,
     ) -> Result<bool, ClientError> {
         match which {
+            MenuSurfaceKind::BootLoading => {
+                let Some((screen, _)) = &mut self.boot_loading else {
+                    return Ok(false);
+                };
+                if let Some((compiled, total)) = self.shader_loading {
+                    screen.sync(compiled, total)?;
+                }
+                screen
+                    .ui_mut()
+                    .present(UiTime::from_micros(at.nanos() / 1000))?;
+                Ok(true)
+            }
             MenuSurfaceKind::Settings => {
                 let Some((settings, _)) = &mut self.settings else {
                     return Ok(false);
@@ -2442,6 +2544,13 @@ impl MenuStage {
         available: OffscreenAvailability,
     ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
         match which {
+            MenuSurfaceKind::BootLoading => {
+                let Some((screen, surface)) = &mut self.boot_loading else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
             MenuSurfaceKind::Settings => {
                 let Some((settings, surface)) = &mut self.settings else {
                     return Ok(None);
@@ -2485,6 +2594,7 @@ impl MenuStage {
 /// Explicit menu surface selector for [`MenuStage::bind_surface_for_frame`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuSurfaceKind {
+    BootLoading,
     Dashboard,
     Settings,
     Selection,

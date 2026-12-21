@@ -60,8 +60,22 @@ let host = null;
 let wasmModule = null;
 let ready = false;
 let hasBooted = false;
+let wantsMatch = false;
+let wantsReplay = false;
 let lastMs = 0;
 let poolFatalError = null;
+
+function isBootScreenReady() {
+    if (!client || !client.is_screen_ready()) return false;
+    return !wantsMatch || client.phase() === "Playing";
+}
+
+function syncScreenReadyAttr() {
+    const val = isBootScreenReady() ? "1" : "0";
+    if (document.body.dataset.screenReady !== val) {
+        document.body.dataset.screenReady = val;
+    }
+}
 
 const stamp = ms => {
     if (ms > lastMs) lastMs = ms;
@@ -159,6 +173,8 @@ async function boot(eventMs, packUrl, explicitPack, prefetchedCurrent) {
     const mode = (params.get("mode") ?? "").toLowerCase();
     const hero = params.get("hero") ?? "";
     const perspective = params.get("perspective") ?? "spectator";
+    wantsReplay = Boolean(replayUrl);
+    wantsMatch = !replayUrl && (mode === "demo" || mode === "practice");
 
     syncCanvasSize();
     let next;
@@ -192,11 +208,12 @@ async function boot(eventMs, packUrl, explicitPack, prefetchedCurrent) {
     }
     const status = JSON.parse(client.pack_status());
     syncErrorBanner(!status.boot_error ? status.error : null);
+    syncScreenReadyAttr();
     if (poolFatalError) {
         showNotice(poolFatalError);
     } else if (status.boot_error) {
         showNotice(status.boot_error);
-    } else if (client.is_screen_ready()) {
+    } else if (isBootScreenReady()) {
         hideNotice();
     }
 }
@@ -208,6 +225,7 @@ pump.addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
         const presented = host.present(event.timeStamp);
+        syncScreenReadyAttr();
         if (poolFatalError) {
             showNotice(poolFatalError);
             syncErrorBanner(null);
@@ -221,13 +239,20 @@ pump.addEventListener("animationiteration", event => {
             syncErrorBanner(!status.boot_error ? status.error : null);
             if (status.boot_error) {
                 showNotice(status.boot_error);
-            } else if (presented && noticeVisible && client.is_screen_ready()) {
+            } else if (presented && noticeVisible && ((!wantsReplay && !wantsMatch) || isBootScreenReady())) {
                 hideNotice();
             }
         } else {
             if (bannerVisible) syncErrorBanner(null);
-            if (presented && noticeVisible && client.is_screen_ready()) {
-                hideNotice();
+            if (presented && noticeVisible) {
+                if ((!wantsReplay && !wantsMatch) || isBootScreenReady()) {
+                    hideNotice();
+                } else {
+                    const status = JSON.parse(client.pack_status());
+                    if (status.shaders_total > 0 && status.shaders_compiled < status.shaders_total) {
+                        showNotice(`Compiling shaders (${status.shaders_compiled} / ${status.shaders_total})...`);
+                    }
+                }
             }
         }
     } catch (err) {

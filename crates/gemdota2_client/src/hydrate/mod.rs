@@ -170,11 +170,13 @@ pub struct Hydrated {
     pub hud_hydrated: bool,
     pub hud_failed: bool,
     pub hud_images_all_resolved: bool,
+    pub boot_loading_hydrated: bool,
     pub dashboard_hydrated: bool,
     pub settings_hydrated: bool,
     pub selection_hydrated: bool,
     pub hud_attempt_version: Option<u64>,
     pub world_bars_attempt_version: Option<u64>,
+    pub boot_loading_attempt_version: Option<u64>,
     pub dashboard_attempt_version: Option<u64>,
     pub settings_attempt_version: Option<u64>,
     pub selection_attempt_version: Option<u64>,
@@ -1634,6 +1636,75 @@ pub fn build_dashboard_with_shared(
         dashboard,
         locale: Arc::clone(&shared.locale),
         texture_links,
+        image_links,
+    }))
+}
+
+/// Mounted standalone boot-time shader precompilation screen (`BootLoading`), relying only
+/// on `Screen::Boot` Panorama assets (`dotastyles.vcss_c` + `pre_loading_screen.vcss_c`).
+pub struct BuiltBootLoading {
+    pub boot_loading: gemdota2_ui::menu::BootLoading,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
+/// Mount standalone [`gemdota2_ui::menu::BootLoading`] reusing pre-parsed [`PanoramaShared`].
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if unavailable.
+pub fn build_boot_loading_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+    errors: &mut HydrationErrors,
+) -> Option<Option<BuiltBootLoading>> {
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    let saw_pending = Cell::new(false);
+    let stock = Stock::new(
+        DocumentId::new(5).expect("nonzero doc id"),
+        vp,
+        ui_time,
+        &shared.index,
+        Arc::clone(&shared.fonts),
+        Arc::clone(&shared.locale),
+        |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+    )
+    .with_cache(&shared.stock_cache);
+    let mut boot_loading = match gemdota2_ui::menu::BootLoading::mount(stock) {
+        Ok(screen) => screen,
+        Err(_) => {
+            if saw_pending.get() {
+                return None;
+            }
+            errors.menu_layout = errors.menu_layout.saturating_add(1);
+            return Some(None);
+        }
+    };
+    if saw_pending.get() {
+        return None;
+    }
+    let list = boot_loading.ui().draw_list();
+    if draw_list_has_pending_stock_images(pack, assets, &list, Some(shared)) {
+        return None;
+    }
+    let sizes_changed =
+        register_ui_stock_image_sizes(pack, assets, boot_loading.ui_mut(), Some(shared));
+    let list = if sizes_changed {
+        boot_loading.ui().draw_list()
+    } else {
+        list
+    };
+    let mut image_links = BTreeMap::new();
+    collect_stock_image_links(
+        pack,
+        assets,
+        &list,
+        &mut image_links,
+        Some(boot_loading.ui_mut()),
+        Some(shared),
+    );
+    Some(Some(BuiltBootLoading {
+        boot_loading,
         image_links,
     }))
 }

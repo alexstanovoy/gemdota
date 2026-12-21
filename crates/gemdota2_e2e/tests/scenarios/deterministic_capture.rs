@@ -585,6 +585,7 @@ fn native_vs_web_deterministic_parity() {
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
         cases::death_animation_corpse_live_case(),
+        cases::loading_shader_progress_bar_case(),
     ];
     let sniper_cone_cases = [
         cases::fog_sniper_sight_cone_off_case(),
@@ -2328,6 +2329,7 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
         cases::death_animation_corpse_live_case(),
+        cases::loading_shader_progress_bar_case(),
     ];
     let mut failures = Vec::new();
     let mut proj_frac0_hashes: Option<(String, String)> = None;
@@ -2496,6 +2498,12 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
             }
             last
         };
+        for _ in 0..64 {
+            let _ = step_render(&mut p, &mut clock, 1);
+            if p.phase() == Phase::Playing && p.last_world_upload_stats().is_some() {
+                break;
+            }
+        }
         let _ = step_render(&mut p, &mut clock, 10);
         let t_find = clock.now().expect("t_find");
         let dire_tower = p

@@ -30,7 +30,7 @@ pub use gemdota2_client::resolve_hero_name;
 pub use gemdota2_feed::{
     LocalConfig, Match, MatchError, RecordingCompatibility, inspect_recording_preamble,
 };
-pub use gemdota2_render::Batching;
+pub use gemdota2_render::{Batching, RenderDevice, ShaderWarmProgress};
 pub use gemdota2_ui::{
     Pointer,
     menu::{LobbiesTab, MenuPage, ProfileTab, QueueCard},

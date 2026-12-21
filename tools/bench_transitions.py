@@ -53,20 +53,22 @@ ALL_PICK_HEROES = (
 # `launch_*` and isolated fresh-process Native Scenario 3). Sized as loaded-host smoke ceilings
 # to absorb shared-host CPU/GPU contention while catching major regressions (Web ceilings sit
 # ~35%..59% above warm-OPFS medians; Native keeps all 3 primary transitions strictly < 1,000 ms):
-# - Native Vulkan (all 3 primary transitions strictly < 1,000 ms, plus steady-frame latency cap):
-#     boot_to_menu 360 ms, menu_to_demo 750 ms, menu_to_all_pick 950 ms, steady_max 50 ms.
+# - Native Vulkan (all 3 primary transitions strictly < 1,000 ms, plus steady-frame latency cap;
+#   `boot_to_menu` includes upfront precompilation of all render & compute shader pipelines,
+#   eliminating post-boot compiles so `menu_to_demo` and `menu_to_all_pick` carry tighter caps):
+#     boot_to_menu 550 ms, menu_to_demo 550 ms, menu_to_all_pick 800 ms, steady_max 50 ms.
 # - Chromium WebGPU (warm OPFS, 0 network blob fetches; absorbs Chromium Dawn `attach_canvas`
 #   GPU-contention variance while also gating `boot_app_ms` <= 650 ms):
 #     boot_to_menu 1,250 ms (app_boot 650 ms), menu_to_demo 950 ms, menu_to_all_pick 1,600 ms.
 # - Moved-cost UX ceilings (enforced on BOTH Native and Web):
 #     settings_open_ms <= 100 ms (with first_settings_open_pending_images == 0),
 #     first_shop_open_ms <= 50 ms Native / <= 80 ms Web (with shop_open == true),
-#     in_match_pipeline_compiles == 0, return_to_menu_ms <= 150 ms.
+#     pipeline_compiles_after_boot == 0, in_match_pipeline_compiles == 0, return_to_menu_ms <= 150 ms.
 P4_BUDGETS = {
     "native": {
-        "boot_to_menu_ms": 360.0,
-        "menu_to_demo_ms": 750.0,
-        "menu_to_all_pick_ms": 950.0,
+        "boot_to_menu_ms": 550.0,
+        "menu_to_demo_ms": 550.0,
+        "menu_to_all_pick_ms": 800.0,
         "steady_max_ms": 50.0,
         "settings_open_ms": 100.0,
         "first_shop_open_ms": 50.0,
@@ -293,6 +295,7 @@ async function waitForReadyMenu(client, loader, simMsRef) {{
         if (pending) await pending;
         simMsRef.ms += 16;
         client.hydrate_pack(toMicros(simMsRef.ms));
+        client.present(toMicros(simMsRef.ms));
         if (!client.is_screen_ready()) {{
             await new Promise(r => setTimeout(r, 1));
         }}
@@ -325,7 +328,7 @@ async function waitCleanReady(client, loader, maxIters = 1000) {{
     return JSON.parse(client.pack_status());
 }}
 
-async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs) {{
+async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs, compilesBeforeLaunch = 0) {{
     const waitingMs = [];
     const steadyMs = [];
     let commitMs = 0;
@@ -366,6 +369,10 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
                     0,
                     status.pipeline_compiles - compilesAtCommit,
                 );
+                const pipelineCompilesAfterBoot = Math.max(
+                    0,
+                    status.pipeline_compiles - compilesBeforeLaunch,
+                );
                 return {{
                     committed,
                     launch_ms: Number(launchMs.toFixed(2)),
@@ -378,6 +385,7 @@ async function stepFramesUntilPlaying(client, loader, simMsRef, tStart, launchMs
                     steady_max_ms: Number(pct(steadyMs, 100).toFixed(2)),
                     first_shop_open_ms: Number(firstShopOpenMs.toFixed(2)),
                     shop_open: Boolean(status.shop_open),
+                    pipeline_compiles_after_boot: pipelineCompilesAfterBoot,
                     in_match_pipeline_compiles: inMatchPipelineCompiles,
                     pop_in: popIn,
                     rebuilds: status.rebuilds,
@@ -521,6 +529,10 @@ async function runBootToMenu() {{
         settings_open_ms: Number(settingsOpenMs.toFixed(2)),
         settings_open: settingsOpen,
         settings_pending_images: settingsPendingImages,
+        pipeline_compiles_at_boot: status.pipeline_compiles,
+        shaders_compiled: status.shaders_compiled,
+        shaders_total: status.shaders_total,
+        present_mode: "webgpu-canvas-fifo",
         pop_in: popIn,
         rebuilds: status.rebuilds,
         residency_failures: status.residency_failures,
@@ -541,6 +553,7 @@ async function runTransition(kind) {{
         client.present(toMicros(sim.ms));
     }}
     // Include synchronous launch_* inside the measured & budgeted transition window.
+    const compilesBeforeLaunch = JSON.parse(client.pack_status()).pipeline_compiles;
     const tStart = performance.now();
     sim.ms += 16;
     if (kind === "demo") {{
@@ -549,7 +562,7 @@ async function runTransition(kind) {{
         client.launch_practice(ALL_PICK_HEROES, toMicros(sim.ms));
     }}
     const launchMs = performance.now() - tStart;
-    const res = await stepFramesUntilPlaying(client, loader, sim, tStart, launchMs);
+    const res = await stepFramesUntilPlaying(client, loader, sim, tStart, launchMs, compilesBeforeLaunch);
     loader.close();
     return {{ ...res, hero_count: kind === "demo" ? 1 : 10 }};
 }}
@@ -888,7 +901,7 @@ def make_handler(state: BenchServerState):
                 body = TEST_HANG_ONCE_WORKER.encode("utf-8") if inject else (WEB_DIR / "pack_worker.js").read_bytes()
                 self._send(200, body, "application/javascript", "no-store")
                 return
-            if path in ("/client.js", "/pack_worker.js", "/index.html"):
+            if path in ("/client.js", "/pack_worker.js", "/index.html", "/audio/device.js", "/audio/worklet.js"):
                 fp = WEB_DIR / path.lstrip("/")
                 ctype = "application/javascript" if path.endswith(".js") else "text/html; charset=utf-8"
                 self._send(200, fp.read_bytes(), ctype)
@@ -1102,6 +1115,7 @@ def aggregate_samples(samples: list[dict]) -> dict:
         "residency_failures",
         "blob_network_fetches",
         "settings_pending_images",
+        "pipeline_compiles_after_boot",
         "in_match_pipeline_compiles",
     }
     all_true_keys = {"shop_open", "settings_open"}
@@ -1286,18 +1300,28 @@ def check_budgets(report: dict) -> list[str]:
         n = report["native"]
         bn = P4_BUDGETS["native"]
         _require_le(failures, n, ("boot_to_menu", "total_ms"), bn["boot_to_menu_ms"], "native boot_to_menu")
+        _require_ge(failures, n, ("boot_to_menu", "shaders_total"), 40, "native boot shaders_total")
+        _require_eq(
+            failures,
+            n,
+            ("boot_to_menu", "shaders_compiled"),
+            _lookup(n, ("boot_to_menu", "shaders_total"))[0],
+            "native boot shaders_compiled == shaders_total",
+        )
         _require_le(failures, n, ("boot_to_menu", "settings_open_ms"), bn["settings_open_ms"], "native settings_open")
         _require_eq(failures, n, ("boot_to_menu", "settings_pending_images"), 0, "native first_settings_open_pending_images")
         _require_le(failures, n, ("menu_to_demo", "transition_ms"), bn["menu_to_demo_ms"], "native menu_to_demo")
         _require_le(failures, n, ("menu_to_demo", "steady_max_ms"), bn["steady_max_ms"], "native demo steady_max")
         _require_le(failures, n, ("menu_to_demo", "first_shop_open_ms"), bn["first_shop_open_ms"], "native demo first_shop_open")
         _require_eq(failures, n, ("menu_to_demo", "shop_open"), True, "native demo shop_open")
+        _require_eq(failures, n, ("menu_to_demo", "pipeline_compiles_after_boot"), 0, "native demo pipeline_compiles_after_boot")
         _require_eq(failures, n, ("menu_to_demo", "in_match_pipeline_compiles"), 0, "native demo in_match_pipeline_compiles")
         _require_le(failures, n, ("menu_to_demo", "return_to_menu_ms"), bn["return_to_menu_ms"], "native demo return_to_menu")
         _require_le(failures, n, ("menu_to_all_pick", "transition_ms"), bn["menu_to_all_pick_ms"], "native menu_to_all_pick")
         _require_le(failures, n, ("menu_to_all_pick", "steady_max_ms"), bn["steady_max_ms"], "native all_pick steady_max")
         _require_le(failures, n, ("menu_to_all_pick", "first_shop_open_ms"), bn["first_shop_open_ms"], "native all_pick first_shop_open")
         _require_eq(failures, n, ("menu_to_all_pick", "shop_open"), True, "native all_pick shop_open")
+        _require_eq(failures, n, ("menu_to_all_pick", "pipeline_compiles_after_boot"), 0, "native all_pick pipeline_compiles_after_boot")
         _require_eq(failures, n, ("menu_to_all_pick", "in_match_pipeline_compiles"), 0, "native all_pick in_match_pipeline_compiles")
         _require_le(failures, n, ("menu_to_all_pick", "return_to_menu_ms"), bn["return_to_menu_ms"], "native all_pick return_to_menu")
         _require_ge(failures, n, ("menu_to_all_pick", "world_chunks"), 500, "native menu_to_all_pick world_chunks")
@@ -1309,12 +1333,21 @@ def check_budgets(report: dict) -> list[str]:
         w = report["web"]
         bw = P4_BUDGETS["web"]
         _require_le(failures, w, ("boot_to_menu", "app_boot_ms"), bw["boot_app_ms"], "web boot_to_menu app_boot_ms")
+        _require_ge(failures, w, ("boot_to_menu", "shaders_total"), 40, "web boot shaders_total")
+        _require_eq(
+            failures,
+            w,
+            ("boot_to_menu", "shaders_compiled"),
+            _lookup(w, ("boot_to_menu", "shaders_total"))[0],
+            "web boot shaders_compiled == shaders_total",
+        )
         _require_le(failures, w, ("boot_to_menu", "settings_open_ms"), bw["settings_open_ms"], "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_open"), True, "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_pending_images"), 0, "web first_settings_open_pending_images")
         for scen in ("menu_to_demo", "menu_to_all_pick"):
             _require_le(failures, w, (scen, "first_shop_open_ms"), bw["first_shop_open_ms"], f"web {scen} first_shop_open")
             _require_eq(failures, w, (scen, "shop_open"), True, f"web {scen} shop_open")
+            _require_eq(failures, w, (scen, "pipeline_compiles_after_boot"), 0, f"web {scen} pipeline_compiles_after_boot")
             _require_eq(failures, w, (scen, "in_match_pipeline_compiles"), 0, f"web {scen} in_match_pipeline_compiles")
         for scen, metric, limit in (
             ("boot_to_menu", "total_ms", bw["boot_to_menu_ms"]),

@@ -348,6 +348,8 @@ pub const ROOT_HERO_PICK: u8 = 1 << 4;
 pub const ROOT_EXTRAS: u8 = 1 << 5;
 /// Shared HUD + Hero Showcase ability tooltip assets stored in `hud_icons`.
 pub const ROOT_TOOLTIPS: u8 = 1 << 6;
+/// Pre-loading screen background & vignette stored in `boot` so Menu, Match, and Replay boots all have them.
+pub const ROOT_BOOT: u8 = 1 << 7;
 
 /// Out-of-scope Valve Dota Plus, Armory, Cosmetics, Guides, and Sticker widgets stripped
 /// from `DOTAHeroPageNewV2` in `gemdota2_ui/src/menu/dashboard.rs` (G34).
@@ -654,6 +656,15 @@ impl PanoramaClosure {
 
         let mut layout_roots: BTreeMap<String, u8> = BTreeMap::new();
         let mut style_queue: BTreeMap<String, (u8, String)> = BTreeMap::new();
+        // Seed stock `pre_loading_screen.vcss_c` directly into `ROOT_BOOT` so only its own
+        // backdrop/vignette textures land in the boot bucket without pulling `dotastyles.vcss_c`
+        // images out of `menu` into `boot`.
+        if install.contains("panorama/styles/pre_loading_screen.vcss_c") {
+            style_queue.insert(
+                "panorama/styles/pre_loading_screen.vcss_c".to_owned(),
+                (ROOT_BOOT, "boot_loading.xml".to_owned()),
+            );
+        }
         let mut image_origins: BTreeMap<String, (u8, String)> = BTreeMap::new();
         let mut svg_sizes: BTreeMap<String, [u32; 2]> = BTreeMap::new();
         let mut observed_tags = BTreeSet::new();

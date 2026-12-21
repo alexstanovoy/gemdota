@@ -80,6 +80,10 @@ struct BootMetrics {
     rebuilds: u64,
     pop_in: u32,
     residency_failures: u64,
+    pipeline_compiles_at_boot: u64,
+    shaders_compiled: u32,
+    shaders_total: u32,
+    present_mode: &'static str,
     settings_open_ms: f64,
     settings_close_ms: f64,
     settings_pending_images: usize,
@@ -96,6 +100,7 @@ struct TransitionMetrics {
     steady_max_ms: f64,
     first_shop_open_ms: f64,
     shop_open: bool,
+    pipeline_compiles_after_boot: u64,
     in_match_pipeline_compiles: u64,
     return_to_menu_ms: f64,
     pop_in: u32,
@@ -170,6 +175,7 @@ fn boot_fresh_menu(
     let open_manifest_ms = open_start.elapsed().as_secs_f64() * 1000.0;
 
     let mut presenter = Presenter::new(Match::network(), sim.next(), VIEWPORT);
+    presenter.set_incremental_shader_precompile(true);
     presenter
         .attach_gpu(
             ctx.device.clone(),
@@ -190,7 +196,11 @@ fn boot_fresh_menu(
     let mut pop_in = 0_u32;
     while !presenter.is_screen_ready() {
         pump_one(&mut presenter, &mut loader, &mut sim);
-        if !presenter.is_screen_ready() {
+        if !presenter.shaders_ready() && presenter.active_ui().is_some() {
+            let _ = presenter
+                .present(sim.next(), view)
+                .expect("boot shader loading frame");
+        } else if !presenter.is_screen_ready() {
             loader.wait_timeout(Duration::from_millis(2));
         }
     }
@@ -245,6 +255,9 @@ fn boot_fresh_menu(
         (0.0, 0.0, 0)
     };
 
+    let (shaders_compiled, shaders_total) = presenter
+        .shader_warm_progress()
+        .map_or((0, 0), |p| (p.compiled, p.total));
     let metrics = BootMetrics {
         open_manifest_ms,
         menu_ready_ms,
@@ -253,6 +266,10 @@ fn boot_fresh_menu(
         rebuilds: presenter.scene_rebuild_count(),
         pop_in,
         residency_failures: presenter.residency_failures(),
+        pipeline_compiles_at_boot: presenter.pipeline_compiles(),
+        shaders_compiled,
+        shaders_total,
+        present_mode: "headless-offscreen-immediate",
         settings_open_ms,
         settings_close_ms,
         settings_pending_images,
@@ -274,6 +291,7 @@ fn measure_transition(
     launch: impl FnOnce(&mut Presenter, EngineInstant),
 ) -> TransitionMetrics {
     // Include synchronous launch_* cost inside the measured & budgeted transition window.
+    let compiles_before_launch = presenter.pipeline_compiles();
     let total_start = Instant::now();
     launch(presenter, sim.next());
     let launch_ms = total_start.elapsed().as_secs_f64() * 1000.0;
@@ -331,6 +349,15 @@ fn measure_transition(
     let in_match_pipeline_compiles = presenter
         .pipeline_compiles()
         .saturating_sub(compiles_at_commit);
+    let pipeline_compiles_after_boot = presenter
+        .pipeline_compiles()
+        .saturating_sub(compiles_before_launch);
+    if pipeline_compiles_after_boot > 0 {
+        eprintln!(
+            "post-boot pipeline compiles ({pipeline_compiles_after_boot}): {:?}",
+            presenter.post_boot_compile_keys()
+        );
+    }
 
     let leave_start = Instant::now();
     presenter.client_mut().leave_to_dashboard(sim.next());
@@ -358,6 +385,7 @@ fn measure_transition(
         steady_max_ms: pct(&steady_ms, 100),
         first_shop_open_ms,
         shop_open,
+        pipeline_compiles_after_boot,
         in_match_pipeline_compiles,
         return_to_menu_ms,
         pop_in,
@@ -419,7 +447,7 @@ fn discover_pack_dir() -> PathBuf {
 
 fn transition_to_json(m: &TransitionMetrics) -> String {
     format!(
-        "{{\"launch_ms\":{:.2},\"wait_frames\":{},\"wait_p50_ms\":{:.2},\"wait_p95_ms\":{:.2},\"wait_max_ms\":{:.2},\"commit_ms\":{:.2},\"transition_ms\":{:.2},\"steady_max_ms\":{:.2},\"first_shop_open_ms\":{:.2},\"shop_open\":{},\"in_match_pipeline_compiles\":{},\"return_to_menu_ms\":{:.2},\"pop_in\":{},\"rebuilds\":{},\"world_groups\":{},\"world_chunks\":{},\"residency_failures\":{},\"hero_count\":{}}}",
+        "{{\"launch_ms\":{:.2},\"wait_frames\":{},\"wait_p50_ms\":{:.2},\"wait_p95_ms\":{:.2},\"wait_max_ms\":{:.2},\"commit_ms\":{:.2},\"transition_ms\":{:.2},\"steady_max_ms\":{:.2},\"first_shop_open_ms\":{:.2},\"shop_open\":{},\"pipeline_compiles_after_boot\":{},\"in_match_pipeline_compiles\":{},\"return_to_menu_ms\":{:.2},\"pop_in\":{},\"rebuilds\":{},\"world_groups\":{},\"world_chunks\":{},\"residency_failures\":{},\"hero_count\":{}}}",
         m.launch_ms,
         m.wait_frames,
         m.wait_p50_ms,
@@ -430,6 +458,7 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
         m.steady_max_ms,
         m.first_shop_open_ms,
         m.shop_open,
+        m.pipeline_compiles_after_boot,
         m.in_match_pipeline_compiles,
         m.return_to_menu_ms,
         m.pop_in,
@@ -443,7 +472,7 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
 
 fn boot_to_json(boot: &BootMetrics) -> String {
     format!(
-        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
+        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"pipeline_compiles_at_boot\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"present_mode\":\"{}\",\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
         boot.open_manifest_ms,
         boot.menu_ready_ms,
         boot.menu_frame1_ms,
@@ -451,6 +480,10 @@ fn boot_to_json(boot: &BootMetrics) -> String {
         boot.rebuilds,
         boot.pop_in,
         boot.residency_failures,
+        boot.pipeline_compiles_at_boot,
+        boot.shaders_compiled,
+        boot.shaders_total,
+        boot.present_mode,
         boot.settings_open_ms,
         boot.settings_close_ms,
         boot.settings_pending_images,

@@ -56,3 +56,5 @@
 "DotaOSS_Ladder_Col_Record" "W-L"
 "DotaOSS_Ladder_Previous" "Previous"
 "DotaOSS_Ladder_Next" "Next"
+"DotaOSS_Boot_Title" "Preparing Shaders"
+"DotaOSS_Boot_CompilingShaders" "Compiling shaders ({d:compiled} / {d:total})"

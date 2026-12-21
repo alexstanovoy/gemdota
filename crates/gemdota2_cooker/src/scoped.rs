@@ -2,7 +2,7 @@
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     closure::{
-        HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK,
+        HUD_BUFF_ICON_PATHS, ROOT_BOOT, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK,
         ROOT_SETTINGS, ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
@@ -699,7 +699,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             // Classify strictly by Panorama graph reachability (P2-9): only images reached
             // exclusively via inactive seasonal/event subtrees (`mask == ROOT_EXTRAS`) go to
             // `ui_extras`; unmasked/active HUD assets stay in blocking `match_core`.
-            let target = if hud_icon_paths.contains(img_path.as_str()) {
+            let target = if (mask & ROOT_BOOT) != 0 {
+                &mut roots.boot
+            } else if hud_icon_paths.contains(img_path.as_str()) {
                 &mut roots.hud_icons
             } else if (mask & (ROOT_DASHBOARD | ROOT_CORE | ROOT_HERO_PICK)) != 0 {
                 &mut roots.menu

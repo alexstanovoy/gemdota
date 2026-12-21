@@ -701,6 +701,7 @@ impl ApplicationHandler for WindowHost {
             supported_present_modes,
         });
         self.refresh_recordings();
+        self.presenter.set_incremental_shader_precompile(true);
         self.presenter
             .attach_gpu(
                 state.device().clone(),
@@ -898,14 +899,34 @@ impl ApplicationHandler for WindowHost {
                 self.surface_host_errors();
                 let boot_failed_without_ui =
                     self.presenter.boot_error().is_some() && self.presenter.active_ui().is_none();
+                let waiting_transition = matches!(
+                    self.presenter.transition_state(),
+                    TransitionState::Waiting { .. }
+                );
+                let compiling_with_ui =
+                    !self.presenter.shaders_ready() && self.presenter.active_ui().is_some();
+                if !self.presenter.shaders_ready()
+                    && !compiling_with_ui
+                    && self.presenter.boot_error().is_none()
+                    && self.pending_pack_open.is_none()
+                {
+                    let _ = self.presenter.precompile_shaders_step(4);
+                }
                 let can_present = self.has_presented_ready
-                    || (self.pending_pack_open.is_none() && self.presenter.is_screen_ready());
+                    || (self.pending_pack_open.is_none()
+                        && (self.presenter.is_screen_ready()
+                            || waiting_transition
+                            || compiling_with_ui));
                 if boot_failed_without_ui && let Some(surface) = &self.surface {
                     let _ = surface.present_error_clear();
                 } else if can_present && let Some(surface) = &self.surface {
                     let at = engine_now(self.origin, &mut self.clock);
                     match self.presenter.present_to_surface(at, surface) {
-                        Ok(true) => self.has_presented_ready = true,
+                        Ok(true) => {
+                            if self.presenter.is_screen_ready() {
+                                self.has_presented_ready = true;
+                            }
+                        }
                         Ok(false) => {}
                         Err(err) => tracing::warn!(error = %err, "present error"),
                     }

@@ -167,6 +167,7 @@ pub struct PreparedFrame {
 enum ActiveSurface {
     #[default]
     None,
+    BootLoading,
     Dashboard,
     Settings,
     ModalOverDashboard,
@@ -298,6 +299,7 @@ pub struct Client {
     pending_scrub_seek: Option<(Instant, Tick)>,
     last_at: Instant,
     settings_requested: bool,
+    shader_warm_progress: Option<(u32, u32)>,
     overlay_atlas_generation: u64,
     overlay_glyph_side: u32,
 }
@@ -374,9 +376,45 @@ impl Client {
             pending_scrub_seek: None,
             last_at: at,
             settings_requested: false,
+            shader_warm_progress: None,
             overlay_atlas_generation: 0,
             overlay_glyph_side: hud::glyph_atlas_side_for_viewport(clamped),
         }
+    }
+
+    /// Update boot-time shader precompilation progress `(compiled, total)` driven by `Presenter`.
+    /// While `total > 0 && compiled < total`, `screen_ready()` stays `Loading`, interactive input
+    /// is blocked, and `#BootLoadingOverlay` renders live progress for Menu, Match, and Replay boots.
+    pub fn set_shader_warm_progress(&mut self, compiled: u32, total: u32) {
+        let next = Some((compiled, total));
+        let overlay = (total > 0 && compiled < total).then_some((compiled, total));
+        let menu_changed = self.menu.set_shader_loading(overlay);
+        if overlay.is_some() && !self.menu.has_boot_loading() {
+            self.hydrated.boot_loading_attempt_version = None;
+        }
+        if self.shader_warm_progress != next || menu_changed {
+            self.shader_warm_progress = next;
+            self.bump_scene_revision();
+        }
+    }
+
+    /// Current boot-time shader precompilation progress `(compiled, total)`, if a GPU is attached.
+    #[must_use]
+    pub fn shader_warm_progress(&self) -> Option<(u32, u32)> {
+        self.shader_warm_progress
+    }
+
+    /// Whether boot-time shader precompilation has completed (or no GPU device is attached).
+    #[must_use]
+    pub fn shaders_ready(&self) -> bool {
+        self.shader_warm_progress
+            .is_none_or(|(compiled, total)| total == 0 || compiled >= total)
+    }
+
+    /// Whether the boot-time shader compilation screen is currently blocking normal rendering.
+    #[must_use]
+    pub fn boot_shader_loading_active(&self) -> bool {
+        self.boot_error.is_none() && !self.shaders_ready()
     }
 
     /// Attach a shared immutable `HydrationCache` keyed by `Pack::graph()`.
@@ -433,6 +471,7 @@ impl Client {
             self.hydrated.last_residency_version = 0;
             self.hydrated.hud_attempt_version = None;
             self.hydrated.world_bars_attempt_version = None;
+            self.hydrated.boot_loading_attempt_version = None;
             self.hydrated.dashboard_attempt_version = None;
             self.hydrated.settings_attempt_version = None;
             self.hydrated.selection_attempt_version = None;
@@ -1246,6 +1285,10 @@ impl Client {
         let need_world_overlay = want_hud
             && !self.world_overlay.is_mounted()
             && self.hydrated.world_bars_attempt_version != Some(version);
+        let need_boot_loading = !self.shaders_ready()
+            && !self.hydrated.boot_loading_hydrated
+            && !self.menu.has_boot_loading()
+            && self.hydrated.boot_loading_attempt_version != Some(version);
         let need_dashboard = want_dashboard
             && !self.hydrated.dashboard_hydrated
             && !self.menu.has_dashboard()
@@ -1278,6 +1321,7 @@ impl Client {
             && !need_hud
             && !need_minimap_swap
             && !need_world_overlay
+            && !need_boot_loading
             && !need_dashboard
             && !need_settings
             && !need_selection
@@ -1355,7 +1399,7 @@ impl Client {
 
         // 2. Stock Panorama screens mounted on demand for the active phase/modal.
         let mut hud_mounted = false;
-        let need_any_menu = need_dashboard || need_settings || need_selection;
+        let need_any_menu = need_boot_loading || need_dashboard || need_settings || need_selection;
         let panorama_shared = if (need_hud
             || need_world_overlay
             || need_any_menu
@@ -1674,6 +1718,52 @@ impl Client {
             && let Some(shared) = &panorama_shared
         {
             let caps = self.menu.capabilities().clone();
+            if need_boot_loading {
+                match hydrate::build_boot_loading_with_shared(
+                    pack,
+                    assets,
+                    shared,
+                    self.viewport,
+                    at,
+                    &mut self.hydrated.errors,
+                ) {
+                    Some(Some(built)) => {
+                        self.hydrated.hud_image_links.extend(built.image_links);
+                        self.hydrated.bump_hud_links_rev();
+                        let (_, regions) = hydrate::register_overlay_textures(
+                            &mut self.overlay_pages,
+                            pack,
+                            assets,
+                            &[],
+                            &self.hydrated.hud_image_links,
+                        );
+                        if self
+                            .menu
+                            .mount_boot_loading(built.boot_loading, regions)
+                            .is_ok()
+                        {
+                            menu_mounted = true;
+                            menu_regions_updated = true;
+                        } else {
+                            self.hydrated.errors.menu_layout =
+                                self.hydrated.errors.menu_layout.saturating_add(1);
+                        }
+                        self.hydrated.boot_loading_hydrated = true;
+                    }
+                    Some(None) => {
+                        let newly_pending = drain_pending_ui(shared, &mut self.hydrated);
+                        if !newly_pending && blocking_shards_resolved {
+                            self.hydrated.boot_loading_hydrated = true;
+                        } else {
+                            self.hydrated.boot_loading_attempt_version = Some(version);
+                        }
+                    }
+                    None => {
+                        let _ = drain_pending_ui(shared, &mut self.hydrated);
+                        self.hydrated.boot_loading_attempt_version = Some(version);
+                    }
+                }
+            }
             if need_dashboard {
                 match hydrate::build_dashboard_with_shared(
                     pack,
@@ -2232,6 +2322,9 @@ impl Client {
     #[must_use]
     pub fn active_glyph_atlas_stats(&self) -> Option<(gemdota2_engine::api::GlyphAtlasStats, u64)> {
         match self.last_active_surface {
+            ActiveSurface::BootLoading => self
+                .menu
+                .surface_glyph_atlas_stats(menu::MenuSurfaceKind::BootLoading),
             ActiveSurface::ModalOverDashboard
             | ActiveSurface::ModalOverSelection
             | ActiveSurface::ModalOverHud => self
@@ -2277,6 +2370,9 @@ impl Client {
     #[must_use]
     pub fn active_publication(&self, phase: Phase) -> Option<&Publication> {
         match self.last_active_surface {
+            ActiveSurface::BootLoading => self
+                .menu
+                .surface_publication(menu::MenuSurfaceKind::BootLoading),
             ActiveSurface::ModalOverDashboard
             | ActiveSurface::ModalOverSelection
             | ActiveSurface::ModalOverHud => self.modal_surface.as_ref().map(|s| &s.publication),
@@ -2299,6 +2395,9 @@ impl Client {
 
     fn active_surface_fresh_atlas_baseline(&self, surface: ActiveSurface) -> bool {
         match surface {
+            ActiveSurface::BootLoading => self
+                .menu
+                .surface_fresh_atlas_baseline(menu::MenuSurfaceKind::BootLoading),
             ActiveSurface::ModalOverDashboard
             | ActiveSurface::ModalOverSelection
             | ActiveSurface::ModalOverHud => self
@@ -2322,6 +2421,10 @@ impl Client {
     fn active_surface_glyph_atlas_side(&self, surface: ActiveSurface) -> u32 {
         let fallback = hud::glyph_atlas_side_for_viewport(self.viewport);
         match surface {
+            ActiveSurface::BootLoading => self
+                .menu
+                .surface_glyph_atlas_side(menu::MenuSurfaceKind::BootLoading)
+                .unwrap_or(fallback),
             ActiveSurface::ModalOverDashboard
             | ActiveSurface::ModalOverSelection
             | ActiveSurface::ModalOverHud => self
@@ -2346,7 +2449,17 @@ impl Client {
     }
 
     #[must_use]
+    pub fn dashboard_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.menu.dashboard_ui()
+    }
+
+    #[must_use]
     pub fn active_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        if self.boot_shader_loading_active()
+            && let Some(ui) = self.menu.boot_loading_ui()
+        {
+            return Some(ui);
+        }
         let phase = self.phase();
         if let Some(ui) = self.menu.active_ui(phase) {
             return Some(ui);
@@ -3317,6 +3430,9 @@ impl Client {
         down: bool,
         repeat: bool,
     ) -> Result<bool, ClientError> {
+        if self.boot_shader_loading_active() {
+            return Ok(true);
+        }
         if down {
             self.flush_pending_scrub_seek(at)?;
         }
@@ -3682,6 +3798,7 @@ impl Client {
     pub fn wants_cursor_confine(&self) -> bool {
         let phase = self.phase();
         matches!(phase, Phase::Playing | Phase::Ended(_))
+            && self.shaders_ready()
             && !self.menu.settings_open()
             && !self.settings_requested
             && !self.menu.shows_dashboard(phase)
@@ -3702,6 +3819,10 @@ impl Client {
             pixel[0].min(self.viewport[0].saturating_sub(1)),
             pixel[1].min(self.viewport[1].saturating_sub(1)),
         ];
+        if self.boot_shader_loading_active() {
+            self.camera.clear_edge_pan(at);
+            return Ok(None);
+        }
         if self.menu.settings_open() {
             self.camera.clear_edge_pan(at);
             self.menu.on_settings_pointer(
@@ -4445,7 +4566,9 @@ impl Client {
             _ if self.menu.has_selection() => ActiveSurface::Selection,
             _ => ActiveSurface::None,
         };
-        let target_surface = if self.menu.settings_open() {
+        let target_surface = if self.boot_shader_loading_active() && self.menu.has_boot_loading() {
+            ActiveSurface::BootLoading
+        } else if self.menu.settings_open() {
             if phase == Phase::Selecting && self.menu.has_selection() {
                 ActiveSurface::ModalOverSelection
             } else if self.menu.shows_dashboard(phase) && self.menu.has_dashboard() {
@@ -4478,6 +4601,7 @@ impl Client {
         if target_surface != self.last_active_surface {
             self.modal_surface = None;
             match target_surface {
+                ActiveSurface::BootLoading => self.menu.invalidate_boot_loading()?,
                 ActiveSurface::Dashboard => self.menu.invalidate_dashboard()?,
                 ActiveSurface::Settings => self.menu.invalidate_settings()?,
                 ActiveSurface::Selection => self.menu.invalidate_selection()?,
@@ -4544,6 +4668,12 @@ impl Client {
             }
         }
         let menu_bound = match target_surface {
+            ActiveSurface::BootLoading => self.menu.bind_surface_for_frame(
+                menu::MenuSurfaceKind::BootLoading,
+                at,
+                phase,
+                snap.lobby,
+            )?,
             ActiveSurface::Settings => self.menu.bind_surface_for_frame(
                 menu::MenuSurfaceKind::Settings,
                 at,
@@ -4664,8 +4794,12 @@ impl Client {
         }
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = match target_surface {
-            ActiveSurface::Settings | ActiveSurface::Selection | ActiveSurface::Dashboard => {
+            ActiveSurface::BootLoading
+            | ActiveSurface::Settings
+            | ActiveSurface::Selection
+            | ActiveSurface::Dashboard => {
                 let kind = match target_surface {
+                    ActiveSurface::BootLoading => menu::MenuSurfaceKind::BootLoading,
                     ActiveSurface::Settings => menu::MenuSurfaceKind::Settings,
                     ActiveSurface::Selection => menu::MenuSurfaceKind::Selection,
                     ActiveSurface::Dashboard => menu::MenuSurfaceKind::Dashboard,
@@ -5068,7 +5202,9 @@ impl Client {
 
         let app = self.session.app();
         let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
-        let world_key = if self.holding_live_match_surface() {
+        let suppress_world =
+            self.holding_live_match_surface() || target_surface == ActiveSurface::BootLoading;
+        let world_key = if suppress_world {
             None
         } else {
             app.pack()

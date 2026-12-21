@@ -1855,8 +1855,12 @@ impl Writer<'_> {
         let widths: [i32; 4] = std::array::from_fn(|s| {
             if style.border_style[s] == BorderStyle::None {
                 0
+            } else if style.layout.border[s].raw() > 0 {
+                // Keep non-zero borders >= 1 physical pixel so sub-1080p scaling never
+                // drops vertical/horizontal hairlines between pixel centers.
+                self.viewport.scale(style.layout.border[s]).raw().max(64)
             } else {
-                self.viewport.scale(style.layout.border[s]).raw().max(0)
+                0
             }
         });
         if widths == [0; 4] {

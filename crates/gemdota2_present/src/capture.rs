@@ -275,6 +275,10 @@ pub enum CaptureScene {
         #[serde(default)]
         post_death_steps: u32,
     },
+    BootShaderLoading {
+        compiled: u32,
+        total: u32,
+    },
 }
 
 impl CaptureScene {
@@ -1131,6 +1135,17 @@ pub async fn execute_prepared_capture_cached(
         viewport,
         prepared.spec.batching.to_render(),
     )?;
+    match &prepared.spec.scene {
+        CaptureScene::BootShaderLoading { compiled, total } => {
+            prepared
+                .presenter
+                .set_shader_warm_progress_for_capture(*compiled, *total);
+            prepared.presenter.hydrate_pack(prepared.at);
+        }
+        _ => {
+            prepared.presenter.precompile_all_shaders();
+        }
+    }
     prepared
         .presenter
         .set_capture_pool(Some(session.scene_pool.clone()));
@@ -1229,6 +1244,14 @@ async fn execute_capture_body(
     spec: &CaptureSpec,
     backend: &str,
 ) -> Result<FrameCapture, PresentError> {
+    match &spec.scene {
+        CaptureScene::BootShaderLoading { compiled, total } => {
+            presenter.set_shader_warm_progress_for_capture(*compiled, *total);
+        }
+        _ => {
+            presenter.precompile_all_shaders();
+        }
+    }
     let at = prepare_capture_scene_cpu(presenter, base, spec)?;
     let first_cut = presenter.prepare_cpu_frame(at)?;
     execute_capture_from_prepared(presenter, at, first_cut, target, spec, backend).await
@@ -1510,6 +1533,18 @@ fn prepare_capture_scene_cpu(
             )?;
             presenter.hydrate_pack(t4);
             t4
+        }
+        CaptureScene::BootShaderLoading { compiled, total } => {
+            let t = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            presenter.set_menu_capabilities(MenuCapabilities::default());
+            presenter.set_shader_warm_progress_for_capture(*compiled, *total);
+            presenter.hydrate_pack(t);
+            presenter.set_dashboard_view(DashboardView::Home);
+            t
         }
         CaptureScene::HeroDemo { hero_id, steps } => {
             let mut t = if base.nanos() == 0 {

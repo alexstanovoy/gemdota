@@ -1,10 +1,12 @@
 //! Stock screen composition and Rust commands. State changes are supplied by
 //! the engine. Activations carry the revision of the displayed controls.
+mod boot_loading;
 mod dashboard;
 pub(crate) mod markup;
 mod pick;
 mod settings;
 use crate::{ActionId, Error, PanelId, Target, Ui};
+pub use boot_loading::BootLoading;
 pub use dashboard::{
     ActiveMatchDock, Dashboard, DashboardState, HERO_ABILITY_SLOTS, HeroShowcaseTab, LadderFilter,
     LadderRow, LobbiesTab, Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard,

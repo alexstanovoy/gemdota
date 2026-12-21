@@ -1516,7 +1516,7 @@ fn particle_pipelines_compiled_once() {
         }),
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
-    // Particle pipelines compile lazily on first particle draw (or warm_match_pipelines), not at
+    // Particle pipelines compile lazily on first particle draw (or `precompile_step`), not at
     // cold Renderer::new boot, then stay compiled at 3 across blend switches and resize.
     assert_eq!(renderer.particle_pipeline_compiles(), 0);
     assert_eq!(renderer.world_page_count(), 1);

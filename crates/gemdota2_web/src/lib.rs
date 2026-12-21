@@ -22,7 +22,7 @@ use gemdota2_present::api::{
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
-    Batching,
+    Batching, TransitionState,
     gpu::{self, SurfaceState},
 };
 use std::{collections::BTreeSet, fmt::Write as _, sync::Arc, time::Duration};
@@ -713,11 +713,15 @@ impl WebClient {
         let gpu_bytes = self.presenter.gpu_resident_bytes();
         let rig_errors = stats.errors.rig;
         let pipeline_compiles = self.presenter.pipeline_compiles();
+        let (shaders_compiled, shaders_total) = self
+            .presenter
+            .shader_warm_progress()
+            .map_or((0, 0), |p| (p.compiled, p.total));
         let settings_open = self.presenter.settings_open();
         let settings_pending_images = self.presenter.settings_pending_images();
         let shop_open = self.presenter.shop_open();
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"pipeline_compiles\":{},\"settings_open\":{},\"settings_pending_images\":{},\"shop_open\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"pipeline_compiles\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"settings_open\":{},\"settings_pending_images\":{},\"shop_open\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
@@ -733,6 +737,8 @@ impl WebClient {
             residency_failures,
             rig_errors,
             pipeline_compiles,
+            shaders_compiled,
+            shaders_total,
             settings_open,
             settings_pending_images,
             shop_open,
@@ -766,6 +772,7 @@ impl WebClient {
             etc2: features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
         };
         let state = SurfaceState::new(surface, ctx, dims).map_err(|e| e.to_string())?;
+        self.presenter.set_incremental_shader_precompile(true);
         self.presenter
             .attach_gpu(
                 state.device().clone(),
@@ -781,9 +788,18 @@ impl WebClient {
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
         let at = self.stamp(micros)?;
-        if !self.has_presented_ready && !self.presenter.is_screen_ready() {
+        let waiting_transition = matches!(
+            self.presenter.transition_state(),
+            TransitionState::Waiting { .. }
+        );
+        if !self.has_presented_ready && !self.presenter.is_screen_ready() && !waiting_transition {
             self.presenter.hydrate_pack(at);
-            if !self.presenter.is_screen_ready() {
+            let compiling_with_ui =
+                !self.presenter.shaders_ready() && self.presenter.active_ui().is_some();
+            if !self.presenter.is_screen_ready() && !compiling_with_ui {
+                if !self.presenter.shaders_ready() && self.presenter.boot_error().is_none() {
+                    let _ = self.presenter.precompile_shaders_step(4);
+                }
                 return Ok(false);
             }
         }
@@ -794,7 +810,7 @@ impl WebClient {
             .presenter
             .present_to_surface(at, surface)
             .map_err(|e| e.to_string())?;
-        if presented {
+        if presented && self.presenter.is_screen_ready() {
             self.has_presented_ready = true;
         }
         Ok(presented)
