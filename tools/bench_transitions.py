@@ -92,42 +92,48 @@ def target_dir() -> Path:
     return ROOT / "target"
 
 
-def _newest_schema_source_mtime() -> float:
-    watched: list[Path] = []
-    for top in (ROOT / "Cargo.toml", ROOT / "Cargo.lock"):
-        if top.is_file():
-            watched.append(top)
-    crate_dirs = [
-        ROOT / "crates" / "gemdota2_assets",
-        ROOT / "crates" / "gemdota2_audio",
-        ROOT / "crates" / "gemdota2_cooker",
-        ROOT / "crates" / "gemdota2_gpu_types",
-        ROOT / "crates" / "gemdota2_wire",
-        ROOT.parent / "heatel",
-        ROOT.parent / "heatel" / "crates" / "heatel_dota",
-        ROOT.parent / "dotaoss" / "crates" / "dotaoss_core",
-        ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto",
-        ROOT.parent / "dotaoss" / "crates" / "dotaoss_replay",
-    ]
-    for crate_dir in crate_dirs:
-        if not crate_dir.is_dir():
+def _cooker_binary_is_fresh(bin_path: Path, bin_mtime: float) -> bool:
+    """Use Cargo's compiler-emitted `.d` dep-info file as the single source of truth for freshness."""
+    dep_file = bin_path.with_suffix(".d")
+    if not dep_file.is_file():
+        return False
+    for meta in (ROOT / "Cargo.toml", ROOT / "Cargo.lock"):
+        if meta.is_file() and meta.stat().st_mtime > bin_mtime:
+            return False
+    raw = dep_file.read_text(encoding="utf-8", errors="replace")
+    # Parse Makefile dep-info line(s): `<target>: <dep1> <dep2> ...` (handling `\ ` escapes).
+    for line in raw.splitlines():
+        if ":" not in line:
             continue
-        for rel in ("Cargo.toml", "build.rs"):
-            candidate = crate_dir / rel
-            if candidate.is_file():
-                watched.append(candidate)
-        for sub in ("src", "registry"):
-            sub_dir = crate_dir / sub
-            if sub_dir.is_dir():
-                watched.extend(
-                    p for p in sub_dir.rglob("*") if p.is_file() and p.suffix in (".rs", ".txt")
-                )
-    return max((p.stat().st_mtime for p in watched), default=0.0)
+        _, rhs = line.split(":", 1)
+        token: list[str] = []
+        escaped = False
+        deps: list[str] = []
+        for ch in rhs:
+            if escaped:
+                token.append(ch)
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch.isspace():
+                if token:
+                    deps.append("".join(token))
+                    token.clear()
+            else:
+                token.append(ch)
+        if token:
+            deps.append("".join(token))
+        for dep in deps:
+            p = Path(dep)
+            if not p.is_absolute():
+                p = ROOT / p
+            if not p.is_file() or p.stat().st_mtime > bin_mtime:
+                return False
+    return True
 
 
 def expected_schema_shape() -> str:
     """Query the live compiled Pack SCHEMA_SHAPE directly from `gemdota2_cooker abi --shape`."""
-    src_mtime = _newest_schema_source_mtime()
     candidates = [
         (p.stat().st_mtime, p)
         for profile in ("release", "test-release", "debug")
@@ -136,7 +142,7 @@ def expected_schema_shape() -> str:
     ]
     candidates.sort(reverse=True)
     for mtime, bin_path in candidates:
-        if mtime >= src_mtime:
+        if _cooker_binary_is_fresh(bin_path, mtime):
             out = subprocess.check_output(
                 [str(bin_path), "abi", "--shape"], cwd=ROOT, text=True
             ).strip()

@@ -5525,7 +5525,7 @@ pub fn sniper_sight_cone_replay() -> &'static SniperSightConeReplay {
 /// lit at ~99 luma when Take Aim is OFF (`360°` vision) or when an ally stands behind him,
 /// and darkened to ~71 luma in FoW when Sniper is alone with Take Aim (`140°` `SightCone`) active.
 pub const SNIPER_BEHIND_NW_RECT: [f32; 4] = [0.14, 0.20, 0.28, 0.32];
-const SNIPER_FRONT_BANK_RECT: [f32; 4] = [0.14, 0.56, 0.34, 0.72];
+pub const SNIPER_FRONT_BANK_RECT: [f32; 4] = [0.14, 0.56, 0.34, 0.72];
 const SNIPER_FRONT_RIVER_RECT: [f32; 4] = [0.54, 0.62, 0.72, 0.82];
 
 /// Control capture at identical Sniper position/camera BEFORE casting Take Aim (`SightCone` OFF):

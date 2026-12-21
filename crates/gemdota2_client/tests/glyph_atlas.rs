@@ -216,10 +216,10 @@ fn modal_composite_overflow_grows_once_without_per_frame_thrash() {
         .expect("frame 1 grows atlas on overflow");
     let side_1 = surface.glyph_atlas_side();
     let overflows_1 = surface.glyph_atlas_overflows();
-    assert!(side_1 >= 1024, "expected grown side >= 1024, got {side_1}");
-    assert!(
-        overflows_1 >= 1,
-        "expected >=1 overflow growth, got {overflows_1}"
+    assert_eq!(side_1, 1024, "expected grown side 1024, got {side_1}");
+    assert_eq!(
+        overflows_1, 1,
+        "expected exactly 1 overflow growth step (512 -> 1024), got {overflows_1}"
     );
     assert!(
         surface.last_refresh_was_fresh_baseline(),

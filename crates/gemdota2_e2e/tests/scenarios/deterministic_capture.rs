@@ -2732,6 +2732,7 @@ fn hidpi_4k_menu_and_match_hud_captures() {
     let native = native_harness();
     let fx = fixture(native);
 
+    let mut canonical_dashboard_4k: Option<Vec<u8>> = None;
     for tc in [
         cases::menu_dashboard_1080p_case(),
         cases::menu_dashboard_4k_case(),
@@ -2741,6 +2742,9 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
         let cap = assert_repeat_deterministic(native, &spec)
             .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", tc.id));
+        if tc.id == "menu_dashboard_4k" {
+            canonical_dashboard_4k = Some(cap.rgba8.clone());
+        }
         if let Some(out) = capture_out_dir() {
             save_capture_pair(&out.join("single"), tc.id, &cap).expect("save hidpi capture");
         }
@@ -2893,6 +2897,46 @@ fn hidpi_4k_menu_and_match_hud_captures() {
         );
     }
 
+    // Masked pixel equality against canonical `menu_dashboard_4k` across every TopBar nav tab
+    // and all 4 queue cards (proving live GPU atlas resize renders identical 4K text/UI, excluding
+    // only the animated logo particles and replay-count dock subtitle).
+    let canon_4k = canonical_dashboard_4k.expect("canonical menu_dashboard_4k captured");
+    for panel_name in [
+        "TopBarHeroes",
+        "TopBarCollection",
+        "TopBarLearn",
+        "QueueCard0",
+        "QueueCard1",
+        "QueueCard2",
+        "QueueCard3",
+    ] {
+        let rect = panel_rect(&presenter, panel_name);
+        let x0 = rect[0].min(3840);
+        let y0 = rect[1].min(2160);
+        let x1 = rect[0].saturating_add(rect[2]).min(3840);
+        let y1 = rect[1].saturating_add(rect[3]).min(2160);
+        let mut diff_px = 0usize;
+        let mut max_diff = 0u8;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * 3840 + x) * 4) as usize;
+                let d = snap_4k.color[off]
+                    .abs_diff(canon_4k[off])
+                    .max(snap_4k.color[off + 1].abs_diff(canon_4k[off + 1]))
+                    .max(snap_4k.color[off + 2].abs_diff(canon_4k[off + 2]));
+                if d > 0 {
+                    diff_px += 1;
+                    max_diff = max_diff.max(d);
+                }
+            }
+        }
+        if max_diff > 1 || diff_px > 4 {
+            panic!(
+                "live-resize 4K {panel_name} diverged from canonical menu_dashboard_4k: diff_px={diff_px} max_diff={max_diff} rect={rect:?}"
+            );
+        }
+    }
+
     // Stage 3: live GPU resize back -> 720p (shrinks GPU glyph atlas 1024 -> 512 cleanly).
     at = at
         .after(gemdota2_engine::api::Duration::from_nanos(100_000_000))
@@ -2979,15 +3023,31 @@ fn sniper_sight_cone_fow_captures() {
         ),
     );
 
-    // Direct same-camera pixel-level A/B/C proof on the NW riverbank directly behind Sniper:
-    // 1. Enabling Take Aim (`off -> alone`) sharply darkens NW strictly due to Sniper's SightCone.
-    // 2. Spawning an ally behind Sniper (`alone -> with_ally`) sharply lifts NW via shared team vision.
+    // Direct same-camera pixel-level A/B/C proof:
+    // 1. Forward riverbank inside Sniper's cone stays identically illuminated across off/alone/ally.
+    // 2. Enabling Take Aim (`off -> alone`) sharply darkens NW strictly due to Sniper's SightCone.
+    // 3. Spawning an ally behind Sniper (`alone -> with_ally`) sharply lifts NW via shared team vision.
+    let [fx0, fy0, fx1, fy1] = cases::SNIPER_FRONT_BANK_RECT;
+    let off_front = cases::mean_luma_rect(&off_cap, fx0, fy0, fx1, fy1);
+    let alone_front = cases::mean_luma_rect(&alone_cap, fx0, fy0, fx1, fy1);
+    let ally_front = cases::mean_luma_rect(&ally_cap, fx0, fy0, fx1, fy1);
+    if !off_front.is_finite()
+        || !alone_front.is_finite()
+        || !ally_front.is_finite()
+        || off_front < 110.0
+        || (off_front - alone_front).abs() > 1.0
+        || (off_front - ally_front).abs() > 1.0
+    {
+        panic!(
+            "forward bank control inside Sniper's cone must remain identically lit across off/alone/ally: off={off_front:.1} alone={alone_front:.1} ally={ally_front:.1}"
+        );
+    }
     let [x0, y0, x1, y1] = cases::SNIPER_BEHIND_NW_RECT;
     let off_nw = cases::mean_luma_rect(&off_cap, x0, y0, x1, y1);
     let alone_nw = cases::mean_luma_rect(&alone_cap, x0, y0, x1, y1);
     let ally_nw = cases::mean_luma_rect(&ally_cap, x0, y0, x1, y1);
     eprintln!(
-        "SNIPER_SIGHT_CONE_LUMA: off_nw={off_nw:.1} alone_nw={alone_nw:.1} ally_nw={ally_nw:.1} cone_drop={:+.1} ally_lift={:+.1}",
+        "SNIPER_SIGHT_CONE_LUMA: front=({off_front:.1},{alone_front:.1},{ally_front:.1}) off_nw={off_nw:.1} alone_nw={alone_nw:.1} ally_nw={ally_nw:.1} cone_drop={:+.1} ally_lift={:+.1}",
         alone_nw - off_nw,
         ally_nw - alone_nw
     );

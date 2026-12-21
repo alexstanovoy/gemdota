@@ -43,13 +43,13 @@ const ALL_PICK_ROSTER: [&str; 10] = [
 //   - boot_to_menu:     <= 360 ms
 //   - menu_to_demo:     <= 750 ms
 //   - menu_to_all_pick: <= 950 ms
-//   - steady_max_ms:    <= 100 ms (median over runs of per-run post-commit steady max, incl. initial bulk release)
+//   - steady_max_ms:    <= 50 ms (median over runs of per-run post-commit steady max, incl. budgeted blob repack)
 //   - moved-cost UX:    settings_open <= 100 ms (0 pending images), first_shop_open <= 50 ms,
 //                       in_match_pipeline_compiles == 0, return_to_menu <= 150 ms.
 const P4_BUDGET_BOOT_TO_MENU_MS: f64 = 360.0;
 const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 750.0;
 const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 950.0;
-const P4_BUDGET_STEADY_MAX_MS: f64 = 100.0;
+const P4_BUDGET_STEADY_MAX_MS: f64 = 50.0;
 const P4_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
 const P4_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
 const P4_BUDGET_FIRST_SHOP_OPEN_MS: f64 = 50.0;
