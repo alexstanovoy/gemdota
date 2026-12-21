@@ -529,6 +529,31 @@ export async function loadWebPack(
     };
 }
 
+function edgeExitPixel(canvas, event) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || canvas.width <= 0 || canvas.height <= 0) {
+        return null;
+    }
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const left = event.clientX <= rect.left + 1;
+    const right = event.clientX >= rect.right - 1;
+    const top = event.clientY <= rect.top + 1;
+    const bottom = event.clientY >= rect.bottom - 1;
+    const outside = left || right || top || bottom;
+    const x = left
+        ? 0
+        : right
+            ? canvas.width - 1
+            : Math.max(0, Math.min(canvas.width - 1, Math.round((event.clientX - rect.left) * scaleX)));
+    const y = top
+        ? 0
+        : bottom
+            ? canvas.height - 1
+            : Math.max(0, Math.min(canvas.height - 1, Math.round((event.clientY - rect.top) * scaleY)));
+    return { outside, pixel: [x, y] };
+}
+
 function canvasPixel(canvas, event) {
     const rect = canvas.getBoundingClientRect();
     const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
@@ -713,13 +738,21 @@ export function bindWebClient({
         attachSocket(socket);
     }
 
+    let pointerOutsideCanvas = false;
+    function clearEdgePan(ms) {
+        pointerOutsideCanvas = false;
+        client.pointer_event(stamp(ms), 4, 0, 0, false);
+    }
+
     canvas.addEventListener("pointermove", event => {
+        pointerOutsideCanvas = false;
         const [x, y] = canvasPixel(canvas, event);
         client.pointer_event(stamp(event.timeStamp), 0, x, y, event.shiftKey);
         processHostCommands(event.timeStamp);
     }, { signal });
 
     canvas.addEventListener("pointerdown", event => {
+        pointerOutsideCanvas = false;
         const [x, y] = canvasPixel(canvas, event);
         const kind = event.button === 2 ? 3 : event.button === 0 ? 1 : -1;
         if (kind >= 0) {
@@ -738,7 +771,44 @@ export function bindWebClient({
     }, { signal });
 
     canvas.addEventListener("pointerleave", event => {
-        client.pointer_event(stamp(event.timeStamp), 4, 0, 0, false);
+        if (event.pointerType === "touch" || document.hidden || !document.hasFocus()) {
+            clearEdgePan(event.timeStamp);
+            return;
+        }
+        const edge = edgeExitPixel(canvas, event);
+        if (edge && edge.outside) {
+            pointerOutsideCanvas = true;
+            client.pointer_event(stamp(event.timeStamp), 0, edge.pixel[0], edge.pixel[1], event.shiftKey);
+            processHostCommands(event.timeStamp);
+        } else {
+            clearEdgePan(event.timeStamp);
+        }
+    }, { signal });
+
+    window.addEventListener("pointermove", event => {
+        if (!pointerOutsideCanvas) return;
+        if (document.hidden || !document.hasFocus()) {
+            clearEdgePan(event.timeStamp);
+            return;
+        }
+        const edge = edgeExitPixel(canvas, event);
+        if (!edge) {
+            clearEdgePan(event.timeStamp);
+            return;
+        }
+        if (!edge.outside) {
+            pointerOutsideCanvas = false;
+        }
+        client.pointer_event(stamp(event.timeStamp), 0, edge.pixel[0], edge.pixel[1], event.shiftKey);
+        processHostCommands(event.timeStamp);
+    }, { signal });
+
+    window.addEventListener("blur", event => {
+        clearEdgePan(event.timeStamp);
+    }, { signal });
+
+    document.addEventListener("visibilitychange", event => {
+        if (document.hidden) clearEdgePan(event.timeStamp);
     }, { signal });
 
     canvas.addEventListener("contextmenu", event => event.preventDefault(), { signal });

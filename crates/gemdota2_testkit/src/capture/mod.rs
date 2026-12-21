@@ -23,10 +23,11 @@ pub use gemdota2_present::capture::{
 };
 pub use native::NativeHarness;
 pub use web::{
-    EndUserWebAudioReport, EndUserWebBootReport, EndUserWebLateSpawnReport,
-    EndUserWebLifecycleReport, WebHarness, run_end_user_web_audio_check,
+    EndUserWebAudioReport, EndUserWebBootReport, EndUserWebEdgePanReport,
+    EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebHarness, run_end_user_web_audio_check,
     run_end_user_web_boot_checks, run_end_user_web_boot_checks_with_gate,
-    run_end_user_web_late_spawn_check, run_end_user_web_lifecycle_check,
+    run_end_user_web_edge_pan_check, run_end_user_web_late_spawn_check,
+    run_end_user_web_lifecycle_check,
 };
 
 use serde::{Deserialize, Serialize};

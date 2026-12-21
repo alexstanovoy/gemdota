@@ -1362,6 +1362,18 @@ pub struct EndUserWebAudioReport {
     pub page_errors: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct EndUserWebEdgePanReport {
+    pub right_exit_diff: f64,
+    pub interior_hold_diff: f64,
+    pub hud_border_exit_diff: f64,
+    pub minimap_drag_hold_diff: f64,
+    pub paused_edge_pan_diff: f64,
+    pub blur_hold_diff: f64,
+    pub console_errors: Vec<String>,
+    pub page_errors: Vec<String>,
+}
+
 const E2E_LATE_SPAWN_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>P4 Late Spawn</title></head>
 <body><canvas id="c" width="1280" height="720"></canvas>
@@ -1726,6 +1738,112 @@ const E2E_AUDIO_OBSERVER_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+const E2E_CANVAS_READBACK_SCRIPT: &str = r#"<script>
+(() => {
+    const spy = {
+        pumpTicks: 0,
+        blurCount: 0,
+        pointerLeaves: 0,
+        pointerDowns: 0,
+        consoleErrors: [],
+        consoleWarnings: [],
+        pageErrors: [],
+    };
+    window.__gemdotaCanvasSpy = spy;
+    window.addEventListener("blur", () => { spy.blurCount += 1; });
+    window.addEventListener("load", () => {
+        const p = document.getElementById("pump");
+        if (p) p.addEventListener("animationiteration", () => { spy.pumpTicks += 1; });
+        const c = document.querySelector("canvas");
+        if (c) {
+            c.addEventListener("pointerleave", () => { spy.pointerLeaves += 1; });
+            c.addEventListener("pointerdown", () => { spy.pointerDowns += 1; });
+        }
+    });
+
+    const origConsoleErr = console.error.bind(console);
+    console.error = (...args) => {
+        spy.consoleErrors.push(args.map(String).join(" "));
+        origConsoleErr(...args);
+    };
+    const origConsoleWarn = console.warn.bind(console);
+    console.warn = (...args) => {
+        spy.consoleWarnings.push(args.map(String).join(" "));
+        origConsoleWarn(...args);
+    };
+    window.addEventListener("error", ev => {
+        spy.pageErrors.push(String(ev.error?.stack ?? ev.message ?? ev));
+    });
+    window.addEventListener("unhandledrejection", ev => {
+        spy.pageErrors.push(String(ev.reason?.stack ?? ev.reason ?? ev));
+    });
+
+    if (typeof GPUCanvasContext !== "undefined" && typeof GPUQueue !== "undefined") {
+        let gpuDevice = null;
+        let lastCanvasTex = null;
+        const origConfigure = GPUCanvasContext.prototype.configure;
+        GPUCanvasContext.prototype.configure = function(desc) {
+            gpuDevice = desc && desc.device ? desc.device : gpuDevice;
+            const patched = desc
+                ? { ...desc, usage: (desc.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC }
+                : desc;
+            return origConfigure.call(this, patched);
+        };
+        const origGetCur = GPUCanvasContext.prototype.getCurrentTexture;
+        GPUCanvasContext.prototype.getCurrentTexture = function() {
+            const tex = origGetCur.call(this);
+            lastCanvasTex = tex;
+            return tex;
+        };
+        const origSubmit = GPUQueue.prototype.submit;
+        GPUQueue.prototype.submit = function(cmds) {
+            const ret = origSubmit.call(this, cmds);
+            if (lastCanvasTex) {
+                const tex = lastCanvasTex;
+                lastCanvasTex = null;
+                const cb = window.__gemdotaGrabNext;
+                if (cb && gpuDevice && tex.width >= 736 && tex.height >= 348) {
+                    window.__gemdotaGrabNext = null;
+                    try {
+                        const w = 256, h = 128, bpr = 1024;
+                        const buf = gpuDevice.createBuffer({
+                            size: bpr * h,
+                            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+                        });
+                        const enc = gpuDevice.createCommandEncoder();
+                        enc.copyTextureToBuffer(
+                            { texture: tex, origin: { x: 480, y: 220 } },
+                            { buffer: buf, bytesPerRow: bpr, rowsPerImage: h },
+                            { width: w, height: h },
+                        );
+                        origSubmit.call(this, [enc.finish()]);
+                        buf.mapAsync(GPUMapMode.READ).then(() => {
+                            const raw = new Uint8Array(buf.getMappedRange());
+                            const out = [];
+                            for (let y = 0; y < h; y += 4) {
+                                for (let x = 0; x < w; x += 4) {
+                                    const i = y * bpr + x * 4;
+                                    out.push(raw[i], raw[i + 1], raw[i + 2]);
+                                }
+                            }
+                            buf.unmap();
+                            buf.destroy();
+                            cb.resolve(out);
+                        }).catch(err => {
+                            try { buf.destroy(); } catch {}
+                            cb.reject(String(err));
+                        });
+                    } catch (err) {
+                        cb.reject(String(err));
+                    }
+                }
+            }
+            return ret;
+        };
+    }
+})();
+</script>"#;
+
 #[derive(Clone, Copy)]
 enum EndUserFaultMode {
     Menu404,
@@ -1736,6 +1854,7 @@ enum EndUserFaultMode {
     LifecycleCycle,
     LateSpawnReplay,
     IndexHtmlAudio,
+    IndexHtmlCanvas,
 }
 
 struct EndUserServerState {
@@ -1849,6 +1968,17 @@ fn handle_end_user_conn(
             } else if matches!(state.mode, EndUserFaultMode::IndexHtmlAudio) {
                 let with_spy =
                     INDEX_HTML.replace("<head>", &format!("<head>\n{E2E_AUDIO_OBSERVER_SCRIPT}"));
+                let observed = with_spy.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    observed.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            } else if matches!(state.mode, EndUserFaultMode::IndexHtmlCanvas) {
+                let with_spy =
+                    INDEX_HTML.replace("<head>", &format!("<head>\n{E2E_CANVAS_READBACK_SCRIPT}"));
                 let observed = with_spy.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
                 send_bytes(
                     &mut stream,
@@ -1987,7 +2117,8 @@ fn handle_end_user_conn(
                     | EndUserFaultMode::AudioDeviceJs404
                     | EndUserFaultMode::LifecycleCycle
                     | EndUserFaultMode::LateSpawnReplay
-                    | EndUserFaultMode::IndexHtmlAudio => {}
+                    | EndUserFaultMode::IndexHtmlAudio
+                    | EndUserFaultMode::IndexHtmlCanvas => {}
                 }
             }
             let file_path = state.pack_dir.join(rel);
@@ -2505,6 +2636,30 @@ fn cdp_wait_pump_ticks(
     )))
 }
 
+/// Repeatedly read back rendered WebGPU frames until the central 3D world mean RGB diff
+/// against `base` reaches at least `min_diff`, bounded by `max_frames` submitted frames.
+fn cdp_poll_world_diff_above(
+    cdp: &mut CdpClient,
+    base: &[u8],
+    min_diff: f64,
+    max_frames: u32,
+) -> Result<(Vec<u8>, f64), CaptureError> {
+    let mut best_grid = Vec::new();
+    let mut best_diff = 0.0_f64;
+    for _ in 0..max_frames {
+        let grid = cdp_capture_world_grid(cdp)?;
+        let diff = center_world_rgb_diff(base, &grid);
+        if diff >= best_diff {
+            best_diff = diff;
+            best_grid = grid;
+        }
+        if best_diff >= min_diff {
+            return Ok((best_grid, best_diff));
+        }
+    }
+    Ok((best_grid, best_diff))
+}
+
 /// Run real end-user headless Chromium Web Audio E2E against the real `index.html`, `client.js`,
 /// `/audio/device.js`, `/audio/worklet.js`, and fresh `gemdota2_web` WASM:
 /// boots Hero Demo (Shadow Fiend), dispatches trusted CDP user gestures, casts Shadowraze,
@@ -2690,6 +2845,290 @@ pub fn run_end_user_web_audio_check(
         let mut report: EndUserWebAudioReport = serde_json::from_value(snap)?;
         report.before_gesture_contexts = before_gesture_contexts;
         Ok(report)
+    })();
+
+    let stderr = child.stop_and_read_stderr();
+    drop(server);
+    drop(profile);
+    outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
+}
+
+/// Read back the exact rendered WebGPU swapchain central 3D world crop `[480..736, 220..348]`
+/// from unmodified `index.html` right after `GPUQueue.submit` (subsampled to 64x32 RGB).
+fn cdp_capture_world_grid(cdp: &mut CdpClient) -> Result<Vec<u8>, CaptureError> {
+    let val = cdp.eval_async_json(
+        "new Promise((resolve, reject) => { \
+         window.__gemdotaGrabNext = { resolve, reject }; \
+        })",
+    )?;
+    let arr = val.as_array().ok_or_else(|| {
+        CaptureError::Web("canvas world grid capture did not return array".into())
+    })?;
+    let mut rgb = Vec::with_capacity(arr.len());
+    for v in arr {
+        rgb.push(v.as_u64().unwrap_or(0) as u8);
+    }
+    if rgb.iter().all(|&b| b == 0) {
+        return Err(CaptureError::Web(
+            "captured WebGPU canvas world grid was completely black".into(),
+        ));
+    }
+    Ok(rgb)
+}
+
+/// Mean absolute RGB diff across the captured central 3D world grid.
+fn center_world_rgb_diff(a: &[u8], b: &[u8]) -> f64 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let sum: u64 = a[..n]
+        .iter()
+        .zip(&b[..n])
+        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
+        .sum();
+    sum as f64 / n as f64
+}
+
+/// Real end-user browser E2E verifying reliable camera edge-pan on unmodified `index.html`
+/// via trusted CDP pointer/keyboard input and bounded frame/tick polling:
+/// right edge exit pans, returning inside stops panning immediately, top HUD border pans,
+/// dragging the minimap suppresses edge-pan, pausing with F9 still allows edge-pan, and
+/// losing window focus cancels panning immediately.
+pub fn run_end_user_web_edge_pan_check(
+    pack_dir: &Path,
+) -> Result<EndUserWebEdgePanReport, CaptureError> {
+    let chromium = find_chromium()?;
+    let pkg_dir = resolve_web_pkg()?;
+    let server = EndUserServer::spawn(
+        pack_dir,
+        &pkg_dir,
+        "",
+        &[],
+        EndUserFaultMode::IndexHtmlCanvas,
+    )?;
+    let profile = TempProfile::create("edge-pan")?;
+
+    let url = format!(
+        "http://127.0.0.1:{}/index.html?pack=/pack&mode=demo&hero=nevermore",
+        server.port
+    );
+    let mut child = ChildGuard::spawn_with_args(
+        &chromium,
+        profile.path(),
+        &url,
+        &[
+            "--mute-audio",
+            "--remote-debugging-port=0",
+            "--remote-allow-origins=*",
+            "--window-size=1280,720",
+        ],
+    )?;
+
+    let outcome = (|| -> Result<EndUserWebEdgePanReport, CaptureError> {
+        let mut cdp = CdpClient::connect_page(
+            profile.path(),
+            &format!("127.0.0.1:{}/index.html", server.port),
+        )
+        .map_err(|e| CaptureError::Web(format!("cdp connect_page: {e}")))?;
+        drop(cdp.call(
+            "Emulation.setFocusEmulationEnabled",
+            serde_json::json!({ "enabled": true }),
+        ));
+
+        let mut booted = false;
+        let mut last_boot_state = serde_json::Value::Null;
+        for _ in 0..450 {
+            let st = cdp
+                .eval_json(
+                    "(() => { const n = document.getElementById('notice'); \
+                     const b = document.getElementById('error-banner'); \
+                     return { \
+                       visible: n ? n.classList.contains('visible') : true, \
+                       screenReady: document.body.dataset.screenReady === '1', \
+                       text: n ? (n.textContent || '').trim() : '', \
+                       banner: b ? (b.textContent || '').trim() : '', \
+                       ticks: window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.pumpTicks : 0, \
+                       errs: window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.consoleErrors : [], \
+                       warns: window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.consoleWarnings : [], \
+                       perrs: window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.pageErrors : [] \
+                     }; })()",
+                )
+                .map_err(|e| CaptureError::Web(format!("cdp boot poll: {e}")))?;
+            let vis = st.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
+            let screen_ready = st
+                .get("screenReady")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let ticks = st.get("ticks").and_then(|v| v.as_u64()).unwrap_or(0);
+            last_boot_state = st;
+            if !vis && screen_ready && ticks >= 25 {
+                booted = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if !booted {
+            return Err(CaptureError::Web(format!(
+                "index.html Hero Demo did not finish booting within 45s (state={last_boot_state})"
+            )));
+        }
+
+        // Park cursor at canvas interior and capture baseline 3D world.
+        let canvas_geom = cdp.eval_json(
+            "(() => { const c = document.querySelector('canvas'); const r = c.getBoundingClientRect(); \
+             return { left: r.left, top: r.top, width: r.width, height: r.height, cw: c.width, ch: c.height, dpr: window.devicePixelRatio, iw: window.innerWidth, ih: window.innerHeight }; })()",
+        )?;
+        let cx = canvas_geom["left"].as_f64().unwrap_or(0.0)
+            + canvas_geom["width"].as_f64().unwrap_or(1280.0) * 0.5;
+        let cy = canvas_geom["top"].as_f64().unwrap_or(0.0)
+            + canvas_geom["height"].as_f64().unwrap_or(720.0) * 0.5;
+        let rw = canvas_geom["width"].as_f64().unwrap_or(1280.0);
+        let rh = canvas_geom["height"].as_f64().unwrap_or(720.0);
+        cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)
+            .map_err(|e| CaptureError::Web(format!("park cursor: {e}")))?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4, 120)?;
+        let s0 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture s0: {e}")))?;
+
+        // 1. Trusted fast exit straight from center across the right edge of `<canvas>`.
+        cdp.dispatch_mouse("mouseMoved", rw + 12.0, cy, "none", 0, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20, 160)?;
+        let (_s1, right_exit_diff) = cdp_poll_world_diff_above(&mut cdp, &s0, 10.0, 20)
+            .map_err(|e| CaptureError::Web(format!("poll right_exit_diff: {e}")))?;
+
+        // 2. Trusted move back into interior -> edge-pan must stop immediately.
+        cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10, 120)?;
+        let s2 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture s2: {e}")))?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18, 160)?;
+        let s3 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture s3: {e}")))?;
+        let interior_hold_diff = center_world_rgb_diff(&s2, &s3);
+
+        // 3. Trusted move onto the top border (over the TopBar HUD) -> camera must pan north.
+        cdp.dispatch_mouse("mouseMoved", cx, 2.0, "none", 0, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20, 160)?;
+        let (_s4, hud_border_exit_diff) = cdp_poll_world_diff_above(&mut cdp, &s3, 10.0, 20)
+            .map_err(|e| CaptureError::Web(format!("poll hud_border_exit_diff: {e}")))?;
+
+        // 4. Active minimap drag onto the right screen border must keep edge-pan suppressed.
+        let mm_x = rw * 0.09;
+        let mm_y = rh * 0.82;
+        cdp.dispatch_mouse("mouseMoved", mm_x, mm_y, "none", 0, 0)?;
+        cdp.dispatch_mouse("mousePressed", mm_x, mm_y, "left", 1, 1)?;
+        cdp.dispatch_mouse("mouseMoved", rw - 2.0, cy, "left", 1, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10, 120)?;
+        let sm0 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture sm0: {e}")))?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18, 160)?;
+        let sm1 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture sm1: {e}")))?;
+        let minimap_drag_hold_diff = center_world_rgb_diff(&sm0, &sm1);
+        cdp.dispatch_mouse("mouseReleased", cx, cy, "left", 0, 1)?;
+        cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
+
+        // 5. Recenter onto mid-lane via minimap click, pause via stock F9 hotkey, and prove
+        //    edge-pan continues working while paused.
+        let center_mm_x = rw * 0.05;
+        let center_mm_y = rh * 0.89;
+        cdp.dispatch_mouse("mouseMoved", center_mm_x, center_mm_y, "none", 0, 0)?;
+        cdp.dispatch_mouse("mousePressed", center_mm_x, center_mm_y, "left", 1, 1)?;
+        cdp.dispatch_mouse("mouseReleased", center_mm_x, center_mm_y, "left", 0, 1)?;
+        cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 6, 120)?;
+        cdp.dispatch_key("keyDown", "F9", "F9", 120, 0)?;
+        cdp.dispatch_key("keyUp", "F9", "F9", 120, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4, 120)?;
+        let sp0 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture sp0: {e}")))?;
+        cdp.dispatch_mouse("mouseMoved", rw - 2.0, cy, "none", 0, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 16, 160)?;
+        let (_sp1, paused_edge_pan_diff) = cdp_poll_world_diff_above(&mut cdp, &sp0, 10.0, 20)
+            .map_err(|e| CaptureError::Web(format!("poll paused_edge_pan_diff: {e}")))?;
+        cdp.dispatch_key("keyDown", "F9", "F9", 120, 0)?;
+        cdp.dispatch_key("keyUp", "F9", "F9", 120, 0)?;
+
+        // 6. Real browser tab-switch focus loss while actively edge-panning off the top edge ->
+        //    opening a new foreground tab via browser-level CDP fires genuine Chromium `blur` +
+        //    `visibilitychange` and must clear edge-pan so returning to the tab with the cursor
+        //    still outside the viewport does not stay stuck panning.
+        cdp.dispatch_mouse("mouseMoved", cx, -12.0, "none", 0, 0)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 12, 120)?;
+        let _ = cdp.call(
+            "Emulation.setFocusEmulationEnabled",
+            serde_json::json!({ "enabled": false }),
+        )?;
+        let game_target_id = cdp
+            .target_id()
+            .ok_or_else(|| CaptureError::Web("CDP page target missing id".into()))?
+            .to_owned();
+        let mut browser_cdp = CdpClient::connect_browser(profile.path())
+            .map_err(|e| CaptureError::Web(format!("cdp connect_browser: {e}")))?;
+        let new_tab = browser_cdp
+            .call(
+                "Target.createTarget",
+                serde_json::json!({ "url": "about:blank" }),
+            )
+            .map_err(|e| CaptureError::Web(format!("cdp Target.createTarget: {e}")))?;
+        let mut saw_blur = false;
+        for _ in 0..80 {
+            let cnt = cdp
+                .eval_json("window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.blurCount : 0")?
+                .as_u64()
+                .unwrap_or(0);
+            if cnt >= 1 {
+                saw_blur = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        if !saw_blur {
+            return Err(CaptureError::Web(
+                "opening foreground tab via CDP did not trigger window blur".into(),
+            ));
+        }
+        let _ = browser_cdp.call(
+            "Target.activateTarget",
+            serde_json::json!({ "targetId": game_target_id }),
+        )?;
+        if let Some(tab_id) = new_tab.get("targetId").and_then(|v| v.as_str()) {
+            drop(browser_cdp.call(
+                "Target.closeTarget",
+                serde_json::json!({ "targetId": tab_id }),
+            ));
+        }
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 8, 120)?;
+        let s5 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture s5: {e}")))?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18, 160)?;
+        let s6 = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture s6: {e}")))?;
+        let blur_hold_diff = center_world_rgb_diff(&s5, &s6);
+
+        let errs = cdp.eval_json(
+            "(() => ({ console_errors: window.__gemdotaCanvasSpy?.consoleErrors ?? [], page_errors: window.__gemdotaCanvasSpy?.pageErrors ?? [] }))()",
+        )?;
+        let console_errors: Vec<String> = errs
+            .get("console_errors")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let page_errors: Vec<String> = errs
+            .get("page_errors")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+
+        Ok(EndUserWebEdgePanReport {
+            right_exit_diff,
+            interior_hold_diff,
+            hud_border_exit_diff,
+            minimap_drag_hold_diff,
+            paused_edge_pan_diff,
+            blur_hold_diff,
+            console_errors,
+            page_errors,
+        })
     })();
 
     let stderr = child.stop_and_read_stderr();

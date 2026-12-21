@@ -2552,6 +2552,8 @@ impl Client {
     /// `ClientMsg::LeaveGame` so an accidental click on `#DashboardButton` cannot forfeit a match.
     pub fn open_dashboard_over_match(&mut self, at: Instant) {
         if matches!(self.phase(), Phase::Starting | Phase::Playing) {
+            self.camera.clear_edge_pan(at);
+            self.marquee = None;
             self.menu.set_dashboard_over_match(true);
             if !self.menu.has_dashboard() {
                 self.hydrate_pack(at);
@@ -2574,6 +2576,8 @@ impl Client {
     /// Leave the active match (sending `ClientMsg::LeaveGame` when seated in a live match)
     /// and cleanly reset the session back to the Main Menu Dashboard (`Phase::Offline`).
     pub fn leave_to_dashboard(&mut self, at: Instant) {
+        self.camera.clear_edge_pan(at);
+        self.marquee = None;
         self.menu.set_dashboard_over_match(false);
         if self.phase() == Phase::Playing && self.input(at, Input::Leave).is_err() {
             self.input_errors = self.input_errors.saturating_add(1);
@@ -2582,6 +2586,8 @@ impl Client {
     }
 
     fn open_settings_over_hud(&mut self, at: Instant) {
+        self.camera.clear_edge_pan(at);
+        self.marquee = None;
         self.settings_requested = true;
         if !self.menu.has_settings() || self.menu.settings_needs_remount() {
             self.hydrate_pack(at);
@@ -3706,6 +3712,19 @@ impl Client {
         self.router.release(&picker).ok().flatten()
     }
 
+    /// Whether native hosts should confine the OS cursor inside the active match viewport
+    /// (`CursorGrabMode::Confined`): true strictly during live, modal-free gameplay.
+    #[must_use]
+    pub fn wants_cursor_confine(&self) -> bool {
+        let phase = self.phase();
+        matches!(phase, Phase::Playing | Phase::Ended(_))
+            && !self.menu.settings_open()
+            && !self.settings_requested
+            && !self.menu.shows_dashboard(phase)
+            && !self.holding_live_match_surface()
+            && self.session.app().pause().is_none()
+    }
+
     /// Route physical pointer input through ONE mode-blind SelectionScreen or MatchHud + posed Picker path.
     pub fn on_pointer(
         &mut self,
@@ -3720,6 +3739,7 @@ impl Client {
             pixel[1].min(self.viewport[1].saturating_sub(1)),
         ];
         if self.menu.settings_open() {
+            self.camera.clear_edge_pan(at);
             self.menu.on_settings_pointer(
                 at,
                 menu::SettingsPointer {
@@ -3736,6 +3756,7 @@ impl Client {
         }
         let phase = self.phase();
         if phase == Phase::Selecting {
+            self.camera.clear_edge_pan(at);
             let submitted = self.menu.pointer_selection(
                 at,
                 self.session.app().lobby(),
@@ -3754,6 +3775,7 @@ impl Client {
             return Ok(None);
         }
         if self.menu.shows_dashboard(phase) {
+            self.camera.clear_edge_pan(at);
             let outcome =
                 self.menu
                     .on_dashboard_pointer(at, phase, source, gesture, self.cursor)?;
@@ -3802,6 +3824,7 @@ impl Client {
             return Ok(None);
         }
         if !matches!(phase, Phase::Playing | Phase::Ended(_)) || self.holding_live_match_surface() {
+            self.camera.clear_edge_pan(at);
             return Ok(None);
         }
         let gesture = match gesture {
@@ -3993,11 +4016,18 @@ impl Client {
             }
         };
 
+        let dragging_hud = self
+            .hud
+            .hud
+            .as_ref()
+            .is_some_and(|(hud, _)| hud.is_dragging_control());
+        let dragging_marquee = self.marquee.is_some();
         if matches!(gesture, Gesture::Move) {
-            let over_hud = outcome
-                .as_ref()
-                .is_some_and(|(hover, _)| matches!(hover, Some(Hover::Panel(_))));
-            if over_hud {
+            // In Dota 2, screen-edge panning works across the full match viewport perimeter
+            // even while paused or where the border overlaps passive HUD panels (top bar,
+            // minimap, action bar), and is suppressed only while dragging a marquee/minimap/
+            // scrollbar/scrubber or when a menu/settings overlay is open.
+            if dragging_hud || dragging_marquee {
                 self.camera.clear_edge_pan(at);
             } else {
                 self.camera.set_edge_pan(
@@ -4007,6 +4037,8 @@ impl Client {
                     gemdota2_assets::dota_7029_constants::edge_pan_margin_px(self.viewport),
                 );
             }
+        } else if matches!(gesture, Gesture::Down) && (dragging_hud || dragging_marquee) {
+            self.camera.clear_edge_pan(at);
         }
         if let Some((hover, route)) = outcome {
             match route {

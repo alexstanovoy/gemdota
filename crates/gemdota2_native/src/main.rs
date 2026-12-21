@@ -11,7 +11,7 @@ use gemdota2_native::{
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
     Instant as EngineInstant, LocalRecording, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE,
-    Perspective, Pointer, Presenter, Role,
+    Perspective, Pointer, Presenter, Role, TransitionState,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
@@ -27,7 +27,7 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{ModifiersState, PhysicalKey},
-    window::{Fullscreen, Window, WindowId},
+    window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
 const INITIAL_SIZE: [u32; 2] = [1280, 720];
@@ -293,9 +293,39 @@ struct WindowHost {
     recordings_dir: Option<PathBuf>,
     local_server: Option<String>,
     fullscreen: bool,
+    window_focused: bool,
+    cursor_confined: bool,
+    cursor_grab_retries: u8,
 }
 
+/// Bounded retry budget for `CursorGrabMode::Confined` when a display server rejects
+/// early grab requests (for example, X11 before the window is mapped/viewable).
+const MAX_CURSOR_GRAB_RETRIES: u8 = 8;
+
 impl WindowHost {
+    fn sync_cursor_grab(&mut self) {
+        let Some(window) = &self.window else {
+            self.cursor_confined = false;
+            self.cursor_grab_retries = 0;
+            return;
+        };
+        let want = self.window_focused && self.presenter.wants_cursor_confine();
+        if want {
+            if !self.cursor_confined && self.cursor_grab_retries < MAX_CURSOR_GRAB_RETRIES {
+                self.cursor_grab_retries = self.cursor_grab_retries.saturating_add(1);
+                if window.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+                    self.cursor_confined = true;
+                }
+            }
+        } else {
+            self.cursor_grab_retries = 0;
+            if self.cursor_confined {
+                drop(window.set_cursor_grab(CursorGrabMode::None));
+                self.cursor_confined = false;
+            }
+        }
+    }
+
     fn now(&mut self) -> EngineInstant {
         engine_now(self.origin, &mut self.clock)
     }
@@ -705,6 +735,8 @@ impl ApplicationHandler for WindowHost {
             Err(err) => tracing::warn!(error = %err, "audio unavailable"),
         }
         self.presenter.set_display_fullscreen(self.fullscreen);
+        self.window_focused = window.has_focus();
+        self.cursor_grab_retries = 0;
         self.window = Some(window.clone());
         self.surface = Some(state);
         self.flush_net();
@@ -733,8 +765,26 @@ impl ApplicationHandler for WindowHost {
                 {
                     tracing::warn!(error = %err, "resize error");
                 }
+                self.cursor_grab_retries = 0;
+                self.sync_cursor_grab();
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
+                self.cursor_grab_retries = 0;
+                if !focused {
+                    let at = self.now();
+                    if let Err(err) = self.presenter.on_event(
+                        at,
+                        HostEvent::PointerLost {
+                            source: Pointer::Mouse,
+                        },
+                    ) {
+                        tracing::warn!(error = %err, "pointer lost on focus loss error");
+                    }
+                }
+                self.sync_cursor_grab();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x.max(0.0) as u32, position.y.max(0.0) as u32];
                 let at = self.now();
@@ -785,6 +835,7 @@ impl ApplicationHandler for WindowHost {
                     }
                     self.flush_net();
                     self.process_host_commands(event_loop);
+                    self.sync_cursor_grab();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -830,6 +881,7 @@ impl ApplicationHandler for WindowHost {
                     }
                     self.flush_net();
                     self.process_host_commands(event_loop);
+                    self.sync_cursor_grab();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -838,6 +890,7 @@ impl ApplicationHandler for WindowHost {
                 self.poll_pending_recordings_scan();
                 self.process_host_commands(event_loop);
                 self.pump_pack_loader();
+                self.sync_cursor_grab();
                 if self.fatal_exit_error.is_some() {
                     event_loop.exit();
                     return;
@@ -1055,6 +1108,9 @@ fn main() -> io::Result<()> {
         recordings_dir,
         local_server,
         fullscreen: !windowed,
+        window_focused: false,
+        cursor_confined: false,
+        cursor_grab_retries: 0,
     };
     event_loop
         .run_app(&mut host)

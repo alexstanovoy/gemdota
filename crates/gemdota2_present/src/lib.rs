@@ -463,6 +463,11 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn wants_cursor_confine(&self) -> bool {
+        self.client.wants_cursor_confine()
+    }
+
+    #[must_use]
     pub fn boot_error(&self) -> Option<&str> {
         self.client.boot_error()
     }

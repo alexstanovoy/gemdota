@@ -500,3 +500,260 @@ fn camera_projection_matches_dota_7029_four_point_calibration() {
         ),
     );
 }
+
+#[test]
+fn camera_edge_pan_works_over_hud_borders_suppresses_during_drags_and_tracks_cursor_confine() {
+    use gemdota2_client::{Client, HostEvent, Modifiers};
+    use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
+
+    let dota_dir = gemdota2_testkit::resolve_dota_dir();
+    let mut opts = CookOptions::for_map(
+        dota_dir,
+        MapChoice::Demo,
+        HeroSelection::List(vec!["npc_dota_hero_nevermore".to_owned()]),
+    );
+    opts.include_world = false;
+    opts.include_particles = false;
+    opts.include_audio = false;
+    opts.include_all_units = false;
+    opts.skip_mips = 1;
+    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&opts);
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut client = Client::new(Match::network(), t0, [1280, 720]);
+    expect(
+        client.wants_cursor_confine(),
+        Expected::contract("offline menu must NOT confine native OS cursor", false),
+    );
+    client
+        .mount_pack(t0, std::sync::Arc::clone(&pack))
+        .expect("mount pack");
+    super::pack_cache::pump_client_needed(&mut client, &cache, &pack, t0);
+    client.hydrate_pack(t0);
+    client
+        .launch_demo(t0, HeroId::SHADOW_FIEND)
+        .expect("launch hero demo");
+    for _ in 0..4 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("t");
+        super::pack_cache::pump_client_needed(&mut client, &cache, &pack, t);
+        client.advance_frame(t).expect("advance");
+        client.hydrate_pack(t);
+        let _ = client.prepare_frame(t).expect("prepare");
+    }
+    expect(
+        client.wants_cursor_confine(),
+        Expected::contract("live active match wants native OS cursor confinement", true),
+    );
+
+    let focus = |client: &Client, nanos: u64| client.camera().focus_at(at(nanos));
+
+    // 1. Edge-pan over TopBar HUD border [640, 2] must pan north (+Y).
+    let t1 = clock.port_mut().nanos + 16_000_000;
+    clock.port_mut().nanos = t1;
+    let f0 = focus(&client, t1);
+    let hover_top = client
+        .on_pointer(at(t1), Pointer::Mouse, Gesture::Move, [640, 2], false)
+        .expect("move top edge");
+    let t2 = t1 + 500_000_000;
+    clock.port_mut().nanos = t2;
+    let f_top = focus(&client, t2);
+    expect(
+        (
+            matches!(hover_top, Some(gemdota2_engine::api::Hover::Panel(_))),
+            f_top.y.to_int() > f0.y.to_int() + 500,
+        ),
+        Expected::contract(
+            "moving cursor onto top HUD border hovers a HUD panel AND pans camera north",
+            (true, true),
+        ),
+    );
+
+    // 2. Edge-pan over bottom-left Minimap HUD border [2, 718] must pan southwest (-X, -Y).
+    let hover_minimap = client
+        .on_pointer(at(t2), Pointer::Mouse, Gesture::Move, [2, 718], false)
+        .expect("move minimap corner");
+    let t3 = t2 + 500_000_000;
+    clock.port_mut().nanos = t3;
+    let f_sw = focus(&client, t3);
+    expect(
+        (
+            matches!(hover_minimap, Some(gemdota2_engine::api::Hover::Panel(_))),
+            f_sw.x.to_int() < f_top.x.to_int() - 500 && f_sw.y.to_int() < f_top.y.to_int() - 500,
+        ),
+        Expected::contract(
+            "moving cursor onto bottom-left minimap border hovers a HUD panel AND pans southwest",
+            (true, true),
+        ),
+    );
+
+    // 3. Moving cursor back into interior [640, 360] stops edge-pan immediately.
+    let _ = client
+        .on_pointer(at(t3), Pointer::Mouse, Gesture::Move, [640, 360], false)
+        .expect("move center");
+    let f_center0 = focus(&client, t3);
+    let t4 = t3 + 500_000_000;
+    clock.port_mut().nanos = t4;
+    let f_center1 = focus(&client, t4);
+    expect(
+        f_center1,
+        Expected::contract("returning cursor to interior stops edge-pan", f_center0),
+    );
+
+    // 4. Active marquee drag suppresses edge-pan even when cursor moves onto screen border.
+    let _ = client
+        .on_pointer(at(t4), Pointer::Mouse, Gesture::Down, [640, 360], false)
+        .expect("marquee down");
+    let t5 = t4 + 16_000_000;
+    clock.port_mut().nanos = t5;
+    let _ = client
+        .on_pointer(at(t5), Pointer::Mouse, Gesture::Move, [1278, 360], false)
+        .expect("marquee drag to right edge");
+    let f_drag0 = focus(&client, t5);
+    let t6 = t5 + 500_000_000;
+    clock.port_mut().nanos = t6;
+    let f_drag1 = focus(&client, t6);
+    let _ = client
+        .on_pointer(at(t6), Pointer::Mouse, Gesture::Up, [1278, 360], false)
+        .expect("marquee up");
+    expect(
+        f_drag1,
+        Expected::contract("active marquee drag suppresses edge-pan", f_drag0),
+    );
+
+    // 5. Opening Settings clears active edge-pan and releases cursor confinement.
+    let t7 = t6 + 16_000_000;
+    clock.port_mut().nanos = t7;
+    let _ = client
+        .on_pointer(at(t7), Pointer::Mouse, Gesture::Move, [1278, 360], false)
+        .expect("start right edge pan");
+    let t8 = t7 + 100_000_000;
+    clock.port_mut().nanos = t8;
+    client
+        .on_event(
+            at(t8),
+            HostEvent::Key {
+                code: "Escape",
+                modifiers: Modifiers::default(),
+                down: true,
+                repeat: false,
+            },
+        )
+        .expect("open settings");
+    super::pack_cache::pump_client_needed(&mut client, &cache, &pack, at(t8));
+    client.hydrate_pack(at(t8));
+    let f_set0 = focus(&client, t8);
+    let confine_in_settings = client.wants_cursor_confine();
+    let t9 = t8 + 500_000_000;
+    clock.port_mut().nanos = t9;
+    let f_set1 = focus(&client, t9);
+    client
+        .on_event(
+            at(t9),
+            HostEvent::Key {
+                code: "Escape",
+                modifiers: Modifiers::default(),
+                down: true,
+                repeat: false,
+            },
+        )
+        .expect("close settings");
+    let confine_after_settings = client.wants_cursor_confine();
+    expect(
+        (
+            confine_in_settings,
+            f_set1 == f_set0,
+            confine_after_settings,
+        ),
+        Expected::contract(
+            "opening Settings stops edge-pan and releases cursor confine; closing Settings restores confine",
+            (false, true, true),
+        ),
+    );
+
+    // 6. PointerLost (window blur / focus loss) immediately clears active edge-pan.
+    let t10 = t9 + 16_000_000;
+    clock.port_mut().nanos = t10;
+    let _ = client
+        .on_pointer(at(t10), Pointer::Mouse, Gesture::Move, [1278, 360], false)
+        .expect("pan right");
+    let t11 = t10 + 100_000_000;
+    clock.port_mut().nanos = t11;
+    client
+        .on_event(
+            at(t11),
+            HostEvent::PointerLost {
+                source: Pointer::Mouse,
+            },
+        )
+        .expect("pointer lost");
+    let f_lost0 = focus(&client, t11);
+    let t12 = t11 + 500_000_000;
+    clock.port_mut().nanos = t12;
+    let f_lost1 = focus(&client, t12);
+    expect(
+        f_lost1,
+        Expected::contract("PointerLost clears edge-pan immediately", f_lost0),
+    );
+
+    // 7. Edge-pan MUST remain functional while the match is paused (matching Dota 2 and arrow-key pan).
+    client
+        .input(
+            at(t12),
+            gemdota2_engine::api::Input::Transport(gemdota2_engine::api::Control::Pause),
+        )
+        .expect("pause match");
+    for _ in 0..4 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("t");
+        client.advance_frame(t).expect("advance paused");
+        let _ = client.prepare_frame(t).expect("prepare paused");
+    }
+    let is_paused = client.session().app().pause().is_some();
+    let t13 = clock.port_mut().nanos + 16_000_000;
+    clock.port_mut().nanos = t13;
+    let f_pause0 = focus(&client, t13);
+    let _ = client
+        .on_pointer(at(t13), Pointer::Mouse, Gesture::Move, [1278, 360], false)
+        .expect("right edge pan while paused");
+    let t14 = t13 + 500_000_000;
+    clock.port_mut().nanos = t14;
+    let f_pause1 = focus(&client, t14);
+    let _ = client
+        .on_pointer(at(t14), Pointer::Mouse, Gesture::Move, [640, 360], false)
+        .expect("return interior");
+    expect(
+        (is_paused, f_pause1.x.to_int() > f_pause0.x.to_int() + 500),
+        Expected::contract(
+            "camera edge-pan stays active while the match is paused",
+            (true, true),
+        ),
+    );
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn web_end_user_index_html_edge_pan_handles_fast_exit_hud_border_and_blur() {
+    let native = super::deterministic_capture::native_harness();
+    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let _web = super::web_permit();
+    let report = gemdota2_testkit::capture::run_end_user_web_edge_pan_check(pack_dir)
+        .expect("real Chromium index.html edge-pan E2E");
+    expect(
+        (
+            report.console_errors.is_empty(),
+            report.page_errors.is_empty(),
+            report.right_exit_diff > 4.0,
+            report.interior_hold_diff < 1.5,
+            report.hud_border_exit_diff > 4.0,
+            report.minimap_drag_hold_diff < 1.5,
+            report.paused_edge_pan_diff > 4.0,
+            report.blur_hold_diff < 1.5,
+        ),
+        Expected::contract(
+            "real Chromium index.html pans on right edge, top HUD border, and during pause; stops on interior return, minimap drag, and window blur, with zero errors",
+            (true, true, true, true, true, true, true, true),
+        ),
+    );
+}
