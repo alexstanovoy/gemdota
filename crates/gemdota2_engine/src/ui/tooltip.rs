@@ -2404,8 +2404,8 @@ mod tests {
             "expected >= 500 talented/scepter/shard AbilityValue evaluations verified, got {checked_talented}"
         );
         assert!(
-            checked_hero_level_bonus >= 1,
-            "expected >= 1 HeroLevels scaling bonus verified, got {checked_hero_level_bonus}"
+            checked_hero_level_bonus >= 90,
+            "expected >= 90 HeroLevels scaling bonus evaluations verified, got {checked_hero_level_bonus}"
         );
         assert!(
             checked_scepter_shard >= 100,

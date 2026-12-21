@@ -627,14 +627,22 @@ impl Client {
     }
 
     /// Release GPU/rig bulk payloads strictly for individual consumed pack entry slots whose
-    /// GPU upload or rig decode has completed, returning freed CPU RAM bytes.
+    /// GPU upload or rig decode has completed, capping retained-payload arena repacking to
+    /// `max_repack_bytes` per call so multi-bucket compaction spreads smoothly across steady
+    /// frames. Returns freed CPU RAM bytes.
     pub fn release_consumed_blobs(
         &mut self,
         at: Instant,
         consumed_slots: Vec<usize>,
         touched_buckets: Vec<gemdota2_assets::BucketId>,
+        max_repack_bytes: usize,
     ) -> u64 {
-        if consumed_slots.is_empty() {
+        let has_pending_repacks = self
+            .session
+            .app()
+            .assets()
+            .is_some_and(gemdota2_assets::Assets::has_pending_repacks);
+        if consumed_slots.is_empty() && !has_pending_repacks {
             return 0;
         }
         let before = self
@@ -648,9 +656,16 @@ impl Client {
         let terrain = &self.terrain;
         if self
             .session
-            .asset_with(at, AssetEvent::ReleaseBlobs(consumed_slots), |ctx| {
-                observe_tick(audio, effects, terrain, &ctx);
-            })
+            .asset_with(
+                at,
+                AssetEvent::ReleaseBlobs {
+                    slots: consumed_slots,
+                    max_repack_bytes,
+                },
+                |ctx| {
+                    observe_tick(audio, effects, terrain, &ctx);
+                },
+            )
             .is_ok()
         {
             self.pending_cache_drops.extend(touched_buckets);
@@ -1084,16 +1099,7 @@ impl Client {
     }
 
     fn hydration_errors(&self) -> hydrate::HydrationErrors {
-        let mut errors = self.hydrated.errors;
-        let lazy_clip_errors = self
-            .hydrated
-            .sequence_graphs
-            .values()
-            .flatten()
-            .map(|graph| graph.lazy_decode_errors())
-            .fold(0_u32, u32::saturating_add);
-        errors.rig = errors.rig.saturating_add(lazy_clip_errors);
-        errors
+        self.hydrated.total_errors()
     }
 
     /// Diagnostic snapshot of mounted subsystems (world, terrain, actors, HUD, audio, particles).

@@ -54,7 +54,7 @@ ALL_PICK_HEROES = (
 # to absorb shared-host CPU/GPU contention while catching major regressions (Web ceilings sit
 # ~35%..59% above warm-OPFS medians; Native keeps all 3 primary transitions strictly < 1,000 ms):
 # - Native Vulkan (all 3 primary transitions strictly < 1,000 ms, plus steady-frame latency cap):
-#     boot_to_menu 360 ms, menu_to_demo 750 ms, menu_to_all_pick 950 ms, steady_max 100 ms.
+#     boot_to_menu 360 ms, menu_to_demo 750 ms, menu_to_all_pick 950 ms, steady_max 50 ms.
 # - Chromium WebGPU (warm OPFS, 0 network blob fetches; absorbs Chromium Dawn `attach_canvas`
 #   GPU-contention variance while also gating `boot_app_ms` <= 650 ms):
 #     boot_to_menu 1,250 ms (app_boot 650 ms), menu_to_demo 950 ms, menu_to_all_pick 1,600 ms.
@@ -67,7 +67,7 @@ P4_BUDGETS = {
         "boot_to_menu_ms": 360.0,
         "menu_to_demo_ms": 750.0,
         "menu_to_all_pick_ms": 950.0,
-        "steady_max_ms": 100.0,
+        "steady_max_ms": 50.0,
         "settings_open_ms": 100.0,
         "first_shop_open_ms": 50.0,
         "return_to_menu_ms": 150.0,
@@ -93,12 +93,36 @@ def target_dir() -> Path:
 
 
 def _newest_schema_source_mtime() -> float:
-    watched = [
-        ROOT / "crates" / "gemdota2_assets" / "src" / "pack" / "mod.rs",
-        ROOT / "crates" / "gemdota2_assets" / "src" / "schema.rs",
-        ROOT / "crates" / "gemdota2_cooker" / "src" / "main.rs",
+    watched: list[Path] = []
+    for top in (ROOT / "Cargo.toml", ROOT / "Cargo.lock"):
+        if top.is_file():
+            watched.append(top)
+    crate_dirs = [
+        ROOT / "crates" / "gemdota2_assets",
+        ROOT / "crates" / "gemdota2_audio",
+        ROOT / "crates" / "gemdota2_cooker",
+        ROOT / "crates" / "gemdota2_gpu_types",
+        ROOT / "crates" / "gemdota2_wire",
+        ROOT.parent / "heatel",
+        ROOT.parent / "heatel" / "crates" / "heatel_dota",
+        ROOT.parent / "dotaoss" / "crates" / "dotaoss_core",
+        ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto",
+        ROOT.parent / "dotaoss" / "crates" / "dotaoss_replay",
     ]
-    return max((p.stat().st_mtime for p in watched if p.is_file()), default=0.0)
+    for crate_dir in crate_dirs:
+        if not crate_dir.is_dir():
+            continue
+        for rel in ("Cargo.toml", "build.rs"):
+            candidate = crate_dir / rel
+            if candidate.is_file():
+                watched.append(candidate)
+        for sub in ("src", "registry"):
+            sub_dir = crate_dir / sub
+            if sub_dir.is_dir():
+                watched.extend(
+                    p for p in sub_dir.rglob("*") if p.is_file() and p.suffix in (".rs", ".txt")
+                )
+    return max((p.stat().st_mtime for p in watched), default=0.0)
 
 
 def expected_schema_shape() -> str:

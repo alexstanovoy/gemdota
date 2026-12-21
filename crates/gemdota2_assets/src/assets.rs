@@ -148,6 +148,17 @@ const REPACK_MIN_RECLAIMABLE_BYTES: usize = 4 << 20;
 /// bulk arena before triggering an early repack (otherwise deferred until threshold or final flush).
 const REPACK_MIN_FRACTION_DENOM: usize = 4;
 
+fn bucket_worth_repacking(
+    pages: &[Page],
+    bulk_arena_bytes: usize,
+    reclaimable_bytes: usize,
+) -> bool {
+    let all_gpu_released = !pages.iter().any(Page::has_unreleased_gpu_blob);
+    all_gpu_released
+        || reclaimable_bytes >= REPACK_MIN_RECLAIMABLE_BYTES
+        || reclaimable_bytes.saturating_mul(REPACK_MIN_FRACTION_DENOM) >= bulk_arena_bytes
+}
+
 enum BucketResidency {
     Pending,
     Ready {
@@ -283,6 +294,24 @@ impl Assets {
         }
     }
 
+    /// True when at least one `Ready` bucket has cleared GPU blobs waiting for a paced
+    /// arena compaction pass (`release_consumed_entries_budgeted`).
+    #[must_use]
+    pub fn has_pending_repacks(&self) -> bool {
+        self.buckets.iter().any(|entry| {
+            matches!(
+                entry,
+                BucketResidency::Ready {
+                    pages,
+                    bulk_arena_bytes,
+                    reclaimable_bytes,
+                    ..
+                } if *reclaimable_bytes > 0
+                    && bucket_worth_repacking(pages, *bulk_arena_bytes, *reclaimable_bytes)
+            )
+        })
+    }
+
     /// Release CPU bulk payloads ONLY for individual consumed entry slots whose GPU upload or
     /// rig/graph decode has completed, repacking all remaining unconsumed GPU/rig entries and
     /// retained non-GPU payloads into a fresh compact `AlignedBuf` so the original multi-MiB
@@ -294,53 +323,99 @@ impl Assets {
         pack: &Pack,
         consumed_slots: &[usize],
     ) -> (u64, Vec<BucketId>) {
-        if pack.graph() != self.graph || consumed_slots.is_empty() {
+        self.release_consumed_entries_budgeted(pack, consumed_slots, usize::MAX)
+    }
+
+    /// Budgeted variant of [`Self::release_consumed_entries`] that marks all `consumed_slots`
+    /// immediately (O(1) per slot, zero copies) and then compacts eligible `Ready` buckets
+    /// up to `max_repack_bytes` of copied retained payloads (and `4 * max_repack_bytes` of
+    /// dropped arena bytes) per call.
+    ///
+    /// Note that `max_repack_bytes` is a **soft cap with a single-bucket progress guarantee**:
+    /// the first eligible bucket in a call is always repacked in full even if its retained
+    /// payload exceeds `max_repack_bytes`, ensuring an oversized bucket can never starve
+    /// drainage. Subsequent eligible buckets stay queued (`has_pending_repacks() == true`)
+    /// and drain smoothly across subsequent steady frames.
+    pub fn release_consumed_entries_budgeted(
+        &mut self,
+        pack: &Pack,
+        consumed_slots: &[usize],
+        max_repack_bytes: usize,
+    ) -> (u64, Vec<BucketId>) {
+        if pack.graph() != self.graph {
             return (0, Vec::new());
         }
-        let mut by_bucket: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for &slot_idx in consumed_slots {
-            let Some(Slot::Ready { bucket, index }) = self.slots.get(slot_idx) else {
-                continue;
-            };
-            if let Some(BucketResidency::Ready { pages, .. }) = self.buckets.get(*bucket)
-                && pages.get(*index).is_some_and(Page::has_unreleased_gpu_blob)
-            {
-                by_bucket.entry(*bucket).or_default().push(*index);
+        if !consumed_slots.is_empty() {
+            let mut by_bucket: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for &slot_idx in consumed_slots {
+                let Some(Slot::Ready { bucket, index }) = self.slots.get(slot_idx) else {
+                    continue;
+                };
+                if let Some(BucketResidency::Ready { pages, .. }) = self.buckets.get(*bucket)
+                    && pages.get(*index).is_some_and(Page::has_unreleased_gpu_blob)
+                {
+                    by_bucket.entry(*bucket).or_default().push(*index);
+                }
+            }
+            for (b_idx, mut page_indices) in by_bucket {
+                page_indices.sort_unstable();
+                page_indices.dedup();
+                let Some(BucketResidency::Ready {
+                    pages,
+                    reclaimable_bytes,
+                    blobs_released,
+                    ..
+                }) = self.buckets.get_mut(b_idx)
+                else {
+                    continue;
+                };
+                let mut cleared = 0usize;
+                for idx in page_indices {
+                    if let Some(page) = pages.get_mut(idx) {
+                        cleared = cleared.saturating_add(page.release_gpu_blobs());
+                    }
+                }
+                if cleared > 0 {
+                    *blobs_released = true;
+                    *reclaimable_bytes = reclaimable_bytes.saturating_add(cleared);
+                }
             }
         }
+
+        let max_drop_bytes = if max_repack_bytes == usize::MAX {
+            usize::MAX
+        } else {
+            max_repack_bytes.saturating_mul(4)
+        };
         let mut total_freed = 0u64;
-        let mut touched = Vec::with_capacity(by_bucket.len());
-        for (b_idx, mut page_indices) in by_bucket {
-            page_indices.sort_unstable();
-            page_indices.dedup();
+        let mut repacked_this_call = 0usize;
+        let mut freed_this_call = 0usize;
+        let mut repacked_buckets = 0usize;
+        let mut touched = Vec::new();
+
+        for b_idx in 0..self.buckets.len() {
             let Some(BucketResidency::Ready {
                 pages,
                 meta_heap_bytes,
                 heap_bytes,
                 bulk_arena_bytes,
                 reclaimable_bytes,
-                blobs_released,
                 ..
             }) = self.buckets.get_mut(b_idx)
             else {
                 continue;
             };
-            let mut cleared = 0usize;
-            for idx in page_indices {
-                if let Some(page) = pages.get_mut(idx) {
-                    cleared = cleared.saturating_add(page.release_gpu_blobs());
-                }
-            }
-            if cleared == 0 {
+            if *reclaimable_bytes == 0
+                || !bucket_worth_repacking(pages, *bulk_arena_bytes, *reclaimable_bytes)
+            {
                 continue;
             }
-            *blobs_released = true;
-            *reclaimable_bytes = reclaimable_bytes.saturating_add(cleared);
-            let all_gpu_released = !pages.iter().any(Page::has_unreleased_gpu_blob);
-            let worth_repacking = all_gpu_released
-                || *reclaimable_bytes >= REPACK_MIN_RECLAIMABLE_BYTES
-                || reclaimable_bytes.saturating_mul(REPACK_MIN_FRACTION_DENOM) >= *bulk_arena_bytes;
-            if !worth_repacking {
+            let est_retained = bulk_arena_bytes.saturating_sub(*reclaimable_bytes);
+            if repacked_buckets > 0
+                && ((est_retained > 0
+                    && repacked_this_call.saturating_add(est_retained) > max_repack_bytes)
+                    || freed_this_call.saturating_add(*reclaimable_bytes) > max_drop_bytes)
+            {
                 continue;
             }
             let mut retained = Vec::new();
@@ -360,6 +435,9 @@ impl Assets {
             *heap_bytes = new_heap;
             self.census.resident_bytes = self.census.resident_bytes.saturating_sub(freed);
             total_freed = total_freed.saturating_add(freed);
+            repacked_this_call = repacked_this_call.saturating_add(retained_bulk_bytes);
+            freed_this_call = freed_this_call.saturating_add(freed as usize);
+            repacked_buckets = repacked_buckets.saturating_add(1);
             touched.push(BucketId(b_idx as u16));
         }
         (total_freed, touched)

@@ -2154,7 +2154,189 @@ impl Presenter {
         let _ = stats;
     }
 
-    fn release_consumed_match_blobs(&mut self, at: Instant) {
+    fn drain_deferred_match_overlays(&mut self) -> usize {
+        use gemdota2_assets::BucketRole;
+
+        let Some(scene) = self.scene.as_mut().filter(|s| s.has_overlay) else {
+            return 0;
+        };
+        let app = self.client.session().app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return 0;
+        };
+        let mut flush_slots: Vec<usize> = Vec::new();
+        let mut pending = 0usize;
+        let base = OVERLAY_STATIC_PAGE_BASE as usize;
+        for (idx, entry) in self
+            .client
+            .overlay_page_entries()
+            .iter()
+            .enumerate()
+            .skip(base)
+        {
+            if scene.uploaded_overlay_slots.contains(&idx) {
+                continue;
+            }
+            if let OverlayPageSource::Pack(link) = entry
+                && let Some(slot) = pack.lookup(link.id())
+                && let Some(bid) = pack.entry_bucket(slot)
+                && assets.is_bucket_ready(bid)
+                && pack.buckets().get(bid.index()).is_some_and(|b| {
+                    matches!(
+                        b.role,
+                        BucketRole::Menu | BucketRole::Scene | BucketRole::MatchCore
+                    )
+                })
+            {
+                if flush_slots.len() < 64 {
+                    flush_slots.push(idx);
+                } else {
+                    pending += 1;
+                }
+            }
+        }
+        if !flush_slots.is_empty() {
+            let mut counters = ResidencyCounters {
+                overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                particle_upload_failures: &mut self.particle_upload_failures,
+                residency_failures: &mut self.residency_failures,
+            };
+            drop(scene.upload_overlay_slots(
+                &self.client,
+                Some(pack),
+                Some(assets),
+                &flush_slots,
+                &mut counters,
+            ));
+        }
+        pending
+    }
+
+    fn collect_consumed_texture_slots(
+        client: &Client,
+        scene: &GpuScene,
+        pack: &Pack,
+        ready_match_buckets: &[gemdota2_assets::BucketId],
+        mat_tex_slots: &BTreeSet<usize>,
+        newly_consumed: &mut BTreeSet<usize>,
+    ) {
+        use gemdota2_assets::Kind;
+
+        let graph = pack.graph();
+        let mut pending_overlay_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
+        let mut uploaded_overlay_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
+        for (idx, entry) in client.overlay_page_entries().iter().enumerate() {
+            if let OverlayPageSource::Pack(link) = entry {
+                if scene.uploaded_overlay_slots.contains(&idx) {
+                    uploaded_overlay_tex.insert(*link);
+                } else {
+                    pending_overlay_tex.insert(*link);
+                }
+            }
+        }
+        let mut pending_particle_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
+        for &link in client.particle_texture_links() {
+            if !scene.particle_pages.contains_key(&link) && !scene.failed_particles.contains(&link)
+            {
+                pending_particle_tex.insert(link);
+            }
+        }
+        for &bid in ready_match_buckets {
+            let spec = &pack.buckets()[bid.index()];
+            for slot in spec.slot_start as usize..spec.slot_end as usize {
+                if scene.released_consumed_slots.contains(&slot) {
+                    continue;
+                }
+                let Some(id) = pack.entry_id(slot) else {
+                    continue;
+                };
+                if id.kind() != Kind::Texture {
+                    continue;
+                }
+                let link = Link::<Texture>::from_digest(id.digest());
+                if pending_overlay_tex.contains(&link) || pending_particle_tex.contains(&link) {
+                    continue;
+                }
+                let gpu_ready = if mat_tex_slots.contains(&slot) {
+                    scene.renderer.has_pack_texture_resident(graph, link)
+                } else {
+                    scene.renderer.has_pack_texture_resident(graph, link)
+                        || scene.renderer.has_pack_env_or_sky_resident(graph, link)
+                        || scene.particle_pages.contains_key(&link)
+                        || scene.portrait_bg_pages.contains_key(&link)
+                        || uploaded_overlay_tex.contains(&link)
+                };
+                if gpu_ready {
+                    newly_consumed.insert(slot);
+                }
+            }
+        }
+    }
+
+    fn collect_consumed_model_slots(
+        client: &Client,
+        scene: &GpuScene,
+        pack: &Pack,
+        ready_match_set: &BTreeSet<gemdota2_assets::BucketId>,
+        newly_consumed: &mut BTreeSet<usize>,
+    ) {
+        use gemdota2_assets::Kind;
+
+        let app = client.session().app();
+        let built_rigs: BTreeMap<_, _> = client.cast().ordered_rigs().collect();
+        let mut unbuilt_model_slots: BTreeSet<usize> = BTreeSet::new();
+        if let Some(desc) = app.boot_descriptor() {
+            for entry in &desc.appearances {
+                let rig = dotaoss_proto::UnitTemplateId::of_key(&entry.name)
+                    .and_then(|tpl| built_rigs.get(&tpl).copied());
+                if let Some(rig) = rig {
+                    if !scene.actor_models.contains_key(&(rig.model, rig.skin))
+                        && let Some(mslot) = pack.lookup(rig.model.id())
+                    {
+                        unbuilt_model_slots.insert(mslot);
+                    }
+                    for w in &rig.wearables {
+                        if !scene.actor_models.contains_key(&(w.model, w.skin))
+                            && let Some(mslot) = pack.lookup(w.model.id())
+                        {
+                            unbuilt_model_slots.insert(mslot);
+                        }
+                    }
+                }
+                // Protect every Model referenced by unbuilt appearances or alternate visual forms
+                // (`Appearance::changes`) not yet admitted to `actor_models`.
+                if let Some(app_slot) = pack.lookup(entry.appearance.id()) {
+                    for &r in pack.entry_refs(app_slot).unwrap_or(&[]) {
+                        if r.kind() == Kind::Model
+                            && let Some(mslot) = pack.lookup(r)
+                        {
+                            let mlink = Link::<Model>::from_digest(r.digest());
+                            let admitted = rig.is_some()
+                                && scene.actor_models.keys().any(|&(m, _)| m == mlink);
+                            if !admitted {
+                                unbuilt_model_slots.insert(mslot);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for &(model_link, _) in scene.actor_models.keys() {
+            if let Some(slot) = pack.lookup(model_link.id())
+                && !unbuilt_model_slots.contains(&slot)
+                && !scene.released_consumed_slots.contains(&slot)
+                && let Some(bid) = pack.entry_bucket(slot)
+                && ready_match_set.contains(&bid)
+            {
+                newly_consumed.insert(slot);
+            }
+        }
+    }
+
+    fn collect_consumed_match_slots(
+        &mut self,
+        pending_match_overlays: usize,
+    ) -> Option<(Vec<usize>, Vec<gemdota2_assets::BucketId>, bool)> {
         use gemdota2_assets::{BucketId, BucketRole, Kind};
 
         let is_release_role = |role: BucketRole| {
@@ -2177,287 +2359,162 @@ impl Presenter {
             )
         };
 
-        // 1. Drain any remaining deferred static overlay pages backed by Ready match-role
-        //    buckets in bounded <= 64/frame batches so they become GPU-resident and eligible
-        //    for per-entry CPU blob release.
-        let mut pending_match_overlays = 0usize;
-        if let Some(scene) = self.scene.as_mut().filter(|s| s.has_overlay) {
-            let app = self.client.session().app();
-            if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
-                let mut flush_slots: Vec<usize> = Vec::new();
-                let base = OVERLAY_STATIC_PAGE_BASE as usize;
-                for (idx, entry) in self
-                    .client
-                    .overlay_page_entries()
-                    .iter()
-                    .enumerate()
-                    .skip(base)
+        let scene = self.scene.as_mut()?;
+        let app = self.client.session().app();
+        let (pack, assets) = (app.pack()?, app.assets()?);
+        let has_pending_repacks = assets.has_pending_repacks();
+        let graph = pack.graph();
+        let ready_match_buckets: Vec<BucketId> = pack
+            .buckets()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, spec)| {
+                let bid = BucketId(i as u16);
+                (is_release_role(spec.role) && assets.is_bucket_ready(bid)).then_some(bid)
+            })
+            .collect();
+        let watermark = BlobReleaseWatermark {
+            world_admitted: scene.world_admitted,
+            resident_pages: scene.renderer.resident_page_count(),
+            particle_pages: scene.particle_pages.len(),
+            uploaded_overlays: scene.uploaded_overlay_slots.len(),
+            actor_models: scene.actor_models.len(),
+            cached_graphs: self.client.cached_sequence_graph_count(),
+            pending_match_overlays,
+            ready_match_buckets: ready_match_buckets.len(),
+        };
+        if scene.last_release_watermark == Some(watermark) {
+            return has_pending_repacks.then(|| (Vec::new(), Vec::new(), true));
+        }
+        scene.last_release_watermark = Some(watermark);
+
+        // Cache every Texture slot referenced by any 3D Material once per pack graph.
+        if scene
+            .material_texture_slots
+            .as_ref()
+            .is_none_or(|(g, _)| *g != graph)
+        {
+            let mut set = BTreeSet::new();
+            for slot in 0..pack.entry_count() {
+                if pack
+                    .entry_id(slot)
+                    .is_some_and(|id| id.kind() == Kind::Material)
                 {
-                    if scene.uploaded_overlay_slots.contains(&idx) {
-                        continue;
-                    }
-                    if let OverlayPageSource::Pack(link) = entry
-                        && let Some(slot) = pack.lookup(link.id())
-                        && let Some(bid) = pack.entry_bucket(slot)
-                        && assets.is_bucket_ready(bid)
-                        && pack.buckets().get(bid.index()).is_some_and(|b| {
-                            matches!(
-                                b.role,
-                                BucketRole::Menu | BucketRole::Scene | BucketRole::MatchCore
-                            )
-                        })
-                    {
-                        if flush_slots.len() < 64 {
-                            flush_slots.push(idx);
-                        } else {
-                            pending_match_overlays += 1;
+                    for &r in pack.entry_refs(slot).unwrap_or(&[]) {
+                        if r.kind() == Kind::Texture
+                            && let Some(tslot) = pack.lookup(r)
+                        {
+                            set.insert(tslot);
                         }
                     }
                 }
-                if !flush_slots.is_empty() {
-                    let mut counters = ResidencyCounters {
-                        overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
-                        particle_upload_failures: &mut self.particle_upload_failures,
-                        residency_failures: &mut self.residency_failures,
-                    };
-                    drop(scene.upload_overlay_slots(
-                        &self.client,
-                        Some(pack),
-                        Some(assets),
-                        &flush_slots,
-                        &mut counters,
-                    ));
+            }
+            scene.material_texture_slots = Some((graph, set));
+        }
+        let mat_tex_slots = &scene
+            .material_texture_slots
+            .as_ref()
+            .expect("material_texture_slots initialized")
+            .1;
+        let ready_match_set: BTreeSet<BucketId> = ready_match_buckets.iter().copied().collect();
+        let mut newly_consumed: BTreeSet<usize> = BTreeSet::new();
+        let try_mark = |slot: usize, released: &BTreeSet<usize>, out: &mut BTreeSet<usize>| {
+            if !released.contains(&slot)
+                && let Some(bid) = pack.entry_bucket(slot)
+                && ready_match_set.contains(&bid)
+            {
+                out.insert(slot);
+            }
+        };
+
+        // (a) WorldChunks & prop parts of admitted Worlds.
+        let world_links = scene
+            .world_admitted
+            .then_some(scene.admitted_world_link)
+            .flatten()
+            .into_iter()
+            .chain(scene.scene_worlds.keys().copied());
+        for world_link in world_links {
+            if let Some(wkey) = pack.key(world_link)
+                && let AssetState::Ready(world) = assets.get(wkey)
+            {
+                for chunk_link in &world.chunks {
+                    if let Some(slot) = pack.lookup(chunk_link.id()) {
+                        try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
+                    }
+                }
+                for group in &world.prop_groups {
+                    for part in &group.parts {
+                        if let Some(slot) = pack.lookup(part.id()) {
+                            try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
+                        }
+                    }
                 }
             }
         }
 
-        // 2. Collect strictly consumed entry slots (already uploaded to GPU or rig-decoded).
-        let (consumed_slots, touched_buckets) = {
-            let Some(scene) = self.scene.as_mut() else {
-                return;
-            };
-            let app = self.client.session().app();
-            let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
-                return;
-            };
-            let graph = pack.graph();
-            let ready_match_buckets: Vec<BucketId> = pack
-                .buckets()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, spec)| {
-                    let bid = BucketId(i as u16);
-                    (is_release_role(spec.role) && assets.is_bucket_ready(bid)).then_some(bid)
-                })
-                .collect();
-            let watermark = BlobReleaseWatermark {
-                world_admitted: scene.world_admitted,
-                resident_pages: scene.renderer.resident_page_count(),
-                particle_pages: scene.particle_pages.len(),
-                uploaded_overlays: scene.uploaded_overlay_slots.len(),
-                actor_models: scene.actor_models.len(),
-                cached_graphs: self.client.cached_sequence_graph_count(),
-                pending_match_overlays,
-                ready_match_buckets: ready_match_buckets.len(),
-            };
-            if scene.last_release_watermark == Some(watermark) {
-                return;
-            }
-            scene.last_release_watermark = Some(watermark);
+        // (b) GPU-resident Textures not pending in overlay/particle queues.
+        Self::collect_consumed_texture_slots(
+            &self.client,
+            scene,
+            pack,
+            &ready_match_buckets,
+            mat_tex_slots,
+            &mut newly_consumed,
+        );
 
-            // Cache every Texture slot referenced by any 3D Material once per pack graph so a
-            // texture used by any 3D material is ONLY released after it is resident in 3D GPU
-            // `Surfaces`, never prematurely because it appeared in an overlay or particle.
-            let mat_tex_needs_init = scene
-                .material_texture_slots
-                .as_ref()
-                .is_none_or(|(g, _)| *g != graph);
-            if mat_tex_needs_init {
-                let mut set = BTreeSet::new();
-                for slot in 0..pack.entry_count() {
-                    if pack
-                        .entry_id(slot)
-                        .is_some_and(|id| id.kind() == Kind::Material)
-                    {
-                        for &r in pack.entry_refs(slot).unwrap_or(&[]) {
-                            if r.kind() == Kind::Texture
-                                && let Some(tslot) = pack.lookup(r)
-                            {
-                                set.insert(tslot);
-                            }
-                        }
-                    }
-                }
-                scene.material_texture_slots = Some((graph, set));
+        // (c) SourceModels whose SequenceGraph is already cached.
+        for source_link in self.client.cached_sequence_graph_sources() {
+            if let Some(slot) = pack.lookup(source_link.id()) {
+                try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
             }
-            let mat_tex_slots = &scene
-                .material_texture_slots
-                .as_ref()
-                .expect("material_texture_slots initialized")
-                .1;
-            let ready_match_set: BTreeSet<BucketId> = ready_match_buckets.iter().copied().collect();
+        }
 
-            let mut newly_consumed: BTreeSet<usize> = BTreeSet::new();
-            let try_mark = |slot: usize, released: &BTreeSet<usize>, out: &mut BTreeSet<usize>| {
-                if !released.contains(&slot)
-                    && let Some(bid) = pack.entry_bucket(slot)
-                    && ready_match_set.contains(&bid)
-                {
-                    out.insert(slot);
-                }
-            };
+        // (d) Admitted Models not referenced by any unbuilt appearance/form.
+        Self::collect_consumed_model_slots(
+            &self.client,
+            scene,
+            pack,
+            &ready_match_set,
+            &mut newly_consumed,
+        );
 
-            // (a) WorldChunks: all terrain/static chunks AND instanced prop-group parts of the
-            //     admitted active World and every admitted offscreen scene world.
-            let world_links = scene
-                .world_admitted
-                .then_some(scene.admitted_world_link)
-                .flatten()
-                .into_iter()
-                .chain(scene.scene_worlds.keys().copied());
-            for world_link in world_links {
-                if let Some(wkey) = pack.key(world_link)
-                    && let AssetState::Ready(world) = assets.get(wkey)
-                {
-                    for chunk_link in &world.chunks {
-                        if let Some(slot) = pack.lookup(chunk_link.id()) {
-                            try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                        }
-                    }
-                    for group in &world.prop_groups {
-                        for part in &group.parts {
-                            if let Some(slot) = pack.lookup(part.id()) {
-                                try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                            }
-                        }
-                    }
-                }
-            }
+        if newly_consumed.is_empty() && !has_pending_repacks {
+            return None;
+        }
+        let touched: Vec<BucketId> = newly_consumed
+            .iter()
+            .filter_map(|&slot| pack.entry_bucket(slot))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        scene
+            .released_consumed_slots
+            .extend(newly_consumed.iter().copied());
+        Some((
+            newly_consumed.into_iter().collect::<Vec<_>>(),
+            touched,
+            has_pending_repacks,
+        ))
+    }
 
-            // (b) Textures: strictly GPU-resident and not pending in overlay or particle queues.
-            let mut pending_overlay_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
-            let mut uploaded_overlay_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
-            for (idx, entry) in self.client.overlay_page_entries().iter().enumerate() {
-                if let OverlayPageSource::Pack(link) = entry {
-                    if scene.uploaded_overlay_slots.contains(&idx) {
-                        uploaded_overlay_tex.insert(*link);
-                    } else {
-                        pending_overlay_tex.insert(*link);
-                    }
-                }
-            }
-            let mut pending_particle_tex: BTreeSet<Link<Texture>> = BTreeSet::new();
-            for &link in self.client.particle_texture_links() {
-                if !scene.particle_pages.contains_key(&link)
-                    && !scene.failed_particles.contains(&link)
-                {
-                    pending_particle_tex.insert(link);
-                }
-            }
-            for &bid in &ready_match_buckets {
-                let spec = &pack.buckets()[bid.index()];
-                for slot in spec.slot_start as usize..spec.slot_end as usize {
-                    if scene.released_consumed_slots.contains(&slot) {
-                        continue;
-                    }
-                    let Some(id) = pack.entry_id(slot) else {
-                        continue;
-                    };
-                    if id.kind() != Kind::Texture {
-                        continue;
-                    }
-                    let link = Link::<Texture>::from_digest(id.digest());
-                    if pending_overlay_tex.contains(&link) || pending_particle_tex.contains(&link) {
-                        continue;
-                    }
-                    let gpu_ready = if mat_tex_slots.contains(&slot) {
-                        scene.renderer.has_pack_texture_resident(graph, link)
-                    } else {
-                        scene.renderer.has_pack_texture_resident(graph, link)
-                            || scene.renderer.has_pack_env_or_sky_resident(graph, link)
-                            || scene.particle_pages.contains_key(&link)
-                            || scene.portrait_bg_pages.contains_key(&link)
-                            || uploaded_overlay_tex.contains(&link)
-                    };
-                    if gpu_ready {
-                        newly_consumed.insert(slot);
-                    }
-                }
-            }
+    fn release_consumed_match_blobs(&mut self, at: Instant) {
+        const MAX_BLOB_REPACK_BYTES_PER_FRAME: usize = 16 << 20;
 
-            // (c) SourceModels: ONLY those whose SequenceGraph is already built & cached.
-            for source_link in self.client.cached_sequence_graph_sources() {
-                if let Some(slot) = pack.lookup(source_link.id()) {
-                    try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                }
-            }
-
-            // (d) Models: ONLY models admitted to GPU and NOT referenced by any unbuilt or
-            //     un-admitted appearance/form in the pack (protects shared creep & alternate models).
-            let built_rigs: BTreeMap<_, _> = self.client.cast().ordered_rigs().collect();
-            let mut unbuilt_model_slots: BTreeSet<usize> = BTreeSet::new();
-            if let Some(desc) = app.boot_descriptor() {
-                for entry in &desc.appearances {
-                    let rig = dotaoss_proto::UnitTemplateId::of_key(&entry.name)
-                        .and_then(|tpl| built_rigs.get(&tpl).copied());
-                    if let Some(rig) = rig {
-                        if !scene.actor_models.contains_key(&(rig.model, rig.skin))
-                            && let Some(mslot) = pack.lookup(rig.model.id())
-                        {
-                            unbuilt_model_slots.insert(mslot);
-                        }
-                        for w in &rig.wearables {
-                            if !scene.actor_models.contains_key(&(w.model, w.skin))
-                                && let Some(mslot) = pack.lookup(w.model.id())
-                            {
-                                unbuilt_model_slots.insert(mslot);
-                            }
-                        }
-                    }
-                    // Also protect every Model referenced by unbuilt appearances or alternate
-                    // visual forms (`Appearance::changes`) not yet admitted to `actor_models`.
-                    if let Some(app_slot) = pack.lookup(entry.appearance.id()) {
-                        for &r in pack.entry_refs(app_slot).unwrap_or(&[]) {
-                            if r.kind() == Kind::Model
-                                && let Some(mslot) = pack.lookup(r)
-                            {
-                                let mlink = Link::<Model>::from_digest(r.digest());
-                                let admitted = rig.is_some()
-                                    && scene.actor_models.keys().any(|&(m, _)| m == mlink);
-                                if !admitted {
-                                    unbuilt_model_slots.insert(mslot);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for &(model_link, _) in scene.actor_models.keys() {
-                if let Some(slot) = pack.lookup(model_link.id())
-                    && !unbuilt_model_slots.contains(&slot)
-                {
-                    try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                }
-            }
-
-            if newly_consumed.is_empty() {
-                return;
-            }
-            let touched: Vec<BucketId> = newly_consumed
-                .iter()
-                .filter_map(|&slot| pack.entry_bucket(slot))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            scene
-                .released_consumed_slots
-                .extend(newly_consumed.iter().copied());
-            (newly_consumed.into_iter().collect::<Vec<_>>(), touched)
+        let pending_match_overlays = self.drain_deferred_match_overlays();
+        let Some((consumed_slots, touched_buckets, has_pending_repacks)) =
+            self.collect_consumed_match_slots(pending_match_overlays)
+        else {
+            return;
         };
-
-        let _ = self
-            .client
-            .release_consumed_blobs(at, consumed_slots, touched_buckets);
+        if !consumed_slots.is_empty() || has_pending_repacks {
+            let _ = self.client.release_consumed_blobs(
+                at,
+                consumed_slots,
+                touched_buckets,
+                MAX_BLOB_REPACK_BYTES_PER_FRAME,
+            );
+        }
     }
 }
 

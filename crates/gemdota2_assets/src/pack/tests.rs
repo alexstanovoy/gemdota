@@ -1707,3 +1707,118 @@ fn release_consumed_entries_amortizes_small_releases_until_threshold_or_final_fl
     };
     assert_eq!(s.bytes.as_slice(), &[0x55; 1024]);
 }
+
+#[test]
+fn release_consumed_entries_budgeted_spreads_repacks_across_frames_without_losing_ram_drop() {
+    use crate::{AssetState, Assets, BucketRole, Epoch, Pack, SourceModel, SourceSound};
+
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    let mut consumed_links = Vec::new();
+    let mut retained_links = Vec::new();
+    let mut buckets = Vec::new();
+
+    // 4 buckets, each holding a 6 MiB consumed GPU/rig blob + a 4 MiB retained non-GPU sound.
+    // Total retained across all 4 buckets = 16 MiB; with a 5 MiB per-frame repack budget,
+    // repacking MUST spread across 4 separate calls (1 bucket per frame) while still achieving
+    // the exact same total CPU RAM drop (>55%) once drained!
+    for i in 0..4u8 {
+        let sm = Link::<SourceModel>::from_digest([0x30 + i; 16]);
+        let snd = Link::<SourceSound>::from_digest([0x40 + i; 16]);
+        writer
+            .insert(
+                sm,
+                &SourceModel {
+                    bytes: vec![0xAA + i; 6 << 20].into(),
+                },
+            )
+            .unwrap();
+        writer
+            .insert(
+                snd,
+                &SourceSound {
+                    bytes: vec![0x55 + i; 4 << 20].into(),
+                },
+            )
+            .unwrap();
+        consumed_links.push(sm);
+        retained_links.push(snd);
+        buckets.push(BucketSpec {
+            name: format!("hero_{i}"),
+            role: BucketRole::Hero,
+            primary: vec![sm.id(), snd.id()],
+            extra: Vec::new(),
+            deps: Vec::new(),
+        });
+    }
+    let layout = PartitionLayout {
+        boot_descriptor: None,
+        match_descriptor: None,
+        buckets,
+        plans: Vec::new(),
+        maps: Vec::new(),
+        heroes: Vec::new(),
+        units: Vec::new(),
+        scenes: Vec::new(),
+        ui_particles: Vec::new(),
+    };
+    let encoded = writer
+        .finish_partitioned(layout, |raw| {
+            Ok((Codec::Lz4, lz4_flex::block::compress(raw)))
+        })
+        .unwrap();
+    let pack =
+        Pack::open_manifest(&encoded.manifest, Some(encoded.root_b3), Some(identity())).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    for (req, bundle) in pack.requests(assets.epoch()).zip(&encoded.bundles) {
+        let comp = pack.decode(req, &bundle.bytes).unwrap();
+        assets.publish(comp).unwrap();
+    }
+
+    let before_bytes = assets.census().resident_bytes;
+    let all_consumed_slots: Vec<usize> = consumed_links
+        .iter()
+        .map(|l| pack.lookup(l.id()).unwrap())
+        .collect();
+
+    // Frame 1: hand all 4 buckets' consumed slots at once with a 5 MiB per-frame repack budget.
+    let (freed_1, touched_1) =
+        assets.release_consumed_entries_budgeted(&pack, &all_consumed_slots, 5 << 20);
+    assert_eq!(
+        touched_1.len(),
+        1,
+        "first call must repack only 1 bucket within 5 MiB budget"
+    );
+    assert!(freed_1 >= (5 << 20));
+    assert!(
+        assets.has_pending_repacks(),
+        "remaining 3 buckets must stay queued"
+    );
+    assert_eq!(assets.repack_count(), 1);
+
+    // Frames 2..4: drain remaining queued buckets with empty consumed_slots.
+    let mut extra_frames = 0usize;
+    while assets.has_pending_repacks() {
+        let (freed_k, touched_k) = assets.release_consumed_entries_budgeted(&pack, &[], 5 << 20);
+        assert_eq!(touched_k.len(), 1);
+        assert!(freed_k >= (5 << 20));
+        extra_frames += 1;
+        assert!(extra_frames <= 4);
+    }
+    assert_eq!(
+        extra_frames, 3,
+        "4 buckets at 4 MiB retained each must drain across 1 + 3 frames"
+    );
+    assert_eq!(assets.repack_count(), 4);
+    assert!(
+        assets.census().resident_bytes * 2 < before_bytes,
+        "total CPU RAM must still drop >50% after paced drain: before={before_bytes} after={}",
+        assets.census().resident_bytes
+    );
+    for (i, &snd) in retained_links.iter().enumerate() {
+        let AssetState::Ready(s) = assets.get(pack.key(snd).unwrap()) else {
+            panic!("retained sound {i} must survive paced compaction");
+        };
+        assert_eq!(s.bytes.len(), 4 << 20);
+        assert_eq!(s.bytes[0], 0x55 + i as u8);
+    }
+}

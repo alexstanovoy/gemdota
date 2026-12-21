@@ -2739,3 +2739,53 @@ pub fn compile_selection_particles(
     }
     any_pending
 }
+
+impl Hydrated {
+    /// Hydration error totals including lazy animation clip decode failures (`errors.rig`).
+    #[must_use]
+    pub fn total_errors(&self) -> HydrationErrors {
+        let mut errors = self.errors;
+        let lazy_clip_errors = self
+            .sequence_graphs
+            .values()
+            .flatten()
+            .map(|graph| graph.lazy_decode_errors())
+            .fold(0_u32, u32::saturating_add);
+        errors.rig = errors.rig.saturating_add(lazy_clip_errors);
+        errors
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../gemdota2_testkit/src/synthetic_vmdl.rs"]
+mod synthetic_vmdl;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hydrated_total_errors_increments_errors_rig_on_lazy_clip_256_mib_overflow() {
+        let bytes = super::synthetic_vmdl::synthetic_multi_clip_vmdl(9);
+        let res = heatel::Resource::parse(&bytes).expect("parse synthetic VMDL");
+        let graph = Arc::new(gemdota2_anim::SequenceGraph::read_lazy(&res).expect("read_lazy"));
+
+        let mut hydrated = Hydrated::default();
+        let dummy_link = Link::<SourceModel>::from_digest([0xAB; 16]);
+        hydrated
+            .sequence_graphs
+            .insert(dummy_link, Some(Arc::clone(&graph)));
+        assert_eq!(hydrated.total_errors().rig, 0);
+
+        let decoded_count = graph.clips().count();
+        assert_eq!(
+            decoded_count, 8,
+            "8 of 9 ~30.5 MiB clips fit in the 256 MiB aggregate cap; 9th must fail"
+        );
+        assert_eq!(
+            hydrated.total_errors().rig,
+            1,
+            "9th clip 256 MiB aggregate cap failure must increment errors.rig"
+        );
+    }
+}

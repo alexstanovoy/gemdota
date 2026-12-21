@@ -23,6 +23,9 @@ pub mod gpu;
 mod graph;
 mod sample;
 mod skeleton;
+#[cfg(test)]
+#[path = "../../gemdota2_testkit/src/synthetic_vmdl.rs"]
+pub(crate) mod synthetic_vmdl;
 mod time;
 
 pub use action::*;

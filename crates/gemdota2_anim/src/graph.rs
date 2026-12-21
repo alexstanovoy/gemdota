@@ -582,4 +582,52 @@ mod tests {
             Err(DecodeError::BudgetExceeded("animation graph too deep"))
         );
     }
+
+    #[test]
+    fn sequence_graph_read_lazy_enforces_256_mib_aggregate_cap_across_nine_32_mib_clips() {
+        let bytes = crate::synthetic_vmdl::synthetic_multi_clip_vmdl(9);
+        let resource = Resource::parse(&bytes).expect("parse synthetic VMDL");
+        let set_check = AnimationSet::read(&resource).expect("read set");
+        let tracks_check = set_check.decode_clip(0).expect("decode clip 0 in heatel");
+        let clip_bytes: usize = tracks_check
+            .bones
+            .iter()
+            .map(|b| {
+                b.translation.times.len() * size_of::<crate::clip::Key<[i64; 3]>>()
+                    + b.rotation.times.len() * size_of::<crate::clip::Key<crate::clip::Rotation>>()
+                    + b.scale.times.len() * size_of::<crate::clip::Key<i32>>()
+            })
+            .sum();
+        assert!(
+            clip_bytes > (28 << 20) && clip_bytes <= crate::clip::MAX_CLIP_TRACK_BYTES,
+            "expected each clip in (28 MiB, 32 MiB], got {clip_bytes} bytes"
+        );
+        drop(tracks_check);
+        drop(set_check);
+
+        let graph = SequenceGraph::read_lazy(&resource).expect("lazy read 9-clip graph");
+        assert_eq!(graph.clip_count(), 9);
+        assert_eq!(graph.lazy_decode_errors(), 0);
+
+        // Clips 0..8 each expand to ~30.52 MiB (<= 32 MiB per-clip cap; 8 * 30.52 = 244.1 MiB <= 256 MiB).
+        for i in 0..8 {
+            assert!(
+                graph.clip(ClipId(i)).is_some(),
+                "clip {i} within 256 MiB aggregate cap must decode cleanly"
+            );
+            assert_eq!(graph.lazy_decode_errors(), 0);
+        }
+
+        // Clip 8 (the 9th clip) exceeds the 256 MiB aggregate decoded-clip budget: must fail
+        // cleanly and increment `lazy_decode_errors()` (which surfaces into `Client` `errors.rig`).
+        assert!(
+            graph.clip(ClipId(8)).is_none(),
+            "9th ~30.5 MiB clip must be refused by the 256 MiB aggregate budget"
+        );
+        assert_eq!(
+            graph.lazy_decode_errors(),
+            1,
+            "budget overflow must increment lazy_decode_errors for errors.rig reporting"
+        );
+    }
 }

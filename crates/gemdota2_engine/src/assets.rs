@@ -19,7 +19,10 @@ pub enum AssetEvent {
     Rejected(Request),
     /// Release CPU GPU/rig bulk payloads strictly for individual consumed pack entry slots whose
     /// GPU upload or rig decode has completed.
-    ReleaseBlobs(alloc::vec::Vec<usize>),
+    ReleaseBlobs {
+        slots: alloc::vec::Vec<usize>,
+        max_repack_bytes: usize,
+    },
     /// Advance the deterministic LRU clock and mark active buckets as recently used.
     TouchBuckets(alloc::vec::Vec<BucketId>),
     /// Evict buckets back to `Pending` so `Loader` can cleanly re-fetch them on re-entry.
@@ -204,10 +207,15 @@ impl Resources {
                 .assets
                 .failed(&mounted.pack, request, true)
                 .map(|()| true),
-            AssetEvent::ReleaseBlobs(slots) => {
-                let _ = mounted
-                    .assets
-                    .release_consumed_entries(&mounted.pack, &slots);
+            AssetEvent::ReleaseBlobs {
+                slots,
+                max_repack_bytes,
+            } => {
+                let _ = mounted.assets.release_consumed_entries_budgeted(
+                    &mounted.pack,
+                    &slots,
+                    max_repack_bytes,
+                );
                 Ok(false)
             }
             AssetEvent::TouchBuckets(buckets) => {

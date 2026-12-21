@@ -92,7 +92,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const MAX_CACHE_ENTRIES: usize = 8;
+// Sized to hold the full E2E scenario suite's distinct cooked pack subsets (~15 packs)
+// with an explicit cross-process upper bound so cache eviction remains strictly enforced.
+const MAX_CACHE_ENTRIES: usize = 16;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -559,7 +561,7 @@ fn pack_cache_sweeps_stale_tmp_recovers_corrupt_and_evicts_oldest() {
             .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + idx * 10))
             .expect("set deterministic .ready mtime");
     }
-    evict_oldest_entries(&evict_root, MAX_CACHE_ENTRIES, "entry_09");
+    evict_oldest_entries(&evict_root, 8, "entry_09");
     let mut survivors: Vec<String> = fs::read_dir(&evict_root)
         .expect("read evict root")
         .flatten()

@@ -71,6 +71,8 @@ pub mod panorama;
 #[path = "../../gemdota2_particles/tests/support/mod.rs"]
 pub mod particles;
 
+pub mod synthetic_vmdl;
+
 #[cfg(feature = "capture")]
 pub mod capture;
 #[cfg(feature = "capture")]
