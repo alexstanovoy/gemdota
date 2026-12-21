@@ -152,7 +152,7 @@ impl WebCaptureRunner {
     }
 
     /// Install a verified flat decoded bundle transferred zero-copy from `pack_worker.js`,
-    /// copying `bulk` directly from JS `Uint8Array` into `AlignedBufMut` (P1-4).
+    /// copying `bulk` directly from JS `Uint8Array` into `AlignedBufMut`.
     pub fn push_decoded_bundle(
         &mut self,
         bucket: u32,

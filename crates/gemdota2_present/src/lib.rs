@@ -1567,7 +1567,7 @@ impl Presenter {
         // is active, keeping the previous screen interactive and smooth.
         self.client.set_gpu_upload_barrier(true);
 
-        // Pipelined GPU staging during pending local-match transitions (P1-4):
+        // Pipelined GPU staging during pending local-match transitions:
         // start pre-warming rigs, overlay pages, actor models, world chunks, and particles as
         // soon as each closure arrives, sharing one per-frame `TransitionBudget`.
         // Boot-time precompilation already warms 100% of render & compute pipelines before
@@ -2635,7 +2635,7 @@ struct SyncOutcome {
 }
 
 /// Shared per-frame GPU admission budget governing overlay pages, actor models, particles,
-/// and world chunks during screen transitions so interactive frames stay bounded (P1-4).
+/// and world chunks during screen transitions so interactive frames stay bounded.
 #[derive(Clone, Copy, Debug)]
 struct TransitionBudget {
     remaining_bytes: u64,
@@ -3250,7 +3250,7 @@ impl GpuScene {
 
     /// Execute one bounded pipelined GPU staging step for a pending local-match transition
     /// sharing one `TransitionBudget` across pre-admitted actor models, world chunks, and
-    /// particle textures (P1-4). Returns `(all_done, overlay_enabled, mutated_3d)`.
+    /// particle textures. Returns `(all_done, overlay_enabled, mutated_3d)`.
     fn admit_transition_gpu_step(
         &mut self,
         client: &Client,

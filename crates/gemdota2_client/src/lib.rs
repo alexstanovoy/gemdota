@@ -2611,7 +2611,7 @@ impl Client {
             self.hydrated.terrain_hydrated = false;
         }
         // Keep an already-mounted `MatchHud` alive across map switches (`Demo` <-> `Practice`)
-        // and swap only its minimap + spatial bounds in place on `hydrate_pack_inner` (P1-4, P1-8).
+        // and swap only its minimap + spatial bounds in place on `hydrate_pack_inner`.
         self.loaded_hud_map_id = None;
         self.loaded_terrain_map_id = None;
         self.fog.invalidate();

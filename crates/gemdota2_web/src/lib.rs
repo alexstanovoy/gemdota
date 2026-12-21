@@ -515,7 +515,7 @@ impl WebClient {
 
     /// Install one off-thread verified & decoded flat bundle transferred from the worker pool.
     /// On `wasm32`, accepts `js_sys::Uint8Array` directly and copies `bulk` straight into
-    /// `AlignedBufMut` with zero intermediate `Vec<u8>` bulk copy (P1-4).
+    /// `AlignedBufMut` with zero intermediate `Vec<u8>` bulk copy.
     #[cfg(target_arch = "wasm32")]
     pub fn push_decoded_bundle(
         &mut self,
@@ -859,7 +859,7 @@ pub fn worker_decode_bundle(
 
 /// Lazy background Web Worker helper: decodes a verified `.gd2b` wire bundle and re-encodes it
 /// into an LZ4 `.gd2b` bundle for fast warm OPFS cache reads, verifying `raw_digest` matches
-/// before writing to OPFS (P1-4, P2).
+/// before writing to OPFS.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn worker_transcode_bundle_lz4(
     bucket: u16,

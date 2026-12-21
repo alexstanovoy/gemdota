@@ -173,7 +173,7 @@ impl Client {
     }
 
     /// Pre-warm up to `max_rigs` planned actor rigs incrementally while a transition is Waiting
-    /// so the commit frame incurs zero rig re-parsing (P1-4). Also overlaps `dotaoss_world`
+    /// so the commit frame incurs zero rig re-parsing. Also overlaps `dotaoss_world`
     /// `LocalMatch` construction onto the first idle wait frame behind background asset decoding.
     /// Returns `true` when all planned templates have been attempted or built.
     pub fn prewarm_transition_rigs(&mut self, max_rigs: usize) -> bool {
