@@ -17,4 +17,5 @@ cargo build --locked --profile test-release -p gemdota2_web --target wasm32-unkn
 # Run workspace tests in parallel; heavy GPU/Chromium E2E scenarios self-bound concurrency.
 cargo test --no-fail-fast --locked --workspace --all-features --profile test-release --quiet -- \
     --include-ignored --skip cost_of_projected_fight_and_full_vmix_at_240_hz
+# Reuse test-release target dir for default-feature wasm32 check (profile package overrides apply to deps too).
 cargo check --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown --quiet

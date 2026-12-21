@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+profile_args=(--release)
+if [[ ${1:-} == --dist ]]; then
+    profile_args=(--profile release-dist)
+    shift
+fi
 case ${1:-} in
     native) args=(-p gemdota2_native --bin gemdota2_native) ;;
     web) args=(-p gemdota2_web --target wasm32-unknown-unknown) ;;
-    *) echo 'usage: tools/product native|web' >&2; exit 2 ;;
+    *) echo 'usage: tools/product [--dist] native|web' >&2; exit 2 ;;
 esac
 [[ $# == 1 ]] || { echo "unexpected product options" >&2; exit 2; }
 python3 tools/gates.py
 export HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-10G} HEAVY_VRAM_EST=0
-exec "${HEAVY:?source the unit environment first}" cargo rustc --release --locked "${args[@]}" -- --cfg gemdota_product
+exec "${HEAVY:?source the unit environment first}" cargo rustc "${profile_args[@]}" --locked "${args[@]}" -- --cfg gemdota_product
