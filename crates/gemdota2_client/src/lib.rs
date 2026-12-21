@@ -4912,14 +4912,7 @@ impl Client {
                         portrait.and_then(|p| resolve_portrait_background(pack, assets, p));
                     let opaque_bg = background.is_some();
                     let (pview, clear_color) = if let Some(p) = portrait {
-                        view::portrait_view(
-                            p,
-                            &panel.attrs,
-                            loadout.is_some(),
-                            sample,
-                            panel.aspect,
-                            opaque_bg,
-                        )
+                        view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
                     } else {
                         view::scene_panel_view(
                             &panel.attrs,
@@ -5415,7 +5408,13 @@ fn resolve_portrait_background(
     })
 }
 
-fn pick_portrait_activity(
+/// Bounding-sphere radius (world units) for isolated offscreen portrait and pedestal actors.
+const PORTRAIT_ACTOR_BOUNDS_RADIUS: u16 = 256;
+
+/// Select the best full-body animation sequence for an isolated portrait or hero showcase rig,
+/// preferring unconditional default-skin variants across `[preferred, fallback]` before gated ones.
+#[must_use]
+pub fn pick_portrait_activity(
     graph: &SequenceGraph,
     preferred: &str,
     fallback: &str,
@@ -5637,7 +5636,7 @@ fn stage_isolated_portrait_actors(
     let instance = Instance {
         from: xform,
         to: xform,
-        radius: 256,
+        radius: PORTRAIT_ACTOR_BOUNDS_RADIUS,
         tint: [1.0; 4],
     };
     let is_hero = appearance.hero.is_some();
@@ -5728,7 +5727,7 @@ fn append_portrait_background_model(
         instance: Instance {
             from: DrawTransform::IDENTITY,
             to: DrawTransform::IDENTITY,
-            radius: 256,
+            radius: PORTRAIT_ACTOR_BOUNDS_RADIUS,
             tint: [1.0; 4],
         },
         bone_count,

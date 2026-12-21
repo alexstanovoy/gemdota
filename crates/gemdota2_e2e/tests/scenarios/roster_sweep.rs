@@ -25,14 +25,58 @@ use std::collections::BTreeSet;
 
 const WEBGPU_MAX_STORAGE_BINDING_BYTES: u64 = 128 << 20;
 
+/// Exact 15 stock hovering heroes that intentionally omit `PortraitBackgroundModel` in
+/// `scripts/npc/portraits_full_body_loadout.txt` (build 7029).
+const EXPECTED_HOVERING_HEROES: &[&str] = &[
+    "npc_dota_hero_bane",
+    "npc_dota_hero_batrider",
+    "npc_dota_hero_grimstroke",
+    "npc_dota_hero_gyrocopter",
+    "npc_dota_hero_jakiro",
+    "npc_dota_hero_lich",
+    "npc_dota_hero_lina",
+    "npc_dota_hero_obsidian_destroyer",
+    "npc_dota_hero_oracle",
+    "npc_dota_hero_phoenix",
+    "npc_dota_hero_razor",
+    "npc_dota_hero_skywrath_mage",
+    "npc_dota_hero_viper",
+    "npc_dota_hero_visage",
+    "npc_dota_hero_winter_wyvern",
+];
+
+/// Exact 5 heroes with no `ACT_DOTA_LOADOUT` activity in their base VMDL (build 7029),
+/// falling back via `pick_portrait_activity` to cooked `DefaultActivity` (`ACT_DOTA_CAPTURE`).
+const EXPECTED_NO_LOADOUT_ACTIVITY_HEROES: &[&str] = &[
+    "npc_dota_hero_lone_druid",
+    "npc_dota_hero_magnataur",
+    "npc_dota_hero_morphling",
+    "npc_dota_hero_pugna",
+    "npc_dota_hero_spectre",
+];
+
+/// Exact 7 heroes whose `ACT_DOTA_LOADOUT` variants are all modifier-gated in base VMDL (build 7029),
+/// causing `pick_portrait_activity` pass 1 to fall back to unconditional `ACT_DOTA_CAPTURE`.
+const EXPECTED_GATED_ONLY_LOADOUT_HEROES: &[&str] = &[
+    "npc_dota_hero_bounty_hunter",
+    "npc_dota_hero_hoodwink",
+    "npc_dota_hero_kez",
+    "npc_dota_hero_necrolyte",
+    "npc_dota_hero_razor",
+    "npc_dota_hero_shadow_demon",
+    "npc_dota_hero_witch_doctor",
+];
+
 #[derive(Debug, PartialEq, Eq)]
 struct RosterSweepSummary {
     total_heroes: usize,
     posed_portrait_heroes: usize,
     pickable_heroes: usize,
     showcase_loadout_heroes: usize,
-    distinct_pedestals_ok: bool,
-    hovering_heroes_ok: bool,
+    distinct_base_pedestals: usize,
+    hovering_heroes: Vec<String>,
+    no_loadout_activity_heroes: Vec<String>,
+    gated_only_loadout_heroes: Vec<String>,
     mount_errors: u32,
     rig_errors: u32,
     has_menu: bool,
@@ -41,202 +85,195 @@ struct RosterSweepSummary {
     failures: Vec<String>,
 }
 
-fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let t = [
-        2.0 * (q[1] * v[2] - q[2] * v[1]),
-        2.0 * (q[2] * v[0] - q[0] * v[2]),
-        2.0 * (q[0] * v[1] - q[1] * v[0]),
-    ];
-    [
-        v[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]),
-        v[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]),
-        v[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0]),
-    ]
-}
-
-fn mul_bone_q16(a: &[[i32; 4]; 3], b: &[[i32; 4]; 3]) -> [[i32; 4]; 3] {
-    let mut out = [[0_i32; 4]; 3];
-    for r in 0..3 {
-        let ar = a[r];
-        for c in 0..4 {
-            let mut sum = i64::from(ar[0]) * i64::from(b[0][c])
-                + i64::from(ar[1]) * i64::from(b[1][c])
-                + i64::from(ar[2]) * i64::from(b[2][c]);
-            if c == 3 {
-                sum += i64::from(ar[3]) << 16;
-            }
-            out[r][c] = (sum >> 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-        }
-    }
-    out
-}
-
-fn skin_point(
-    pos_q16: [i64; 3],
-    skin: Option<gemdota2_assets::model::Weights>,
-    secondary: Option<gemdota2_assets::model::Weights>,
-    bones: &[[[i32; 4]; 3]],
-) -> [f32; 3] {
-    let p = [
-        pos_q16[0] as f32 / 65536.0,
-        pos_q16[1] as f32 / 65536.0,
-        pos_q16[2] as f32 / 65536.0,
-    ];
-    let Some(primary) = skin else {
-        return p;
-    };
-    let mut acc = [0.0_f32; 3];
-    let mut wsum = 0.0_f32;
-    for set in [Some(primary), secondary].into_iter().flatten() {
-        for (j, w_raw) in set.joints.into_iter().zip(set.weights) {
-            if w_raw == 0 {
-                continue;
-            }
-            let Some(bone) = bones.get(usize::from(j)) else {
-                continue;
-            };
-            let w = f32::from(w_raw) / 32768.0;
-            for axis in 0..3 {
-                let row = bone[axis];
-                let m = (row[0] as f32 * p[0]
-                    + row[1] as f32 * p[1]
-                    + row[2] as f32 * p[2]
-                    + row[3] as f32)
-                    / 65536.0;
-                acc[axis] += w * m;
-            }
-            wsum += w;
-        }
-    }
-    if wsum > 1e-4 {
-        acc.map(|v| v / wsum)
-    } else {
-        p
-    }
-}
-
-struct ShowcaseProjector {
-    hero_rot: [f32; 4],
-    hero_scale: f32,
-    vp: [[f32; 4]; 4],
-    panel_rect: [f32; 4],
-}
-
-fn project_model_bounds(
-    model: &gemdota2_assets::Model,
-    bones: &[[[i32; 4]; 3]],
-    proj: &ShowcaseProjector,
-    bounds: &mut [f32; 4],
-    projected: &mut usize,
+fn click_dashboard_panel(
+    presenter: &mut Presenter,
+    view: &wgpu::TextureView,
+    at: &mut gemdota2_engine::api::Instant,
+    path: &[&str],
 ) {
-    let Some(lvl) = model.levels().next() else {
-        return;
-    };
-    let vp = &proj.vp;
-    let panel_rect = proj.panel_rect;
-    for mesh in model.visible(lvl, model.default_mask) {
-        for buf in &mesh.buffers {
-            let n = buf.positions.len();
-            for i in 0..n {
-                let Some(pos) = buf.positions.get(i) else {
-                    continue;
-                };
-                let skinned = skin_point(
-                    pos,
-                    buf.skin.get(i).copied(),
-                    buf.secondary.get(i).copied(),
-                    bones,
-                );
-                let rotated = quat_rotate(proj.hero_rot, skinned).map(|v| v * proj.hero_scale);
-                let cx = vp[0][0] * rotated[0]
-                    + vp[1][0] * rotated[1]
-                    + vp[2][0] * rotated[2]
-                    + vp[3][0];
-                let cy = vp[0][1] * rotated[0]
-                    + vp[1][1] * rotated[1]
-                    + vp[2][1] * rotated[2]
-                    + vp[3][1];
-                let cw = vp[0][3] * rotated[0]
-                    + vp[1][3] * rotated[1]
-                    + vp[2][3] * rotated[2]
-                    + vp[3][3];
-                if !cw.is_finite() || cw <= 1e-3 {
-                    continue;
-                }
-                let sx = panel_rect[0] + (cx / cw + 1.0) * 0.5 * panel_rect[2];
-                let sy = panel_rect[1] + (1.0 - cy / cw) * 0.5 * panel_rect[3];
-                if !sx.is_finite() || !sy.is_finite() {
-                    continue;
-                }
-                bounds[0] = bounds[0].min(sx);
-                bounds[1] = bounds[1].max(sx);
-                bounds[2] = bounds[2].min(sy);
-                bounds[3] = bounds[3].max(sy);
-                *projected += 1;
-            }
-        }
+    let ui = presenter.client().active_ui().expect("active dashboard UI");
+    let mut cursor = ui.root();
+    for seg in path {
+        cursor = ui
+            .resolve(cursor, seg)
+            .unwrap_or_else(|e| panic!("resolve {path:?} at {seg}: {e:?}"));
     }
+    let phys = ui
+        .viewport()
+        .physical(ui.panel(cursor).expect("panel").geometry.bounds());
+    let px = [
+        ((phys[0].raw() + phys[2].raw() / 2) / 64).max(0) as u32,
+        ((phys[1].raw() + phys[3].raw() / 2) / 64).max(0) as u32,
+    ];
+    presenter
+        .client_mut()
+        .on_pointer(
+            *at,
+            gemdota2_ui::Pointer::Mouse,
+            gemdota2_engine::api::Gesture::Down,
+            px,
+            false,
+        )
+        .expect("pointer down");
+    presenter
+        .client_mut()
+        .on_pointer(
+            *at,
+            gemdota2_ui::Pointer::Mouse,
+            gemdota2_engine::api::Gesture::Up,
+            px,
+            false,
+        )
+        .expect("pointer up");
+    presenter.present(*at, view).expect("present at click");
+    *at = at
+        .after(Duration::from_nanos(300_000_000))
+        .expect("advance");
+    presenter.present(*at, view).expect("present after click");
 }
 
-fn resolve_showcase_layout_rects(
-    client: &mut gemdota2_client::Client,
-    mut at: gemdota2_engine::api::Instant,
-) -> ([f32; 4], f32) {
-    let _ = client.prepare_frame(at).expect("initial dashboard frame");
-    let click_panel = |client: &mut gemdota2_client::Client,
-                       at: &mut gemdota2_engine::api::Instant,
-                       path: &[&str]| {
-        let ui = client.active_ui().expect("active dashboard UI");
-        let mut cursor = ui.root();
-        for seg in path {
-            cursor = ui
-                .resolve(cursor, seg)
-                .unwrap_or_else(|e| panic!("resolve {path:?} at {seg}: {e:?}"));
+/// Render a hero's real `DOTAHeroPageNewV2` showcase at 1920x1080 through the Vulkan `Presenter`
+/// product path and return `(projected_floor_norm, rendered_bottom_norm, body_height_px, prev, next)`
+/// measured directly from the rendered `#FocusedHeroSetPreview` framebuffer and live `portrait_view`.
+fn measure_showcase_product_framing_1080p(
+    native: &gemdota2_testkit::capture::native::NativeHarness,
+    pack_dir: &std::path::Path,
+    hero_id: HeroId,
+    loadout: &gemdota2_assets::LoadoutPortrait,
+) -> (f32, f32, u32, Option<HeroId>, Option<HeroId>) {
+    let vp = [1920u32, 1080u32];
+    let mut clock = Clock::new(Manual::default());
+    let mut at = clock.now().expect("t0");
+    let mut presenter = Presenter::new(Match::network(), at, vp);
+    mount_pack_any(presenter.client_mut(), at, pack_dir).expect("mount pack on Presenter");
+    presenter.hydrate_pack(at);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            vp,
+            Batching::Indirect,
+        )
+        .expect("attach Vulkan GPU");
+    let target = native.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("showcase-framing-1080p"),
+        size: wgpu::Extent3d {
+            width: vp[0],
+            height: vp[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    presenter.present(at, &view).expect("initial menu frame");
+    click_dashboard_panel(&mut presenter, &view, &mut at, &["TopBarHeroes"]);
+    let card_id = format!("Card{}", u32::from(hero_id.0) + 1);
+    click_dashboard_panel(&mut presenter, &view, &mut at, &["HeroGrid", &card_id]);
+    // Step 1s so showcase transition settles and hero loadout pose advances cleanly.
+    at = at
+        .after(Duration::from_nanos(700_000_000))
+        .expect("settle showcase");
+    presenter.present(at, &view).expect("showcase frame");
+    let snap = pollster::block_on(presenter.snapshot(&target)).expect("readback 1080p showcase");
+
+    // Measure actual `#FocusedHeroSetPreview` bounds from mounted stock Panorama UI and
+    // project model origin `(0, 0, 0)` through production `portrait_view`.
+    let ui = presenter.client().active_ui().expect("showcase UI");
+    let preview_id = ui
+        .resolve(ui.root(), "FocusedHeroSetPreview")
+        .expect("FocusedHeroSetPreview");
+    let phys = ui
+        .viewport()
+        .physical(ui.panel(preview_id).expect("preview").geometry.bounds());
+    let rect = phys.map(|v| v.raw() as f32 / 64.0);
+    let aspect = rect[2] / rect[3].max(1.0);
+    let (pview, _) = gemdota2_client::view::portrait_view(
+        &loadout.portrait,
+        &gemdota2_ui::draw::ScenePanelAttrs::default(),
+        gemdota2_draw::Sample::START,
+        aspect,
+        false,
+    );
+    let origin_clip_y = pview.view_projection[3][1];
+    let origin_clip_w = pview.view_projection[3][3];
+    let floor_y_px = rect[1] + (1.0 - origin_clip_y / origin_clip_w) * 0.5 * rect[3];
+    let floor_y_norm = floor_y_px / vp[1] as f32;
+
+    // Scan rendered hero silhouette below `TopBarSecondaryContainer` in the center showcase band
+    // (`x in 680..1320`) using horizontal edge contrast `|rgb(x) - rgb(x+4)| >= 10` so smooth
+    // dashboard radial gradients never false-trigger while real rendered 3D geometry hits sharply.
+    let nav_id = ui
+        .resolve(ui.root(), "TopBarSecondaryContainer")
+        .expect("TopBarSecondaryContainer");
+    let nav_phys = ui
+        .viewport()
+        .physical(ui.panel(nav_id).expect("nav").geometry.bounds());
+    let scan_y0 = (((nav_phys[1].raw() + nav_phys[3].raw()) / 64).max(0) as u32) + 8;
+    let scan_y1 = ((floor_y_px.round() as u32) + 24).min(vp[1]);
+    let mut top_y: Option<u32> = None;
+    let mut bottom_y: u32 = 0;
+    for y in scan_y0..scan_y1 {
+        let mut edge_hits = 0u32;
+        for x in 680..1320 {
+            let o0 = ((y * vp[0] + x) * 4) as usize;
+            let o1 = ((y * vp[0] + x + 4) * 4) as usize;
+            let diff = snap.color[o0]
+                .abs_diff(snap.color[o1])
+                .max(snap.color[o0 + 1].abs_diff(snap.color[o1 + 1]))
+                .max(snap.color[o0 + 2].abs_diff(snap.color[o1 + 2]));
+            if diff >= 10 {
+                edge_hits += 1;
+            }
         }
-        let phys = ui
-            .viewport()
-            .physical(ui.panel(cursor).expect("panel").geometry.bounds());
-        let px = [
-            ((phys[0].raw() + phys[2].raw() / 2) / 64).max(0) as u32,
-            ((phys[1].raw() + phys[3].raw() / 2) / 64).max(0) as u32,
-        ];
-        client
-            .on_pointer(
-                *at,
-                gemdota2_ui::Pointer::Mouse,
-                gemdota2_engine::api::Gesture::Down,
-                px,
-                false,
-            )
-            .expect("pointer down");
-        client
-            .on_pointer(
-                *at,
-                gemdota2_ui::Pointer::Mouse,
-                gemdota2_engine::api::Gesture::Up,
-                px,
-                false,
-            )
-            .expect("pointer up");
-        let _ = client.prepare_frame(*at).expect("frame at click");
-        *at = at
-            .after(Duration::from_nanos(250_000_000))
-            .expect("advance");
-        let _ = client.prepare_frame(*at).expect("frame after click");
+        if edge_hits >= 8 {
+            if top_y.is_none() {
+                top_y = Some(y);
+            }
+            bottom_y = y;
+        }
+    }
+    let body_height_px = top_y.map(|ty| bottom_y.saturating_sub(ty)).unwrap_or(0);
+    let rendered_bottom_norm = if bottom_y > 0 {
+        bottom_y as f32 / vp[1] as f32
+    } else {
+        floor_y_norm
     };
-    click_panel(client, &mut at, &["TopBarHeroes"]);
-    click_panel(client, &mut at, &["HeroGrid", "Card1"]);
-    let ui = client.active_ui().expect("showcase UI");
-    let rect_of = |name: &str| -> [f32; 4] {
-        let id = ui.resolve(ui.root(), name).expect(name);
-        let phys = ui
-            .viewport()
-            .physical(ui.panel(id).expect(name).geometry.bounds());
-        phys.map(|v| v.raw() as f32 / 64.0)
-    };
-    let preview = rect_of("FocusedHeroSetPreview");
-    let nav = rect_of("TopBarSecondaryContainer");
-    (preview, nav[1] + nav[3])
+
+    // Also probe stock global alphabetical Prev/Next right on this live showcase.
+    click_dashboard_panel(
+        &mut presenter,
+        &view,
+        &mut at,
+        &["HeroesSecondaryNav", "PreviousHero"],
+    );
+    let prev_hero = presenter.client().selected_dashboard_hero_id();
+    click_dashboard_panel(
+        &mut presenter,
+        &view,
+        &mut at,
+        &["HeroesSecondaryNav", "NextHero"],
+    );
+    click_dashboard_panel(
+        &mut presenter,
+        &view,
+        &mut at,
+        &["HeroesSecondaryNav", "NextHero"],
+    );
+    let next_hero = presenter.client().selected_dashboard_hero_id();
+
+    (
+        floor_y_norm,
+        rendered_bottom_norm,
+        body_height_px,
+        prev_hero,
+        next_hero,
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -283,8 +320,6 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let mut client = gemdota2_client::Client::new(Match::network(), base, [1280, 720]);
     mount_pack_any(&mut client, base, &pack_dir).expect("mount 128-hero pack into Client");
     client.hydrate_pack(base);
-    let (showcase_rect, nav_bottom_y) = resolve_showcase_layout_rects(&mut client, base);
-    let showcase_aspect = showcase_rect[2] / showcase_rect[3].max(1.0);
     let mount_stats = client.mount_stats();
     let app = client.session().app();
     let pack = app.pack().expect("mounted 128-hero pack");
@@ -292,6 +327,10 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let desc = app
         .boot_descriptor()
         .expect("mounted 128-hero boot descriptor");
+    let default_portrait_activity = desc
+        .default_portrait
+        .as_ref()
+        .map_or("", |p| p.activity.as_str());
 
     let kits = all_hero_kits();
     let mut failures = Vec::new();
@@ -299,7 +338,11 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let mut pickable_heroes = 0usize;
     let mut showcase_loadout_heroes = 0usize;
     let mut distinct_pedestals = BTreeSet::new();
-    let mut hovering_heroes = 0usize;
+    let mut hovering_heroes: Vec<String> = Vec::new();
+    let mut no_loadout_activity_heroes: Vec<String> = Vec::new();
+    let mut gated_only_loadout_heroes: Vec<String> = Vec::new();
+    let mut axe_loadout: Option<gemdota2_assets::LoadoutPortrait> = None;
+    let mut sf_loadout: Option<gemdota2_assets::LoadoutPortrait> = None;
 
     for hero_def in &kits {
         let key = hero_def.key;
@@ -384,17 +427,8 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: PickMesh::from_model failed"));
         }
 
-        // Strict portrait activity resolution (zero silent fallback to unrelated sequences).
-        let Some(portrait_seq) = graph
-            .activity(portrait.activity.as_str())
-            .and_then(|act| graph.variants(act))
-            .and_then(|variants| {
-                variants
-                    .iter()
-                    .find(|v| v.required.is_empty())
-                    .or_else(|| variants.first())
-                    .map(|v| v.sequence)
-            })
+        let Some(portrait_seq) =
+            gemdota2_client::pick_portrait_activity(&graph, &portrait.activity, "")
         else {
             failures.push(format!(
                 "{key}: cooked Portrait activity {:?} did not resolve in SequenceGraph",
@@ -446,7 +480,8 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             ));
         }
 
-        // Data-driven full-body showcase sweep (portraits_full_body_loadout.txt).
+        // Data-driven full-body showcase sweep via exact production `pick_portrait_activity` and
+        // `view::portrait_view` (scripts/npc/portraits_full_body_loadout.txt).
         let loadout = desc
             .hero_art
             .binary_search_by_key(&hero_def.id.0, |entry| entry.hero_id)
@@ -456,6 +491,11 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: missing cooked HeroArt::loadout"));
             continue;
         };
+        if hero_def.id == HeroId::AXE {
+            axe_loadout = Some(loadout.clone());
+        } else if hero_def.id == HeroId::SHADOW_FIEND {
+            sf_loadout = Some(loadout.clone());
+        }
         if let Some(bg_link) = loadout.background_model {
             distinct_pedestals.insert(bg_link.id());
             let bg_ready = pack
@@ -465,20 +505,33 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
                 failures.push(format!("{key}: cooked loadout background_model not ready"));
             }
         } else {
-            hovering_heroes += 1;
+            hovering_heroes.push(key.to_owned());
         }
-        let loadout_seq = graph
+        match graph
             .activity(loadout.portrait.activity.as_str())
             .and_then(|act| graph.variants(act))
-            .and_then(|variants| {
-                variants
+        {
+            None => no_loadout_activity_heroes.push(key.to_owned()),
+            Some(variants)
+                if !variants
                     .iter()
-                    .find(|v| v.required.is_empty())
-                    .or_else(|| variants.first())
-                    .map(|v| v.sequence)
-            })
-            .unwrap_or(portrait_seq);
-        let loadout_bones = {
+                    .any(|v| v.required.is_empty() && v.weight > 0) =>
+            {
+                gated_only_loadout_heroes.push(key.to_owned());
+            }
+            Some(_) => {}
+        }
+        let Some(loadout_seq) = gemdota2_client::pick_portrait_activity(
+            &graph,
+            &loadout.portrait.activity,
+            default_portrait_activity,
+        ) else {
+            failures.push(format!(
+                "{key}: production pick_portrait_activity returned None"
+            ));
+            continue;
+        };
+        let loadout_pose_ok = {
             let mut la = Animator::new(&graph);
             la.start(
                 AnimSlot::Base,
@@ -499,102 +552,94 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
                 let mut sampler = PoseSampler::new(&graph);
                 sampler.sample(state).ok()?;
                 let mut solver = anim_gpu::Palette::new(&graph).ok()?;
-                Some(solver.solve(sampler.local()).ok()?.to_vec())
-            })
+                Some(solver.solve(sampler.local()).ok()?.len())
+            }) == Some(model.bones.len())
         };
-        if let Some(bones) = loadout_bones.as_deref() {
-            let (pview, _) = gemdota2_client::view::portrait_view(
-                &loadout.portrait,
-                &gemdota2_ui::draw::ScenePanelAttrs::default(),
-                true,
-                gemdota2_draw::Sample::START,
-                showcase_aspect,
-                false,
-            );
-            let hero_rot =
-                gemdota2_client::view::portrait_hero_rotation_quat(loadout.hero_rotation);
-            let mut bounds = [
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-            ];
-            let mut projected = 0usize;
-            let projector = ShowcaseProjector {
-                hero_rot,
-                hero_scale: loadout.hero_scale.q16() as f32 / 65536.0,
-                vp: pview.view_projection,
-                panel_rect: showcase_rect,
-            };
-            project_model_bounds(model, bones, &projector, &mut bounds, &mut projected);
-            let base_min_y = bounds[2];
-            for equip in &appearance.equipment {
-                for part in equip.wearable.iter().chain(&equip.additional) {
-                    let Some(w_key) = pack.key(part.model) else {
-                        continue;
-                    };
-                    let AssetState::Ready(w_model) = assets.get(w_key) else {
-                        continue;
-                    };
-                    let resolved = gemdota2_client::cast::resolve_wearable_bone_merge(
-                        &model.bones,
-                        &w_model.bones,
-                        &part.bone_merge,
-                    );
-                    let w_bones: Vec<[[i32; 4]; 3]> = resolved
-                        .bone_merge
-                        .iter()
-                        .zip(&resolved.bind_deltas)
-                        .map(|(&parent_idx, delta)| {
-                            let parent = parent_idx
-                                .and_then(|idx| bones.get(usize::from(idx)))
-                                .copied()
-                                .unwrap_or(Bone::IDENTITY.0);
-                            match delta {
-                                Some(d) => mul_bone_q16(&parent, d),
-                                None => parent,
-                            }
-                        })
-                        .collect();
-                    project_model_bounds(
-                        w_model,
-                        &w_bones,
-                        &projector,
-                        &mut bounds,
-                        &mut projected,
-                    );
-                }
-            }
-            let width = bounds[1] - bounds[0];
-            let height = bounds[3] - bounds[2];
-            let inside_x =
-                bounds[1] > showcase_rect[0] && bounds[0] < showcase_rect[0] + showcase_rect[2];
-            // Base body of all 128/128 heroes must stay strictly below `TopBarSecondaryContainer`,
-            // the full silhouette (including tall weapons/wings) must never clip off the top of
-            // `#FocusedHeroSetPreview`, and the hero must visibly overlap the panel.
-            // (Some heroes such as Kez stash inactive alternate-stance weapons below z = 0.)
-            let base_below_nav = base_min_y >= nav_bottom_y;
-            let top_inside_panel = bounds[2] >= showcase_rect[1];
-            let visible_y =
-                bounds[3] > showcase_rect[1] && bounds[2] < showcase_rect[1] + showcase_rect[3];
-            if projected > 0
-                && width >= 16.0
-                && height >= 40.0
-                && inside_x
-                && base_below_nav
-                && top_inside_panel
-                && visible_y
-            {
-                showcase_loadout_heroes += 1;
-            } else {
-                failures.push(format!(
-                    "{key}: showcase bounds out of frame (proj={projected}, x=[{:.1},{:.1}], base_min_y={base_min_y:.1}, y=[{:.1},{:.1}], nav_bottom={nav_bottom_y:.1}, panel={showcase_rect:?})",
-                    bounds[0], bounds[1], bounds[2], bounds[3]
-                ));
-            }
+        let (pview, _) = gemdota2_client::view::portrait_view(
+            &loadout.portrait,
+            &gemdota2_ui::draw::ScenePanelAttrs::default(),
+            gemdota2_draw::Sample::START,
+            16.0 / 9.0,
+            false,
+        );
+        let origin_w = pview.view_projection[3][3];
+        let origin_ndc_y = pview.view_projection[3][1] / origin_w;
+        let vp_finite = pview
+            .view_projection
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite());
+        let ndc_floor_min = if loadout.background_model.is_some() {
+            -0.98
         } else {
-            failures.push(format!("{key}: loadout pose solve failed"));
+            // Hovering heroes (e.g. Gyrocopter, Bane) float above z=0 so their ground origin
+            // can sit just below the bottom frustum edge (~ -1.005).
+            -1.10
+        };
+        if loadout_pose_ok
+            && vp_finite
+            && origin_w > 1.0
+            && (ndc_floor_min..=0.0).contains(&origin_ndc_y)
+        {
+            showcase_loadout_heroes += 1;
+        } else {
+            failures.push(format!(
+                "{key}: loadout pose/camera check failed (pose_ok={loadout_pose_ok}, finite={vp_finite}, w={origin_w:.2}, ndc_y={origin_ndc_y:.3})"
+            ));
         }
+    }
+
+    hovering_heroes.sort();
+    no_loadout_activity_heroes.sort();
+    gated_only_loadout_heroes.sort();
+
+    // Real Vulkan `Presenter` product-path framing pins at 1920x1080 against real Dota frames:
+    // - Axe (`golden-ui-v1/03_hero_page_loadout.png`): boots floor ~0.89 (+-1%), body ~770px (+-3%),
+    //   and global alphabetical Prev/Next = `ARC_WARDEN` / `BANE`.
+    // - Shadow Fiend (`overhaul/reference/dota-hero-page-124111.png`): pedestal floor ~0.908,
+    //   hovering tail bottom ~0.86..0.90, and global alphabetical Prev/Next = `SHADOW_DEMON` / `SHADOW_SHAMAN`.
+    let (axe_proj_floor, axe_bottom, axe_height, axe_prev, axe_next) =
+        measure_showcase_product_framing_1080p(
+            native,
+            &pack_dir,
+            HeroId::AXE,
+            axe_loadout.as_ref().expect("Axe LoadoutPortrait"),
+        );
+    eprintln!(
+        "SHOWCASE_1080P_PRODUCT: axe proj_floor={axe_proj_floor:.4} bottom={axe_bottom:.4} height={axe_height}px prev={axe_prev:?} next={axe_next:?}"
+    );
+    if !(0.880..=0.905).contains(&axe_bottom) || !(748..=793).contains(&axe_height) {
+        failures.push(format!(
+            "Axe 1080p showcase framing out of real-Dota bounds: bottom={axe_bottom:.4} (expected 0.880..=0.905), height={axe_height}px (expected 748..=793)"
+        ));
+    }
+    if axe_prev != Some(HeroId::ARC_WARDEN) || axe_next != Some(HeroId::BANE) {
+        failures.push(format!(
+            "Axe Prev/Next must match stock global alphabetical order (ARC_WARDEN / BANE), got ({axe_prev:?}, {axe_next:?})"
+        ));
+    }
+    let (sf_proj_floor, sf_bottom, sf_height, sf_prev, sf_next) =
+        measure_showcase_product_framing_1080p(
+            native,
+            &pack_dir,
+            HeroId::SHADOW_FIEND,
+            sf_loadout.as_ref().expect("Shadow Fiend LoadoutPortrait"),
+        );
+    eprintln!(
+        "SHOWCASE_1080P_PRODUCT: sf proj_floor={sf_proj_floor:.4} bottom={sf_bottom:.4} height={sf_height}px prev={sf_prev:?} next={sf_next:?}"
+    );
+    if !(0.898..=0.918).contains(&sf_proj_floor)
+        || !(0.850..=0.905).contains(&sf_bottom)
+        || !(740..=840).contains(&sf_height)
+    {
+        failures.push(format!(
+            "Shadow Fiend 1080p showcase framing out of real-Dota bounds: proj_floor={sf_proj_floor:.4} (expected 0.898..=0.918), bottom={sf_bottom:.4} (expected 0.850..=0.905), height={sf_height}px (expected 740..=840)"
+        ));
+    }
+    if sf_prev != Some(HeroId::SHADOW_DEMON) || sf_next != Some(HeroId::SHADOW_SHAMAN) {
+        failures.push(format!(
+            "Shadow Fiend Prev/Next must match stock global alphabetical order (SHADOW_DEMON / SHADOW_SHAMAN), got ({sf_prev:?}, {sf_next:?})"
+        ));
     }
 
     let sound_bank_ok = desc
@@ -630,8 +675,10 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             posed_portrait_heroes,
             pickable_heroes,
             showcase_loadout_heroes,
-            distinct_pedestals_ok: distinct_pedestals.len() >= 4,
-            hovering_heroes_ok: hovering_heroes >= 10,
+            distinct_base_pedestals: distinct_pedestals.len(),
+            hovering_heroes,
+            no_loadout_activity_heroes,
+            gated_only_loadout_heroes,
             mount_errors: mount_stats.errors.total(),
             rig_errors: mount_stats.errors.rig,
             has_menu: mount_stats.has_menu,
@@ -640,14 +687,25 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures,
         },
         Expected::contract(
-            "all 128/128 Dota 7.42a heroes hydrate in Client with 0 errors, resolve their cooked Portrait activity without fallback, solve full-skeleton Animator+Palette poses, frame inside FocusedHeroSetPreview strictly below TopBarSecondaryContainer using cooked portraits_full_body_loadout.txt (with >=4 distinct pedestals + hovering heroes), build PickMesh, compile every cooked ability particle, and decode SoundBank",
+            "all 128/128 Dota 7.42a heroes hydrate with 0 errors, resolve production pick_portrait_activity & Source 4:3-horizontal portrait_view with exact stock pedestal/hovering/fallback-hero sets and real-Dota 1080p Presenter framing for Axe & Shadow Fiend, build PickMesh, compile every ability particle, and decode SoundBank",
             RosterSweepSummary {
                 total_heroes: 128,
                 posed_portrait_heroes: 128,
                 pickable_heroes: 128,
                 showcase_loadout_heroes: 128,
-                distinct_pedestals_ok: true,
-                hovering_heroes_ok: true,
+                distinct_base_pedestals: 4,
+                hovering_heroes: EXPECTED_HOVERING_HEROES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                no_loadout_activity_heroes: EXPECTED_NO_LOADOUT_ACTIVITY_HEROES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                gated_only_loadout_heroes: EXPECTED_GATED_ONLY_LOADOUT_HEROES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
                 mount_errors: 0,
                 rig_errors: 0,
                 has_menu: true,

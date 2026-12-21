@@ -940,14 +940,12 @@ pub fn portrait_hero_rotation_quat(angles_deg: [f32; 3]) -> [f32; 4] {
 /// 3D view and clear color strictly from a cooked `portraits.txt` or
 /// `portraits_full_body_loadout.txt` entry in model-local origin space `(0, 0, 0)`.
 ///
-/// When `vertical_fov` is `true` (`DOTAFullBodyLoadoutPortraitInfo`), `PortraitFOV` is
-/// interpreted as vertical FOV (`Hor+`), preserving exact authored vertical framing
-/// across any viewport aspect ratio.
+/// Uses Source 2's single 4:3-reference `PortraitFOV` convention (`tan(vfov/2) = tan(fov/2) * 3/4`,
+/// Hor+ across wider panels) for every portrait consumer.
 #[must_use]
 pub fn portrait_view(
     portrait: &CookedPortrait,
     attrs: &ScenePanelAttrs,
-    vertical_fov: bool,
     sample: Sample,
     aspect: f32,
     opaque_background: bool,
@@ -976,12 +974,10 @@ pub fn portrait_view(
     } else {
         1.0
     };
-    let hfov_deg = if vertical_fov && attrs.fov_q6.is_none() {
-        let half_tan = libm::tanf(0.5 * raw_fov.clamp(1.0, 179.0).to_radians());
-        2.0 * libm::atanf(half_tan * eff_aspect.max(1e-3)).to_degrees()
-    } else {
-        raw_fov
-    };
+    // Source 2 `ScaleFOVByWidthRatio`: authored `PortraitFOV` is horizontal FOV at 4:3 (`4/3`),
+    // so `tan(vfov/2) = tan(fov/2) * 3/4` and horizontal FOV scales Hor+ with `eff_aspect`.
+    let half_vtan = libm::tanf(0.5 * raw_fov.clamp(1.0, 179.0).to_radians()) * (3.0 / 4.0);
+    let hfov_deg = 2.0 * libm::atanf(half_vtan * eff_aspect.max(1e-3)).to_degrees();
     let view_projection = portrait_perspective(
         eye,
         basis,

@@ -25,14 +25,14 @@ pub struct Cosmetics {
     loadout_portraits: LoadoutPortraitTable,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 struct LoadoutPortraitTable {
     default_activity: String,
     default_entry: Option<RawLoadoutEntry>,
     entries: BTreeMap<String, RawLoadoutEntry>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 struct RawLoadoutEntry {
     position: Option<[f32; 3]>,
     angles: Option<[f32; 3]>,
@@ -139,15 +139,20 @@ impl Active<'_> {
     }
 }
 
+const LOADOUT_PORTRAITS_PATH: &str = "scripts/npc/portraits_full_body_loadout.txt";
+
 impl Cosmetics {
     pub fn read(install: &Install) -> Result<Self> {
         let portraits = install.read("scripts/npc/portraits.txt")?;
         let (portrait_default_activity, portrait_extras) = scan_portrait_extras(&portraits);
-        let loadout_portraits = install
-            .read("scripts/npc/portraits_full_body_loadout.txt")
-            .ok()
-            .map(|bytes| parse_full_body_loadout_table(&bytes))
-            .unwrap_or_default();
+        let loadout_bytes =
+            install
+                .read(LOADOUT_PORTRAITS_PATH)
+                .map_err(|source| Error::Import {
+                    path: LOADOUT_PORTRAITS_PATH.to_owned(),
+                    source: Box::new(source),
+                })?;
+        let loadout_portraits = parse_full_body_loadout_table(&loadout_bytes)?;
         let mut registry = Self {
             portraits,
             portrait_default_activity,
@@ -381,27 +386,32 @@ impl Cosmetics {
         let own = table.entries.get(&hero_key.to_ascii_lowercase());
         let fallback = table.default_entry.as_ref();
         if own.is_none() && fallback.is_none() {
-            return Ok(None);
+            return Err(Error::Import {
+                path: LOADOUT_PORTRAITS_PATH.to_owned(),
+                source: Box::new(Error::Invalid("missing loadout hero and default entry")),
+            });
         }
-        let pick_vec3 = |get: fn(&RawLoadoutEntry) -> Option<[f32; 3]>| {
+        let missing = |field: &'static str| Error::Import {
+            path: format!("{LOADOUT_PORTRAITS_PATH}:{hero_key}"),
+            source: Box::new(Error::Invalid(field)),
+        };
+        let req_vec3 = |get: fn(&RawLoadoutEntry) -> Option<[f32; 3]>,
+                        field: &'static str|
+         -> Result<[f32; 3]> {
             own.and_then(get)
                 .or_else(|| fallback.and_then(get))
-                .unwrap_or([0.0; 3])
+                .ok_or_else(|| missing(field))
         };
-        let pick_f32 = |get: fn(&RawLoadoutEntry) -> Option<f32>, def: f32| {
-            own.and_then(get)
-                .or_else(|| fallback.and_then(get))
-                .unwrap_or(def)
-        };
-        let Some(position) = own
-            .and_then(|e| e.position)
-            .or_else(|| fallback.and_then(|e| e.position))
-        else {
-            return Ok(None);
-        };
-        let angles = pick_vec3(|e| e.angles);
-        let fov = pick_f32(|e| e.fov, 25.0).clamp(1.0, 179.0);
-        let far = pick_f32(|e| e.far, 2000.0).max(1.0);
+        let req_f32 =
+            |get: fn(&RawLoadoutEntry) -> Option<f32>, field: &'static str| -> Result<f32> {
+                own.and_then(get)
+                    .or_else(|| fallback.and_then(get))
+                    .ok_or_else(|| missing(field))
+            };
+        let position = req_vec3(|e| e.position, "PortraitPosition")?;
+        let angles = req_vec3(|e| e.angles, "PortraitAngles")?;
+        let fov = req_f32(|e| e.fov, "PortraitFOV")?;
+        let far = req_f32(|e| e.far, "PortraitFar")?;
         let activity = own
             .and_then(|e| e.activity.as_deref())
             .filter(|s| !s.is_empty())
@@ -409,7 +419,7 @@ impl Cosmetics {
                 (!table.default_activity.is_empty()).then_some(table.default_activity.as_str())
             })
             .or_else(|| fallback.and_then(|e| e.activity.as_deref()))
-            .unwrap_or_default()
+            .ok_or_else(|| missing("DefaultActivity"))?
             .to_owned();
         let hide_particles = own
             .and_then(|e| e.hide_particles)
@@ -425,7 +435,7 @@ impl Cosmetics {
         let hero_rotation = own
             .and_then(|e| e.hero_rotation)
             .or_else(|| fallback.and_then(|e| e.hero_rotation))
-            .unwrap_or([0.0; 3]);
+            .ok_or_else(|| missing("PortraitHeroRotation"))?;
         Ok(Some(LoadoutPortrait {
             portrait: Portrait {
                 position,
@@ -436,18 +446,21 @@ impl Cosmetics {
                 activity,
                 background: None,
                 light: Light {
-                    position: pick_vec3(|e| e.light_position),
-                    angles: pick_vec3(|e| e.light_angles),
-                    fov: pick_f32(|e| e.light_fov, 63.0),
-                    distance: pick_f32(|e| e.light_distance, 400.0),
-                    color: pick_vec3(|e| e.light_color),
-                    scale: pick_f32(|e| e.light_scale, 1.0),
-                    ambient: pick_vec3(|e| e.ambient_color),
-                    ambient_direction: pick_vec3(|e| e.ambient_direction),
-                    ambient_scale: pick_f32(|e| e.ambient_scale, 1.0),
-                    shadow: pick_vec3(|e| e.shadow_color),
-                    shadow_scale: pick_f32(|e| e.shadow_scale, 1.0),
-                    specular: pick_vec3(|e| e.specular_color),
+                    position: req_vec3(|e| e.light_position, "PortraitLightPosition")?,
+                    angles: req_vec3(|e| e.light_angles, "PortraitLightAngles")?,
+                    fov: req_f32(|e| e.light_fov, "PortraitLightFOV")?,
+                    distance: req_f32(|e| e.light_distance, "PortraitLightDistance")?,
+                    color: req_vec3(|e| e.light_color, "PortraitLightColor")?,
+                    scale: req_f32(|e| e.light_scale, "PortraitLightScale")?,
+                    ambient: req_vec3(|e| e.ambient_color, "PortraitAmbientColor")?,
+                    ambient_direction: req_vec3(
+                        |e| e.ambient_direction,
+                        "PortraitAmbientDirection",
+                    )?,
+                    ambient_scale: req_f32(|e| e.ambient_scale, "PortraitAmbientScale")?,
+                    shadow: req_vec3(|e| e.shadow_color, "PortraitShadowColor")?,
+                    shadow_scale: req_f32(|e| e.shadow_scale, "PortraitShadowScale")?,
+                    specular: req_vec3(|e| e.specular_color, "PortraitSpecularColor")?,
                 },
             },
             background_model,
@@ -670,20 +683,22 @@ fn parse_raw_loadout_entry(kv: &Kv) -> RawLoadoutEntry {
     out
 }
 
-fn parse_full_body_loadout_table(bytes: &[u8]) -> LoadoutPortraitTable {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return LoadoutPortraitTable::default();
+fn parse_full_body_loadout_table(bytes: &[u8]) -> Result<LoadoutPortraitTable> {
+    let invalid = |reason: &'static str| Error::Import {
+        path: LOADOUT_PORTRAITS_PATH.to_owned(),
+        source: Box::new(Error::Invalid(reason)),
     };
-    let Ok(tree) = parse_ordered(text.trim_start_matches('\u{feff}')) else {
-        return LoadoutPortraitTable::default();
-    };
-    let Some((_, root)) = tree
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid("loadout portraits UTF-8"))?;
+    let tree =
+        parse_ordered(text.trim_start_matches('\u{feff}')).map_err(|source| Error::Import {
+            path: LOADOUT_PORTRAITS_PATH.to_owned(),
+            source: Box::new(Error::Source(source)),
+        })?;
+    let (_, root) = tree
         .children()
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("DOTAFullBodyLoadoutPortraitInfo"))
-    else {
-        return LoadoutPortraitTable::default();
-    };
+        .ok_or_else(|| invalid("DOTAFullBodyLoadoutPortraitInfo root"))?;
     let mut table = LoadoutPortraitTable::default();
     for (key, value) in root.children() {
         if key.eq_ignore_ascii_case("DefaultActivity") {
@@ -705,7 +720,10 @@ fn parse_full_body_loadout_table(bytes: &[u8]) -> LoadoutPortraitTable {
             table.entries.insert(key.to_ascii_lowercase(), parsed);
         }
     }
-    table
+    if table.default_entry.is_none() || table.entries.is_empty() {
+        return Err(invalid("empty DOTAFullBodyLoadoutPortraitInfo table"));
+    }
+    Ok(table)
 }
 
 fn scan_portrait_extras(bytes: &[u8]) -> (Option<String>, BTreeMap<String, PortraitExtra>) {
@@ -802,4 +820,29 @@ fn portrait(
             specular,
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_full_body_loadout_table_rejects_malformed_or_missing_root() {
+        for (label, bytes) in [
+            ("non-UTF-8", &[0xff, 0xfe, 0xfd][..]),
+            ("missing root", b"\"OtherRoot\" { \"a\" \"1\" }"),
+            (
+                "empty table",
+                b"\"DOTAFullBodyLoadoutPortraitInfo\" { \"DefaultActivity\" \"ACT_DOTA_LOADOUT\" }",
+            ),
+        ] {
+            let err = parse_full_body_loadout_table(bytes)
+                .expect_err(&format!("{label} must fail cleanly"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(LOADOUT_PORTRAITS_PATH),
+                "{label} error must name {LOADOUT_PORTRAITS_PATH}, got: {msg}"
+            );
+        }
+    }
 }

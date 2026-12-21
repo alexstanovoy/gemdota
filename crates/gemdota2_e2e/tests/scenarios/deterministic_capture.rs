@@ -2623,7 +2623,8 @@ fn menu_heroes_grid_and_showcase_captures() {
         panic!("Carry filter must toggle off on second click");
     }
 
-    // 2. Open Shadow Fiend showcase, verify Prev/Next follows visible Hero Grid order,
+    // 2. Open Shadow Fiend showcase, verify Prev/Next follows stock global alphabetical hero
+    //    order (`SHADOW DEMON` <- `SHADOW FIEND` -> `SHADOW SHAMAN`, matching real Dota 7029),
     //    check About tab, return to Loadout, and launch Demo Hero as Shadow Fiend!
     let sf_card = format!("Card{}", u32::from(HeroId::SHADOW_FIEND.0) + 1);
     click_panel(&mut client, &mut at, &["HeroGrid", &sf_card]);
@@ -2637,17 +2638,9 @@ fn menu_heroes_grid_and_showcase_captures() {
     let next_hero = client
         .selected_dashboard_hero_id()
         .expect("NextHero keeps showcase open");
-    let kits = gemdota2_testkit::all_hero_kits();
-    let raw_sf_idx = kits
-        .iter()
-        .position(|h| h.id == HeroId::SHADOW_FIEND)
-        .expect("SF in hero kits");
-    let raw_next = kits[(raw_sf_idx + 1) % kits.len()].id;
-    // In visible DOTAHeroGridNew column order, Sniper immediately follows Shadow Fiend
-    // (Strength -> Agility -> Intelligence -> Universal), whereas raw HEROES order puts Sven next.
-    if next_hero != HeroId::SNIPER || next_hero == raw_next {
+    if next_hero != HeroId::SHADOW_SHAMAN {
         panic!(
-            "NextHero must follow visible Agility Hero Grid order (expected SNIPER, got {next_hero:?}, raw HEROES next={raw_next:?})"
+            "NextHero after SHADOW_FIEND must follow stock global alphabetical order (expected SHADOW_SHAMAN, got {next_hero:?})"
         );
     }
     click_panel(
@@ -2658,6 +2651,24 @@ fn menu_heroes_grid_and_showcase_captures() {
     if client.selected_dashboard_hero_id() != Some(HeroId::SHADOW_FIEND) {
         panic!(
             "PreviousHero must return to SHADOW_FIEND, got {:?}",
+            client.selected_dashboard_hero_id()
+        );
+    }
+    click_panel(
+        &mut client,
+        &mut at,
+        &["HeroesSecondaryNav", "PreviousHero"],
+    );
+    if client.selected_dashboard_hero_id() != Some(HeroId::SHADOW_DEMON) {
+        panic!(
+            "PreviousHero before SHADOW_FIEND must be SHADOW_DEMON, got {:?}",
+            client.selected_dashboard_hero_id()
+        );
+    }
+    click_panel(&mut client, &mut at, &["HeroesSecondaryNav", "NextHero"]);
+    if client.selected_dashboard_hero_id() != Some(HeroId::SHADOW_FIEND) {
+        panic!(
+            "NextHero must return to SHADOW_FIEND, got {:?}",
             client.selected_dashboard_hero_id()
         );
     }

@@ -305,20 +305,17 @@ const SHOWCASE_ROLES: [(&str, &str, HeroRole, usize); 9] = [
 /// Maximum primary ability slots displayed on Hero Pick and Hero Showcase.
 pub const HERO_ABILITY_SLOTS: usize = 6;
 
-fn attribute_column_rank(attribute: Attribute) -> u8 {
-    match attribute {
-        Attribute::Strength => 0,
-        Attribute::Agility => 1,
-        Attribute::Intelligence => 2,
-        Attribute::Universal => 3,
-    }
-}
-
-/// Build the visible left-to-right, top-to-bottom `DOTAHeroGridNew` card order
-/// (Strength -> Agility -> Intelligence -> Universal, matching `pick::grid`).
-fn build_hero_grid_order(heroes: &[MountedHero]) -> Vec<usize> {
+/// Build the stock global alphabetical `DOTAHeroPageNewV2` Previous/Next order
+/// sorted by localized hero display name (e.g. Axe -> `ARC WARDEN` / `BANE`,
+/// Shadow Fiend -> `SHADOW DEMON` / `SHADOW SHAMAN`).
+fn build_hero_nav_order(heroes: &[MountedHero]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..heroes.len()).collect();
-    order.sort_by_key(|&idx| (attribute_column_rank(heroes[idx].attribute), idx));
+    order.sort_by(|&a, &b| {
+        heroes[a]
+            .display_lower
+            .cmp(&heroes[b].display_lower)
+            .then_with(|| heroes[a].id.get().cmp(&heroes[b].id.get()))
+    });
     order
 }
 
@@ -404,7 +401,7 @@ pub struct Dashboard {
     active_showcase_hero: Option<crate::hud::HeroId>,
     tooltips: crate::hud::tooltip::Tooltips,
     heroes: Vec<MountedHero>,
-    hero_grid_order: Vec<usize>,
+    hero_nav_order: Vec<usize>,
     lobbies_service_pane: PanelId,
     lobbies_local_pane: PanelId,
     lobbies_direct_pane: PanelId,
@@ -1378,7 +1375,7 @@ impl Dashboard {
             }
         }
 
-        let hero_grid_order = build_hero_grid_order(&heroes);
+        let hero_nav_order = build_hero_nav_order(&heroes);
         let mut dash = Self {
             ui,
             controls,
@@ -1442,7 +1439,7 @@ impl Dashboard {
             active_showcase_hero: None,
             tooltips,
             heroes,
-            hero_grid_order,
+            hero_nav_order,
             lobbies_service_pane,
             lobbies_local_pane,
             lobbies_direct_pane,
@@ -2043,8 +2040,8 @@ impl Dashboard {
         Ok(())
     }
 
-    /// Return the previous or next roster index following visible `DOTAHeroGridNew` column order
-    /// (Strength -> Agility -> Intelligence -> Universal), honoring active search and filter chips.
+    /// Return the previous or next roster index following stock global alphabetical hero order
+    /// by localized display name, honoring active search and filter chips.
     #[must_use]
     pub fn adjacent_hero_index(
         &self,
@@ -2052,12 +2049,12 @@ impl Dashboard {
         hero_search: &str,
         forward: bool,
     ) -> Option<usize> {
-        if self.hero_grid_order.is_empty() {
+        if self.hero_nav_order.is_empty() {
             return None;
         }
         let query = hero_search.trim().to_lowercase();
         let filtered: Vec<usize> = self
-            .hero_grid_order
+            .hero_nav_order
             .iter()
             .copied()
             .filter(|&i| {
@@ -2068,7 +2065,7 @@ impl Dashboard {
             })
             .collect();
         let list: &[usize] = if filtered.is_empty() {
-            &self.hero_grid_order
+            &self.hero_nav_order
         } else {
             &filtered
         };

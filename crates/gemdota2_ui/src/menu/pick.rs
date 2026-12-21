@@ -268,6 +268,7 @@ pub(crate) fn grid(
         .classes
         .extend(["ConfigType_Preset", "ConfigPreset_Attributes"].map(String::from));
     let categories = element(panel, "GridCategories")?;
+    let locale = stock.locale();
     let mut seen = BTreeSet::new();
     for (kind, name, icon) in [
         (Attribute::Strength, "Strength", "StrengthIcon"),
@@ -281,7 +282,24 @@ pub(crate) fn grid(
             .classes
             .extend(["HasCategoryIcon".into(), icon.into()]);
         let children = &mut element(&mut group, "HeroList")?.children;
-        for hero in heroes.iter().filter(|hero| hero.attribute == kind) {
+        let mut group_heroes: Vec<&Hero> = heroes
+            .iter()
+            .filter(|hero| hero.attribute == kind)
+            .collect();
+        group_heroes.sort_by(|a, b| {
+            let a_name = locale
+                .get(&a.name)
+                .unwrap_or(a.name.as_str())
+                .to_lowercase();
+            let b_name = locale
+                .get(&b.name)
+                .unwrap_or(b.name.as_str())
+                .to_lowercase();
+            a_name
+                .cmp(&b_name)
+                .then_with(|| a.id.get().cmp(&b.id.get()))
+        });
+        for hero in group_heroes {
             if !seen.insert(hero.id) {
                 return Err(Error::InvalidBinding("duplicate hero"));
             }
