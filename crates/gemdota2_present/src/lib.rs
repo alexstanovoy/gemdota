@@ -42,8 +42,8 @@ use gemdota2_render::{
     OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
     OffscreenScenePanel, Page, PageId, Projection, RenderDevice, Renderer, Scene,
     StaticWorldHandle, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
-    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format, texture_page,
-    texture_page_meta,
+    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
+    pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -2155,7 +2155,7 @@ impl Presenter {
         };
 
         // 1. Drain any remaining deferred static overlay pages backed by Ready match-role
-        //    buckets in bounded <= 32/frame batches so they become GPU-resident and eligible
+        //    buckets in bounded <= 64/frame batches so they become GPU-resident and eligible
         //    for per-entry CPU blob release.
         let mut pending_match_overlays = 0usize;
         if let Some(scene) = self.scene.as_mut().filter(|s| s.has_overlay) {
@@ -2477,13 +2477,6 @@ fn placeholder_overlay_page() -> Page<'static> {
     }
 }
 
-fn pack_texture_cache_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
-    let mut buf = [0u8; 48];
-    buf[..32].copy_from_slice(&graph);
-    buf[32..].copy_from_slice(&link.digest());
-    ResidencyKey::from_tagged(b"render.pack_tex.", &buf)
-}
-
 fn stage_overlay_page<'a>(
     source: &'a OverlayPageSource,
     entry_key: Option<ResidencyKey>,
@@ -2500,7 +2493,7 @@ fn stage_overlay_page<'a>(
             if let (Some(pack), Some(assets)) = (pack, assets)
                 && let Ok(page) = texture_page(pack, assets, *link)
             {
-                return (page, Some(pack_texture_cache_key(pack.graph(), *link)));
+                return (page, Some(pack_texture_residency_key(pack.graph(), *link)));
             }
             *fallbacks = fallbacks.saturating_add(1);
             (placeholder_overlay_page(), None)
@@ -3079,7 +3072,7 @@ impl GpuScene {
                         .zip(assets_opt)
                         .map_or((None, None), |(pack, assets)| {
                             (
-                                Some(pack_texture_cache_key(pack.graph(), *link)),
+                                Some(pack_texture_residency_key(pack.graph(), *link)),
                                 texture_page_meta(pack, assets, *link).ok(),
                             )
                         })
@@ -3305,10 +3298,14 @@ impl GpuScene {
                 *particle_upload_failures = particle_upload_failures.saturating_add(1);
                 Ok(false)
             }
-            AssetState::Ready(_) => match texture_page(pack, assets, link) {
-                Ok(page) => {
-                    let rkey = pack_texture_cache_key(graph, link);
-                    match self.renderer.admit_page(rkey, Some(rkey), &page) {
+            AssetState::Ready(_) => {
+                let rkey = pack_texture_residency_key(graph, link);
+                if let Some(page) = self.renderer.resident_page_id(rkey) {
+                    self.particle_pages.insert(link, page);
+                    return Ok(true);
+                }
+                match texture_page(pack, assets, link) {
+                    Ok(page) => match self.renderer.admit_page(rkey, Some(rkey), &page) {
                         Ok(page) => {
                             self.particle_pages.insert(link, page);
                             Ok(true)
@@ -3320,14 +3317,14 @@ impl GpuScene {
                             Ok(false)
                         }
                         Err(err) => Err(err.into()),
+                    },
+                    Err(_) => {
+                        self.failed_particles.insert(link);
+                        *particle_upload_failures = particle_upload_failures.saturating_add(1);
+                        Ok(false)
                     }
                 }
-                Err(_) => {
-                    self.failed_particles.insert(link);
-                    *particle_upload_failures = particle_upload_failures.saturating_add(1);
-                    Ok(false)
-                }
-            },
+            }
         }
     }
 
@@ -3409,25 +3406,33 @@ impl GpuScene {
                         AssetState::Missing(_) => {
                             self.failed_portrait_bgs.insert(bg.texture);
                         }
-                        AssetState::Ready(_) => match texture_page(pack, assets, bg.texture) {
-                            Ok(page) => {
-                                let rkey = pack_texture_cache_key(graph, bg.texture);
-                                match self.renderer.admit_page(rkey, Some(rkey), &page) {
+                        AssetState::Ready(_) => {
+                            let rkey = pack_texture_residency_key(graph, bg.texture);
+                            if let Some(page) = self.renderer.resident_page_id(rkey) {
+                                self.portrait_bg_pages.insert(bg.texture, page);
+                                admitted_any = true;
+                            } else {
+                                match texture_page(pack, assets, bg.texture) {
                                     Ok(page) => {
-                                        self.portrait_bg_pages.insert(bg.texture, page);
-                                        admitted_any = true;
+                                        match self.renderer.admit_page(rkey, Some(rkey), &page) {
+                                            Ok(page) => {
+                                                self.portrait_bg_pages.insert(bg.texture, page);
+                                                admitted_any = true;
+                                            }
+                                            Err(err) if is_recoverable_residency_error(&err) => {
+                                                self.failed_portrait_bgs.insert(bg.texture);
+                                                *residency_failures =
+                                                    residency_failures.saturating_add(1);
+                                            }
+                                            Err(err) => return Err(err.into()),
+                                        }
                                     }
-                                    Err(err) if is_recoverable_residency_error(&err) => {
+                                    Err(_) => {
                                         self.failed_portrait_bgs.insert(bg.texture);
-                                        *residency_failures = residency_failures.saturating_add(1);
                                     }
-                                    Err(err) => return Err(err.into()),
                                 }
                             }
-                            Err(_) => {
-                                self.failed_portrait_bgs.insert(bg.texture);
-                            }
-                        },
+                        }
                     }
                 } else {
                     self.failed_portrait_bgs.insert(bg.texture);

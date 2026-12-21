@@ -2697,3 +2697,441 @@ fn web_end_user_late_spawn_summons_and_neutrals_after_blob_release() {
         ),
     );
 }
+
+fn shared_cubemap_summons_replay_and_pack(
+    native: &gemdota2_testkit::capture::NativeHarness,
+) -> (&'static [u8], &'static std::path::PathBuf) {
+    use dotaoss_proto::{AbilitySlot, Cheat, Target, Vec2};
+    use gemdota2_cooker::{inspect_replay, options_from_replay};
+    use gemdota2_engine::api::{Action, Input};
+    use std::sync::OnceLock;
+
+    static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
+    let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "gemdota2_p4_shared_cube_summons_{}.drp",
+            std::process::id()
+        ));
+        super::remove_if_exists(&path);
+        {
+            let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::ELDER_TITAN, HeroId::GYROCOPTER]);
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::AllVision { on: true }),
+            ));
+            // Hold >= 64 steady frames so initial match blob release runs first.
+            for _ in 0..105 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+            let rs = radiant.frame().presented();
+            let ds = dire.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 6 })));
+            dire.act(Input::Play(ds, Action::Setup(Cheat::Levels { count: 6 })));
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Teleport {
+                    at: Vec2::from_ints(7600, 7600),
+                }),
+            ));
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Teleport {
+                    at: Vec2::from_ints(7800, 7600),
+                }),
+            ));
+            gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            let rs = radiant.frame().presented();
+            let ds = dire.frame().presented();
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(1))));
+            dire.act(Input::Play(ds, Action::Learn(AbilitySlot(1))));
+            for _ in 0..4 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+            // 1. Elder Titan casts Astral Spirit (first late user of shared cubemap).
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Cast(AbilitySlot(1), Target::Pos(Vec2::from_ints(7600, 7900))),
+            ));
+            for _ in 0..90 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+            // 2. ~3s later, Gyrocopter casts Homing Missile sharing the same cubemap.
+            let et_id = dire
+                .frame()
+                .units()
+                .find(|u| u.observation().hero == Some(HeroId::ELDER_TITAN))
+                .expect("Elder Titan visible")
+                .observation()
+                .id;
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Cast(AbilitySlot(1), Target::Unit(et_id)),
+            ));
+            for _ in 0..240 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+        }
+        let bytes = std::fs::read(&path).expect("read shared-cubemap summons replay");
+        let summary = inspect_replay(&path).expect("inspect shared-cubemap summons replay");
+        super::remove_if_exists(&path);
+        let dota_dir = gemdota2_testkit::resolve_dota_dir();
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = native.asset_tier();
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        let pack_dir = super::pack_cache::ensure_dual_pack(&options);
+        (bytes, pack_dir)
+    });
+    (bytes.as_slice(), pack_dir)
+}
+
+#[test]
+fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
+    use dotaoss_proto::UnitTemplateId;
+    use gemdota2_assets::{JobOutcome, Loader};
+    use gemdota2_engine::api::Perspective;
+    use std::collections::BTreeMap;
+
+    let native = super::deterministic_capture::native_harness();
+    let (drp_bytes, pack_dir) = shared_cubemap_summons_replay_and_pack(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open shared-cubemap pack"));
+
+    let mut presenter = Presenter::new(
+        Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
+            .expect("open shared-cubemap replay"),
+        at(0),
+        VIEWPORT,
+    );
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    let epoch = presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack");
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 4);
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut t_ns = 1_000_000_u64;
+    let pump = |presenter: &mut Presenter, loader: &mut Loader, t_ns: &mut u64, dt_ns: u64| {
+        let mut jobs = Vec::new();
+        for bid in presenter.take_evicted_buckets() {
+            loader.mark_evicted(bid.index());
+        }
+        let _ = presenter.take_released_blob_buckets();
+        let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
+        loader.sync_wants(*t_ns, &blocking, &prefetch);
+        loader.poll_jobs(&mut jobs);
+        for job in jobs {
+            let comp = cache.load(&pack, job.request).expect("load bucket");
+            let _ = loader.complete(job.id, *t_ns, JobOutcome::Ready);
+            presenter.on_pack_ready(at(*t_ns), comp).expect("publish");
+        }
+        presenter.hydrate_pack(at(*t_ns));
+        let _ = presenter.present(at(*t_ns), &view).expect("present");
+        *t_ns += dt_ns;
+        presenter.mount_stats().census.resident_bytes
+    };
+
+    let mut peak_bytes = 0_u64;
+    let mut steady_bytes = 0_u64;
+    for _ in 0..96 {
+        peak_bytes = peak_bytes.max(pump(&mut presenter, &mut loader, &mut t_ns, 16_000_000));
+        if presenter.is_screen_ready() && presenter.phase() == Phase::Playing {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let b = pump(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+        peak_bytes = peak_bytes.max(b);
+        steady_bytes = b;
+    }
+
+    let mut observed: BTreeMap<String, UnitTemplateId> = BTreeMap::new();
+    for _ in 0..120 {
+        let _ = pump(&mut presenter, &mut loader, &mut t_ns, 100_000_000);
+        let snap = presenter.client().match_snapshot(at(t_ns));
+        if let Some(frame) = snap.frame {
+            for unit in frame.units() {
+                let Some(tpl) = unit.observation().template else {
+                    continue;
+                };
+                let Some(key) = tpl.key() else {
+                    continue;
+                };
+                if key.contains("ancestral_spirit") || key.contains("homing_missile") {
+                    observed.insert(key.to_owned(), tpl);
+                }
+            }
+        }
+    }
+    for _ in 0..16 {
+        let _ = pump(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+    }
+
+    let rigs: BTreeMap<UnitTemplateId, (gemdota2_assets::Link<gemdota2_assets::Model>, u16)> =
+        presenter
+            .client()
+            .cast()
+            .ordered_rigs()
+            .map(|(tpl, rig)| (tpl, (rig.model, rig.skin)))
+            .collect();
+    let mut missing_rigs = Vec::new();
+    let mut missing_gpu = Vec::new();
+    for (key, tpl) in &observed {
+        match rigs.get(tpl) {
+            Some(&(model, skin)) => {
+                if !presenter.has_gpu_actor_model(model, skin) {
+                    missing_gpu.push(key.clone());
+                }
+            }
+            None => missing_rigs.push(key.clone()),
+        }
+    }
+
+    let stats = presenter.mount_stats();
+    let dropped_cpu_ram = peak_bytes > 0 && steady_bytes * 2 < peak_bytes;
+    expect(
+        (
+            dropped_cpu_ram,
+            observed.len() >= 2,
+            missing_rigs,
+            missing_gpu,
+            stats.errors.rig,
+            presenter.residency_failures(),
+        ),
+        Expected::contract(
+            "After >= 64 steady frames with >50% CPU RAM drop, late-spawned Elder Titan Astral Spirit and Gyrocopter Homing Missile sharing a cubemap both reuse the GPU cubemap and build GPU actor models with 0 rig errors and 0 residency failures",
+            (
+                true,
+                true,
+                Vec::<String>::new(),
+                Vec::<String>::new(),
+                0_u32,
+                0_u64,
+            ),
+        ),
+    );
+}
+
+fn sequential_frog_tiers_replay_and_pack(
+    native: &gemdota2_testkit::capture::NativeHarness,
+) -> (&'static [u8], &'static std::path::PathBuf) {
+    use dotaoss_proto::{Cheat, DemoUnit, NeutralId, Team, Vec2};
+    use gemdota2_cooker::{inspect_replay, options_from_replay};
+    use gemdota2_engine::api::{Action, Input};
+    use std::sync::OnceLock;
+
+    static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
+    let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "gemdota2_p4_frog_tiers_cube_{}.drp",
+            std::process::id()
+        ));
+        super::remove_if_exists(&path);
+        {
+            let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::LINA]);
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::AllVision { on: true }),
+            ));
+            // Hold >= 64 steady frames so initial match blob release runs before any frogs appear.
+            for _ in 0..105 {
+                gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+            }
+            let stages: &[(&[&str], i32)] = &[
+                (&["npc_dota_neutral_froglet", "npc_dota_neutral_froglet_mage"], 0),
+                (
+                    &["npc_dota_neutral_grown_frog", "npc_dota_neutral_grown_frog_mage"],
+                    200,
+                ),
+                (
+                    &[
+                        "npc_dota_neutral_ancient_frog",
+                        "npc_dota_neutral_ancient_frog_mage",
+                    ],
+                    400,
+                ),
+            ];
+            for &(tier_keys, dy) in stages {
+                for (dx_idx, key) in tier_keys.iter().enumerate() {
+                    let id = NeutralId::from_key(key)
+                        .unwrap_or_else(|| panic!("missing NeutralId for {key}"));
+                    let rs = radiant.frame().presented();
+                    radiant.act(Input::Play(
+                        rs,
+                        Action::Setup(Cheat::SpawnUnit {
+                            unit: DemoUnit::Neutral { id },
+                            team: Team::Neutral,
+                            at: Vec2::from_ints(7500 + (dx_idx as i32) * 160, 7500 + dy),
+                        }),
+                    ));
+                }
+                // Wait ~3s between tiers so the prior tier admits and releases shared cubemap blobs.
+                for _ in 0..90 {
+                    gemdota2_testkit::Client::step(&mut radiant, &mut dire);
+                }
+            }
+        }
+        let bytes = std::fs::read(&path).expect("read frog-tiers replay");
+        let summary = inspect_replay(&path).expect("inspect frog-tiers replay");
+        super::remove_if_exists(&path);
+        let dota_dir = gemdota2_testkit::resolve_dota_dir();
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = native.asset_tier();
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        let pack_dir = super::pack_cache::ensure_dual_pack(&options);
+        (bytes, pack_dir)
+    });
+    (bytes.as_slice(), pack_dir)
+}
+
+#[test]
+fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
+    use dotaoss_proto::UnitTemplateId;
+    use gemdota2_assets::{JobOutcome, Loader};
+    use gemdota2_engine::api::Perspective;
+    use std::collections::BTreeMap;
+
+    let native = super::deterministic_capture::native_harness();
+    let (drp_bytes, pack_dir) = sequential_frog_tiers_replay_and_pack(native);
+    let cache = Cache::new(pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open frog-tiers pack"));
+
+    let mut presenter = Presenter::new(
+        Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
+            .expect("open frog-tiers replay"),
+        at(0),
+        VIEWPORT,
+    );
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    let epoch = presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack");
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 4);
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut t_ns = 1_000_000_u64;
+    let pump = |presenter: &mut Presenter, loader: &mut Loader, t_ns: &mut u64, dt_ns: u64| {
+        let mut jobs = Vec::new();
+        for bid in presenter.take_evicted_buckets() {
+            loader.mark_evicted(bid.index());
+        }
+        let _ = presenter.take_released_blob_buckets();
+        let (blocking, prefetch) = presenter.desired_shard_requests_prioritized();
+        loader.sync_wants(*t_ns, &blocking, &prefetch);
+        loader.poll_jobs(&mut jobs);
+        for job in jobs {
+            let comp = cache.load(&pack, job.request).expect("load bucket");
+            let _ = loader.complete(job.id, *t_ns, JobOutcome::Ready);
+            presenter.on_pack_ready(at(*t_ns), comp).expect("publish");
+        }
+        presenter.hydrate_pack(at(*t_ns));
+        let _ = presenter.present(at(*t_ns), &view).expect("present");
+        *t_ns += dt_ns;
+        presenter.mount_stats().census.resident_bytes
+    };
+
+    let mut peak_bytes = 0_u64;
+    let mut steady_bytes = 0_u64;
+    for _ in 0..96 {
+        peak_bytes = peak_bytes.max(pump(&mut presenter, &mut loader, &mut t_ns, 16_000_000));
+        if presenter.is_screen_ready() && presenter.phase() == Phase::Playing {
+            break;
+        }
+    }
+    for _ in 0..64 {
+        let b = pump(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+        peak_bytes = peak_bytes.max(b);
+        steady_bytes = b;
+    }
+
+    let mut observed: BTreeMap<String, UnitTemplateId> = BTreeMap::new();
+    for _ in 0..140 {
+        let _ = pump(&mut presenter, &mut loader, &mut t_ns, 100_000_000);
+        let snap = presenter.client().match_snapshot(at(t_ns));
+        if let Some(frame) = snap.frame {
+            for unit in frame.units() {
+                let Some(tpl) = unit.observation().template else {
+                    continue;
+                };
+                let Some(key) = tpl.key() else {
+                    continue;
+                };
+                if key.contains("frog") {
+                    observed.insert(key.to_owned(), tpl);
+                }
+            }
+        }
+    }
+    for _ in 0..16 {
+        let _ = pump(&mut presenter, &mut loader, &mut t_ns, 16_000_000);
+    }
+
+    let rigs: BTreeMap<UnitTemplateId, (gemdota2_assets::Link<gemdota2_assets::Model>, u16)> =
+        presenter
+            .client()
+            .cast()
+            .ordered_rigs()
+            .map(|(tpl, rig)| (tpl, (rig.model, rig.skin)))
+            .collect();
+    let mut missing_rigs = Vec::new();
+    let mut missing_gpu = Vec::new();
+    for (key, tpl) in &observed {
+        match rigs.get(tpl) {
+            Some(&(model, skin)) => {
+                if !presenter.has_gpu_actor_model(model, skin) {
+                    missing_gpu.push(key.clone());
+                }
+            }
+            None => missing_rigs.push(key.clone()),
+        }
+    }
+
+    let stats = presenter.mount_stats();
+    let dropped_cpu_ram = peak_bytes > 0 && steady_bytes * 2 < peak_bytes;
+    expect(
+        (
+            dropped_cpu_ram,
+            observed.len() >= 6,
+            missing_rigs,
+            missing_gpu,
+            stats.errors.rig,
+            presenter.residency_failures(),
+        ),
+        Expected::contract(
+            "After >= 64 steady frames with >50% CPU RAM drop, sequentially spawned froglet/grown/ancient frog neutral tiers sharing cubemaps all reuse GPU cubemaps and build GPU actor models with 0 rig errors and 0 residency failures",
+            (
+                true,
+                true,
+                Vec::<String>::new(),
+                Vec::<String>::new(),
+                0_u32,
+                0_u64,
+            ),
+        ),
+    );
+}

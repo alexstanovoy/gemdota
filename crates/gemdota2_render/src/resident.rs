@@ -679,6 +679,10 @@ impl Resident {
         self.cube_index.get(&key).copied()
     }
 
+    pub(crate) fn cube_page_index(&self) -> &BTreeMap<ResidencyKey, CubePageId> {
+        &self.cube_index
+    }
+
     pub(crate) fn cube_page_count(&self) -> usize {
         self.cube_index.len()
     }

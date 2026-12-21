@@ -80,6 +80,25 @@ enum Input<'a> {
     Solid([u8; 4]),
 }
 
+enum CubeInput<'a> {
+    Texture(Link<Texture>, ResidencyKey, &'a Texture),
+    Resident(Link<Texture>, crate::CubePageId),
+}
+
+impl CubeInput<'_> {
+    fn link(&self) -> Link<Texture> {
+        match *self {
+            Self::Texture(link, _, _) | Self::Resident(link, _) => link,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ResidentLookup<'r> {
+    pub(crate) pages: &'r BTreeMap<ResidencyKey, PageId>,
+    pub(crate) cubes: &'r BTreeMap<ResidencyKey, crate::CubePageId>,
+}
+
 pub(crate) fn pack_tagged_residency_key(
     tag: &[u8],
     graph: [u8; 32],
@@ -91,7 +110,8 @@ pub(crate) fn pack_tagged_residency_key(
     ResidencyKey::from_tagged(tag, &buf)
 }
 
-pub(crate) fn pack_texture_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+#[must_use]
+pub fn pack_texture_residency_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
     pack_tagged_residency_key(b"render.pack_tex.", graph, link)
 }
 
@@ -204,7 +224,7 @@ pub struct Surfaces<'a> {
     assets: &'a assets::Assets,
     pages: Vec<Input<'a>>,
     page_index: BTreeMap<Link<Texture>, usize>,
-    cubes: Vec<(Link<Texture>, Page<'a>)>,
+    cubes: Vec<CubeInput<'a>>,
     table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
     table_index: BTreeMap<(Link<assets::Material>, [u32; 4]), usize>,
     pub(crate) remaining: usize,
@@ -275,27 +295,103 @@ impl<'a> Surfaces<'a> {
         self.remaining = checkpoint.3;
     }
 
-    pub fn cube_pages(&self) -> impl Iterator<Item = Page<'_>> {
-        self.cubes.iter().map(|(_, page)| *page)
-    }
-
-    #[must_use]
-    pub fn cube_keys(&self) -> Vec<crate::ResidencyKey> {
-        let graph = self.pack.graph();
-        self.cubes
-            .iter()
-            .map(|(link, _)| pack_cube_residency_key(graph, *link))
-            .collect()
-    }
-
     pub fn cube(&mut self, link: Link<Texture>) -> Result<crate::CubePageId, Error> {
-        if let Some(i) = self.cubes.iter().position(|(k, _)| *k == link) {
+        self.cube_with_resident(link, None)
+    }
+
+    fn cube_with_resident(
+        &mut self,
+        link: Link<Texture>,
+        resident_cubes: Option<&BTreeMap<ResidencyKey, crate::CubePageId>>,
+    ) -> Result<crate::CubePageId, Error> {
+        if let Some(i) = self.cubes.iter().position(|c| c.link() == link) {
             return Ok(crate::CubePageId::new(i as u32));
         }
-        let page = cube_texture_page(self.pack, self.assets, link)?;
-        self.charge(page.data.len())?;
-        self.cubes.push((link, page));
+        let key = self
+            .pack
+            .key(link)
+            .ok_or(Error::Invalid("unknown texture link"))?;
+        let AssetState::Ready(t) = self.assets.get(key) else {
+            return Err(Error::Invalid("texture unavailable"));
+        };
+        if !t.cube() || t.volume() || t.layers() != 6 {
+            return Err(Error::Invalid("expected a 6-face cubemap texture"));
+        }
+        let rkey = pack_cube_residency_key(self.pack.graph(), link);
+        if let Some(&cube_id) = resident_cubes.and_then(|m| m.get(&rkey)) {
+            self.cubes.push(CubeInput::Resident(link, cube_id));
+        } else {
+            if t.is_blob_released() {
+                return Err(Error::Invalid("texture blob released"));
+            }
+            self.charge(t.gpu_bytes())?;
+            self.cubes.push(CubeInput::Texture(link, rkey, t));
+        }
         Ok(crate::CubePageId::new((self.cubes.len() - 1) as u32))
+    }
+
+    pub(crate) fn cube_count(&self) -> usize {
+        self.cubes.len()
+    }
+
+    pub(crate) fn staged_cube_bytes(&self, from_idx: usize) -> u64 {
+        self.cubes
+            .iter()
+            .skip(from_idx)
+            .map(|input| match input {
+                CubeInput::Texture(_, _, t) => t.gpu_bytes() as u64,
+                CubeInput::Resident(_, _) => 0,
+            })
+            .sum()
+    }
+
+    /// Total GPU byte cost of all un-resident staged cubemap pages in `self`.
+    pub(crate) fn pending_cube_bytes(&self, renderer: &crate::Renderer) -> Result<u64, Error> {
+        let mut needed_bytes = 0_u64;
+        for input in &self.cubes {
+            match input {
+                CubeInput::Resident(_, _) => {}
+                CubeInput::Texture(_, key, t) => {
+                    if t.is_blob_released() {
+                        return Err(Error::Invalid("texture blob released"));
+                    }
+                    if !renderer.has_cube_page(*key) {
+                        needed_bytes = needed_bytes.saturating_add(t.data().len() as u64);
+                    }
+                }
+            }
+        }
+        Ok(needed_bytes)
+    }
+
+    /// Admit all newly staged cubemap pages into `renderer` atomically while reusing
+    /// already-resident IDs without touching CPU bytes.
+    pub(crate) fn admit_cubes(
+        &self,
+        renderer: &mut crate::Renderer,
+    ) -> Result<Vec<crate::CubePageId>, Error> {
+        let needed_bytes = self.pending_cube_bytes(renderer)?;
+        if needed_bytes > renderer.available_budget().remaining_payload_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let mut cube_map = Vec::with_capacity(self.cubes.len());
+        for input in &self.cubes {
+            match input {
+                CubeInput::Resident(_, cube_id) => cube_map.push(*cube_id),
+                CubeInput::Texture(_, key, t) => {
+                    let page = Page {
+                        size: t.storage(),
+                        display: t.gpu_display(),
+                        layers: u32::from(t.layers()),
+                        mips: t.mip_count() as u32,
+                        format: format(t),
+                        data: t.data(),
+                    };
+                    cube_map.push(renderer.admit_cube_page(*key, Some(*key), &page)?);
+                }
+            }
+        }
+        Ok(cube_map)
     }
 
     pub fn pages(&self) -> impl Iterator<Item = Page<'_>> {
@@ -503,7 +599,7 @@ impl<'a> Surfaces<'a> {
         &mut self,
         link: Link<assets::Material>,
         tint: [f32; 4],
-        resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
+        resident: Option<ResidentLookup<'_>>,
     ) -> Result<crate::MaterialId, Error> {
         let bits = tint.map(f32::to_bits);
         let id = |i: usize| crate::MaterialId::new(i as u32);
@@ -519,7 +615,7 @@ impl<'a> Surfaces<'a> {
         };
         let before = self.checkpoint();
         let mut surface = self
-            .compile(material, resident_pages)
+            .compile(material, resident)
             .inspect_err(|_| self.restore(before))?;
         for (value, factor) in surface.tint.iter_mut().zip(tint) {
             *value *= factor;
@@ -533,7 +629,7 @@ impl<'a> Surfaces<'a> {
     fn compile(
         &mut self,
         source: &assets::Material,
-        resident_pages: Option<&BTreeMap<ResidencyKey, PageId>>,
+        resident: Option<ResidentLookup<'_>>,
     ) -> Result<Material, Error> {
         let p = Params(source);
         let family = match source.shader.trim_end_matches(".vfx") {
@@ -576,6 +672,8 @@ impl<'a> Surfaces<'a> {
             None
         };
         let flow = self.flow;
+        let resident_pages = resident.map(|r| r.pages);
+        let resident_cubes = resident.map(|r| r.cubes);
         let mut texture = |key: &str| {
             let link = if key == "g_tFlow" {
                 flow.or_else(|| source.texture(key))
@@ -807,10 +905,10 @@ impl<'a> Surfaces<'a> {
         }
         drop(texture);
         if let Some(link) = pending_cube_ext {
-            m.cube_map_exterior = Some(self.cube(link)?);
+            m.cube_map_exterior = Some(self.cube_with_resident(link, resident_cubes)?);
         }
         if let Some(link) = pending_cube_int {
-            m.cube_map_interior = Some(self.cube(link)?);
+            m.cube_map_interior = Some(self.cube_with_resident(link, resident_cubes)?);
         }
         if p.enabled("F_FULLBRIGHT") && matches!(family, Surface::GlobalLit | Surface::Hero) {
             m.surface = Surface::Unlit;

@@ -5,7 +5,10 @@ use crate::{
     Vertex, VertexFamily,
     device::Limits,
     gpu::{GpuBone, GpuMaterial, GpuSlot, GpuVertex},
-    material::{Surfaces, cube_texture_page, pack_texture_residency_key, texture_page},
+    material::{
+        ResidentLookup, Surfaces, cube_texture_page, pack_cube_residency_key,
+        pack_texture_residency_key, texture_page,
+    },
     resident::{GeometryArena, WorldPartInput},
 };
 use gemdota2_assets::{
@@ -269,13 +272,10 @@ impl<'a> Upload<'a> {
 
         // Atomic step budget check BEFORE admitting any pages/cubes/materials so an oversized
         // world never leaks partial world textures into `renderer` on `Error::Limit("GPU payload")`.
-        let mut step_total_bytes = self.surfaces.pending_page_bytes(renderer)?;
-        for (idx, page) in self.surfaces.cube_pages().enumerate() {
-            let key = self.surfaces.cube_keys()[idx];
-            if !renderer.has_cube_page(key) {
-                step_total_bytes = step_total_bytes.saturating_add(page.data.len() as u64);
-            }
-        }
+        let mut step_total_bytes = self
+            .surfaces
+            .pending_page_bytes(renderer)?
+            .saturating_add(self.surfaces.pending_cube_bytes(renderer)?);
         for key in self.surfaces.material_keys() {
             if !renderer.has_material(key) {
                 step_total_bytes = step_total_bytes.saturating_add(size_of::<GpuMaterial>() as u64);
@@ -299,12 +299,7 @@ impl<'a> Upload<'a> {
         }
 
         let page_map = self.surfaces.admit_pages(renderer)?;
-        let cube_keys = self.surfaces.cube_keys();
-        let mut cube_map = Vec::with_capacity(cube_keys.len());
-        for (idx, page) in self.surfaces.cube_pages().enumerate() {
-            let key = cube_keys[idx];
-            cube_map.push(renderer.admit_cube_page(key, Some(key), &page)?);
-        }
+        let cube_map = self.surfaces.admit_cubes(renderer)?;
         let mat_keys = self.surfaces.material_keys();
         let mut mat_map = Vec::with_capacity(mat_keys.len());
         for (idx, &key) in mat_keys.iter().enumerate() {
@@ -349,7 +344,10 @@ impl<'a> Upload<'a> {
         let pack = self.surfaces.pack();
         let assets = self.surfaces.assets();
         let graph = pack.graph();
-        let resident_pages = Some(renderer.resident_pages());
+        let resident = Some(ResidentLookup {
+            pages: renderer.resident_pages(),
+            cubes: renderer.resident_cube_pages(),
+        });
         let max_bytes = budget.max_bytes.max(1);
         let max_items = budget.max_items.max(1);
         let mut step_bytes = 0u64;
@@ -373,9 +371,10 @@ impl<'a> Upload<'a> {
             };
             let before = self.surfaces.checkpoint();
             let before_pages = self.surfaces.page_count();
+            let before_cubes = self.surfaces.cube_count();
             let Ok(local_mat) =
                 self.surfaces
-                    .tinted_with_resident(chunk.material, chunk.tint, resident_pages)
+                    .tinted_with_resident(chunk.material, chunk.tint, resident)
             else {
                 self.surfaces.restore(before);
                 cursor.stats.dropped_bind_error += 1;
@@ -390,7 +389,10 @@ impl<'a> Upload<'a> {
                 0,
                 spec.offscreen,
             );
-            let added_tex_bytes = self.surfaces.staged_page_bytes(before_pages);
+            let added_tex_bytes = self
+                .surfaces
+                .staged_page_bytes(before_pages)
+                .saturating_add(self.surfaces.staged_cube_bytes(before_cubes));
             step_bytes = step_bytes
                 .saturating_add(chunk.byte_len() as u64)
                 .saturating_add(added_tex_bytes);
@@ -413,6 +415,7 @@ impl<'a> Upload<'a> {
             cursor.next_group += 1;
             let before_group = self.surfaces.checkpoint();
             let before_pages = self.surfaces.page_count();
+            let before_cubes = self.surfaces.cube_count();
             let mut parts = Vec::with_capacity(group.parts.len());
             let mut ok = true;
             for &part_link in &group.parts {
@@ -430,7 +433,7 @@ impl<'a> Upload<'a> {
                 }
                 let Ok(local_mat) =
                     self.surfaces
-                        .tinted_with_resident(chunk.material, chunk.tint, resident_pages)
+                        .tinted_with_resident(chunk.material, chunk.tint, resident)
                 else {
                     ok = false;
                     break;
@@ -452,7 +455,10 @@ impl<'a> Upload<'a> {
                 spec.offscreen,
             );
             let geom_bytes: u64 = parts.iter().map(|(c, _, _)| c.byte_len() as u64).sum();
-            let added_tex_bytes = self.surfaces.staged_page_bytes(before_pages);
+            let added_tex_bytes = self
+                .surfaces
+                .staged_page_bytes(before_pages)
+                .saturating_add(self.surfaces.staged_cube_bytes(before_cubes));
             step_bytes = step_bytes
                 .saturating_add(geom_bytes)
                 .saturating_add(added_tex_bytes);
@@ -493,7 +499,10 @@ impl<'a> Upload<'a> {
             mask,
             skin,
             capacity,
-            Some(renderer.resident_pages()),
+            Some(ResidentLookup {
+                pages: renderer.resident_pages(),
+                cubes: renderer.resident_cube_pages(),
+            }),
         )
     }
 
@@ -504,10 +513,10 @@ impl<'a> Upload<'a> {
         mask: u64,
         skin: usize,
         capacity: u32,
-        resident_pages: Option<&std::collections::BTreeMap<ResidencyKey, crate::PageId>>,
+        resident: Option<ResidentLookup<'_>>,
     ) -> Result<ModelId, Error> {
         let before = self.surfaces.checkpoint();
-        match self.pool(model, lod, mask, skin, capacity, resident_pages) {
+        match self.pool(model, lod, mask, skin, capacity, resident) {
             Ok(pool) => {
                 let id = ModelId::new(self.pools.len() as u32);
                 self.pools.push(pool);
@@ -527,7 +536,7 @@ impl<'a> Upload<'a> {
         mask: u64,
         skin: usize,
         capacity: u32,
-        resident_pages: Option<&std::collections::BTreeMap<ResidencyKey, crate::PageId>>,
+        resident: Option<ResidentLookup<'_>>,
     ) -> Result<Pool<'a>, Error> {
         let mut parts = Vec::new();
         for mesh in model.visible(lod, mask) {
@@ -535,9 +544,9 @@ impl<'a> Upload<'a> {
                 let link = model
                     .material(primitive, skin)
                     .ok_or(Error::Invalid("model skin"))?;
-                let material =
-                    self.surfaces
-                        .tinted_with_resident(link, primitive.tint, resident_pages)?;
+                let material = self
+                    .surfaces
+                    .tinted_with_resident(link, primitive.tint, resident)?;
                 let data = mesh
                     .buffers
                     .get(usize::from(primitive.vertices))
@@ -635,17 +644,12 @@ impl<'a> Upload<'a> {
             return Err(Error::Invalid("model residency key count"));
         }
         let avail = renderer.available_budget();
-        let page_keys = self.surfaces.page_keys();
         let mat_keys = self.surfaces.material_keys();
-        let mut needed_payload = 0_u64;
+        let mut needed_payload = self
+            .surfaces
+            .pending_page_bytes(renderer)?
+            .saturating_add(self.surfaces.pending_cube_bytes(renderer)?);
         let mut needed_buckets = 0_usize;
-        for (idx, page) in self.surfaces.pages().enumerate() {
-            let key = page_keys[idx]
-                .unwrap_or_else(|| ResidencyKey::from_tagged(b"render.page.", page.data));
-            if !renderer.has_page(key) {
-                needed_payload = needed_payload.saturating_add(page.data.len() as u64);
-            }
-        }
         for &key in &mat_keys {
             if !renderer.has_material(key) {
                 needed_payload = needed_payload.saturating_add(size_of::<GpuMaterial>() as u64);
@@ -685,13 +689,7 @@ impl<'a> Upload<'a> {
         }
 
         let page_map = self.surfaces.admit_pages(renderer)?;
-        let cube_keys = self.surfaces.cube_keys();
-        let mut cube_map = Vec::with_capacity(cube_keys.len());
-        for (idx, page) in self.surfaces.cube_pages().enumerate() {
-            let key = cube_keys[idx];
-            let id = renderer.admit_cube_page(key, Some(key), &page)?;
-            cube_map.push(id);
-        }
+        let cube_map = self.surfaces.admit_cubes(renderer)?;
         let mut mat_map = Vec::with_capacity(mat_keys.len());
         for (idx, material) in self.surfaces.materials().enumerate() {
             let remapped = crate::resident::remap_material_pages(material, &page_map, &cube_map);
@@ -764,8 +762,12 @@ fn precheck_remaining_world_budget(
                 && let Some(tk) = pack.key(tlink)
                 && let AssetState::Ready(tex) = assets.get(tk)
             {
-                let rkey = pack_texture_residency_key(graph, tlink);
-                if !renderer.has_page(rkey) {
+                let resident = if tex.cube() {
+                    renderer.has_cube_page(pack_cube_residency_key(graph, tlink))
+                } else {
+                    renderer.has_page(pack_texture_residency_key(graph, tlink))
+                };
+                if !resident {
                     added = added.saturating_add(tex.gpu_bytes() as u64);
                 }
             }
@@ -1084,9 +1086,12 @@ fn admit_world_environment(
         renderer.set_world_cloud_texture(None)?;
     }
     if let Some(sky_link) = world.sky {
-        if let Ok(page) = cube_texture_page(pack, assets, sky_link) {
-            let key = crate::material::sky_cube_residency_key(graph, sky_link);
-            renderer.set_world_sky_cubemap(Some(key), &page)?;
+        let key = crate::material::sky_cube_residency_key(graph, sky_link);
+        if let Some(&existing) = renderer.resident_cube_pages().get(&key) {
+            renderer.set_world_sky_cube_page(Some(existing))?;
+        } else if let Ok(page) = cube_texture_page(pack, assets, sky_link) {
+            let cube_id = renderer.admit_cube_page(key, Some(key), &page)?;
+            renderer.set_world_sky_cube_page(Some(cube_id))?;
         } else {
             cursor.stats.dropped_env_assets += 1;
             renderer.clear_world_sky_cubemap();

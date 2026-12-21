@@ -55,7 +55,9 @@ pub use gemdota2_draw::{
     SpriteDraw, SpriteOrientation, Style, Surface, Transform, Vertex, VertexFamily, View, Water,
     overlay as panorama,
 };
-pub use material::{TexturePageMeta, texture_page, texture_page_meta};
+pub use material::{
+    TexturePageMeta, pack_texture_residency_key, texture_page, texture_page_meta,
+};
 pub use offscreen::{
     OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
     OffscreenPortraitBg, OffscreenScenePanel,

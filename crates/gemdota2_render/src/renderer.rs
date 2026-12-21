@@ -899,6 +899,18 @@ impl Renderer {
         self.resident.page_index()
     }
 
+    pub(crate) fn resident_cube_pages(
+        &self,
+    ) -> &std::collections::BTreeMap<ResidencyKey, CubePageId> {
+        self.resident.cube_page_index()
+    }
+
+    /// Look up an already-resident 2D GPU texture page by content-addressed `ResidencyKey`.
+    #[must_use]
+    pub fn resident_page_id(&self, key: ResidencyKey) -> Option<PageId> {
+        self.resident.page_id(key)
+    }
+
     pub(crate) fn has_page(&self, key: ResidencyKey) -> bool {
         self.resident.page_id(key).is_some()
     }
@@ -1318,6 +1330,31 @@ impl Renderer {
         let view = self.render_device.upload_cached_cube_page(key, page);
         self.world_sky_bytes = next_bytes;
         self.resident_bytes = total;
+        self.view_state.sky_cube = view;
+        self.view_state.rebind_passes(
+            &self.device,
+            &self.buffers.frame,
+            &self.buffers.reflect_frame,
+            &self.state.fog,
+        );
+        self.previous = None;
+        Ok(())
+    }
+
+    /// Bind a resident 6-face skybox cubemap page for planar water reflections without
+    /// re-reading CPU bytes.
+    pub fn set_world_sky_cube_page(&mut self, sky: Option<CubePageId>) -> Result<(), Error> {
+        let view = match sky {
+            Some(id) => self
+                .resident
+                .cube_views
+                .get(id.get() as usize)
+                .cloned()
+                .ok_or(Error::Invalid("world sky cubemap page"))?,
+            None => self.render_device.white_cube.clone(),
+        };
+        self.resident_bytes = self.resident_bytes.saturating_sub(self.world_sky_bytes);
+        self.world_sky_bytes = 0;
         self.view_state.sky_cube = view;
         self.view_state.rebind_passes(
             &self.device,
