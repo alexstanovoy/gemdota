@@ -911,7 +911,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 let hero_scale = catalog
                     .named(hero_name)
                     .map_or(gemdota2_assets::Scale::ONE, |u| u.loadout_scale);
-                cosmetics.loadout_portrait_for(hero_name, hero_scale, &install, &mut plan)?
+                Some(cosmetics.loadout_portrait_for(hero_name, hero_scale, &install, &mut plan)?)
             } else {
                 None
             };

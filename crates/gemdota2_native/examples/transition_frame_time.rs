@@ -6,7 +6,10 @@
 //!   3. `menu_to_all_pick` — 1st cold transition from fresh Menu -> Full 5v5 10-Hero All Pick on the full `dota` 1,027-chunk map
 //!
 //! Usage:
-//!   cargo run --release -p gemdota2_native --example transition_frame_time -- [PACK_DIR] [--scenario all|boot_to_menu|menu_to_demo|menu_to_all_pick] [--json] [--assert-budgets]
+//!   cargo run --release -p gemdota2_native --example transition_frame_time -- [PACK_DIR] [--scenario all|boot_to_menu|menu_to_demo|menu_to_all_pick] [--json]
+//!
+//! Transition budgets live exclusively in `tools/bench_transitions.py` (`--assert-budgets`);
+//! this binary strictly runs the isolated scenarios and emits metrics JSON or a text summary.
 
 use gemdota2_assets::Compression;
 use gemdota2_native::loader::NativePackLoader;
@@ -36,23 +39,6 @@ const ALL_PICK_ROSTER: [&str; 10] = [
     "phantom_assassin",
     "lion",
 ];
-
-// Pinned Wave P4 loaded-host Native Vulkan smoke ceilings on full 128-hero Pack v14.
-// Sized as loaded-host smoke ceilings to absorb shared-host CPU/GPU contention while keeping all
-// 3 primary transitions strictly < 1,000 ms and gating steady-frame/blob-release & moved-cost UX:
-//   - boot_to_menu:     <= 360 ms
-//   - menu_to_demo:     <= 750 ms
-//   - menu_to_all_pick: <= 950 ms
-//   - steady_max_ms:    <= 50 ms (median over runs of per-run post-commit steady max, incl. budgeted blob repack)
-//   - moved-cost UX:    settings_open <= 100 ms (0 pending images), first_shop_open <= 50 ms,
-//                       in_match_pipeline_compiles == 0, return_to_menu <= 150 ms.
-const P4_BUDGET_BOOT_TO_MENU_MS: f64 = 360.0;
-const P4_BUDGET_MENU_TO_DEMO_MS: f64 = 750.0;
-const P4_BUDGET_MENU_TO_ALL_PICK_MS: f64 = 950.0;
-const P4_BUDGET_STEADY_MAX_MS: f64 = 50.0;
-const P4_BUDGET_RETURN_TO_MENU_MS: f64 = 150.0;
-const P4_BUDGET_SETTINGS_OPEN_MS: f64 = 100.0;
-const P4_BUDGET_FIRST_SHOP_OPEN_MS: f64 = 50.0;
 
 struct SimClock {
     clock: Clock<HostTime>,
@@ -473,14 +459,12 @@ fn boot_to_json(boot: &BootMetrics) -> String {
 
 fn main() -> ExitCode {
     let mut json_mode = false;
-    let mut assert_budgets = false;
     let mut scenario = BenchScenario::All;
     let mut positional_pack: Option<PathBuf> = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json_mode = true,
-            "--assert-budgets" => assert_budgets = true,
             "--scenario" => {
                 let Some(val) = args.next() else {
                     eprintln!("--scenario requires a value");
@@ -663,149 +647,5 @@ fn main() -> ExitCode {
         }
     }
 
-    if assert_budgets {
-        let mut violations = Vec::new();
-        if let Some(boot) = &boot_opt {
-            if boot.pop_in != 0 {
-                violations.push(format!("boot_to_menu pop_in={} != 0", boot.pop_in));
-            }
-            if boot.rebuilds != 1 {
-                violations.push(format!("boot_to_menu rebuilds={} != 1", boot.rebuilds));
-            }
-            if boot.residency_failures != 0 {
-                violations.push(format!(
-                    "boot_to_menu residency_failures={} != 0",
-                    boot.residency_failures
-                ));
-            }
-            if boot.total_ms > P4_BUDGET_BOOT_TO_MENU_MS {
-                violations.push(format!(
-                    "boot_to_menu total_ms {:.2} > P4 budget {:.2}",
-                    boot.total_ms, P4_BUDGET_BOOT_TO_MENU_MS
-                ));
-            }
-            if boot.settings_open_ms > P4_BUDGET_SETTINGS_OPEN_MS {
-                violations.push(format!(
-                    "settings_open_ms {:.2} > P4 budget {:.2}",
-                    boot.settings_open_ms, P4_BUDGET_SETTINGS_OPEN_MS
-                ));
-            }
-            if boot.settings_pending_images != 0 {
-                violations.push(format!(
-                    "first_settings_open_pending_images={} != 0",
-                    boot.settings_pending_images
-                ));
-            }
-        }
-        if let Some(demo) = &demo_opt {
-            if demo.pop_in != 0 {
-                violations.push(format!("menu_to_demo pop_in={} != 0", demo.pop_in));
-            }
-            if demo.rebuilds != 1 {
-                violations.push(format!("menu_to_demo rebuilds={} != 1", demo.rebuilds));
-            }
-            if demo.residency_failures != 0 {
-                violations.push(format!(
-                    "menu_to_demo residency_failures={} != 0",
-                    demo.residency_failures
-                ));
-            }
-            if !demo.shop_open {
-                violations.push("menu_to_demo first shop open failed".to_owned());
-            }
-            if demo.first_shop_open_ms > P4_BUDGET_FIRST_SHOP_OPEN_MS {
-                violations.push(format!(
-                    "menu_to_demo first_shop_open_ms {:.2} > P4 budget {:.2}",
-                    demo.first_shop_open_ms, P4_BUDGET_FIRST_SHOP_OPEN_MS
-                ));
-            }
-            if demo.in_match_pipeline_compiles != 0 {
-                violations.push(format!(
-                    "menu_to_demo in_match_pipeline_compiles={} != 0",
-                    demo.in_match_pipeline_compiles
-                ));
-            }
-            if demo.transition_ms > P4_BUDGET_MENU_TO_DEMO_MS {
-                violations.push(format!(
-                    "menu_to_demo transition_ms {:.2} > P4 budget {:.2}",
-                    demo.transition_ms, P4_BUDGET_MENU_TO_DEMO_MS
-                ));
-            }
-            if demo.steady_max_ms > P4_BUDGET_STEADY_MAX_MS {
-                violations.push(format!(
-                    "menu_to_demo steady_max_ms {:.2} > P4 budget {:.2}",
-                    demo.steady_max_ms, P4_BUDGET_STEADY_MAX_MS
-                ));
-            }
-            if demo.return_to_menu_ms > P4_BUDGET_RETURN_TO_MENU_MS {
-                violations.push(format!(
-                    "menu_to_demo return_to_menu_ms {:.2} > P4 budget {:.2}",
-                    demo.return_to_menu_ms, P4_BUDGET_RETURN_TO_MENU_MS
-                ));
-            }
-        }
-        if let Some(all_pick) = &all_pick_opt {
-            if all_pick.pop_in != 0 {
-                violations.push(format!("menu_to_all_pick pop_in={} != 0", all_pick.pop_in));
-            }
-            if all_pick.rebuilds != 1 {
-                violations.push(format!(
-                    "menu_to_all_pick rebuilds={} != 1",
-                    all_pick.rebuilds
-                ));
-            }
-            if all_pick.residency_failures != 0 {
-                violations.push(format!(
-                    "menu_to_all_pick residency_failures={} != 0",
-                    all_pick.residency_failures
-                ));
-            }
-            if !all_pick.shop_open {
-                violations.push("menu_to_all_pick first shop open failed".to_owned());
-            }
-            if all_pick.first_shop_open_ms > P4_BUDGET_FIRST_SHOP_OPEN_MS {
-                violations.push(format!(
-                    "menu_to_all_pick first_shop_open_ms {:.2} > P4 budget {:.2}",
-                    all_pick.first_shop_open_ms, P4_BUDGET_FIRST_SHOP_OPEN_MS
-                ));
-            }
-            if all_pick.in_match_pipeline_compiles != 0 {
-                violations.push(format!(
-                    "menu_to_all_pick in_match_pipeline_compiles={} != 0",
-                    all_pick.in_match_pipeline_compiles
-                ));
-            }
-            if all_pick.world_chunks < 500 {
-                violations.push(format!(
-                    "menu_to_all_pick must load full dota map chunks (got {})",
-                    all_pick.world_chunks
-                ));
-            }
-            if all_pick.transition_ms > P4_BUDGET_MENU_TO_ALL_PICK_MS {
-                violations.push(format!(
-                    "menu_to_all_pick transition_ms {:.2} > P4 budget {:.2}",
-                    all_pick.transition_ms, P4_BUDGET_MENU_TO_ALL_PICK_MS
-                ));
-            }
-            if all_pick.steady_max_ms > P4_BUDGET_STEADY_MAX_MS {
-                violations.push(format!(
-                    "menu_to_all_pick steady_max_ms {:.2} > P4 budget {:.2}",
-                    all_pick.steady_max_ms, P4_BUDGET_STEADY_MAX_MS
-                ));
-            }
-            if all_pick.return_to_menu_ms > P4_BUDGET_RETURN_TO_MENU_MS {
-                violations.push(format!(
-                    "menu_to_all_pick return_to_menu_ms {:.2} > P4 budget {:.2}",
-                    all_pick.return_to_menu_ms, P4_BUDGET_RETURN_TO_MENU_MS
-                ));
-            }
-        }
-        if !violations.is_empty() {
-            for v in &violations {
-                eprintln!("BUDGET FAILURE: {v}");
-            }
-            return ExitCode::FAILURE;
-        }
-    }
     ExitCode::SUCCESS
 }

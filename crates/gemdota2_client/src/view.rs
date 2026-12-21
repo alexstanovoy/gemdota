@@ -936,12 +936,24 @@ pub fn portrait_hero_rotation_quat(angles_deg: [f32; 3]) -> [f32; 4] {
     }
 }
 
+/// Source 2 `ScaleFOVByWidthRatio` reference aspect (`4:3`) inverse (`3 / 4`).
+/// Authored `PortraitFOV` / scene-panel `fov` values represent horizontal FOV at `4:3`,
+/// widened Hor+ for panels wider than `4:3` and kept unchanged for narrower/square panels
+/// (such as the ~`1:1` in-match HUD `<DOTAPortrait>`).
+const SOURCE_PORTRAIT_INV_BASE_ASPECT: f32 = 3.0 / 4.0;
+
+fn portrait_hfov_deg(raw_fov_deg: f32, eff_aspect: f32) -> f32 {
+    let ratio = (eff_aspect * SOURCE_PORTRAIT_INV_BASE_ASPECT).max(1.0);
+    2.0 * libm::atanf(libm::tanf(0.5 * raw_fov_deg.clamp(1.0, 179.0).to_radians()) * ratio)
+        .to_degrees()
+}
+
 /// Build the isolated offscreen `<DOTAPortrait>` / `<DOTALargeModelLoadout>` / `<DOTAScenePanel>`
 /// 3D view and clear color strictly from a cooked `portraits.txt` or
 /// `portraits_full_body_loadout.txt` entry in model-local origin space `(0, 0, 0)`.
 ///
-/// Uses Source 2's single 4:3-reference `PortraitFOV` convention (`tan(vfov/2) = tan(fov/2) * 3/4`,
-/// Hor+ across wider panels) for every portrait consumer.
+/// Uses Source 2's clamped Hor+ `PortraitFOV` rule (`4:3` horizontal FOV widened for panels wider
+/// than `4:3`, unchanged for narrower/square panels such as the `1:1` HUD portrait).
 #[must_use]
 pub fn portrait_view(
     portrait: &CookedPortrait,
@@ -974,10 +986,7 @@ pub fn portrait_view(
     } else {
         1.0
     };
-    // Source 2 `ScaleFOVByWidthRatio`: authored `PortraitFOV` is horizontal FOV at 4:3 (`4/3`),
-    // so `tan(vfov/2) = tan(fov/2) * 3/4` and horizontal FOV scales Hor+ with `eff_aspect`.
-    let half_vtan = libm::tanf(0.5 * raw_fov.clamp(1.0, 179.0).to_radians()) * (3.0 / 4.0);
-    let hfov_deg = 2.0 * libm::atanf(half_vtan * eff_aspect.max(1e-3)).to_degrees();
+    let hfov_deg = portrait_hfov_deg(raw_fov, eff_aspect);
     let view_projection = portrait_perspective(
         eye,
         basis,
@@ -1072,7 +1081,7 @@ fn attrs_camera_view(
     } else {
         base_basis
     };
-    let hfov_deg = attrs.fov_q6.map_or(base_fov, |q| q as f32 / 64.0);
+    let raw_fov = attrs.fov_q6.map_or(base_fov, |q| q as f32 / 64.0);
     // Horizontal-FOV projection has pixel aspect ratio `aspect / eff_aspect`;
     // square pixels therefore use `eff_aspect == aspect`.
     let eff_aspect = if attrs.square_pixels.unwrap_or(cam_square) {
@@ -1080,6 +1089,7 @@ fn attrs_camera_view(
     } else {
         1.0
     };
+    let hfov_deg = portrait_hfov_deg(raw_fov, eff_aspect);
     let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, near, far);
     let (light_direction, sun, ambient, environment) = match default_portrait {
         Some(p) => {
@@ -1472,16 +1482,31 @@ mod tests {
             "default scene_panel_view must preserve 1:1 square pixels, got {}",
             step_ratio(&scene_default.view_projection)
         );
-        // Verify horizontal FOV exactness: at z = 240 with hfov = 40°, x = 240 * tan(20°) hits NDC x = +1.0.
-        let half_w_world = 240.0 * libm::tanf(20.0_f32.to_radians());
+        // Verify clamped Hor+ horizontal FOV exactness: at z = 240 with authored 4:3 fov = 40°
+        // on a 16:9 panel (`ratio = 16/9 * 3/4 = 4/3`), x = 240 * tan(20°) * 4/3 hits NDC x = +1.0,
+        // while a 1:1 panel (`ratio = 1.0`) keeps raw 40° unzoomed (`portrait_hfov_deg == 40.0`).
+        let ratio = (aspect * SOURCE_PORTRAIT_INV_BASE_ASPECT).max(1.0);
+        let half_w_world = 240.0 * libm::tanf(20.0_f32.to_radians()) * ratio;
         let edge_px = project_px(
             &scene_default.view_projection,
             Vec3::new(half_w_world, 0.0, 0.0),
         );
         assert!(
             (edge_px[0] - panel_w).abs() < 1e-2,
-            "horizontal FOV must map half-width {half_w_world} to right edge {panel_w}, got {}",
+            "clamped Hor+ FOV must map half-width {half_w_world} to right edge {panel_w}, got {}",
             edge_px[0]
+        );
+        assert!(
+            (portrait_hfov_deg(25.0, 1.0) - 25.0).abs() < 1e-4,
+            "1:1 HUD portrait must keep authored FOV unchanged"
+        );
+        assert!(
+            (portrait_hfov_deg(25.0, 4.0 / 3.0) - 25.0).abs() < 1e-4,
+            "4:3 panel must match authored FOV exactly"
+        );
+        assert!(
+            portrait_hfov_deg(25.0, 16.0 / 9.0) > 32.0,
+            "16:9 showcase must widen Hor+ above authored 4:3 FOV"
         );
         let mut attrs_true = attrs_base.clone();
         attrs_true.square_pixels = Some(true);

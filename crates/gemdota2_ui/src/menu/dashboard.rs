@@ -1195,7 +1195,7 @@ impl Dashboard {
             if let Ok(img) = ui.resolve(panel, "HeroImage") {
                 ui.bind_hero_image(img, Some(hero.name.as_str()), hero.portrait.clone())?;
             }
-            let display_lower = ui.locale.get(&hero.name).unwrap_or_default().to_lowercase();
+            let display_lower = super::hero_sort_key(&ui.locale, &hero.name);
             controls.bind(&mut ui, panel, MenuAction::SelectHero(idx as u16), 0)?;
             heroes.push(MountedHero {
                 id: hero.id,

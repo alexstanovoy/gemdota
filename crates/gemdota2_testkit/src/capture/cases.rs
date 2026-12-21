@@ -974,6 +974,51 @@ fn verify_hud_tooltip_mid_fade(cap: &FrameCapture) -> Vec<String> {
     errs
 }
 
+/// Sample average `(r, g, b)` and dark-pixel ratio (`r + g + b < 45`) across the left-center
+/// interior (`x in [10%..65%]`, avoiding the right-side stats overlay) of `#portraitHUD`
+/// between normalized vertical percentages `y0_pct..y1_pct`.
+fn portrait_hud_band_stats(
+    cap: &FrameCapture,
+    rect: [u32; 4],
+    y0_pct: u32,
+    y1_pct: u32,
+) -> (f32, f32, f32, f32) {
+    let vw = cap.image.width as usize;
+    let rw = rect[2].saturating_sub(rect[0]);
+    let rh = rect[3].saturating_sub(rect[1]);
+    let x0 = rect[0] + (rw * 10) / 100;
+    let x1 = (rect[0] + (rw * 65) / 100).min(rect[2]).max(x0 + 1);
+    let y0 = rect[1] + (rh * y0_pct) / 100;
+    let y1 = (rect[1] + (rh * y1_pct) / 100).min(rect[3]).max(y0 + 1);
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut dark = 0u64;
+    let mut count = 0u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let off = (y as usize * vw + x as usize) * 4;
+            let r = u64::from(cap.rgba8[off]);
+            let g = u64::from(cap.rgba8[off + 1]);
+            let b = u64::from(cap.rgba8[off + 2]);
+            sum_r += r;
+            sum_g += g;
+            sum_b += b;
+            if r + g + b < 45 {
+                dark += 1;
+            }
+            count += 1;
+        }
+    }
+    let n = count.max(1) as f32;
+    (
+        sum_r as f32 / n,
+        sum_g as f32 / n,
+        sum_b as f32 / n,
+        dark as f32 / n,
+    )
+}
+
 fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> {
     let mut errs = verify_hero_mid_day_spectator(cap);
     if !cap.ui.offscreen_blur {
@@ -988,6 +1033,16 @@ fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> 
             if non_black == 0 || mean_luma < 8.0 || std_luma < 8.0 {
                 errs.push(format!(
                     "expected non-blank shaded 3D hero portrait inside portraitHUD {rect:?}, got mean_luma={mean_luma:.2} std_luma={std_luma:.2} non_black={non_black}"
+                ));
+            }
+            // Pin unclipped HUD `<DOTAPortrait>` framing (clamped 4:3 Hor+ keeps 1:1 HUD portrait
+            // at authored `PortraitFOV`): Axe's head sits below the bright fiery top headroom band
+            // (`2%..6%` of clipped portrait interior), whereas a 1.32x over-zoom pushes his crimson
+            // forehead into it (~35, ~27 vs ~78, ~61 fixed).
+            let (_avg_r, avg_g, avg_b, _) = portrait_hud_band_stats(cap, rect, 2, 6);
+            if avg_g < 55.0 || avg_b < 45.0 {
+                errs.push(format!(
+                    "Axe HUD portraitHUD top headroom clipped (over-zoomed?): band 2%..6% avg_g={avg_g:.1} avg_b={avg_b:.1} (expected >= 55.0 / >= 45.0)"
                 ));
             }
         } else {
@@ -4715,6 +4770,23 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     }
     if !find_panel(&cap.ui.panels, "minimap").is_some_and(|p| p.visible && p.has_image) {
         errs.push("expected #minimap visible with cooked demo minimap texture".into());
+    }
+    // Pin Shadow Fiend HUD `<DOTAPortrait>` headroom against 1.32x over-zoom regressions:
+    // the upper band (`14%..19%` of clipped portrait interior) preserves warm backdrop headroom
+    // above SF's skull (`avg_r >= 30`, `dark <= 0.35`, vs ~18 / 0.66 when over-zoomed), while SF's
+    // dark head renders cleanly below it in `25%..38%` (`dark >= 0.35`).
+    if let Some(portrait) = find_panel(&cap.ui.panels, "portraitHUD")
+        && let Some(rect) = clipped_panel_px(portrait, cap.meta.viewport)
+    {
+        let (headroom_r, _, _, headroom_dark) = portrait_hud_band_stats(cap, rect, 14, 19);
+        let (_, _, _, head_dark) = portrait_hud_band_stats(cap, rect, 25, 38);
+        if headroom_r < 30.0 || headroom_dark > 0.35 || head_dark < 0.35 {
+            errs.push(format!(
+                "Shadow Fiend HUD portraitHUD framing regression (over-zoomed or empty?): headroom(14..19%) avg_r={headroom_r:.1} dark={headroom_dark:.2} (expected >= 30.0, <= 0.35), head(25..38%) dark={head_dark:.2} (expected >= 0.35)"
+            ));
+        }
+    } else {
+        errs.push("missing visible portraitHUD panel in demo_hero_sf_spawn".into());
     }
     verify_playable_frame_basics(cap, "demo_hero_sf_spawn", &mut errs);
     errs

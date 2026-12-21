@@ -738,7 +738,13 @@ impl Renderer {
         if idx >= self.resident.page_views.len() {
             return Err(Error::Invalid("sprite sheet page"));
         }
-        if rects.is_empty() || self.resident.page_sheets[idx].is_some() {
+        if rects.is_empty()
+            || self
+                .resident
+                .page_sheets
+                .get(idx)
+                .is_some_and(Option::is_some)
+        {
             return Ok(());
         }
         if !rects

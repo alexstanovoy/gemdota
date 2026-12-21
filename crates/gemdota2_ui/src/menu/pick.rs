@@ -286,19 +286,8 @@ pub(crate) fn grid(
             .iter()
             .filter(|hero| hero.attribute == kind)
             .collect();
-        group_heroes.sort_by(|a, b| {
-            let a_name = locale
-                .get(&a.name)
-                .unwrap_or(a.name.as_str())
-                .to_lowercase();
-            let b_name = locale
-                .get(&b.name)
-                .unwrap_or(b.name.as_str())
-                .to_lowercase();
-            a_name
-                .cmp(&b_name)
-                .then_with(|| a.id.get().cmp(&b.id.get()))
-        });
+        group_heroes
+            .sort_by_cached_key(|hero| (super::hero_sort_key(locale, &hero.name), hero.id.get()));
         for hero in group_heroes {
             if !seen.insert(hero.id) {
                 return Err(Error::InvalidBinding("duplicate hero"));

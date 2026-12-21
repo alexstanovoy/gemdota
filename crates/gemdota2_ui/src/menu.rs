@@ -48,6 +48,12 @@ fn keep(node: &mut Xml, children: &[&str]) {
             .is_some_and(|name| children.contains(&name))
     });
 }
+
+/// Canonical localized hero display sort key shared by `DOTAHeroGridNew` attribute columns
+/// and `DOTAHeroPageNewV2` Previous/Next navigation so both resolve identical ordering.
+pub(super) fn hero_sort_key(locale: &crate::Locale, key: &crate::LocKey) -> String {
+    locale.get(key).unwrap_or(key.as_str()).to_lowercase()
+}
 fn remove(node: &mut Xml, children: &[&str]) {
     node.children.retain(|child| {
         !child

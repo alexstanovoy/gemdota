@@ -593,11 +593,12 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     no_loadout_activity_heroes.sort();
     gated_only_loadout_heroes.sort();
 
-    // Real Vulkan `Presenter` product-path framing pins at 1920x1080 against real Dota frames:
-    // - Axe (`golden-ui-v1/03_hero_page_loadout.png`): boots floor ~0.89 (+-1%), body ~770px (+-3%),
+    // Real Vulkan `Presenter` product-path framing pins at 1920x1080 against the real Dota 2
+    // 7.42a (build 7029) client:
+    // - Axe hero page (1920x1080): boots floor ~0.89 (+-1%), body height ~770px (+-3%),
     //   and global alphabetical Prev/Next = `ARC_WARDEN` / `BANE`.
-    // - Shadow Fiend (`overhaul/reference/dota-hero-page-124111.png`): pedestal floor ~0.908,
-    //   hovering tail bottom ~0.86..0.90, and global alphabetical Prev/Next = `SHADOW_DEMON` / `SHADOW_SHAMAN`.
+    // - Shadow Fiend hero page (1920x1080): pedestal floor ~0.908, hovering tail bottom
+    //   ~0.86..0.90, and global alphabetical Prev/Next = `SHADOW_DEMON` / `SHADOW_SHAMAN`.
     let (axe_proj_floor, axe_bottom, axe_height, axe_prev, axe_next) =
         measure_showcase_product_framing_1080p(
             native,

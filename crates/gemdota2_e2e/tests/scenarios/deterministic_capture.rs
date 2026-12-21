@@ -2609,8 +2609,72 @@ fn menu_heroes_grid_and_showcase_captures() {
         let _ = client.prepare_frame(*at).expect("frame after click");
     };
 
-    // 1. Open Heroes grid, verify Carry filter toggle.
+    // 1. Open Heroes grid, verify every attribute column is sorted alphabetically by localized
+    //    hero display name (Strength starts Alchemist, Axe, Bristleback), and check Carry filter.
     click_panel(&mut client, &mut at, &["TopBarHeroes"]);
+    {
+        let ui = client.active_ui().expect("active dashboard UI");
+        let grid = ui.resolve(ui.root(), "HeroGrid").expect("HeroGrid");
+        let locale = ui.locale();
+        let hero_kits = gemdota2_testkit::all_hero_kits();
+        for (cat_id, expected_prefix) in [
+            (
+                "CategoryStrength",
+                &[HeroId::ALCHEMIST, HeroId::AXE, HeroId::BRISTLEBACK][..],
+            ),
+            ("CategoryAgility", &[][..]),
+            ("CategoryIntelligence", &[][..]),
+            ("CategoryAll", &[][..]),
+        ] {
+            let cat = ui.resolve(grid, cat_id).expect(cat_id);
+            let list = ui.resolve(cat, "HeroList").expect("HeroList");
+            let mut cards: Vec<(u32, HeroId, String)> = ui
+                .panels()
+                .iter()
+                .filter(|p| p.parent == Some(list))
+                .filter_map(|p| {
+                    let raw = p
+                        .name
+                        .as_deref()?
+                        .strip_prefix("Card")?
+                        .parse::<u32>()
+                        .ok()?;
+                    let hero = hero_kits.iter().find(|h| u32::from(h.id.0) + 1 == raw)?;
+                    let label = locale
+                        .token(hero.key)
+                        .ok()
+                        .and_then(|tok| locale.get(&tok))
+                        .unwrap_or(hero.key)
+                        .to_lowercase();
+                    Some((p.ordinal, hero.id, label))
+                })
+                .collect();
+            cards.sort_by_key(|(ord, _, _)| *ord);
+            if cards.is_empty() {
+                panic!("{cat_id} HeroList rendered zero hero cards");
+            }
+            for win in cards.windows(2) {
+                if win[0].2 > win[1].2 {
+                    panic!(
+                        "{cat_id} HeroList is not sorted alphabetically: {:?} precedes {:?}",
+                        win[0], win[1]
+                    );
+                }
+            }
+            if !expected_prefix.is_empty() {
+                let actual: Vec<HeroId> = cards
+                    .iter()
+                    .take(expected_prefix.len())
+                    .map(|c| c.1)
+                    .collect();
+                if actual.as_slice() != expected_prefix {
+                    panic!(
+                        "{cat_id} HeroList prefix mismatch: expected {expected_prefix:?}, got {actual:?}"
+                    );
+                }
+            }
+        }
+    }
     click_panel(&mut client, &mut at, &["HeroGrid", "CarryButton"]);
     if !client
         .menu_active_hero_filters()
@@ -2899,7 +2963,8 @@ fn hidpi_4k_menu_and_match_hud_captures() {
 
     // Masked pixel equality against canonical `menu_dashboard_4k` across every TopBar nav tab
     // and all 4 queue cards (proving live GPU atlas resize renders identical 4K text/UI, excluding
-    // only the animated logo particles and replay-count dock subtitle).
+    // only the animated logo particles, the state-dependent `◀ ▶` nav arrows at 100 ms after boot,
+    // and the replay-count dock subtitle).
     let canon_4k = canonical_dashboard_4k.expect("canonical menu_dashboard_4k captured");
     for panel_name in [
         "TopBarHeroes",

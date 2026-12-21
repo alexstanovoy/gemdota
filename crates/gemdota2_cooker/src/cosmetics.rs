@@ -381,7 +381,7 @@ impl Cosmetics {
         hero_scale: gemdota2_assets::Scale,
         install: &Install,
         plan: &mut Plan,
-    ) -> Result<Option<LoadoutPortrait>> {
+    ) -> Result<LoadoutPortrait> {
         let table = &self.loadout_portraits;
         let own = table.entries.get(&hero_key.to_ascii_lowercase());
         let fallback = table.default_entry.as_ref();
@@ -425,18 +425,28 @@ impl Cosmetics {
             .and_then(|e| e.hide_particles)
             .or_else(|| fallback.and_then(|e| e.hide_particles))
             .unwrap_or(false);
-        // Pedestal is strictly per-hero: hovering heroes omit `PortraitBackgroundModel` intentionally.
-        let background_model = match own.and_then(|e| e.background_model.as_deref()) {
-            Some(path) if !path.is_empty() && install.contains(&super::install::compiled(path)) => {
+        // Pedestal is strictly per-hero: hovering heroes omit `PortraitBackgroundModel` intentionally,
+        // while a non-empty referenced pedestal model missing from the install is a cook error.
+        let background_model = match own
+            .and_then(|e| e.background_model.as_deref())
+            .filter(|p| !p.is_empty())
+        {
+            Some(path) => {
+                if !install.contains(&super::install::compiled(path)) {
+                    return Err(Error::Import {
+                        path: format!("{LOADOUT_PORTRAITS_PATH}:{hero_key}:{path}"),
+                        source: Box::new(Error::Invalid("missing PortraitBackgroundModel")),
+                    });
+                }
                 Some(plan.static_model(path, Class::World)?)
             }
-            _ => None,
+            None => None,
         };
         let hero_rotation = own
             .and_then(|e| e.hero_rotation)
             .or_else(|| fallback.and_then(|e| e.hero_rotation))
             .ok_or_else(|| missing("PortraitHeroRotation"))?;
-        Ok(Some(LoadoutPortrait {
+        Ok(LoadoutPortrait {
             portrait: Portrait {
                 position,
                 angles,
@@ -466,7 +476,7 @@ impl Cosmetics {
             background_model,
             hero_rotation,
             hero_scale,
-        }))
+        })
     }
 
     fn portrait_for(&self, model: &str, plan: &mut Plan) -> Result<Option<Portrait>> {
@@ -828,20 +838,29 @@ mod tests {
 
     #[test]
     fn parse_full_body_loadout_table_rejects_malformed_or_missing_root() {
-        for (label, bytes) in [
-            ("non-UTF-8", &[0xff, 0xfe, 0xfd][..]),
-            ("missing root", b"\"OtherRoot\" { \"a\" \"1\" }"),
+        for (label, bytes, expected_reason) in [
+            (
+                "non-UTF-8",
+                &[0xff, 0xfe, 0xfd][..],
+                "loadout portraits UTF-8",
+            ),
+            (
+                "missing root",
+                b"\"OtherRoot\" { \"a\" \"1\" }",
+                "DOTAFullBodyLoadoutPortraitInfo root",
+            ),
             (
                 "empty table",
                 b"\"DOTAFullBodyLoadoutPortraitInfo\" { \"DefaultActivity\" \"ACT_DOTA_LOADOUT\" }",
+                "empty DOTAFullBodyLoadoutPortraitInfo table",
             ),
         ] {
             let err = parse_full_body_loadout_table(bytes)
                 .expect_err(&format!("{label} must fail cleanly"));
             let msg = err.to_string();
             assert!(
-                msg.contains(LOADOUT_PORTRAITS_PATH),
-                "{label} error must name {LOADOUT_PORTRAITS_PATH}, got: {msg}"
+                msg.contains(LOADOUT_PORTRAITS_PATH) && msg.contains(expected_reason),
+                "{label} error must name {LOADOUT_PORTRAITS_PATH} and reason {expected_reason:?}, got: {msg}"
             );
         }
     }

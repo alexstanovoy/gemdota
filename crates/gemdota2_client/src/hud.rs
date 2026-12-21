@@ -26,8 +26,8 @@ pub const GLYPH_ATLAS_MAX_SIDE: u32 = 4096;
 pub const DEFAULT_OVERLAY_CAPACITY: u32 = 4096;
 
 /// Select the base shelf-packed R8 glyph atlas side length for a physical viewport.
-/// 720p/1080p stay at `512×512` (256 KiB); HiDPI viewports above 1080p start at
-/// `1024×1024` (1 MiB, ample headroom for 4K HUD/Menu ~64–84 rows) and grow
+/// 720p/1080p stay at `512×512` (256 KiB; measured 72–80 rows at 1080p); HiDPI viewports
+/// above 1080p start at `1024×1024` (1 MiB; measured 122–137 rows at 4K) and grow
 /// dynamically up to `GLYPH_ATLAS_MAX_SIDE` on `PanoramaError::GlyphAtlasFull`.
 #[must_use]
 pub const fn glyph_atlas_side_for_viewport(viewport: [u32; 2]) -> u32 {

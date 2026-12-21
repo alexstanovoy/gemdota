@@ -99,7 +99,7 @@ fn build_resource(blocks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
 /// Build a compact synthetic VMDL resource with `clip_count` clips that share one tiny
 /// compressed segment (`CCompressedAnimVector3`) repeated via frameblocks so each clip
 /// expands to ~30.52 MiB (`<= 32 MiB` per-clip cap) while 9 clips exceed the `256 MiB`
-/// aggregate decoded-clip budget (`R3-5`).
+/// aggregate decoded-clip budget.
 #[must_use]
 pub fn synthetic_multi_clip_vmdl(clip_count: usize) -> Vec<u8> {
     const BONES: usize = 100;
