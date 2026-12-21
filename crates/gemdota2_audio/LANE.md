@@ -192,7 +192,7 @@ The six batches added 136 roles for 101 keys, covering 82 more ability IDs
 and 20 more item IDs. Essence Distiller occurs in both spaces. All 129 distinct
 events resolve as installed programs. Seven focused install tests passed,
 plus strict Clippy on the changed test and coverage example. Reproduce with
-`cargo test --release --features deterministic-render --test high_use -- --ignored --test-threads=1`.
+`cargo test --release --features cook,deterministic-render --test audio high_use -- --ignored`.
 
 1. Placement, stance and high-use activations. Ward Dispenser had 1,562 uses
    but only 351 observer and 589 sentry starts with matching casters. Bind

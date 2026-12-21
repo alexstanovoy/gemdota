@@ -43,7 +43,7 @@ The measured step includes binding, presentation and retained draw-list refresh.
 
 ## Glyph coverage
 
-The shaper preserves advances from each font. `Glyph::ink` and `Label::ink` give OpenType bounds relative to the content box. `Panel::text_box()` adds the content origin. Apply the panel transform and clip chain afterward. Rasterize a glyph on an atlas miss via `Fonts::rasterize(glyph.raster_key(viewport)?)`. Scope keys to the font set. Masks are tight R8, top row first, integer bearing relative to the baseline. Spaces have advance with no mask. `tests/raster.rs` checks the exact TrueType stem and CFF/TrueType counters against the install.
+The shaper preserves advances from each font. `Glyph::ink` and `Label::ink` give OpenType bounds relative to the content box. `Panel::text_box()` adds the content origin. Apply the panel transform and clip chain afterward. Rasterize a glyph on an atlas miss via `Fonts::rasterize(glyph.raster_key(viewport)?)`. Scope keys to the font set. Masks are tight R8, top row first, integer bearing relative to the baseline. Spaces have advance with no mask. `tests/ui/raster.rs` checks the exact TrueType stem and CFF/TrueType counters against the install.
 
 `UiFontPackage::parse` reads all six installed v1 packages (nine encrypted members) and rejects truncated frames. `register` needs a host decoder returning a clear CUIFontFilePB per member. It validates all members before publishing any face. The install test covers the envelope and an injected OpenType payload. The encrypted glyphs remain unverified. No package key or font contents are included.
 
