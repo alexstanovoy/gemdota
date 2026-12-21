@@ -101,14 +101,45 @@ opt-level = 3
 debug-assertions = false
 overflow-checks = false
 
+# Simulation and static-table crates dominate test-release compile critical paths
+# on native and wasm32 at opt-level = 3 while 30 Hz gameplay ticks stay fast at opt-level = 1.
+[profile.test-release.package.dotaoss_world]
+opt-level = 1
+debug-assertions = false
+overflow-checks = false
+
+[profile.test-release.package.dotaoss_core]
+opt-level = 1
+debug-assertions = false
+overflow-checks = false
+
+[profile.test-release.package.dotaoss_server]
+opt-level = 1
+debug-assertions = false
+overflow-checks = false
+
 [profile.release]
 opt-level = "s"
 overflow-checks = true
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = "symbols"
 
+[profile.release-dist]
+inherits = "release"
+lto = true
+codegen-units = 1
+
 [profile.release.package.gemdota2_render]
+opt-level = 3
+
+[profile.release.package.gemdota2_ui]
+opt-level = 3
+
+[profile.release.package.gemdota2_client]
+opt-level = 3
+
+[profile.release.package.gemdota2_present]
 opt-level = 3
 
 [profile.release.package.gemdota2_particles]

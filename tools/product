@@ -8,5 +8,5 @@ case ${1:-} in
 esac
 [[ $# == 1 ]] || { echo "unexpected product options" >&2; exit 2; }
 python3 tools/gates.py
-export CARGO_BUILD_JOBS=4 HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-10G} HEAVY_VRAM_EST=0
+export HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-10G} HEAVY_VRAM_EST=0
 exec "${HEAVY:?source the unit environment first}" cargo rustc --release --locked "${args[@]}" -- --cfg gemdota_product

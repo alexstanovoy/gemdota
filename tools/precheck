@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} != --inside ]]; then
-    export CARGO_BUILD_JOBS=4 HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-10G} HEAVY_VRAM_EST=${HEAVY_VRAM_EST:-1G}
+    export HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-10G} HEAVY_VRAM_EST=${HEAVY_VRAM_EST:-1G}
     exec "${HEAVY:?source the unit environment first}" "$PWD/tools/precheck" --inside
 fi
 python3 -B tools/test_gates.py
@@ -17,4 +17,4 @@ cargo build --locked --profile test-release -p gemdota2_web --target wasm32-unkn
 # Run install and device checks serially. Performance probes are separate.
 cargo test --no-fail-fast --locked --workspace --all-features --profile test-release --quiet -- \
     --include-ignored --skip cost_of_projected_fight_and_full_vmix_at_240_hz --test-threads=1
-cargo check --locked -p gemdota2_web --target wasm32-unknown-unknown --quiet
+cargo check --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown --quiet
