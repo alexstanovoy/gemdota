@@ -442,7 +442,7 @@ fn compute_pixel_metrics(left: &FrameCapture, right: &FrameCapture) -> PixelMetr
     let mut equal_pixels = 0usize;
     let mut max_channel_diff = 0_u8;
     let mut sum_abs_diff = 0_u64;
-    let mut delta_es = Vec::with_capacity(total_pixels);
+    let mut nonzero_des = Vec::new();
     let mut delta_e_sum = 0.0_f64;
 
     for (a, b) in left
@@ -458,26 +458,30 @@ fn compute_pixel_metrics(left: &FrameCapture, right: &FrameCapture) -> PixelMetr
         let da = a[3].abs_diff(b[3]);
         if dr == 0 && dg == 0 && db == 0 && da == 0 {
             equal_pixels += 1;
-            delta_es.push(0.0_f32);
             continue;
         }
         max_channel_diff = max_channel_diff.max(dr).max(dg).max(db).max(da);
         sum_abs_diff += u64::from(dr) + u64::from(dg) + u64::from(db) + u64::from(da);
-        let de = if dr == 0 && dg == 0 && db == 0 {
-            0.0
-        } else {
-            delta_e2000(
+        if dr != 0 || dg != 0 || db != 0 {
+            let de = delta_e2000(
                 srgb_to_lab([a[0], a[1], a[2]]),
                 srgb_to_lab([b[0], b[1], b[2]]),
-            )
-        };
-        delta_e_sum += de;
-        delta_es.push(de as f32);
+            );
+            delta_e_sum += de;
+            if de > 0.0 {
+                nonzero_des.push(de as f32);
+            }
+        }
     }
 
-    delta_es.sort_unstable_by(|x, y| x.total_cmp(y));
     let p95_idx = ((total_pixels - 1) * 95) / 100;
-    let delta_e2000_p95 = f64::from(delta_es[p95_idx]);
+    let zero_count = total_pixels - nonzero_des.len();
+    let delta_e2000_p95 = if p95_idx < zero_count {
+        0.0
+    } else {
+        nonzero_des.sort_unstable_by(|x, y| x.total_cmp(y));
+        f64::from(nonzero_des[p95_idx - zero_count])
+    };
     let delta_e2000_mean = delta_e_sum / total_pixels as f64;
     let mean_abs_diff = sum_abs_diff as f64 / (total_pixels as f64 * 4.0);
     let ssim = compute_ssim(&left.rgba8, &right.rgba8, w, h);
@@ -667,27 +671,59 @@ fn blur_separable(
     kernel: &[f64; 11],
     tmp: &mut [f64],
 ) -> Vec<f64> {
-    let r = 5_isize;
+    let r = 5usize;
+    let r_i = r as isize;
     for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
+        let src_row = &src[y * w..(y + 1) * w];
+        let tmp_row = &mut tmp[y * w..(y + 1) * w];
+        let left_end = r.min(w);
+        for (x, slot) in tmp_row.iter_mut().enumerate().take(left_end) {
             let mut acc = 0.0;
             for (ki, &weight) in kernel.iter().enumerate() {
-                let sx = (x as isize + ki as isize - r).clamp(0, w as isize - 1) as usize;
-                acc += src[row + sx] * weight;
+                let sx = (x as isize + ki as isize - r_i).clamp(0, w as isize - 1) as usize;
+                acc += src_row[sx] * weight;
             }
-            tmp[row + x] = acc;
+            *slot = acc;
+        }
+        if w > 2 * r {
+            for (offset, slot) in tmp_row[r..(w - r)].iter_mut().enumerate() {
+                let win = &src_row[offset..offset + 11];
+                let mut acc = 0.0;
+                for (&v, &weight) in win.iter().zip(kernel.iter()) {
+                    acc += v * weight;
+                }
+                *slot = acc;
+            }
+            for (offset, slot) in tmp_row[(w - r)..w].iter_mut().enumerate() {
+                let x = (w - r) + offset;
+                let mut acc = 0.0;
+                for (ki, &weight) in kernel.iter().enumerate() {
+                    let sx = (x as isize + ki as isize - r_i).clamp(0, w as isize - 1) as usize;
+                    acc += src_row[sx] * weight;
+                }
+                *slot = acc;
+            }
+        } else {
+            for (offset, slot) in tmp_row[left_end..w].iter_mut().enumerate() {
+                let x = left_end + offset;
+                let mut acc = 0.0;
+                for (ki, &weight) in kernel.iter().enumerate() {
+                    let sx = (x as isize + ki as isize - r_i).clamp(0, w as isize - 1) as usize;
+                    acc += src_row[sx] * weight;
+                }
+                *slot = acc;
+            }
         }
     }
     let mut out = vec![0.0_f64; w * h];
     for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0;
-            for (ki, &weight) in kernel.iter().enumerate() {
-                let sy = (y as isize + ki as isize - r).clamp(0, h as isize - 1) as usize;
-                acc += tmp[sy * w + x] * weight;
+        let out_row = &mut out[y * w..(y + 1) * w];
+        for (ki, &weight) in kernel.iter().enumerate() {
+            let sy = (y as isize + ki as isize - r_i).clamp(0, h as isize - 1) as usize;
+            let src_row = &tmp[sy * w..(sy + 1) * w];
+            for (dst, &v) in out_row.iter_mut().zip(src_row.iter()) {
+                *dst += v * weight;
             }
-            out[y * w + x] = acc;
         }
     }
     out

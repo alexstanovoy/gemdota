@@ -130,7 +130,7 @@ try {
     await init();
     const runner = await WebCaptureRunner.init();
     await fetch("/adapter", { method: "POST", body: runner.adapter_info() });
-    const workerCount = Math.min(4, Math.max(1, navigator.hardwareConcurrency || 4));
+    const workerCount = Math.min(8, Math.max(1, navigator.hardwareConcurrency || 4));
     const workers = Array.from(
         { length: workerCount },
         () => new Worker("/pack_worker.js", { type: "module" }),
@@ -1148,6 +1148,8 @@ fn resolve_web_pkg() -> Result<PathBuf, CaptureError> {
         verify_pkg_dir(&dir)?;
         return Ok(dir);
     }
+    static BINDGEN_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = BINDGEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let target_dir = env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -1954,38 +1956,100 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
         replay_bytes: &[],
     };
 
-    // Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
-    let case_404 = run_one_end_user_case(
-        &ctx,
-        EndUserFaultMode::Menu404,
-        "?pack=/pack",
-        Duration::from_secs(20),
-        |evs, _, _| {
-            evs.iter()
-                .any(|(vis, txt)| *vis && txt.contains("Asset load error"))
-        },
-    )?;
+    // Run the 4 isolated headless Chromium end-user boot failure/recovery cases concurrently
+    // (each owns its own ephemeral TCP port, profile directory, and browser process).
+    let (case_404, case_503, (case_worker, observed_fatal), case_xorig) =
+        std::thread::scope(|scope| {
+            let h_404 = scope.spawn(|| {
+                // Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
+                run_one_end_user_case(
+                    &ctx,
+                    EndUserFaultMode::Menu404,
+                    "?pack=/pack",
+                    Duration::from_secs(20),
+                    |evs, _, _| {
+                        evs.iter()
+                            .any(|(vis, txt)| *vis && txt.contains("Asset load error"))
+                    },
+                )
+            });
+            let h_503 = scope.spawn(|| {
+                // Case 2 (N-P0-1): Cold boot with HTTP 503 exhaustion (9 hits) + 1st backoff retry fail (10..=12)
+                // MUST surface error notice, then recover cleanly on hit 13 and hide `#notice`!
+                run_one_end_user_case(
+                    &ctx,
+                    EndUserFaultMode::Menu503ExhaustThenRecover,
+                    "?pack=/pack",
+                    Duration::from_secs(30),
+                    |evs, _, _| {
+                        let saw_err_idx = evs
+                            .iter()
+                            .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
+                        saw_err_idx.is_some_and(|idx| evs[idx + 1..].iter().any(|(vis, _)| !*vis))
+                    },
+                )
+            });
+            let h_worker = scope.spawn(|| {
+                // Case 3 (N-P1-1): Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
+                // and surface visible fatal error in `#notice` (zero unbounded respawn storm!).
+                let mut observed_fatal: Option<(u64, u64)> = None;
+                let res = run_one_end_user_case(
+                    &ctx,
+                    EndUserFaultMode::BrokenWorker404,
+                    "?pack=/pack",
+                    Duration::from_secs(20),
+                    |evs, st, now_ms| {
+                        let has_fatal = evs
+                            .iter()
+                            .any(|(vis, txt)| *vis && txt.contains("3 consecutive failures"));
+                        if has_fatal {
+                            let (fatal_ms, _) = *observed_fatal.get_or_insert_with(|| {
+                                (now_ms, st.worker_404_hits.load(Ordering::Relaxed))
+                            });
+                            // Wait >= 500ms of true wall-clock time after the fatal notice to prove zero further spawns.
+                            now_ms.saturating_sub(fatal_ms) >= 550
+                        } else {
+                            false
+                        }
+                    },
+                )?;
+                Ok::<_, CaptureError>((res, observed_fatal))
+            });
+            let h_xorig = scope.spawn(|| {
+                // Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
+                run_one_end_user_case(
+                    &ctx,
+                    EndUserFaultMode::CrossOriginReject,
+                    "?pack=https://evil.example/pack",
+                    Duration::from_secs(15),
+                    |evs, _, _| {
+                        evs.iter()
+                            .any(|(vis, txt)| *vis && txt.contains("cross-origin"))
+                    },
+                )
+            });
+            Ok::<_, CaptureError>((
+                h_404
+                    .join()
+                    .map_err(|_| CaptureError::Web("end-user 404 thread panicked".into()))??,
+                h_503
+                    .join()
+                    .map_err(|_| CaptureError::Web("end-user 503 thread panicked".into()))??,
+                h_worker
+                    .join()
+                    .map_err(|_| CaptureError::Web("end-user worker thread panicked".into()))??,
+                h_xorig
+                    .join()
+                    .map_err(|_| CaptureError::Web("end-user xorig thread panicked".into()))??,
+            ))
+        })?;
+
     let cold_boot_404_notice = case_404
         .events
         .iter()
         .rev()
         .find(|(vis, txt)| *vis && txt.contains("Asset load error"))
         .map(|(_, txt)| txt.clone());
-
-    // Case 2 (N-P0-1): Cold boot with HTTP 503 exhaustion (9 hits) + 1st backoff retry fail (10..=12)
-    // MUST surface error notice, then recover cleanly on hit 13 and hide `#notice`!
-    let case_503 = run_one_end_user_case(
-        &ctx,
-        EndUserFaultMode::Menu503ExhaustThenRecover,
-        "?pack=/pack",
-        Duration::from_secs(30),
-        |evs, _, _| {
-            let saw_err_idx = evs
-                .iter()
-                .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
-            saw_err_idx.is_some_and(|idx| evs[idx + 1..].iter().any(|(vis, _)| !*vis))
-        },
-    )?;
     let err_pos = case_503
         .events
         .iter()
@@ -1994,29 +2058,6 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
     let cold_boot_503_recovered_hidden =
         err_pos.is_some_and(|idx| case_503.events[idx + 1..].iter().any(|(vis, _)| !*vis));
     let cold_boot_503_hits = case_503.menu_503_hits;
-
-    // Case 3 (N-P1-1): Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
-    // and surface visible fatal error in `#notice` (zero unbounded respawn storm!).
-    let mut observed_fatal: Option<(u64, u64)> = None;
-    let case_worker = run_one_end_user_case(
-        &ctx,
-        EndUserFaultMode::BrokenWorker404,
-        "?pack=/pack",
-        Duration::from_secs(20),
-        |evs, st, now_ms| {
-            let has_fatal = evs
-                .iter()
-                .any(|(vis, txt)| *vis && txt.contains("3 consecutive failures"));
-            if has_fatal {
-                let (fatal_ms, _) = *observed_fatal
-                    .get_or_insert_with(|| (now_ms, st.worker_404_hits.load(Ordering::Relaxed)));
-                // Wait >= 500ms of true wall-clock time after the fatal notice to prove zero further spawns.
-                now_ms.saturating_sub(fatal_ms) >= 550
-            } else {
-                false
-            }
-        },
-    )?;
     let broken_worker_hits = case_worker.worker_hits;
     let broken_worker_notice = case_worker
         .events
@@ -2026,18 +2067,6 @@ pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootRep
         .map(|(_, txt)| txt.clone());
     let broken_worker_hits_stable_after_pause =
         observed_fatal.is_some_and(|(_, at_fatal)| broken_worker_hits == at_fatal);
-
-    // Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
-    let case_xorig = run_one_end_user_case(
-        &ctx,
-        EndUserFaultMode::CrossOriginReject,
-        "?pack=https://evil.example/pack",
-        Duration::from_secs(15),
-        |evs, _, _| {
-            evs.iter()
-                .any(|(vis, txt)| *vis && txt.contains("cross-origin"))
-        },
-    )?;
     let cross_origin_notice = case_xorig
         .events
         .iter()

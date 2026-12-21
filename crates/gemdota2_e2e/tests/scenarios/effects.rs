@@ -139,19 +139,20 @@ fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating
 
 #[test]
 fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
-    let _gpu = super::gpu_permit();
     use dotaoss_proto::{HeroId, UnitKind};
     use gemdota2_client::{Client, effects::EffectStage};
     use gemdota2_engine::api::{Duration, TerrainGrid};
     use gemdota2_feed::Match;
-    use gemdota2_testkit::{Server, capture::native::mount_pack_any};
+    use gemdota2_testkit::Server;
     use std::collections::BTreeSet;
 
     let native = super::deterministic_capture::native_harness();
     let fx = super::deterministic_capture::fixture(native);
     let now = Clock::new(Manual::default()).now().unwrap();
     let mut client = Client::new(Match::network(), now, [640, 360]);
-    mount_pack_any(&mut client, now, &fx.pack_dir).expect("mount cached pack");
+    native
+        .mount_pack_cached(&mut client, now, &fx.pack_dir)
+        .expect("mount cached pack");
 
     let mut stage = EffectStage::default();
     let mut textures = BTreeSet::new();

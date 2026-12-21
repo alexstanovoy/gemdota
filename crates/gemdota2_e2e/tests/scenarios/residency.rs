@@ -128,11 +128,8 @@ fn lcg_shuffle(mut indices: Vec<usize>, mut state: u64) -> Vec<usize> {
 
 #[test]
 fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
-    let _gpu = super::gpu_permit();
-    let ctx = pollster::block_on(gpu::request_headless(Some("residency-perm"), true))
-        .expect("headless GPU");
-    let tier = ctx.tier.expect("compression tier");
-    let fix = residency_fixture(tier);
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
     let cache = Cache::new(&fix.pack_dir);
     let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
@@ -144,6 +141,7 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
     let shuffled: Vec<usize> = lcg_shuffle((0..shard_count).collect(), 0x5EED_C101_0001_u64);
     let perms = [forward, reverse, shuffled];
 
+    let _gpu = super::gpu_permit();
     let mut digests = Vec::with_capacity(3);
     let mut colors = Vec::with_capacity(3);
     let mut depths = Vec::with_capacity(3);
@@ -159,19 +157,13 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
         .expect("open recording");
         let mut presenter = Presenter::new(session, at(0), VIEWPORT);
         presenter
-            .attach_gpu(
-                ctx.device.clone(),
-                ctx.queue.clone(),
-                FORMAT,
-                VIEWPORT,
-                Batching::Indirect,
-            )
+            .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
             .expect("attach GPU");
         let epoch = presenter
             .mount_pack(at(0), Arc::clone(&pack))
             .expect("mount pack");
         let reqs: Vec<_> = pack.requests(epoch).collect();
-        let target = create_readback_target(&ctx.device, VIEWPORT);
+        let target = create_readback_target(native.device(), VIEWPORT);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
         presenter
@@ -237,14 +229,15 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
 
 #[test]
 fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
-    let _gpu = super::gpu_permit();
-    let ctx1 = pollster::block_on(gpu::request_headless(Some("residency-dev1"), true))
-        .expect("headless GPU 1");
-    let tier = ctx1.tier.expect("compression tier");
-    let fix = residency_fixture(tier);
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
     let cache = Cache::new(&fix.pack_dir);
     let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
+
+    let _gpu = super::gpu_permit();
+    let ctx1 = pollster::block_on(gpu::request_headless(Some("residency-dev1"), true))
+        .expect("headless GPU 1");
 
     let session = Match::recording(
         fix.replay_bytes.clone(),
@@ -329,11 +322,8 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
 
 #[test]
 fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
-    let _gpu = super::gpu_permit();
-    let ctx = pollster::block_on(gpu::request_headless(Some("residency-demand"), true))
-        .expect("headless GPU");
-    let tier = ctx.tier.expect("compression tier");
-    let fix = residency_fixture(tier);
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
     let cache = Cache::new(&fix.pack_dir);
     let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
@@ -351,6 +341,7 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     let menu_census = menu_presenter.pack_census().expect("menu census");
 
     // 2. Match session loads full map + active heroes on demand, with zero bucket drops on maps/dota.vpk.
+    let _gpu = super::gpu_permit();
     let session = Match::recording(
         fix.replay_bytes.clone(),
         at(0),
@@ -366,13 +357,7 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     })
     .expect("initial match shards");
     match_presenter
-        .attach_gpu(
-            ctx.device.clone(),
-            ctx.queue.clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     match_presenter
         .input(
@@ -381,7 +366,7 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
         )
         .expect("seek");
 
-    let target = create_readback_target(&ctx.device, VIEWPORT);
+    let target = create_readback_target(native.device(), VIEWPORT);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     match_presenter
         .present(at(2_000_000), &view)
@@ -422,14 +407,9 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
 
 #[test]
 fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_movement() {
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
     let _gpu = super::gpu_permit();
-    let ctx = pollster::block_on(gpu::request_headless(Some("residency-portrait"), true))
-        .expect("headless GPU");
-    let tier = ctx.tier.expect("compression tier");
-    let fix = residency_fixture(tier);
-    let cache = Cache::new(&fix.pack_dir);
-    let pack = cache.open_current().expect("open pack");
-    let pack = Arc::new(pack);
 
     let run_at_tick = |tick: u32| {
         let session = Match::recording(
@@ -439,17 +419,12 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
         )
         .expect("open recording");
         let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+        native
+            .mount_pack_cached(presenter.client_mut(), at(0), &fix.pack_dir)
+            .expect("mount cached pack");
+        presenter.hydrate_pack(at(0));
         presenter
-            .feed_all_shards(at(0), Arc::clone(&pack), |p, req| cache.load(p, req))
-            .expect("feed shards");
-        presenter
-            .attach_gpu(
-                ctx.device.clone(),
-                ctx.queue.clone(),
-                FORMAT,
-                VIEWPORT,
-                Batching::Indirect,
-            )
+            .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
             .expect("attach GPU");
         presenter
             .input(
@@ -459,7 +434,7 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
             .expect("seek");
         let t = at(10_000_000);
         presenter.center_on_hero(t);
-        let target = create_readback_target(&ctx.device, VIEWPORT);
+        let target = create_readback_target(native.device(), VIEWPORT);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         presenter.present(t, &view).expect("present");
         let prepared = presenter
@@ -561,14 +536,9 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
 
 #[test]
 fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
     let _gpu = super::gpu_permit();
-    let ctx = pollster::block_on(gpu::request_headless(Some("residency-exhaust"), true))
-        .expect("headless GPU");
-    let tier = ctx.tier.expect("compression tier");
-    let fix = residency_fixture(tier);
-    let cache = Cache::new(&fix.pack_dir);
-    let pack = cache.open_current().expect("open pack");
-    let pack = Arc::new(pack);
 
     let session = Match::recording(
         fix.replay_bytes.clone(),
@@ -579,17 +549,12 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
     let mut presenter = Presenter::new(session, at(0), VIEWPORT);
     // Tight GPU budget: fits viewport targets + offscreen atlases + HUD overlay, overflows full 3D world.
     presenter.set_gpu_max_bytes(160 << 20);
+    native
+        .mount_pack_cached(presenter.client_mut(), at(0), &fix.pack_dir)
+        .expect("mount cached pack");
+    presenter.hydrate_pack(at(0));
     presenter
-        .feed_all_shards(at(0), Arc::clone(&pack), |p, req| cache.load(p, req))
-        .expect("feed shards");
-    presenter
-        .attach_gpu(
-            ctx.device.clone(),
-            ctx.queue.clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     presenter
         .input(
@@ -598,7 +563,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
         )
         .expect("seek");
 
-    let target = create_readback_target(&ctx.device, VIEWPORT);
+    let target = create_readback_target(native.device(), VIEWPORT);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let f1 = presenter
         .present(at(10_000_000), &view)
@@ -639,15 +604,13 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
 
 #[test]
 fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
-    let _gpu = super::gpu_permit();
-    let ctx = pollster::block_on(gpu::request_headless(Some("residency-ui-fx-10m"), true))
-        .expect("headless GPU");
-    let tier = ctx.tier.expect("compression tier");
-    let fix = residency_fixture(tier);
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
     let cache = Cache::new(&fix.pack_dir);
     let pack = cache.open_current().expect("open pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -657,15 +620,9 @@ fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
     })
     .expect("feed dashboard shards");
     presenter
-        .attach_gpu(
-            ctx.device.clone(),
-            ctx.queue.clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
-    let target = create_readback_target(&ctx.device, VIEWPORT);
+    let target = create_readback_target(native.device(), VIEWPORT);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut live_counts = Vec::new();
@@ -703,8 +660,7 @@ fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
 #[test]
 fn text_gradient_spans_full_label_box_across_varying_glyph_heights() {
     let _gpu = super::gpu_permit();
-    let ctx = pollster::block_on(gpu::request_headless(Some("residency-text-grad"), true))
-        .expect("headless GPU");
+    let native = super::deterministic_capture::native_harness();
     let size = [128_u32, 64_u32];
     let config = Config {
         size,
@@ -763,7 +719,8 @@ fn text_gradient_spans_full_label_box_across_varying_glyph_heights() {
             capacity: 16,
         }),
     };
-    let mut renderer = Renderer::new(&ctx.device, &ctx.queue, config, &scene).expect("renderer");
+    let mut renderer =
+        Renderer::new(native.device(), native.queue(), config, &scene).expect("renderer");
 
     // Vertical red-to-blue gradient across the label box.
     let grad = Gradient {
@@ -834,7 +791,7 @@ fn text_gradient_spans_full_label_box_across_varying_glyph_heights() {
         })
         .expect("apply overlay batch");
 
-    let target = create_readback_target(&ctx.device, size);
+    let target = create_readback_target(native.device(), size);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let identity = [
         [1.0, 0.0, 0.0, 0.0],

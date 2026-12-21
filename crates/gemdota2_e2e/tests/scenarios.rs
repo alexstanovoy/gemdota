@@ -119,15 +119,16 @@ mod scenarios {
     /// scenarios run freely across all host cores.
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn gpu_permit() -> Permit {
-        static GPU_SEM: Semaphore = Semaphore::new(2);
+        static GPU_SEM: Semaphore = Semaphore::new(4);
         GPU_SEM.acquire()
     }
 
-    /// Cap concurrent headless Chromium WebGPU E2E tests to 1 to prevent Dawn/GPU
-    /// contention while native Vulkan and pure-CPU tests overlap cleanly.
+    /// Cap concurrent headless Chromium WebGPU E2E tests to 2 (each with an isolated
+    /// temp profile dir and ephemeral localhost server) so the long parity suite never
+    /// serializes behind or blocks the 4 shorter end-user Web checks.
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn web_permit() -> Permit {
-        static WEB_SEM: Semaphore = Semaphore::new(1);
+        static WEB_SEM: Semaphore = Semaphore::new(2);
         WEB_SEM.acquire()
     }
 

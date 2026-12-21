@@ -11,7 +11,7 @@ use gemdota2_present::{HostEvent, Modifiers, Presenter};
 use gemdota2_render::Batching;
 use gemdota2_testkit::{
     Expected, Manual, RawWire, Server,
-    capture::{NativeHarness, cases, native::mount_pack_any, render_and_readback, save_png},
+    capture::{NativeHarness, cases, render_and_readback, save_png},
     expect,
 };
 use gemdota2_ui::{Pointer, Ui};
@@ -69,6 +69,7 @@ fn pump_until(
 
 struct LiveRig {
     native: &'static NativeHarness,
+    _gpu: super::Permit,
     presenter: Presenter,
     link: RawWire,
     dire: gemdota2_client::Client,
@@ -80,20 +81,17 @@ impl LiveRig {
     fn start(server: &Server) -> Self {
         let native = native_harness();
         let fx = fixture(native);
+        let _gpu = super::gpu_permit();
         let viewport = cases::DEFAULT_VIEWPORT;
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let mut clock = Clock::new(Manual::default());
         let t0 = clock.now().unwrap();
         let mut presenter = Presenter::new(Match::network(), t0, viewport);
-        mount_pack_any(presenter.client_mut(), t0, &fx.pack_dir).expect("mount pack");
+        native
+            .mount_pack_cached(presenter.client_mut(), t0, &fx.pack_dir)
+            .expect("mount pack");
         presenter
-            .attach_gpu(
-                native.device().clone(),
-                native.queue().clone(),
-                format,
-                viewport,
-                Batching::Indirect,
-            )
+            .attach_render_device(native.render_device(), format, viewport, Batching::Indirect)
             .expect("attach headless GPU");
         let mut link = server.connect_wire();
         presenter
@@ -163,6 +161,7 @@ impl LiveRig {
         presenter.client_mut().hydrate_pack(clock.now().unwrap());
         Self {
             native,
+            _gpu,
             presenter,
             link,
             dire,

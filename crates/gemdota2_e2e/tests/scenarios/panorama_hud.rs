@@ -9,7 +9,7 @@ use gemdota2_engine::api::{
     PointerInput, Tick,
 };
 use gemdota2_feed::Match;
-use gemdota2_present::{Presenter, feed_all_shards, gpu};
+use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
 use gemdota2_testkit::{
     Client, Expected, Manual, Server,
@@ -17,7 +17,7 @@ use gemdota2_testkit::{
     expect,
 };
 use gemdota2_ui::{PanelId, Pointer, Ui, draw::Source as DrawSource};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 fn at(nanos: u64) -> Instant {
     Clock::new(Manual { nanos }).now().unwrap()
@@ -54,13 +54,6 @@ fn tooltip_quad_count(ui: &Ui, window_name: &str) -> usize {
         .iter()
         .filter(|q| descendants.contains(&q.panel))
         .count()
-}
-
-fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
-    let ctx = pollster::block_on(gpu::request_headless(Some("e2e-panorama-hud"), true))
-        .expect("Vulkan GPU device");
-    let tier = gpu::asset_tier(ctx.tier.expect("BC/ETC2/ASTC"));
-    (ctx.device, ctx.queue, tier)
 }
 
 fn maybe_dump_png(name: &str, size: [u32; 2], rgba: &[u8]) {
@@ -126,7 +119,6 @@ fn record_hud_replay(path: &Path) {
 
 #[test]
 fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
-    let _gpu = super::gpu_permit();
     let dota_dir =
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let work =
@@ -138,38 +130,30 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     record_hud_replay(&drp_path);
     let replay_bytes = std::fs::read(&drp_path).expect("recorded replay bytes");
 
-    let (device, queue, asset_tier) = headless_gpu();
+    let native = super::deterministic_capture::native_harness();
     let summary = inspect_replay(&drp_path).expect("inspect replay");
     let mut options = options_from_replay(dota_dir, &summary);
-    options.tier = asset_tier;
+    options.tier = native.asset_tier();
     options.skip_mips = if std::env::var_os("GEMDOTA2_CAPTURE_DIR").is_some() {
         0
     } else {
         1
     };
     options.include_all_units = false;
-    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
+    let pack_dir = super::pack_cache::ensure_dual_pack(&options);
 
+    let _gpu = super::gpu_permit();
+    let (device, queue) = (native.device().clone(), native.queue().clone());
     let size = [1280, 720];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let ns: u64 = 1_000_000_000;
     let feed = Match::recording(replay_bytes, at(0), Perspective::Spectator).expect("open replay");
     let mut presenter = Presenter::new(feed, at(0), size);
-    feed_all_shards(
-        presenter.client_mut(),
-        at(0),
-        Arc::clone(&pack),
-        |p, req| cache.load(p, req),
-    )
-    .expect("feed shards");
+    native
+        .mount_pack_cached(presenter.client_mut(), at(0), &pack_dir)
+        .expect("mount cached pack");
     presenter
-        .attach_gpu(
-            device.clone(),
-            queue.clone(),
-            format,
-            size,
-            Batching::Direct,
-        )
+        .attach_render_device(native.render_device(), format, size, Batching::Direct)
         .expect("attach GPU");
     presenter.hydrate_pack(at(0));
 

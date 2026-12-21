@@ -8,7 +8,7 @@ use gemdota2_engine::api::{
     Action, CameraRig, Clock, Control, Input, Instant, Perspective, Phase, TerrainGrid, Tick,
 };
 use gemdota2_feed::Match;
-use gemdota2_present::{Presenter, feed_all_shards, gpu, view};
+use gemdota2_present::{Presenter, view};
 use gemdota2_render::{Batching, MAX_GEOMETRY_CHUNK_BYTES, Sample};
 use gemdota2_testkit::{
     Client, Expected, Manual, Server,
@@ -18,7 +18,6 @@ use gemdota2_testkit::{
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 const MID_CENTER: i32 = 9216;
@@ -89,13 +88,6 @@ fn record_mid_solo_replay(path: &Path) {
     radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
 }
 
-fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
-    let ctx = pollster::block_on(gpu::request_headless(Some("e2e-world-parity"), true))
-        .expect("Vulkan GPU device");
-    let tier = gpu::asset_tier(ctx.tier.expect("BC/ETC2/ASTC"));
-    (ctx.device, ctx.queue, tier)
-}
-
 fn mean_rgb_center(pixels: &[u8], size: [u32; 2]) -> [f64; 3] {
     let w = size[0] as usize;
     let h = size[1] as usize;
@@ -124,7 +116,6 @@ fn luma(rgb: [f64; 3]) -> f64 {
 
 #[test]
 fn cooked_dota_world_lighting_upload_and_fow_parity() {
-    let _gpu = super::gpu_permit();
     let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let capture_dir = std::env::var_os("GEMDOTA2_CAPTURE_DIR").map(PathBuf::from);
     let temp_work =
@@ -143,13 +134,13 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     record_mid_solo_replay(&drp_path);
     let replay_bytes = fs::read(&drp_path).expect("read recorded replay");
 
-    let (device, queue, asset_tier) = headless_gpu();
+    let native = super::deterministic_capture::native_harness();
     let summary = inspect_replay(&drp_path).expect("inspect replay");
     let mut options = options_from_replay(dota_dir, &summary);
-    options.tier = asset_tier;
+    options.tier = native.asset_tier();
     options.skip_mips = if capture_dir.is_some() { 0 } else { 1 };
     options.include_all_units = false;
-    let (_pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
+    let pack_dir = super::pack_cache::ensure_dual_pack(&options);
 
     let size = if capture_dir.is_some() {
         [1280, 720]
@@ -161,13 +152,10 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     let feed =
         Match::recording(replay_bytes, at(0), Perspective::Spectator).expect("open replay feed");
     let mut presenter = Presenter::new(feed, at(0), size);
-    feed_all_shards(
-        presenter.client_mut(),
-        at(0),
-        Arc::clone(&pack),
-        |p, req| cache.load(p, req),
-    )
-    .expect("feed shards");
+    native
+        .mount_pack_cached(presenter.client_mut(), at(0), &pack_dir)
+        .expect("mount cached pack");
+    presenter.hydrate_pack(at(0));
 
     // Audit cooked WorldChunks + lighting directly from ClientApp's single residency owner.
     let (expected_chunks, expected_prop_groups) = {
@@ -232,14 +220,10 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
 
     // 2. Attach headless Vulkan GPU, admit cooked WorldChunks, and verify zero dropped materials
     //    within <= 64 MiB multi-buffer arenas + Day/Night & FoW perspective isolation.
+    let _gpu = super::gpu_permit();
+    let (device, queue) = (native.device().clone(), native.queue().clone());
     presenter
-        .attach_gpu(
-            device.clone(),
-            queue.clone(),
-            format,
-            size,
-            Batching::Direct,
-        )
+        .attach_render_device(native.render_device(), format, size, Batching::Direct)
         .expect("attach GPU");
     presenter.hydrate_pack(at(0));
 

@@ -43,13 +43,13 @@ fn create_target(device: &wgpu::Device) -> wgpu::Texture {
 
 #[test]
 fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
     let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
         .attach_gpu(
@@ -230,22 +230,16 @@ fn launch_demo_and_practice_wait_until_plan_shards_ready_with_zero_pop_in() {
 
 #[test]
 fn menu_click_does_not_mount_settings_and_menu_demo_roundtrip_retains_gpu_scene_and_hud() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
     let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -345,7 +339,6 @@ fn menu_click_does_not_mount_settings_and_menu_demo_roundtrip_retains_gpu_scene_
 
 #[test]
 fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_hero_fx() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
@@ -492,7 +485,6 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
 
 #[test]
 fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
@@ -545,7 +537,6 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
 
 #[test]
 fn retarget_mid_world_upload_releases_partial_world() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
@@ -554,15 +545,10 @@ fn retarget_mid_world_upload_releases_partial_world() {
 
     // 1. Retargeted presenter: start Practice (dota world), upload partway (3 frames while Waiting),
     //    then retarget to Demo (Shadow Fiend) and finish commit.
+    let _gpu = super::gpu_permit();
     let mut retargeted = Presenter::new(Match::network(), at(0), VIEWPORT);
     retargeted
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach retarget GPU");
     retargeted
         .mount_pack(at(0), Arc::clone(&pack))
@@ -626,13 +612,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
     //    seed and game_time match identically).
     let mut fresh = Presenter::new(Match::network(), at(0), VIEWPORT);
     fresh
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach fresh GPU");
     fresh
         .mount_pack(at(0), Arc::clone(&pack))
@@ -706,7 +686,6 @@ fn retarget_mid_world_upload_releases_partial_world() {
 
 #[test]
 fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
@@ -735,15 +714,10 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
     let trace = left.take_network();
     let packets = trace.deliveries(|_| gemdota2_engine::api::Duration::from_nanos(0));
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -891,22 +865,16 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
 
 #[test]
 fn rejected_blocking_shard_aborts_transition_with_visible_error() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
     let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     let _epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -961,7 +929,6 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
 
 #[test]
 fn chunked_commit_digest_equals_instant_digest() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
@@ -969,15 +936,10 @@ fn chunked_commit_digest_equals_instant_digest() {
     let pack = Arc::new(pack);
 
     // 1. Chunked path: present Menu first, then launch_demo and step bounded chunked upload until commit.
+    let _gpu = super::gpu_permit();
     let mut chunked = Presenter::new(Match::network(), at(0), VIEWPORT);
     chunked
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach chunked GPU");
     chunked
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1011,13 +973,7 @@ fn chunked_commit_digest_equals_instant_digest() {
     //    unbounded one-shot admission.
     let mut instant = Presenter::new(Match::network(), at(0), VIEWPORT);
     instant
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach instant GPU");
     instant
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1062,22 +1018,16 @@ fn chunked_commit_digest_equals_instant_digest() {
 
 #[test]
 fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_transition() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
     let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1137,22 +1087,16 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
 
 #[test]
 fn demo_practice_map_cycle_reclaims_world_geometry_with_zero_growth() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
     let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1262,7 +1206,6 @@ fn demo_practice_map_cycle_reclaims_world_geometry_with_zero_growth() {
 
 #[test]
 fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh_replay() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
@@ -1290,15 +1233,10 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
     let target_tick = Tick::new(4);
 
     // 1. Menu -> Replay inside ONE Presenter reusing the same Arc<Pack> (Native host sequence).
+    let _gpu = super::gpu_permit();
     let mut from_menu = Presenter::new(Match::network(), at(0), VIEWPORT);
     from_menu
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach menu->replay GPU");
     from_menu
         .mount_pack(at(0), Arc::clone(&pack))
@@ -1381,13 +1319,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         .expect("open fresh recording");
     let mut fresh = Presenter::new(fresh_session, at(32_000_000), VIEWPORT);
     fresh
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach fresh replay GPU");
     fresh
         .mount_pack(at(32_000_000), Arc::clone(&pack))
@@ -1468,22 +1400,16 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
 
 #[test]
 fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
-    let _gpu = super::gpu_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let cache = Cache::new(pack_dir);
     let pack = cache.open_current().expect("open playable pack");
     let pack = Arc::new(pack);
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -2076,7 +2002,6 @@ fn r3_1_prefetch_pack_ready_never_wipes_permanent_hydration_boot_error_or_abort_
 
 #[test]
 fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error() {
-    let _gpu = super::gpu_permit();
     use gemdota2_assets::BucketRole;
 
     let native = super::deterministic_capture::native_harness();
@@ -2147,9 +2072,9 @@ fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error(
 
 #[test]
 fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors() {
-    let _web = super::web_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let _web = super::web_permit();
     let report = gemdota2_testkit::capture::run_end_user_web_boot_checks(pack_dir)
         .expect("run real headless Chromium end-user index.html boot checks");
 
@@ -2173,7 +2098,6 @@ fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_v
 
 #[test]
 fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
-    let _gpu = super::gpu_permit();
     use gemdota2_assets::{BucketRole, JobOutcome, Loader};
 
     let native = super::deterministic_capture::native_harness();
@@ -2181,15 +2105,10 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
     let cache = Cache::new(pack_dir);
     let pack = Arc::new(cache.open_current().expect("open playable Pack v14"));
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -2335,7 +2254,6 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
 
 #[test]
 fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
-    let _gpu = super::gpu_permit();
     use gemdota2_assets::BucketRole;
 
     let native = super::deterministic_capture::native_harness();
@@ -2418,9 +2336,9 @@ fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
 
 #[test]
 fn web_end_user_release_blobs_and_lru_multi_transition_cycle() {
-    let _web = super::web_permit();
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let _web = super::web_permit();
     let report = gemdota2_testkit::capture::run_end_user_web_lifecycle_check(pack_dir)
         .expect("run real headless Chromium WebGPU P4 lifecycle check");
 
@@ -2516,7 +2434,6 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
 
 #[test]
 fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
-    let _gpu = super::gpu_permit();
     use dotaoss_proto::UnitTemplateId;
     use gemdota2_assets::{JobOutcome, Loader};
     use gemdota2_engine::api::Perspective;
@@ -2527,6 +2444,7 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
     let cache = Cache::new(pack_dir);
     let pack = Arc::new(cache.open_current().expect("open late-spawn Pack v14"));
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(
         Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
             .expect("open late-spawn replay"),
@@ -2534,13 +2452,7 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
         VIEWPORT,
     );
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -2708,9 +2620,9 @@ fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
 
 #[test]
 fn web_end_user_late_spawn_summons_and_neutrals_after_blob_release() {
-    let _web = super::web_permit();
     let native = super::deterministic_capture::native_harness();
     let (drp_bytes, pack_dir) = late_spawn_summons_and_neutrals_replay_and_pack(native);
+    let _web = super::web_permit();
     let report = gemdota2_testkit::capture::run_end_user_web_late_spawn_check(pack_dir, drp_bytes)
         .expect("run headless Chromium WebGPU late-spawn P0-1 check");
 
@@ -2828,7 +2740,6 @@ fn shared_cubemap_summons_replay_and_pack(
 
 #[test]
 fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
-    let _gpu = super::gpu_permit();
     use dotaoss_proto::UnitTemplateId;
     use gemdota2_assets::{JobOutcome, Loader};
     use gemdota2_engine::api::Perspective;
@@ -2839,6 +2750,7 @@ fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
     let cache = Cache::new(pack_dir);
     let pack = Arc::new(cache.open_current().expect("open shared-cubemap pack"));
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(
         Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
             .expect("open shared-cubemap replay"),
@@ -2846,13 +2758,7 @@ fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
         VIEWPORT,
     );
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))
@@ -3046,7 +2952,6 @@ fn sequential_frog_tiers_replay_and_pack(
 
 #[test]
 fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
-    let _gpu = super::gpu_permit();
     use dotaoss_proto::UnitTemplateId;
     use gemdota2_assets::{JobOutcome, Loader};
     use gemdota2_engine::api::Perspective;
@@ -3057,6 +2962,7 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
     let cache = Cache::new(pack_dir);
     let pack = Arc::new(cache.open_current().expect("open frog-tiers pack"));
 
+    let _gpu = super::gpu_permit();
     let mut presenter = Presenter::new(
         Match::recording(drp_bytes.to_vec(), at(0), Perspective::Spectator)
             .expect("open frog-tiers replay"),
@@ -3064,13 +2970,7 @@ fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
         VIEWPORT,
     );
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            FORMAT,
-            VIEWPORT,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), FORMAT, VIEWPORT, Batching::Indirect)
         .expect("attach GPU");
     let epoch = presenter
         .mount_pack(at(0), Arc::clone(&pack))

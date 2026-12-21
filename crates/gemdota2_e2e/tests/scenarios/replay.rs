@@ -386,25 +386,14 @@ fn record_action_solo_replay(path: &std::path::Path) {
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
-    let native = super::deterministic_capture::native_harness();
-    (
-        native.device().clone(),
-        native.queue().clone(),
-        native.asset_tier(),
-    )
-}
-
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
-    let _gpu = super::gpu_permit();
+    use gemdota2_assets::Cache;
     use gemdota2_cooker::{inspect_replay, options_from_replay};
-    use gemdota2_present::{Presenter, feed_all_shards};
+    use gemdota2_present::Presenter;
     use gemdota2_render::Batching;
     use gemdota2_testkit::capture::render_and_readback;
     use gemdota2_web::WebClient;
-    use std::sync::Arc;
 
     let dota_dir =
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
@@ -419,28 +408,29 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     let replay_bytes = std::fs::read(&drp_path).expect("recorded replay bytes");
 
     // 2. Reuse or cook a real scoped build-7029 pack directly from the .drp replay.
-    let (device, queue, asset_tier) = headless_gpu();
+    let native = super::deterministic_capture::native_harness();
+    let asset_tier = native.asset_tier();
     let summary = inspect_replay(&drp_path).expect("inspect replay");
     let mut options = options_from_replay(dota_dir, &summary);
     options.tier = asset_tier;
     options.skip_mips = 1;
     options.include_all_units = false;
-    let (pack_dir, cache, pack) = super::pack_cache::open_cached_pack(&options);
+    let pack_dir = super::pack_cache::ensure_dual_pack(&options);
+    let cache = Cache::new(&pack_dir);
 
     // 3. Mount onto Presenter + headless Vulkan device and render into an offscreen target.
+    let _gpu = super::gpu_permit();
+    let (device, queue) = (native.device().clone(), native.queue().clone());
     let size = [320, 180];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let ns: u64 = 1_000_000_000;
     let feed = Match::recording(replay_bytes.clone(), at(0), Perspective::Spectator)
         .expect("open replay feed");
     let mut presenter = Presenter::new(feed, at(0), size);
-    feed_all_shards(
-        presenter.client_mut(),
-        at(0),
-        Arc::clone(&pack),
-        |p, req| cache.load(p, req),
-    )
-    .expect("feed all shards");
+    native
+        .mount_pack_cached(presenter.client_mut(), at(0), &pack_dir)
+        .expect("mount cached pack");
+    presenter.hydrate_pack(at(0));
     {
         let app = presenter.session().app();
         let boot = app.boot_descriptor().expect("boot descriptor hydrated");
@@ -460,13 +450,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         );
     }
     presenter
-        .attach_gpu(
-            device.clone(),
-            queue.clone(),
-            format,
-            size,
-            Batching::Direct,
-        )
+        .attach_render_device(native.render_device(), format, size, Batching::Direct)
         .expect("attach GPU");
     presenter.hydrate_pack(at(0));
 

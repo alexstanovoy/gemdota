@@ -18,8 +18,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const MAX_CACHED_PACKS: usize = 4;
-const MAX_DECODE_WORKERS: usize = 8;
+const MAX_CACHED_PACKS: usize = 8;
+const MAX_DECODE_WORKERS: usize = 12;
 const MAX_PREP_WORKERS: usize = 12;
 const PREP_CHUNK_SIZE: usize = 12;
 
@@ -80,6 +80,29 @@ impl NativeHarness {
     #[must_use]
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// Return a cloned handle to the shared `RenderDevice` (reusing compiled shaders,
+    /// layouts, pipelines, and content-addressed immutable texture views across tests).
+    #[must_use]
+    pub fn render_device(&self) -> gemdota2_render::RenderDevice {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .render_device()
+            .clone()
+    }
+
+    /// Mount a cached Pack v13/v14 store into `client`, decoding bundles from disk once
+    /// per content-addressed `current.json` digest and rebinding cached completions thereafter.
+    pub fn mount_pack_cached(
+        &self,
+        client: &mut Client,
+        at: Instant,
+        pack_dir: &Path,
+    ) -> Result<(), CaptureError> {
+        let loaded = self.load_pack_cached(pack_dir)?;
+        mount_loaded_pack(client, at, &loaded)
     }
 
     /// Execute `spec` on an already-constructed `Presenter` (live `dotaoss_server` or `.drp` recording)

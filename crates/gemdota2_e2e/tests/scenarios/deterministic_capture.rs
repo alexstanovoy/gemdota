@@ -246,9 +246,9 @@ fn record_mid_solo_replay(path: &Path) {
 
 #[test]
 fn hero_mid_day_spectator() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let tc = cases::find_case("hero_mid_day_spectator").expect("registered case");
     let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
     let capture = assert_repeat_deterministic(native, &spec)
@@ -316,9 +316,9 @@ fn record_four_quadrant_replay(path: &Path) {
 
 #[test]
 fn minimap_hero_icons_accurate_in_all_four_quadrants() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
 
     // 1. Registered FrameSpec capture case (`hud_minimap_hero_positions`, also verified Native vs Web).
     let tc = cases::find_case("hud_minimap_hero_positions").expect("registered minimap case");
@@ -398,9 +398,9 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
 
 #[test]
 fn map_mid_day_radiant_fow() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let rad_tc = cases::find_case("map_mid_day_radiant_fow").expect("registered case");
     let spec_tc = cases::find_case("hero_mid_day_spectator").expect("registered case");
 
@@ -496,9 +496,9 @@ fn map_mid_day_radiant_fow() {
 
 #[test]
 fn map_mid_night_spectator() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let night_tc = cases::find_case("map_mid_night_spectator").expect("registered case");
     let night_spec = night_tc.build_spec(&fx.replay_path, &fx.pack_dir);
     let night_cap = assert_repeat_deterministic(native, &night_spec)
@@ -525,9 +525,9 @@ fn map_mid_night_spectator() {
 
 #[test]
 fn hud_hover_tooltips_and_camera_stability() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
     let baseline = native
         .capture(&base_tc.build_spec(&fx.replay_path, &fx.pack_dir))
@@ -561,15 +561,15 @@ fn hud_hover_tooltips_and_camera_stability() {
 
 #[test]
 fn native_vs_web_deterministic_parity() {
-    let _web = super::web_permit();
     let native = native_harness();
     eprintln!("NATIVE_CAPTURE_ADAPTER: {:?}", native.adapter_info());
-    let web = WebHarness::discover().expect("Chromium WebGPU harness");
     let fx = fixture(native);
 
     let pack_5v5 = five_v_five_pack_dir(native);
     let pack_playable = playable_showcase_pack_dir(native);
     let pack_sniper = sniper_sight_cone_pack_dir(native);
+    let _web = super::web_permit();
+    let web = WebHarness::discover().expect("Chromium WebGPU harness");
     let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
     all.push(cases::hud_match_4k_case());
     let showcase_5v5 = cases::five_v_five_showcase_case();
@@ -608,39 +608,121 @@ fn native_vs_web_deterministic_parity() {
         all.push(tc);
     }
 
-    let native_caps = native
-        .capture_batch(&specs)
-        .expect("native Vulkan batch capture");
-    let web_caps = web
-        .capture_batch(&specs)
-        .expect("Chromium WebGPU batch capture");
-
-    // Verify WebGPU same-backend bitwise repeat determinism on the primary showcase frame,
-    // and Native Vulkan bitwise repeat determinism on key TopBar, Death, and Shop states.
-    let _web_repeat = assert_repeat_deterministic(&web, &specs[0])
-        .expect("Chromium WebGPU must be bitwise repeat-deterministic");
-    for id in [
+    // Build web batch with a repeat of specs[0] placed immediately at index 1 while fx.pack_dir
+    // is still mounted (avoids a redundant 5th full pack reload in Chromium) and run Native + Web
+    // batches concurrently.
+    let repeat_ids = [
         "hud_topbar_live_player_ult_diamond",
         "hud_death_allied_buyback",
         "hud_shop_basics_green_use_tooltip",
-    ] {
-        let idx = all
-            .iter()
-            .position(|tc| tc.id == id)
-            .unwrap_or_else(|| panic!("missing repeat-determinism case {id}"));
-        let _ = assert_repeat_deterministic(native, &specs[idx])
-            .unwrap_or_else(|e| panic!("{id} native repeat determinism failed: {e}"));
+    ];
+    let repeat_indices: Vec<usize> = repeat_ids
+        .iter()
+        .map(|id| {
+            all.iter()
+                .position(|tc| tc.id == *id)
+                .unwrap_or_else(|| panic!("missing repeat-determinism case {id}"))
+        })
+        .collect();
+    let native_repeat_specs: Vec<_> = repeat_indices.iter().map(|&i| specs[i].clone()).collect();
+    let mut web_specs = Vec::with_capacity(specs.len() + 1);
+    web_specs.push(specs[0].clone());
+    web_specs.push(specs[0].clone());
+    web_specs.extend_from_slice(&specs[1..]);
+
+    let (native_caps, native_repeat_caps, mut web_caps) = std::thread::scope(|scope| {
+        let h_web = scope.spawn(|| {
+            web.capture_batch(&web_specs)
+                .expect("Chromium WebGPU batch capture")
+        });
+        let native_caps = native
+            .capture_batch(&specs)
+            .expect("native Vulkan batch capture");
+        let native_repeat_caps = native
+            .capture_batch(&native_repeat_specs)
+            .expect("native Vulkan repeat batch capture");
+        let web_caps = h_web.join().expect("Chromium WebGPU batch thread");
+        (native_caps, native_repeat_caps, web_caps)
+    });
+
+    // Verify WebGPU same-backend bitwise repeat determinism on the primary showcase frame,
+    // and Native Vulkan bitwise repeat determinism on key TopBar, Death, and Shop states.
+    let web_repeat = web_caps.remove(1);
+    let web_repeat_cmp = compare_captures(
+        &web_caps[0],
+        &web_repeat,
+        &ParityPolicy::bitwise_identical(),
+    );
+    if !web_repeat_cmp.passed || web_caps[0].rgba8 != web_repeat.rgba8 || web_caps[0] != web_repeat
+    {
+        panic!(
+            "Chromium WebGPU must be bitwise repeat-deterministic for {}: mismatches={} max_diff={}",
+            specs[0].id,
+            web_repeat_cmp.structural_mismatches.len(),
+            web_repeat_cmp.pixels.max_channel_diff
+        );
+    }
+    for ((&id, &idx), second) in repeat_ids
+        .iter()
+        .zip(&repeat_indices)
+        .zip(&native_repeat_caps)
+    {
+        let first = &native_caps[idx];
+        let cmp = compare_captures(first, second, &ParityPolicy::bitwise_identical());
+        if !cmp.passed || first.rgba8 != second.rgba8 || first != second {
+            panic!(
+                "{id} native repeat determinism failed: mismatches={} max_diff={}",
+                cmp.structural_mismatches.len(),
+                cmp.pixels.max_channel_diff
+            );
+        }
     }
 
     let policy = ParityPolicy::native_vs_web();
     let out_dir = capture_out_dir();
-    let mut all_failures = Vec::new();
+    let total = all.len();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 12)
+        .min(total.max(1));
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    type ParitySlot = Option<(Vec<String>, gemdota2_testkit::capture::CaptureComparison)>;
+    let results: std::sync::Mutex<Vec<ParitySlot>> =
+        std::sync::Mutex::new((0..total).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    let tc = &all[idx];
+                    let nat = &native_caps[idx];
+                    let wb = &web_caps[idx];
+                    let errs = tc.verify(nat);
+                    let cmp = compare_captures(nat, wb, &policy);
+                    if let Some(dir) = &out_dir {
+                        save_capture_pair(&dir.join("single"), tc.id, nat)
+                            .expect("save single capture pair");
+                        save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
+                            .expect("write parity review artifacts");
+                    }
+                    if let Ok(mut guard) = results.lock() {
+                        guard[idx] = Some((errs, cmp));
+                    }
+                }
+            });
+        }
+    });
 
-    for ((tc, nat), wb) in all.iter().zip(&native_caps).zip(&web_caps) {
-        for err in tc.verify(nat) {
+    let mut all_failures = Vec::new();
+    let mut results = results.into_inner().expect("parity results lock");
+    for (idx, ((tc, nat), wb)) in all.iter().zip(&native_caps).zip(&web_caps).enumerate() {
+        let (errs, cmp) = results[idx].take().expect("parity result entry");
+        for err in errs {
             all_failures.push(format!("{} structural verify failed: {err}", tc.id));
         }
-        let cmp = compare_captures(nat, wb, &policy);
         eprintln!(
             "PARITY {}: pass={} digest_eq={} digest={} struct_mismatches={} equal={:.4}% max_diff={} mean_abs={:.6} ssim={:.6} dE_mean={:.5} dE_p95={:.5}",
             tc.id,
@@ -655,11 +737,6 @@ fn native_vs_web_deterministic_parity() {
             cmp.pixels.delta_e2000_mean,
             cmp.pixels.delta_e2000_p95,
         );
-        if let Some(dir) = &out_dir {
-            save_capture_pair(&dir.join("single"), tc.id, nat).expect("save single capture pair");
-            save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
-                .expect("write parity review artifacts");
-        }
         if !cmp.passed {
             for m in &cmp.structural_mismatches {
                 all_failures.push(format!(
@@ -785,17 +862,17 @@ fn verify_animation_pose_progression(
 
 #[test]
 fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gpu_palettes() {
-    let _gpu = super::gpu_permit();
     use dotaoss_proto::SlotId;
     use gemdota2_draw::Bone;
     use gemdota2_engine::api::{Clock, Control, Duration, Perspective, Tick};
     use gemdota2_feed::Match;
     use gemdota2_present::Presenter;
     use gemdota2_render::Batching;
-    use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
+    use gemdota2_testkit::Manual;
 
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let spell_spec = cases::find_case("hero_spell_gpu_particles_live")
         .expect("registered hero_spell_gpu_particles_live case")
         .build_spec(&fx.replay_path, &fx.pack_dir);
@@ -830,16 +907,12 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
     let session =
         Match::recording(replay_bytes, base, Perspective::Spectator).expect("open rich replay");
     let mut presenter = Presenter::new(session, base, viewport);
-    mount_pack_any(presenter.client_mut(), base, &fx.pack_dir).expect("mount pack");
+    native
+        .mount_pack_cached(presenter.client_mut(), base, &fx.pack_dir)
+        .expect("mount pack");
     presenter.hydrate_pack(base);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            format,
-            viewport,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), format, viewport, Batching::Indirect)
         .expect("attach headless Vulkan GPU");
 
     let mut t = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
@@ -918,16 +991,12 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
     let steady_session = Match::recording(steady_bytes, steady_base, Perspective::Spectator)
         .expect("open steady replay");
     let mut steady = Presenter::new(steady_session, steady_base, viewport);
-    mount_pack_any(steady.client_mut(), steady_base, &fx.pack_dir).expect("mount pack");
+    native
+        .mount_pack_cached(steady.client_mut(), steady_base, &fx.pack_dir)
+        .expect("mount pack");
     steady.hydrate_pack(steady_base);
     steady
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
-            format,
-            viewport,
-            Batching::Indirect,
-        )
+        .attach_render_device(native.render_device(), format, viewport, Batching::Indirect)
         .expect("attach headless Vulkan GPU");
     let mut st = steady_base
         .after(Duration::from_nanos(1_000_000_000))
@@ -962,12 +1031,11 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
 
 #[test]
 fn live_and_recorded_execute_capture_produce_identical_frames() {
-    let _gpu = super::gpu_permit();
     use dotaoss_proto::{Role, SlotId};
     use gemdota2_engine::api::{Clock, Duration};
     use gemdota2_feed::Match;
     use gemdota2_present::{Presenter, capture::CaptureSpec};
-    use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
+    use gemdota2_testkit::Manual;
 
     let native = native_harness();
     let fx = fixture(native);
@@ -1013,6 +1081,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
         trace
     };
 
+    let _gpu = super::gpu_permit();
     let mut clock = Clock::new(Manual::default());
     let base = clock.now().expect("base clock");
     let viewport = [640, 360];
@@ -1026,7 +1095,8 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
             },
         )
         .expect("connect live presenter spectator");
-    mount_pack_any(live_presenter.client_mut(), base, &fx.pack_dir)
+    native
+        .mount_pack_cached(live_presenter.client_mut(), base, &fx.pack_dir)
         .expect("mount pack on live presenter");
     let mut last_at = base;
     for (at, bytes) in trace.deliveries(|_| Duration::from_nanos(0)) {
@@ -1077,7 +1147,8 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     let rec_session = Match::recording(replay_bytes, base, spec.perspective.to_engine())
         .expect("open recorded Match");
     let mut rec_presenter = Presenter::new(rec_session, base, viewport);
-    mount_pack_any(rec_presenter.client_mut(), base, &fx.pack_dir)
+    native
+        .mount_pack_cached(rec_presenter.client_mut(), base, &fx.pack_dir)
         .expect("mount pack on recorded presenter");
     rec_presenter.client_mut().hydrate_pack(base);
     rec_presenter
@@ -1107,11 +1178,11 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
 
 #[test]
 fn hud_tooltip_fade_and_hover_delay() {
-    let _gpu = super::gpu_permit();
     use gemdota2_testkit::capture::PointerStep;
 
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
     let base_spec = base_tc.build_spec(&fx.replay_path, &fx.pack_dir);
 
@@ -1189,11 +1260,11 @@ fn hud_tooltip_fade_and_hover_delay() {
 
 #[test]
 fn hud_tooltips_have_zero_unexpanded_percent_tokens() {
-    let _gpu = super::gpu_permit();
     use gemdota2_testkit::capture::PointerStep;
 
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
     let base_spec = base_tc.build_spec(&fx.replay_path, &fx.pack_dir);
 
@@ -1558,9 +1629,9 @@ fn panorama_motion_colors_shadows_keyframes() {
 
 #[test]
 fn hud_offscreen_blur_and_scene_panel() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     let tc = cases::find_case("hud_offscreen_blur_and_scene_panel")
         .expect("registered offscreen blur/scene panel case");
     let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
@@ -1581,9 +1652,9 @@ fn hud_offscreen_blur_and_scene_panel() {
 
 #[test]
 fn wave_b2_hud_widgets_and_transport_bar_captures() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
 
     for id in [
         "hud_shop_combines_quickbuy_tooltip",
@@ -2000,9 +2071,9 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
 
 #[test]
 fn menu_dashboard_settings_and_hero_pick_captures() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
     for id in [
         "menu_dashboard_home_play_replays",
         "menu_dashboard_popup_blur",
@@ -2129,9 +2200,9 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
 
 #[test]
 fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
-    let _web = super::web_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _web = super::web_permit();
 
     let ids = [
         "hero_mid_day_spectator",
@@ -2150,30 +2221,64 @@ fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
         })
         .collect();
 
-    // 1. Native Vulkan: completely cold single-frame baselines (isolated, zero shared caches)
-    // vs warm forward, reversed, and interleaved captures.
-    let cold_native: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = specs
-            .iter()
-            .map(|spec| scope.spawn(|| native.capture_cold(spec).expect("cold native capture")))
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("cold native thread"))
-            .collect()
+    // Run Native Vulkan and Chromium WebGPU cold-vs-warm suites concurrently.
+    let web_indices = [1usize, 3];
+    let web_specs: Vec<_> = web_indices.iter().map(|&i| specs[i].clone()).collect();
+    let (
+        (cold_native, warm_native_fwd, warm_native_rev, warm_native_single),
+        (cold_web, warm_web_fwd, warm_web_rev),
+    ) = std::thread::scope(|scope| {
+        let h_web = scope.spawn(|| {
+            let web = WebHarness::discover().expect("Chromium WebGPU harness");
+            let cold_web: Vec<_> = web_specs
+                .iter()
+                .map(|spec| web.capture_cold(spec).expect("cold web capture"))
+                .collect();
+            let warm_web_fwd = web
+                .capture_batch(&web_specs)
+                .expect("warm web forward batch");
+            let mut web_rev_specs = web_specs.clone();
+            web_rev_specs.reverse();
+            let mut warm_web_rev = web
+                .capture_batch(&web_rev_specs)
+                .expect("warm web reversed batch");
+            warm_web_rev.reverse();
+            (cold_web, warm_web_fwd, warm_web_rev)
+        });
+
+        let cold_native: Vec<_> = std::thread::scope(|inner| {
+            let handles: Vec<_> = specs
+                .iter()
+                .map(|spec| inner.spawn(|| native.capture_cold(spec).expect("cold native capture")))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("cold native thread"))
+                .collect()
+        });
+        let warm_native_fwd = native
+            .capture_batch(&specs)
+            .expect("warm native forward batch");
+        let mut rev_specs = specs.clone();
+        rev_specs.reverse();
+        let mut warm_native_rev = native
+            .capture_batch(&rev_specs)
+            .expect("warm native reversed batch");
+        warm_native_rev.reverse();
+        let warm_native_single = native
+            .capture(&specs[1])
+            .expect("warm native interleaved single capture");
+        let web_res = h_web.join().expect("web cold-vs-warm thread");
+        (
+            (
+                cold_native,
+                warm_native_fwd,
+                warm_native_rev,
+                warm_native_single,
+            ),
+            web_res,
+        )
     });
-    let warm_native_fwd = native
-        .capture_batch(&specs)
-        .expect("warm native forward batch");
-    let mut rev_specs = specs.clone();
-    rev_specs.reverse();
-    let mut warm_native_rev = native
-        .capture_batch(&rev_specs)
-        .expect("warm native reversed batch");
-    warm_native_rev.reverse();
-    let warm_native_single = native
-        .capture(&specs[1])
-        .expect("warm native interleaved single capture");
 
     let mut mismatches = Vec::new();
     let mut check_exact =
@@ -2215,25 +2320,6 @@ fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
         &warm_native_single,
     );
 
-    // 2. Chromium WebGPU: cold single-frame baselines vs warm forward and reversed captures
-    // across Match HUD + Shop dynamic overlay pages and Dashboard offscreen blur.
-    let web = WebHarness::discover().expect("Chromium WebGPU harness");
-    let web_indices = [1usize, 3];
-    let web_specs: Vec<_> = web_indices.iter().map(|&i| specs[i].clone()).collect();
-    let cold_web: Vec<_> = web_specs
-        .iter()
-        .map(|spec| web.capture_cold(spec).expect("cold web capture"))
-        .collect();
-    let warm_web_fwd = web
-        .capture_batch(&web_specs)
-        .expect("warm web forward batch");
-    let mut web_rev_specs = web_specs.clone();
-    web_rev_specs.reverse();
-    let mut warm_web_rev = web
-        .capture_batch(&web_rev_specs)
-        .expect("warm web reversed batch");
-    warm_web_rev.reverse();
-
     for (((&idx, cold), fwd), rev) in web_indices
         .iter()
         .zip(&cold_web)
@@ -2255,10 +2341,10 @@ fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
 
 #[test]
 fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let pack_playable = playable_showcase_pack_dir(native);
+    let _gpu = super::gpu_permit();
     let review_cases = [
         cases::demo_hero_sf_spawn_case(),
         cases::selection_rings_and_bars_case(),
@@ -2398,11 +2484,11 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
         let t0 = clock.now().expect("t0");
         let size = cases::DEFAULT_VIEWPORT;
         let mut p = gemdota2_present::Presenter::new(gemdota2_feed::Match::network(), t0, size);
-        gemdota2_testkit::capture::native::mount_pack_any(p.client_mut(), t0, pack_playable)
+        native
+            .mount_pack_cached(p.client_mut(), t0, pack_playable)
             .expect("mount pack");
-        p.attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
+        p.attach_render_device(
+            native.render_device(),
             wgpu::TextureFormat::Rgba8UnormSrgb,
             size,
             gemdota2_render::Batching::Indirect,
@@ -2526,11 +2612,11 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
 
 #[test]
 fn menu_heroes_grid_and_showcase_captures() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let pack_playable = playable_showcase_pack_dir(native);
     let pack_5v5 = five_v_five_pack_dir(native);
+    let _gpu = super::gpu_permit();
 
     let grid_tc = cases::find_case("menu_heroes_grid_and_filters").expect("grid case");
     let sf_tc = cases::hero_showcase_sf_case();
@@ -2569,21 +2655,13 @@ fn menu_heroes_grid_and_showcase_captures() {
 
     // End-to-end interactive flow: open Heroes grid -> filter -> open Shadow Fiend showcase ->
     // toggle About tab -> click DemoHeroStartButton -> verify Demo Hero launches cleanly!
-    let cache = gemdota2_assets::Cache::new(pack_playable);
-    let pack = std::sync::Arc::new(cache.open_current().expect("open playable pack"));
     let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
     let mut at = clock.now().expect("t0");
     let mut client =
         gemdota2_client::Client::new(gemdota2_feed::Match::network(), at, cases::DEFAULT_VIEWPORT);
-    let epoch = client
-        .mount_pack(at, std::sync::Arc::clone(&pack))
+    native
+        .mount_pack_cached(&mut client, at, pack_playable)
         .expect("mount playable pack");
-    for req in pack.requests(epoch) {
-        let completion = cache.load(&pack, req).expect("load bucket");
-        client
-            .on_pack_ready(at, completion)
-            .expect("deliver bucket");
-    }
     let _ = client.prepare_frame(at).expect("initial dashboard frame");
 
     let click_panel = |client: &mut gemdota2_client::Client,
@@ -2810,9 +2888,9 @@ fn menu_heroes_grid_and_showcase_captures() {
 
 #[test]
 fn hidpi_4k_menu_and_match_hud_captures() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
+    let _gpu = super::gpu_permit();
 
     let mut canonical_dashboard_4k: Option<Vec<u8>> = None;
     for tc in [
@@ -2906,13 +2984,13 @@ fn hidpi_4k_menu_and_match_hud_captures() {
     let mut at = clock.now().expect("t0");
     let mut presenter =
         gemdota2_present::Presenter::new(gemdota2_feed::Match::network(), at, [1280, 720]);
-    gemdota2_testkit::capture::native::mount_pack_any(presenter.client_mut(), at, &fx.pack_dir)
+    native
+        .mount_pack_cached(presenter.client_mut(), at, &fx.pack_dir)
         .expect("mount pack on live-resize Presenter");
     presenter.hydrate_pack(at);
     presenter
-        .attach_gpu(
-            native.device().clone(),
-            native.queue().clone(),
+        .attach_render_device(
+            native.render_device(),
             wgpu::TextureFormat::Rgba8UnormSrgb,
             [1280, 720],
             gemdota2_render::Batching::Indirect,
@@ -3057,10 +3135,10 @@ fn hidpi_4k_menu_and_match_hud_captures() {
 
 #[test]
 fn sniper_sight_cone_fow_captures() {
-    let _gpu = super::gpu_permit();
     let native = native_harness();
     let fx = fixture(native);
     let pack_sniper = sniper_sight_cone_pack_dir(native);
+    let _gpu = super::gpu_permit();
 
     let off_tc = cases::fog_sniper_sight_cone_off_case();
     let alone_tc = cases::fog_sniper_sight_cone_alone_case();
