@@ -727,7 +727,10 @@ class Gates(unittest.TestCase):
             "crates/gemdota2_ui/assets/menu/queue.xml": '<root><Label text="#DOTA_FindMatch" /><Label text="--" /></root>',
         }
         gates.custom_ui_assets(allowed, css_ok, xml_ok)
-        self.assertIn("TEMPORARY", gates.ALLOWED_CUSTOM_UI_ASSETS["crates/gemdota2_ui/assets/menu/heroes.xml"])
+        self.assertNotIn(
+            "crates/gemdota2_ui/assets/menu/heroes.xml",
+            gates.ALLOWED_CUSTOM_UI_ASSETS,
+        )
         with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
             gates.custom_ui_assets(allowed + ["crates/gemdota2_ui/assets/hud/custom_bars.xml"])
         # n07: custom CSS file anywhere outside crates/gemdota2_ui/assets/ fails G41.

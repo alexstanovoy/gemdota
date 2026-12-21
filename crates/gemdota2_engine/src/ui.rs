@@ -20,7 +20,7 @@ use gemdota2_ui::{
 };
 pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
 pub use tooltip::{
-    HeroBonusContext, ability_specials_from_core, item_specials_from_core,
+    HeroBonusContext, ability_specials_from_core, hero_ability_tooltip, item_specials_from_core,
     talent_specials_from_core, upgrade_specials_from_core,
 };
 #[cfg(any(test, feature = "snapshot"))]

@@ -523,6 +523,15 @@ fn fixed_to_millis(value: Fixed) -> i64 {
     }
 }
 
+pub fn compute_hero_inspect_stats(
+    hero: HeroId,
+    complexity: u8,
+    roles: [u8; menu::HeroRole::COUNT],
+) -> Option<menu::HeroInspectStats> {
+    let definition = dotaoss_core::hero_def(hero)?;
+    compute_inspect_stats(hero, definition, complexity, roles)
+}
+
 fn compute_inspect_stats(
     hero: HeroId,
     definition: &dotaoss_core::HeroDef,
@@ -544,6 +553,12 @@ fn compute_inspect_stats(
     });
     let armor_millis =
         i64::from(data.armor.0) + fixed_to_millis(dotaoss_core::agility_armor(attrs));
+    let primary_dmg = dotaoss_core::primary_damage(attrs, data.primary);
+    let damage_min = data.damage_min + primary_dmg;
+    let damage_max = data.damage_max + primary_dmg;
+    let base_mr_bp = i64::from(data.magic_resist.0) / 10;
+    let int_mr_bp = i64::from(dotaoss_core::intelligence_magic_resist_bp(attrs));
+    let total_mr_bp = 10_000 - (10_000 - base_mr_bp) * (10_000 - int_mr_bp) / 10_000;
     Some(menu::HeroInspectStats {
         base_str: round_div_i64(i64::from(data.strength.0), 1000) as i32,
         str_per_level_tenths: round_div_i64(i64::from(data.strength_gain.0), 100) as i32,
@@ -557,14 +572,20 @@ fn compute_inspect_stats(
         max_mana: data.mana + dotaoss_core::intelligence_mana(attrs.intelligence),
         mana_regen_tenths: round_div_i64(i64::from(data.mana_regen.0) + mana_attr_millis, 100)
             as i32,
-        damage: (data.damage_min + data.damage_max) / 2
-            + dotaoss_core::primary_damage(attrs, data.primary),
+        damage: (damage_min + damage_max) / 2,
+        damage_min,
+        damage_max,
         armor_tenths: round_div_i64(armor_millis, 100) as i32,
+        magic_resistance_pct: round_div_i64(total_mr_bp, 100) as i32,
         movement_speed: data.move_speed,
+        turn_rate_tenths: round_div_i64(i64::from(data.turn_rate.0), 100) as i32,
         attack_rate_hundredths: round_div_i64(i64::from(data.attack_rate.0), 10) as i32,
         base_attack_speed: data.base_attack_speed
             + dotaoss_core::agility_attack_speed(attrs).to_int(),
         attack_range: data.attack_range,
+        projectile_speed: data.projectile_speed,
+        day_sight_range: data.day_vision,
+        night_sight_range: data.night_vision,
         melee: data.melee,
         complexity,
         roles,

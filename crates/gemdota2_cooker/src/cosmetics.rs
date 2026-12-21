@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Install, Plan, UnitTemplate, catalog::scale};
 use crate::{Error, Result};
 use gemdota2_assets::{
-    Appearance, Selection,
+    Appearance, LoadoutPortrait, Selection,
     appearance::{Background, Choice, Equipment, Field, Light, Part, Portrait, StyleId, Visual},
     texture::Class,
 };
@@ -22,6 +22,38 @@ pub struct Cosmetics {
     portraits: Vec<u8>,
     portrait_default_activity: Option<String>,
     portrait_extras: BTreeMap<String, PortraitExtra>,
+    loadout_portraits: LoadoutPortraitTable,
+}
+
+#[derive(Clone, Default)]
+struct LoadoutPortraitTable {
+    default_activity: String,
+    default_entry: Option<RawLoadoutEntry>,
+    entries: BTreeMap<String, RawLoadoutEntry>,
+}
+
+#[derive(Clone, Default)]
+struct RawLoadoutEntry {
+    position: Option<[f32; 3]>,
+    angles: Option<[f32; 3]>,
+    fov: Option<f32>,
+    far: Option<f32>,
+    light_position: Option<[f32; 3]>,
+    light_angles: Option<[f32; 3]>,
+    light_fov: Option<f32>,
+    light_distance: Option<f32>,
+    light_color: Option<[f32; 3]>,
+    light_scale: Option<f32>,
+    ambient_color: Option<[f32; 3]>,
+    ambient_direction: Option<[f32; 3]>,
+    ambient_scale: Option<f32>,
+    shadow_color: Option<[f32; 3]>,
+    shadow_scale: Option<f32>,
+    specular_color: Option<[f32; 3]>,
+    activity: Option<String>,
+    hide_particles: Option<bool>,
+    background_model: Option<String>,
+    hero_rotation: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Default)]
@@ -111,10 +143,16 @@ impl Cosmetics {
     pub fn read(install: &Install) -> Result<Self> {
         let portraits = install.read("scripts/npc/portraits.txt")?;
         let (portrait_default_activity, portrait_extras) = scan_portrait_extras(&portraits);
+        let loadout_portraits = install
+            .read("scripts/npc/portraits_full_body_loadout.txt")
+            .ok()
+            .map(|bytes| parse_full_body_loadout_table(&bytes))
+            .unwrap_or_default();
         let mut registry = Self {
             portraits,
             portrait_default_activity,
             portrait_extras,
+            loadout_portraits,
             ..Self::default()
         };
         let bytes = install.read("scripts/items/items_game.txt")?;
@@ -330,6 +368,94 @@ impl Cosmetics {
         self.portrait_for("default", plan)
     }
 
+    /// Cook one hero's full-body loadout framing, lighting, pedestal model, and preset rotation
+    /// from `scripts/npc/portraits_full_body_loadout.txt` (`DOTAFullBodyLoadoutPortraitInfo`).
+    pub fn loadout_portrait_for(
+        &self,
+        hero_key: &str,
+        hero_scale: gemdota2_assets::Scale,
+        install: &Install,
+        plan: &mut Plan,
+    ) -> Result<Option<LoadoutPortrait>> {
+        let table = &self.loadout_portraits;
+        let own = table.entries.get(&hero_key.to_ascii_lowercase());
+        let fallback = table.default_entry.as_ref();
+        if own.is_none() && fallback.is_none() {
+            return Ok(None);
+        }
+        let pick_vec3 = |get: fn(&RawLoadoutEntry) -> Option<[f32; 3]>| {
+            own.and_then(get)
+                .or_else(|| fallback.and_then(get))
+                .unwrap_or([0.0; 3])
+        };
+        let pick_f32 = |get: fn(&RawLoadoutEntry) -> Option<f32>, def: f32| {
+            own.and_then(get)
+                .or_else(|| fallback.and_then(get))
+                .unwrap_or(def)
+        };
+        let Some(position) = own
+            .and_then(|e| e.position)
+            .or_else(|| fallback.and_then(|e| e.position))
+        else {
+            return Ok(None);
+        };
+        let angles = pick_vec3(|e| e.angles);
+        let fov = pick_f32(|e| e.fov, 25.0).clamp(1.0, 179.0);
+        let far = pick_f32(|e| e.far, 2000.0).max(1.0);
+        let activity = own
+            .and_then(|e| e.activity.as_deref())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                (!table.default_activity.is_empty()).then_some(table.default_activity.as_str())
+            })
+            .or_else(|| fallback.and_then(|e| e.activity.as_deref()))
+            .unwrap_or_default()
+            .to_owned();
+        let hide_particles = own
+            .and_then(|e| e.hide_particles)
+            .or_else(|| fallback.and_then(|e| e.hide_particles))
+            .unwrap_or(false);
+        // Pedestal is strictly per-hero: hovering heroes omit `PortraitBackgroundModel` intentionally.
+        let background_model = match own.and_then(|e| e.background_model.as_deref()) {
+            Some(path) if !path.is_empty() && install.contains(&super::install::compiled(path)) => {
+                Some(plan.static_model(path, Class::World)?)
+            }
+            _ => None,
+        };
+        let hero_rotation = own
+            .and_then(|e| e.hero_rotation)
+            .or_else(|| fallback.and_then(|e| e.hero_rotation))
+            .unwrap_or([0.0; 3]);
+        Ok(Some(LoadoutPortrait {
+            portrait: Portrait {
+                position,
+                angles,
+                fov,
+                far,
+                hide_particles,
+                activity,
+                background: None,
+                light: Light {
+                    position: pick_vec3(|e| e.light_position),
+                    angles: pick_vec3(|e| e.light_angles),
+                    fov: pick_f32(|e| e.light_fov, 63.0),
+                    distance: pick_f32(|e| e.light_distance, 400.0),
+                    color: pick_vec3(|e| e.light_color),
+                    scale: pick_f32(|e| e.light_scale, 1.0),
+                    ambient: pick_vec3(|e| e.ambient_color),
+                    ambient_direction: pick_vec3(|e| e.ambient_direction),
+                    ambient_scale: pick_f32(|e| e.ambient_scale, 1.0),
+                    shadow: pick_vec3(|e| e.shadow_color),
+                    shadow_scale: pick_f32(|e| e.shadow_scale, 1.0),
+                    specular: pick_vec3(|e| e.specular_color),
+                },
+            },
+            background_model,
+            hero_rotation,
+            hero_scale,
+        }))
+    }
+
     fn portrait_for(&self, model: &str, plan: &mut Plan) -> Result<Option<Portrait>> {
         let lower = model.to_ascii_lowercase();
         let default_extra = self.portrait_extras.get("default");
@@ -450,12 +576,136 @@ fn read_item(item: &Kv, prefabs: &Kv) -> Result<Option<Item>> {
     }))
 }
 
-fn parse_rgb_255(raw: &str) -> Option<[f32; 3]> {
+fn parse_vec3(raw: &str) -> Option<[f32; 3]> {
     let mut parts = raw.split_whitespace().map(|s| s.parse::<f32>().ok());
-    let rgb = [parts.next()??, parts.next()??, parts.next()??];
-    rgb.iter()
-        .all(|v| v.is_finite() && (0.0..=255.0).contains(v))
-        .then_some(rgb)
+    let v = [parts.next()??, parts.next()??, parts.next()??];
+    v.iter().all(|x| x.is_finite()).then_some(v)
+}
+
+fn parse_rgb_255(raw: &str) -> Option<[f32; 3]> {
+    let rgb = parse_vec3(raw)?;
+    rgb.iter().all(|v| (0.0..=255.0).contains(v)).then_some(rgb)
+}
+
+fn parse_finite_f32(raw: &str) -> Option<f32> {
+    raw.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_raw_loadout_entry(kv: &Kv) -> RawLoadoutEntry {
+    let mut out = RawLoadoutEntry::default();
+    for (field, val) in kv.children() {
+        if field.eq_ignore_ascii_case("cameras") {
+            if let Some((_, cam)) = val
+                .children()
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("default"))
+            {
+                for (cf, cv) in cam.children() {
+                    let Some(s) = cv.as_str() else { continue };
+                    if cf.eq_ignore_ascii_case("PortraitPosition") {
+                        out.position = parse_vec3(s);
+                    } else if cf.eq_ignore_ascii_case("PortraitAngles") {
+                        out.angles = parse_vec3(s);
+                    } else if cf.eq_ignore_ascii_case("PortraitFOV") {
+                        out.fov = parse_finite_f32(s);
+                    } else if cf.eq_ignore_ascii_case("PortraitFar") {
+                        out.far = parse_finite_f32(s);
+                    }
+                }
+            }
+            continue;
+        }
+        if field.eq_ignore_ascii_case("hero_presets") {
+            if let Some((_, preset)) = val
+                .children()
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("Default"))
+            {
+                for (pf, pv) in preset.children() {
+                    if pf.eq_ignore_ascii_case("PortraitHeroRotation")
+                        && let Some(s) = pv.as_str()
+                    {
+                        out.hero_rotation = parse_vec3(s);
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(s) = val.as_str() else { continue };
+        if field.eq_ignore_ascii_case("PortraitLightPosition") {
+            out.light_position = parse_vec3(s);
+        } else if field.eq_ignore_ascii_case("PortraitLightAngles") {
+            out.light_angles = parse_vec3(s);
+        } else if field.eq_ignore_ascii_case("PortraitLightFOV") {
+            out.light_fov = parse_finite_f32(s);
+        } else if field.eq_ignore_ascii_case("PortraitLightDistance") {
+            out.light_distance = parse_finite_f32(s);
+        } else if field.eq_ignore_ascii_case("PortraitLightColor") {
+            out.light_color = parse_rgb_255(s);
+        } else if field.eq_ignore_ascii_case("PortraitLightScale") {
+            out.light_scale = parse_finite_f32(s);
+        } else if field.eq_ignore_ascii_case("PortraitAmbientColor") {
+            out.ambient_color = parse_rgb_255(s);
+        } else if field.eq_ignore_ascii_case("PortraitAmbientDirection") {
+            out.ambient_direction = parse_vec3(s);
+        } else if field.eq_ignore_ascii_case("PortraitAmbientScale") {
+            out.ambient_scale = parse_finite_f32(s);
+        } else if field.eq_ignore_ascii_case("PortraitShadowColor") {
+            out.shadow_color = parse_rgb_255(s);
+        } else if field.eq_ignore_ascii_case("PortraitShadowScale") {
+            out.shadow_scale = parse_finite_f32(s);
+        } else if field.eq_ignore_ascii_case("PortraitSpecularColor") {
+            out.specular_color = parse_rgb_255(s);
+        } else if field.eq_ignore_ascii_case("PortraitAnimationActivity")
+            && !s.is_empty()
+            && s.len() <= 128
+        {
+            out.activity = Some(s.to_owned());
+        } else if field.eq_ignore_ascii_case("PortraitHideParticles") {
+            out.hide_particles = Some(s.trim() == "1");
+        } else if field.eq_ignore_ascii_case("PortraitBackgroundModel") && !s.is_empty() {
+            out.background_model = Some(s.to_owned());
+        }
+    }
+    out
+}
+
+fn parse_full_body_loadout_table(bytes: &[u8]) -> LoadoutPortraitTable {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return LoadoutPortraitTable::default();
+    };
+    let Ok(tree) = parse_ordered(text.trim_start_matches('\u{feff}')) else {
+        return LoadoutPortraitTable::default();
+    };
+    let Some((_, root)) = tree
+        .children()
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("DOTAFullBodyLoadoutPortraitInfo"))
+    else {
+        return LoadoutPortraitTable::default();
+    };
+    let mut table = LoadoutPortraitTable::default();
+    for (key, value) in root.children() {
+        if key.eq_ignore_ascii_case("DefaultActivity") {
+            if let Some(act) = value.as_str()
+                && !act.is_empty()
+                && act.len() <= 128
+            {
+                table.default_activity = act.to_owned();
+            }
+            continue;
+        }
+        if value.children().is_empty() {
+            continue;
+        }
+        let parsed = parse_raw_loadout_entry(value);
+        if key.eq_ignore_ascii_case("default_entity_replacement") {
+            table.default_entry = Some(parsed);
+        } else {
+            table.entries.insert(key.to_ascii_lowercase(), parsed);
+        }
+    }
+    table
 }
 
 fn scan_portrait_extras(bytes: &[u8]) -> (Option<String>, BTreeMap<String, PortraitExtra>) {

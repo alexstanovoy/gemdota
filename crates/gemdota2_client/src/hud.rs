@@ -833,6 +833,13 @@ fn hash_scene_panel_attrs(h: &mut blake3::Hasher, attrs: &ScenePanelAttrs) {
     } else {
         h.update(&[0]);
     }
+    if let Some(c) = &attrs.camera_name {
+        h.update(&[1]);
+        h.update(&(c.len() as u64).to_le_bytes());
+        h.update(c.as_bytes());
+    } else {
+        h.update(&[0]);
+    }
     if let Some(o) = attrs.camera_origin_q6 {
         h.update(&[1]);
         for c in o {

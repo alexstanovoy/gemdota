@@ -428,7 +428,7 @@ impl Binding {
             };
             self.literal(before, html);
             let kind = match slot.split_once(':').map(|(kind, _)| kind) {
-                Some("s" | "g") => Some(Kind::Text),
+                Some("s" | "S" | "g") => Some(Kind::Text),
                 Some("d" | "i" | "u") => Some(Kind::Integer),
                 _ => None,
             };

@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 14 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 15 — run gemdota2_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,7 +63,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 14 — run gemdota2_cooker cook"
+        "pack schema 99 ≠ client 15 — run gemdota2_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -81,7 +81,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 14) — run gemdota2_cooker cook"
+        "pack format 14 ≠ client 13 (schema 15) — run gemdota2_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -93,7 +93,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 14 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 15 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota2_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "1ff8fa7760ccd38c967383aeae2e8a80f165bcc7ef00b5b765f95be8fa4ff350",
+        shape_hex, "a5306bbd1bde0dacee8be741e67068a807a9d4aecea0ee6571e18c255defc359",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -589,6 +589,7 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
             portrait: Some(tex_link),
             selection_portrait: Some(tex_link),
             minimap_icon: Some(tex_link),
+            loadout: None,
         }],
         ..BootDescriptor::default()
     };

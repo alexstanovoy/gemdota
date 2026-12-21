@@ -6,7 +6,10 @@
 use super::{
     Controls, keep,
     markup::parse_layout_xml,
-    pick::{self, Attribute, Hero},
+    pick::{
+        self, Attribute, FILTER_BUTTONS, Hero, HeroFilter, HeroInspectStats, HeroRole,
+        format_hundredths_trimmed, format_tenths, stats_match_filters, toggle_hero_filter,
+    },
     remove,
 };
 use crate::{
@@ -15,9 +18,9 @@ use crate::{
     stock::{element, root, widget},
 };
 use heatel::panorama::{Attribute as XmlAttr, Panel as Xml, StyleInclude};
+use std::collections::BTreeMap;
 
 const QUEUE_XML: &str = include_str!("../../assets/menu/queue.xml");
-const HEROES_XML: &str = include_str!("../../assets/menu/heroes.xml");
 const LOBBIES_XML: &str = include_str!("../../assets/menu/local_lobbies.xml");
 const PROFILE_XML: &str = include_str!("../../assets/menu/profile.xml");
 const LADDER_XML: &str = include_str!("../../assets/menu/ladder.xml");
@@ -136,6 +139,13 @@ pub enum LadderFilter {
     Bots,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeroShowcaseTab {
+    #[default]
+    Loadout,
+    About,
+}
+
 /// Conditional bottom-right Active Match rejoin dock state (completely collapsed when `Idle`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActiveMatchDock {
@@ -233,7 +243,9 @@ pub enum MenuAction {
     CloseQueueOptions,
     ToggleAllowBots,
     SelectHero(u16),
-    HeroShowcaseBack,
+    ToggleHeroFilter(HeroFilter),
+    HeroShowcaseTab(HeroShowcaseTab),
+    HeroShowcaseToggleFullscreen,
     HeroShowcasePrev,
     HeroShowcaseNext,
     DemoHero,
@@ -267,7 +279,47 @@ struct MountedHero {
     name: LocKey,
     display_lower: String,
     portrait: Option<Image>,
+    stats: Option<HeroInspectStats>,
     panel: PanelId,
+}
+
+/// Single stock `DOTAHeroRoles` table shared by loadout role badges and ABOUT role rows:
+/// `(css_class, loc_token, role, about_column_index)`.
+const SHOWCASE_ROLES: [(&str, &str, HeroRole, usize); 9] = [
+    ("Carry", "DOTA_HeroRole_Carry", HeroRole::Carry, 0),
+    ("Support", "DOTA_HeroRole_Support", HeroRole::Support, 0),
+    ("Nuker", "DOTA_HeroRole_Nuker", HeroRole::Nuker, 0),
+    ("Disabler", "DOTA_HeroRole_Disabler", HeroRole::Disabler, 0),
+    ("Jungler", "DOTA_HeroRole_Jungler", HeroRole::Jungler, 0),
+    ("Durable", "DOTA_HeroRole_Durable", HeroRole::Durable, 1),
+    ("Escape", "DOTA_HeroRole_Escape", HeroRole::Escape, 1),
+    ("Pusher", "DOTA_HeroRole_Pusher", HeroRole::Pusher, 1),
+    (
+        "Initiator",
+        "DOTA_HeroRole_Initiator",
+        HeroRole::Initiator,
+        1,
+    ),
+];
+
+/// Maximum primary ability slots displayed on Hero Pick and Hero Showcase.
+pub const HERO_ABILITY_SLOTS: usize = 6;
+
+fn attribute_column_rank(attribute: Attribute) -> u8 {
+    match attribute {
+        Attribute::Strength => 0,
+        Attribute::Agility => 1,
+        Attribute::Intelligence => 2,
+        Attribute::Universal => 3,
+    }
+}
+
+/// Build the visible left-to-right, top-to-bottom `DOTAHeroGridNew` card order
+/// (Strength -> Agility -> Intelligence -> Universal, matching `pick::grid`).
+fn build_hero_grid_order(heroes: &[MountedHero]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..heroes.len()).collect();
+    order.sort_by_key(|&idx| (attribute_column_rank(heroes[idx].attribute), idx));
+    order
 }
 
 struct RecordingRowPanels {
@@ -321,13 +373,38 @@ pub struct Dashboard {
     queue_allow_bots: PanelId,
     queue_popover_hint: PanelId,
     queue_status: PanelId,
-    heroes_grid_pane: PanelId,
-    hero_showcase_pane: PanelId,
-    hero_showcase_name: PanelId,
-    hero_showcase_attr: PanelId,
-    hero_showcase_summary: PanelId,
-    hero_showcase_notice: PanelId,
+    hero_showcase_page: PanelId,
+    hero_showcase_scene: PanelId,
+    about_hero_scene: PanelId,
+    hero_secondary_bar: PanelId,
+    hero_secondary_content: PanelId,
+    hero_secondary_tabs: PanelId,
+    hero_tabs_root: PanelId,
+    hero_tabs_icon: PanelId,
+    hero_tab_loadout: PanelId,
+    hero_tab_about: PanelId,
+    hero_tab_contents: PanelId,
+    hero_about_contents: PanelId,
+    hero_attack_type_icon: PanelId,
+    hero_fullscreen_close: PanelId,
+    hero_lore_label: PanelId,
+    hero_projectile_speed_row: PanelId,
+    hero_role_badges: Vec<PanelId>,
+    hero_ability_slots: Vec<PanelId>,
+    hero_about_role_rows: Vec<(HeroRole, PanelId)>,
+    hero_quick_search: Option<PanelId>,
+    hero_filter_buttons: Vec<(HeroFilter, PanelId)>,
+    active_hero_filters: Vec<HeroFilter>,
+    hero_showcase_tab: HeroShowcaseTab,
+    hero_fullscreen: bool,
+    hero_abilities: BTreeMap<crate::hud::HeroId, Vec<(crate::hud::AbilityId, Image)>>,
+    hero_hype: BTreeMap<crate::hud::HeroId, LocKey>,
+    hero_lore: BTreeMap<crate::hud::HeroId, LocKey>,
+    hero_mini_icons: BTreeMap<crate::hud::HeroId, Image>,
+    active_showcase_hero: Option<crate::hud::HeroId>,
+    tooltips: crate::hud::tooltip::Tooltips,
     heroes: Vec<MountedHero>,
+    hero_grid_order: Vec<usize>,
     lobbies_service_pane: PanelId,
     lobbies_local_pane: PanelId,
     lobbies_direct_pane: PanelId,
@@ -570,6 +647,147 @@ fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
     Ok((layout.styles, root_xml))
 }
 
+fn remove_by_class(node: &mut Xml, classes: &[&str]) {
+    node.children
+        .retain(|child| !child.classes.iter().any(|c| classes.contains(&c.as_str())));
+    for child in &mut node.children {
+        remove_by_class(child, classes);
+    }
+}
+
+fn build_heroes_grid_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DOTAHeroesPage")?;
+    let page = root(&mut layout)?;
+    remove(page, &["BanDisplayContainer", "DefaultTipAttachment"]);
+    Ok(layout)
+}
+
+fn build_hero_showcase_page(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DOTAHeroPageNewV2")?;
+    layout
+        .styles
+        .retain(|s| !s.path.contains("hero_loadout_background_images"));
+    let page = root(&mut layout)?;
+    remove(
+        page,
+        &[
+            "HeroLoadoutBackgroundImageContainer",
+            "PersonaSelector",
+            "PersonaSelector2",
+            "FocusedHeroSetPreviewOverlay",
+            "RightColumn",
+            "MiddleColumn",
+            "ViewArmoryButton",
+            "HeroCustomize",
+            "NewSetArrivalCapsuleContainer",
+            "ChangeModelTabsContainer",
+            "DebutToolButton",
+            "HeroQuickSearch",
+            "ProgressionTabContents",
+            "StatsTabContents",
+            "GuidesTabContents",
+            "GlobalStatsContents",
+            "ChangesTabContents",
+        ],
+    );
+    remove_by_class(
+        page,
+        &[
+            "AssignStickerButton",
+            "CurrentSetInfoContainer",
+            "FakeItemAbilitiesContainer",
+            "ReplayDebutButton",
+            "EquippedBackgroundShard",
+        ],
+    );
+    if let Ok(preview) = element(page, "FocusedHeroSetPreview") {
+        preview.attributes.push(attr("hittest", "false"));
+    }
+    if let Ok(about_scene) = element(page, "AboutHeroScenePanel") {
+        about_scene.attributes.push(attr("hittest", "false"));
+    }
+    if let Ok(roles_box) = element(page, "HeroRoles") {
+        for idx in 0..SHOWCASE_ROLES.len() {
+            let mut role = widget("Panel", format!("ShowcaseRole{idx}"));
+            role.classes.push("HeroRole".into());
+            roles_box.children.push(role);
+        }
+    }
+    if let Ok(abilities_box) = element(page, "HeroAbilities") {
+        for idx in 0..HERO_ABILITY_SLOTS {
+            abilities_box
+                .children
+                .push(widget("DOTAAbilityImage", format!("ShowcaseAbility{idx}")));
+        }
+    }
+    Ok(layout)
+}
+
+fn build_hero_tabs(stock: &mut Stock<'_>) -> Result<(Vec<StyleInclude>, Xml), Error> {
+    let mut layout = stock.load_path("panorama/layout/dashboard_tabs_heroes.vxml_c")?;
+    let tabs_root = root(&mut layout)?;
+    tabs_root.id = Some("HeroesSecondaryNav".into());
+    if let Some(buttons) = tabs_root
+        .children
+        .iter_mut()
+        .find(|c| c.classes.iter().any(|cls| cls == "TabsButtonsContainer"))
+    {
+        let mut kept = Vec::new();
+        let mut kept_sep = false;
+        for child in buttons.children.drain(..) {
+            if matches!(
+                child.id.as_deref(),
+                Some("HeroImage" | "HeroesLoadout" | "HeroesAbout")
+            ) {
+                kept.push(child);
+            } else if !kept_sep && child.classes.iter().any(|c| c == "SecondaryTabSeparator") {
+                kept.push(child);
+                kept_sep = true;
+            }
+        }
+        buttons.children = kept;
+    }
+    let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
+    Ok((layout.styles, root_xml))
+}
+
+fn build_hero_roles_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DOTAHeroRoles")?;
+    let tree = root(&mut layout)?;
+    for (idx, &(_, tok, _, col_idx)) in SHOWCASE_ROLES.iter().enumerate() {
+        if let Some(col) = tree.children.get_mut(col_idx) {
+            let mut row = widget("Panel", format!("ShowcaseRoleRow{idx}"));
+            row.classes.push("RoleRow".into());
+            row.children
+                .push(text_panel("Label", None, &[], Some(&format!("#{tok}"))));
+            for pip in 1..=3 {
+                let mut p = widget("Panel", format!("ShowcaseRoleRow{idx}Pip{pip}"));
+                p.classes.push("RowPip".into());
+                p.classes.push(format!("RowPip{pip}"));
+                row.children.push(p);
+            }
+            col.children.push(row);
+        }
+    }
+    Ok(layout)
+}
+
+fn build_demo_mode_button_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DemoModeButton")?;
+    let tree = root(&mut layout)?;
+    remove_by_class(tree, &["OptionsButton", "ReturnToDemo"]);
+    fn mark_start_button(node: &mut Xml) {
+        if node.kind == "Button" && node.classes.iter().any(|c| c == "StartDemo") {
+            node.id = Some("DemoHeroStartButton".into());
+        }
+        for child in &mut node.children {
+            mark_start_button(child);
+        }
+    }
+    mark_start_button(tree);
+    Ok(layout)
+}
+
 fn build_shell(
     stock: &mut Stock<'_>,
     browser_capacity: u16,
@@ -581,7 +799,10 @@ fn build_shell(
     if !dashboard.classes.iter().any(|s| s == "HighResTopBar") {
         dashboard.classes.push("HighResTopBar".into());
     }
-    keep(element(dashboard, "DashboardCenter")?, &["DashboardCore"]);
+    keep(
+        element(dashboard, "DashboardCenter")?,
+        &["DashboardCore", "Tooltips"],
+    );
 
     let backdrop = element(dashboard, "DashboardBackgroundManager")?;
     backdrop
@@ -593,11 +814,11 @@ fn build_shell(
         .push(default_bg.root.take().ok_or(Error::NoRoot)?);
     layout.styles.extend(default_bg.styles);
 
-    // Build all 5 custom original-gemdota Panorama pages directly inside `#DashboardPages`
-    // and extract stock `DOTAProfileBattleStatsPage` `#Header` for `#FriendlistBottom`.
+    // Build custom pages + stock Dota 7029 DOTAHeroesPage & DOTAHeroPageNewV2 directly inside
+    // `#DashboardPages`, stock hero secondary nav inside `#TopBarSecondaryTabs`, and stock
+    // `DOTAProfileBattleStatsPage` `#Header` for `#FriendlistBottom`.
     let (queue_styles, queue_root) = build_queue_page()?;
-    let mut heroes_layout = parse_layout_xml(HEROES_XML)?;
-    let heroes_root = heroes_layout.root.take().ok_or(Error::NoRoot)?;
+    let (hero_tabs_styles, hero_tabs_root) = build_hero_tabs(stock)?;
     let mut lobbies_layout = parse_layout_xml(LOBBIES_XML)?;
     let lobbies_root = lobbies_layout.root.take().ok_or(Error::NoRoot)?;
     let (profile_styles, profile_root) = build_profile_page()?;
@@ -607,7 +828,7 @@ fn build_shell(
     for styles in [
         stock_profile_styles,
         queue_styles,
-        heroes_layout.styles,
+        hero_tabs_styles,
         lobbies_layout.styles,
         profile_styles,
         ladder_styles,
@@ -619,16 +840,35 @@ fn build_shell(
     });
 
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
-    // Keep stock DashboardPages + stock SocialControls (#FriendlistBottom) + stock TopBar;
-    // strictly drop Valve's PlaySlideOut side drawer, Friends list, Party, Guilds, and Coaching.
-    keep(foreground, &["DashboardPages", "SocialControls", "TopBar"]);
+    // Keep stock DashboardPages + TopBarSecondaryContainer + SocialControls (#FriendlistBottom)
+    // + TopBar; strictly drop Valve's side Play drawer, Friends list, Party, Guilds, and Coaching.
+    keep(
+        foreground,
+        &[
+            "DashboardPages",
+            "TopBarSecondaryContainer",
+            "SocialControls",
+            "TopBar",
+        ],
+    );
     let pages_host = element(foreground, "DashboardPages")?;
     pages_host.children.clear();
     pages_host.children.push(queue_root);
-    pages_host.children.push(heroes_root);
+    pages_host
+        .children
+        .push(widget("DOTAHeroesPage", "HeroesPage".into()));
     pages_host.children.push(lobbies_root);
     pages_host.children.push(profile_root);
     pages_host.children.push(ladder_root);
+    pages_host
+        .children
+        .push(widget("DOTAHeroPageNewV2", "HeroShowcasePage".into()));
+
+    let secondary_content = element(foreground, "TopBarSecondaryContent")?;
+    keep(secondary_content, &["TopBarSecondaryTabs"]);
+    let secondary_tabs = element(secondary_content, "TopBarSecondaryTabs")?;
+    secondary_tabs.children.clear();
+    secondary_tabs.children.push(hero_tabs_root);
 
     let social = element(foreground, "SocialControls")?;
     keep(social, &["FriendlistBottom"]);
@@ -757,11 +997,15 @@ fn build_shell(
     doc.register(room)?;
     doc.register(stock.layout("DOTALobbyPlayerRow")?)?;
 
-    // Register stock Hero Grid & Hero Inspect for Heroes page (Dashboard's own
-    // pruned view, independent of Draft's full unpruned `pick::grid`).
+    // Register stock Hero Grid & Hero Showcase pages + child templates + stock ability/text tooltips.
+    doc.register(build_heroes_grid_page(stock)?)?;
+    doc.register(build_hero_showcase_page(stock)?)?;
     let grid_layout = dashboard_grid(stock, heroes)?;
     doc.register(grid_layout)?;
-    doc.register(stock.layout("DOTAHeroInspect")?)?;
+    doc.register(stock.layout("DOTALargeModelLoadout")?)?;
+    doc.register(build_hero_roles_layout(stock)?)?;
+    doc.register(build_demo_mode_button_layout(stock)?)?;
+    crate::hud::tooltip::compose_ability_and_text(stock, &mut doc)?;
     Ok(doc)
 }
 
@@ -889,33 +1133,70 @@ impl Dashboard {
         let queue_popover_hint = ui.named("QueueOptionsHint")?;
         let queue_status = ui.named("QueueStatus")?;
 
-        let heroes_grid_pane = ui.named("HeroesGridPane")?;
-        let hero_showcase_pane = ui.named("HeroShowcasePane")?;
-        let hero_showcase_name = ui.named("HeroShowcaseName")?;
-        let hero_showcase_attr = ui.named("HeroShowcaseAttr")?;
-        let hero_showcase_summary = ui.named("HeroShowcaseSummary")?;
-        let hero_showcase_notice = ui.named("HeroShowcaseNotice")?;
+        let hero_showcase_page = ui.named("HeroShowcasePage")?;
+        let hero_showcase_scene = ui.resolve(hero_showcase_page, "FocusedHeroSetPreview")?;
+        let about_hero_scene = ui.resolve(hero_showcase_page, "AboutHeroScenePanel")?;
+        let hero_secondary_bar = ui.named("TopBarSecondaryContainer")?;
+        let hero_secondary_content = ui.named("TopBarSecondaryContent")?;
+        let hero_secondary_tabs = ui.named("TopBarSecondaryTabs")?;
+        let hero_tabs_root = ui.named("HeroesSecondaryNav")?;
+        let hero_tabs_icon = ui.resolve(hero_tabs_root, "HeroImage")?;
+        let hero_tab_loadout = ui.resolve(hero_tabs_root, "HeroesLoadout")?;
+        let hero_tab_about = ui.resolve(hero_tabs_root, "HeroesAbout")?;
+        let hero_prev_btn = ui.resolve(hero_tabs_root, "PreviousHero")?;
+        let hero_next_btn = ui.resolve(hero_tabs_root, "NextHero")?;
+        let hero_tab_contents = ui.resolve(hero_showcase_page, "TabContents")?;
+        let hero_about_contents = ui.resolve(hero_showcase_page, "AboutTabContents")?;
+        let hero_attack_type_icon = ui.resolve(hero_showcase_page, "HeroAttackTypeIcon")?;
+        let hero_fullscreen_btn = ui.resolve(hero_showcase_page, "FullscreenButton")?;
+        let hero_fullscreen_close = ui.resolve(hero_showcase_page, "FullscreenCloseButton")?;
+        let hero_lore_label = ui.resolve(hero_about_contents, "HeroLore")?;
+        let hero_projectile_speed_row = ui.resolve(hero_about_contents, "ProjectileSpeedRow")?;
+        let demo_button_root = ui.resolve(hero_showcase_page, "DemoHeroButton")?;
+        let demo_start_btn = ui.resolve(demo_button_root, "DemoHeroStartButton")?;
+        if let Ok(tok) = ui.token("DOTA_HeroLoadout_HeroFilterName") {
+            ui.string(
+                demo_button_root,
+                "econ_item_category_name",
+                UiText::Token(tok),
+            )?;
+        }
+        let mut hero_role_badges = Vec::with_capacity(SHOWCASE_ROLES.len());
+        for idx in 0..SHOWCASE_ROLES.len() {
+            hero_role_badges.push(ui.resolve(hero_showcase_page, &format!("ShowcaseRole{idx}"))?);
+        }
+        let mut hero_ability_slots = Vec::with_capacity(HERO_ABILITY_SLOTS);
+        for idx in 0..HERO_ABILITY_SLOTS {
+            let slot = ui.resolve(hero_showcase_page, &format!("ShowcaseAbility{idx}"))?;
+            ui.set_visible(slot, false)?;
+            hero_ability_slots.push(slot);
+        }
+        let about_roles_host = ui.resolve(hero_about_contents, "HeroRoleDetails2")?;
+        let mut hero_about_role_rows = Vec::with_capacity(SHOWCASE_ROLES.len());
+        for (idx, &(_, _, role, _)) in SHOWCASE_ROLES.iter().enumerate() {
+            let row = ui.resolve(about_roles_host, &format!("ShowcaseRoleRow{idx}"))?;
+            hero_about_role_rows.push((role, row));
+        }
 
-        let grid = ui.named("DashboardHeroGrid")?;
-        for (group, label) in [
-            ("CategoryStrength", "DOTA_Hero_Selection_STR"),
-            ("CategoryAgility", "DOTA_Hero_Selection_AGI"),
-            ("CategoryIntelligence", "DOTA_Hero_Selection_INT"),
-            ("CategoryAll", "DOTA_Hero_Selection_ALL"),
-        ] {
-            if let Ok(panel) = ui.resolve(grid, group)
-                && let Ok(name_label) = ui.resolve(panel, "HeroCategoryName")
-                && let Ok(tok) = ui.token(label)
+        let grid = ui.resolve(pages[1], "HeroGrid")?;
+        let arrange_tok = ui.token("DOTA_Armory_Attributes")?;
+        ui.string(grid, "selected_config_name", UiText::Token(arrange_tok))?;
+        for category in ["Strength", "Agility", "Intelligence", "All"] {
+            if let Ok(panel) = ui.resolve(grid, &format!("Category{category}"))
+                && let Ok(name_tok) = ui.token(&format!(
+                    "DOTA_HeroSelectorCategory_PrimaryAttribute_{category}"
+                ))
             {
-                ui.set_token(name_label, Some(tok))?;
+                ui.string(panel, "hero_category_name", UiText::Token(name_tok))?;
             }
         }
+        let hero_quick_search = ui.resolve(grid, "QuickSearch").ok();
         let mut heroes = Vec::with_capacity(roster.len());
         let mut controls = Controls::new();
         for (idx, hero) in roster.iter().enumerate() {
             let panel = ui.resolve(grid, &format!("Card{}", hero.id.get()))?;
             if let Ok(img) = ui.resolve(panel, "HeroImage") {
-                ui.bind_image(img, hero.portrait.clone())?;
+                ui.bind_hero_image(img, Some(hero.name.as_str()), hero.portrait.clone())?;
             }
             let display_lower = ui.locale.get(&hero.name).unwrap_or_default().to_lowercase();
             controls.bind(&mut ui, panel, MenuAction::SelectHero(idx as u16), 0)?;
@@ -925,9 +1206,18 @@ impl Dashboard {
                 name: hero.name.clone(),
                 display_lower,
                 portrait: hero.portrait.clone(),
+                stats: hero.stats,
                 panel,
             });
         }
+        let mut hero_filter_buttons = Vec::new();
+        for &(btn_id, filter) in &FILTER_BUTTONS {
+            if let Ok(panel) = ui.resolve(grid, btn_id) {
+                controls.bind(&mut ui, panel, MenuAction::ToggleHeroFilter(filter), 0)?;
+                hero_filter_buttons.push((filter, panel));
+            }
+        }
+        let tooltips = crate::hud::tooltip::Tooltips::new(&mut ui)?;
 
         let lobbies_service_pane = ui.named("ServiceLobbiesPane")?;
         let lobbies_local_pane = ui.named("LocalLobbyPane")?;
@@ -987,10 +1277,25 @@ impl Dashboard {
                 MenuAction::CloseQueueOptions,
             ),
             (queue_allow_bots, MenuAction::ToggleAllowBots),
-            (ui.named("HeroShowcaseBack")?, MenuAction::HeroShowcaseBack),
-            (ui.named("HeroShowcasePrev")?, MenuAction::HeroShowcasePrev),
-            (ui.named("HeroShowcaseNext")?, MenuAction::HeroShowcaseNext),
-            (ui.named("DemoHeroButton")?, MenuAction::DemoHero),
+            (hero_prev_btn, MenuAction::HeroShowcasePrev),
+            (hero_next_btn, MenuAction::HeroShowcaseNext),
+            (
+                hero_tab_loadout,
+                MenuAction::HeroShowcaseTab(HeroShowcaseTab::Loadout),
+            ),
+            (
+                hero_tab_about,
+                MenuAction::HeroShowcaseTab(HeroShowcaseTab::About),
+            ),
+            (
+                hero_fullscreen_btn,
+                MenuAction::HeroShowcaseToggleFullscreen,
+            ),
+            (
+                hero_fullscreen_close,
+                MenuAction::HeroShowcaseToggleFullscreen,
+            ),
+            (demo_start_btn, MenuAction::DemoHero),
             (
                 ui.named("ServiceTab")?,
                 MenuAction::LobbiesTab(LobbiesTab::Service),
@@ -1073,6 +1378,7 @@ impl Dashboard {
             }
         }
 
+        let hero_grid_order = build_hero_grid_order(&heroes);
         let mut dash = Self {
             ui,
             controls,
@@ -1105,13 +1411,38 @@ impl Dashboard {
             queue_allow_bots,
             queue_popover_hint,
             queue_status,
-            heroes_grid_pane,
-            hero_showcase_pane,
-            hero_showcase_name,
-            hero_showcase_attr,
-            hero_showcase_summary,
-            hero_showcase_notice,
+            hero_showcase_page,
+            hero_showcase_scene,
+            about_hero_scene,
+            hero_secondary_bar,
+            hero_secondary_content,
+            hero_secondary_tabs,
+            hero_tabs_root,
+            hero_tabs_icon,
+            hero_tab_loadout,
+            hero_tab_about,
+            hero_tab_contents,
+            hero_about_contents,
+            hero_attack_type_icon,
+            hero_fullscreen_close,
+            hero_lore_label,
+            hero_projectile_speed_row,
+            hero_role_badges,
+            hero_ability_slots,
+            hero_about_role_rows,
+            hero_quick_search,
+            hero_filter_buttons,
+            active_hero_filters: Vec::new(),
+            hero_showcase_tab: HeroShowcaseTab::Loadout,
+            hero_fullscreen: false,
+            hero_abilities: BTreeMap::new(),
+            hero_hype: BTreeMap::new(),
+            hero_lore: BTreeMap::new(),
+            hero_mini_icons: BTreeMap::new(),
+            active_showcase_hero: None,
+            tooltips,
             heroes,
+            hero_grid_order,
             lobbies_service_pane,
             lobbies_local_pane,
             lobbies_direct_pane,
@@ -1187,6 +1518,113 @@ impl Dashboard {
         self.controls.resolve(&self.ui, target)
     }
 
+    pub fn set_hero_abilities(
+        &mut self,
+        hero: crate::hud::HeroId,
+        abilities: Vec<(crate::hud::AbilityId, Image)>,
+    ) {
+        self.hero_abilities.insert(hero, abilities);
+        self.revision = None;
+    }
+
+    pub fn set_hero_bio(
+        &mut self,
+        hero: crate::hud::HeroId,
+        hype: Option<LocKey>,
+        lore: Option<LocKey>,
+    ) {
+        if let Some(h) = hype {
+            self.hero_hype.insert(hero, h);
+        }
+        if let Some(l) = lore {
+            self.hero_lore.insert(hero, l);
+        }
+        self.revision = None;
+    }
+
+    pub fn set_hero_mini_icon(&mut self, hero: crate::hud::HeroId, icon: Image) {
+        self.hero_mini_icons.insert(hero, icon);
+        self.revision = None;
+    }
+
+    #[must_use]
+    pub fn active_hero_filters(&self) -> &[HeroFilter] {
+        &self.active_hero_filters
+    }
+
+    pub fn toggle_hero_filter(&mut self, filter: HeroFilter) {
+        toggle_hero_filter(&mut self.active_hero_filters, filter);
+        self.revision = None;
+    }
+
+    #[must_use]
+    pub fn hero_showcase_tab(&self) -> HeroShowcaseTab {
+        self.hero_showcase_tab
+    }
+
+    pub fn set_hero_showcase_tab(&mut self, tab: HeroShowcaseTab) {
+        if self.hero_showcase_tab != tab {
+            self.hero_showcase_tab = tab;
+            if tab == HeroShowcaseTab::About {
+                self.hero_fullscreen = false;
+            }
+            self.revision = None;
+        }
+    }
+
+    #[must_use]
+    pub fn hero_fullscreen(&self) -> bool {
+        self.hero_fullscreen
+    }
+
+    pub fn set_hero_fullscreen(&mut self, full: bool) {
+        if self.hero_fullscreen != full {
+            self.hero_fullscreen = full;
+            self.revision = None;
+        }
+    }
+
+    pub fn toggle_hero_fullscreen(&mut self) {
+        self.hero_fullscreen = !self.hero_fullscreen;
+        self.revision = None;
+    }
+
+    #[must_use]
+    pub fn hero_card_panel(&self, index: usize) -> Option<PanelId> {
+        self.heroes.get(index).map(|h| h.panel)
+    }
+
+    #[must_use]
+    pub fn showcase_ability_panel(&self, slot: usize) -> Option<PanelId> {
+        self.hero_ability_slots.get(slot).copied()
+    }
+
+    #[must_use]
+    pub fn hovered_showcase_ability(
+        &self,
+    ) -> Option<(crate::hud::HeroId, crate::hud::AbilityId, PanelId)> {
+        if self.hero_showcase_tab != HeroShowcaseTab::Loadout || self.hero_fullscreen {
+            return None;
+        }
+        let hero = self.active_showcase_hero?;
+        let list = self.hero_abilities.get(&hero)?;
+        let hovered = self.ui.hovered()?;
+        let slot_idx = self
+            .hero_ability_slots
+            .iter()
+            .position(|&id| id == hovered)?;
+        let &(ability_id, _) = list.get(slot_idx)?;
+        Some((hero, ability_id, hovered))
+    }
+
+    pub fn bind_tooltip(
+        &mut self,
+        at: UiTime,
+        tooltip: Option<&crate::hud::Tooltip>,
+    ) -> Result<(), Error> {
+        self.tooltips.bind(&mut self.ui, at, tooltip)
+    }
+
     pub fn bind(
         &mut self,
         at: UiTime,
@@ -1215,6 +1653,10 @@ impl Dashboard {
 
     fn update(&mut self, state: &DashboardState<'_>, revision: u64) -> Result<(), Error> {
         // 1. Active page visibility & top-bar selection + background highlight + history buttons.
+        let show_showcase = state.page == MenuPage::Heroes
+            && state
+                .selected_hero
+                .is_some_and(|idx| idx < self.heroes.len());
         let active_idx = match state.page {
             MenuPage::Home => 0,
             MenuPage::Heroes => 1,
@@ -1223,8 +1665,31 @@ impl Dashboard {
             MenuPage::Ladder => 4,
         };
         for (i, &page) in self.pages.iter().enumerate() {
-            self.ui.set_visible(page, i == active_idx)?;
+            let visible = i == active_idx && !(i == 1 && show_showcase);
+            self.ui.set_visible(page, visible)?;
         }
+        self.ui.toggle(
+            self.pages[1],
+            "PageVisible",
+            active_idx == 1 && !show_showcase,
+        )?;
+        self.ui
+            .set_visible(self.hero_showcase_page, show_showcase)?;
+        self.ui
+            .toggle(self.hero_showcase_page, "PageVisible", show_showcase)?;
+        self.ui
+            .set_visible(self.hero_secondary_bar, show_showcase)?;
+        self.ui
+            .toggle(self.hero_secondary_content, "Hidden", !show_showcase)?;
+        self.ui
+            .toggle(self.hero_secondary_tabs, "Hidden", !show_showcase)?;
+        let fullscreen = show_showcase && self.hero_fullscreen;
+        self.ui
+            .toggle(self.ui.root(), "FullscreenPage", fullscreen)?;
+        self.ui
+            .toggle(self.hero_showcase_page, "FullscreenPage", fullscreen)?;
+        self.ui
+            .toggle(self.hero_fullscreen_close, "Show", fullscreen)?;
         let nav_selected = [
             state.page == MenuPage::Home,
             state.page == MenuPage::Heroes,
@@ -1334,7 +1799,10 @@ impl Dashboard {
                 self.ui.native_text(self.queue_elapsed[idx], None)?;
             }
         }
-        if let Ok(demo_btn) = self.ui.named("DemoHeroButton") {
+        if let Ok(demo_btn) = self
+            .ui
+            .resolve(self.hero_showcase_page, "DemoHeroStartButton")
+        {
             self.ui.set_enabled(demo_btn, !match_locked)?;
         }
         if let Ok(join_btn) = self.ui.named("JoinLobby") {
@@ -1366,55 +1834,36 @@ impl Dashboard {
             state.status_message.clone().map(UiText::Player),
         )?;
 
-        // 4. Heroes page: grid search filter + showcase view.
-        let show_showcase = state
-            .selected_hero
-            .is_some_and(|idx| idx < self.heroes.len());
-        self.ui.set_visible(self.heroes_grid_pane, !show_showcase)?;
-        self.ui
-            .set_visible(self.hero_showcase_pane, show_showcase)?;
+        // 4. Stock DOTAHeroesPage (`DOTAHeroGridNew` filtering & quick search) + stock DOTAHeroPageNewV2.
+        for &(filter, btn_panel) in &self.hero_filter_buttons {
+            self.ui
+                .set_selected(btn_panel, self.active_hero_filters.contains(&filter))?;
+        }
         let query = state.hero_search.trim().to_lowercase();
         for hero in &self.heroes {
-            let matches = query.is_empty() || hero.display_lower.contains(&query);
-            self.ui.set_visible(hero.panel, matches)?;
+            let matches_search = query.is_empty() || hero.display_lower.contains(&query);
+            let matches_filter = stats_match_filters(hero.stats, &self.active_hero_filters);
+            self.ui.set_visible(hero.panel, matches_search)?;
+            self.ui.toggle(hero.panel, "Filtered", !matches_filter)?;
         }
-        if let Some(idx) = state.selected_hero
-            && let Some(hero) = self.heroes.get(idx)
+        if let Some(qs) = self.hero_quick_search {
+            let text = (!state.hero_search.is_empty())
+                .then(|| PlayerText::new(state.hero_search).ok())
+                .flatten()
+                .map(UiText::Player);
+            self.ui.native_text(qs, text)?;
+            self.ui.set_visible(qs, !state.hero_search.is_empty())?;
+        }
+        if show_showcase
+            && let Some(idx) = state.selected_hero
+            && idx < self.heroes.len()
         {
-            self.ui
-                .set_token(self.hero_showcase_name, Some(hero.name.clone()))?;
-            let attr_label = match hero.attribute {
-                Attribute::Strength => "DOTA_Hero_Selection_STR",
-                Attribute::Agility => "DOTA_Hero_Selection_AGI",
-                Attribute::Intelligence => "DOTA_Hero_Selection_INT",
-                Attribute::Universal => "DOTA_Hero_Selection_ALL",
-            };
-            if let Ok(tok) = self.ui.token(attr_label) {
-                self.ui.set_token(self.hero_showcase_attr, Some(tok))?;
-            }
-            let summary_text = if state.local_server.is_some() {
-                "Click DEMO HERO to launch on your configured local server."
-            } else {
-                "Pass --local-server ADDR to launch Demo Hero against a local server."
-            };
-            if let Ok(pt) = PlayerText::new(summary_text) {
-                self.ui
-                    .native_text(self.hero_showcase_summary, Some(UiText::Player(pt)))?;
-            }
-            self.ui.native_text(
-                self.hero_showcase_notice,
-                if state.page == MenuPage::Heroes {
-                    state.status_message.clone().map(UiText::Player)
-                } else {
-                    None
-                },
-            )?;
-            if let Ok(inspect) = self.ui.named("DashboardHeroInspect") {
-                self.ui.toggle(inspect, "InspectingHero", true)?;
-                if let Ok(movie) = self.ui.resolve(inspect, "HeroMovie") {
-                    self.ui.bind_image(movie, hero.portrait.clone())?;
-                }
-            }
+            self.active_showcase_hero = Some(self.heroes[idx].id);
+            self.bind_hero_showcase(idx, state.hero_search)?;
+        } else {
+            self.active_showcase_hero = None;
+            self.ui.set_scene_unit(self.hero_showcase_scene, None)?;
+            self.ui.set_scene_unit(self.about_hero_scene, None)?;
         }
 
         // 5. Lobbies page (Service Lobbies / Local & LAN / Direct Join).
@@ -1591,6 +2040,222 @@ impl Dashboard {
             self.ui.native_text(p, Some(UiText::Player(pt)))?;
         }
         self.bind_ladder(state.ladder_rows)?;
+        Ok(())
+    }
+
+    /// Return the previous or next roster index following visible `DOTAHeroGridNew` column order
+    /// (Strength -> Agility -> Intelligence -> Universal), honoring active search and filter chips.
+    #[must_use]
+    pub fn adjacent_hero_index(
+        &self,
+        current_idx: usize,
+        hero_search: &str,
+        forward: bool,
+    ) -> Option<usize> {
+        if self.hero_grid_order.is_empty() {
+            return None;
+        }
+        let query = hero_search.trim().to_lowercase();
+        let filtered: Vec<usize> = self
+            .hero_grid_order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let h = &self.heroes[i];
+                let ok_search = query.is_empty() || h.display_lower.contains(&query);
+                let ok_filter = stats_match_filters(h.stats, &self.active_hero_filters);
+                ok_search && ok_filter
+            })
+            .collect();
+        let list: &[usize] = if filtered.is_empty() {
+            &self.hero_grid_order
+        } else {
+            &filtered
+        };
+        let pos = list.iter().position(|&i| i == current_idx).unwrap_or(0);
+        let next_pos = if forward {
+            (pos + 1) % list.len()
+        } else {
+            (pos + list.len() - 1) % list.len()
+        };
+        Some(list[next_pos])
+    }
+
+    fn bind_hero_showcase(&mut self, idx: usize, hero_search: &str) -> Result<(), Error> {
+        let hero_id = self.heroes[idx].id;
+        let hero_name = self.heroes[idx].name.clone();
+        let attribute = self.heroes[idx].attribute;
+        let stats = self.heroes[idx].stats;
+        let portrait = self.heroes[idx].portrait.clone();
+        let prev_idx = self
+            .adjacent_hero_index(idx, hero_search, false)
+            .unwrap_or(idx);
+        let next_idx = self
+            .adjacent_hero_index(idx, hero_search, true)
+            .unwrap_or(idx);
+        let prev_name = self.heroes[prev_idx].name.clone();
+        let next_name = self.heroes[next_idx].name.clone();
+        let page = self.hero_showcase_page;
+        let is_about = self.hero_showcase_tab == HeroShowcaseTab::About;
+        let complexity = stats.map_or(1, |s| s.complexity);
+
+        for (class, active) in [
+            ("Strength", attribute == Attribute::Strength),
+            ("Agility", attribute == Attribute::Agility),
+            ("Intelligence", attribute == Attribute::Intelligence),
+            ("Universal", attribute == Attribute::Universal),
+            ("Complexity2", complexity == 2),
+            ("Complexity3", complexity >= 3),
+            ("SubTabAboutTabContents", is_about),
+        ] {
+            self.ui.toggle(page, class, active)?;
+        }
+        self.ui.set_visible(self.hero_tab_contents, is_about)?;
+        self.ui
+            .toggle(self.hero_about_contents, "AnimateLeftIn", is_about)?;
+        self.ui.set_selected(self.hero_tab_loadout, !is_about)?;
+        self.ui.set_selected(self.hero_tab_about, is_about)?;
+        self.ui.string(
+            self.hero_tabs_root,
+            "previous_hero_id",
+            UiText::Token(prev_name),
+        )?;
+        self.ui.string(
+            self.hero_tabs_root,
+            "next_hero_id",
+            UiText::Token(next_name),
+        )?;
+        let mini_icon = self.hero_mini_icons.get(&hero_id).cloned().or(portrait);
+        self.ui
+            .bind_hero_image(self.hero_tabs_icon, Some(hero_name.as_str()), mini_icon)?;
+        self.ui
+            .string(page, "selected_hero_name", UiText::Token(hero_name.clone()))?;
+        if let Ok(about_tok) = self.ui.token("DOTA_HeroLoadout_About") {
+            self.ui
+                .string(page, "selected_tab_title", UiText::Token(about_tok))?;
+        }
+        let hype = self
+            .hero_hype
+            .get(&hero_id)
+            .cloned()
+            .map(UiText::Token)
+            .unwrap_or_else(|| UiText::Player(PlayerText::new("").expect("empty hype")));
+        self.ui.string(page, "hero_hype", hype)?;
+        self.ui
+            .set_token(self.hero_lore_label, self.hero_lore.get(&hero_id).cloned())?;
+
+        // Drive only the active 3D scene panel (Loadout full-body OR About portrait) to avoid
+        // rendering two offscreen hero scenes in the same frame.
+        let hero_key = hero_name
+            .as_str()
+            .strip_suffix(":n")
+            .unwrap_or(hero_name.as_str());
+        self.ui
+            .set_scene_unit(self.hero_showcase_scene, (!is_about).then_some(hero_key))?;
+        self.ui
+            .set_scene_unit(self.about_hero_scene, is_about.then_some(hero_key))?;
+
+        self.bind_hero_showcase_roles_and_abilities(hero_id, stats)?;
+        if let Some(s) = stats {
+            self.bind_hero_showcase_stats(page, s)?;
+        }
+        Ok(())
+    }
+
+    fn bind_hero_showcase_roles_and_abilities(
+        &mut self,
+        hero_id: crate::hud::HeroId,
+        stats: Option<HeroInspectStats>,
+    ) -> Result<(), Error> {
+        let melee = stats.is_none_or(|s| s.melee);
+        self.ui.toggle(self.hero_attack_type_icon, "Melee", melee)?;
+        self.ui
+            .toggle(self.hero_attack_type_icon, "Ranged", !melee)?;
+        self.ui
+            .set_visible(self.hero_projectile_speed_row, !melee)?;
+
+        let mut ranked_roles: Vec<(&'static str, u8)> = SHOWCASE_ROLES
+            .iter()
+            .filter_map(|&(class, _, role, _)| {
+                let level = stats.map_or(0, |s| s.roles[role as usize]);
+                (level > 0).then_some((class, level))
+            })
+            .collect();
+        ranked_roles.sort_by_key(|a| std::cmp::Reverse(a.1));
+        for (slot_idx, &badge) in self.hero_role_badges.iter().enumerate() {
+            let active_class = ranked_roles.get(slot_idx).map(|&(cls, _)| cls);
+            self.ui.set_visible(badge, active_class.is_some())?;
+            for &(cls, _, _, _) in &SHOWCASE_ROLES {
+                self.ui.toggle(badge, cls, active_class == Some(cls))?;
+            }
+        }
+        for &(role, row) in &self.hero_about_role_rows {
+            let level = stats.map_or(0, |s| s.roles[role as usize]);
+            for tier in 1..=3 {
+                self.ui
+                    .toggle(row, &format!("RoleLevel{tier}"), level == tier)?;
+            }
+        }
+        let abilities = self.hero_abilities.get(&hero_id).cloned();
+        for (slot_idx, &slot) in self.hero_ability_slots.iter().enumerate() {
+            let icon = abilities
+                .as_ref()
+                .and_then(|list| list.get(slot_idx))
+                .map(|(_, img)| img.clone());
+            self.ui.bind_image(slot, icon.clone())?;
+            self.ui.set_visible(slot, icon.is_some())?;
+        }
+        Ok(())
+    }
+
+    fn bind_hero_showcase_stats(
+        &mut self,
+        page: PanelId,
+        s: HeroInspectStats,
+    ) -> Result<(), Error> {
+        let base_str = s.base_str.to_string();
+        let str_gain = format_tenths(s.str_per_level_tenths);
+        let base_agi = s.base_agi.to_string();
+        let agi_gain = format_tenths(s.agi_per_level_tenths);
+        let base_int = s.base_int.to_string();
+        let int_gain = format_tenths(s.int_per_level_tenths);
+        let armor = format_tenths(s.armor_tenths);
+        let magic_res = s.magic_resistance_pct.to_string();
+        let turn_rate = format_tenths(s.turn_rate_tenths);
+        let attack_rate = format_hundredths_trimmed(s.attack_rate_hundredths);
+        let health_regen = format_tenths(s.health_regen_tenths);
+        let mana_regen = format_tenths(s.mana_regen_tenths);
+        for (key, value) in [
+            ("base_str", base_str.as_str()),
+            ("str_per_level", str_gain.as_str()),
+            ("base_agi", base_agi.as_str()),
+            ("agi_per_level", agi_gain.as_str()),
+            ("base_int", base_int.as_str()),
+            ("int_per_level", int_gain.as_str()),
+            ("armor", armor.as_str()),
+            ("magic_resistance", magic_res.as_str()),
+            ("turn_rate", turn_rate.as_str()),
+            ("attack_rate", attack_rate.as_str()),
+            ("health_regen", health_regen.as_str()),
+            ("mana_regen", mana_regen.as_str()),
+        ] {
+            self.ui
+                .string(page, key, UiText::Player(PlayerText::new(value)?))?;
+        }
+        for (key, value) in [
+            ("damage_min", s.damage_min),
+            ("damage_max", s.damage_max),
+            ("movement_speed", s.movement_speed),
+            ("base_attack_speed", s.base_attack_speed),
+            ("attack_range", s.attack_range),
+            ("projectile_speed", s.projectile_speed),
+            ("day_sight_range", s.day_sight_range),
+            ("night_sight_range", s.night_sight_range),
+            ("max_health", s.max_health),
+            ("max_mana", s.max_mana),
+        ] {
+            self.ui.number(page, key, value)?;
+        }
         Ok(())
     }
 

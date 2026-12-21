@@ -6,8 +6,9 @@ mod pick;
 mod settings;
 use crate::{ActionId, Error, PanelId, Target, Ui};
 pub use dashboard::{
-    ActiveMatchDock, Dashboard, DashboardState, LadderFilter, LadderRow, LobbiesTab, Lobby,
-    LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow, Seat,
+    ActiveMatchDock, Dashboard, DashboardState, HERO_ABILITY_SLOTS, HeroShowcaseTab, LadderFilter,
+    LadderRow, LobbiesTab, Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard,
+    RecordingRow, Seat,
 };
 use heatel::panorama::Panel as Xml;
 pub use pick::{

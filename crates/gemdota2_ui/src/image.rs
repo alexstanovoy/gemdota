@@ -317,6 +317,36 @@ impl Ui {
         };
         self.bind_image(id, image)
     }
+
+    /// Update the `unit` target attribute on a `<DOTAScenePanel>` and mark it dirty for draw-list refresh.
+    pub fn set_scene_unit(&mut self, id: PanelId, unit: Option<&str>) -> Result<(), Error> {
+        let i = self.check(id)?;
+        let attrs = &mut self.rows[i].attributes;
+        if let Some(unit_name) = unit.filter(|s| !s.is_empty()) {
+            if let Some(existing) = attrs
+                .iter_mut()
+                .find(|a| a.name.eq_ignore_ascii_case("unit"))
+            {
+                if existing.value == unit_name {
+                    return Ok(());
+                }
+                existing.value = unit_name.to_owned();
+            } else {
+                attrs.push(heatel::panorama::Attribute {
+                    name: "unit".into(),
+                    value: unit_name.to_owned(),
+                });
+            }
+        } else {
+            let before = attrs.len();
+            attrs.retain(|a| !a.name.eq_ignore_ascii_case("unit"));
+            if attrs.len() == before {
+                return Ok(());
+            }
+        }
+        self.pending.push(id);
+        Ok(())
+    }
 }
 
 pub(crate) fn parse_xml_texture_size(w: Option<&str>, h: Option<&str>) -> Option<[u16; 2]> {

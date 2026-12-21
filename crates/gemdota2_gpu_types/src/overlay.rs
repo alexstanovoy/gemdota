@@ -29,10 +29,10 @@ pub const MAX_BLUR_CLIPS: usize = 64;
 pub const MAX_BLUR_GRADIENTS: usize = 128;
 
 /// Fixed bounded offscreen atlas size for multi-panel `<DOTAScenePanel>` and `<DOTAParticleScenePanel>` targets.
-pub const SCENE_PANEL_ATLAS_SIZE: [u32; 2] = [1024, 1024];
+pub const SCENE_PANEL_ATLAS_SIZE: [u32; 2] = [1536, 1536];
 
 /// Maximum side length (in texels) allocated to any single scene-panel region in the scene atlas.
-pub const SCENE_PANEL_MAX_CELL_SIDE: u32 = 512;
+pub const SCENE_PANEL_MAX_CELL_SIDE: u32 = 1024;
 
 /// Gutter in texels separating packed scene-panel regions inside the scene atlas.
 pub const SCENE_PANEL_GUTTER: u32 = 2;

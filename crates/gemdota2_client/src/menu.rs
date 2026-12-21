@@ -5,7 +5,7 @@ use crate::{
     audio::AudioStage,
     hud::{DetectedOffscreen, OffscreenAvailability, UiSurface},
 };
-use dotaoss_proto::{Fixed, HeroId, Role};
+use dotaoss_proto::{AbilityId, Fixed, HeroId, Role};
 use gemdota2_assets::{Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
@@ -14,11 +14,11 @@ use gemdota2_engine::api::{
     Phase, SelectionAction, SelectionScreen, action_hotkey,
 };
 use gemdota2_ui::{
-    Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
+    Image as UiImage, Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
     menu::{
-        ActiveMatchDock, Amount, Dashboard, DashboardState, FieldKind, LadderFilter, LadderRow,
-        LobbiesTab, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
-        ResetScope, SettingAction, SettingValue, Settings,
+        ActiveMatchDock, Amount, Dashboard, DashboardState, FieldKind, HeroFilter, HeroShowcaseTab,
+        LadderFilter, LadderRow, LobbiesTab, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard,
+        RecordingRow, ResetScope, SettingAction, SettingValue, Settings,
     },
 };
 use std::{
@@ -437,6 +437,8 @@ pub struct MenuStage {
     hero_count: usize,
     selected_hero: Option<usize>,
     hero_search: String,
+    dashboard_abilities_populated: bool,
+    dashboard_ability_icons: BTreeMap<AbilityId, UiImage>,
     recording_perspective: Perspective,
     recordings: Vec<LocalRecording>,
     commands: VecDeque<HostCommand>,
@@ -479,6 +481,8 @@ impl Default for MenuStage {
             hero_count: 0,
             selected_hero: None,
             hero_search: String::new(),
+            dashboard_abilities_populated: false,
+            dashboard_ability_icons: BTreeMap::new(),
             recording_perspective: Perspective::Spectator,
             recordings: Vec::new(),
             commands: VecDeque::new(),
@@ -864,6 +868,71 @@ impl MenuStage {
         Some(HeroId(raw))
     }
 
+    #[must_use]
+    pub fn selected_dashboard_hero_id(&self) -> Option<HeroId> {
+        (self.view == DashboardView::Heroes)
+            .then(|| self.selected_hero_id())
+            .flatten()
+    }
+
+    #[must_use]
+    pub fn dashboard_abilities_populated(&self) -> bool {
+        self.dashboard_abilities_populated
+    }
+
+    #[must_use]
+    pub fn dashboard_texture_links(&self) -> Option<&[Link<Texture>]> {
+        self.dashboard
+            .as_ref()
+            .map(|(_, surface)| surface.texture_links.as_slice())
+    }
+
+    pub fn set_dashboard_ability_icons(
+        &mut self,
+        icons: BTreeMap<AbilityId, UiImage>,
+        texture_links: Vec<Link<Texture>>,
+        texture_regions: Vec<Option<PaintRegion>>,
+    ) -> Result<(), ClientError> {
+        let Some((dash, surface)) = &mut self.dashboard else {
+            return Ok(());
+        };
+        for def in &dotaoss_core::HEROES {
+            let Some(ui_hero_id) = gemdota2_ui::hud::HeroId::new(u32::from(def.id.0) + 1) else {
+                continue;
+            };
+            let list: Vec<(gemdota2_ui::hud::AbilityId, UiImage)> =
+                crate::hydrate::hero_visible_abilities(def)
+                    .filter_map(|ab| {
+                        let img = icons.get(&ab)?.clone();
+                        let ui_ab = gemdota2_ui::hud::AbilityId::new(u32::from(ab.0) + 1)?;
+                        Some((ui_ab, img))
+                    })
+                    .collect();
+            dash.set_hero_abilities(ui_hero_id, list);
+        }
+        surface.texture_links = texture_links;
+        surface.texture_regions = texture_regions;
+        surface.invalidate(&dash.ui)?;
+        self.dashboard_ability_icons = icons;
+        self.dashboard_abilities_populated = true;
+        self.bump_dashboard_revision();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn active_dashboard_hero_filters(&self) -> &[HeroFilter] {
+        self.dashboard
+            .as_ref()
+            .map_or(&[], |(dash, _)| dash.active_hero_filters())
+    }
+
+    pub fn set_hero_showcase_tab(&mut self, tab: HeroShowcaseTab) {
+        if let Some((dash, _)) = &mut self.dashboard {
+            dash.set_hero_showcase_tab(tab);
+            self.bump_dashboard_revision();
+        }
+    }
+
     pub fn drain_commands(&mut self) -> Vec<HostCommand> {
         self.commands.drain(..).collect()
     }
@@ -881,6 +950,8 @@ impl MenuStage {
         self.searching = None;
         self.commands.clear();
         self.hero_count = 0;
+        self.dashboard_abilities_populated = false;
+        self.dashboard_ability_icons.clear();
     }
 
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
@@ -919,6 +990,8 @@ impl MenuStage {
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
         self.dashboard = Some((dash, surface));
+        self.dashboard_abilities_populated = false;
+        self.dashboard_ability_icons.clear();
         Ok(())
     }
 
@@ -965,23 +1038,23 @@ impl MenuStage {
         self.locale = Some(locale);
     }
 
-    pub fn set_regions(
+    pub fn refresh_surface_regions(
         &mut self,
-        texture_regions: &[Option<PaintRegion>],
+        mut resolve_tex: impl FnMut(&[Link<Texture>]) -> Vec<Option<PaintRegion>>,
         regions: &BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
         if let Some((dash, surface)) = &mut self.dashboard {
-            surface.texture_regions = texture_regions.to_vec();
+            surface.texture_regions = resolve_tex(&surface.texture_links);
             surface.regions.extend(regions.clone());
             surface.invalidate(&dash.ui)?;
         }
         if let Some((settings, surface)) = &mut self.settings {
-            surface.texture_regions = texture_regions.to_vec();
+            surface.texture_regions = resolve_tex(&surface.texture_links);
             surface.regions.extend(regions.clone());
             surface.invalidate(&settings.ui)?;
         }
         if let Some((selection, surface)) = &mut self.selection {
-            surface.texture_regions = texture_regions.to_vec();
+            surface.texture_regions = resolve_tex(&surface.texture_links);
             surface.regions.extend(regions.clone());
             surface.invalidate(selection.ui())?;
         }
@@ -1443,6 +1516,20 @@ impl MenuStage {
         };
         let effective_revision =
             dashboard_effective_revision(self.dashboard_revision, phase, searching, lobby);
+        let showcase_tip =
+            dash.hovered_showcase_ability()
+                .and_then(|(ui_hero, ui_ability, anchor)| {
+                    let hero = HeroId(u16::try_from(ui_hero.get().checked_sub(1)?).ok()?);
+                    let ability = AbilityId(u16::try_from(ui_ability.get().checked_sub(1)?).ok()?);
+                    gemdota2_engine::api::hero_ability_tooltip(
+                        &dash.ui,
+                        hero,
+                        ability,
+                        anchor,
+                        &self.dashboard_ability_icons,
+                    )
+                });
+        dash.bind_tooltip(ui_time, showcase_tip.as_ref())?;
         dash.bind(ui_time, &state, effective_revision)?;
         Ok(Some((&dash.ui, surface)))
     }
@@ -1836,7 +1923,8 @@ impl MenuStage {
         Ok(())
     }
 
-    /// Handle keyboard input on focused Dashboard text entries (`#ServerAddress`, `#HeroSearch`).
+    /// Handle keyboard input on focused Dashboard text entries (`#ServerAddress`) and
+    /// stock `DOTAHeroGridNew` type-to-search / `DOTAHeroPageNewV2` Escape navigation.
     pub fn on_dashboard_key(
         &mut self,
         phase: Phase,
@@ -1850,47 +1938,87 @@ impl MenuStage {
         let Some((dash, _)) = &mut self.dashboard else {
             return false;
         };
-        let Some(focused) = dash.ui.focused() else {
-            return false;
-        };
-        let focused_name = dash
-            .ui
-            .panel(focused)
-            .ok()
-            .and_then(|p| p.name.as_deref())
-            .unwrap_or("");
-        let target: Option<(&mut String, usize)> = match focused_name {
-            "ServerAddress" => Some((&mut self.connect_address, 128)),
-            "HeroSearch" => Some((&mut self.hero_search, 64)),
-            _ => None,
-        };
-        let Some((buf, limit)) = target else {
-            return false;
-        };
-        if !down {
-            return true;
-        }
-        match code {
-            "Escape" | "Enter" | "NumpadEnter" => {
-                let res = dash.ui.set_focus(None);
-                debug_assert!(res.is_ok(), "clearing dashboard focus cannot fail");
-                dash.ui.flush();
-                self.bump_dashboard_revision();
+        if let Some(focused) = dash.ui.focused() {
+            let focused_name = dash
+                .ui
+                .panel(focused)
+                .ok()
+                .and_then(|p| p.name.as_deref())
+                .unwrap_or("");
+            if focused_name == "ServerAddress" {
+                if !down {
+                    return true;
+                }
+                match code {
+                    "Escape" | "Enter" | "NumpadEnter" => {
+                        let res = dash.ui.set_focus(None);
+                        debug_assert!(res.is_ok(), "clearing dashboard focus cannot fail");
+                        dash.ui.flush();
+                        self.bump_dashboard_revision();
+                    }
+                    "Backspace" => {
+                        self.connect_address.pop();
+                        self.bump_dashboard_revision();
+                    }
+                    _ => {
+                        if let Some(ch) = crate::w3c_printable_char(code, modifiers)
+                            && self.connect_address.chars().count() < 128
+                        {
+                            self.connect_address.push(ch);
+                            self.bump_dashboard_revision();
+                        }
+                    }
+                }
+                return true;
             }
-            "Backspace" => {
-                buf.pop();
-                self.bump_dashboard_revision();
+        }
+        if self.view != DashboardView::Heroes {
+            return false;
+        }
+        if self.selected_hero.is_some() {
+            if code == "Escape" {
+                if down {
+                    if dash.hero_fullscreen() {
+                        dash.set_hero_fullscreen(false);
+                    } else {
+                        self.selected_hero = None;
+                        dash.set_hero_showcase_tab(HeroShowcaseTab::Loadout);
+                    }
+                    self.bump_dashboard_revision();
+                }
+                return true;
+            }
+            return false;
+        }
+        // Stock DOTAHeroGridNew type-to-search on the Heroes grid page.
+        match code {
+            "Escape" if !self.hero_search.is_empty() => {
+                if down {
+                    self.hero_search.clear();
+                    self.bump_dashboard_revision();
+                }
+                true
+            }
+            "Backspace" if !self.hero_search.is_empty() => {
+                if down {
+                    self.hero_search.pop();
+                    self.bump_dashboard_revision();
+                }
+                true
             }
             _ => {
                 if let Some(ch) = crate::w3c_printable_char(code, modifiers)
-                    && buf.chars().count() < limit
+                    && (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '-')
                 {
-                    buf.push(ch);
-                    self.bump_dashboard_revision();
+                    if down && self.hero_search.chars().count() < 32 {
+                        self.hero_search.push(ch);
+                        self.bump_dashboard_revision();
+                    }
+                    return true;
                 }
+                false
             }
         }
-        true
     }
 
     /// Handle pointer input on the 5-page custom Panorama Dashboard.
@@ -1938,7 +2066,16 @@ impl MenuStage {
         match action {
             MenuAction::OpenPage(MenuPage::Home) => self.set_dashboard_view(DashboardView::Home),
             MenuAction::OpenPage(MenuPage::Heroes) => {
-                self.set_dashboard_view(DashboardView::Heroes);
+                if self.view == DashboardView::Heroes && self.selected_hero.is_some() {
+                    self.selected_hero = None;
+                    if let Some((dash, _)) = &mut self.dashboard {
+                        dash.set_hero_showcase_tab(HeroShowcaseTab::Loadout);
+                        dash.set_hero_fullscreen(false);
+                    }
+                    self.bump_dashboard_revision();
+                } else {
+                    self.set_dashboard_view(DashboardView::Heroes);
+                }
             }
             MenuAction::OpenPage(MenuPage::Lobbies) => {
                 self.set_dashboard_view(DashboardView::Lobbies(LobbiesTab::Service));
@@ -2004,29 +2141,49 @@ impl MenuStage {
             }
             MenuAction::SelectHero(idx) => {
                 self.selected_hero = Some(usize::from(idx));
+                if let Some((dash, _)) = &mut self.dashboard {
+                    dash.set_hero_showcase_tab(HeroShowcaseTab::Loadout);
+                    dash.set_hero_fullscreen(false);
+                }
                 self.bump_dashboard_revision();
             }
-            MenuAction::HeroShowcaseBack => {
-                self.selected_hero = None;
+            MenuAction::ToggleHeroFilter(filter) => {
+                if let Some((dash, _)) = &mut self.dashboard {
+                    dash.toggle_hero_filter(filter);
+                }
+                self.bump_dashboard_revision();
+            }
+            MenuAction::HeroShowcaseTab(tab) => {
+                if let Some((dash, _)) = &mut self.dashboard {
+                    dash.set_hero_showcase_tab(tab);
+                }
+                self.bump_dashboard_revision();
+            }
+            MenuAction::HeroShowcaseToggleFullscreen => {
+                if let Some((dash, _)) = &mut self.dashboard {
+                    dash.toggle_hero_fullscreen();
+                }
                 self.bump_dashboard_revision();
             }
             MenuAction::HeroShowcasePrev => {
                 if let Some(idx) = self.selected_hero
-                    && self.hero_count > 0
+                    && let Some(prev) = self
+                        .dashboard
+                        .as_ref()
+                        .and_then(|(d, _)| d.adjacent_hero_index(idx, &self.hero_search, false))
                 {
-                    self.selected_hero = Some(if idx == 0 {
-                        self.hero_count - 1
-                    } else {
-                        idx - 1
-                    });
+                    self.selected_hero = Some(prev);
                     self.bump_dashboard_revision();
                 }
             }
             MenuAction::HeroShowcaseNext => {
                 if let Some(idx) = self.selected_hero
-                    && self.hero_count > 0
+                    && let Some(next) = self
+                        .dashboard
+                        .as_ref()
+                        .and_then(|(d, _)| d.adjacent_hero_index(idx, &self.hero_search, true))
                 {
-                    self.selected_hero = Some((idx + 1) % self.hero_count);
+                    self.selected_hero = Some(next);
                     self.bump_dashboard_revision();
                 }
             }
@@ -2220,6 +2377,61 @@ impl MenuStage {
     /// Bind and refresh the explicit menu surface (`Settings`, `Selection`, or `Dashboard`)
     /// so held transitions can keep presenting the previous ready surface even after `phase`
     /// has moved on (P0-2).
+    pub fn bind_surface_for_frame(
+        &mut self,
+        which: MenuSurfaceKind,
+        at: Instant,
+        phase: Phase,
+        lobby: LobbyView<'_>,
+    ) -> Result<bool, ClientError> {
+        match which {
+            MenuSurfaceKind::Settings => {
+                let Some((settings, _)) = &mut self.settings else {
+                    return Ok(false);
+                };
+                settings
+                    .ui
+                    .present(UiTime::from_micros(at.nanos() / 1000))?;
+                Ok(true)
+            }
+            MenuSurfaceKind::Selection => Ok(self.bind_selection_for_frame(at, lobby)?.is_some()),
+            MenuSurfaceKind::Dashboard => {
+                Ok(self.bind_dashboard_for_frame(at, phase, lobby)?.is_some())
+            }
+        }
+    }
+
+    pub fn refresh_bound_surface(
+        &mut self,
+        which: MenuSurfaceKind,
+        page_keys: &[ResidencyKey],
+        available: OffscreenAvailability,
+    ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
+        match which {
+            MenuSurfaceKind::Settings => {
+                let Some((settings, surface)) = &mut self.settings else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+            MenuSurfaceKind::Selection => {
+                let Some((screen, surface)) = &mut self.selection else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+            MenuSurfaceKind::Dashboard => {
+                let Some((dash, surface)) = &mut self.dashboard else {
+                    return Ok(None);
+                };
+                let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
+                Ok(Some((surface.overlay_frame(page_keys), detected)))
+            }
+        }
+    }
+
     pub fn bind_and_refresh_surface(
         &mut self,
         which: MenuSurfaceKind,
@@ -2229,42 +2441,14 @@ impl MenuStage {
         page_keys: &[ResidencyKey],
         available: OffscreenAvailability,
     ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
-        match which {
-            MenuSurfaceKind::Settings => {
-                let Some((settings, surface)) = &mut self.settings else {
-                    return Ok(None);
-                };
-                settings
-                    .ui
-                    .present(UiTime::from_micros(at.nanos() / 1000))?;
-                let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
-                Ok(Some((surface.overlay_frame(page_keys), detected)))
-            }
-            MenuSurfaceKind::Selection => {
-                if self.bind_selection_for_frame(at, lobby)?.is_none() {
-                    return Ok(None);
-                }
-                let Some((screen, surface)) = &mut self.selection else {
-                    return Ok(None);
-                };
-                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
-                Ok(Some((surface.overlay_frame(page_keys), detected)))
-            }
-            MenuSurfaceKind::Dashboard => {
-                if self.bind_dashboard_for_frame(at, phase, lobby)?.is_none() {
-                    return Ok(None);
-                }
-                let Some((dash, surface)) = &mut self.dashboard else {
-                    return Ok(None);
-                };
-                let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
-                Ok(Some((surface.overlay_frame(page_keys), detected)))
-            }
+        if !self.bind_surface_for_frame(which, at, phase, lobby)? {
+            return Ok(None);
         }
+        self.refresh_bound_surface(which, page_keys, available)
     }
 }
 
-/// Explicit menu surface selector for [`MenuStage::bind_and_refresh_surface`].
+/// Explicit menu surface selector for [`MenuStage::bind_surface_for_frame`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuSurfaceKind {
     Dashboard,

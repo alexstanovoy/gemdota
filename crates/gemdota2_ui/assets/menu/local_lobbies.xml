@@ -5,7 +5,7 @@
         <include src="s2r://panorama/styles/popups/popups_shared.vcss" />
         <include src="s2r://panorama/styles/gemdota/pages.vcss" />
     </styles>
-    <Panel id="LobbiesPage" class="DashboardPage Narrow">
+    <Panel id="LobbiesPage" class="CustomMenuPage Narrow">
         <Panel class="PageHeading">
             <Label class="PageTitle" text="#DotaOSS_Lobbies_Title" />
         </Panel>

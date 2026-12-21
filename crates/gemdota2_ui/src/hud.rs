@@ -22,7 +22,7 @@ pub use shop::{
 };
 mod status;
 mod talents;
-mod tooltip;
+pub(crate) mod tooltip;
 mod transport;
 mod world_bars;
 pub use crate::SpecialValue;

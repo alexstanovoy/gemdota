@@ -58,6 +58,10 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
         "panorama/layout/dashboard_background_default.vxml_c",
         "Dashboard default background",
     ),
+    (
+        "panorama/layout/dashboard_tabs_heroes.vxml_c",
+        "Dashboard Hero Showcase secondary navigation bar",
+    ),
 ];
 
 /// Dynamically spawned C++ roots (C++-populated container rows, tooltips,
@@ -140,6 +144,8 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
         "spectator courier killed toast",
     ),
     // Dashboard & Lobby dynamic pages/rows
+    ("DOTAHeroesPage", "Dashboard Heroes Grid page"),
+    ("DOTAHeroPageNewV2", "Dashboard Hero Showcase page"),
     (
         "DOTAProfileBattleStatsPage",
         "Dashboard profile dock source",
@@ -337,6 +343,54 @@ pub const ROOT_CORE: u8 = 1 << 3;
 pub const ROOT_HERO_PICK: u8 = 1 << 4;
 /// Inactive seasonal/event/battlepass/compendium/versus/ability_draft sub-layouts and styles.
 pub const ROOT_EXTRAS: u8 = 1 << 5;
+/// Shared HUD + Hero Showcase ability tooltip assets stored in `hud_icons`.
+pub const ROOT_TOOLTIPS: u8 = 1 << 6;
+
+/// Out-of-scope Valve Dota Plus, Armory, Cosmetics, Guides, and Sticker widgets stripped
+/// from `DOTAHeroPageNewV2` in `gemdota2_ui/src/menu/dashboard.rs` (G34).
+const PRUNED_HERO_PAGE_TAGS: &[&str] = &[
+    "DOTACosmeticPicker",
+    "DOTAGuideBrowser",
+    "DOTAHeroBadge",
+    "DOTAHeroModelOverlay",
+    "DOTALoadoutHeroStatsPlusV2",
+    "DOTALoadoutHeroStatsV2",
+    "DOTAPersonaSelector",
+    "DOTAPlusHeroPageV2",
+    "DOTASetPreviewControls",
+    "DOTAUIEconSetPreview",
+    "DOTAUIHeroPatchNotesHistory",
+];
+
+// `binary_search` over `PRUNED_HERO_PAGE_TAGS` requires strict ascending ASCII order.
+const _: () = {
+    let mut i = 1;
+    while i < PRUNED_HERO_PAGE_TAGS.len() {
+        let a = PRUNED_HERO_PAGE_TAGS[i - 1].as_bytes();
+        let b = PRUNED_HERO_PAGE_TAGS[i].as_bytes();
+        let mut j = 0;
+        let min_len = if a.len() < b.len() { a.len() } else { b.len() };
+        let mut ordered = false;
+        let mut decided = false;
+        while j < min_len {
+            if a[j] != b[j] {
+                ordered = a[j] < b[j];
+                decided = true;
+                break;
+            }
+            j += 1;
+        }
+        if !decided {
+            ordered = a.len() < b.len();
+        }
+        assert!(ordered, "PRUNED_HERO_PAGE_TAGS must stay strictly sorted");
+        i += 1;
+    }
+};
+
+/// Stylesheets stripped from `DOTAHeroPageNewV2` (40x 4K static backdrop textures = 320 MiB raw;
+/// the showcase composites directly over the live 3D `dashboard_background_default` scene).
+const PRUNED_HERO_PAGE_STYLES: &[&str] = &["panorama/styles/hero_loadout_background_images.vcss_c"];
 
 fn is_extras_subtree(path: &str) -> bool {
     path.contains("/events/")
@@ -359,6 +413,16 @@ fn is_extras_subtree(path: &str) -> bool {
         // Unmounted Dashboard subtrees dropped by `gemdota2_ui/src/menu/dashboard.rs` (G34).
         || path == "panorama/layout/play.vxml_c"
         || path == "panorama/styles/play.vcss_c"
+        || path.contains("/plus/")
+        || path.contains("dota_plus")
+        || path.contains("plus_menu")
+        || path.contains("guild_status")
+        || path.contains("coaching_menu")
+        || path.contains("notifications_menu")
+        || path.contains("recent_armory")
+        || path.contains("shards_menu")
+        || path.contains("friend_menu")
+        || path.contains("custom_lobby")
 }
 
 fn static_root_mask(tag: &str) -> u8 {
@@ -371,7 +435,7 @@ fn static_root_mask(tag: &str) -> u8 {
 }
 
 fn dynamic_path_mask(path: &str) -> u8 {
-    if path.contains("dashboard_background") {
+    if path.contains("dashboard_background") || path.contains("dashboard_tabs_heroes") {
         ROOT_DASHBOARD
     } else if path.contains("dota_hud_") || path.contains("selection_box") {
         ROOT_HUD
@@ -382,7 +446,11 @@ fn dynamic_path_mask(path: &str) -> u8 {
 
 fn dynamic_tag_mask(tag: &str) -> u8 {
     match tag {
-        "DOTAProfileBattleStatsPage" | "DOTAAvatarImage" => ROOT_DASHBOARD,
+        "DOTAHeroesPage"
+        | "DOTAHeroPageNewV2"
+        | "DOTAProfileBattleStatsPage"
+        | "DOTAAvatarImage" => ROOT_DASHBOARD,
+        "DOTATooltipAbility" | "DOTAAbilityDetails" => ROOT_HUD | ROOT_TOOLTIPS,
         "DOTALobbyBrowser"
         | "DOTALobbyBrowserInstance"
         | "DOTALobby"
@@ -583,6 +651,9 @@ impl PanoramaClosure {
             }
             for include in &entry.layout.styles {
                 let st_path = normalize_stylesheet_path(&include.path);
+                if PRUNED_HERO_PAGE_STYLES.contains(&st_path.as_str()) {
+                    continue;
+                }
                 let style_delta = if is_extras_subtree(&st_path) || is_extras_subtree(&path) {
                     ROOT_EXTRAS
                 } else {
@@ -622,6 +693,13 @@ impl PanoramaClosure {
                 .chain(entry.layout.snippets.iter().map(|s| &s.panel))
                 .collect();
             while let Some(panel) = panels.pop() {
+                if path == "panorama/layout/dashboard_page_hero_new_v2.vxml_c"
+                    && PRUNED_HERO_PAGE_TAGS
+                        .binary_search(&panel.kind.as_str())
+                        .is_ok()
+                {
+                    continue;
+                }
                 if prev == 0 {
                     observed_tags.insert(panel.kind.clone());
                 }

@@ -1773,6 +1773,7 @@ impl Presenter {
                         wearable: w_id,
                         parent: base_id,
                         bone_merge: &w_spec.bone_merge,
+                        bind_deltas: &w_spec.bind_deltas,
                     });
                 }
             }
@@ -1791,16 +1792,17 @@ impl Presenter {
             };
             animated_actors.push((base_id, &portrait.animator));
             actor_revisions.push(portrait.program_revision);
-            for (part, merge) in &portrait.wearables {
+            for w in &portrait.wearables {
                 if let Some(w_id) =
                     scene
                         .projection
-                        .instance_id_for_part(true, portrait.instance_key, *part)
+                        .instance_id_for_part(true, portrait.instance_key, w.part)
                 {
                     wearable_merges.push(WearableMerge {
                         wearable: w_id,
                         parent: base_id,
-                        bone_merge: merge,
+                        bone_merge: &w.bone_merge,
+                        bind_deltas: &w.bind_deltas,
                     });
                 }
             }
@@ -3502,6 +3504,25 @@ fn animation_program_key(
         h.update(&link.parent.slot.to_le_bytes());
         h.update(&link.parent.generation.to_le_bytes());
         h.update(&(link.bone_merge.len() as u32).to_le_bytes());
+        for entry in link.bone_merge {
+            h.update(&entry.map_or(u32::MAX, u32::from).to_le_bytes());
+        }
+        h.update(&(link.bind_deltas.len() as u32).to_le_bytes());
+        for delta in link.bind_deltas {
+            match delta {
+                Some(rows) => {
+                    h.update(&[1]);
+                    for row in rows {
+                        for &v in row {
+                            h.update(&v.to_le_bytes());
+                        }
+                    }
+                }
+                None => {
+                    h.update(&[0]);
+                }
+            }
+        }
     }
     ResidencyKey(*h.finalize().as_bytes())
 }

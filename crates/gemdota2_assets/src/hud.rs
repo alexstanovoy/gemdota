@@ -75,19 +75,22 @@ impl ShopCatalog {
     }
 }
 
-/// Cooked HUD portrait/icon texture links for one hero (`dotaoss_proto::HeroId.0`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Cooked HUD portrait/icon texture links and full-body loadout framing for one hero
+/// (`dotaoss_proto::HeroId.0`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct HeroArt {
     pub hero_id: u16,
     pub portrait: Option<Link<Texture>>,
     pub selection_portrait: Option<Link<Texture>>,
     pub minimap_icon: Option<Link<Texture>>,
+    pub loadout: Option<crate::appearance::LoadoutPortrait>,
 }
 wire!(HeroArt {
     hero_id,
     portrait,
     selection_portrait,
-    minimap_icon
+    minimap_icon,
+    loadout
 });
 
 /// Cooked HUD texture link keyed by raw `u16` registry ID (`AbilityId.0` or `ItemId.0`).

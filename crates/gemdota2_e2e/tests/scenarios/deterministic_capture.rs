@@ -545,7 +545,12 @@ fn native_vs_web_deterministic_parity() {
     let pack_playable = playable_showcase_pack_dir(native);
     let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
     let showcase_5v5 = cases::five_v_five_showcase_case();
+    let showcase_5v5_heroes = [
+        cases::hero_showcase_cm_case(),
+        cases::hero_showcase_pudge_case(),
+    ];
     let playable_cases = [
+        cases::hero_showcase_sf_case(),
         cases::demo_hero_sf_spawn_case(),
         cases::selection_rings_and_bars_case(),
         cases::auto_attack_projectiles_live_case(),
@@ -556,6 +561,10 @@ fn native_vs_web_deterministic_parity() {
         .collect();
     specs.push(showcase_5v5.build_spec(&fx.replay_path, pack_5v5));
     all.push(showcase_5v5);
+    for tc in showcase_5v5_heroes {
+        specs.push(tc.build_spec(&fx.replay_path, pack_5v5));
+        all.push(tc);
+    }
     for tc in playable_cases {
         specs.push(tc.build_spec(&fx.replay_path, pack_playable));
         all.push(tc);
@@ -2465,4 +2474,212 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
             Vec::new(),
         ),
     );
+}
+
+#[test]
+fn menu_heroes_grid_and_showcase_captures() {
+    let native = native_harness();
+    let fx = fixture(native);
+    let pack_playable = playable_showcase_pack_dir(native);
+    let pack_5v5 = five_v_five_pack_dir(native);
+
+    let grid_tc = cases::find_case("menu_heroes_grid_and_filters").expect("grid case");
+    let sf_tc = cases::hero_showcase_sf_case();
+    let cm_tc = cases::hero_showcase_cm_case();
+    let pudge_tc = cases::hero_showcase_pudge_case();
+
+    for (tc, pack) in [
+        (*grid_tc, fx.pack_dir.as_path()),
+        (sf_tc, pack_playable.as_path()),
+        (cm_tc, pack_5v5.as_path()),
+        (pudge_tc, pack_5v5.as_path()),
+    ] {
+        let spec = tc.build_spec(&fx.replay_path, pack);
+        let cap = assert_repeat_deterministic(native, &spec)
+            .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", tc.id));
+        eprintln!(
+            "SHOWCASE_CAPTURE {}: quads={} texts={} scene_panels={:?} tooltip={:?}",
+            tc.id,
+            cap.ui.quad_count,
+            cap.ui.text_count,
+            cap.ui.scene_panel_regions,
+            cap.ui.active_tooltip.as_ref().and_then(|t| t.title.clone()),
+        );
+        if let Some(out) = capture_out_dir() {
+            save_capture_pair(&out.join("single"), tc.id, &cap).expect("save showcase capture");
+        }
+        let errs = tc.verify(&cap);
+        expect(
+            errs,
+            Expected::contract(
+                "stock DOTAHeroesPage & DOTAHeroPageNewV2 hero showcase satisfy all visual/layout/3D/tooltip contracts",
+                Vec::new(),
+            ),
+        );
+    }
+
+    // End-to-end interactive flow: open Heroes grid -> filter -> open Shadow Fiend showcase ->
+    // toggle About tab -> click DemoHeroStartButton -> verify Demo Hero launches cleanly!
+    let cache = gemdota2_assets::Cache::new(pack_playable);
+    let pack = std::sync::Arc::new(cache.open_current().expect("open playable pack"));
+    let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
+    let mut at = clock.now().expect("t0");
+    let mut client =
+        gemdota2_client::Client::new(gemdota2_feed::Match::network(), at, cases::DEFAULT_VIEWPORT);
+    let epoch = client
+        .mount_pack(at, std::sync::Arc::clone(&pack))
+        .expect("mount playable pack");
+    for req in pack.requests(epoch) {
+        let completion = cache.load(&pack, req).expect("load bucket");
+        client
+            .on_pack_ready(at, completion)
+            .expect("deliver bucket");
+    }
+    let _ = client.prepare_frame(at).expect("initial dashboard frame");
+
+    let click_panel = |client: &mut gemdota2_client::Client,
+                       at: &mut gemdota2_engine::api::Instant,
+                       path: &[&str]| {
+        let ui = client.active_ui().expect("active dashboard UI");
+        let mut cursor = ui.root();
+        for seg in path {
+            cursor = ui
+                .resolve(cursor, seg)
+                .unwrap_or_else(|e| panic!("resolve {path:?} at {seg}: {e:?}"));
+        }
+        let bounds = ui.panel(cursor).expect("panel").geometry.bounds();
+        let phys = ui.viewport().physical(bounds);
+        let cx = (phys[0].raw() + phys[2].raw() / 2) / 64;
+        let cy = (phys[1].raw() + phys[3].raw() / 2) / 64;
+        let px = [cx.max(0) as u32, cy.max(0) as u32];
+        client
+            .on_pointer(
+                *at,
+                gemdota2_ui::Pointer::Mouse,
+                gemdota2_engine::api::Gesture::Down,
+                px,
+                false,
+            )
+            .expect("pointer down");
+        client
+            .on_pointer(
+                *at,
+                gemdota2_ui::Pointer::Mouse,
+                gemdota2_engine::api::Gesture::Up,
+                px,
+                false,
+            )
+            .expect("pointer up");
+        let _ = client.prepare_frame(*at).expect("frame at click");
+        *at = at
+            .after(gemdota2_engine::api::Duration::from_nanos(250_000_000))
+            .expect("advance clock");
+        let _ = client.prepare_frame(*at).expect("frame after click");
+    };
+
+    // 1. Open Heroes grid, verify Carry filter toggle.
+    click_panel(&mut client, &mut at, &["TopBarHeroes"]);
+    click_panel(&mut client, &mut at, &["HeroGrid", "CarryButton"]);
+    if !client
+        .menu_active_hero_filters()
+        .contains(&gemdota2_ui::menu::HeroFilter::Carry)
+    {
+        panic!("Carry filter must toggle on when clicking CarryButton");
+    }
+    click_panel(&mut client, &mut at, &["HeroGrid", "CarryButton"]);
+    if !client.menu_active_hero_filters().is_empty() {
+        panic!("Carry filter must toggle off on second click");
+    }
+
+    // 2. Open Shadow Fiend showcase, verify Prev/Next follows visible Hero Grid order,
+    //    check About tab, return to Loadout, and launch Demo Hero as Shadow Fiend!
+    let sf_card = format!("Card{}", u32::from(HeroId::SHADOW_FIEND.0) + 1);
+    click_panel(&mut client, &mut at, &["HeroGrid", &sf_card]);
+    if client.selected_dashboard_hero_id() != Some(HeroId::SHADOW_FIEND) {
+        panic!(
+            "expected selected dashboard hero SHADOW_FIEND, got {:?}",
+            client.selected_dashboard_hero_id()
+        );
+    }
+    click_panel(&mut client, &mut at, &["HeroesSecondaryNav", "NextHero"]);
+    let next_hero = client
+        .selected_dashboard_hero_id()
+        .expect("NextHero keeps showcase open");
+    let kits = gemdota2_testkit::all_hero_kits();
+    let raw_sf_idx = kits
+        .iter()
+        .position(|h| h.id == HeroId::SHADOW_FIEND)
+        .expect("SF in hero kits");
+    let raw_next = kits[(raw_sf_idx + 1) % kits.len()].id;
+    // In visible DOTAHeroGridNew column order, Sniper immediately follows Shadow Fiend
+    // (Strength -> Agility -> Intelligence -> Universal), whereas raw HEROES order puts Sven next.
+    if next_hero != HeroId::SNIPER || next_hero == raw_next {
+        panic!(
+            "NextHero must follow visible Agility Hero Grid order (expected SNIPER, got {next_hero:?}, raw HEROES next={raw_next:?})"
+        );
+    }
+    click_panel(
+        &mut client,
+        &mut at,
+        &["HeroesSecondaryNav", "PreviousHero"],
+    );
+    if client.selected_dashboard_hero_id() != Some(HeroId::SHADOW_FIEND) {
+        panic!(
+            "PreviousHero must return to SHADOW_FIEND, got {:?}",
+            client.selected_dashboard_hero_id()
+        );
+    }
+    click_panel(&mut client, &mut at, &["HeroesSecondaryNav", "HeroesAbout"]);
+    {
+        let ui = client.active_ui().expect("active UI on About tab");
+        let about = ui
+            .resolve(ui.root(), "AboutTabContents")
+            .expect("AboutTabContents");
+        if !ui.panel(about).expect("about panel").geometry.visible {
+            panic!("AboutTabContents must become visible on HeroesAbout click");
+        }
+    }
+    click_panel(
+        &mut client,
+        &mut at,
+        &["HeroesSecondaryNav", "HeroesLoadout"],
+    );
+    click_panel(
+        &mut client,
+        &mut at,
+        &["HeroShowcasePage", "DemoHeroStartButton"],
+    );
+    let mut spawned_sf = false;
+    for _ in 0..90 {
+        let _ = client.prepare_frame(at).expect("advance demo launch");
+        if client.phase() == Phase::Playing
+            && client.world_view(at).is_some_and(|view| {
+                view.units.iter().any(|u| {
+                    u.kind == dotaoss_proto::UnitKind::Hero && u.hero == Some(HeroId::SHADOW_FIEND)
+                })
+            })
+        {
+            spawned_sf = true;
+            break;
+        }
+        at = at
+            .after(gemdota2_engine::api::Duration::from_nanos(33_333_334))
+            .expect("advance demo clock");
+    }
+    if !spawned_sf {
+        let heroes: Vec<_> = client
+            .world_view(at)
+            .map(|v| {
+                v.units
+                    .iter()
+                    .filter(|u| u.kind == dotaoss_proto::UnitKind::Hero)
+                    .map(|u| u.hero)
+                    .collect()
+            })
+            .unwrap_or_default();
+        panic!(
+            "clicking DemoHeroStartButton on DOTAHeroPageNewV2 must launch Hero Demo as SHADOW_FIEND, got phase={:?} heroes={heroes:?}",
+            client.phase()
+        );
+    }
 }

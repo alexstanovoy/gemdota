@@ -66,7 +66,7 @@ pub enum HeroFilter {
     Pusher,
 }
 
-const FILTER_BUTTONS: [(&str, HeroFilter); 13] = [
+pub(crate) const FILTER_BUTTONS: [(&str, HeroFilter); 13] = [
     ("CarryButton", HeroFilter::Carry),
     ("SupportButton", HeroFilter::Support),
     ("Complexity1Button", HeroFilter::Complexity(1)),
@@ -109,11 +109,18 @@ pub struct HeroInspectStats {
     pub max_mana: i32,
     pub mana_regen_tenths: i32,
     pub damage: i32,
+    pub damage_min: i32,
+    pub damage_max: i32,
     pub armor_tenths: i32,
+    pub magic_resistance_pct: i32,
     pub movement_speed: i32,
+    pub turn_rate_tenths: i32,
     pub attack_rate_hundredths: i32,
     pub base_attack_speed: i32,
     pub attack_range: i32,
+    pub projectile_speed: i32,
+    pub day_sight_range: i32,
+    pub night_sight_range: i32,
     pub melee: bool,
     pub complexity: u8,
     pub roles: [u8; HeroRole::COUNT],
@@ -600,28 +607,7 @@ impl HeroPick {
     }
 
     pub fn toggle_filter(&mut self, filter: HeroFilter) {
-        if self.active_filters.contains(&filter) {
-            self.active_filters = self
-                .active_filters
-                .iter()
-                .copied()
-                .filter(|&f| f != filter)
-                .collect();
-        } else {
-            // Mutually exclusive pairs: Melee/Ranged and Complexity 1/2/3.
-            self.active_filters = self
-                .active_filters
-                .iter()
-                .copied()
-                .filter(|&f| match filter {
-                    HeroFilter::Melee => f != HeroFilter::Ranged,
-                    HeroFilter::Ranged => f != HeroFilter::Melee,
-                    HeroFilter::Complexity(_) => !matches!(f, HeroFilter::Complexity(_)),
-                    _ => true,
-                })
-                .collect();
-            self.active_filters.push(filter);
-        }
+        toggle_hero_filter(&mut self.active_filters, filter);
         self.revision = None;
     }
 
@@ -720,7 +706,7 @@ impl HeroPick {
             }
             for (card, &fact) in self.cards.iter().zip(state.availability) {
                 let matches_search = query.is_empty() || card.display_lower.contains(&query);
-                let matches_filter = hero_matches_filters(card, &self.active_filters);
+                let matches_filter = stats_match_filters(card.stats, &self.active_filters);
                 ui.set_visible(card.panel, matches_search)?;
                 ui.toggle(card.panel, "Filtered", !matches_filter)?;
                 ui.toggle(card.panel, "Banned", fact == Availability::Banned)?;
@@ -1108,11 +1094,30 @@ impl HeroPick {
     }
 }
 
-fn hero_matches_filters(card: &HeroCard, filters: &[HeroFilter]) -> bool {
+pub(crate) fn toggle_hero_filter(active: &mut Vec<HeroFilter>, filter: HeroFilter) {
+    if active.contains(&filter) {
+        *active = active.iter().copied().filter(|&f| f != filter).collect();
+    } else {
+        // Mutually exclusive pairs: Melee/Ranged and Complexity 1/2/3.
+        *active = active
+            .iter()
+            .copied()
+            .filter(|&f| match filter {
+                HeroFilter::Melee => f != HeroFilter::Ranged,
+                HeroFilter::Ranged => f != HeroFilter::Melee,
+                HeroFilter::Complexity(_) => !matches!(f, HeroFilter::Complexity(_)),
+                _ => true,
+            })
+            .collect();
+        active.push(filter);
+    }
+}
+
+pub(crate) fn stats_match_filters(stats: Option<HeroInspectStats>, filters: &[HeroFilter]) -> bool {
     if filters.is_empty() {
         return true;
     }
-    let Some(stats) = card.stats else {
+    let Some(stats) = stats else {
         return true;
     };
     filters.iter().all(|&filter| match filter {
@@ -1198,13 +1203,13 @@ fn bind_inspect_stats(ui: &mut Ui, inspect: PanelId, stats: HeroInspectStats) ->
     Ok(())
 }
 
-fn format_tenths(tenths: i32) -> String {
+pub(crate) fn format_tenths(tenths: i32) -> String {
     let sign = if tenths < 0 { "-" } else { "" };
     let abs = tenths.unsigned_abs();
     format!("{sign}{}.{}", abs / 10, abs % 10)
 }
 
-fn format_hundredths_trimmed(hundredths: i32) -> String {
+pub(crate) fn format_hundredths_trimmed(hundredths: i32) -> String {
     let sign = if hundredths < 0 { "-" } else { "" };
     let abs = hundredths.unsigned_abs();
     let whole = abs / 100;

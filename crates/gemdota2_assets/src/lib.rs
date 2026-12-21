@@ -26,14 +26,16 @@ mod wire;
 
 pub use aligned::{AlignedBuf, AlignedBufMut, BulkBytes, BulkSlice, ByteSpan};
 pub use appearance::{
-    AnimBindings, Appearance, AttackAnimData, CastAnimData, ModifierTier, Selection,
+    AnimBindings, Appearance, AttackAnimData, CastAnimData, LoadoutPortrait, ModifierTier,
+    Selection,
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use descriptor::{
-    AppearanceBinding, BootDescriptor, HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle,
-    NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, UnitCombatMeta,
+    AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroScriptMeta, MapAssets,
+    MatchDescriptor, NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter,
+    SceneWorldEntry, UnitCombatMeta,
 };
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, ShopCatalog,

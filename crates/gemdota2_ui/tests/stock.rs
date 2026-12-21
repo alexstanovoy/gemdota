@@ -446,7 +446,6 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "DOTAQuitButton",
         "TopBarDefaultBackground",
         "FriendlistBottom",
-        "Header",
         "UserRichPresence",
     ] {
         let p = panel(id);
@@ -458,6 +457,16 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             p.geometry.rect
         );
     }
+    let dock_header = ui
+        .panel(ui.resolve(panel("FriendlistBottom").id, "Header").unwrap())
+        .unwrap();
+    assert!(
+        dock_header.geometry.visible
+            && dock_header.geometry.rect.size[0] > U::ZERO
+            && dock_header.geometry.rect.size[1] > U::ZERO,
+        "expected visible non-zero FriendlistBottom Header: {:?}",
+        dock_header.geometry.rect
+    );
     // Stock TopBar tabs keep 164px CSS width and custom relabeled text (HEROES / LOBBIES / LADDER).
     for (id, expected_label) in [
         ("TopBarHeroes", "HEROES"),
@@ -694,15 +703,43 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     s_home.page = MenuPage::Heroes;
     s_home.selected_hero = Some(0);
     screen.bind(at(20), &s_home, 2).unwrap();
+    // Advance past stock `.DashboardPage.PageVisible` 150 ms opacity transition.
+    screen.ui.present(at(200_000)).unwrap();
     assert!(bg_classes(&screen).iter().any(|c| c == "TopBarHeroes"));
     assert!(!bg_classes(&screen).iter().any(|c| c == "TopBarHome"));
+    let showcase = screen
+        .ui
+        .resolve(screen.ui.root(), "HeroShowcasePage")
+        .unwrap();
+    assert!(screen.ui.panel(showcase).unwrap().geometry.visible);
     assert!(
         screen
             .ui
             .panel(
                 screen
                     .ui
-                    .resolve(screen.ui.root(), "HeroShowcasePane")
+                    .resolve(showcase, "FocusedHeroSetPreview")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        screen
+            .ui
+            .panel(screen.ui.resolve(showcase, "DemoHeroStartButton").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "HeroesSecondaryNav")
                     .unwrap()
             )
             .unwrap()
@@ -721,14 +758,14 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     };
     let mut s_lobbies = base_state(MenuPage::Lobbies);
     s_lobbies.lobbies = std::slice::from_ref(&browser_row);
-    screen.bind(at(30), &s_lobbies, 3).unwrap();
+    screen.bind(at(300_000), &s_lobbies, 3).unwrap();
     assert!(bg_classes(&screen).iter().any(|c| c == "TopBarCollection"));
     // Verify Ladder lights up physical slot 3 (`TopBarWatch`) and Profile clears page highlight.
     let s_ladder = base_state(MenuPage::Ladder);
-    screen.bind(at(31), &s_ladder, 301).unwrap();
+    screen.bind(at(300_001), &s_ladder, 301).unwrap();
     assert!(bg_classes(&screen).iter().any(|c| c == "TopBarWatch"));
     let s_profile = base_state(MenuPage::Profile);
-    screen.bind(at(32), &s_profile, 302).unwrap();
+    screen.bind(at(300_002), &s_profile, 302).unwrap();
     for cls in [
         "TopBarHome",
         "TopBarHeroes",
@@ -737,7 +774,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     ] {
         assert!(!bg_classes(&screen).iter().any(|c| c == cls));
     }
-    screen.bind(at(33), &s_lobbies, 303).unwrap();
+    screen.bind(at(300_003), &s_lobbies, 303).unwrap();
     // Advance past DOTALobbyBrowser's stock `.NoSearchMatches` opacity fade-in transition.
     screen.ui.present(at(1_000_000)).unwrap();
     let entry = screen.ui.resolve(screen.ui.root(), "LobbyRow0").unwrap();
@@ -3659,11 +3696,18 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
             max_mana: 291,
             mana_regen_tenths: 9,
             damage: 57,
+            damage_min: 55,
+            damage_max: 59,
             armor_tenths: 23,
+            magic_resistance_pct: 27,
             movement_speed: 315,
+            turn_rate_tenths: 6,
             attack_rate_hundredths: 170,
             base_attack_speed: 120,
             attack_range: 150,
+            projectile_speed: 0,
+            day_sight_range: 1800,
+            night_sight_range: 800,
             melee: true,
             complexity: 1,
             roles: axe_roles,

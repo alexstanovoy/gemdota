@@ -99,6 +99,40 @@ pub(super) struct TooltipArt<'a> {
     pub flipped: bool,
 }
 
+/// Build a stock `DOTATooltipAbility` directly from `dotaoss_core` for an out-of-match
+/// hero showcase screen (`DOTAHeroPageNewV2`), anchored to `anchor`.
+pub fn hero_ability_tooltip(
+    ui: &Ui,
+    hero: HeroId,
+    ability: AbilityId,
+    anchor: PanelId,
+    ability_icons: &BTreeMap<AbilityId, Image>,
+) -> Option<hud::Tooltip> {
+    let def = dotaoss_core::ability_def(ability)?;
+    let query = AbilityQuery {
+        id: ability,
+        level: None,
+        current_mana: None,
+        aim: def.aim,
+        passive: def.passive,
+    };
+    let bonus_ctx = HeroBonusContext {
+        hero: Some(hero),
+        hero_level: 1,
+        ..HeroBonusContext::default()
+    };
+    let details = ability_details(ui, query, TickRate::DOTA, ability_icons, &bonus_ctx)?;
+    let action = ui.panel(anchor).ok().and_then(|p| p.action);
+    Some(hud::Tooltip {
+        target: Target {
+            panel: anchor,
+            action,
+        },
+        side: edge(ui, anchor, anchor, hud::Edge::Below),
+        body: hud::TooltipBody::Ability(details),
+    })
+}
+
 pub(super) fn resolve(
     hud: &hud::Hud,
     frame: &WorldFrame<'_>,

@@ -77,7 +77,9 @@ pub(crate) fn fixed_bytes() -> u64 {
         u64::from(SCENE_PANEL_ATLAS_SIZE[0]) * u64::from(SCENE_PANEL_ATLAS_SIZE[1]);
     let blur_area = u64::from(BLUR_ATLAS_SIZE[0]) * u64::from(BLUR_ATLAS_SIZE[1]);
     blur_area * 4 * 3
-        + scratch_area * (16 * 2 + 8)
+        // Shared sequential scratch targets reused by scene-panel and particle-scene passes:
+        // hdr (Rgba16Float 8B) + selection (Rgba8Unorm 4B) + bloom (Rgba16Float 8B) + depth (Depth32Float 4B) = 24B/px.
+        + scratch_area * 24
         + scene_atlas_area * 4 * 2
         + ((MAX_SCENE_PANELS + MAX_PARTICLE_SCENES) * size_of::<GpuFrame>()) as u64
         + (MAX_PORTRAIT_VISIBLE * 8) as u64
@@ -140,19 +142,15 @@ pub(crate) struct Offscreen {
     portrait_scenes: Vec<BindGroup>,
     portrait_terrain_scenes: Vec<BindGroup>,
     portrait_visible: Buffer,
-    portrait_hdr: TextureView,
-    portrait_selection: TextureView,
+    scratch_hdr: TextureView,
+    scratch_selection: TextureView,
     scratch_bloom: TextureView,
-    portrait_depth: TextureView,
+    scratch_depth: TextureView,
+    scratch_blit_bind: BindGroup,
     portrait_out_2d: TextureView,
-    portrait_blit_bind: BindGroup,
     particle_frames: Vec<Buffer>,
     particle_pools: Vec<OffscreenParticlePool>,
-    particle_hdr: TextureView,
-    particle_selection: TextureView,
-    particle_depth: TextureView,
     particle_out_2d: TextureView,
-    particle_blit_bind: BindGroup,
     visible_scratch: Vec<[u32; 2]>,
     draws_scratch: Vec<(usize, u32, u32)>,
     params_scratch: Vec<GpuBlurParams>,
@@ -381,17 +379,17 @@ impl Offscreen {
             usage: U::VERTEX | U::COPY_DST,
             mapped_at_creation: false,
         });
-        let portrait_hdr = texture::texture(
+        let scratch_hdr = texture::texture(
             device,
-            "portrait-hdr",
+            "offscreen-scratch-hdr",
             SCENE_CELL_SCRATCH_SIZE,
             HDR,
             sampled,
         )
         .create_view(&Default::default());
-        let portrait_selection = texture::texture(
+        let scratch_selection = texture::texture(
             device,
-            "portrait-selection",
+            "offscreen-scratch-selection",
             SCENE_CELL_SCRATCH_SIZE,
             TextureFormat::Rgba8Unorm,
             Usage::RENDER_ATTACHMENT,
@@ -405,9 +403,9 @@ impl Offscreen {
             Usage::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
-        let portrait_depth = texture::texture(
+        let scratch_depth = texture::texture(
             device,
-            "portrait-depth",
+            "offscreen-scratch-depth",
             SCENE_CELL_SCRATCH_SIZE,
             DEPTH,
             Usage::RENDER_ATTACHMENT,
@@ -415,9 +413,9 @@ impl Offscreen {
         .create_view(&Default::default());
         let (portrait_out_2d, portrait_out_array) =
             create_overlay_target(device, "offscreen-portrait-out", SCENE_PANEL_ATLAS_SIZE);
-        let portrait_blit_bind = Blur0 {
+        let scratch_blit_bind = Blur0 {
             params_table: &params_table,
-            source_tex: &portrait_hdr,
+            source_tex: &scratch_hdr,
             linear_sampler,
         }
         .bind(device, blur_layout);
@@ -425,38 +423,8 @@ impl Offscreen {
         let particle_frames: Vec<Buffer> = (0..MAX_PARTICLE_SCENES)
             .map(|_| uniform_buffer(device, "ui-particle-view", size_of::<GpuFrame>() as u64))
             .collect();
-        let particle_hdr = texture::texture(
-            device,
-            "ui-particle-hdr",
-            SCENE_CELL_SCRATCH_SIZE,
-            HDR,
-            sampled,
-        )
-        .create_view(&Default::default());
-        let particle_selection = texture::texture(
-            device,
-            "ui-particle-selection",
-            SCENE_CELL_SCRATCH_SIZE,
-            TextureFormat::Rgba8Unorm,
-            Usage::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let particle_depth = texture::texture(
-            device,
-            "ui-particle-depth",
-            SCENE_CELL_SCRATCH_SIZE,
-            DEPTH,
-            Usage::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
         let (particle_out_2d, particle_out_array) =
             create_overlay_target(device, "offscreen-particle-out", SCENE_PANEL_ATLAS_SIZE);
-        let particle_blit_bind = Blur0 {
-            params_table: &params_table,
-            source_tex: &particle_hdr,
-            linear_sampler,
-        }
-        .bind(device, blur_layout);
 
         let offscreen = Self {
             render_device: rd.clone(),
@@ -475,21 +443,17 @@ impl Offscreen {
             portrait_scenes,
             portrait_terrain_scenes,
             portrait_visible,
-            portrait_hdr,
-            portrait_selection,
+            scratch_hdr,
+            scratch_selection,
             scratch_bloom,
-            portrait_depth,
+            scratch_depth,
+            scratch_blit_bind,
             portrait_out_2d,
-            portrait_blit_bind,
             particle_frames,
             particle_pools: (0..MAX_PARTICLE_SCENES)
                 .map(|_| OffscreenParticlePool::default())
                 .collect(),
-            particle_hdr,
-            particle_selection,
-            particle_depth,
             particle_out_2d,
-            particle_blit_bind,
             visible_scratch: Vec::with_capacity(MAX_PORTRAIT_VISIBLE_PER_PANEL),
             draws_scratch: Vec::with_capacity(64),
             params_scratch: Vec::with_capacity(MAX_BLUR_PARAM_SLOTS),
@@ -885,7 +849,7 @@ impl Offscreen {
                     label: Some("offscreen-scene-panel"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.portrait_hdr,
+                            view: &self.scratch_hdr,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -894,7 +858,7 @@ impl Offscreen {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.portrait_selection,
+                            view: &self.scratch_selection,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -913,7 +877,7 @@ impl Offscreen {
                         }),
                     ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.portrait_depth,
+                        view: &self.scratch_depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
                             store: wgpu::StoreOp::Discard,
@@ -955,7 +919,7 @@ impl Offscreen {
             calls += self.blit_region_slot(
                 encoder,
                 &self.portrait_out_2d,
-                &self.portrait_blit_bind,
+                &self.scratch_blit_bind,
                 RegionBlit {
                     label: "offscreen-portrait-blit",
                     slot: (SCENE_BLIT_BASE + slot_i) as u32,
@@ -1074,7 +1038,7 @@ impl Offscreen {
                     label: Some("offscreen-particle-scene"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.particle_hdr,
+                            view: &self.scratch_hdr,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -1083,7 +1047,7 @@ impl Offscreen {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.particle_selection,
+                            view: &self.scratch_selection,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -1102,7 +1066,7 @@ impl Offscreen {
                         }),
                     ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.particle_depth,
+                        view: &self.scratch_depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
                             store: wgpu::StoreOp::Discard,
@@ -1118,7 +1082,7 @@ impl Offscreen {
             calls += self.blit_region_slot(
                 encoder,
                 &self.particle_out_2d,
-                &self.particle_blit_bind,
+                &self.scratch_blit_bind,
                 RegionBlit {
                     label: "offscreen-particle-blit",
                     slot: (PARTICLE_BLIT_BASE + slot_i) as u32,

@@ -347,6 +347,10 @@ wire!(MapAssets {
     minimap
 });
 
+/// Logical pack scene-bucket key hosting on-demand hero loadout pedestal models discovered
+/// from `scripts/npc/portraits_full_body_loadout.txt`.
+pub const HERO_LOADOUT_SCENE_BUCKET: &str = "hero_loadout_pedestal";
+
 /// Slim descriptor stored inside the `boot` bucket — ZERO match-only tables (`unit_combat_meta`,
 /// `shop_catalog`, `ability_particles`, or item icons).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -500,6 +504,11 @@ impl BootDescriptor {
             .all(|w| w[0].hero_id < w[1].hero_id)
         {
             return Err(Error::Invalid("hero art order"));
+        }
+        for entry in &self.hero_art {
+            if let Some(loadout) = &entry.loadout {
+                loadout.validate()?;
+            }
         }
         if let Some(portrait) = &self.default_portrait {
             let _ = portrait.validate()?;

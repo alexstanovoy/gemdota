@@ -158,7 +158,37 @@ impl TooltipBody {
     }
 }
 
-pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
+pub(crate) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
+    compose_kinds(
+        stock,
+        doc,
+        &[
+            "DOTATooltipAbility",
+            "DOTATooltipBuff",
+            "DOTATooltipGold",
+            "DOTATooltipGlyph",
+            "DOTATooltipRadar",
+            "DOTATooltipUnitDamageArmor",
+        ],
+        true,
+    )
+}
+
+/// Mount stock `DOTATooltipAbility` + `DOTAAbilityDetails` + `TextTooltip` / `TitleTextTooltip`
+/// inside `#Tooltips` for Dashboard screens (e.g. `DOTAHeroPageNewV2` ability hover tooltips).
+pub(crate) fn compose_ability_and_text(
+    stock: &mut Stock<'_>,
+    doc: &mut Document,
+) -> Result<(), Error> {
+    compose_kinds(stock, doc, &["DOTATooltipAbility"], false)
+}
+
+fn compose_kinds(
+    stock: &mut Stock<'_>,
+    doc: &mut Document,
+    kinds: &[&str],
+    include_hud_css: bool,
+) -> Result<(), Error> {
     let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
     let mut frame_tooltip =
         |kind: &str, mut inner: heatel::panorama::Layout| -> Result<(), Error> {
@@ -175,14 +205,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
                 .push(widget(kind, format!("{kind}Window")));
             doc.register(framed)
         };
-    for kind in [
-        "DOTATooltipAbility",
-        "DOTATooltipBuff",
-        "DOTATooltipGold",
-        "DOTATooltipGlyph",
-        "DOTATooltipRadar",
-        "DOTATooltipUnitDamageArmor",
-    ] {
+    for &kind in kinds {
         let inner = stock.layout(kind)?;
         frame_tooltip(kind, inner)?;
     }
@@ -200,9 +223,11 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         frame_tooltip(kind, inner)?;
     }
     let mut details = stock.layout("DOTAAbilityDetails")?;
-    details.styles.push(StyleInclude {
-        path: HUD_CSS_INCLUDE.into(),
-    });
+    if include_hud_css {
+        details.styles.push(StyleInclude {
+            path: HUD_CSS_INCLUDE.into(),
+        });
+    }
     let aghs = stock.layout("DOTAAghsDescription")?;
     let details_root = root(&mut details)?;
     let html_attr = || Attribute {
@@ -257,7 +282,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     doc.register(details)
 }
 
-pub(super) struct Tooltips {
+pub(crate) struct Tooltips {
     manager: PanelId,
     current: Option<Tooltip>,
 }

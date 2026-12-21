@@ -115,7 +115,7 @@ pub fn find_case(id: &str) -> Option<&'static TestCase> {
     ALL_CASES.iter().find(|c| c.id == id)
 }
 
-static ALL_CASES: [TestCase; 46] = [
+static ALL_CASES: [TestCase; 47] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -373,6 +373,12 @@ static ALL_CASES: [TestCase; 46] = [
         description: "Main Menu interactive tab switch (LOBBIES) + hover feedback (LADDER) + seamless #TopBarRightFill",
         build: build_menu_dashboard_hover_and_tabs,
         verify: verify_menu_dashboard_hover_and_tabs,
+    },
+    TestCase {
+        id: "menu_heroes_grid_and_filters",
+        description: "Stock DOTAHeroesPage + DOTAHeroGridNew: 4 attribute categories, 128 hero cards, complexity/role/attack filters",
+        build: build_menu_heroes_grid_and_filters,
+        verify: verify_menu_heroes_grid_and_filters,
     },
     TestCase {
         id: "hero_gpu_animation_pose_t0",
@@ -4872,4 +4878,310 @@ fn verify_auto_attack_projectiles_live(cap: &FrameCapture) -> Vec<String> {
     }
     verify_playable_frame_basics(cap, "auto_attack_projectiles_live", &mut errs);
     errs
+}
+
+fn build_menu_heroes_grid_and_filters(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_heroes_grid_and_filters",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Dashboard {
+        open_play: false,
+        show_recordings: false,
+        popup_blur: false,
+    };
+    spec.pointer_steps = vec![
+        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Down, 0),
+        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, 250_000_000),
+    ];
+    spec
+}
+
+fn verify_menu_heroes_grid_and_filters(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    for id in [
+        "HeroesPage",
+        "HeroGrid",
+        "CategoryStrength",
+        "CategoryAgility",
+        "CategoryIntelligence",
+        "CategoryAll",
+        "CarryButton",
+        "SupportButton",
+        "Complexity1Button",
+        "Complexity2Button",
+        "Complexity3Button",
+        "MeleeButton",
+        "RangedButton",
+    ] {
+        let ok = cap.ui.panels.iter().any(|p| {
+            p.id == id && p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0 && p.opacity_q16 > 0
+        });
+        if !ok {
+            errs.push(format!(
+                "expected visible stock DOTAHeroesPage/DOTAHeroGridNew panel {id}"
+            ));
+        }
+    }
+    let visible_cards = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| {
+            p.id.starts_with("Card")
+                && p.visible
+                && p.rect_q6[2] > 0
+                && p.rect_q6[3] > 0
+                && p.opacity_q16 > 0
+        })
+        .count();
+    if visible_cards < 120 {
+        errs.push(format!(
+            "expected >= 120 visible hero cards in DOTAHeroGridNew, got {visible_cards}"
+        ));
+    }
+    let [vw, vh] = cap.meta.viewport;
+    if let Some(grid) = cap.ui.panels.iter().find(|p| p.id == "HeroGrid") {
+        let right_px = (grid.rect_q6[0] + grid.rect_q6[2]) / 64;
+        let bottom_px = (grid.rect_q6[1] + grid.rect_q6[3]) / 64;
+        if grid.rect_q6[0] < 0 || right_px > vw as i32 + 2 || bottom_px > vh as i32 + 2 {
+            errs.push(format!(
+                "HeroGrid clipped outside {vw}x{vh} viewport: rect_q6={:?}",
+                grid.rect_q6
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hero_showcase_spec(
+    id: &str,
+    hero: HeroId,
+    hover_ability0: bool,
+    replay: &Path,
+    pack: &Path,
+) -> FrameSpec {
+    let mut spec = base_spec(
+        id,
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Dashboard {
+        open_play: false,
+        show_recordings: false,
+        popup_blur: false,
+    };
+    let card_id = format!("Card{}", u32::from(hero.0) + 1);
+    let mut steps = vec![
+        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Down, 0),
+        PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, 250_000_000),
+        PointerStep::panel_gesture(&["HeroGrid", &card_id], PointerGesture::Down, 0),
+        PointerStep::panel_gesture(&["HeroGrid", &card_id], PointerGesture::Up, 300_000_000),
+    ];
+    if hover_ability0 {
+        steps.push(PointerStep::hover_panel(
+            &["HeroShowcasePage", "ShowcaseAbility0"],
+            TOOLTIP_SETTLE_NS,
+        ));
+    }
+    spec.pointer_steps = steps;
+    spec
+}
+
+fn verify_hero_showcase_common(
+    cap: &FrameCapture,
+    expected_name: &str,
+    expect_tooltip: bool,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    for id in [
+        "HeroShowcasePage",
+        "FocusedHeroSetPreview",
+        "HeroName",
+        "PrimaryAttribute",
+        "HeroComplexity",
+        "HeroAttackTypeIcon",
+        "HeroAbilities",
+        "ShowcaseAbility0",
+        "HeroStatsSummaryContainer",
+        "DemoHeroStartButton",
+        "HeroesSecondaryNav",
+        "PreviousHero",
+        "NextHero",
+        "HeroesLoadout",
+        "HeroesAbout",
+    ] {
+        let ok = cap.ui.panels.iter().any(|p| {
+            p.id == id && p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0 && p.opacity_q16 > 0
+        });
+        if !ok {
+            errs.push(format!(
+                "expected visible stock DOTAHeroPageNewV2 panel {id}"
+            ));
+        }
+    }
+    let has_hero_name = cap.ui.panels.iter().any(|p| {
+        p.visible
+            && p.text
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case(expected_name))
+    });
+    if !has_hero_name {
+        errs.push(format!(
+            "expected visible localized hero name {expected_name:?} in DOTAHeroPageNewV2"
+        ));
+    }
+    let has_demo_text = cap.ui.panels.iter().any(|p| {
+        p.visible
+            && p.text
+                .as_deref()
+                .is_some_and(|t| t.to_ascii_lowercase().contains("demo hero"))
+    });
+    if !has_demo_text {
+        errs.push("expected localized 'Demo Hero' label on DemoHeroButton".into());
+    }
+    for p in &cap.ui.panels {
+        if !p.visible || p.opacity_q16 <= 0 {
+            continue;
+        }
+        if let Some(txt) = p.text.as_deref()
+            && (txt.contains("{s:")
+                || txt.contains("{S:")
+                || txt.contains("{d:")
+                || txt.contains("{g:"))
+        {
+            errs.push(format!(
+                "unexpanded dialog token in visible panel id={:?}: {txt:?}",
+                p.id
+            ));
+        }
+    }
+    if !cap.ui.offscreen_scene_panel
+        || !cap.ui.scene_panel_regions.iter().any(|r| {
+            r.panel_id == "FocusedHeroSetPreview" && r.atlas_rect[2] > 0 && r.atlas_rect[3] > 0
+        })
+    {
+        errs.push(format!(
+            "expected live 3D FocusedHeroSetPreview offscreen render (offscreen_scene_panel={}, regions={:?})",
+            cap.ui.offscreen_scene_panel, cap.ui.scene_panel_regions
+        ));
+    }
+    if cap.gpu.palette_count == 0 || cap.gpu.non_identity_bones == 0 {
+        errs.push(format!(
+            "expected animated 3D hero rig + pedestal in FocusedHeroSetPreview (palettes={}, non_identity_bones={}, buckets={})",
+            cap.gpu.palette_count, cap.gpu.non_identity_bones, cap.gpu.bucket_count
+        ));
+    }
+    if expect_tooltip {
+        let Some(tip) = cap.ui.active_tooltip.as_ref() else {
+            errs.push(
+                "expected live dotaoss_core ability tooltip when hovering ShowcaseAbility0".into(),
+            );
+            return errs;
+        };
+        if tip.kind != "DOTATooltipAbility" || tip.opacity_q16 <= 0 || tip.quad_count == 0 {
+            errs.push(format!(
+                "expected visible DOTATooltipAbility on ShowcaseAbility0 hover, got {tip:?}"
+            ));
+        }
+        let has_title = tip.title.as_deref().is_some_and(|t| !t.trim().is_empty());
+        if !has_title {
+            errs.push(format!(
+                "expected non-empty ability tooltip title, got {tip:?}"
+            ));
+        }
+        for txt in tip.title.iter().chain(&tip.body_texts) {
+            if txt.contains('%') && txt.matches('%').count() >= 2 && !txt.contains("% ") {
+                let mut parts = txt.split('%');
+                let _ = parts.next();
+                while let Some(tok) = parts.next() {
+                    if !tok.is_empty()
+                        && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && parts.next().is_some()
+                    {
+                        errs.push(format!(
+                            "unexpanded %var% token in showcase tooltip: {txt:?}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        let [vw, vh] = cap.meta.viewport;
+        if tip.rect_px[0] < 0
+            || tip.rect_px[1] < 0
+            || tip.rect_px[0] + tip.rect_px[2] > vw as i32 + 1
+            || tip.rect_px[1] + tip.rect_px[3] > vh as i32 + 1
+        {
+            errs.push(format!(
+                "showcase ability tooltip clipped outside {vw}x{vh}: {:?}",
+                tip.rect_px
+            ));
+        }
+    }
+    errs
+}
+
+/// Stock `DOTAHeroPageNewV2` showcasing Shadow Fiend + 3D pedestal + hovered `dotaoss_core` ability tooltip.
+#[must_use]
+pub fn hero_showcase_sf_case() -> TestCase {
+    TestCase {
+        id: "menu_hero_showcase_sf",
+        description: "Stock DOTAHeroPageNewV2 Hero Showcase (Shadow Fiend): 3D turntable/pedestal, stats, abilities, live dotaoss_core Shadowraze tooltip, Demo Hero button",
+        build: |replay, pack| {
+            build_hero_showcase_spec(
+                "menu_hero_showcase_sf",
+                HeroId::SHADOW_FIEND,
+                true,
+                replay,
+                pack,
+            )
+        },
+        verify: |cap| verify_hero_showcase_common(cap, "SHADOW FIEND", true),
+    }
+}
+
+/// Stock `DOTAHeroPageNewV2` showcasing Crystal Maiden + 3D pedestal + wearables.
+#[must_use]
+pub fn hero_showcase_cm_case() -> TestCase {
+    TestCase {
+        id: "menu_hero_showcase_cm",
+        description: "Stock DOTAHeroPageNewV2 Hero Showcase (Crystal Maiden): 3D turntable/pedestal, ranged Int stats, abilities, Demo Hero button",
+        build: |replay, pack| {
+            build_hero_showcase_spec(
+                "menu_hero_showcase_cm",
+                HeroId::CRYSTAL_MAIDEN,
+                false,
+                replay,
+                pack,
+            )
+        },
+        verify: |cap| verify_hero_showcase_common(cap, "CRYSTAL MAIDEN", false),
+    }
+}
+
+/// Stock `DOTAHeroPageNewV2` showcasing Pudge + 3D pedestal + wearables.
+#[must_use]
+pub fn hero_showcase_pudge_case() -> TestCase {
+    TestCase {
+        id: "menu_hero_showcase_pudge",
+        description: "Stock DOTAHeroPageNewV2 Hero Showcase (Pudge): 3D turntable/pedestal, melee Str stats, abilities, Demo Hero button",
+        build: |replay, pack| {
+            build_hero_showcase_spec(
+                "menu_hero_showcase_pudge",
+                HeroId::PUDGE,
+                false,
+                replay,
+                pack,
+            )
+        },
+        verify: |cap| verify_hero_showcase_common(cap, "PUDGE", false),
+    }
 }

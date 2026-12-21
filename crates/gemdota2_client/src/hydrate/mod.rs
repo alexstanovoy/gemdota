@@ -20,7 +20,7 @@ use gemdota2_audio::{
 use gemdota2_draw::Blend;
 use gemdota2_engine::api::{
     HeroMeta, Instant, MatchHud, MinimapSprites, PaintRegion, PickMesh, SelectionScreen,
-    Soundtrack, TickRate,
+    Soundtrack, TickRate, compute_hero_inspect_stats,
 };
 use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
@@ -1366,6 +1366,94 @@ pub struct MenuBuildOptions {
     pub can_quit: bool,
 }
 
+/// Shared visible primary abilities for Hero Pick and Hero Showcase (excludes hidden
+/// sub-abilities and caps at `gemdota2_ui::menu::HERO_ABILITY_SLOTS`).
+pub fn hero_visible_abilities(
+    def: &dotaoss_core::HeroDef,
+) -> impl Iterator<Item = dotaoss_proto::AbilityId> + '_ {
+    let hidden_bits = dotaoss_core::Behavior::HIDDEN.bits();
+    def.abilities
+        .iter()
+        .copied()
+        .filter(move |&ab| {
+            dotaoss_core::ability_def(ab).is_some_and(|d| {
+                !d.hidden
+                    && dotaoss_core::ability_data(d.key)
+                        .is_none_or(|ad| ad.behavior.bits() & hidden_bits == 0)
+            })
+        })
+        .take(gemdota2_ui::menu::HERO_ABILITY_SLOTS)
+}
+
+fn hero_complexity_and_roles(boot: &BootDescriptor, key: &str) -> (u8, [u8; HeroRole::COUNT]) {
+    let mut complexity = 1;
+    let mut roles = [0u8; HeroRole::COUNT];
+    if let Ok(idx) = boot
+        .hero_meta
+        .binary_search_by(|entry| entry.key.as_str().cmp(key))
+    {
+        let cooked = &boot.hero_meta[idx];
+        complexity = cooked.complexity;
+        if !cooked.role_names.is_empty() {
+            let mut level_iter = cooked.role_levels.split(',');
+            for name in cooked.role_names.split(',') {
+                let level = level_iter
+                    .next()
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .unwrap_or(1);
+                if let Some(role) = HeroRole::from_kv_name(name) {
+                    roles[role as usize] = level;
+                }
+            }
+        }
+    }
+    (complexity, roles)
+}
+
+/// Resolve all cooked `MatchDescriptor::ability_icons` into `texture_links` (preserving existing
+/// `TextureId` indices) for Dashboard's `DOTAHeroPageNewV2` ability row & tooltips.
+/// Returns `None` while any ability icon texture is still `Pending`.
+pub fn resolve_dashboard_ability_icons(
+    pack: &Pack,
+    assets: &Assets,
+    match_desc: &MatchDescriptor,
+    shared: &PanoramaShared,
+    texture_links: &mut Vec<Link<Texture>>,
+) -> Option<BTreeMap<AbilityId, UiImage>> {
+    let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
+    for (idx, &link) in texture_links.iter().enumerate() {
+        if let Some(id) = TextureId::new((idx + 1) as u32) {
+            let display = pack
+                .key(link)
+                .and_then(|k| match assets.get(k) {
+                    AssetState::Ready(tex) => Some(
+                        tex.display()
+                            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1)),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or([1, 1]);
+            seen_links.insert(link, (id, display));
+        }
+    }
+    let mut ability_icons = BTreeMap::new();
+    for entry in &match_desc.ability_icons {
+        let img = register_ui_texture(
+            pack,
+            assets,
+            shared,
+            texture_links,
+            &mut seen_links,
+            entry.texture,
+        )
+        .ok()?;
+        if let Some(img) = img {
+            ability_icons.insert(AbilityId(entry.id), img);
+        }
+    }
+    Some(ability_icons)
+}
+
 /// Mount custom original-`gemdota` `Dashboard` reusing pre-parsed `PanoramaShared`.
 /// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
 /// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
@@ -1398,6 +1486,7 @@ pub fn build_dashboard_with_shared(
         )
     };
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    let mut hero_mini_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     for entry in &desc.hero_art {
         let id = HeroId(entry.hero_id);
         let link = entry.selection_portrait.or(entry.portrait);
@@ -1405,6 +1494,11 @@ pub fn build_dashboard_with_shared(
             && let Some(img) = register_texture(link).ok()?
         {
             hero_portraits.insert(id, img);
+        }
+        if let Some(link) = entry.minimap_icon
+            && let Some(img) = register_texture(link).ok()?
+        {
+            hero_mini_icons.insert(id, img);
         }
     }
     let mut heroes = Vec::with_capacity(dotaoss_core::HEROES.len());
@@ -1423,12 +1517,14 @@ pub fn build_dashboard_with_shared(
         let Some(key_id) = gemdota2_ui::hud::HeroId::new(u32::from(def.id.0) + 1) else {
             continue;
         };
+        let (complexity, roles) = hero_complexity_and_roles(desc, def.key);
+        let stats = compute_hero_inspect_stats(def.id, complexity, roles);
         heroes.push(gemdota2_ui::menu::Hero {
             id: key_id,
             attribute,
             name,
             portrait: hero_portraits.get(&def.id).cloned(),
-            stats: None,
+            stats,
         });
     }
 
@@ -1445,6 +1541,17 @@ pub fn build_dashboard_with_shared(
     .with_cache(&shared.stock_cache);
     let mut dashboard = match Dashboard::mount_with_heroes(stock, 16, &heroes) {
         Ok(mut dash) => {
+            for def in &dotaoss_core::HEROES {
+                let Some(ui_id) = gemdota2_ui::hud::HeroId::new(u32::from(def.id.0) + 1) else {
+                    continue;
+                };
+                if let Some(icon) = hero_mini_icons.get(&def.id).cloned() {
+                    dash.set_hero_mini_icon(ui_id, icon);
+                }
+                let hype = shared.locale.token(&format!("{}_hype", def.key)).ok();
+                let lore = shared.locale.token(&format!("{}_bio", def.key)).ok();
+                dash.set_hero_bio(ui_id, hype, lore);
+            }
             if dash.set_can_quit(options.can_quit).is_ok() {
                 dash.ui.flush();
             }
@@ -1805,33 +1912,20 @@ pub fn build_selection_with_shared(
     for def in &dotaoss_core::HEROES {
         let mut meta = HeroMeta {
             description: shared.locale.token(&format!("{}_npedesc1", def.key)).ok(),
-            abilities: def
-                .abilities
-                .iter()
-                .filter_map(|ab| ability_icons.get(ab).cloned())
-                .take(6)
+            abilities: hero_visible_abilities(def)
+                .filter_map(|ab| ability_icons.get(&ab).cloned())
                 .collect(),
             ..HeroMeta::default()
         };
+        let (complexity, roles) = hero_complexity_and_roles(boot, def.key);
+        meta.complexity = complexity;
+        meta.roles = roles;
         if let Ok(idx) = boot
             .hero_meta
             .binary_search_by(|entry| entry.key.as_str().cmp(def.key))
         {
             let cooked = &boot.hero_meta[idx];
             dota_id_to_hero.insert(cooked.dota_id, def.id);
-            meta.complexity = cooked.complexity;
-            if !cooked.role_names.is_empty() {
-                let mut level_iter = cooked.role_levels.split(',');
-                for name in cooked.role_names.split(',') {
-                    let level = level_iter
-                        .next()
-                        .and_then(|s| s.trim().parse::<u8>().ok())
-                        .unwrap_or(1);
-                    if let Some(role) = HeroRole::from_kv_name(name) {
-                        meta.roles[role as usize] = level;
-                    }
-                }
-            }
             if !cooked.similar_dota_ids.is_empty() {
                 cooked_similars.push((def.id, &cooked.similar_dota_ids));
             }

@@ -30,12 +30,213 @@ struct RosterSweepSummary {
     total_heroes: usize,
     posed_portrait_heroes: usize,
     pickable_heroes: usize,
+    showcase_loadout_heroes: usize,
+    distinct_pedestals_ok: bool,
+    hovering_heroes_ok: bool,
     mount_errors: u32,
     rig_errors: u32,
     has_menu: bool,
     particle_defs_ok: bool,
     sound_bank_ok: bool,
     failures: Vec<String>,
+}
+
+fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let t = [
+        2.0 * (q[1] * v[2] - q[2] * v[1]),
+        2.0 * (q[2] * v[0] - q[0] * v[2]),
+        2.0 * (q[0] * v[1] - q[1] * v[0]),
+    ];
+    [
+        v[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]),
+        v[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]),
+        v[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0]),
+    ]
+}
+
+fn mul_bone_q16(a: &[[i32; 4]; 3], b: &[[i32; 4]; 3]) -> [[i32; 4]; 3] {
+    let mut out = [[0_i32; 4]; 3];
+    for r in 0..3 {
+        let ar = a[r];
+        for c in 0..4 {
+            let mut sum = i64::from(ar[0]) * i64::from(b[0][c])
+                + i64::from(ar[1]) * i64::from(b[1][c])
+                + i64::from(ar[2]) * i64::from(b[2][c]);
+            if c == 3 {
+                sum += i64::from(ar[3]) << 16;
+            }
+            out[r][c] = (sum >> 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        }
+    }
+    out
+}
+
+fn skin_point(
+    pos_q16: [i64; 3],
+    skin: Option<gemdota2_assets::model::Weights>,
+    secondary: Option<gemdota2_assets::model::Weights>,
+    bones: &[[[i32; 4]; 3]],
+) -> [f32; 3] {
+    let p = [
+        pos_q16[0] as f32 / 65536.0,
+        pos_q16[1] as f32 / 65536.0,
+        pos_q16[2] as f32 / 65536.0,
+    ];
+    let Some(primary) = skin else {
+        return p;
+    };
+    let mut acc = [0.0_f32; 3];
+    let mut wsum = 0.0_f32;
+    for set in [Some(primary), secondary].into_iter().flatten() {
+        for (j, w_raw) in set.joints.into_iter().zip(set.weights) {
+            if w_raw == 0 {
+                continue;
+            }
+            let Some(bone) = bones.get(usize::from(j)) else {
+                continue;
+            };
+            let w = f32::from(w_raw) / 32768.0;
+            for axis in 0..3 {
+                let row = bone[axis];
+                let m = (row[0] as f32 * p[0]
+                    + row[1] as f32 * p[1]
+                    + row[2] as f32 * p[2]
+                    + row[3] as f32)
+                    / 65536.0;
+                acc[axis] += w * m;
+            }
+            wsum += w;
+        }
+    }
+    if wsum > 1e-4 {
+        acc.map(|v| v / wsum)
+    } else {
+        p
+    }
+}
+
+struct ShowcaseProjector {
+    hero_rot: [f32; 4],
+    hero_scale: f32,
+    vp: [[f32; 4]; 4],
+    panel_rect: [f32; 4],
+}
+
+fn project_model_bounds(
+    model: &gemdota2_assets::Model,
+    bones: &[[[i32; 4]; 3]],
+    proj: &ShowcaseProjector,
+    bounds: &mut [f32; 4],
+    projected: &mut usize,
+) {
+    let Some(lvl) = model.levels().next() else {
+        return;
+    };
+    let vp = &proj.vp;
+    let panel_rect = proj.panel_rect;
+    for mesh in model.visible(lvl, model.default_mask) {
+        for buf in &mesh.buffers {
+            let n = buf.positions.len();
+            for i in 0..n {
+                let Some(pos) = buf.positions.get(i) else {
+                    continue;
+                };
+                let skinned = skin_point(
+                    pos,
+                    buf.skin.get(i).copied(),
+                    buf.secondary.get(i).copied(),
+                    bones,
+                );
+                let rotated = quat_rotate(proj.hero_rot, skinned).map(|v| v * proj.hero_scale);
+                let cx = vp[0][0] * rotated[0]
+                    + vp[1][0] * rotated[1]
+                    + vp[2][0] * rotated[2]
+                    + vp[3][0];
+                let cy = vp[0][1] * rotated[0]
+                    + vp[1][1] * rotated[1]
+                    + vp[2][1] * rotated[2]
+                    + vp[3][1];
+                let cw = vp[0][3] * rotated[0]
+                    + vp[1][3] * rotated[1]
+                    + vp[2][3] * rotated[2]
+                    + vp[3][3];
+                if !cw.is_finite() || cw <= 1e-3 {
+                    continue;
+                }
+                let sx = panel_rect[0] + (cx / cw + 1.0) * 0.5 * panel_rect[2];
+                let sy = panel_rect[1] + (1.0 - cy / cw) * 0.5 * panel_rect[3];
+                if !sx.is_finite() || !sy.is_finite() {
+                    continue;
+                }
+                bounds[0] = bounds[0].min(sx);
+                bounds[1] = bounds[1].max(sx);
+                bounds[2] = bounds[2].min(sy);
+                bounds[3] = bounds[3].max(sy);
+                *projected += 1;
+            }
+        }
+    }
+}
+
+fn resolve_showcase_layout_rects(
+    client: &mut gemdota2_client::Client,
+    mut at: gemdota2_engine::api::Instant,
+) -> ([f32; 4], f32) {
+    let _ = client.prepare_frame(at).expect("initial dashboard frame");
+    let click_panel = |client: &mut gemdota2_client::Client,
+                       at: &mut gemdota2_engine::api::Instant,
+                       path: &[&str]| {
+        let ui = client.active_ui().expect("active dashboard UI");
+        let mut cursor = ui.root();
+        for seg in path {
+            cursor = ui
+                .resolve(cursor, seg)
+                .unwrap_or_else(|e| panic!("resolve {path:?} at {seg}: {e:?}"));
+        }
+        let phys = ui
+            .viewport()
+            .physical(ui.panel(cursor).expect("panel").geometry.bounds());
+        let px = [
+            ((phys[0].raw() + phys[2].raw() / 2) / 64).max(0) as u32,
+            ((phys[1].raw() + phys[3].raw() / 2) / 64).max(0) as u32,
+        ];
+        client
+            .on_pointer(
+                *at,
+                gemdota2_ui::Pointer::Mouse,
+                gemdota2_engine::api::Gesture::Down,
+                px,
+                false,
+            )
+            .expect("pointer down");
+        client
+            .on_pointer(
+                *at,
+                gemdota2_ui::Pointer::Mouse,
+                gemdota2_engine::api::Gesture::Up,
+                px,
+                false,
+            )
+            .expect("pointer up");
+        let _ = client.prepare_frame(*at).expect("frame at click");
+        *at = at
+            .after(Duration::from_nanos(250_000_000))
+            .expect("advance");
+        let _ = client.prepare_frame(*at).expect("frame after click");
+    };
+    click_panel(client, &mut at, &["TopBarHeroes"]);
+    click_panel(client, &mut at, &["HeroGrid", "Card1"]);
+    let ui = client.active_ui().expect("showcase UI");
+    let rect_of = |name: &str| -> [f32; 4] {
+        let id = ui.resolve(ui.root(), name).expect(name);
+        let phys = ui
+            .viewport()
+            .physical(ui.panel(id).expect(name).geometry.bounds());
+        phys.map(|v| v.raw() as f32 / 64.0)
+    };
+    let preview = rect_of("FocusedHeroSetPreview");
+    let nav = rect_of("TopBarSecondaryContainer");
+    (preview, nav[1] + nav[3])
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +283,8 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let mut client = gemdota2_client::Client::new(Match::network(), base, [1280, 720]);
     mount_pack_any(&mut client, base, &pack_dir).expect("mount 128-hero pack into Client");
     client.hydrate_pack(base);
+    let (showcase_rect, nav_bottom_y) = resolve_showcase_layout_rects(&mut client, base);
+    let showcase_aspect = showcase_rect[2] / showcase_rect[3].max(1.0);
     let mount_stats = client.mount_stats();
     let app = client.session().app();
     let pack = app.pack().expect("mounted 128-hero pack");
@@ -94,6 +297,9 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
     let mut failures = Vec::new();
     let mut posed_portrait_heroes = 0usize;
     let mut pickable_heroes = 0usize;
+    let mut showcase_loadout_heroes = 0usize;
+    let mut distinct_pedestals = BTreeSet::new();
+    let mut hovering_heroes = 0usize;
 
     for hero_def in &kits {
         let key = hero_def.key;
@@ -223,20 +429,171 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures.push(format!("{key}: animator.start failed: {err:?}"));
             continue;
         }
-        let posed_ok = animator.state(AnimGameTime(350_000)).and_then(|state| {
+        let posed_bones = animator.state(AnimGameTime(350_000)).and_then(|state| {
             let mut sampler = PoseSampler::new(&graph);
             sampler.sample(state).ok()?;
             let mut solver = anim_gpu::Palette::new(&graph).ok()?;
             let solved = solver.solve(sampler.local()).ok()?;
-            Some(solved.len())
+            Some(solved.to_vec())
         });
-        if posed_ok == Some(model.bones.len()) {
+        if posed_bones.as_ref().map(Vec::len) == Some(model.bones.len()) {
             posed_portrait_heroes += 1;
         } else {
             failures.push(format!(
-                "{key}: Animator+Palette solve mismatch (got {posed_ok:?}, expected {})",
+                "{key}: Animator+Palette solve mismatch (got {:?}, expected {})",
+                posed_bones.as_ref().map(Vec::len),
                 model.bones.len()
             ));
+        }
+
+        // Data-driven full-body showcase sweep (portraits_full_body_loadout.txt).
+        let loadout = desc
+            .hero_art
+            .binary_search_by_key(&hero_def.id.0, |entry| entry.hero_id)
+            .ok()
+            .and_then(|i| desc.hero_art[i].loadout.as_ref());
+        let Some(loadout) = loadout else {
+            failures.push(format!("{key}: missing cooked HeroArt::loadout"));
+            continue;
+        };
+        if let Some(bg_link) = loadout.background_model {
+            distinct_pedestals.insert(bg_link.id());
+            let bg_ready = pack
+                .key(bg_link)
+                .is_some_and(|k| matches!(assets.get(k), AssetState::Ready(_)));
+            if !bg_ready {
+                failures.push(format!("{key}: cooked loadout background_model not ready"));
+            }
+        } else {
+            hovering_heroes += 1;
+        }
+        let loadout_seq = graph
+            .activity(loadout.portrait.activity.as_str())
+            .and_then(|act| graph.variants(act))
+            .and_then(|variants| {
+                variants
+                    .iter()
+                    .find(|v| v.required.is_empty())
+                    .or_else(|| variants.first())
+                    .map(|v| v.sequence)
+            })
+            .unwrap_or(portrait_seq);
+        let loadout_bones = {
+            let mut la = Animator::new(&graph);
+            la.start(
+                AnimSlot::Base,
+                AnimIntent {
+                    selection: Selection::Named(loadout_seq),
+                    phase: AnimPhase::Rest,
+                    key: draw_key,
+                    timing: AnimTiming {
+                        at: AnimGameTime(0),
+                        age: Age::ZERO,
+                        rate: AnimRate::NORMAL,
+                    },
+                },
+            )
+            .ok()
+            .and_then(|_| la.state(AnimGameTime(350_000)))
+            .and_then(|state| {
+                let mut sampler = PoseSampler::new(&graph);
+                sampler.sample(state).ok()?;
+                let mut solver = anim_gpu::Palette::new(&graph).ok()?;
+                Some(solver.solve(sampler.local()).ok()?.to_vec())
+            })
+        };
+        if let Some(bones) = loadout_bones.as_deref() {
+            let (pview, _) = gemdota2_client::view::portrait_view(
+                &loadout.portrait,
+                &gemdota2_ui::draw::ScenePanelAttrs::default(),
+                true,
+                gemdota2_draw::Sample::START,
+                showcase_aspect,
+                false,
+            );
+            let hero_rot =
+                gemdota2_client::view::portrait_hero_rotation_quat(loadout.hero_rotation);
+            let mut bounds = [
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ];
+            let mut projected = 0usize;
+            let projector = ShowcaseProjector {
+                hero_rot,
+                hero_scale: loadout.hero_scale.q16() as f32 / 65536.0,
+                vp: pview.view_projection,
+                panel_rect: showcase_rect,
+            };
+            project_model_bounds(model, bones, &projector, &mut bounds, &mut projected);
+            let base_min_y = bounds[2];
+            for equip in &appearance.equipment {
+                for part in equip.wearable.iter().chain(&equip.additional) {
+                    let Some(w_key) = pack.key(part.model) else {
+                        continue;
+                    };
+                    let AssetState::Ready(w_model) = assets.get(w_key) else {
+                        continue;
+                    };
+                    let resolved = gemdota2_client::cast::resolve_wearable_bone_merge(
+                        &model.bones,
+                        &w_model.bones,
+                        &part.bone_merge,
+                    );
+                    let w_bones: Vec<[[i32; 4]; 3]> = resolved
+                        .bone_merge
+                        .iter()
+                        .zip(&resolved.bind_deltas)
+                        .map(|(&parent_idx, delta)| {
+                            let parent = parent_idx
+                                .and_then(|idx| bones.get(usize::from(idx)))
+                                .copied()
+                                .unwrap_or(Bone::IDENTITY.0);
+                            match delta {
+                                Some(d) => mul_bone_q16(&parent, d),
+                                None => parent,
+                            }
+                        })
+                        .collect();
+                    project_model_bounds(
+                        w_model,
+                        &w_bones,
+                        &projector,
+                        &mut bounds,
+                        &mut projected,
+                    );
+                }
+            }
+            let width = bounds[1] - bounds[0];
+            let height = bounds[3] - bounds[2];
+            let inside_x =
+                bounds[1] > showcase_rect[0] && bounds[0] < showcase_rect[0] + showcase_rect[2];
+            // Base body of all 128/128 heroes must stay strictly below `TopBarSecondaryContainer`,
+            // the full silhouette (including tall weapons/wings) must never clip off the top of
+            // `#FocusedHeroSetPreview`, and the hero must visibly overlap the panel.
+            // (Some heroes such as Kez stash inactive alternate-stance weapons below z = 0.)
+            let base_below_nav = base_min_y >= nav_bottom_y;
+            let top_inside_panel = bounds[2] >= showcase_rect[1];
+            let visible_y =
+                bounds[3] > showcase_rect[1] && bounds[2] < showcase_rect[1] + showcase_rect[3];
+            if projected > 0
+                && width >= 16.0
+                && height >= 40.0
+                && inside_x
+                && base_below_nav
+                && top_inside_panel
+                && visible_y
+            {
+                showcase_loadout_heroes += 1;
+            } else {
+                failures.push(format!(
+                    "{key}: showcase bounds out of frame (proj={projected}, x=[{:.1},{:.1}], base_min_y={base_min_y:.1}, y=[{:.1},{:.1}], nav_bottom={nav_bottom_y:.1}, panel={showcase_rect:?})",
+                    bounds[0], bounds[1], bounds[2], bounds[3]
+                ));
+            }
+        } else {
+            failures.push(format!("{key}: loadout pose solve failed"));
         }
     }
 
@@ -272,6 +629,9 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             total_heroes: kits.len(),
             posed_portrait_heroes,
             pickable_heroes,
+            showcase_loadout_heroes,
+            distinct_pedestals_ok: distinct_pedestals.len() >= 4,
+            hovering_heroes_ok: hovering_heroes >= 10,
             mount_errors: mount_stats.errors.total(),
             rig_errors: mount_stats.errors.rig,
             has_menu: mount_stats.has_menu,
@@ -280,11 +640,14 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             failures,
         },
         Expected::contract(
-            "all 128/128 Dota 7.42a heroes hydrate in Client with 0 errors, resolve their cooked Portrait activity without fallback, solve full-skeleton Animator+Palette poses, build PickMesh, compile every cooked ability particle, and decode SoundBank",
+            "all 128/128 Dota 7.42a heroes hydrate in Client with 0 errors, resolve their cooked Portrait activity without fallback, solve full-skeleton Animator+Palette poses, frame inside FocusedHeroSetPreview strictly below TopBarSecondaryContainer using cooked portraits_full_body_loadout.txt (with >=4 distinct pedestals + hovering heroes), build PickMesh, compile every cooked ability particle, and decode SoundBank",
             RosterSweepSummary {
                 total_heroes: 128,
                 posed_portrait_heroes: 128,
                 pickable_heroes: 128,
+                showcase_loadout_heroes: 128,
+                distinct_pedestals_ok: true,
+                hovering_heroes_ok: true,
                 mount_errors: 0,
                 rig_errors: 0,
                 has_menu: true,

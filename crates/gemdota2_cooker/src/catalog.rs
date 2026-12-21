@@ -23,6 +23,7 @@ pub struct UnitTemplate {
     pub model: Option<String>,
     pub base_class: Option<String>,
     pub scale: Scale,
+    pub loadout_scale: Scale,
     pub placement: Option<Placement>,
     pub anim: AnimBindings,
     pub hero_meta: Option<HeroScriptMeta>,
@@ -97,7 +98,12 @@ impl Catalog {
             let model = inherit(&definitions, name, "Model")?
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let scale = scale(inherit(&definitions, name, "ModelScale")?.unwrap_or("1"))?;
+            let model_scale = scale(inherit(&definitions, name, "ModelScale")?.unwrap_or("1"))?;
+            let loadout_scale = match inherit(&definitions, name, "LoadoutScale")? {
+                Some(raw) => scale(raw)?,
+                None => model_scale,
+            };
+            let scale = model_scale;
             let anim = extract_anim_bindings(&definitions, name, entry, global_abilities)?;
             let hero_meta = hero.map(|id| extract_hero_meta(name, id.value(), entry));
             let base_key = if is_hero {
@@ -136,6 +142,7 @@ impl Catalog {
                 base_class: entry.nonempty("BaseClass").map(str::to_owned),
                 model,
                 scale,
+                loadout_scale,
                 placement: None,
                 anim,
                 hero_meta,
@@ -193,6 +200,7 @@ impl Catalog {
                     base_class: Some(placement.class.clone()),
                     model: Some(model.to_owned()),
                     scale: Scale::ONE,
+                    loadout_scale: Scale::ONE,
                     placement: Some(placement),
                     anim: AnimBindings::default(),
                     hero_meta: None,

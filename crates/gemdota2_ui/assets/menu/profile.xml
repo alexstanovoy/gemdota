@@ -4,7 +4,7 @@
         <include src="s2r://panorama/styles/dashboard_page_profile_battle_stats.vcss" />
         <include src="s2r://panorama/styles/gemdota/pages.vcss" />
     </styles>
-    <Panel id="ProfilePage" class="DashboardPage">
+    <Panel id="ProfilePage" class="CustomMenuPage">
         <Panel class="PageHeading">
             <Label class="PageTitle" text="#DotaOSS_Profile_Title" />
         </Panel>

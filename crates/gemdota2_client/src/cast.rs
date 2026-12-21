@@ -43,11 +43,15 @@ const GESTURE_SLOT_ATTACK: u8 = 2;
 const CONSTANT_OVERLAY_SLOT: u8 = 3;
 const _: () = assert!(CONSTANT_OVERLAY_SLOT > GESTURE_SLOT_ATTACK);
 
+/// Q16.16 3×4 affine bind-pose compensation matrix `M_parent_bind[p] * M_wearable_inv_bind[a]`.
+pub type BoneBindDelta = [[i32; 4]; 3];
+
 /// One bone-merged wearable equipment specification attached to a base `ActorRig`.
 pub struct WearableSpec {
     pub model: Link<Model>,
     pub skin: u16,
     pub bone_merge: Vec<Option<u16>>,
+    pub bind_deltas: Vec<Option<BoneBindDelta>>,
     pub merge_digest: ResidencyKey,
 }
 
@@ -986,14 +990,154 @@ pub fn wearable_anim_digest(
     ResidencyKey(*h.finalize().as_bytes())
 }
 
+fn bind_world_matrices(bones: &[gemdota2_assets::model::Bone]) -> Vec<glam::Mat4> {
+    let mut world = Vec::with_capacity(bones.len());
+    for bone in bones {
+        let raw_rot = glam::Quat::from_array(bone.rotation);
+        let rot = if raw_rot.is_finite() && raw_rot.length_squared() > 0.0 {
+            raw_rot.normalize()
+        } else {
+            glam::Quat::IDENTITY
+        };
+        let local = glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::splat(bone.scale),
+            rot,
+            glam::Vec3::from_array(bone.position),
+        );
+        let parent = bone
+            .parent
+            .and_then(|p| world.get(usize::from(p)).copied())
+            .unwrap_or(glam::Mat4::IDENTITY);
+        world.push(parent * local);
+    }
+    world
+}
+
+fn mat4_to_q16_delta(m: glam::Mat4) -> Option<BoneBindDelta> {
+    if !m.is_finite() {
+        return None;
+    }
+    let cols = m.to_cols_array_2d();
+    // Skip multiply (exact fast copy) when bind matrices already agree within export noise.
+    let mut needs_delta = false;
+    for r in 0..3 {
+        for (c, col) in cols.iter().enumerate().take(3) {
+            let expected = if r == c { 1.0 } else { 0.0 };
+            if (col[r] - expected).abs() > 1e-3 {
+                needs_delta = true;
+            }
+        }
+        if cols[3][r].abs() > 0.05 {
+            needs_delta = true;
+        }
+    }
+    if !needs_delta {
+        return None;
+    }
+    let mut rows = [[0_i32; 4]; 3];
+    for (r, row) in rows.iter_mut().enumerate() {
+        for (c, col) in cols.iter().enumerate() {
+            let scaled = (f64::from(col[r]) * 65536.0).round();
+            if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&scaled) {
+                return None;
+            }
+            row[c] = scaled as i32;
+        }
+    }
+    Some(rows)
+}
+
+/// Resolved per-bone parent mapping and optional Q16.16 bind-pose compensation deltas.
+pub struct ResolvedWearableMerge {
+    pub bone_merge: Vec<Option<u16>>,
+    pub bind_deltas: Vec<Option<BoneBindDelta>>,
+}
+
+/// Resolve per-bone parent mapping and static Q16.16 bind-pose compensation
+/// `D = M_parent_bind[p] * M_wearable_inv_bind[a]` for a bone-merged wearable.
+/// Unmapped wearable child bones inherit their nearest mapped ancestor `a -> p`,
+/// matching Source 2 `BONEMERGE` hierarchy semantics across every hero and wearable.
 #[must_use]
-pub fn bone_merge_digest(bone_merge: &[Option<u16>]) -> ResidencyKey {
+pub fn resolve_wearable_bone_merge(
+    parent_bones: &[gemdota2_assets::model::Bone],
+    wearable_bones: &[gemdota2_assets::model::Bone],
+    raw_merge: &[Option<u16>],
+) -> ResolvedWearableMerge {
+    let count = wearable_bones.len();
+    let parent_world = bind_world_matrices(parent_bones);
+    let wearable_world = bind_world_matrices(wearable_bones);
+    let mut resolved = Vec::with_capacity(count);
+    let mut deltas = Vec::with_capacity(count);
+    for w in 0..count {
+        let mut cursor = Some(w);
+        let mut hops = 0usize;
+        let mut found = None;
+        while let Some(curr) = cursor {
+            if hops > count {
+                break;
+            }
+            if let Some(p) = raw_merge
+                .get(curr)
+                .copied()
+                .flatten()
+                .filter(|&p| usize::from(p) < parent_world.len())
+            {
+                found = Some((curr, p));
+                break;
+            }
+            cursor = wearable_bones
+                .get(curr)
+                .and_then(|b| b.parent)
+                .map(usize::from);
+            hops += 1;
+        }
+        if let Some((anchor, p)) = found {
+            let w_mat = wearable_world[anchor];
+            let delta = if w_mat.is_finite() && w_mat.determinant().abs() > 1e-12 {
+                mat4_to_q16_delta(parent_world[usize::from(p)] * w_mat.inverse())
+            } else {
+                None
+            };
+            resolved.push(Some(p));
+            deltas.push(delta);
+        } else {
+            resolved.push(None);
+            deltas.push(None);
+        }
+    }
+    ResolvedWearableMerge {
+        bone_merge: resolved,
+        bind_deltas: deltas,
+    }
+}
+
+#[must_use]
+pub fn bone_merge_digest(
+    bone_merge: &[Option<u16>],
+    bind_deltas: &[Option<BoneBindDelta>],
+) -> ResidencyKey {
     let mut h = blake3::Hasher::new();
-    h.update(b"gemdota2.bone_merge.v1");
+    h.update(b"gemdota2.bone_merge.v2");
     h.update(&(bone_merge.len() as u64).to_le_bytes());
     for entry in bone_merge {
         let word = entry.map_or(u32::MAX, u32::from);
         h.update(&word.to_le_bytes());
+    }
+    h.update(&(bind_deltas.len() as u64).to_le_bytes());
+    for delta in bind_deltas {
+        match delta {
+            Some(rows) => {
+                h.update(&[1]);
+                for row in rows {
+                    for &v in row {
+                        h.update(&v.to_le_bytes());
+                    }
+                }
+            }
+            None => {
+                h.update(&[0]);
+            }
+        }
     }
     ResidencyKey(*h.finalize().as_bytes())
 }
@@ -1548,16 +1692,14 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
                 if w_model.levels().next().is_none() {
                     continue;
                 }
-                let merge = if part.bone_merge.is_empty() {
-                    vec![None; w_model.bones.len()]
-                } else {
-                    part.bone_merge.clone()
-                };
-                let merge_digest = bone_merge_digest(&merge);
+                let resolved =
+                    resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge);
+                let merge_digest = bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);
                 wearables.push(WearableSpec {
                     model: part.model,
                     skin: part.skin,
-                    bone_merge: merge,
+                    bone_merge: resolved.bone_merge,
+                    bind_deltas: resolved.bind_deltas,
                     merge_digest,
                 });
             }
@@ -1594,4 +1736,123 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         wearables,
         portrait,
     })
+}
+
+#[cfg(test)]
+mod bonemerge_tests {
+    use super::*;
+    use gemdota2_assets::model::Bone;
+
+    fn make_bone(name: &str, parent: Option<u16>, position: [f32; 3], rot: glam::Quat) -> Bone {
+        Bone {
+            name: name.to_owned(),
+            parent,
+            position,
+            rotation: rot.normalize().to_array(),
+            scale: 1.0,
+            flags: 0,
+        }
+    }
+
+    /// Exact CPU replica of `wearablemerge.wgsl::qmul_i` (`floor(a * b / 2^16)`).
+    fn wgsl_qmul_i(a: i32, b: i32) -> i32 {
+        let au = a as u32;
+        let bu = b as u32;
+        let a_lo = au & 0xFFFF_u32;
+        let b_lo = bu & 0xFFFF_u32;
+        let a_hi = a >> 16;
+        let b_hi = b >> 16;
+        let p0 = a_lo.wrapping_mul(b_lo);
+        let p1 = a_hi.wrapping_mul(b_lo as i32);
+        let p2 = (a_lo as i32).wrapping_mul(b_hi);
+        let p3 = a_hi.wrapping_mul(b_hi);
+        (p0 >> 16)
+            .wrapping_add(p1 as u32)
+            .wrapping_add(p2 as u32)
+            .wrapping_add((p3 as u32) << 16) as i32
+    }
+
+    #[test]
+    fn resolve_wearable_bone_merge_covers_identical_offset_anchor_and_singular_binds() {
+        let hand_rot = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let parent_bones = vec![
+            make_bone("root", None, [0.0, 0.0, 0.0], glam::Quat::IDENTITY),
+            make_bone("hand_l", Some(0), [10.0, 20.0, 30.0], hand_rot),
+        ];
+
+        // 1. Identical bind matrix -> `None` (exact fast-copy path, zero delta).
+        let same_wearable = vec![
+            make_bone("root", None, [0.0, 0.0, 0.0], glam::Quat::IDENTITY),
+            make_bone("hand_l", Some(0), [10.0, 20.0, 30.0], hand_rot),
+        ];
+        let res_same =
+            resolve_wearable_bone_merge(&parent_bones, &same_wearable, &[Some(0), Some(1)]);
+        assert_eq!(res_same.bone_merge, vec![Some(0), Some(1)]);
+        assert_eq!(res_same.bind_deltas, vec![None, None]);
+
+        // 2. Mismatched weapon bind + unmapped child inherits nearest mapped anchor `hand_l`.
+        let staff_wearable = vec![
+            make_bone("staff_root", None, [0.0, 0.0, 0.0], glam::Quat::IDENTITY),
+            make_bone("staff_tip", Some(0), [0.0, 0.0, 80.0], glam::Quat::IDENTITY),
+        ];
+        let res_staff =
+            resolve_wearable_bone_merge(&parent_bones, &staff_wearable, &[Some(1), None]);
+        assert_eq!(res_staff.bone_merge, vec![Some(1), Some(1)]);
+        let d0 = res_staff.bind_deltas[0].expect("offset bind must produce Q16.16 delta");
+        assert_eq!(
+            res_staff.bind_deltas[1],
+            Some(d0),
+            "unmapped child must inherit parent anchor delta rigidly"
+        );
+        // Verify `D = P_bind[1] * W_bind[0]^-1` has translation `(10, 20, 30)` in Q16.16.
+        assert_eq!(d0[0][3], 10 * 65536);
+        assert_eq!(d0[1][3], 20 * 65536);
+        assert_eq!(d0[2][3], 30 * 65536);
+
+        // 3. Singular (zero-scale) and non-finite wearable bind matrices fall back cleanly to `None`.
+        let singular = vec![Bone {
+            name: "bad_zero".into(),
+            parent: None,
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 0.0,
+            flags: 0,
+        }];
+        let res_sing = resolve_wearable_bone_merge(&parent_bones, &singular, &[Some(1)]);
+        assert_eq!(res_sing.bone_merge, vec![Some(1)]);
+        assert_eq!(res_sing.bind_deltas, vec![None]);
+
+        assert!(mat4_to_q16_delta(glam::Mat4::from_cols_array(&[f32::NAN; 16])).is_none());
+    }
+
+    #[test]
+    fn wgsl_qmul_i_matches_exact_i64_floor_division_across_signs() {
+        let samples: &[i32] = &[
+            0,
+            1,
+            -1,
+            65536,
+            -65536,
+            32768,
+            -32768,
+            123_456,
+            -987_654,
+            10_000 * 65536,
+            -10_000 * 65536,
+            0x0123_4567,
+            -0x0123_4567,
+        ];
+        for &a in samples {
+            for &b in samples {
+                let exact = (i64::from(a) * i64::from(b)) >> 16;
+                if (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&exact) {
+                    assert_eq!(
+                        wgsl_qmul_i(a, b),
+                        exact as i32,
+                        "wgsl_qmul_i({a}, {b}) mismatch vs exact i64 >> 16"
+                    );
+                }
+            }
+        }
+    }
 }

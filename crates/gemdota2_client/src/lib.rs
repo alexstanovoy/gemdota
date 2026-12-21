@@ -180,13 +180,21 @@ enum ActiveSurface {
 const PORTRAIT_INSTANCE_GENERATION: u32 = 1;
 
 /// Persistent per-panel GPU `Animator` for an isolated `<DOTAPortrait>` / `<DOTAScenePanel>` actor.
+/// One bone-merged wearable attached to an isolated offscreen portrait or showcase rig.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PortraitWearableMerge {
+    pub part: u32,
+    pub bone_merge: Vec<Option<u16>>,
+    pub bind_deltas: Vec<Option<cast::BoneBindDelta>>,
+}
+
 pub struct PortraitAnim {
     pub instance_key: InstanceKey,
     pub model: Link<Model>,
     pub sequence: SequenceId,
     pub program_revision: u64,
     pub animator: Animator<'static>,
-    pub wearables: Vec<(u32, Vec<Option<u16>>)>,
+    pub wearables: Vec<PortraitWearableMerge>,
 }
 
 /// Resolve a hero key, short slug, or numeric ID against `dotaoss_core::HEROES`
@@ -895,6 +903,7 @@ impl Client {
             active_map_id: self.active_map_id,
             pending_map_id: self.pending_transition.as_ref().map(|p| p.cfg.map),
             pending_hero: self.pending_transition.as_ref().map(|p| p.cfg.hero),
+            showcase_hero: self.menu.selected_dashboard_hero_id(),
             requested_templates_rev: self.requested_templates_rev,
             lobby_heroes_hash: lobby_hash,
             hud_links_rev: self.hydrated.hud_links_rev,
@@ -950,6 +959,10 @@ impl Client {
             &mut h,
             u64::from(key.pending_hero.map_or(u16::MAX, |x| x.0)),
         );
+        mix(
+            &mut h,
+            u64::from(key.showcase_hero.map_or(u16::MAX, |x| x.0)),
+        );
         mix(&mut h, key.requested_templates_rev);
         mix(&mut h, key.lobby_heroes_hash);
         mix(&mut h, key.hud_links_rev);
@@ -1001,6 +1014,7 @@ impl Client {
             menu_dashboard_mounted: key.menu_dashboard_mounted,
             settings_open: key.settings_open,
             menu_idle_tier: key.menu_idle_tier,
+            showcase_hero: key.showcase_hero,
         });
         let result = f(&built);
         *self.shard_plan_cache.borrow_mut() = Some((key, built));
@@ -1686,15 +1700,16 @@ impl Client {
                             &mut self.hydrated.needed_scene_worlds,
                             &mut self.hydrated.needed_ui_particles,
                         );
+                        let dash_tex_links = built.texture_links;
                         if self.hydrated.menu_texture_links.is_empty() {
-                            self.hydrated.menu_texture_links = built.texture_links;
+                            self.hydrated.menu_texture_links = dash_tex_links.clone();
                         }
                         self.hydrated.bump_hud_links_rev();
-                        let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                        let (dash_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
                             pack,
                             assets,
-                            &self.hydrated.menu_texture_links,
+                            &dash_tex_links,
                             &self.hydrated.hud_image_links,
                         );
                         self.menu.set_locale(built.locale);
@@ -1702,8 +1717,8 @@ impl Client {
                             .menu
                             .mount_dashboard(
                                 built.dashboard,
-                                self.hydrated.menu_texture_links.clone(),
-                                menu_tex_regions,
+                                dash_tex_links,
+                                dash_tex_regions,
                                 regions,
                             )
                             .is_ok()
@@ -2030,21 +2045,57 @@ impl Client {
                 self.menu.sync_stock_image_sizes(pack, assets, shared_ref),
                 Ok(true)
             );
+            if self.menu.has_dashboard()
+                && !self.menu.dashboard_abilities_populated()
+                && let Some(md) = match_desc
+                && let Some(shared_ref) = shared_ref
+                && let Some(existing_links) = self.menu.dashboard_texture_links()
+            {
+                let mut dash_links = existing_links.to_vec();
+                if let Some(ability_icons) = hydrate::resolve_dashboard_ability_icons(
+                    pack,
+                    assets,
+                    md,
+                    shared_ref,
+                    &mut dash_links,
+                ) {
+                    let dash_regions: Vec<Option<PaintRegion>> = dash_links
+                        .iter()
+                        .map(|&l| self.overlay_pages.register_pack_texture(pack, assets, l))
+                        .collect();
+                    if self
+                        .menu
+                        .set_dashboard_ability_icons(ability_icons, dash_links, dash_regions)
+                        .is_ok()
+                    {
+                        ui_sizes_updated = true;
+                    }
+                }
+            }
             if !menu_mounted
                 && (self.menu.has_dashboard()
                     || self.menu.has_selection()
                     || self.menu.has_settings())
             {
                 let before_pages = self.overlay_pages.len();
-                let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                let (_, regions) = hydrate::register_overlay_textures(
                     &mut self.overlay_pages,
                     pack,
                     assets,
-                    &self.hydrated.menu_texture_links,
+                    &[],
                     &self.hydrated.hud_image_links,
                 );
                 if menu_sizes_changed || self.overlay_pages.len() != before_pages {
-                    match self.menu.set_regions(&menu_tex_regions, &regions) {
+                    let overlay_pages = &mut self.overlay_pages;
+                    match self.menu.refresh_surface_regions(
+                        |links| {
+                            links
+                                .iter()
+                                .map(|&l| overlay_pages.register_pack_texture(pack, assets, l))
+                                .collect()
+                        },
+                        &regions,
+                    ) {
                         Ok(()) => ui_sizes_updated = true,
                         Err(_) => {
                             self.hydrated.errors.hud_layout =
@@ -2562,6 +2613,16 @@ impl Client {
     #[must_use]
     pub fn dashboard_view(&self) -> DashboardView {
         self.menu.dashboard_view()
+    }
+
+    #[must_use]
+    pub fn menu_active_hero_filters(&self) -> &[gemdota2_ui::menu::HeroFilter] {
+        self.menu.active_dashboard_hero_filters()
+    }
+
+    #[must_use]
+    pub fn selected_dashboard_hero_id(&self) -> Option<dotaoss_proto::HeroId> {
+        self.menu.selected_dashboard_hero_id()
     }
 
     pub fn open_settings(&mut self, open: bool) {
@@ -4077,14 +4138,23 @@ impl Client {
                 }
                 if menu_links_added {
                     self.hydrated.bump_hud_links_rev();
-                    let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                    let (_, regions) = hydrate::register_overlay_textures(
                         &mut self.overlay_pages,
                         pack,
                         assets,
-                        &self.hydrated.menu_texture_links,
+                        &[],
                         &self.hydrated.hud_image_links,
                     );
-                    self.menu.set_regions(&menu_tex_regions, &regions)?;
+                    let overlay_pages = &mut self.overlay_pages;
+                    self.menu.refresh_surface_regions(
+                        |links| {
+                            links
+                                .iter()
+                                .map(|&l| overlay_pages.register_pack_texture(pack, assets, l))
+                                .collect()
+                        },
+                        &regions,
+                    )?;
                     self.modal_surface = None;
                 }
             }
@@ -4360,6 +4430,125 @@ impl Client {
                 }
             }
         }
+        let menu_bound = match target_surface {
+            ActiveSurface::Settings => self.menu.bind_surface_for_frame(
+                menu::MenuSurfaceKind::Settings,
+                at,
+                phase,
+                snap.lobby,
+            )?,
+            ActiveSurface::Selection => self.menu.bind_surface_for_frame(
+                menu::MenuSurfaceKind::Selection,
+                at,
+                phase,
+                snap.lobby,
+            )?,
+            ActiveSurface::Dashboard => self.menu.bind_surface_for_frame(
+                menu::MenuSurfaceKind::Dashboard,
+                at,
+                phase,
+                snap.lobby,
+            )?,
+            ActiveSurface::ModalOverDashboard => {
+                let base = self.menu.bind_surface_for_frame(
+                    menu::MenuSurfaceKind::Dashboard,
+                    at,
+                    phase,
+                    snap.lobby,
+                )?;
+                let modal = self.menu.bind_surface_for_frame(
+                    menu::MenuSurfaceKind::Settings,
+                    at,
+                    phase,
+                    snap.lobby,
+                )?;
+                base && modal
+            }
+            ActiveSurface::ModalOverSelection => {
+                let base = self.menu.bind_surface_for_frame(
+                    menu::MenuSurfaceKind::Selection,
+                    at,
+                    phase,
+                    snap.lobby,
+                )?;
+                let modal = self.menu.bind_surface_for_frame(
+                    menu::MenuSurfaceKind::Settings,
+                    at,
+                    phase,
+                    snap.lobby,
+                )?;
+                base && modal
+            }
+            ActiveSurface::ModalOverHud => self.menu.bind_surface_for_frame(
+                menu::MenuSurfaceKind::Settings,
+                at,
+                phase,
+                snap.lobby,
+            )?,
+            ActiveSurface::Hud | ActiveSurface::None => false,
+        };
+        if menu_bound {
+            let app = self.session.app();
+            if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
+                let shared_ref = self.hydrated.panorama_shared.as_deref();
+                let mut menu_links_added = false;
+                let mut scene_refs_added = false;
+                if let Some(ui) = self.menu.active_ui_mut(phase) {
+                    scene_refs_added |= hydrate::collect_ui_scene_refs(
+                        ui,
+                        &mut self.hydrated.needed_scene_worlds,
+                        &mut self.hydrated.needed_ui_particles,
+                    );
+                    menu_links_added |= hydrate::collect_stock_image_links_for_ui(
+                        pack,
+                        assets,
+                        ui,
+                        &mut self.hydrated.hud_image_links,
+                        shared_ref,
+                    );
+                }
+                if self.menu.settings_open()
+                    && let Some(base_ui) = self.menu.base_ui_mut(phase)
+                {
+                    scene_refs_added |= hydrate::collect_ui_scene_refs(
+                        base_ui,
+                        &mut self.hydrated.needed_scene_worlds,
+                        &mut self.hydrated.needed_ui_particles,
+                    );
+                    menu_links_added |= hydrate::collect_stock_image_links_for_ui(
+                        pack,
+                        assets,
+                        base_ui,
+                        &mut self.hydrated.hud_image_links,
+                        shared_ref,
+                    );
+                }
+                if scene_refs_added && !menu_links_added {
+                    self.hydrated.bump_hud_links_rev();
+                }
+                if menu_links_added {
+                    self.hydrated.bump_hud_links_rev();
+                    let (_, regions) = hydrate::register_overlay_textures(
+                        &mut self.overlay_pages,
+                        pack,
+                        assets,
+                        &[],
+                        &self.hydrated.hud_image_links,
+                    );
+                    let overlay_pages = &mut self.overlay_pages;
+                    self.menu.refresh_surface_regions(
+                        |links| {
+                            links
+                                .iter()
+                                .map(|&l| overlay_pages.register_pack_texture(pack, assets, l))
+                                .collect()
+                        },
+                        &regions,
+                    )?;
+                    self.modal_surface = None;
+                }
+            }
+        }
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = match target_surface {
             ActiveSurface::Settings | ActiveSurface::Selection | ActiveSurface::Dashboard => {
@@ -4369,20 +4558,24 @@ impl Client {
                     ActiveSurface::Dashboard => menu::MenuSurfaceKind::Dashboard,
                     _ => unreachable!(),
                 };
-                match self.menu.bind_and_refresh_surface(
-                    kind,
-                    at,
-                    phase,
-                    snap.lobby,
-                    page_keys,
-                    offscreen_avail,
-                )? {
-                    Some((frame, detected)) => (true, frame, detected),
-                    None => (
+                if !menu_bound {
+                    (
                         false,
                         OverlayFrame::default(),
                         hud::DetectedOffscreen::default(),
-                    ),
+                    )
+                } else {
+                    match self
+                        .menu
+                        .refresh_bound_surface(kind, page_keys, offscreen_avail)?
+                    {
+                        Some((frame, detected)) => (true, frame, detected),
+                        None => (
+                            false,
+                            OverlayFrame::default(),
+                            hud::DetectedOffscreen::default(),
+                        ),
+                    }
                 }
             }
             ActiveSurface::ModalOverDashboard
@@ -4528,7 +4721,18 @@ impl Client {
                                 .find(|sw| sw.name.eq_ignore_ascii_case(norm))
                         })
                     });
-                    let cam = matched_world.and_then(|sw| sw.cameras.first());
+                    let cam = matched_world.and_then(|sw| {
+                        panel
+                            .attrs
+                            .camera_name
+                            .as_deref()
+                            .and_then(|name| {
+                                sw.cameras
+                                    .iter()
+                                    .find(|c| c.name.eq_ignore_ascii_case(name))
+                            })
+                            .or_else(|| sw.cameras.first())
+                    });
                     let opaque_bg = matched_world.is_some();
                     let (sview, clear_color) = view::scene_panel_view(
                         &panel.attrs,
@@ -4575,12 +4779,71 @@ impl Client {
                     && let Some(appearance) =
                         resolve_appearance(pack, assets, desc_opt, target_name)
                 {
-                    let portrait = appearance.portrait.as_ref().or(default_portrait);
+                    let loadout = (panel.kind == "DOTALargeModelLoadout")
+                        .then(|| {
+                            let hero_id = dotaoss_core::HEROES
+                                .iter()
+                                .find(|h| h.key == target_name)
+                                .map(|h| h.id.0)?;
+                            desc_opt?
+                                .hero_art
+                                .binary_search_by_key(&hero_id, |entry| entry.hero_id)
+                                .ok()
+                                .and_then(|idx| desc_opt?.hero_art[idx].loadout.as_ref())
+                        })
+                        .flatten();
+                    let portrait = loadout
+                        .map(|l| &l.portrait)
+                        .or(appearance.portrait.as_ref())
+                        .or(default_portrait);
+                    let isolated_key = InstanceKey {
+                        slot: panel.panel_id,
+                        generation: PORTRAIT_INSTANCE_GENERATION,
+                    };
+                    let activity = portrait.map_or("", |p| p.activity.as_str());
+                    let fallback_activity = default_portrait.map_or("", |p| p.activity.as_str());
+                    let hero_rotation = loadout.map_or([0.0, 0.0, 0.0, 1.0], |l| {
+                        view::portrait_hero_rotation_quat(l.hero_rotation)
+                    });
+                    let hero_scale = loadout.map_or(1.0, |l| l.hero_scale.q16() as f32 / 65536.0);
+                    let mut isolated_actors = stage_isolated_portrait_actors(
+                        &mut self.hydrated,
+                        pack,
+                        assets,
+                        PortraitRigRequest {
+                            panel_id: panel.panel_id,
+                            appearance,
+                            instance_key: isolated_key,
+                            preferred_activity: activity,
+                            fallback_activity,
+                            hero_rotation,
+                            hero_scale,
+                            anim_time,
+                        },
+                        &mut self.portrait_graphs,
+                        &mut self.portrait_animators,
+                    );
+                    if let Some(bg_model) = loadout.and_then(|l| l.background_model) {
+                        append_portrait_background_model(
+                            pack,
+                            assets,
+                            isolated_key,
+                            bg_model,
+                            &mut isolated_actors,
+                        );
+                    }
                     let background =
                         portrait.and_then(|p| resolve_portrait_background(pack, assets, p));
                     let opaque_bg = background.is_some();
                     let (pview, clear_color) = if let Some(p) = portrait {
-                        view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
+                        view::portrait_view(
+                            p,
+                            &panel.attrs,
+                            loadout.is_some(),
+                            sample,
+                            panel.aspect,
+                            opaque_bg,
+                        )
                     } else {
                         view::scene_panel_view(
                             &panel.attrs,
@@ -4591,27 +4854,6 @@ impl Client {
                             opaque_bg,
                         )
                     };
-                    let isolated_key = InstanceKey {
-                        slot: panel.panel_id,
-                        generation: PORTRAIT_INSTANCE_GENERATION,
-                    };
-                    let activity = portrait.map_or("", |p| p.activity.as_str());
-                    let fallback_activity = default_portrait.map_or("", |p| p.activity.as_str());
-                    let isolated_actors = stage_isolated_portrait_actors(
-                        &mut self.hydrated,
-                        pack,
-                        assets,
-                        PortraitRigRequest {
-                            panel_id: panel.panel_id,
-                            appearance,
-                            instance_key: isolated_key,
-                            preferred_activity: activity,
-                            fallback_activity,
-                            anim_time,
-                        },
-                        &mut self.portrait_graphs,
-                        &mut self.portrait_animators,
-                    );
                     if !isolated_actors.is_empty() {
                         active_portrait_panels.insert(panel.panel_id);
                     }
@@ -5102,6 +5344,21 @@ fn pick_portrait_activity(
     preferred: &str,
     fallback: &str,
 ) -> Option<gemdota2_anim::SequenceId> {
+    let is_full_body = |v: &gemdota2_anim::Variant| -> bool {
+        v.weight > 0
+            && graph.sequence(v.sequence).is_some_and(|seq| {
+                !seq.bind_pose
+                    && !seq.flags.delta
+                    && seq.mask.is_none_or(|m| {
+                        graph.mask(m).is_some_and(|bm| {
+                            bm.weights.iter().all(|w| *w != gemdota2_anim::Weight::ZERO)
+                        })
+                    })
+            })
+    };
+    // Pass 1: prefer an unconditional full-body default-skin variant (`required.is_empty()`) across
+    // all candidate activities so Arcana/Persona-gated clips and facial/delta overlays never hijack
+    // default hero poses when a clean full-body `ACT_DOTA_LOADOUT` or `ACT_DOTA_IDLE` exists.
     for name in [preferred, fallback] {
         if name.is_empty() {
             continue;
@@ -5110,8 +5367,31 @@ fn pick_portrait_activity(
             && let Some(variants) = graph.variants(act)
             && let Some(first) = variants
                 .iter()
-                .find(|v| v.required.is_empty())
-                .or_else(|| variants.first())
+                .find(|v| v.required.is_empty() && is_full_body(v))
+        {
+            return Some(first.sequence);
+        }
+    }
+    // Pass 2: accept a full-body modifier-gated variant if no unconditional full-body clip existed.
+    for name in [preferred, fallback] {
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(act) = graph.activity(name)
+            && let Some(variants) = graph.variants(act)
+            && let Some(first) = variants.iter().find(|v| is_full_body(v))
+        {
+            return Some(first.sequence);
+        }
+    }
+    // Pass 3: fall back to any non-zero-weight variant.
+    for name in [preferred, fallback] {
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(act) = graph.activity(name)
+            && let Some(variants) = graph.variants(act)
+            && let Some(first) = variants.iter().find(|v| v.weight > 0)
         {
             return Some(first.sequence);
         }
@@ -5125,12 +5405,14 @@ struct PortraitRigRequest<'a> {
     instance_key: InstanceKey,
     preferred_activity: &'a str,
     fallback_activity: &'a str,
+    hero_rotation: [f32; 4],
+    hero_scale: f32,
     anim_time: GameTime,
 }
 
 /// Stage an isolated portrait rig at origin `(0, 0, 0)`, `facing = 0`, `scale = 1.0`,
-/// driven by a persistent GPU `Animator` playing the cooked `portraits.txt` activity
-/// (or first sequence in the model graph), including all default bone-merged wearables.
+/// driven by a persistent GPU `Animator` playing the cooked `portraits.txt` /
+/// `portraits_full_body_loadout.txt` activity, including all default bone-merged wearables.
 fn stage_isolated_portrait_actors(
     hydrated: &mut hydrate::Hydrated,
     pack: &Pack,
@@ -5145,6 +5427,8 @@ fn stage_isolated_portrait_actors(
         instance_key,
         preferred_activity,
         fallback_activity,
+        hero_rotation,
+        hero_scale,
         anim_time,
     } = req;
     let base_link = appearance.base.model;
@@ -5168,24 +5452,33 @@ fn stage_isolated_portrait_actors(
     };
 
     let mut base_digest = ResidencyKey::from_link(base_link);
-    let mut wearable_merges: Vec<(u32, Vec<Option<u16>>, ResidencyKey)> = Vec::new();
+    let mut wearable_merges: Vec<(PortraitWearableMerge, ResidencyKey)> = Vec::new();
     let mut part_idx = 1_u32;
     for equip in &appearance.equipment {
         for part in equip.wearable.iter().chain(&equip.additional) {
-            let merge = if part.bone_merge.is_empty() {
-                let bones = pack
-                    .key(part.model)
-                    .and_then(|k| match assets.get(k) {
-                        AssetState::Ready(m) => Some(m.bones.len()),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                vec![None; bones]
+            let resolved = if let Some(w_model) =
+                pack.key(part.model).and_then(|k| match assets.get(k) {
+                    AssetState::Ready(m) => Some(m),
+                    _ => None,
+                }) {
+                cast::resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge)
             } else {
-                part.bone_merge.clone()
+                let bone_merge = part.bone_merge.clone();
+                let bind_deltas = vec![None; bone_merge.len()];
+                cast::ResolvedWearableMerge {
+                    bone_merge,
+                    bind_deltas,
+                }
             };
-            let merge_digest = cast::bone_merge_digest(&merge);
-            wearable_merges.push((part_idx, merge, merge_digest));
+            let merge_digest = cast::bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);
+            wearable_merges.push((
+                PortraitWearableMerge {
+                    part: part_idx,
+                    bone_merge: resolved.bone_merge,
+                    bind_deltas: resolved.bind_deltas,
+                },
+                merge_digest,
+            ));
             part_idx += 1;
         }
     }
@@ -5237,18 +5530,13 @@ fn stage_isolated_portrait_actors(
                         sequence: seq,
                         program_revision: next_rev,
                         animator,
-                        wearables: wearable_merges
-                            .iter()
-                            .map(|(part, merge, _)| (*part, merge.clone()))
-                            .collect(),
+                        wearables: wearable_merges.iter().map(|(w, _)| w.clone()).collect(),
                     },
                 );
             }
         } else if let Some(existing) = animators.get_mut(&panel_id) {
-            let new_wearables: Vec<(u32, Vec<Option<u16>>)> = wearable_merges
-                .iter()
-                .map(|(part, merge, _)| (*part, merge.clone()))
-                .collect();
+            let new_wearables: Vec<PortraitWearableMerge> =
+                wearable_merges.iter().map(|(w, _)| w.clone()).collect();
             if existing.wearables != new_wearables {
                 existing.wearables = new_wearables;
                 existing.program_revision = existing.program_revision.wrapping_add(1);
@@ -5265,9 +5553,14 @@ fn stage_isolated_portrait_actors(
         xy: [0, 0],
         facing: 0,
     };
+    let xform = DrawTransform {
+        rotation: hero_rotation,
+        scale: hero_scale,
+        ..DrawTransform::IDENTITY
+    };
     let instance = Instance {
-        from: DrawTransform::IDENTITY,
-        to: DrawTransform::IDENTITY,
+        from: xform,
+        to: xform,
         radius: 256,
         tint: [1.0; 4],
     };
@@ -5294,10 +5587,10 @@ fn stage_isolated_portrait_actors(
     let mut merge_iter = wearable_merges.into_iter();
     for equip in &appearance.equipment {
         for part in equip.wearable.iter().chain(&equip.additional) {
-            let Some((part_idx, merge, merge_digest)) = merge_iter.next() else {
+            let Some((w, merge_digest)) = merge_iter.next() else {
                 break;
             };
-            let w_bones = u16::try_from(merge.len()).unwrap_or(u16::MAX);
+            let w_bones = u16::try_from(w.bone_merge.len()).unwrap_or(u16::MAX);
             let w_digest = cast::wearable_anim_digest(base_digest, part.model, merge_digest);
             actors.push(ActorDraw {
                 draw_key: DrawKey {
@@ -5306,7 +5599,7 @@ fn stage_isolated_portrait_actors(
                     material_key: ResidencyKey::ZERO,
                     mesh_key: ResidencyKey::from_link(part.model),
                     instance_key,
-                    part: part_idx,
+                    part: w.part,
                 },
                 model: part.model,
                 skin: part.skin,
@@ -5320,6 +5613,51 @@ fn stage_isolated_portrait_actors(
         }
     }
     actors
+}
+
+/// Append a hero's cooked `PortraitBackgroundModel` pedestal at model origin `(0, 0, 0)`.
+fn append_portrait_background_model(
+    pack: &Pack,
+    assets: &Assets,
+    instance_key: InstanceKey,
+    model_link: Link<Model>,
+    actors: &mut Vec<ActorDraw>,
+) {
+    let Some(model_key) = pack.key(model_link) else {
+        return;
+    };
+    let AssetState::Ready(model) = assets.get(model_key) else {
+        return;
+    };
+    let origin_pose = BracketTransform {
+        xy: [0, 0],
+        facing: 0,
+    };
+    let part = u32::try_from(actors.len()).unwrap_or(u32::MAX);
+    let bone_count = u16::try_from(model.bones.len()).unwrap_or(0);
+    actors.push(ActorDraw {
+        draw_key: DrawKey {
+            pass: DrawPass::Opaque,
+            variant: 0,
+            material_key: ResidencyKey::ZERO,
+            mesh_key: ResidencyKey::from_link(model_link),
+            instance_key,
+            part,
+        },
+        model: model_link,
+        skin: 0,
+        is_hero: false,
+        offscreen: true,
+        bracket: [origin_pose, origin_pose],
+        instance: Instance {
+            from: DrawTransform::IDENTITY,
+            to: DrawTransform::IDENTITY,
+            radius: 256,
+            tint: [1.0; 4],
+        },
+        bone_count,
+        anim_digest: ResidencyKey::from_link(model_link),
+    });
 }
 
 struct UiParticleEvalState<'a> {

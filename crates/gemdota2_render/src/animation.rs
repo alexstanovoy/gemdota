@@ -14,6 +14,9 @@ pub struct WearableMerge<'a> {
     pub wearable: InstanceId,
     pub parent: InstanceId,
     pub bone_merge: &'a [Option<u16>],
+    /// Optional per-wearable-bone Q16.16 bind-pose compensation
+    /// `M_parent_bind[p] * M_wearable_inv_bind[w]` (`None` or empty = identity copy).
+    pub bind_deltas: &'a [Option<[[i32; 4]; 3]>],
 }
 
 pub(crate) struct Animation {
@@ -105,7 +108,7 @@ impl Renderer {
             parent_ranges.push((id, base, count));
         }
 
-        let mut merge_links: Vec<[u32; 2]> = Vec::new();
+        let mut merge_links: Vec<crate::gpu::GpuWearableLink> = Vec::new();
         for link in wearables {
             let Some(&(_, parent_base, parent_count)) =
                 parent_ranges.iter().find(|&&(id, _, _)| id == link.parent)
@@ -121,14 +124,29 @@ impl Renderer {
             }
             owners.push(link.wearable);
             for bone_idx in 0..w_count {
+                let idx = bone_idx as usize;
                 let src = link
                     .bone_merge
-                    .get(bone_idx as usize)
+                    .get(idx)
                     .copied()
                     .flatten()
                     .filter(|&src_idx| u32::from(src_idx) < parent_count)
                     .map_or(u32::MAX, |src_idx| parent_base + u32::from(src_idx));
-                merge_links.push([w_base + bone_idx, src]);
+                let delta = if src != u32::MAX {
+                    link.bind_deltas.get(idx).copied().flatten()
+                } else {
+                    None
+                };
+                let (has_delta, [delta_x, delta_y, delta_z]) = match delta {
+                    Some(rows) => (1u32, rows),
+                    None => (0u32, [[0; 4]; 3]),
+                };
+                merge_links.push(crate::gpu::GpuWearableLink {
+                    header: [w_base + bone_idx, src, has_delta, 0],
+                    delta_x,
+                    delta_y,
+                    delta_z,
+                });
             }
         }
         let wearable_workgroups = (merge_links.len() as u32).div_ceil(64);

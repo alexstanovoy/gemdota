@@ -59,6 +59,13 @@ struct GpuBone {
     z: vec4i,
 }
 
+struct GpuWearableLink {
+    header: vec4u,
+    delta_x: vec4i,
+    delta_y: vec4i,
+    delta_z: vec4i,
+}
+
 struct GpuMaterial {
     uv_transform:array<vec4f,4>,
     terrain_tint:array<vec4f,4>,

@@ -3,7 +3,7 @@ use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     closure::{
         HUD_BUFF_ICON_PATHS, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK, ROOT_SETTINGS,
-        WORLD_HEALTHBAR_IMAGE_PATHS,
+        ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
     },
     fields::Fields,
     hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
@@ -683,10 +683,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 &mut roots.menu
             } else if mask == ROOT_SETTINGS {
                 &mut roots.settings
-            } else if (mask & ROOT_SETTINGS) != 0 {
-                // Images shared between Settings and HUD (`ROOT_SETTINGS | ROOT_HUD`) live in
-                // `hud_icons` (present in `Settings`, `Selection`, and `MatchCore`) so idle
-                // Settings premount on Menu NEVER drags `match_core` into blocking loads!
+            } else if (mask & (ROOT_SETTINGS | ROOT_TOOLTIPS)) != 0 {
+                // Images shared between Settings/Hero-Showcase tooltips and HUD live in
+                // `hud_icons` (present in `Settings`, `Selection`, Hero Showcase, and `MatchCore`)
+                // so Menu NEVER drags `match_core` into blocking loads!
                 &mut roots.hud_icons
             } else if mask == ROOT_EXTRAS {
                 &mut roots.ui_extras
@@ -880,6 +880,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         // portraits live in `menu` so the Heroes grid renders immediately; HUD topbar portraits
         // and minimap hero icons live in `hud_icons` (prefetched after Dashboard mounts).
         let mut hero_art_map: BTreeMap<u16, HeroArt> = BTreeMap::new();
+        let mut loadout_pedestal_roots: BTreeSet<gemdota2_assets::Id> = BTreeSet::new();
         for hero_def in &dotaoss_core::HEROES {
             let hero_name = hero_def.key;
             let hero_id = hero_def.id;
@@ -906,7 +907,22 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 format!("panorama/images/heroes/icons/{hero_name}_png.vtex_c"),
                 &mut roots.hud_icons,
             )?;
-            if portrait.is_some() || selection_portrait.is_some() || minimap_icon.is_some() {
+            let loadout = if selected_heroes.iter().any(|s| s == hero_name) {
+                let hero_scale = catalog
+                    .named(hero_name)
+                    .map_or(gemdota2_assets::Scale::ONE, |u| u.loadout_scale);
+                cosmetics.loadout_portrait_for(hero_name, hero_scale, &install, &mut plan)?
+            } else {
+                None
+            };
+            if let Some(bg_model) = loadout.as_ref().and_then(|l| l.background_model) {
+                loadout_pedestal_roots.insert(bg_model.id());
+            }
+            if portrait.is_some()
+                || selection_portrait.is_some()
+                || minimap_icon.is_some()
+                || loadout.is_some()
+            {
                 hero_art_map.insert(
                     hero_id.0,
                     HeroArt {
@@ -914,9 +930,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                         portrait,
                         selection_portrait,
                         minimap_icon,
+                        loadout,
                     },
                 );
             }
+        }
+        if !loadout_pedestal_roots.is_empty() {
+            let bucket_name = gemdota2_assets::HERO_LOADOUT_SCENE_BUCKET.to_owned();
+            roots.scenes.insert(
+                bucket_name.clone(),
+                ScenePartitionInput {
+                    name: bucket_name,
+                    dashboard_reachable: false,
+                    roots: loadout_pedestal_roots,
+                },
+            );
         }
         hero_art = hero_art_map.into_values().collect();
 

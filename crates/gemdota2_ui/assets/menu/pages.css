@@ -1,4 +1,4 @@
-.DashboardPage {
+.CustomMenuPage {
     width: 87%;
     max-width: 1320px;
     height: fill-parent-flow(1);
@@ -7,7 +7,7 @@
     horizontal-align: center;
     flow-children: down;
 }
-.DashboardPage.Narrow {
+.CustomMenuPage.Narrow {
     max-width: 1080px;
 }
 .PageHeading {
@@ -131,7 +131,7 @@
     border-top: 1px solid #83938b88;
     box-shadow: #00000099 0px 2px 8px 0px;
 }
-.DashboardPage .FormAction {
+.CustomMenuPage .FormAction {
     min-width: 90px;
     height: 39px;
     padding: 0px 14px;
@@ -139,7 +139,7 @@
     background-image: url("s2r://panorama/images/backgrounds/background_play_button_2x_png.vtex");
     background-size: cover;
 }
-.DashboardPage .FormAction > Label {
+.CustomMenuPage .FormAction > Label {
     font-size: 16px;
     font-weight: semi-bold;
     letter-spacing: 1px;
@@ -149,39 +149,30 @@
     text-shadow: 0px 1px 5px #000000bb;
     white-space: nowrap;
 }
-.DashboardPage .FormAction.Compact {
+.CustomMenuPage .FormAction.Compact {
     min-width: 84px;
     height: 30px;
     padding: 0px 10px;
 }
-.DashboardPage .FormAction.Compact > Label {
+.CustomMenuPage .FormAction.Compact > Label {
     font-size: 13px;
     letter-spacing: 1px;
 }
-.DashboardPage .FormAction.Danger {
+.CustomMenuPage .FormAction.Danger {
     background-color: #412c2b;
     wash-color: #d6988d;
 }
-.DashboardPage .Field {
+.CustomMenuPage .Field {
     width: 100%;
     height: 40px;
     padding: 0px 10px;
     vertical-align: center;
 }
-.DashboardPage .Field.Grow {
+.CustomMenuPage .Field.Grow {
     width: fill-parent-flow(1);
 }
-.DashboardPage .Field Label {
+.CustomMenuPage .Field Label {
     font-size: 18px;
-}
-.HeroSearchField {
-    width: 320px;
-}
-.ShowcaseToolbar {
-    height: 36px;
-}
-.ShowcaseBody {
-    height: fill-parent-flow(1);
 }
 
 .Identity {
@@ -294,8 +285,7 @@
     horizontal-align: center;
 }
 #LobbyBrowser,
-#Lobby,
-#DashboardHeroGrid {
+#Lobby {
     width: 100%;
     height: 100%;
 }

@@ -253,6 +253,36 @@ pub struct Background {
 }
 wire!(Background { material, tints });
 
+/// Cooked `scripts/npc/portraits_full_body_loadout.txt` full-body hero loadout
+/// camera (`PortraitFOV` as vertical FOV), lighting, per-hero pedestal model,
+/// default preset rotation, and `LoadoutScale` from `scripts/npc/heroes/<hero>.txt`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadoutPortrait {
+    pub portrait: Portrait,
+    /// Per-hero `PortraitBackgroundModel` (`None` for hovering heroes that omit it).
+    pub background_model: Option<Link<Model>>,
+    /// Authored `hero_presets.Default.PortraitHeroRotation` Euler angles `[pitch, yaw, roll]` in degrees.
+    pub hero_rotation: [f32; 3],
+    /// Authored `LoadoutScale` (falling back to `ModelScale`) from `scripts/npc/heroes/<hero>.txt`.
+    pub hero_scale: Scale,
+}
+wire!(LoadoutPortrait {
+    portrait,
+    background_model,
+    hero_rotation,
+    hero_scale
+});
+
+impl LoadoutPortrait {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let _ = self.portrait.validate()?;
+        if self.hero_rotation.iter().any(|v| !v.is_finite()) || self.hero_scale.q16() <= 0 {
+            return Err(Error::Invalid("loadout portrait framing"));
+        }
+        Ok(())
+    }
+}
+
 impl Portrait {
     pub(crate) fn validate(&self) -> Result<Option<Id>> {
         let light = &self.light;

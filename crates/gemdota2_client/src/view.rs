@@ -9,7 +9,7 @@ use gemdota2_assets::{
 use gemdota2_draw::{Environment, MAX_VISIBLE_POINT_LIGHTS, PointLightDraw, Sample, View};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
 use gemdota2_ui::draw::ScenePanelAttrs;
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 
 const Q16_INV: f32 = 1.0 / 65536.0;
 const Q30_INV: f32 = 1.0 / 1_073_741_824.0;
@@ -920,14 +920,34 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
     (light_direction, sun, ambient, env)
 }
 
-/// Build the isolated offscreen `<DOTAPortrait>` / `<DOTAScenePanel unit=...>` 3D view and clear
-/// color strictly from a cooked `scripts/npc/portraits.txt` entry (unit entry or `"default"`
-/// entry) in model-local origin space `(0, 0, 0)`, with horizontal `PortraitFOV` and full
-/// `Environment` (`PortraitShadowColor`/`Scale`, `PortraitAmbientDirection`, `PortraitSpecularColor`).
+/// Convert Source 2 `PortraitHeroRotation` Euler angles `[pitch, yaw, roll]` (degrees)
+/// into a normalized `[x, y, z, w]` quaternion in right-handed model space.
+#[must_use]
+pub fn portrait_hero_rotation_quat(angles_deg: [f32; 3]) -> [f32; 4] {
+    if angles_deg.iter().all(|&a| !a.is_finite() || a.abs() < 1e-4) {
+        return Quat::IDENTITY.to_array();
+    }
+    let (fwd, right, up) = angle_vectors(angles_deg);
+    let q = Quat::from_mat3(&Mat3::from_cols(fwd, -right, up)).normalize();
+    if q.is_finite() {
+        q.to_array()
+    } else {
+        Quat::IDENTITY.to_array()
+    }
+}
+
+/// Build the isolated offscreen `<DOTAPortrait>` / `<DOTALargeModelLoadout>` / `<DOTAScenePanel>`
+/// 3D view and clear color strictly from a cooked `portraits.txt` or
+/// `portraits_full_body_loadout.txt` entry in model-local origin space `(0, 0, 0)`.
+///
+/// When `vertical_fov` is `true` (`DOTAFullBodyLoadoutPortraitInfo`), `PortraitFOV` is
+/// interpreted as vertical FOV (`Hor+`), preserving exact authored vertical framing
+/// across any viewport aspect ratio.
 #[must_use]
 pub fn portrait_view(
     portrait: &CookedPortrait,
     attrs: &ScenePanelAttrs,
+    vertical_fov: bool,
     sample: Sample,
     aspect: f32,
     opaque_background: bool,
@@ -948,13 +968,19 @@ pub fn portrait_view(
         let (fwd, right, up) = angle_vectors(portrait.angles);
         [right, up, fwd]
     };
-    let hfov_deg = attrs.fov_q6.map_or(portrait.fov, |q| q as f32 / 64.0);
+    let raw_fov = attrs.fov_q6.map_or(portrait.fov, |q| q as f32 / 64.0);
     // Horizontal-FOV projection has pixel aspect ratio `aspect / eff_aspect`;
     // `squarePixels="true"` therefore uses `eff_aspect == aspect`.
     let eff_aspect = if attrs.square_pixels.unwrap_or(true) {
         aspect
     } else {
         1.0
+    };
+    let hfov_deg = if vertical_fov && attrs.fov_q6.is_none() {
+        let half_tan = libm::tanf(0.5 * raw_fov.clamp(1.0, 179.0).to_radians());
+        2.0 * libm::atanf(half_tan * eff_aspect.max(1e-3)).to_degrees()
+    } else {
+        raw_fov
     };
     let view_projection = portrait_perspective(
         eye,

@@ -21,6 +21,7 @@ pub(crate) struct ShardPlanKey {
     pub active_map_id: Option<MapId>,
     pub pending_map_id: Option<MapId>,
     pub pending_hero: Option<HeroId>,
+    pub showcase_hero: Option<HeroId>,
     pub requested_templates_rev: u64,
     pub lobby_heroes_hash: u64,
     pub hud_links_rev: u64,
@@ -171,6 +172,7 @@ pub(crate) struct PlanInputs<'a> {
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
     pub menu_idle_tier: u8,
+    pub showcase_hero: Option<HeroId>,
 }
 
 /// Build the full residency-independent `blocking` + `prefetch` bucket plan using cooked
@@ -243,6 +245,12 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
         blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Menu));
         if inputs.settings_open {
             blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Settings));
+        }
+        if let Some(hero) = inputs.showcase_hero {
+            blocking_bids.extend_from_slice(pack.hero_buckets(hero.0));
+            blocking_bids.extend_from_slice(pack.plan_buckets(Screen::HudIcons));
+            blocking_bids
+                .extend_from_slice(pack.scene_buckets(gemdota2_assets::HERO_LOADOUT_SCENE_BUCKET));
         }
         if inputs.menu_dashboard_mounted {
             // Prefetch Settings before HudIcons: the user can open Settings immediately from the

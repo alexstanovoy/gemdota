@@ -27,6 +27,7 @@ const MAX_BLUR_PAD_PX: i32 = 96;
 pub struct ScenePanelAttrs {
     pub unit: Option<Arc<str>>,
     pub map: Option<Arc<str>>,
+    pub camera_name: Option<Arc<str>>,
     pub camera_origin_q6: Option<[i32; 3]>,
     pub look_at_q6: Option<[i32; 3]>,
     pub fov_q6: Option<i32>,
@@ -685,11 +686,18 @@ fn parse_vec3_q6(raw: &str) -> Option<[i32; 3]> {
 }
 
 fn parse_scene_panel_attrs(panel: &Panel, particle_only: bool) -> ScenePanelAttrs {
+    let raw_camera = attr_any(panel, &["camera"]);
+    let camera_origin_q6 = attr_any(panel, &["cameraOrigin", "cameraorigin"])
+        .and_then(parse_vec3_q6)
+        .or_else(|| raw_camera.and_then(parse_vec3_q6));
+    let camera_name = raw_camera
+        .filter(|raw| parse_vec3_q6(raw).is_none())
+        .map(Arc::from);
     ScenePanelAttrs {
         unit: attr_any(panel, &["unit", "hero"]).map(Arc::from),
         map: attr_any(panel, &["map"]).map(Arc::from),
-        camera_origin_q6: attr_any(panel, &["cameraOrigin", "cameraorigin", "camera"])
-            .and_then(parse_vec3_q6),
+        camera_name,
+        camera_origin_q6,
         look_at_q6: attr_any(panel, &["lookAt", "lookat", "lookAtPos"]).and_then(parse_vec3_q6),
         fov_q6: attr_any(panel, &["fov", "FOV"]).and_then(parse_fixed_q6),
         square_pixels: attr_opt_bool(panel, &["squarePixels", "squarepixels"]),
@@ -1388,12 +1396,14 @@ fn emit(
             }
         }
 
-        // 4b. Offscreen 3D <DOTAPortrait>/<DOTAScenePanel> and <DOTAParticleScenePanel> targets.
+        // 4b. Offscreen 3D <DOTAPortrait>/<DOTALargeModelLoadout>/<DOTAScenePanel> and <DOTAParticleScenePanel> targets.
         let particle_only = attr_bool(panel, &["particleonly", "particleOnly"]);
         let is_particle_scene = panel.kind == "DOTAParticleScenePanel"
             || (panel.kind == "DOTAScenePanel" && particle_only);
-        let is_scene_panel =
-            panel.kind == "DOTAPortrait" || (panel.kind == "DOTAScenePanel" && !is_particle_scene);
+        let is_scene_panel = matches!(
+            panel.kind.as_str(),
+            "DOTAPortrait" | "DOTALargeModelLoadout"
+        ) || (panel.kind == "DOTAScenePanel" && !is_particle_scene);
         if (is_scene_panel || is_particle_scene)
             && g.content_box.size[0] > U::ZERO
             && g.content_box.size[1] > U::ZERO
