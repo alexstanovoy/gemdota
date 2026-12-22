@@ -811,9 +811,12 @@ impl WebClient {
     }
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
-        // Before anything else, for the frame may take longer than what the page was given lasts.
-        self.presenter.forecast_audio().map_err(|e| e.to_string())?;
+        // The clock goes on whatever fails, for the page counts its retries by it.
         let at = self.stamp(micros)?;
+        // Then the sound, for the frame may take longer than what the page was given lasts.
+        if let Err(err) = self.presenter.forecast_audio() {
+            tracing::warn!(error = %err, "audio forecast error");
+        }
         let waiting_transition = matches!(
             self.presenter.transition_state(),
             TransitionState::Waiting { .. }
