@@ -101,3 +101,65 @@ fn placement_changes_do_not_restart_a_surviving_ambient_loop() {
             .any(|c| matches!(c.action,Action::Stop{id,..} if id==started[1].1.id))
     );
 }
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn a_clock_put_right_moves_none_of_the_random_sounds_of_a_place() {
+    use heatel::sound::soundscapes::SoundscapeEntry;
+    let src = Install::open();
+    let mut read = |p: &str| src.read(p);
+    let mut cooker = Cooker::default();
+    cooker
+        .load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    let scapes = Cooker::soundscapes(&mut read, "scripts/soundscapes_manifest.txt").unwrap();
+    let random = |entry: &SoundscapeEntry| matches!(entry, SoundscapeEntry::Random { .. });
+    let mut placed = scapes.iter().iter().filter(|s| !s.entries.is_empty());
+    let definition = placed.find(|s| s.entries.iter().all(random)).unwrap();
+    let scape = cooker.ambience(definition).unwrap();
+    let catalog = Catalog::compile(&cooker.graph, Routing::default(), scape.events()).unwrap();
+    let program = scape.bind(&catalog).unwrap();
+    let catalog = Arc::new(catalog);
+    let mut media = Media::new(16 << 20);
+    for clip in catalog.clips() {
+        let short = Clip::pcm(SAMPLE_RATE, 1, vec![0.25; 480]).unwrap();
+        media.insert(clip, short).unwrap();
+    }
+    // The server tells the game time to be so much off after the first hundredth of a second.
+    let heard = |off: i64| {
+        let mut engine = AudioEngine::new(
+            catalog.clone(),
+            Epoch::default(),
+            Perspective::Spectator,
+            Seed {
+                match_id: 11,
+                perspective: 1,
+            },
+            Sample(0),
+            AudioTime::default(),
+        );
+        let request = Request {
+            epoch: Epoch::default(),
+            key: Key::default(),
+            at: Time::Game(AudioTime::default()),
+            audience: Audience::Public,
+            source: Some(Source::Listener),
+        };
+        engine.enter(request, &program).unwrap();
+        engine.advance(Sample(480), &media).unwrap();
+        engine.align(AudioTime::micros(10_000 + off));
+        let mut starts = Vec::new();
+        for second in 1..=120 {
+            engine.advance(Sample(second * 48_000), &media).unwrap();
+            starts.extend(engine.drain().filter_map(|c| match c.action {
+                Action::Start(start) => Some((c.header.at, start.event)),
+                _ => None,
+            }));
+        }
+        starts
+    };
+    let undisturbed = heard(0);
+    assert!(undisturbed.len() > 2, "{undisturbed:?}");
+    assert_eq!(heard(90_000_000), undisturbed);
+    assert_eq!(heard(-5_000_000), undisturbed);
+}

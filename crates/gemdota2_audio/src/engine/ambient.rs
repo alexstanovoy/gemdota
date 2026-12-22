@@ -274,6 +274,13 @@ struct Timer {
     job: Job,
     range: [u64; 2],
 }
+impl Placement {
+    /// When each of its random sounds is due.
+    pub fn due(&mut self) -> impl Iterator<Item = &mut Time> {
+        let timers = self.timers.iter_mut();
+        timers.map(|timer| &mut timer.job.request.at)
+    }
+}
 impl Timer {
     fn schedule(&mut self, seed: Seed) {
         let [lo, hi] = self.range;

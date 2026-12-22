@@ -449,6 +449,10 @@ impl AudioEngine {
         for pending in self.pending.iter_mut().filter(|p| p.job.parent.is_some()) {
             shift(&mut pending.job.request.at);
         }
+        self.placements
+            .iter_mut()
+            .flat_map(ambient::Placement::due)
+            .for_each(shift);
         for repeat in &mut self.repeats {
             shift(&mut repeat.expires);
         }
