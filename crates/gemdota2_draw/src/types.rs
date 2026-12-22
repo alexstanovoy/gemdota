@@ -793,7 +793,8 @@ pub struct FrameStats {
     pub frame: u64,
     /// Queue uploads after initial geometry, material and page residency.
     pub uploaded_bytes: u64,
-    /// Actual draw API calls, including shadow, empty indirect buckets and composite.
+    /// Actual draw API calls, including shadow and composite. Buckets without an instance in view
+    /// take none.
     pub draws: u32,
     pub compute_dispatches: u32,
 }

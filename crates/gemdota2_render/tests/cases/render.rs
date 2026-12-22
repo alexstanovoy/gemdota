@@ -6717,6 +6717,68 @@ fn map_without_water_runs_zero_water_or_reflection_passes() {
 }
 
 #[test]
+fn a_bucket_without_an_instance_in_view_takes_no_draw_call_in_either_batching_mode() {
+    let (_gpu, device, queue) = device_and_queue();
+    let pages = [white(), flat_normal_page()];
+    let material = Material {
+        surface: Surface::GlobalLit,
+        ..unlit(0)
+    };
+    let quad = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.0);
+    let part = quad_part(0, &quad);
+    let models = [static_model(&part), static_model(&part)];
+    let second = |generation| InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation,
+    };
+    let away = Transform {
+        origin: [5000 * UNIT, 0, 0],
+        ..Transform::IDENTITY
+    };
+    let hidden = Instance {
+        from: away,
+        to: away,
+        ..instance(0)
+    };
+    let draw_both = |batching| {
+        let config = gpu::config([16, 16], batching);
+        let output = gpu::output(&device, config);
+        let target = output.create_view(&Default::default());
+        let materials = [material];
+        let scene = simple_scene(&pages, &materials, &models);
+        let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+        let color = |renderer: &Renderer| {
+            pollster::block_on(renderer.snapshot(&output))
+                .unwrap()
+                .color
+        };
+        let spawn = [
+            Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(second(1), hidden, &[Bone::IDENTITY]),
+            fog(&[255]),
+        ];
+        apply(&mut renderer, 0, &spawn).unwrap();
+        let outside = renderer.draw(camera(), &target).unwrap().draws;
+        let before = color(&renderer);
+        // An unchanged view keeps the last cull and has to skip the same bucket again.
+        let idle = renderer.draw(camera(), &target).unwrap().draws;
+        let enter = [
+            Delta::Despawn(second(1)),
+            Delta::Spawn(second(2), instance(0), &[Bone::IDENTITY]),
+        ];
+        apply(&mut renderer, 1, &enter).unwrap();
+        let inside = renderer.draw(camera(), &target).unwrap().draws;
+        ([outside, idle, inside], before)
+    };
+    let (direct, direct_color) = draw_both(Batching::Direct);
+    let (indirect, indirect_color) = draw_both(Batching::Indirect);
+    assert_eq!(indirect, direct);
+    assert_eq!(direct, [direct[0], direct[0], direct[0] + 1]);
+    assert_eq!(indirect_color, direct_color);
+}
+
+#[test]
 fn bloom_and_reflection_targets_resize_cleanly_at_1080p_and_4k() {
     let (_gpu, device, queue) = device_and_queue();
     let mut config = gpu::config([32, 32], Batching::Direct);

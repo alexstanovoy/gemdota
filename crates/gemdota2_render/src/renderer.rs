@@ -38,6 +38,10 @@ pub struct Renderer {
     offscreen_backgrounds: Vec<Option<OffscreenPortraitBg>>,
     offscreen_particles: Vec<OffscreenParticleBatch>,
     visibility: Visibility,
+    /// Which buckets the last cull of each view left with an instance to draw, when the graphics
+    /// card culls. It keeps the counts until the next cull, and so do these.
+    occupied: Vec<bool>,
+    reflect_occupied: Vec<bool>,
     reflect_culled: bool,
     point_lights: Vec<GpuPointLight>,
     point_lights_dirty: bool,
@@ -568,6 +572,8 @@ impl Renderer {
             offscreen_backgrounds: Vec::new(),
             offscreen_particles: Vec::new(),
             visibility,
+            occupied: Vec::new(),
+            reflect_occupied: Vec::new(),
             reflect_culled: false,
             point_lights: Vec::new(),
             point_lights_dirty: false,
@@ -2212,6 +2218,8 @@ impl Renderer {
                     reflect,
                 } => {
                     if recull {
+                        let buckets = &self.resident.buckets;
+                        cull::mark_occupied(&frame, &self.state.slots, buckets, &mut self.occupied);
                         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                             label: Some("visibility"),
                             timestamp_writes: self.timer.as_ref().map(|t| t.compute(1)),
@@ -2221,7 +2229,10 @@ impl Renderer {
                         pass.dispatch_workgroups(self.resident.buckets.len() as u32, 1, 1);
                         compute = true;
                     }
-                    if need_reflect_cull {
+                    if need_reflect_cull && let Some(rf) = &refl_frame {
+                        let buckets = &self.resident.buckets[..self.resident.opaque_end];
+                        let occupied = &mut self.reflect_occupied;
+                        cull::mark_occupied(rf, &self.state.slots, buckets, occupied);
                         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                             label: Some("reflection-visibility"),
                             timestamp_writes: None,
@@ -2467,16 +2478,19 @@ impl Renderer {
             &self.surface.variants,
             bindings,
             &self.buffers.visible,
-            range.map(|i| BucketCall {
-                bucket_idx: i,
-                variant: self.surface.per_draw[i],
-                visible_offset: self.resident.buckets[i].output,
-                mode: match self.config.batching {
-                    Batching::Indirect => BucketDrawMode::Indirect(&self.buffers.draws),
-                    Batching::Direct => {
-                        BucketDrawMode::Direct(self.resident.draws[i].instance_count)
-                    }
-                },
+            range.filter_map(|i| {
+                Some(BucketCall {
+                    bucket_idx: i,
+                    variant: self.surface.per_draw[i],
+                    visible_offset: self.resident.buckets[i].output,
+                    mode: match &self.visibility {
+                        Visibility::Indirect { .. } => self.occupied[i]
+                            .then_some(BucketDrawMode::Indirect(&self.buffers.draws))?,
+                        Visibility::Direct { .. } => {
+                            BucketDrawMode::Direct(self.resident.draws[i].instance_count)
+                        }
+                    },
+                })
             }),
         );
         if stage == GeometryPass::Transparent
@@ -2506,10 +2520,6 @@ impl Renderer {
         pass.set_pipeline(&sky_pipeline);
         pass.set_bind_group(0, &self.view_state.sky.bind, &[]);
         pass.draw(0..3, 0..1);
-        let reflect_direct_draws = match &self.visibility {
-            Visibility::Direct { reflect_draws, .. } => Some(reflect_draws.as_slice()),
-            Visibility::Indirect { .. } => None,
-        };
         let calls = draw_bucket_list(
             &mut pass,
             &self.resident,
@@ -2527,9 +2537,12 @@ impl Renderer {
                     bucket_idx: i,
                     variant,
                     visible_offset: self.resident.buckets[i].output,
-                    mode: match reflect_direct_draws {
-                        Some(draws) => BucketDrawMode::Direct(draws[i].instance_count),
-                        None => BucketDrawMode::Indirect(&self.buffers.reflect_draws),
+                    mode: match &self.visibility {
+                        Visibility::Indirect { .. } => self.reflect_occupied[i]
+                            .then_some(BucketDrawMode::Indirect(&self.buffers.reflect_draws))?,
+                        Visibility::Direct { reflect_draws, .. } => {
+                            BucketDrawMode::Direct(reflect_draws[i].instance_count)
+                        }
                     },
                 })
             }),
