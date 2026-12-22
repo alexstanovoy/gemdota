@@ -4659,6 +4659,47 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
     );
 }
 
+/// A match loads behind the screen still shown: its models are in the tables before any is drawn.
+#[test]
+fn models_admitted_behind_a_held_screen_leave_its_picture_and_the_tables_whole() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let quad = flat_quad(-0.5, 0.5, -0.5, 0.5, 0.5);
+    let quad = quad_part(0, &quad);
+    let models = [static_model(&quad)];
+    let pages = [white()];
+    let materials = [unlit(0)];
+    let scene = simple_scene(&pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let held = [
+        Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+        fog(&[255]),
+    ];
+    apply(&mut renderer, 0, &held).unwrap();
+    let shown = |renderer: &mut Renderer| {
+        renderer.draw(camera(), &target).unwrap();
+        pollster::block_on(renderer.snapshot(&output)).unwrap()
+    };
+    let before = shown(&mut renderer);
+
+    let crowd = Model {
+        capacity: 64,
+        bones: 100,
+        parts: &quad,
+    };
+    let key = ResidencyKey::from_tagged(b"test.mdl", b"crowd");
+    renderer.admit_model(key, &crowd).unwrap();
+    renderer.sync_tables().unwrap();
+    let after = shown(&mut renderer);
+
+    assert!(before.color.iter().any(|&channel| channel > 200));
+    assert_eq!(after.color, before.color);
+    assert_eq!(after.palettes.len(), before.palettes.len() + 64 * 100);
+    assert_eq!(after.palettes[0], before.palettes[0]);
+}
+
 #[test]
 fn night_height_fog_uses_exclusion_circle_and_patterned_mist() {
     let (_gpu, device, queue) = device_and_queue();

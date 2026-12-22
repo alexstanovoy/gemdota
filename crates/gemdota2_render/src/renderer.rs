@@ -1027,42 +1027,69 @@ impl Renderer {
         self.resident.draws_dirty
     }
 
-    /// Sync `self.buffers.slots` on GPU with any newly admitted CPU static slots without
-    /// flushing incomplete geometry arenas or rebuilding draw buckets (keeps `snapshot()`
-    /// instance-table readback 100% coherent during held-Dashboard transition wait frames).
-    pub fn sync_slots(&mut self) -> Result<(), Error> {
-        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+    /// Grow the instance and bone tables on the GPU to all that is admitted and carry their rows
+    /// over. The flags tell which of the two grew.
+    fn grow_tables(&mut self, limits: &Limits) -> Result<(bool, bool), Error> {
         let slots_grew =
             self.buffers
-                .grow_slots(&self.device, self.resident.slots_count, &limits)?;
-        if slots_grew {
-            if !self.state.slots.is_empty() {
-                self.queue.write_buffer(
-                    &self.buffers.slots,
-                    0,
-                    bytemuck::cast_slice(&self.state.slots),
-                );
-            }
-            self.surface.rebind_scene(
-                &self.device,
-                crate::pipeline::SceneBuffers {
-                    frame: &self.buffers.frame,
-                    reflect_frame: &self.buffers.reflect_frame,
-                    slots: &self.buffers.slots,
-                    bones: &self.buffers.bones,
-                    parameters: &self.resident.materials.buffer,
-                    point_lights: &self.buffers.point_lights,
-                },
+                .grow_slots(&self.device, self.resident.slots_count, limits)?;
+        let bones_grew =
+            self.buffers
+                .grow_bones(&self.device, self.resident.bones_count, limits)?;
+        if slots_grew && !self.state.slots.is_empty() {
+            self.queue.write_buffer(
+                &self.buffers.slots,
+                0,
+                bytemuck::cast_slice(&self.state.slots),
             );
-            if let Some(offscreen) = &mut self.offscreen {
-                offscreen.rebind_scene(
-                    &self.render_device,
-                    &self.buffers.slots,
-                    &self.buffers.bones,
-                    &self.resident.materials.buffer,
-                    &self.surface,
-                );
-            }
+        }
+        if bones_grew && !self.state.bones.is_empty() {
+            self.queue.write_buffer(
+                &self.buffers.bones,
+                0,
+                bytemuck::cast_slice(&self.state.bones),
+            );
+        }
+        Ok((slots_grew, bones_grew))
+    }
+
+    /// Point everything that reads the instance, bone and material tables at their buffers.
+    fn rebind_tables(&mut self, bones_grew: bool) {
+        self.surface.rebind_scene(
+            &self.device,
+            crate::pipeline::SceneBuffers {
+                frame: &self.buffers.frame,
+                reflect_frame: &self.buffers.reflect_frame,
+                slots: &self.buffers.slots,
+                bones: &self.buffers.bones,
+                parameters: &self.resident.materials.buffer,
+                point_lights: &self.buffers.point_lights,
+            },
+        );
+        if let Some(offscreen) = &mut self.offscreen {
+            offscreen.rebind_scene(
+                &self.render_device,
+                &self.buffers.slots,
+                &self.buffers.bones,
+                &self.resident.materials.buffer,
+                &self.surface,
+            );
+        }
+        if bones_grew && let Some(animation) = &mut self.animation {
+            animation.rebind_bones(&self.device, &self.render_device, &self.buffers.bones);
+        }
+    }
+
+    /// Sync the instance and bone tables on GPU with any newly admitted CPU rows without
+    /// flushing incomplete geometry arenas or rebuilding draw buckets (keeps `snapshot()`
+    /// readback of both tables 100% coherent during held-Dashboard transition wait frames).
+    pub fn sync_tables(&mut self) -> Result<(), Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let (slots_grew, bones_grew) = self.grow_tables(&limits)?;
+        if slots_grew || bones_grew {
+            self.rebind_tables(bones_grew);
+        }
+        if slots_grew {
             self.visibility = Visibility::new(
                 &self.render_device,
                 self.config.batching,
@@ -1115,31 +1142,9 @@ impl Renderer {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let mut rebind_scene = self.resident.flush_gpu(&self.device, &self.queue, &limits);
 
-        let mut rebind_cull = false;
-        let slots_grew =
-            self.buffers
-                .grow_slots(&self.device, self.resident.slots_count, &limits)?;
-        let bones_grew =
-            self.buffers
-                .grow_bones(&self.device, self.resident.bones_count, &limits)?;
-        if slots_grew || bones_grew {
-            rebind_scene = true;
-            rebind_cull |= slots_grew;
-            if slots_grew && !self.state.slots.is_empty() {
-                self.queue.write_buffer(
-                    &self.buffers.slots,
-                    0,
-                    bytemuck::cast_slice(&self.state.slots),
-                );
-            }
-            if bones_grew && !self.state.bones.is_empty() {
-                self.queue.write_buffer(
-                    &self.buffers.bones,
-                    0,
-                    bytemuck::cast_slice(&self.state.bones),
-                );
-            }
-        }
+        let (slots_grew, bones_grew) = self.grow_tables(&limits)?;
+        rebind_scene |= slots_grew || bones_grew;
+        let mut rebind_cull = slots_grew;
         self.state
             .flush_static_slots(&self.queue, &self.buffers.slots);
 
@@ -1188,29 +1193,7 @@ impl Renderer {
         }
 
         if rebind_scene {
-            self.surface.rebind_scene(
-                &self.device,
-                crate::pipeline::SceneBuffers {
-                    frame: &self.buffers.frame,
-                    reflect_frame: &self.buffers.reflect_frame,
-                    slots: &self.buffers.slots,
-                    bones: &self.buffers.bones,
-                    parameters: &self.resident.materials.buffer,
-                    point_lights: &self.buffers.point_lights,
-                },
-            );
-            if let Some(offscreen) = &mut self.offscreen {
-                offscreen.rebind_scene(
-                    &self.render_device,
-                    &self.buffers.slots,
-                    &self.buffers.bones,
-                    &self.resident.materials.buffer,
-                    &self.surface,
-                );
-            }
-            if bones_grew && let Some(animation) = &mut self.animation {
-                animation.rebind_bones(&self.device, &self.render_device, &self.buffers.bones);
-            }
+            self.rebind_tables(bones_grew);
         }
         if rebind_cull {
             self.visibility = Visibility::new(

@@ -3407,7 +3407,7 @@ impl GpuScene {
             if all_done {
                 self.renderer.prepare()?;
             } else {
-                self.renderer.sync_slots()?;
+                self.renderer.sync_tables()?;
             }
         }
         Ok((all_done, overlay_enabled, mutated_3d))
