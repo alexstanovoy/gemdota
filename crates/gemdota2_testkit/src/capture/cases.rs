@@ -226,13 +226,13 @@ static ALL_CASES: [TestCase; 47] = [
     },
     TestCase {
         id: "menu_dashboard_home_play_replays",
-        description: "Wave B3 Main Menu Dashboard: Play/Practice/Local Replays/Settings/Quit strictly enforced (zero out-of-scope tabs) with DOTAScenePanel backdrop",
+        description: "Main Menu Dashboard: Play/Practice/Local Replays/Settings/Quit strictly enforced (zero out-of-scope tabs) with DOTAScenePanel backdrop",
         build: build_menu_dashboard_home_play_replays,
         verify: verify_menu_dashboard_home_play_replays,
     },
     TestCase {
         id: "menu_dashboard_popup_blur",
-        description: "Wave B3 Dashboard PopupBackgroundBlur: safe Gaussian blur or sharp fallback with wash-color blend and clamped_frames == 0",
+        description: "Dashboard PopupBackgroundBlur: safe Gaussian blur or sharp fallback with wash-color blend and clamped_frames == 0",
         build: build_menu_dashboard_popup_blur,
         verify: verify_menu_dashboard_popup_blur,
     },
@@ -262,7 +262,7 @@ static ALL_CASES: [TestCase; 47] = [
     },
     TestCase {
         id: "menu_hero_pick_and_draft",
-        description: "Wave B3 Hero Pick / Draft Screen: attribute hero grid, team slots, hero inspection, LockInButton, and multi-panel DOTAScenePanel preview",
+        description: "Hero Pick / Draft Screen: attribute hero grid, team slots, hero inspection, LockInButton, and multi-panel DOTAScenePanel preview",
         build: build_menu_hero_pick_and_draft,
         verify: verify_menu_hero_pick_and_draft,
     },
@@ -2672,7 +2672,7 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
             }
         }
     }
-    // Modal compositing invariant (M5): outer backdrop margins around #SettingsContainer must be
+    // Modal compositing invariant: outer backdrop margins around #SettingsContainer must be
     // opaque (alpha == 255) and darkened/blurred Dashboard backdrop (never transparent or solid white).
     let w = cap.image.width as usize;
     let h = cap.image.height as usize;
@@ -4155,7 +4155,7 @@ fn verify_hero_spell_gpu_particles_live(cap: &FrameCapture) -> Vec<String> {
         count
     };
     // Verify `WorldZ` ground-plane orientation strictly in rows 55–78% below Axe (where the
-    // river-clipped C3 screen billboard had 0 crimson pixels and flat `WorldZ` has ~9,589).
+    // river-clipped screen billboard had 0 crimson pixels and flat `WorldZ` has ~9,589).
     let lower_river_crimson = count_crimson(w * 35 / 100, w * 65 / 100, h * 55 / 100, h * 78 / 100);
     if lower_river_crimson < 4_000 {
         errs.push(format!(

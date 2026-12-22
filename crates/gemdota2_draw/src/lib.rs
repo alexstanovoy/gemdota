@@ -19,7 +19,7 @@ pub const MAX_GEOMETRY_CHUNK_BYTES: u64 = 64 << 20;
 pub const PORTABLE_MAX_BUFFER_BYTES: u64 = 256 << 20;
 
 /// Reserved dynamic offscreen overlay slots (`OverlayPageId(1..OVERLAY_STATIC_PAGE_BASE)`)
-/// for Phase B1 offscreen blur passes and `<DOTAScenePanel>` render targets.
+/// for offscreen blur passes and `<DOTAScenePanel>` render targets.
 pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 4;
 
 /// First static (pack/owned) overlay page ID (`0` = glyph atlas, `1..5` = dynamic slots).

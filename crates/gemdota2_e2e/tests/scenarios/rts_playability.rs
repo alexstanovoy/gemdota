@@ -506,7 +506,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
         .expect("enemy up");
     let enemy_selected = client.session().snapshot(t_drag).selected_unit;
     // Select a genuinely non-controllable Dire tower, then verify right-click still routes
-    // to the player's own hero (Opus P1-2) without losing control or moving the tower.
+    // to the player's own hero without losing control or moving the tower.
     let dire_tower = {
         let snap = client.session().snapshot(t_drag);
         let f = snap.frame.as_ref().unwrap();
@@ -623,7 +623,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
             (Some(enemy_id), true, true, true),
         ),
     );
-    // Opus P1-5: Shift+click uncontrollable tower preserves controllable group;
+    // Shift+click uncontrollable tower preserves controllable group;
     // Shift+click re-anchors active unit by identity; CycleSelectedPrev cycles backward.
     let pres_box = client
         .session()
@@ -677,7 +677,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
         client.session().snapshot(t_box).selected_unit,
         Expected::contract("CycleSelectedPrev cycles backward to sf", Some(sf_id)),
     );
-    // Opus P1-3: Pause & Resume in embedded LocalMatch via DebugPause + resume_debug_pause.
+    // Pause & Resume in embedded LocalMatch via DebugPause + resume_debug_pause.
     let tick_before_pause = client.session().app().latest_tick().unwrap().index();
     client
         .input(t_box, Input::Transport(Control::Pause))

@@ -51,7 +51,7 @@ impl CookedLocale {
         if count > MAX_LOCALE_ENTRIES {
             return Err(Error::Limit("cooked locale entries"));
         }
-        // P2-5: Validate payload bounds BEFORE allocating `key_offsets`/`val_offsets` so a tiny
+        // Validate payload bounds BEFORE allocating `key_offsets`/`val_offsets` so a tiny
         // header bomb cannot trigger multi-megabyte transient allocation. Each entry requires at
         // least 2 varint length bytes (1 byte key len + 1 byte val len) plus its slab bytes.
         let payload_len = bytes.len() - COOKED_LOCALE_HEADER;

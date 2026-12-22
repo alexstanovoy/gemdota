@@ -124,7 +124,7 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
             .expect("clock")
     };
 
-    // Case A (N-P0-1): Missing menu `.gd2b` blob on disk exhausts transient worker retries,
+    // Case A: Missing menu `.gd2b` blob on disk exhausts transient worker retries,
     // surfaces `boot_error` & reaches terminal `is_screen_ready()` (no silent hang!), then
     // recovers cleanly once the blob is restored and host-time backoff expires!
     std::fs::remove_file(&menu_blob).expect("remove menu blob");
@@ -196,7 +196,7 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
         );
     }
 
-    // Case B (N-P0-1): Corrupt/tampered menu `.gd2b` blob on disk fails BLAKE3 digest check
+    // Case B: Corrupt/tampered menu `.gd2b` blob on disk fails BLAKE3 digest check
     // permanently (`rejected = true`) and immediately surfaces `boot_error` without hanging.
     let mut corrupt = saved_menu_bytes;
     *corrupt.last_mut().expect("non-empty blob") ^= 0xFF;
@@ -242,7 +242,7 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
 }
 
 #[test]
-fn r3_3_native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
+fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
     use gemdota2_assets::{
         BootDescriptor, BucketId, BucketRole, BucketSpec, Cache, Compression, Identity, Link,
         MatchDescriptor, PartitionLayout, Screen, ScreenPlan, Tier, Writer,
@@ -264,13 +264,13 @@ fn r3_3_native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
         .expect("spawn gemdota2_native with missing pack");
     assert!(
         !out_missing.status.success(),
-        "R3-3: missing --pack must exit non-zero, got {:?}",
+        "missing --pack must exit non-zero, got {:?}",
         out_missing.status
     );
     let stderr_missing = String::from_utf8_lossy(&out_missing.stderr);
     assert!(
         stderr_missing.contains("current.json"),
-        "R3-3: missing --pack stderr must identify missing current.json (got {stderr_missing:?})"
+        "missing --pack stderr must identify missing current.json (got {stderr_missing:?})"
     );
 
     // 2. Corrupt current.json with `--demo --hero axe --pack BAD` MUST exit non-zero (never silently drop --demo!).
@@ -293,12 +293,12 @@ fn r3_3_native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
         .expect("spawn gemdota2_native --demo --hero axe with corrupt pack");
     assert!(
         !out_demo.status.success(),
-        "R3-3: `--demo --hero axe --pack BAD` must exit non-zero instead of silently dropping demo"
+        "`--demo --hero axe --pack BAD` must exit non-zero instead of silently dropping demo"
     );
     let stderr_demo = String::from_utf8_lossy(&out_demo.stderr);
     assert!(
         stderr_demo.contains("invalid pack index"),
-        "R3-3: corrupt --pack stderr must report invalid pack index (got {stderr_demo:?})"
+        "corrupt --pack stderr must report invalid pack index (got {stderr_demo:?})"
     );
     drop(std::fs::remove_dir_all(&corrupt_dir));
 
@@ -346,13 +346,13 @@ fn r3_3_native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
     };
     assert!(
         NativePackLoader::open_for_compression(&tier_dir, astc_only).is_err(),
-        "R3-3/P2-7: BC-only store must refuse ASTC-only GPU adapter instead of silently falling back"
+        "BC-only store must refuse ASTC-only GPU adapter instead of silently falling back"
     );
     let rx = spawn_pack_open(tier_dir.display().to_string(), astc_only);
     let spawned_res = rx.recv().expect("receive spawn_pack_open outcome");
     assert!(
         spawned_res.is_err(),
-        "R3-3: spawn_pack_open must surface missing-tier error so WindowHost exits non-zero"
+        "spawn_pack_open must surface missing-tier error so WindowHost exits non-zero"
     );
     drop(std::fs::remove_dir_all(&tier_dir));
 }

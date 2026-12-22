@@ -47,7 +47,7 @@ impl CachedShardPlan {
     /// Blocking requests that still need fetching (Pending OR transiently failed so a promoted
     /// transient failure re-queues; permanently `Rejected` buckets are excluded from further
     /// fetch attempts because `Assets::publish` refuses overwriting them, while `blocking_progress`
-    /// and `first_rejected_blocking` still treat them as unready/terminal — P0-2).
+    /// and `first_rejected_blocking` still treat them as unready/terminal).
     pub(crate) fn pending_blocking(&self, assets: &Assets) -> Vec<Request> {
         self.blocking
             .iter()
@@ -70,7 +70,7 @@ impl CachedShardPlan {
     }
 
     /// Count `(ready, total)` strictly from `Assets::is_request_ready` (failed blocking buckets
-    /// NEVER count as ready — P0-2).
+    /// NEVER count as ready).
     pub(crate) fn blocking_progress(&self, assets: &Assets) -> (u32, u32) {
         let total = self.blocking.len() as u32;
         let ready = self
@@ -91,7 +91,7 @@ impl CachedShardPlan {
 
     /// True when every unready blocking request is already in a failed state (permanent
     /// `Rejected` or transient-exhausted `FetchFailed`) so cold boot reaches terminal error
-    /// state rather than hanging forever in `Loading` (N-P0-1).
+    /// state rather than hanging forever in `Loading`.
     pub(crate) fn all_unready_blocking_failed(&self, assets: &Assets) -> bool {
         let mut any_failed = false;
         for &req in &self.blocking {
@@ -320,7 +320,7 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     };
 
     // Audio voice/event clips stream as Prefetch so a menu/selection voice line NEVER drags
-    // an entire hero bucket (up to 96 MiB) into a blocking screen barrier (P2).
+    // an entire hero bucket (up to 96 MiB) into a blocking screen barrier.
     if !(inputs.preparing_match && !in_match) {
         for path in inputs.audio_needed_clips {
             if let Ok(link) =

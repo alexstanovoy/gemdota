@@ -1,4 +1,4 @@
-//! Wave A4 pure-CPU verification (zero `wgpu`, zero `gemdota2_render`, zero `gemdota2_present`):
+//! Pure-CPU frame determinism (zero `wgpu`, zero `gemdota2_render`, zero `gemdota2_present`):
 //! proves that a live `dotaoss_server` stream and its `.drp` recording fed into two independent
 //! pure-CPU `gemdota2_client::Client` instances with a full cooked Descriptor + Pack produce
 //! bit-exact `DrawFrame` and `FrameDigest`, and verifies shard-order determinism and parse errors.
@@ -64,10 +64,8 @@ pub(super) fn find_exact_tick_boundary(
 
 #[test]
 fn live_and_recorded_links_produce_identical_draw_frames() {
-    let replay_path = env::temp_dir().join(format!(
-        "gemdota2_wave_a4_live_vs_rec_{}.drp",
-        std::process::id()
-    ));
+    let replay_path =
+        env::temp_dir().join(format!("gemdota2_live_vs_rec_{}.drp", std::process::id()));
     super::remove_if_exists(&replay_path);
 
     let trace = {
@@ -409,10 +407,8 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
 
 #[test]
 fn shard_arrival_order_and_remount_are_deterministic() {
-    let replay_path = env::temp_dir().join(format!(
-        "gemdota2_wave_a4_shard_order_{}.drp",
-        std::process::id()
-    ));
+    let replay_path =
+        env::temp_dir().join(format!("gemdota2_shard_order_{}.drp", std::process::id()));
     super::remove_if_exists(&replay_path);
 
     let cast_tick;

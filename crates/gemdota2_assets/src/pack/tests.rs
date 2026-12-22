@@ -327,7 +327,7 @@ fn partitioned_buckets_shared_entry_dedup_transient_recovery_and_flat_worker_han
     let req_a = pack.request_for_bucket(BucketId(0), epoch).unwrap();
     let req_b = pack.request_for_bucket(BucketId(1), epoch).unwrap();
 
-    // Transiently fail hero_a first (P0-2): texture census increments, then recovers cleanly!
+    // Transiently fail hero_a first: texture census increments, then recovers cleanly!
     assets.failed(&pack, req_a, false).unwrap();
     assert_eq!(assets.census().missing, 2);
     assert_eq!(assets.census().missing_textures, 1);
@@ -361,7 +361,7 @@ fn partitioned_buckets_shared_entry_dedup_transient_recovery_and_flat_worker_han
         AssetState::Missing(MissingReason::FetchFailed)
     ));
 
-    // P0-2: publishing hero_a AFTER a transient failure succeeds and restores all slots!
+    // Publishing hero_a AFTER a transient failure succeeds and restores all slots!
     let comp_a = pack.decode(req_a, &encoded.bundles[0].bytes).unwrap();
     assets.publish(comp_a).unwrap();
     assert!(assets.is_request_ready(req_a));
@@ -679,7 +679,7 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
 }
 
 #[test]
-fn p0_1_crafted_zero_extent_volume_texture_returns_err_without_panic() {
+fn crafted_zero_extent_volume_texture_returns_err_without_panic() {
     let tex_link = Link::<Texture>::from_digest([0x5A; 16]);
     let valid_tex = Texture::new(TextureParts {
         format: Format::Bc1,
@@ -698,7 +698,7 @@ fn p0_1_crafted_zero_extent_volume_texture_returns_err_without_panic() {
     writer.insert(tex_link, &valid_tex).unwrap();
     let encoded = writer.finish().unwrap();
 
-    // Craft exact P0-1 reproducer metadata:
+    // Craft exact reproducer metadata:
     // entry_count=1, format=Bc1, packing=Plain, srgb=false, extent=[0,0], display=[0,0],
     // layers=0, cube=false, volume=true, mip_count=0, data=ByteSpan{0,0}, sequences=[].
     let mut bad_meta = Vec::new();
@@ -749,7 +749,7 @@ fn p0_1_crafted_zero_extent_volume_texture_returns_err_without_panic() {
 }
 
 #[test]
-fn p1_1_schema_shape_detects_field_type_order_tag_and_pod_layout_drift() {
+fn schema_shape_detects_field_type_order_tag_and_pod_layout_drift() {
     use crate::wire::{Shape, wire};
 
     #[derive(Clone, Copy)]
@@ -849,7 +849,7 @@ fn p1_1_schema_shape_detects_field_type_order_tag_and_pod_layout_drift() {
     );
     assert_ne!(Link::<Texture>::SHAPE, Link::<crate::Material>::SHAPE);
 
-    // 5. Enum variant payload type drift via `wire_enum!` MUST flip `SHAPE` (P2-5).
+    // 5. Enum variant payload type drift via `wire_enum!` MUST flip `SHAPE`.
     #[derive(Clone, Debug, PartialEq)]
     enum EnumVec4 {
         Vector([f32; 4]),
@@ -888,7 +888,7 @@ fn p1_1_schema_shape_detects_field_type_order_tag_and_pod_layout_drift() {
 }
 
 #[test]
-fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
+fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     use crate::{
         Appearance, HeroId, Kind, Material, Model, ParticleSet, Placement, Scale, SoundBank,
         SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, TemplateId, World,
@@ -1299,7 +1299,7 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
         decoded_bundles.push((req, dec));
     }
 
-    // Golden deterministic digest across all 16 Kind encodings + every enum variant (P2-5).
+    // Golden deterministic digest across all 16 Kind encodings + every enum variant.
     let mut hasher = blake3::Hasher::new();
     for b in &encoded.bundles {
         hasher.update(&b.raw_digest);
@@ -1310,7 +1310,7 @@ fn p1_1_golden_all_16_kinds_and_p0_1_adversarial_fuzz_decode() {
         "16-Kind golden sample encoding changed!"
     );
 
-    // P0-1 / P2-11 adversarial fuzz: 1,024 deterministic mutations over flat + re-signed wire
+    // Adversarial fuzz: 1,024 deterministic mutations over flat + re-signed wire
     // decodes so EVERY mode (including modes 3 & 4) bypasses outer checksum/header guards and
     // exercises the frame decompressor and every Asset::validate path without panicking.
     let mut rng = 0xD07A_5EED_CAFE_BABE_u64;

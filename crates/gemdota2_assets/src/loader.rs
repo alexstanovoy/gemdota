@@ -7,7 +7,7 @@ use crate::{Epoch, Request};
 /// Maximum automatic retries for transient (`rejected == false`) bundle load failures.
 pub const MAX_TRANSIENT_RETRIES: u8 = 2;
 /// Initial host-time backoff (1 s) before automatically re-queuing a transiently exhausted
-/// Blocking bucket (doubles per cycle up to [`BLOCKING_RETRY_MAX_NS`] — N-P0-1).
+/// Blocking bucket (doubles per cycle up to [`BLOCKING_RETRY_MAX_NS`]).
 pub const BLOCKING_RETRY_BASE_NS: u64 = 1_000_000_000;
 /// Maximum host-time backoff (30 s) between automatic retry cycles on a Blocking bucket.
 pub const BLOCKING_RETRY_MAX_NS: u64 = 30_000_000_000;
@@ -195,7 +195,7 @@ impl Loader {
     }
 
     /// Return all currently in-flight [`JobId`]s so a host switching epochs can mark stale
-    /// jobs cancelled in its worker pool without starving the new epoch (P2-e).
+    /// jobs cancelled in its worker pool without starving the new epoch.
     #[must_use]
     pub fn in_flight_job_ids(&self) -> Vec<JobId> {
         self.in_flight.keys().copied().collect()
@@ -276,7 +276,7 @@ impl Loader {
                     retry_at_ns: Some(ready_at),
                     backoff_step,
                 } if priority == Priority::Blocking && self.last_now_ns >= ready_at => {
-                    // Backoff window expired on a Blocking bucket -> re-queue cleanly (N-P0-1).
+                    // Backoff window expired on a Blocking bucket -> re-queue cleanly.
                     *slot = BucketState::Queued {
                         request: req,
                         priority: Priority::Blocking,
@@ -293,7 +293,7 @@ impl Loader {
     /// - cancels queued and abandoned in-flight work no longer wanted (recording cancelled
     ///   in-flight `JobId`s for [`Self::take_cancelled`]),
     /// - re-queues transiently exhausted `Blocking` buckets once host time passes their
-    ///   exponential `retry_at_ns` backoff (`1 s -> 30 s` cap, N-P0-1),
+    ///   exponential `retry_at_ns` backoff (`1 s -> 30 s` cap),
     /// - resets backoff once a failed bucket leaves `Blocking`, and
     /// - enqueues/promotes active `blocking` and `prefetch` requests.
     pub fn sync_wants(&mut self, now_ns: u64, blocking: &[Request], prefetch: &[Request]) {
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn p1_6_sync_wants_cancels_abandoned_and_blocking_preempts_prefetch() {
+    fn sync_wants_cancels_abandoned_and_blocking_preempts_prefetch() {
         let pack = make_pack(512, 5);
         let epoch = Epoch::new(3);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
@@ -694,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn p0_2_and_n_p0_1_transient_backoff_recovers_while_staying_blocking() {
+    fn transient_backoff_recovers_while_staying_blocking() {
         let pack = make_pack(512, 2);
         let epoch = Epoch::new(1);
         let reqs: Vec<Request> = pack.requests(epoch).collect();
@@ -740,7 +740,7 @@ mod tests {
         assert_eq!(loader.poll_jobs(&mut retry_jobs), 1);
         assert_eq!(retry_jobs[0].attempt, 0);
 
-        // 3. Exhausting retries while Blocking schedules 1s -> 2s -> ... -> 30s backoff (N-P0-1)
+        // 3. Exhausting retries while Blocking schedules 1s -> 2s -> ... -> 30s backoff
         //    so it NEVER busy-loops AND recovers automatically while remaining Blocking!
         for expected_delay in [
             BLOCKING_RETRY_BASE_NS,

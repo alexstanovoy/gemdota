@@ -126,7 +126,7 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
     expect(
         out[0].message(),
         Expected::owner(
-            "S13 Alt+Q toggles autocast",
+            "Alt+Q toggles autocast",
             &ClientMsg::Order {
                 seq: 2,
                 unit: None,

@@ -24,7 +24,7 @@ use gemdota2_engine::api::{
 };
 use std::sync::Arc;
 
-/// Current simulation/wire build identifier required by the 40-byte W3 preamble.
+/// Current simulation/wire build identifier required by the 40-byte preamble.
 pub const WIRE_BUILD_ID: [u8; 32] = dotaoss_core::BUILD_ID;
 
 /// Result of inspecting the 40-byte build preamble at the start of a local `.drp` recording.

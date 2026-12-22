@@ -1014,7 +1014,7 @@ fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas()
 }
 
 #[test]
-fn round3_buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
+fn buff_row_lift_battle_hunger_numbers_and_stale_hover_clear() {
     let dota_dir = gemdota2_testkit::resolve_dota_dir();
     let mut opts = CookOptions::for_map(
         dota_dir,

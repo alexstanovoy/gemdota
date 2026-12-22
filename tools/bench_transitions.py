@@ -12,14 +12,14 @@ residency_failures == 0 (including synchronous `launch_*` inside the budgeted tr
 Runs `--runs N` (default 3) samples per scenario on both backends and reports/budgets medians.
 
 Also verifies 8 genuine browser Web Worker pool resilience paths in real headless Chromium:
-  1. `same_origin_guard` — real imported `resolveSameOriginUrl` rejects cross-origin/protocol-relative/JS/data URLs and accepts `/pack` (N-P1-3)
-  2. `http_429_503_transient_retry` — HTTP 429 -> 503 -> 200 retry with server hit proof & `blocking_pending == 0 && missing == 0` (P0-2)
-  3. `opfs_gc_sweeps_stale` — requires OPFS supported & verifies stale blob deleted (P1-5)
-  4. `worker_crash_respawn_recovered` — injected worker `onerror` -> respawn & full readiness (P1-2)
-  5. `worker_watchdog_recovered` — injected hung worker -> watchdog terminate, respawn & full readiness (P1-2)
-  6. `respawn_storm_capped_and_surfaces_error` — 404 broken worker caps at 3 failures/slot & surfaces fatal error (N-P1-1)
-  7. `slow_stream_heartbeats_and_idle_stall_recovered` — idle stall aborts/retries AND slow chunked stream > watchdogMs succeeds via progress heartbeats (N-P1-2)
-  8. `in_flight_cancel_aborts_and_retargets` — real in-flight `AbortController` cancel observed on server & clean retarget (P1-6 + P2-1)
+  1. `same_origin_guard` — real imported `resolveSameOriginUrl` rejects cross-origin/protocol-relative/JS/data URLs and accepts `/pack`
+  2. `http_429_503_transient_retry` — HTTP 429 -> 503 -> 200 retry with server hit proof & `blocking_pending == 0 && missing == 0`
+  3. `opfs_gc_sweeps_stale` — requires OPFS supported & verifies stale blob deleted
+  4. `worker_crash_respawn_recovered` — injected worker `onerror` -> respawn & full readiness
+  5. `worker_watchdog_recovered` — injected hung worker -> watchdog terminate, respawn & full readiness
+  6. `respawn_storm_capped_and_surfaces_error` — 404 broken worker caps at 3 failures/slot & surfaces fatal error
+  7. `slow_stream_heartbeats_and_idle_stall_recovered` — idle stall aborts/retries AND slow chunked stream > watchdogMs succeeds via progress heartbeats
+  8. `in_flight_cancel_aborts_and_retargets` — real in-flight `AbortController` cancel observed on server & clean retarget
 
 Usage:
   heavy.py --bench -- python3 tools/bench_transitions.py --runs 3 --assert-budgets [--json]
@@ -49,7 +49,7 @@ ALL_PICK_HEROES = (
     "pudge,invoker,sven,phantom_assassin,lion"
 )
 
-# Pinned Wave P4 loaded-host smoke ceilings on full 128-hero Pack v14 (includes synchronous
+# Pinned loaded-host smoke ceilings on full 128-hero Pack v14 (includes synchronous
 # `launch_*` and isolated fresh-process Native Scenario 3). Sized as loaded-host smoke ceilings
 # to absorb shared-host CPU/GPU contention while catching major regressions (Web ceilings sit
 # ~35%..59% above warm-OPFS medians; Native keeps all 3 primary transitions strictly < 1,000 ms):
@@ -66,7 +66,7 @@ ALL_PICK_HEROES = (
 #     pipeline_compiles_after_boot == 0, in_match_pipeline_compiles == 0, return_to_menu_ms <= 150 ms.
 # - Display-rate ceiling (both): boot compiles one shader slice per frame, so the slices alone may
 #   take at most 300 ms (18 frames) on a 60 Hz display. The measured times cannot show this.
-P4_BUDGETS = {
+BUDGETS = {
     "native": {
         "boot_to_menu_ms": 550.0,
         "precompile_floor_60hz_ms": 300.0,
@@ -587,7 +587,7 @@ async function runWorkerPoolTests() {{
     await init();
     const results = {{}};
 
-    // 1. N-P1-3: Exercise the REAL exported `resolveSameOriginUrl` from `/client.js`.
+    // 1. Exercise the REAL exported `resolveSameOriginUrl` from `/client.js`.
     const badUrls = [
         "//evil.example/pack",
         "\\\\evil.example/pack",
@@ -614,7 +614,7 @@ async function runWorkerPoolTests() {{
     }}
     results.same_origin_guard = allBadRejected && goodAccepted;
 
-    // 2. P0-2: HTTP 429 -> 503 -> 200 transient retry on real pack_worker.js (clean OPFS).
+    // 2. HTTP 429 -> 503 -> 200 transient retry on real pack_worker.js (clean OPFS).
     const clientRetry = WebClient.open_menu(0n);
     const retryLoader = await loadWebPack(clientRetry, "/flaky_pack", null, 2, {{
         transcodeLz4: false,
@@ -623,7 +623,7 @@ async function runWorkerPoolTests() {{
     retryLoader.close();
     results.http_429_503_transient_retry = isCleanlyReady(clientRetry, retryStatus);
 
-    // 3. P1-5: OPFS GC MUST be supported AND delete planted stale unreferenced blob.
+    // 3. OPFS GC MUST be supported AND delete planted stale unreferenced blob.
     const staleName = "f".repeat(64) + ".gd2b";
     let opfsSupported = false;
     let staleDeletedByGc = false;
@@ -660,7 +660,7 @@ async function runWorkerPoolTests() {{
     gcLoader.close();
     results.opfs_gc_sweeps_stale = opfsSupported && staleDeletedByGc && isCleanlyReady(clientGc, gcStatus);
 
-    // 4. P1-2: Worker crash (`onerror`) respawns replacement worker & reaches full readiness.
+    // 4. Worker crash (`onerror`) respawns replacement worker & reaches full readiness.
     const clientCrash = WebClient.open_menu(0n);
     const crashLoader = await loadWebPack(clientCrash, "/pack", null, 1, {{
         workerUrl: new URL("/test_crash_once_worker.js", window.location.href),
@@ -670,7 +670,7 @@ async function runWorkerPoolTests() {{
     crashLoader.close();
     results.worker_crash_respawn_recovered = isCleanlyReady(clientCrash, crashStatus);
 
-    // 5. P1-2: Hung worker triggers per-job watchdog, terminates, respawns, retries & reaches full readiness.
+    // 5. Hung worker triggers per-job watchdog, terminates, respawns, retries & reaches full readiness.
     const clientWd = WebClient.open_menu(0n);
     const wdLoader = await loadWebPack(clientWd, "/pack", null, 1, {{
         workerUrl: new URL("/test_hang_once_worker.js", window.location.href),
@@ -681,7 +681,7 @@ async function runWorkerPoolTests() {{
     wdLoader.close();
     results.worker_watchdog_recovered = isCleanlyReady(clientWd, wdStatus);
 
-    // 6. N-P1-1: Broken 404 worker caps respawns at 3 consecutive failures/slot & surfaces fatal error.
+    // 6. Broken 404 worker caps respawns at 3 consecutive failures/slot & surfaces fatal error.
     let fatalPoolMsg = null;
     const clientDead = WebClient.open_menu(0n);
     const deadLoader = await loadWebPack(clientDead, "/pack", null, 2, {{
@@ -699,7 +699,7 @@ async function runWorkerPoolTests() {{
         fatalPoolMsg.includes("3 consecutive failures") &&
         deadStatus.boot_error !== null;
 
-    // 7. N-P1-2: Clear OPFS blobs, then fetch via `/stream_pack` where attempt 1 stalls > idleTimeoutMs
+    // 7. Clear OPFS blobs, then fetch via `/stream_pack` where attempt 1 stalls > idleTimeoutMs
     //    (abort + retry) and attempt 2 streams slowly over ~1.5s > jobWatchdogMs=1000ms (kept alive by heartbeats!).
     try {{
         const root = await navigator.storage.getDirectory();
@@ -716,7 +716,7 @@ async function runWorkerPoolTests() {{
     streamLoader.close();
     results.slow_stream_heartbeats_and_idle_stall_recovered = isCleanlyReady(clientStream, streamStatus);
 
-    // 8. P1-6 + P2-1: Real in-flight `AbortController` cancel & clean retarget.
+    // 8. Real in-flight `AbortController` cancel & clean retarget.
     //    First warm shared Demo buckets via `lina`, then arm server hold on `/cancel_pack`,
     //    launch `nevermore` (holds ONLY hero_nevermore in-flight), verify server sees active GET,
     //    retarget to `axe` -> worker aborts `nevermore` fetch via AbortController & `axe` commits cleanly!
@@ -1308,7 +1308,7 @@ def _require_le(failures: list[str], obj: dict, keys: tuple[str, ...], limit: fl
         failures.append(f"{label}: non-finite metric {val!r} ({'.'.join(keys)})")
         return
     if val > limit:
-        failures.append(f"{label}: {val:.2f}ms > P4 budget {limit:.2f}ms")
+        failures.append(f"{label}: {val:.2f}ms > budget {limit:.2f}ms")
 
 
 def _require_eq(failures: list[str], obj: dict, keys: tuple[str, ...], expected, label: str):
@@ -1333,7 +1333,7 @@ def check_budgets(report: dict) -> list[str]:
     failures: list[str] = []
     if "native" in report:
         n = report["native"]
-        bn = P4_BUDGETS["native"]
+        bn = BUDGETS["native"]
         _require_le(failures, n, ("boot_to_menu", "total_ms"), bn["boot_to_menu_ms"], "native boot_to_menu")
         _require_ge(failures, n, ("boot_to_menu", "shaders_total"), 40, "native boot shaders_total")
         _require_eq(
@@ -1368,7 +1368,7 @@ def check_budgets(report: dict) -> list[str]:
             _require_eq(failures, n, (scen, "residency_failures"), 0, f"native {scen} residency_failures")
     if "web" in report:
         w = report["web"]
-        bw = P4_BUDGETS["web"]
+        bw = BUDGETS["web"]
         _require_le(failures, w, ("boot_to_menu", "app_boot_ms"), bw["boot_app_ms"], "web boot_to_menu app_boot_ms")
         _require_ge(failures, w, ("boot_to_menu", "shaders_total"), 40, "web boot shaders_total")
         _require_eq(
@@ -1420,13 +1420,13 @@ def main() -> int:
     ap.add_argument("--web-only", action="store_true")
     ap.add_argument("--skip-worker-tests", action="store_true")
     ap.add_argument("--json", action="store_true", help="Print structured JSON output")
-    ap.add_argument("--assert-budgets", action="store_true", help="Exit non-zero if any P4 budget or invariant fails")
+    ap.add_argument("--assert-budgets", action="store_true", help="Exit non-zero if any budget or invariant fails")
     args = ap.parse_args()
     if args.runs < 1:
         raise SystemExit("--runs must be >= 1")
 
     pack_dir = discover_pack_dir(args.pack_dir)
-    report = {"pack_dir": str(pack_dir), "runs": args.runs, "budgets": P4_BUDGETS}
+    report = {"pack_dir": str(pack_dir), "runs": args.runs, "budgets": BUDGETS}
 
     if not args.web_only:
         report["native"] = run_native_bench(pack_dir, args.runs)

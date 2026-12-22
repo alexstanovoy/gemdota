@@ -190,7 +190,7 @@ fn record_mid_solo_replay(path: &Path) {
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
         } else if step == 1210 {
-            // Post-1200 keyframe Wave B2 event window (zero effect on ticks 60/300/1080):
+            // Post-1200 keyframe HUD event window (zero effect on ticks 60/300/1080):
             // real chat + Level 10 Axe + items + genuine combat kill for Kill Feed & Scoreboard captures.
             radiant.act(Input::Chat {
                 audience: Audience::All,
@@ -878,7 +878,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
     });
     let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    // Part 1 (P0-1 + P1-6): step real 60 Hz `Presenter::present()` calls across Axe's
+    // Part 1: step real 60 Hz `Presenter::present()` calls across Axe's
     // Berserker's Call cast under real playout lookahead lag.
     let mut clock = Clock::new(Manual::default());
     let base = clock.now().expect("base clock");
@@ -961,7 +961,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
         ),
     );
 
-    // Part 2 (P1-3): steady walking/idle playback must NOT rebuild the GPU animation program
+    // Part 2: steady walking/idle playback must NOT rebuild the GPU animation program
     // when animation footstep markers fire.
     let steady_bytes = fs::read(&fx.replay_path).expect("read steady replay");
     let mut steady_clock = Clock::new(Manual::default());
@@ -1086,7 +1086,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     // Find an exact mid-match tick boundary (fraction == 0, with next = Some(T + 1)
     // present in BOTH live and recorded timelines).
     let (live_capture_at, target_tick) =
-        super::wave_a4::find_exact_tick_boundary(live_presenter.client(), last_at)
+        super::frame_determinism::find_exact_tick_boundary(live_presenter.client(), last_at)
             .expect("live presenter reaches an exact tick boundary");
 
     let spec = CaptureSpec {
@@ -1121,7 +1121,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     let replay_bytes = fs::read(&replay_path).expect("read recorded drp");
     super::remove_if_exists(&replay_path);
     // Execute the recorded path at the EXACT SAME host capture timestamp `live_capture_at`
-    // so Live and Recorded share identical HUD `UiTime` (future-proof for B1 looping animations).
+    // so Live and Recorded share identical HUD `UiTime` (future-proof for looping animations).
     let rec_session = Match::recording(replay_bytes, base, spec.perspective.to_engine())
         .expect("open recorded Match");
     let mut rec_presenter = Presenter::new(rec_session, base, viewport);
@@ -1629,7 +1629,7 @@ fn hud_offscreen_blur_and_scene_panel() {
 }
 
 #[test]
-fn wave_b2_hud_widgets_and_transport_bar_captures() {
+fn hud_widgets_and_transport_bar_captures() {
     let native = native_harness();
     let fx = fixture(native);
     let _gpu = super::gpu_permit();
@@ -1641,10 +1641,10 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
         "hud_minimap_frustum_and_ping",
         "hud_transport_bar_scrub_and_perspective",
     ] {
-        let tc = cases::find_case(id).expect("Wave B2 testcase registered");
+        let tc = cases::find_case(id).expect("HUD capture case registered");
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
         let cap = assert_repeat_deterministic(native, &spec)
-            .expect("Wave B2 capture must be bitwise repeat-deterministic");
+            .expect("HUD capture must be bitwise repeat-deterministic");
         if let Some(out) = capture_out_dir() {
             save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
         }
@@ -1974,7 +1974,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
         }
     }
 
-    // 3. Multi-panel <DOTAScenePanel> dynamic atlas check (Opus B1 P1 #3):
+    // 3. Multi-panel <DOTAScenePanel> dynamic atlas check:
     // Two distinct <DOTAScenePanel> panels in one frame (one unit preview + one map backdrop)
     // must pack into disjoint atlas rects and composite distinct colors simultaneously!
     let (rgba_multi, multi_rects, multi_atlas) = render_ui_rgba(
@@ -2061,12 +2061,12 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
         "menu_settings_over_hud",
         "menu_hero_pick_and_draft",
     ] {
-        let tc = cases::find_case(id).expect("Wave B3 capture case registered");
+        let tc = cases::find_case(id).expect("menu capture case registered");
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
         let cap = assert_repeat_deterministic(native, &spec)
-            .expect("Wave B3 menu/settings/pick capture must be bitwise repeat-deterministic");
+            .expect("menu/settings/pick capture must be bitwise repeat-deterministic");
         eprintln!(
-            "B3_CAPTURE {id}: quads={} texts={} complex_clips={} clip_fallbacks={} blur_regions={} scene_panels={} clamped={}",
+            "MENU_CAPTURE {id}: quads={} texts={} complex_clips={} clip_fallbacks={} blur_regions={} scene_panels={} clamped={}",
             cap.ui.quad_count,
             cap.ui.text_count,
             cap.ui.complex_clips,
@@ -2079,7 +2079,7 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
         expect(
             errs,
             Expected::contract(
-                "Wave B3 Dashboard/Settings/HeroPick capture satisfies all structural invariants and clamped_frames == 0",
+                "Dashboard/Settings/HeroPick capture satisfies all structural invariants and clamped_frames == 0",
                 Vec::new(),
             ),
         );

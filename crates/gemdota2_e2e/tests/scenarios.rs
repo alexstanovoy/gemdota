@@ -17,8 +17,11 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod effects;
     mod feed;
+    mod frame_determinism;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod glyphs;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod gpu_scene;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_interactions;
     mod input;
@@ -29,13 +32,16 @@ mod scenarios {
     mod loader_barrier;
     mod local_demo;
     mod local_lobby;
+    mod match_hud;
     mod menu;
+    mod menu_lifecycle;
     mod network;
     mod pack_cache;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod panorama_hud;
     mod playout;
     mod pointer;
+    mod presentation_streams;
     mod queue;
     mod replay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -48,12 +54,6 @@ mod scenarios {
     mod shop;
     mod team;
     mod ui;
-    mod wave_a2;
-    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-    mod wave_a2_gpu;
-    mod wave_a4;
-    mod wave_b2;
-    mod wave_b3;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod world_parity;

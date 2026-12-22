@@ -108,11 +108,11 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
         panic!("missing model source");
     };
     let raw_bytes = install.read(&format!("{path}_c")).unwrap();
-    // Wave P4 Content Diet strips duplicate GPU mesh/editor blocks from cooked `SourceModel`
+    // The cooked `SourceModel` drops duplicate GPU mesh/editor blocks
     // while keeping rig/animation/morph blocks intact and valid for `Resource::parse` + `ModelRig`.
     assert!(
         source.bytes.len() < raw_bytes.len(),
-        "P4 SourceModel stripping must shrink cooked .vmdl_c ({} vs raw {})",
+        "SourceModel stripping must shrink cooked .vmdl_c ({} vs raw {})",
         source.bytes.len(),
         raw_bytes.len()
     );

@@ -533,7 +533,7 @@ impl Presenter {
         self.client.desired_shard_requests()
     }
 
-    /// Pending `(blocking, prefetch)` shard requests for prioritized host scheduling (P0-2).
+    /// Pending `(blocking, prefetch)` shard requests for prioritized host scheduling.
     #[must_use]
     pub fn desired_shard_requests_prioritized(&self) -> (Vec<Request>, Vec<Request>) {
         self.client.desired_shard_requests_prioritized()
@@ -597,7 +597,7 @@ impl Presenter {
             .map_or(0, |s| s.renderer.world_group_count())
     }
 
-    /// Install a `Match::recording` session parsed off the event thread (P1-3).
+    /// Install a `Match::recording` session parsed off the event thread.
     pub fn install_recording_session(&mut self, at: Instant, session: Match) {
         self.client.install_recording_session(at, session);
     }
@@ -1451,7 +1451,7 @@ impl Presenter {
 
         // Rebuild `GpuScene` ONLY when switching to a different pack graph; map switches,
         // retargets, and aborted uploads reclaim static world groups in place so `Renderer`,
-        // overlay pages, glyph atlas, and offscreen menu worlds stay resident (P0-3, P1-8).
+        // overlay pages, glyph atlas, and offscreen menu worlds stay resident.
         let current_pack_graph = self.client.session().app().pack().map(Pack::graph);
         let in_match = matches!(
             self.client.phase(),
@@ -1528,7 +1528,7 @@ impl Presenter {
                 scene.size = gpu_size;
             }
             // Reclaim stale/partial main world in place when switching maps, retargeting mid-upload,
-            // or cancelling a pending transition (P0-3, P1-8).
+            // or cancelling a pending transition.
             let admitted_mismatch = scene.world_admitted
                 && target_match_world.is_some()
                 && scene.admitted_world_link != target_match_world;
@@ -1627,7 +1627,7 @@ impl Presenter {
                 }
             }
         } else if in_match {
-            // Live server-driven / replay GPU readiness gate (P0-2, N2): hold previous surface
+            // Live server-driven / replay GPU readiness gate: hold previous surface
             // until a world frame exists, all blocking match shards are resolved, and world +
             // overlays + hydrated actors are GPU-resident.
             let scene = self.scene.as_ref().expect("scene built above");
@@ -2149,7 +2149,7 @@ impl Presenter {
                 .retire_finished_effects(&ready.dispatch_outcome.finished);
         }
         // Release GPU/rig bulk CPU arenas strictly AFTER build_draw_frame, overlay uploads,
-        // offscreen admission, and rendering have completed (Wave P4), keeping deferred
+        // offscreen admission, and rendering have completed, keeping deferred
         // UnitsNeutrals / UnitsExtras buckets intact until their rigs spawn.
         let in_match = matches!(
             self.client.phase(),
@@ -2837,8 +2837,7 @@ impl GpuScene {
     }
 
     /// Release all resident and partially-uploaded main-world static groups and environment
-    /// textures in place without destroying `Renderer`, overlay pages, or offscreen menu worlds
-    /// (P0-3, P1-6, P1-8).
+    /// textures in place without destroying `Renderer`, overlay pages, or offscreen menu worlds.
     fn release_main_world(&mut self) -> Result<bool, PresentError> {
         let mut groups = std::mem::take(&mut self.admitted_world_groups);
         if let Some(cursor) = self.world_upload_cursor.take() {
@@ -2861,7 +2860,7 @@ impl GpuScene {
         Ok(had_any)
     }
 
-    /// Enable primary overlay and world-bar underlay surfaces once mounted (T3).
+    /// Enable primary overlay and world-bar underlay surfaces once mounted.
     fn ensure_overlay_surfaces(&mut self, client: &Client) -> Result<bool, PresentError> {
         let mut enabled = false;
         if client.has_overlay() && !self.has_overlay {
@@ -2903,7 +2902,7 @@ impl GpuScene {
         Ok(enabled)
     }
 
-    /// Single unified world-admission path shared by one-shot and chunked transitions (T2, P1-6).
+    /// Single unified world-admission path shared by one-shot and chunked transitions.
     /// Returns `(world_done, mutated_3d)`.
     fn admit_target_world(
         &mut self,
@@ -3124,7 +3123,7 @@ impl GpuScene {
         }
 
         // 4. Admit the main map world once in a match (or for descriptorless packs) via the single
-        //    unified `admit_target_world` helper (T2).
+        //    unified `admit_target_world` helper.
         let active_match_phase = matches!(
             client.phase(),
             Phase::Starting | Phase::Playing | Phase::Ended(_)

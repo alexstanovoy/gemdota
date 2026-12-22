@@ -158,7 +158,7 @@ impl Client {
         Ok(())
     }
 
-    /// Abort any in-flight local-match transition and surface a visible menu error (P1-1).
+    /// Abort any in-flight local-match transition and surface a visible menu error.
     pub fn abort_pending_transition(&mut self, reason: impl Into<String>) {
         if self.pending_transition.take().is_some() {
             let msg = format!("Asset load error: {}", reason.into());
@@ -424,19 +424,19 @@ impl Client {
         self.screen_ready().is_ready()
     }
 
-    /// Permanent boot/hydration error surfaced when cold boot terminates without Dashboard (P0-1).
+    /// Permanent boot/hydration error surfaced when cold boot terminates without Dashboard.
     #[must_use]
     pub fn boot_error(&self) -> Option<&str> {
         self.boot_error.as_deref()
     }
 
-    /// Last shard/transition load error surfaced by an aborted transition (P1-1).
+    /// Last shard/transition load error surfaced by an aborted transition.
     #[must_use]
     pub fn last_load_error(&self) -> Option<&str> {
         self.last_load_error.as_deref()
     }
 
-    /// Count of runtime match units whose templates were not in the pre-computed match plan (P1-5).
+    /// Count of runtime match units whose templates were not in the pre-computed match plan.
     #[must_use]
     pub fn unplanned_reactive_templates(&self) -> u64 {
         self.unplanned_reactive_templates
@@ -469,19 +469,19 @@ impl Client {
     }
 
     /// Inform `Client` whether a server-driven live match's GPU world & initial overlays are ready
-    /// so `build_draw_frame` holds the previous live screen until ready (P0-2).
+    /// so `build_draw_frame` holds the previous live screen until ready.
     pub fn set_live_match_gpu_ready(&mut self, ready: bool) {
         self.live_match_gpu_ready = ready;
     }
 
-    /// Whether all blocking shards for a server-driven live match have resolved (P0-2).
+    /// Whether all blocking shards for a server-driven live match have resolved.
     #[must_use]
     pub fn live_match_shards_ready(&self) -> bool {
         self.desired_shard_requests().is_empty()
     }
 
     /// Hydrate CPU `ActorRig`s for observed/requested units in a live server-driven match BEFORE
-    /// `sync_residency` admits models to GPU (P0-2). Returns `true` when every observed/requested
+    /// `sync_residency` admits models to GPU. Returns `true` when every observed/requested
     /// template whose appearance is resident has a hydrated rig.
     pub fn prewarm_live_match_rigs(&mut self, max_rigs: usize) -> bool {
         let app = self.session.app();

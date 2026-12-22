@@ -1,4 +1,4 @@
-//! Wave P2 RED -> GREEN reproduction & verification suite:
+//! Shard loading, transitions and GPU memory across screens:
 //! 1. Hard transition barrier (zero pop-in / zero premature simulation on launch_demo & launch_practice)
 //! 2. Zero synchronous PopupSettingsReborn mount on arbitrary Dashboard click & zero Menu <-> Match teardown
 //! 3. Stop-gap request hygiene (0 combat SourceSound in Menu, Dashboard-only scene_worlds, lazy vgui fallback fonts,
@@ -451,7 +451,7 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
     let total_pack_ability_particles = match_desc.ability_particles.len();
     let demo_compiled_ability_particles = client.mount_stats().particle_defs;
     eprintln!(
-        "P2_METRICS menu_shards={}/{} menu_sound_shards={} unused_scenes_ready={:?} dashboard_scenes_ready={} menu_fonts={}/{} demo_ability_fx={}/{} (sf_pack={}) selection_fx={}",
+        "REQUEST_HYGIENE menu_shards={}/{} menu_sound_shards={} unused_scenes_ready={:?} dashboard_scenes_ready={} menu_fonts={}/{} demo_ability_fx={}/{} (sf_pack={}) selection_fx={}",
         menu_requested_ordinals.len(),
         pack.requests(epoch).len(),
         menu_sound_shards,
@@ -517,7 +517,7 @@ fn cold_boot_with_rejected_dashboard_shard_surfaces_error_not_hang() {
     // Load all remaining desired shards cleanly.
     pump_client_needed(&mut client, &cache, &pack, at(2_000_000));
 
-    // P0-1 + N3: Boot MUST NOT hang forever in ScreenReadiness::Loading when the Dashboard shard was
+    // Boot MUST NOT hang forever in ScreenReadiness::Loading when the Dashboard shard was
     // permanently rejected — once desired_shard_requests() drains, screen_ready() must reach Ready
     // and surface an explicit boot_error() with a neutral (non-"Disconnected:") prefix.
     let pending_after = client.desired_shard_requests().len();
@@ -664,7 +664,7 @@ fn retarget_mid_world_upload_releases_partial_world() {
         .map(|d| (d.shadow, d.index_count, d.visible.len()))
         .collect();
 
-    // P0-3 + P1-8 + N1: Partial Practice world MUST be released (zero stale geometry, vertex,
+    // Partial Practice world MUST be released (zero stale geometry, vertex,
     // index, or slot-hole leak into Demo; exact same world_group_count, world vertex/index bytes,
     // non-actor vertex bytes, non-actor slot count, visible draws, depth, and pixels as fresh
     // Demo) with 0 rebuilds!
@@ -790,7 +790,7 @@ fn server_driven_hero_pick_and_match_entry_never_present_blank_or_partial() {
                 if presenter.active_ui().is_none() {
                     unready_match_frames += 1;
                 }
-                // P2-1: Clicks and ability keys while holding Hero Pick / Dashboard in Phase::Playing
+                // Clicks and ability keys while holding Hero Pick / Dashboard in Phase::Playing
                 // MUST NOT issue hidden match orders!
                 presenter
                     .send_all(|_| Ok::<_, std::io::Error>(()))
@@ -913,7 +913,7 @@ fn rejected_blocking_shard_aborts_transition_with_visible_error() {
         .present(at(64_000_000), &view)
         .expect("present after rejected blocking shard");
 
-    // P1-1 + N3 + P2 #6: Rejected Blocking shard MUST abort transition cleanly back to Idle /
+    // Rejected Blocking shard MUST abort transition cleanly back to Idle /
     // Phase::Offline with a visible neutral menu error (NOT "Disconnected:") and set recoverable
     // `last_load_error()` while keeping fatal `boot_error()` None so Web hides `#notice`.
     let status = presenter.client().menu_status_message();
@@ -1087,7 +1087,7 @@ fn idle_menu_premounts_settings_hidden_and_settings_click_never_commits_waiting_
     let settings_pending_images = presenter.settings_pending_images();
 
     // Start a Demo transition, load shards, and open Settings while Waiting -> MUST NOT commit
-    // Demo inside open_settings (P1-8)!
+    // Demo inside open_settings!
     presenter
         .launch_demo(at(t_ns), HeroId::SHADOW_FIEND)
         .expect("launch demo");
@@ -1205,7 +1205,7 @@ fn demo_practice_map_cycle_reclaims_world_geometry_with_zero_growth() {
     let practice2_resident = presenter.gpu_resident_bytes();
     let practice2_groups = presenter.world_group_count();
 
-    // N1: Even while Dashboard scene worlds stay resident, cycling Demo <-> Practice MUST NOT
+    // Even while Dashboard scene worlds stay resident, cycling Demo <-> Practice MUST NOT
     // leak arena vertices, indices, slots, or resident_bytes across cycles (0 rebuilds).
     expect(
         (
@@ -1240,7 +1240,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
 
     // Record a real short server match into a `.drp` byte buffer.
     let replay_path = std::env::temp_dir().join(format!(
-        "gemdota2_p2_menu_to_replay_{}.drp",
+        "gemdota2_menu_to_replay_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&replay_path);
@@ -1418,7 +1418,7 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
     let back_to_dashboard_ok =
         from_menu.active_ui().is_some() && !from_menu.is_presenting_match_hud();
 
-    // N2: Same-pack Menu -> Replay MUST preserve overlay pages (section-digest + pixel-identical icons/portraits),
+    // Same-pack Menu -> Replay MUST preserve overlay pages (section-digest + pixel-identical icons/portraits),
     // hold Dashboard until replay ready, incur 0 GpuScene rebuilds, and return cleanly to Dashboard.
     expect(
         (
@@ -1529,7 +1529,7 @@ fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
     let committed_with_atlas_refresh = presenter.phase() == Phase::Playing
         && presenter.client().overlay_atlas_generation() > atlas_gen_before;
 
-    // R3-1: In-place minimap swap during Waiting MUST NOT clear the live Dashboard's glyph atlas;
+    // In-place minimap swap during Waiting MUST NOT clear the live Dashboard's glyph atlas;
     // Dashboard text and solid panels must remain pixel-exact while Practice streams/uploads, and
     // committing Practice must cleanly bump the atlas generation on the HUD switch.
     expect(
@@ -1720,7 +1720,7 @@ fn make_synthetic_multi_screen_pack() -> (
 }
 
 #[test]
-fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_without_commit() {
+fn transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_without_commit() {
     use gemdota2_assets::{AssetState, BucketId, JobOutcome, Loader};
 
     let (pack, encoded, sf_snd) = make_synthetic_multi_screen_pack();
@@ -1826,7 +1826,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
             surfaced_reject_error,
         ),
         Expected::contract(
-            "P0-2 transient prefetch failure re-queues and recovers when promoted to Blocking, while permanent reject aborts transition with an error",
+            "transient prefetch failure re-queues and recovers when promoted to Blocking, while permanent reject aborts transition with an error",
             (
                 usize::from(gemdota2_assets::MAX_TRANSIENT_RETRIES) + 1,
                 true,
@@ -1842,7 +1842,7 @@ fn p0_2_transient_prefetch_failure_recovers_on_blocking_and_reject_aborts_withou
 }
 
 #[test]
-fn n_p0_1_cold_boot_rejected_menu_bucket_surfaces_boot_error_not_hang() {
+fn cold_boot_rejected_menu_bucket_surfaces_boot_error_not_hang() {
     use gemdota2_assets::BucketId;
 
     let (pack, encoded, _) = make_synthetic_multi_screen_pack();
@@ -1868,14 +1868,14 @@ fn n_p0_1_cold_boot_rejected_menu_bucket_surfaces_boot_error_not_hang() {
             client.desired_shard_requests().is_empty(),
         ),
         Expected::contract(
-            "N-P0-1 permanently rejected Menu bucket on cold boot surfaces boot_error and reaches terminal Ready without hanging",
+            "permanently rejected Menu bucket on cold boot surfaces boot_error and reaches terminal Ready without hanging",
             (true, ScreenReadiness::Ready, true),
         ),
     );
 }
 
 #[test]
-fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_backoff() {
+fn cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_backoff() {
     use gemdota2_assets::{BLOCKING_RETRY_BASE_NS, BucketId, CompleteOutcome, JobOutcome, Loader};
 
     let (pack, encoded, _) = make_synthetic_multi_screen_pack();
@@ -1955,7 +1955,7 @@ fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_back
             client.last_load_error().is_none(),
         ),
         Expected::contract(
-            "N-P0-1 exhausted cold-boot transient failure surfaces boot_error without hanging, then recovers cleanly after host-time backoff while staying blocking",
+            "exhausted cold-boot transient failure surfaces boot_error without hanging, then recovers cleanly after host-time backoff while staying blocking",
             (
                 true,
                 true,
@@ -1972,7 +1972,7 @@ fn n_p0_1_cold_boot_transient_exhaustion_surfaces_error_then_recovers_after_back
 }
 
 #[test]
-fn r3_1_prefetch_pack_ready_never_wipes_permanent_hydration_boot_error_or_abort_error() {
+fn prefetch_pack_ready_never_wipes_permanent_hydration_boot_error_or_abort_error() {
     use gemdota2_assets::BucketId;
 
     let (pack, encoded, _) = make_synthetic_multi_screen_pack();
@@ -2033,14 +2033,14 @@ fn r3_1_prefetch_pack_ready_never_wipes_permanent_hydration_boot_error_or_abort_
             abort_error_preserved,
         ),
         Expected::contract(
-            "R3-1 unrelated prefetch on_pack_ready never wipes permanent PanoramaShared hydration boot_error or match-launch-aborted last_load_error",
+            "unrelated prefetch on_pack_ready never wipes permanent PanoramaShared hydration boot_error or match-launch-aborted last_load_error",
             (true, true, true, true, true, true),
         ),
     );
 }
 
 #[test]
-fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error() {
+fn post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error() {
     use gemdota2_assets::BucketRole;
 
     let native = super::deterministic_capture::native_harness();
@@ -2090,7 +2090,7 @@ fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error(
         .expect("reject settings bucket");
     // Load any remaining healthy Settings dependencies (e.g. hud_icons) while the rejected
     // Settings bucket stays missing; this also verifies on_pack_ready for healthy siblings
-    // never wipes last_load_error while settings_req remains failed (R3-1 + R3-2).
+    // never wipes last_load_error while settings_req remains failed.
     pump_client_needed(&mut client, &cache, &pack, at(3_500_000));
     client.hydrate_pack(at(4_000_000));
 
@@ -2103,7 +2103,7 @@ fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error(
             client.screen_ready(),
         ),
         Expected::contract(
-            "R3-2 post-boot Settings bucket rejection keeps boot_error=None and ScreenReadiness::Ready while surfacing non-blocking last_load_error",
+            "post-boot Settings bucket rejection keeps boot_error=None and ScreenReadiness::Ready while surfacing non-blocking last_load_error",
             (true, true, true, true, ScreenReadiness::Ready),
         ),
     );
@@ -2157,7 +2157,7 @@ fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_v
 }
 
 #[test]
-fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
+fn release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
     use gemdota2_assets::{BucketRole, JobOutcome, Loader};
 
     let native = super::deterministic_capture::native_harness();
@@ -2320,7 +2320,7 @@ fn p4_release_blobs_and_lru_eviction_cycle_stays_bounded_with_clean_reentry() {
 }
 
 #[test]
-fn p4_tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
+fn tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
     use gemdota2_assets::BucketRole;
 
     let native = super::deterministic_capture::native_harness();
@@ -2407,7 +2407,7 @@ fn web_end_user_release_blobs_and_lru_multi_transition_cycle() {
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
     let _web = super::web_permit();
     let report = gemdota2_testkit::capture::run_end_user_web_lifecycle_check(pack_dir)
-        .expect("run real headless Chromium WebGPU P4 lifecycle check");
+        .expect("run real headless Chromium WebGPU lifecycle check");
 
     let demo1_dropped = report.demo1_peak_resident_bytes > 0
         && report.demo1_steady_resident_bytes * 2 < report.demo1_peak_resident_bytes;
@@ -2445,7 +2445,7 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
     static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
         let path =
-            std::env::temp_dir().join(format!("gemdota2_p4_late_spawn_{}.drp", std::process::id()));
+            std::env::temp_dir().join(format!("gemdota2_late_spawn_{}.drp", std::process::id()));
         super::remove_if_exists(&path);
         {
             let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
@@ -2500,7 +2500,7 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
 }
 
 #[test]
-fn p4_late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
+fn late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
     use dotaoss_proto::UnitTemplateId;
     use gemdota2_assets::{JobOutcome, Loader};
     use gemdota2_engine::api::Perspective;
@@ -2698,7 +2698,7 @@ fn web_end_user_late_spawn_summons_and_neutrals_after_blob_release() {
     let (drp_bytes, pack_dir) = late_spawn_summons_and_neutrals_replay_and_pack(native);
     let _web = super::web_permit();
     let report = gemdota2_testkit::capture::run_end_user_web_late_spawn_check(pack_dir, drp_bytes)
-        .expect("run headless Chromium WebGPU late-spawn P0-1 check");
+        .expect("run headless Chromium WebGPU late-spawn check");
 
     let dropped_cpu_ram = report.peak_resident_bytes > 0
         && report.steady_resident_bytes * 2 < report.peak_resident_bytes;
@@ -2732,7 +2732,7 @@ fn shared_cubemap_summons_replay_and_pack(
     static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
         let path = std::env::temp_dir().join(format!(
-            "gemdota2_p4_shared_cube_summons_{}.drp",
+            "gemdota2_shared_cube_summons_{}.drp",
             std::process::id()
         ));
         super::remove_if_exists(&path);
@@ -2813,7 +2813,7 @@ fn shared_cubemap_summons_replay_and_pack(
 }
 
 #[test]
-fn p4_shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
+fn shared_cubemap_late_spawn_after_blob_release_renders_cleanly() {
     use dotaoss_proto::UnitTemplateId;
     use gemdota2_assets::{JobOutcome, Loader};
     use gemdota2_engine::api::Perspective;
@@ -2961,7 +2961,7 @@ fn sequential_frog_tiers_replay_and_pack(
     static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
         let path = std::env::temp_dir().join(format!(
-            "gemdota2_p4_frog_tiers_cube_{}.drp",
+            "gemdota2_frog_tiers_cube_{}.drp",
             std::process::id()
         ));
         super::remove_if_exists(&path);
@@ -3032,7 +3032,7 @@ fn sequential_frog_tiers_replay_and_pack(
 }
 
 #[test]
-fn p4_sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
+fn sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
     use dotaoss_proto::UnitTemplateId;
     use gemdota2_assets::{JobOutcome, Loader};
     use gemdota2_engine::api::Perspective;

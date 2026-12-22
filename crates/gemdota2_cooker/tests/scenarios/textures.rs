@@ -142,7 +142,7 @@ fn collapsed_textures_match_decoded_source_mip0_within_class_threshold() {
     let install = super::install();
 
     // Scan real Build-7029 `.vtex_c` files across Interface, Hero, and World classes and verify
-    // EVERY texture that P4 collapses to a single solid block against its decoded source mip 0.
+    // EVERY texture that the cooker collapses to a single solid block against its decoded source mip 0.
     let mut checked_collapsed = 0usize;
     let mut checked_interface = 0usize;
     let mut checked_hero = 0usize;
@@ -215,7 +215,7 @@ fn collapsed_textures_match_decoded_source_mip0_within_class_threshold() {
             continue;
         }
 
-        // 1. Validate P2-6 display extent bound (`<= 4096`).
+        // 1. Validate the display extent bound (`<= 4096`).
         let disp = cooked.display();
         max_collapsed_display = max_collapsed_display.max(disp[0]).max(disp[1]);
         assert!(

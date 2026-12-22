@@ -849,7 +849,7 @@ impl PanoramaClosure {
             }
             for image in &css.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
-                    // P2-9: Preserve stylesheet reachability mask verbatim; never demote images
+                    // Preserve stylesheet reachability mask verbatim; never demote images
                     // referenced by active HUD/Dashboard/Core stylesheets into `ROOT_EXTRAS`.
                     image_origins
                         .entry(norm.clone())

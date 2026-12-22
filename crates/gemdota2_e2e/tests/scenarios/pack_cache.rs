@@ -17,7 +17,7 @@ use gemdota2_engine::api::Instant;
 use gemdota2_present::{PresentError, Presenter};
 
 /// Test-only helper pulling shards currently requested by `Client::desired_shard_requests`
-/// across dependency waves (T14: shared across `loader_barrier`, `local_demo`, `rts_playability`,
+/// across dependency waves (shared across `loader_barrier`, `local_demo`, `rts_playability`,
 /// and `feed_needed_shards`).
 pub(super) fn pump_client_needed(
     client: &mut Client,

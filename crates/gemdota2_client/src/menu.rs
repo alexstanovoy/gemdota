@@ -679,7 +679,7 @@ impl MenuStage {
     }
 
     /// Surface a non-network host or asset error (boot failure, Blocking shard abort, local
-    /// recording error) with a neutral prefix instead of `"Disconnected:"` (N3).
+    /// recording error) with a neutral prefix instead of `"Disconnected:"`.
     pub fn report_host_error(&mut self, reason: impl Into<String>) {
         self.searching = None;
         let text = reason.into();
@@ -2503,7 +2503,7 @@ impl MenuStage {
 
     /// Bind and refresh the explicit menu surface (`Settings`, `Selection`, or `Dashboard`)
     /// so held transitions can keep presenting the previous ready surface even after `phase`
-    /// has moved on (P0-2).
+    /// has moved on.
     pub fn bind_surface_for_frame(
         &mut self,
         which: MenuSurfaceKind,

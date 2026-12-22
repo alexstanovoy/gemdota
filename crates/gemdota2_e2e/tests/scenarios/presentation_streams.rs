@@ -1,4 +1,4 @@
-//! Wave A2 regression tests:
+//! Streams derived from a match feed:
 //! - Audio perspective re-projection across Radiant/Dire/Spectator and live Dire seated player.
 //! - Multi-block 60 Hz audio pumping draining only consumed commands without `LateOrUnordered`.
 //! - Bounded `EffectStream` lifecycle via `retire_before`.
@@ -24,8 +24,10 @@ fn at(nanos: u64) -> Instant {
 }
 
 fn record_cast_replay(tag: &str) -> (Vec<u8>, u32) {
-    let path =
-        std::env::temp_dir().join(format!("gemdota2_wave_a2_{tag}_{}.drp", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "gemdota2_presentation_streams_{tag}_{}.drp",
+        std::process::id()
+    ));
     super::remove_if_exists(&path);
     let cast_tick;
     {
@@ -394,10 +396,7 @@ fn identical_hud_digest_live_vs_recording() {
             .unwrap()
     }
 
-    let path = std::env::temp_dir().join(format!(
-        "gemdota2_wave_a2_hud_parity_{}.drp",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("gemdota2_hud_parity_{}.drp", std::process::id()));
     super::remove_if_exists(&path);
 
     let target_tick;

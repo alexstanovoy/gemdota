@@ -1,5 +1,5 @@
-//! Wave B3 E2E tests: live Menu -> Lobby -> Selecting -> Starting -> Playing -> Ended
-//! lifecycle over W3 40B BUILD_ID wire handshake, Dashboard/Settings/VSync/Audio/Camera/Hotkeys,
+//! Menu E2E tests: live Menu -> Lobby -> Selecting -> Starting -> Playing -> Ended
+//! lifecycle over the 40-byte BUILD_ID wire handshake, Dashboard/Settings/VSync/Audio/Camera/Hotkeys,
 //! and Captains Mode draft transitions.
 use dotaoss_proto::{
     AbilitySlot, CaptainsModePhase, CaptainsModeState, Fixed, HeroId, LobbySlot, PickPhase, Role,
@@ -120,7 +120,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
         Expected::contract("starts offline in Main Menu phase", Phase::Offline),
     );
 
-    // Connect over REAL TCP RawWire using dotaoss W3 40B BUILD_ID preamble handshake.
+    // Connect over REAL TCP RawWire using the dotaoss 40-byte BUILD_ID preamble handshake.
     let mut left_link = server.connect_wire();
     clock.port_mut().nanos += 1_000_000;
     left_client
@@ -134,7 +134,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
         .expect("queue Connect");
     left_client
         .send_all(|msg| left_link.send(msg))
-        .expect("send Connect over W3 wire");
+        .expect("send Connect over the wire");
 
     let mut saw_lobby = false;
     let mut saw_selecting = false;
@@ -154,7 +154,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
             true
         };
 
-    // 2. Reach Lobby phase with seat 0 assigned and W3 server-minted Welcome.rejoin captured.
+    // 2. Reach Lobby phase with seat 0 assigned and server-minted Welcome.rejoin captured.
     for _ in 0..32 {
         if left_client.phase() == Phase::Lobby {
             saw_lobby = true;
@@ -979,10 +979,8 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     good_head[8..40].copy_from_slice(&gemdota2_feed::WIRE_BUILD_ID);
     let mut wrong_head = good_head;
     wrong_head[8] ^= 0xFF;
-    let tmp_bad = std::env::temp_dir().join(format!(
-        "gemdota2_wave_b3_bad_preamble_{}.drp",
-        std::process::id()
-    ));
+    let tmp_bad =
+        std::env::temp_dir().join(format!("gemdota2_bad_preamble_{}.drp", std::process::id()));
     std::fs::write(&tmp_bad, wrong_head).expect("write temp mismatch recording");
     let replay_err = gemdota2_cooker::inspect_replay(&tmp_bad)
         .expect_err("wrong BUILD_ID replay must fail inspect_replay");

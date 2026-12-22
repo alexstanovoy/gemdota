@@ -26,7 +26,7 @@ use std::{
 
 const MAX_SCANNED_RECORDINGS: usize = 64;
 const MAX_RECORDING_BYTES: u64 = 256 << 20;
-/// Default byte ceiling for `NativePackLoader`'s in-memory decoded bucket LRU cache (P1-7).
+/// Default byte ceiling for `NativePackLoader`'s in-memory decoded bucket LRU cache.
 pub const DEFAULT_DECODED_CACHE_BYTES: u64 = 256 << 20;
 
 type ShardLoadFn = Arc<dyn Fn(&Pack, Request) -> Result<Completion, AssetError> + Send + Sync>;
@@ -44,7 +44,7 @@ struct CompletedJob {
 }
 
 /// Byte-bounded LRU cache of decoded `Completion`s so cycling 128 heroes in Demo never grows
-/// host memory unboundedly (P1-7).
+/// host memory unboundedly.
 struct DecodedLru {
     entries: BTreeMap<usize, (u64, Completion)>,
     resident_bytes: u64,
@@ -212,7 +212,7 @@ pub fn read_recording_sync(
 }
 
 /// Scan local `.drp` recordings on a background thread so `WindowHost` never runs `read_dir`
-/// or `File::open` on the event thread (P2-4).
+/// or `File::open` on the event thread.
 #[must_use]
 pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRecording>> {
     let (tx, rx) = mpsc::channel();
@@ -243,7 +243,7 @@ pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRe
 }
 
 /// Read and parse a `.drp` recording on a background thread so `WindowHost` stays responsive
-/// at 60 FPS while opening replays from the Menu (P1-3).
+/// at 60 FPS while opening replays from the Menu.
 #[must_use]
 pub fn spawn_recording_load(
     path: String,
@@ -275,7 +275,7 @@ pub fn spawn_recording_load(
 
 /// Synchronously verify that `dir` exists and has an ABI-compatible Pack v13 `current.json`
 /// before entering the native event loop so invalid `--pack` arguments fail loudly with a
-/// non-zero exit code (R3-3). Full manifest/tier open still runs off-thread once the GPU
+/// non-zero exit code. Full manifest/tier open still runs off-thread once the GPU
 /// adapter's compression features are known (`spawn_pack_open`, G44).
 pub fn preflight_pack_dir(dir: &Path) -> io::Result<()> {
     let index_path = dir.join("current.json");
@@ -296,7 +296,7 @@ pub fn preflight_pack_dir(dir: &Path) -> io::Result<()> {
 
 /// Open a Pack v13 store and spawn its worker pool on a background thread once the GPU
 /// adapter's texture compression tier is known, keeping `WindowHost` free of synchronous
-/// filesystem I/O (G44, P2-7).
+/// filesystem I/O (G44).
 #[must_use]
 pub fn spawn_pack_open(
     dir: String,
@@ -349,7 +349,7 @@ impl NativePackLoader {
     }
 
     /// Open a Pack v13 CAS store strictly selecting the texture tier compatible with the GPU
-    /// adapter's advertised compression formats (`Bc` -> `Astc` -> `Etc2`, P2-7: no silent BC fallback).
+    /// adapter's advertised compression formats (`Bc` -> `Astc` -> `Etc2`, never a silent BC fallback).
     pub fn open_for_compression(
         dir: impl Into<PathBuf>,
         compression: Compression,
@@ -412,7 +412,7 @@ impl NativePackLoader {
                                 Err(_) => break,
                             }
                         };
-                        // P2-1: Skip cancelled/preempted jobs before sleeping or doing disk/CPU work.
+                        // Skip cancelled/preempted jobs before sleeping or doing disk/CPU work.
                         if cancel_set.lock().is_ok_and(|mut c| c.remove(&work.id)) {
                             continue;
                         }
@@ -502,8 +502,8 @@ impl NativePackLoader {
     }
 
     /// Bind this worker pool's scheduler to a fresh `Epoch`, preserving monotonic `JobId`s
-    /// across rebinds (P1-2) and rebinding all LRU-resident decoded completions in memory with
-    /// zero disk I/O (P1-3, P1-7).
+    /// across rebinds and rebinding all LRU-resident decoded completions in memory with
+    /// zero disk I/O.
     pub fn rebind_epoch(&mut self, epoch: Epoch) -> Vec<Completion> {
         let mut next = self.make_fresh_loader(epoch);
         let reqs: Vec<Request> = self.pack.requests(epoch).collect();
@@ -515,7 +515,7 @@ impl NativePackLoader {
     fn make_fresh_loader(&mut self, epoch: Epoch) -> Loader {
         if let Some(prev) = &self.loader {
             self.next_job_id = self.next_job_id.max(prev.next_job_id());
-            // P2-e: Cancel the previous epoch's in-flight jobs so stale disk/decode work
+            // Cancel the previous epoch's in-flight jobs so stale disk/decode work
             // never starves the new epoch's blocking buckets.
             self.record_cancelled(prev.in_flight_job_ids());
         }
@@ -557,13 +557,13 @@ impl NativePackLoader {
     }
 
     /// Reconcile the scheduler's wanted sets at host monotonic time `now_ns`, cancelling
-    /// abandoned queued/in-flight requests and advancing host-time backoff retries (N-P0-1, P2-1).
+    /// abandoned queued/in-flight requests and advancing host-time backoff retries.
     pub fn sync_wants(&mut self, now_ns: u64, blocking: &[Request], prefetch: &[Request]) {
         self.last_now_ns = self.last_now_ns.max(now_ns);
         if let Some(first) = blocking.first().or_else(|| prefetch.first()) {
             let epoch = first.epoch();
             if self.loader.as_ref().is_none_or(|l| l.epoch() != epoch) {
-                // P2-2: Automatic epoch sync never marks LRU buckets Ready while dropping completions!
+                // Automatic epoch sync never marks LRU buckets Ready while dropping completions!
                 self.loader = Some(self.make_fresh_loader(epoch));
             }
         }
@@ -593,7 +593,7 @@ impl NativePackLoader {
     }
 
     /// Block for at most `timeout` waiting for the next worker completion during cold boot so
-    /// native hosts never busy-spin at 100% CPU while shards stream off-thread (P2-3).
+    /// native hosts never busy-spin at 100% CPU while shards stream off-thread.
     pub fn wait_timeout(&mut self, timeout: Duration) {
         if !self.pending_done.is_empty() || !self.has_in_flight() {
             return;
@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn open_missing_directory_returns_specific_error() {
-        let missing = std::env::temp_dir().join("gemdota2_nonexistent_pack_dir_p2_test");
+        let missing = std::env::temp_dir().join("gemdota2_nonexistent_pack_dir_test");
         let err = NativePackLoader::open(&missing)
             .err()
             .expect("missing pack directory must fail");
@@ -860,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn p1_7_decoded_cache_evicts_lru_entries_when_exceeding_byte_budget() {
+    fn decoded_cache_evicts_lru_entries_when_exceeding_byte_budget() {
         let (pack, shards) = make_test_pack(6);
         let shards = Arc::new(shards);
         let load_fn = Arc::new(move |p: &Pack, req: Request| p.decode(req, &shards[req.ordinal()]));
@@ -898,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn p2_1_and_p2_2_sync_wants_reloads_on_auto_epoch_and_cancels_queued_worker_jobs() {
+    fn sync_wants_reloads_on_auto_epoch_and_cancels_queued_worker_jobs() {
         let (pack, shards) = make_test_pack(4);
         let shards = Arc::new(shards);
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
@@ -928,7 +928,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(2));
         }
-        // Cancel [1] before worker finishes [0]; worker must skip [1] completely (P2-1).
+        // Cancel [1] before worker finishes [0]; worker must skip [1] completely.
         pool.sync_wants(1_000_000, &[reqs1[0]], &[]);
         {
             let (m, cv) = &*gate;
@@ -946,10 +946,10 @@ mod tests {
         assert_eq!(got, vec![0]);
         assert!(
             !started_ords.lock().unwrap().contains(&1),
-            "P2-1: cancelled queued bucket 1 should not run worker_load"
+            "cancelled queued bucket 1 should not run worker_load"
         );
 
-        // P2-2: Calling sync_wants directly on a new epoch WITHOUT explicit rebind_epoch must
+        // Calling sync_wants directly on a new epoch WITHOUT explicit rebind_epoch must
         // NOT mark LRU-cached bucket 0 Ready while dropping its completion!
         let epoch2 = Epoch::new(2);
         let reqs2: Vec<Request> = pack.requests(epoch2).collect();
@@ -966,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn p2_e_rebind_epoch_cancels_previous_epoch_inflight_jobs_and_prunes_cancel_set() {
+    fn rebind_epoch_cancels_previous_epoch_inflight_jobs_and_prunes_cancel_set() {
         let (pack, shards) = make_test_pack(4);
         let shards = Arc::new(shards);
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
@@ -1019,11 +1019,11 @@ mod tests {
         assert_eq!(got, vec![2]);
         assert!(
             !started.lock().unwrap().contains(&(1, 1)),
-            "P2-e: stale epoch 1 queued job 1 must be cancelled on epoch switch instead of starving epoch 2"
+            "stale epoch 1 queued job 1 must be cancelled on epoch switch instead of starving epoch 2"
         );
         assert!(
             pool.cancelled.lock().unwrap().is_empty(),
-            "P2-e: cancelled IDs must be pruned once workers skip/complete them"
+            "cancelled IDs must be pruned once workers skip/complete them"
         );
     }
 }

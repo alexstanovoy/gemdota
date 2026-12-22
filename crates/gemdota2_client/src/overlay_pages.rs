@@ -3,7 +3,7 @@
 //!
 //! Slot layout:
 //! - `0`: mutable glyph atlas (`OverlayPageId::ATLAS`)
-//! - `1..OVERLAY_STATIC_PAGE_BASE`: reserved dynamic offscreen slots (B1 blur / `<DOTAScenePanel>`)
+//! - `1..OVERLAY_STATIC_PAGE_BASE`: reserved dynamic offscreen slots (blur / `<DOTAScenePanel>`)
 //! - `OVERLAY_STATIC_PAGE_BASE..`: append-only pack textures and owned pages (never renumbered)
 use gemdota2_assets::{AssetState, Assets, Link, Pack, Texture, texture::Packing};
 use gemdota2_draw::{

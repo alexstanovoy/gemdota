@@ -402,7 +402,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         "expected all 128/128 heroes with bound ability particles, missing: {heroes_without_particles:?}"
     );
 
-    // Regression pins from P1-1: verify exact non-hero-word matching, exact > children ranking,
+    // Regression pins: verify exact non-hero-word matching, exact > children ranking,
     // and neutral_fx isolation.
     let cm_frostbite = particles_by_ability
         .get("crystal_maiden_frostbite")

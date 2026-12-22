@@ -1,4 +1,4 @@
-//! Wave A2 GPU regression tests (headless Vulkan):
+//! GPU scene lifetime (headless Vulkan):
 //! - Non-destructive `Presenter::resize` preserves HUD open state and GPU scene without rebuild.
 //! - `EntityId`-keyed `ActorPose` over shared per-`UnitTemplateId` `ActorRig` prevents same-template clobbering.
 
@@ -17,7 +17,7 @@ fn at(nanos: u64) -> Instant {
 
 fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
     let path = std::env::temp_dir().join(format!(
-        "gemdota2_wave_a2_gpu_{tag}_{}.drp",
+        "gemdota2_gpu_scene_{tag}_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&path);
@@ -78,7 +78,7 @@ fn resize_preserves_hud_and_scene() {
         .filter(|a| a.visible)
         .count();
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("wave-a2-resize"), true)).unwrap();
+    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-resize"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let initial = [640, 360];
     let resized = [960, 540];
@@ -241,7 +241,7 @@ fn entity_id_keyed_actors_do_not_clobber() {
     })
     .unwrap();
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("wave-a2-actors"), true)).unwrap();
+    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-actors"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     presenter
         .attach_gpu(
@@ -300,7 +300,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
         .filter(|a| a.visible)
         .count();
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("wave-a4-rebase"), true)).unwrap();
+    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-rebase"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let size = [640, 360];
 
@@ -461,7 +461,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         if !preamble_checked {
             let raw: &[u8; dotaoss_proto::PREAMBLE_LEN] = frame
                 .try_into()
-                .expect("first server delivery must be the 40-byte W3 build preamble");
+                .expect("first server delivery must be the 40-byte build preamble");
             dotaoss_proto::check_preamble(
                 raw,
                 dotaoss_proto::WIRE_PREAMBLE_MAGIC,
@@ -505,7 +505,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         last_at = stamp;
     }
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("wave-a4-clones"), true)).unwrap();
+    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-clones"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     presenter
         .attach_gpu(

@@ -1598,7 +1598,7 @@ pub(crate) fn remap_material_pages(
 }
 
 /// Simulate exact first-fit contiguous static-slot placement across `free_ranges` so the
-/// world-admission precheck never under-estimates slot demand under fragmentation (P2 #4).
+/// world-admission precheck never under-estimates slot demand under fragmentation.
 fn simulate_static_slot_tail(
     slots_count: u32,
     free_ranges: &[Range<u32>],

@@ -26,7 +26,7 @@ use crate::{
 const MAGIC: &[u8; 8] = b"GD2SND\0\0";
 /// Binary wire version for pre-cooked `SoundBank` blobs.
 pub const SOUND_BANK_VERSION: u16 = 2;
-/// Structural wire shape digest covering every persisted field of a `SoundBank` payload (P2-5).
+/// Structural wire shape digest covering every persisted field of a `SoundBank` payload.
 pub const SOUND_BANK_SHAPE: [u8; 32] = shape_struct_typed(
     "gemdota2_audio::SoundBank",
     &[

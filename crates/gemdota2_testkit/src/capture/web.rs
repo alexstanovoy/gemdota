@@ -1277,23 +1277,23 @@ fn find_chromium() -> Result<PathBuf, CaptureError> {
 }
 
 /// Results of real end-user headless Chromium E2E tests against unmodified `index.html` +
-/// `client.js` + `pack_worker.js` + built `gemdota2_web` WASM (N-P0-1, N-P1-1, N-P1-3).
+/// `client.js` + `pack_worker.js` + built `gemdota2_web` WASM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndUserWebBootReport {
-    /// Case 1 (N-P0-1): Cold boot with HTTP 404 menu bucket surfaces visible error notice (no hang).
+    /// Case 1: Cold boot with HTTP 404 menu bucket surfaces visible error notice (no hang).
     pub cold_boot_404_notice: Option<String>,
-    /// Case 2a (N-P0-1): Cold boot with HTTP 503 menu failures surfaces visible failure notice.
+    /// Case 2a: Cold boot with HTTP 503 menu failures surfaces visible failure notice.
     pub cold_boot_503_exhaust_notice: Option<String>,
-    /// Case 2b (N-P0-1): After host-time backoff & HTTP 200 recovery, Dashboard mounts and hides `#notice`.
+    /// Case 2b: After host-time backoff & HTTP 200 recovery, Dashboard mounts and hides `#notice`.
     pub cold_boot_503_recovered_hidden: bool,
     /// Case 2c (Nit 2): Total `/pack/blobs/<menu>` HTTP requests observed across exhaustion + recovery (`>= 13`).
     pub cold_boot_503_hits: u64,
-    /// Case 3a (N-P1-1): Broken 404 `pack_worker.js` surfaces visible worker-pool fatal notice.
+    /// Case 3a: Broken 404 `pack_worker.js` surfaces visible worker-pool fatal notice.
     pub broken_worker_notice: Option<String>,
-    /// Case 3b (N-P1-1): Total `/pack_worker.js` 404 requests stay strictly bounded (`<= 12`, no storm).
+    /// Case 3b: Total `/pack_worker.js` 404 requests stay strictly bounded (`<= 12`, no storm).
     pub broken_worker_hits: u64,
     pub broken_worker_hits_stable_after_pause: bool,
-    /// Case 4 (N-P1-3): Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
+    /// Case 4: Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
     pub cross_origin_notice: Option<String>,
     /// Case 5: Missing `/audio/device.js` (HTTP 404) stays non-fatal and Main Menu still boots cleanly.
     pub audio_device_404_booted_cleanly: bool,
@@ -1363,7 +1363,7 @@ pub struct EndUserWebEdgePanReport {
 }
 
 const E2E_LATE_SPAWN_HTML: &str = r#"<!doctype html>
-<html><head><meta charset="utf-8"><title>P4 Late Spawn</title></head>
+<html><head><meta charset="utf-8"><title>Late Spawn</title></head>
 <body><canvas id="c" width="1280" height="720"></canvas>
 <script type="module">
 import init, { WebClient } from "/pkg/gemdota2_web.js";
@@ -1464,7 +1464,7 @@ const report = async (payload) => {
 </script></body></html>"#;
 
 const E2E_LIFECYCLE_HTML: &str = r#"<!doctype html>
-<html><head><meta charset="utf-8"><title>P4 Lifecycle</title></head>
+<html><head><meta charset="utf-8"><title>Lifecycle</title></head>
 <body><canvas id="c" width="1280" height="720"></canvas>
 <script type="module">
 import init, { WebClient } from "/pkg/gemdota2_web.js";

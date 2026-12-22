@@ -263,7 +263,7 @@ macro_rules! bundle_wire {
 pub(crate) use bundle_wire;
 
 /// Generate a single source of truth for both bulk-carrying enum `BundleWire` codecs AND
-/// constructor-inferred structural `Shape` (P2-5: eliminates duplicated enum shape tables).
+/// constructor-inferred structural `Shape` (eliminates duplicated enum shape tables).
 macro_rules! bundle_wire_enum {
     ($ty:ty { $($tag:literal => $variant:ident($val:ident)),* $(,)? }) => {
         impl $crate::wire::Shape for $ty {

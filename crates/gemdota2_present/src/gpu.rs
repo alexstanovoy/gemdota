@@ -299,13 +299,13 @@ impl<'window> SurfaceState<'window> {
     }
 
     /// Present a single solid black loading frame while cold-boot shards finish streaming so
-    /// native windows display a clean initialized surface instead of uninitialized memory (P2-3).
+    /// native windows display a clean initialized surface instead of uninitialized memory.
     pub fn present_clear(&self) -> bool {
         self.present_clear_color(wgpu::Color::BLACK)
     }
 
     /// Present a distinct dark-red error clear frame when cold-boot UI assets failed terminally
-    /// and no Dashboard UI could be mounted (N3).
+    /// and no Dashboard UI could be mounted.
     pub fn present_error_clear(&self) -> bool {
         self.present_clear_color(wgpu::Color {
             r: 0.18,

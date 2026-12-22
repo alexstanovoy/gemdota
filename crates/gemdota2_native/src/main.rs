@@ -508,7 +508,7 @@ impl WindowHost {
                 self.net = None;
                 self.presenter.install_recording_session(at, session);
                 // Keep the existing worker pool and Arc<Pack>; rebind already-decoded
-                // completions in memory via Completion::rebind with zero disk I/O (P1-3).
+                // completions in memory via Completion::rebind with zero disk I/O.
                 if let Some(loader) = &mut self.pack_loader {
                     match self.presenter.mount_pack(at, loader.pack()) {
                         Ok(epoch) => {
@@ -711,7 +711,7 @@ impl ApplicationHandler for WindowHost {
                 Batching::Indirect,
             )
             .expect("attach GPU surface");
-        // P2-7: Select the Pack v13 texture tier strictly from the attached GPU adapter's
+        // Select the Pack v13 texture tier strictly from the attached GPU adapter's
         // advertised compression features (`Bc` -> `Astc` -> `Etc2`), opening the manifest
         // off-thread so `WindowHost` stays free of synchronous filesystem I/O (G44).
         if self.pack_loader.is_none()
@@ -1099,7 +1099,7 @@ fn main() -> io::Result<()> {
                 )
             }
         };
-    // R3-3: Fail fast with a loud non-zero exit if `--pack` points to a missing/corrupt store
+    // Fail fast with a loud non-zero exit if `--pack` points to a missing/corrupt store
     // before opening a window; GPU-tier selection and manifest decode remain off-thread in
     // `WindowHost::resumed` (`spawn_pack_open`, G44).
     if let Some(dir) = &pack_dir {

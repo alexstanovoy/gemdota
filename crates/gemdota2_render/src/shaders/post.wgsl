@@ -35,7 +35,7 @@ fn border(p: vec2i) -> vec4f {
     var linear = dota_filmic(scene * frame.sun_exposure.w);
     if frame.time.w > 0.5 && filled {
         // Sample the 16x16x16 sRGB color-correction LUT in exact sRGB space so dark tones
-        // decode losslessly without gamma-2.2 dark crush (`P1-14`).
+        // decode losslessly without gamma-2.2 dark crush.
         let srgb_in = display(linear, 1u);
         let lut_coord = (clamp(srgb_in, vec3f(0.0), vec3f(1.0)) * 15.0 + 0.5) / 16.0;
         let graded_srgb = textureSampleLevel(color_lut, clamp_sampler, lut_coord, 0.0).rgb;

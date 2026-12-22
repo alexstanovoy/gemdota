@@ -28,7 +28,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
     );
     expect(
         app.pop_outgoing().is_none(),
-        Expected::contract("only hello is queued under W3 BUILD_ID preamble", true),
+        Expected::contract("only hello is queued under the BUILD_ID preamble", true),
     );
     clock.port_mut().nanos = 1;
     let at = clock.now().unwrap();
@@ -158,7 +158,7 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
             .is_ok(),
         ),
         Expected::contract(
-            "first outgoing network frame is the 40-byte W3 BUILD_ID wire preamble",
+            "first outgoing network frame is the 40-byte BUILD_ID wire preamble",
             (PREAMBLE_LEN, true),
         ),
     );

@@ -396,7 +396,7 @@ impl UiSurface {
         &self.list
     }
 
-    /// Upgrade the font table on `ui`, flush layout, and invalidate cached overlay deltas (T11).
+    /// Upgrade the font table on `ui`, flush layout, and invalidate cached overlay deltas.
     pub fn apply_fonts(
         &mut self,
         ui: &mut Ui,
@@ -477,7 +477,7 @@ impl HudStage {
     }
 
     /// Reset transient per-match UI state (scoreboard modal, minimap fog & frustum) while
-    /// preserving the mounted `MatchHud` DOM across Demo/Match <-> Menu roundtrips (P2-5).
+    /// preserving the mounted `MatchHud` DOM across Demo/Match <-> Menu roundtrips.
     pub fn reset_match_state(&mut self) {
         let mut invalidate_failed = false;
         if let Some((hud, surface)) = &mut self.hud {

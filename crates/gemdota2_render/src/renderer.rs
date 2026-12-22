@@ -897,7 +897,7 @@ impl Renderer {
 
     /// Release a set of previously admitted static world groups without tearing down the
     /// `Renderer`, overlay pages, or unrelated offscreen scene-panel worlds.
-    /// `resident_bytes` is decremented strictly by actual freed arena + slot bytes (N1).
+    /// `resident_bytes` is decremented strictly by actual freed arena + slot bytes.
     pub fn release_world_groups(&mut self, groups: &[ResidencyKey]) -> u64 {
         let before_bytes = self.resident.geometry_and_slot_bytes();
         let (ranges, new_slots) = self.resident.release_world_groups(groups);
@@ -1555,7 +1555,7 @@ impl Renderer {
     }
 
     /// Reset static overlay pages back to `OVERLAY_STATIC_PAGE_BASE` on an overlay registry
-    /// generation mismatch (N2 defense-in-depth), preserving glyph atlas & dynamic slots.
+    /// generation mismatch (defense in depth), preserving glyph atlas & dynamic slots.
     /// Reset `Paint` and `Underlay` static overlay pages back to `OVERLAY_STATIC_PAGE_BASE`.
     pub fn reset_overlay_static_pages(&mut self) {
         let base = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize;

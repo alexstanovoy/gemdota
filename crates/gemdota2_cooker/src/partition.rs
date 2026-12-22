@@ -666,7 +666,7 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
 
     // Pre-scan map closures BEFORE finalizing `match_core` so:
     // - any entry shared between heroes and either map (`demo`/`dota`) promotes into `match_core`
-    //   (eliminating all hero->map* bleed edges, P1-3), and
+    //   (eliminating all hero->map* bleed edges), and
     // - any remaining entry shared between core units and either map promotes into `map_common`
     //   (eliminating all unit->map_demo/map_dota cross-map bleed without bloating `match_core`).
     let pre_demo_closure =

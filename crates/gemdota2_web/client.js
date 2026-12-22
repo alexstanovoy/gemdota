@@ -12,7 +12,7 @@ const MAX_WORKER_POOL = 4;
 const MAX_CONSECUTIVE_SPAWN_FAILURES = 3;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 
-// N-P1-3: Single shared same-origin URL validator used by index.html AND verified by tests.
+// Single shared same-origin URL validator used by index.html AND verified by tests.
 // Rejects cross-origin hosts (`//evil`, `\\evil`, `https://evil`), non-HTTP(S) schemes
 // (`javascript:`, `data:`), and control characters while preserving valid same-origin paths.
 export function resolveSameOriginUrl(raw, label = "resource", baseHref = globalThis.location?.href) {
@@ -63,7 +63,7 @@ export async function loadWebPack(
     const workerUrl = options.workerUrl ?? new URL("./pack_worker.js", import.meta.url);
     const wasmModule = options.wasmModule ?? null;
 
-    // P1-5: Request persistent storage early on mount so browser doesn't evict OPFS mid-session.
+    // Request persistent storage early on mount so browser doesn't evict OPFS mid-session.
     try {
         navigator?.storage?.persist?.().catch(() => {});
     } catch {}
@@ -86,7 +86,7 @@ export async function loadWebPack(
     if (!manifestResp.ok) throw new Error(`manifest HTTP ${manifestResp.status}`);
     const manifestBytes = new Uint8Array(await manifestResp.arrayBuffer());
 
-    // 2. Size worker pool BEFORE mounting so Loader::max_in_flight matches worker slots (P1-6).
+    // 2. Size worker pool BEFORE mounting so Loader::max_in_flight matches worker slots.
     const hw = typeof navigator !== "undefined" ? (navigator.hardwareConcurrency || MAX_WORKER_POOL) : MAX_WORKER_POOL;
     const poolSize = Math.max(1, Math.min(concurrency, MAX_WORKER_POOL, hw));
     const meta = JSON.parse(client.mount_pack_manifest(rootB3, manifestBytes, poolSize));
@@ -196,7 +196,7 @@ export async function loadWebPack(
         }
     }
 
-    // N-P1-2: Idle watchdog armed on active job AND re-armed on every worker progress heartbeat.
+    // Idle watchdog armed on active job AND re-armed on every worker progress heartbeat.
     function armWatchdog(slot) {
         clearWatchdog(slot);
         const job = slot.activeJob;
@@ -243,7 +243,7 @@ export async function loadWebPack(
         resolveDrainIfIdle();
     }
 
-    // P1-2 + N-P1-1: Fail the dead worker's active job as transient, terminate, and respawn up to
+    // Fail the dead worker's active job as transient, terminate, and respawn up to
     // MAX_CONSECUTIVE_SPAWN_FAILURES consecutive failures (preventing unbounded respawn storms).
     function respawnSlot(slot, reason) {
         if (closed) return;
@@ -300,11 +300,11 @@ export async function loadWebPack(
             if (closed || slot.worker !== worker) return;
             const msg = event.data;
             if (!msg) return;
-            // Worker produced a valid message -> reset consecutive spawn failure counter (N-P1-1).
+            // Worker produced a valid message -> reset consecutive spawn failure counter.
             slot.consecutiveSpawnFailures = 0;
             if (msg.type === "gc_done") return;
             if (msg.type === "progress") {
-                // N-P1-2: Re-arm idle watchdog on every live download progress heartbeat.
+                // Re-arm idle watchdog on every live download progress heartbeat.
                 if (slot.activeJob && slot.activeJob.job_id === msg.job_id) {
                     armWatchdog(slot);
                 }
@@ -384,7 +384,7 @@ export async function loadWebPack(
             return;
         }
         const plan = JSON.parse(client.desired_pack_jobs());
-        // P1-6 + P2-1: Purge cancelled IDs from pendingJobs AND abort active workers immediately.
+        // Purge cancelled IDs from pendingJobs AND abort active workers immediately.
         if (Array.isArray(plan.cancel) && plan.cancel.length > 0) {
             const cancelSet = new Set(plan.cancel);
             for (let i = pendingJobs.length - 1; i >= 0; i--) {

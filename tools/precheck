@@ -11,7 +11,7 @@ python3 tools/gates.py
 cargo deny check
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- -D warnings
-# Build fresh wasm32 capture module before tests so Chromium gates never run stale WASM (P2-a).
+# Build fresh wasm32 capture module before tests so Chromium gates never run stale WASM.
 cargo build --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown \
     --features snapshot,deterministic-render --quiet
 # Run workspace tests in parallel; heavy GPU/Chromium E2E scenarios self-bound concurrency.

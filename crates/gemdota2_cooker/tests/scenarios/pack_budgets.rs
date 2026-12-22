@@ -59,10 +59,10 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     let map_dota_only = Link::<Texture>::from_digest([13; 16]);
     let scene_tex = Link::<Texture>::from_digest([14; 16]);
     let hero1_sfx = Link::<SourceSound>::from_digest([15; 16]);
-    // P1-3: texture shared by hero 1 AND map_dota MUST promote to match_core (zero hero->map bleed!).
+    // Texture shared by hero 1 AND map_dota MUST promote to match_core (zero hero->map bleed!).
     let hero_dota_shared = Link::<Texture>::from_digest([18; 16]);
     let mat_dota_map = Link::<Material>::from_digest([19; 16]);
-    // P2: unit with two roots across different buckets must be fully covered by `unit_buckets`.
+    // Unit with two roots across different buckets must be fully covered by `unit_buckets`.
     let unit_body_tex = Link::<Texture>::from_digest([20; 16]);
     let unit_proj_tex = Link::<Texture>::from_digest([21; 16]);
 
@@ -260,7 +260,7 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     assert_eq!(audit.unclosed_plan_buckets, 0);
     assert_eq!(audit.uncovered_lookup_roots, 0);
 
-    // P1-3: hero∩map_dota shared texture promoted to `match_core`; hero 1 has ZERO Map* deps.
+    // Hero∩map_dota shared texture promoted to `match_core`; hero 1 has ZERO Map* deps.
     let shared_hm_req = pack
         .request(pack.key(hero_dota_shared).unwrap(), Epoch::new(1))
         .unwrap();
@@ -274,11 +274,11 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
         BucketRole::MapCommon | BucketRole::MapDemo | BucketRole::MapDota
     )));
 
-    // P2: multi-bucket unit covers BOTH `units_lane` body and `match_core` projectile.
+    // Multi-bucket unit covers BOTH `units_lane` body and `match_core` projectile.
     let creep_buckets = pack.unit_buckets(TemplateId::named("npc_dota_creep_goodguys_melee"));
     assert_eq!(creep_buckets.len(), 2);
 
-    // P2: `Screen::Selection` never blocks on `MatchCore`; `Screen::MatchCore` omits unrelated `Menu`.
+    // `Screen::Selection` never blocks on `MatchCore`; `Screen::MatchCore` omits unrelated `Menu`.
     assert!(
         pack.plan_buckets(Screen::Selection)
             .iter()
@@ -450,7 +450,7 @@ fn g45_real_install_pack_budgets() {
         "G45: all lookup roots covered"
     );
 
-    // Tightened Wave P4 Content Diet budgets (locking in QOA audio, stripped SourceModel,
+    // Tight size budgets (locking in QOA audio, stripped SourceModel,
     // collapsed constant textures, and compact binary CookedLocale).
     assert!(
         pack.stored_bytes() <= 1450 * MIB && pack.raw_bytes() <= 3050 * MIB,

@@ -1,4 +1,4 @@
-//! Wave B2 pure-CPU Match HUD & Capability-Driven Transport Bar verification:
+//! Pure-CPU Match HUD & Capability-Driven Transport Bar verification:
 //! - Tab Scoreboard FoW privacy (Radiant Viewpoint vs Spectator)
 //! - Transport Bar Authority matrix (hidden for live player, perspective-only for live spectator, full for replay) + interactive scrubber/speed/perspective/collapse
 //! - Shop search, Recipe Component Tree, Quick-Buy queue (shrinking on purchase), Sticky Slot, and zero-alloc `Buyer::for_view` quotes
@@ -178,10 +178,8 @@ fn scoreboard_respects_fow_privacy_and_discloses_under_spectator() {
 
 #[test]
 fn transport_bar_follows_authority_matrix_and_drives_controls() {
-    let replay_path = env::temp_dir().join(format!(
-        "gemdota2_wave_b2_transport_{}.drp",
-        std::process::id()
-    ));
+    let replay_path =
+        env::temp_dir().join(format!("gemdota2_hud_transport_{}.drp", std::process::id()));
     super::remove_if_exists(&replay_path);
 
     let (
@@ -1122,10 +1120,8 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
     use gemdota2_client::{Client as PureClient, Modifiers};
     use gemdota2_engine::api::collect_perspective_sight;
 
-    let replay_path = env::temp_dir().join(format!(
-        "gemdota2_wave_b2_fow_scrub_{}.drp",
-        std::process::id()
-    ));
+    let replay_path =
+        env::temp_dir().join(format!("gemdota2_hud_fow_scrub_{}.drp", std::process::id()));
     super::remove_if_exists(&replay_path);
 
     let (live_spec_chat_ok, minimap_matches_shared_sight) = {

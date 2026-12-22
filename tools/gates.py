@@ -118,7 +118,7 @@ PROBE_CLOCKS = {
     "crates/gemdota2_web/audio/probe/worker.js": 6,
     "crates/gemdota2_render/examples/web_match.html": 2,
 }
-# Reviewed I/O timeout/watchdog deadlines in the Web pack loader (P2-8 G1 exception:
+# Reviewed I/O timeout/watchdog deadlines in the Web pack loader (G1 exception:
 # wall-clock network stall/retry deadlines only; never fed into deterministic simulation).
 LOADER_IO_DEADLINES = {
     "crates/gemdota2_web/client.js": 2,
@@ -1583,6 +1583,33 @@ def no_cooker_gameplay_stats(name, path, text):
     )
 
 
+def public_notes(path, text):
+    """G50: keep review IDs, wave names, AI tool names and home directories out of the public tree.
+
+    They mean nothing to a reader of this repository, so say what the code does instead. File names
+    count too. Every pattern is spelled so that it does not match its own source.
+    """
+    for rule, pattern in (
+        ("review ID", r"(?<![A-Za-z0-9])(?:P\d|[RNS]\d-\d+|S(?!16|24|32)\d\d)(?![A-Za-z0-9])"
+                      r"|\bfn (?:p\d_|(?:n_)?[pr]\d_\d)"),
+        ("wave name", r"(?<![A-Za-z0-9])(?:[Ww]ave[ _-]?[A-Za-z]|Phase [A-Z])\d(?![A-Za-z0-9])"),
+        # The audio codec and the SIMD set of the same names pass in lower case or behind a `::`.
+        ("AI tool", r"(?<![A-Za-z0-9])(?i:[c]laude|chat[g]pt|[a]nthropic|[o]penai|[g]emini)(?![A-Za-z0-9])"
+                    r"|(?<![A-Za-z0-9:])(?:[O]pus|[N]eon)(?![A-Za-z0-9])"),
+        ("private path", r"/(?:home|Users)/\w+"),
+    ):
+        for source in (path, text):
+            forbid(path, source, f"G50 {rule} in public text", pattern)
+
+
+def tracked_text(path):
+    """Text of a tracked file. Empty for binary files and for files deleted from the worktree."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError):
+        return ""
+
+
 def runtime_keys(path, text):
     # Two fields name transitions in the replay evidence schema. They never
     # name a concrete modifier. Keep registration and lookup sites covered.
@@ -1611,6 +1638,7 @@ def sources():
     for filename in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0"):
         if re.search(r"\.(?:vpk|dem(?:\.zst)?|drp|v[a-z0-9]+_c|gempack)$", filename, re.I):
             raise SystemExit(f"local content cannot be shipped: {filename}")
+        public_notes(filename, tracked_text(ROOT / filename))
         if filename.endswith((".wgsl", ".js", ".html")):
             check_non_rust(filename, (ROOT / filename).read_text())
         if filename.startswith("crates/gemdota2_ui/assets/menu/"):

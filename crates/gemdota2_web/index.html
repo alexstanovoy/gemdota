@@ -113,7 +113,7 @@ function hideNotice() {
 }
 
 function syncErrorBanner(recoverableError) {
-    // N-P0-1 + R3-2 + P2-c: Render non-boot recoverable errors in a non-blocking banner
+    // Render non-boot recoverable errors in a non-blocking banner
     // without touching the DOM when the text/visibility is unchanged.
     if (recoverableError) {
         if (errorBanner.textContent !== recoverableError) {
@@ -260,7 +260,7 @@ pump.addEventListener("animationiteration", event => {
             syncErrorBanner(null);
             return;
         }
-        // P2-c: Skip per-frame pack_status() JSON round trips on clean steady-state frames.
+        // Skip per-frame pack_status() JSON round trips on clean steady-state frames.
         const noticeVisible = notice.classList.contains("visible");
         const bannerVisible = errorBanner.classList.contains("visible");
         if (client.has_pack_error()) {

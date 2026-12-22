@@ -696,7 +696,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .collect();
         for (img_path, ids) in &image_ids_by_path {
             let mask = closure.image_roots.get(img_path).copied().unwrap_or(0);
-            // Classify strictly by Panorama graph reachability (P2-9): only images reached
+            // Classify strictly by Panorama graph reachability: only images reached
             // exclusively via inactive seasonal/event subtrees (`mask == ROOT_EXTRAS`) go to
             // `ui_extras`; unmasked/active HUD assets stay in blocking `match_core`.
             let target = if (mask & ROOT_BOOT) != 0 {

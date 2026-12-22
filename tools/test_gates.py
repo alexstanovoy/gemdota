@@ -301,7 +301,7 @@ class Gates(unittest.TestCase):
             "match bar() { Ok(v) => v, Err(_) => {} }",
             "match bar() { Ok(_) => (), Err(_err) => () }",
         ):
-            gates.no_empty_err_discard("crates/gemdota2_e2e/tests/scenarios/wave_a4.rs", bad)
+            gates.no_empty_err_discard("crates/gemdota2_e2e/tests/scenarios/frame_determinism.rs", bad)
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "L1"):
                 gates.no_empty_err_discard("crates/gemdota2_client/src/lib.rs", bad)
         gates.no_empty_err_discard(
@@ -353,7 +353,7 @@ class Gates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "G27a.*f32::sin"):
             gates.portable_math(good_deps, missing_one)
 
-    def test_g30_enforces_wave_a4_layer_boundaries(self):
+    def test_g30_enforces_layer_boundaries(self):
         for crate, bad in (
             ("draw", "wgpu"),
             ("draw", "gemdota2_engine"),
@@ -1035,7 +1035,7 @@ class Gates(unittest.TestCase):
                 gates.no_frame_path_io("crates/gemdota2_present/src/lib.rs", bad)
 
     def test_g44_blocks_all_13_allowlist_bypass_probes(self):
-        # All 13 bypass probes identified in Wave P2 audit must fail G44.
+        # All 13 known bypass probes must fail G44.
         probes = [
             # 1. .load(&pack, request) with non-'req' variable name
             (
@@ -1201,6 +1201,60 @@ class Gates(unittest.TestCase):
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G48"):
                     gates.no_cooker_gameplay_stats(crate, path, bad)
+
+    def test_g50_keeps_review_notes_tool_names_and_private_paths_out_of_public_text(self):
+        # Literals are split so that this file passes the gate itself.
+        for rule, bad in (
+            ("review ID", "// P" "2-1: skip cancelled jobs"),
+            ("review ID", "/// Released in place (N-P" "0-3)."),
+            ("review ID", "// R1-P" "0 and R2-P" "1"),
+            ("review ID", "/// Skipped on idle frames (P" "2)."),
+            ("review ID", "P" "4_BUDGETS = {}"),
+            ("review ID", "// never wipes the atlas (R" "3-1)"),
+            ("review ID", "// see S" "62"),
+            ("review ID", "fn p" "0_2_transient_failure_recovers() {}"),
+            ("review ID", "fn p" "4_late_spawn_renders() {}"),
+            ("review ID", "fn n_p" "0_1_boot_reports_the_error() {}"),
+            ("review ID", "fn r" "3_1_prefetch_keeps_the_error() {}"),
+            ("wave name", "mod wave" "_a2;"),
+            ("wave name", "//! Wave" " B3 menu tests"),
+            ("wave name", "/// for Phase" " B1 blur passes"),
+            ("AI tool", "// Op" "us asked for this"),
+            ("AI tool", "// found by Ne" "on"),
+            ("AI tool", "# written with clau" "de"),
+            ("AI tool", "# ChatG" "PT, Anthro" "pic"),
+            ("AI tool", "# Open" "AI"),
+            ("AI tool", "# GEMI" "NI review"),
+            ("private path", "cd /ho" "me/someone/project"),
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, f"docs/a.md:2: G50 {rule}"):
+                gates.public_notes("docs/a.md", f"first line\n{bad}\n")
+        with self.assertRaisesRegex(SystemExit, "G50 wave name"):
+            gates.public_notes("tests/scenarios/wave" "_a2.rs", "")
+
+    def test_g50_allows_domain_names_that_look_like_tags(self):
+        for good in (
+            "G44 frame path", "creep wave 1", "phase_q16", "Phase 2: release the rest",
+            "let p0 = p1.lerp(p2, t);", "R8, BC1 and ETC2 textures", "S16 samples at 48 kHz",
+            "Q26.6 pixels", "Radiant T1 tower", "P2P link", "fn r8_to_rgba8() {}",
+            "libopus and opus voice", 'target_feature = "neon"', "fearless_simd::Neon",
+            "point DOTA_DIR at game/dota",
+        ):
+            with self.subTest(good=good):
+                gates.public_notes("docs/a.md", good)
+
+    def test_g50_runs_on_docs_tools_scripts_and_crates(self):
+        unseen = {"README.md", "tools/gates.py", "tools/precheck", "crates/gemdota2_web/client.js",
+                  "crates/gemdota2_e2e/tests/scenarios.rs"}
+
+        def scan(path, text):
+            if text:
+                unseen.discard(path)
+            if not unseen:
+                raise SystemExit("scanned them all")
+
+        with patch.object(gates, "public_notes", scan), self.assertRaisesRegex(SystemExit, "scanned them all"):
+            gates.sources()
 
 
 if __name__ == "__main__":

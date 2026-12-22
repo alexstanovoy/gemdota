@@ -366,7 +366,7 @@ impl WebClient {
     }
 
     /// Validate `current.json` against `CLIENT_ABI` (`format`, `schema`, `SCHEMA_SHAPE`) and
-    /// select the lowercase 64-char BLAKE3 root digest for this GPU adapter's texture tier (P2).
+    /// select the lowercase 64-char BLAKE3 root digest for this GPU adapter's texture tier.
     pub fn select_pack_root(&self, current_json: &str) -> Result<String, String> {
         let index =
             CurrentIndex::from_json(current_json).map_err(|e| format!("current.json: {e}"))?;
@@ -377,8 +377,8 @@ impl WebClient {
     }
 
     /// Verify a Pack v13 `.gd2m` manifest against `root_b3_hex` + `SCHEMA_SHAPE`, mount it into
-    /// `Presenter` with the exact JS worker `pool_size` (`max_in_flight`, P1-6), and return JSON
-    /// `{epoch, bucket_count, stored_bytes, raw_bytes, live_blobs}` (for OPFS GC, P1-5).
+    /// `Presenter` with the exact JS worker `pool_size` (`max_in_flight`), and return JSON
+    /// `{epoch, bucket_count, stored_bytes, raw_bytes, live_blobs}` (for OPFS GC).
     pub fn mount_pack_manifest(
         &mut self,
         root_b3_hex: &str,
@@ -458,7 +458,7 @@ impl WebClient {
     }
 
     /// Synchronize active screen bucket wants, cancel/preempt abandoned or lower-priority in-flight
-    /// jobs (P1-6), advance host-time retry backoff (N-P0-1), and return JSON `{"jobs":[...], "cancel":[...]}`.
+    /// jobs, advance host-time retry backoff, and return JSON `{"jobs":[...], "cancel":[...]}`.
     pub fn desired_pack_jobs(&mut self) -> Result<String, String> {
         let now_ns = self.clock.now().map_or(0, |t| t.nanos());
         let sig = self.presenter.pack_work_signature();
@@ -688,7 +688,7 @@ impl WebClient {
     }
 
     /// Cheap zero-allocation check for whether either `boot_error` or `last_load_error` is active,
-    /// letting steady 60 FPS web frames skip building and parsing `pack_status()` JSON (P2-c).
+    /// letting steady 60 FPS web frames skip building and parsing `pack_status()` JSON.
     pub fn has_pack_error(&self) -> bool {
         self.presenter.boot_error().is_some() || self.presenter.last_load_error().is_some()
     }

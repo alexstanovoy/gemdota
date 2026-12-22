@@ -1,4 +1,4 @@
-//! Wave C1 deterministic GPU residency, isolated 3D portrait, and text gradient tests.
+//! Deterministic GPU residency, isolated 3D portrait, and text gradient tests.
 //!
 //! Zero goldens: every test verifies structural invariants, bitwise multi-permutation /
 //! post-device-loss determinism, single `scene_rebuild_count`, residency exhaustion recovery,
@@ -616,7 +616,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
             failures_after_f2 == failures_after_f1,
             presenter.last_world_upload_stats().is_none(),
             presenter.gpu_vertex_used_bytes() < (10 << 20),
-            // Under P4 Content Diet all 19 live actors fit in 113.5 MiB (135 actor texture pages),
+            // All 19 live actors fit in 113.5 MiB (135 actor texture pages),
             // while the oversized Dota map (~700+ world pages) is rejected atomically (0 groups).
             presenter.world_group_count() == 0 && presenter.world_page_count() < 160,
             presenter.scene_rebuild_count(),

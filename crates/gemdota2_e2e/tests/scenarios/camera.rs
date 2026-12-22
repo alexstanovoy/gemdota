@@ -179,7 +179,7 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
         )
         .unwrap();
 
-    // Verify opening frames (40-byte W3 BUILD_ID preamble + framed Hello) emerge through Presenter::next_outgoing_frame.
+    // Verify opening frames (40-byte BUILD_ID preamble + framed Hello) emerge through Presenter::next_outgoing_frame.
     let preamble = presenter.next_outgoing_frame().unwrap();
     let hello = presenter.next_outgoing_frame().unwrap();
     let empty = presenter.next_outgoing_frame().unwrap();
@@ -192,7 +192,7 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
             empty.is_none(),
         ),
         Expected::contract(
-            "shared presenter queues 40-byte W3 preamble and framed Hello",
+            "shared presenter queues 40-byte preamble and framed Hello",
             (true, true, true),
         ),
     );

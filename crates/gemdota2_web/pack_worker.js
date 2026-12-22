@@ -11,7 +11,7 @@ const HEADERS_TIMEOUT_MS = 30_000;
 const DEFAULT_IDLE_STALL_MS = 15_000;
 const HEARTBEAT_BYTES = 512 * 1024;
 const MAX_FETCH_ATTEMPTS = 3;
-const MAX_BG_PERSIST_BYTES = 96 * 1024 * 1024; // P2-3 + P2-d: matches MAX_BUNDLE_STORED (96 MiB/worker)
+const MAX_BG_PERSIST_BYTES = 96 * 1024 * 1024; // Matches MAX_BUNDLE_STORED (96 MiB/worker)
 const CACHE_NAME = "gd2-v13-blobs";
 const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 503]);
 
@@ -112,7 +112,7 @@ function ensureInit() {
                 }
             }
         })().catch(err => {
-            // P1-2: Never poison future jobs by caching a failed init() promise.
+            // Never poison future jobs by caching a failed init() promise.
             initPromise = null;
             throw err;
         });
@@ -204,7 +204,7 @@ async function deleteCachedBlob(fileName) {
     }
 }
 
-// P1-5: Sweep unreferenced OPFS/CacheAPI blobs within a bounded delete budget.
+// Sweep unreferenced OPFS/CacheAPI blobs within a bounded delete budget.
 async function runGc(liveList, maxDeletes = 128) {
     await ensureInit();
     const live = new Set(Array.isArray(liveList) ? liveList : []);
@@ -239,7 +239,7 @@ async function runGc(liveList, maxDeletes = 128) {
 function enqueueBgPersist(task) {
     const size = task.wireBytes?.byteLength ?? 0;
     if (size === 0) return;
-    // P2-3 + P2-d: Cap queued OPFS persist heap at 96 MiB/worker while always admitting one
+    // Cap queued OPFS persist heap at 96 MiB/worker while always admitting one
     // entry when the queue is empty so large hero bundles cache in OPFS.
     if (bgPersistQueue.length > 0 && bgPersistBytes + size > MAX_BG_PERSIST_BYTES) {
         return;
@@ -302,7 +302,7 @@ function scheduleBgPersist() {
     })();
 }
 
-// N-P1-2: Read response body with a per-chunk idle/stall deadline (NOT a whole-transfer cap)
+// Read response body with a per-chunk idle/stall deadline (NOT a whole-transfer cap)
 // and emit progress heartbeats to re-arm the main-thread watchdog on slow-but-steady downloads.
 async function readBodyWithIdleTimeout(resp, expectedStoredLen, jobId, fetchController, idleMs) {
     if (!resp.body || typeof resp.body.getReader !== "function") {
@@ -631,7 +631,7 @@ async function processJob(job) {
                     idle_timeout_ms,
                 );
                 if (!reloaded.ok) {
-                    // P2-4: Preserve transient failure classification on reload retry (never force rejected:true).
+                    // Preserve transient failure classification on reload retry (never force rejected:true).
                     postFail(job, reloaded.error ?? firstErr, {
                         rejected: reloaded.rejected,
                         cancelled: reloaded.cancelled,

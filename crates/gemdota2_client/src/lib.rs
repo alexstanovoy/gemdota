@@ -462,7 +462,7 @@ impl Client {
         self.unit_combat_meta.clear();
         self.last_mounted_pack_graph = Some(next_graph);
         if same_pack {
-            // Same pack graph remounted (e.g. Menu -> Local Replay, N2): preserve mounted UI,
+            // Same pack graph remounted (e.g. Menu -> Local Replay): preserve mounted UI,
             // `OverlayPageRegistry` slots, pre-warmed rigs, and `last_ready_surface` so the live
             // Dashboard stays held with zero overlay desync and zero HUD/Dashboard re-parse.
             self.reset_session_state(at, false);
@@ -562,7 +562,7 @@ impl Client {
         })?;
         if self.session.app().residency_version() != before {
             self.bump_scene_revision();
-            // R3-1: Only auto-clear errors that `on_pack_failed` itself recorded once every
+            // Only auto-clear errors that `on_pack_failed` itself recorded once every
             // failed bucket recovers to `Ready`; NEVER erase permanent hydration errors
             // (PanoramaShared / missing boot manifest / Dashboard mount) or match-launch aborts.
             self.failed_boot_ordinals.remove(&ordinal);
@@ -581,7 +581,7 @@ impl Client {
 
     /// Mark one shard request as failed or rejected in `ClientApp`'s causally ordered queue.
     /// If a `Blocking` shard for an active local-match transition fails, aborts the transition
-    /// cleanly with a visible error rather than committing a broken screen (P1-1).
+    /// cleanly with a visible error rather than committing a broken screen.
     pub fn on_pack_failed(
         &mut self,
         at: Instant,
@@ -612,7 +612,7 @@ impl Client {
             self.last_load_error = Some(msg.clone());
             self.load_error_from_loader = true;
             self.failed_load_ordinals.insert(request.ordinal());
-            // N-P0-1 + R3-2: Promote a rejected or retry-exhausted blocking bucket to full-screen
+            // Promote a rejected or retry-exhausted blocking bucket to full-screen
             // `boot_error` ONLY during true cold boot (`!self.menu.has_dashboard()`); once the
             // Dashboard is already live, post-boot Settings/scene/particle failures stay in
             // non-blocking `last_load_error` so the working Dashboard is never covered.
@@ -972,7 +972,7 @@ impl Client {
 
     /// Lightweight fingerprint capturing every state bit that could change desired pack jobs
     /// (`O(active_clips log active_clips)`, zero BLAKE3/JSON work) so web/native hosts skip
-    /// `desired_pack_jobs` + JSON serialization on idle frames (P2-10).
+    /// `desired_pack_jobs` + JSON serialization on idle frames.
     #[must_use]
     pub fn pack_work_signature(&self) -> u64 {
         let app = self.session.app();
@@ -1026,7 +1026,7 @@ impl Client {
         h.max(1)
     }
 
-    /// Borrow the cached bucket plan in-place without cloning `Vec<Request>` on cache hits (P2).
+    /// Borrow the cached bucket plan in-place without cloning `Vec<Request>` on cache hits.
     fn with_shard_plan<R>(&self, f: impl FnOnce(&plan::CachedShardPlan) -> R) -> Option<R> {
         let key = self.shard_plan_key()?;
         {
@@ -1091,7 +1091,7 @@ impl Client {
 
     /// Deduplicated unresolved `(blocking, prefetch)` shard requests so native and web hosts can
     /// schedule critical-path shards at `Priority::Blocking` and upcoming screens at
-    /// `Priority::Prefetch` (P0-2).
+    /// `Priority::Prefetch`.
     #[must_use]
     pub fn desired_shard_requests_prioritized(&self) -> (Vec<Request>, Vec<Request>) {
         let Some(assets) = self.session.app().assets() else {
@@ -1422,7 +1422,7 @@ impl Client {
                         }
                     }
                     // Plan-local terminality: once all blocking plan shards are resolved,
-                    // a PanoramaShared failure is terminal and surfaces an explicit error (P0-1).
+                    // a PanoramaShared failure is terminal and surfaces an explicit error.
                     if blocking_shards_resolved {
                         if need_dashboard {
                             self.hydrated.dashboard_hydrated = true;
@@ -2769,7 +2769,7 @@ impl Client {
         Ok(())
     }
 
-    /// Install an already-parsed `Match::recording` session decoded off the event thread (P1-3, N2).
+    /// Install an already-parsed `Match::recording` session decoded off the event thread.
     /// Preserves hydrated UI, `OverlayPageRegistry`, and `last_ready_surface` so same-pack
     /// `Menu -> Replay` holds the live Dashboard cleanly until the replay is 100% ready.
     pub fn install_recording_session(&mut self, at: Instant, session: Match) {
@@ -3516,7 +3516,7 @@ impl Client {
             }
             return Ok(true);
         }
-        // P2-1: While holding the previous Hero Pick / Dashboard surface during live match or
+        // While holding the previous Hero Pick / Dashboard surface during live match or
         // replay preparation, swallow match hotkeys so hidden orders cannot be issued.
         if self.holding_live_match_surface() {
             return Ok(false);
@@ -4935,7 +4935,7 @@ impl Client {
         // Bump `overlay_atlas_generation` IF AND ONLY IF the actually published surface just
         // emitted a fresh `Panorama::new` baseline (including the `(0, 0) = 255` solid texel and
         // all active glyphs), so hidden-surface invalidations (e.g. minimap swap during Waiting)
-        // never wipe the live held surface's glyph atlas (R3-1).
+        // never wipe the live held surface's glyph atlas.
         let overlay_atlas_fresh_baseline =
             ui_ready && self.active_surface_fresh_atlas_baseline(target_surface);
         if ui_ready {

@@ -574,7 +574,7 @@ impl Paint {
     }
 
     /// Truncate append-only static pages back to `base_pages` (preserving glyph atlas & dynamic
-    /// slots) and return the number of GPU bytes freed (N2 defense-in-depth).
+    /// slots) and return the number of GPU bytes freed (defense in depth).
     pub fn truncate_pages(&mut self, base_pages: usize) -> u64 {
         if self.views.len() <= base_pages || base_pages == 0 {
             return 0;
