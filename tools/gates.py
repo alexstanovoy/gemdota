@@ -397,6 +397,7 @@ ALLOWED_WEB_EXPORTS = {
     "launch_demo",
     "launch_practice",
     "open_recording",
+    "watch_player",
     "incoming",
     "outgoing",
     "phase",

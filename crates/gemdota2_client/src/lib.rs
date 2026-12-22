@@ -4343,6 +4343,7 @@ impl Client {
 
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
+        let _span = tracing::trace_span!("replay").entered();
         // A frame that drew nothing still sounds, so music plays on behind a loading screen.
         if std::mem::replace(&mut self.unsounded, true) {
             self.sound_frame(at)?;
@@ -4380,6 +4381,7 @@ impl Client {
     /// Synchronize visible CPU actor rigs and HUD stock image links prior to GPU scene staging.
     /// Returns `Ok(None)` when a seekable timeline has not yet produced a displayed frame.
     pub fn sync_scene_state(&mut self, at: Instant) -> Result<Option<FrameHeader>, ClientError> {
+        let _span = tracing::trace_span!("scene").entered();
         let mut revision_bumped = false;
         let mut templates_changed = false;
         let cut = {
@@ -4732,12 +4734,14 @@ impl Client {
             })
         };
         let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
+        let fog_span = tracing::trace_span!("fog").entered();
         let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
         let minimap_fog = map_frame.and_then(|mf| {
             self.fog
                 .minimap_fog(snap.frame.as_ref(), mf.minimap_bounds, mf.fog_bounds_f32())
         });
         self.hud.set_minimap_fog(minimap_fog);
+        drop(fog_span);
 
         if phase == Phase::Selecting {
             self.menu.sync_selection_chat(snap.chat)?;
@@ -4746,6 +4750,7 @@ impl Client {
             target_surface,
             ActiveSurface::Hud | ActiveSurface::ModalOverHud
         ) {
+            let _span = tracing::trace_span!("hud_bind").entered();
             let frustum = self.project_minimap_frustum(at, hero_pos);
             self.hud.set_minimap_frustum(frustum);
             if let Some(hud) = self.hud.match_hud_mut() {
@@ -5011,6 +5016,7 @@ impl Client {
                 }
             }
             ActiveSurface::Hud => {
+                let _span = tracing::trace_span!("hud_paint").entered();
                 let refreshed = self.hud.refresh_surface(page_keys, offscreen_avail)?;
                 match refreshed {
                     Some((frame, detected)) => (true, frame, detected),
@@ -5041,6 +5047,7 @@ impl Client {
         }
         let mut active_portrait_panels = BTreeSet::new();
         if ui_ready {
+            let _span = tracing::trace_span!("portraits").entered();
             let app = self.session.app();
             let (pack_opt, assets_opt, desc_opt) =
                 (app.pack(), app.assets(), app.boot_descriptor());
@@ -5321,6 +5328,7 @@ impl Client {
 
         let mut actors = match &snap.frame {
             Some(frame) if !suppress_world => {
+                let _span = tracing::trace_span!("actors").entered();
                 let audio = &mut self.audio;
                 self.cast
                     .stage_actors(frame, &self.terrain, &mut |marker| audio.reach(&marker))
@@ -5371,6 +5379,7 @@ impl Client {
         ) && self.world_overlay.is_mounted()
             && let Some(frame) = snap.frame.as_ref()
         {
+            let _span = tracing::trace_span!("unit_plates").entered();
             let page_keys = self.overlay_pages.keys();
             let wo = self.world_overlay.refresh(
                 &world_overlay::WorldOverlayContext {
@@ -5392,6 +5401,7 @@ impl Client {
         } else {
             (false, OverlayFrame::default())
         };
+        let effects_span = tracing::trace_span!("effects").entered();
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
             frame: if suppress_world {
                 None
@@ -5412,6 +5422,8 @@ impl Client {
                 combat_meta: &self.unit_combat_meta,
             },
         });
+
+        drop(effects_span);
 
         let fog_size = self.fog.dimensions();
         let fog_visibility = self.fog.texels().to_vec();
@@ -5455,10 +5467,14 @@ impl Client {
             world_overlay,
             overlay,
         };
+        let digest_span = tracing::trace_span!("digest").entered();
         let digest = draw.digest()?;
+        drop(digest_span);
         self.last_digest = Some(digest);
         self.check_missing_glyphs();
+        let sound_span = tracing::trace_span!("sound").entered();
         self.sound_frame(at)?;
+        drop(sound_span);
 
         Ok(Some(PreparedFrame {
             draw,

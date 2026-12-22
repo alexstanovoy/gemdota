@@ -18,7 +18,7 @@ use gemdota2_assets::{
 use gemdota2_present::api::{
     AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
     MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
-    resolve_hero_name,
+    SlotId, resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -172,6 +172,14 @@ impl WebClient {
         Self::from_session(micros, |at| {
             Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())
         })
+    }
+
+    /// Jump the recording to `second` and keep the camera on the hero of seat `slot`.
+    pub fn watch_player(&mut self, micros: u64, slot: u8, second: u32) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        self.presenter
+            .watch_player(at, SlotId(slot), second)
+            .map_err(|e| e.to_string())
     }
 
     pub fn incoming(&mut self, micros: u64, frame: &[u8]) -> Result<(), String> {

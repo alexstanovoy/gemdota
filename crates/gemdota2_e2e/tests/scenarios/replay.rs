@@ -7,6 +7,7 @@ use gemdota2_engine::api::{
     Action, Clock, Control, Input, Instant, Perspective, Phase, SceneReader, Speed, Tick,
 };
 use gemdota2_feed::Match;
+use gemdota2_present::api::Presenter;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 
 fn at(nanos: u64) -> Instant {
@@ -698,4 +699,38 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     );
 
     super::remove_dir_if_exists(&work);
+}
+
+#[test]
+fn watching_a_player_seeks_and_keeps_the_camera_on_that_hero_as_it_walks() {
+    let ns: u64 = 1_000_000_000;
+    let recording = Match::recording(record_real_solo_replay(), at(0), Perspective::Spectator);
+    let mut presenter = Presenter::new(recording.unwrap(), at(0), [1280, 720]);
+    presenter.watch_player(at(0), SlotId(1), 1).unwrap();
+    // Where the camera is from the hero it should follow, and where that hero is.
+    let mut look = |nanos| {
+        let prepared = presenter
+            .client_mut()
+            .prepare_frame(at(nanos))
+            .unwrap()
+            .unwrap();
+        let snap = presenter.match_snapshot(at(nanos));
+        let frame = snap.frame.unwrap();
+        let hero = frame.hero(SlotId(1)).unwrap().observation().pos;
+        let eye = prepared.draw.view.eye;
+        (
+            frame.header().tick,
+            [eye[0] - hero.x.raw, eye[1] - hero.y.raw],
+            hero,
+        )
+    };
+    let (tick, offset, hero) = look(0);
+    let (_, later_offset, later_hero) = look(ns / 5);
+    expect(
+        (tick, later_offset == offset, later_hero == hero),
+        Expected::contract(
+            "watching slot 1 from second 1 opens at tick 30 and moves the camera with its hero",
+            (30, true, false),
+        ),
+    );
 }
