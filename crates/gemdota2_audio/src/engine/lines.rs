@@ -16,6 +16,8 @@ pub struct Talker<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum VoiceEvent<'a> {
+    /// The match begins.
+    GameStart,
     Spawn,
     Respawn,
     MoveOrder,
@@ -70,6 +72,10 @@ impl AudioEngine {
         let mut criteria = Vec::new();
         let (level, nagged);
         let concept = match event {
+            GameStart => {
+                criteria.push(crate::dialogue::GAME_START);
+                "TLK_DOTA_CUSTOM"
+            }
             Spawn => "TLK_DOTA_SPAWN",
             Respawn => "TLK_DOTA_RESPAWN",
             MoveOrder => "TLK_DOTA_MOVE",

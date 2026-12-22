@@ -69,6 +69,9 @@ const FACTS: [&str; 27] = [
     "classname",
 ];
 
+/// The one thing that is announced to heroes as well: the horn.
+pub(crate) const GAME_START: (&str, &str) = ("announce_event", "game_start");
+
 /// Stock states this fact for a worn cosmetic that changes the voice. Its default rules test
 /// that it is not some cosmetic's, so an actor wearing none states it empty.
 pub(crate) const UNEQUIPPED: &str = "customresponse";

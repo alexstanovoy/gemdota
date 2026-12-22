@@ -210,7 +210,7 @@ impl Announcement {
         out.extend(self.line(viewer).map(|line| ("line", line)));
         let event = match self {
             Self::Pregame => "pre_game".into(),
-            Self::GameStart => "game_start".into(),
+            Self::GameStart => crate::dialogue::GAME_START.1.into(),
             Self::Countdown(seconds) => {
                 out.push(("game_start_time", seconds.to_string()));
                 return out;
@@ -318,6 +318,10 @@ impl AudioEngine {
             return Err(Error::WrongBoundary);
         };
         self.kills.fold(at, credit)
+    }
+    /// How many heroes this seat has felled in quick succession, as the last one counted it.
+    pub fn quick_kills(&self, seat: u16) -> Option<u32> {
+        self.kills.players.get(&seat)?.multiple
     }
     pub fn announce(
         &mut self,

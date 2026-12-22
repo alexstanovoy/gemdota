@@ -4,7 +4,7 @@ use super::{
     Part, Soundtrack, change,
     desk::Desk,
     projection::point,
-    scene::{Digest, Loop, Missile, Scene, name, rewarded, rune},
+    scene::{Digest, Loop, Missile, Scene, name, rewarded},
 };
 use crate::api::{Fact, TickContext};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -336,10 +336,7 @@ impl Tick<'_> {
                 self.own(Trigger::Interface, "purchase", id, Part::Purse)
             }
             EventKind::RuneActivated { unit, kind, .. } => {
-                let hook = self
-                    .desk
-                    .hooks
-                    .lookup(Trigger::RuneActivated, rune(*kind).0);
+                let hook = self.desk.hooks.lookup(Trigger::RuneActivated, kind.name());
                 let origins = self.at_unit(*unit);
                 self.fire(hook, id, Part::World, origins)
             }

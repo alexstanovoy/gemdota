@@ -30,7 +30,7 @@ impl Soundtrack {
             _ => None,
         };
         if let (Some(hero), Some(line)) = (hero, line) {
-            self.reply(hero, line)?;
+            self.reply(hero, None, line)?;
         }
         self.press(match reason {
             RejectReason::HeroDead => "hero_dead",

@@ -7,7 +7,7 @@ use alloc::{
 };
 use dotaoss_proto::{
     ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, Inflictor, ItemId,
-    PlayerView, RuneKind, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio as audio;
 
@@ -21,6 +21,8 @@ pub(super) struct Seen {
     pub illusion: bool,
     pub owner: Option<SlotId>,
     pub at: Vec2,
+    /// Its health and the most it can have.
+    pub health: (i32, i32),
     pub action: Option<ActionPhaseView>,
     pub lit: Option<Team>,
     /// Whether the last tick still showed it. What is kept from before that tells who it was, and
@@ -38,6 +40,7 @@ impl Seen {
             illusion: unit.is_illusion,
             owner: unit.owner,
             at: unit.pos,
+            health: (unit.hp, unit.max_hp),
             action: unit.action_phase,
             lit: unit.lit_for,
             visible: true,
@@ -127,9 +130,9 @@ impl Scene {
         self.units.get(&id).filter(|seen| seen.visible)
     }
 
-    /// The template of a unit the viewer has seen at some time.
-    pub fn name_of(&self, id: EntityId) -> Option<&'static str> {
-        self.units.get(&id)?.name
+    /// The unit as of the last tick that showed it.
+    pub fn last(&self, id: EntityId) -> Option<&Seen> {
+        self.units.get(&id)
     }
 
     /// The seat a hero's body belongs to, even once it has fallen.
@@ -252,6 +255,8 @@ pub(super) struct Digest {
     /// Where a dying body was seen.
     pub poses: BTreeMap<EntityId, Vec2>,
     pub fallen: BTreeSet<EntityId>,
+    /// The ability or item that dealt the last blow to each unit that was hurt, none for an attack.
+    pub blows: BTreeMap<EntityId, Option<Inflictor>>,
     /// The seats that lost their hero, by its body.
     pub heroes: BTreeMap<EntityId, (SlotId, Team)>,
     pub denied: BTreeSet<EntityId>,
@@ -288,6 +293,11 @@ impl Digest {
                     out.fallen.insert(*unit);
                     out.denied.extend(denied.then_some(*unit));
                     falls.push((*unit, credited_hero.is_some()));
+                }
+                EventKind::Damaged {
+                    target, inflictor, ..
+                } => {
+                    out.blows.insert(*target, *inflictor);
                 }
                 EventKind::Missed {
                     source: Some(source),
@@ -347,18 +357,12 @@ pub(super) fn rewarded(awards: Option<&[GoldAward]>, bounty: Option<u16>) -> boo
     paid.any(|award| award.kind == GoldAwardKind::KillBounty)
 }
 
-/// What the cook binds the sound of a rune under, and the value the stock rules know it by.
-pub(super) fn rune(kind: RuneKind) -> (&'static str, &'static str) {
-    match kind {
-        RuneKind::Water => ("water", "DOTA_RUNE_WATER"),
-        RuneKind::Bounty => ("bounty", "DOTA_RUNE_BOUNTY"),
-        RuneKind::Haste => ("haste", "DOTA_RUNE_HASTE"),
-        RuneKind::AmplifyDamage => ("amplify_damage", "DOTA_RUNE_DOUBLEDAMAGE"),
-        RuneKind::Arcane => ("arcane", "DOTA_RUNE_ARCANE"),
-        RuneKind::Regeneration => ("regeneration", "DOTA_RUNE_REGENERATION"),
-        RuneKind::Illusion => ("illusion", "DOTA_RUNE_ILLUSION"),
-        RuneKind::Invisibility => ("invisibility", "DOTA_RUNE_INVISIBILITY"),
-        RuneKind::Shield => ("shield", "DOTA_RUNE_SHIELD"),
+/// The stock name of what deals damage. A rule of the map has none.
+pub(super) fn weapon(inflictor: Inflictor) -> Option<&'static str> {
+    match inflictor {
+        Inflictor::Ability(id) => Some(dotaoss_core::ability_def(id)?.key),
+        Inflictor::Item(id) => Some(dotaoss_core::item_def(id)?.key),
+        Inflictor::MapRule(_) => None,
     }
 }
 

@@ -737,18 +737,20 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
 }
 
 /// The bank of a speaker with so many books, each of the same stock rules.
-fn spoken(cook: &mut Cooker, speaker: &str, voice: &str, books: usize) -> VoiceBank {
+pub(super) fn spoken(cook: &mut Cooker, speaker: &str, voice: &str, books: usize) -> VoiceBank {
     let install = gemdota2_testkit::Install::open();
     let mut read = |path: &str| install.read(path);
     let sounds = format!("soundevents/voscripts/game_sounds_vo_{voice}.vsndevts");
     cook.load(&mut read, &sounds).unwrap();
     let rules = format!("scripts/talker/response_rules_{voice}.vrr");
+    let heroes = HeroId::all().filter_map(HeroId::key);
+    let targets = heroes.map(str::to_owned).collect();
     let books = (0..books).map(|_| {
         let book = Book::read(&mut read, &rules).unwrap();
         let classname = book.classname.clone().unwrap_or_default();
         let mut lines = book.candidates(Cast {
             classname: &classname,
-            targets: &BTreeSet::new(),
+            targets: &targets,
         });
         let known = |event: &String| cook.graph.event_definition(event).is_some();
         lines.retain(|line| line.events.iter().all(known));

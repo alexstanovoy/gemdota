@@ -56,6 +56,7 @@ mod scenarios {
     mod sounds;
     mod team;
     mod ui;
+    mod voices;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod world_parity;

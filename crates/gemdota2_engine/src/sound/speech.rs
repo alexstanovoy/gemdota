@@ -2,7 +2,7 @@
 //! their cooldowns: a busy speaker finishes first, and an order inside the pause stays silent.
 use super::{
     Part, Soundtrack, change,
-    scene::{Digest, rewarded, rune},
+    scene::{Digest, Seen, rewarded, weapon},
 };
 use crate::api::{Fact, TickContext};
 use alloc::{collections::BTreeMap, string::String, string::ToString, sync::Arc, vec::Vec};
@@ -21,6 +21,24 @@ pub enum Order<'a> {
 
 /// A hero whose voice is still on its way greets the world this long after entering it.
 const GREETING_SECONDS: i64 = 10;
+
+/// How long after the horn every hero says a word (build 7029).
+const BATTLE_CRY_MILLIS: i64 = 1500;
+
+/// What the stock rules may ask of the moment a line belongs to, besides what happened in it. A
+/// client leaves out what it was not told.
+#[derive(Clone, Copy, Default)]
+struct Moment {
+    /// Whole seconds of game time.
+    seconds: i64,
+    /// Whom the line is about.
+    target: Option<&'static str>,
+    /// The ability or item that felled a hero.
+    weapon: Option<&'static str>,
+    first_blood: bool,
+    /// How many heroes the speaker has just felled in quick succession.
+    kills: Option<u32>,
+}
 
 /// Books by who speaks them. They outlive an epoch, their numbers do not.
 #[derive(Default)]
@@ -81,10 +99,17 @@ impl Soundtrack {
         Ok(())
     }
 
-    /// The player's own unit answers an order it was just given.
-    pub fn acknowledge(&mut self, unit: EntityId, order: Order<'_>) -> Result<bool, Error> {
+    /// The player's own unit answers an order it was just given, which may name another unit.
+    pub fn acknowledge(
+        &mut self,
+        unit: EntityId,
+        order: Order<'_>,
+        target: Option<EntityId>,
+    ) -> Result<bool, Error> {
+        let target = target.and_then(|id| self.scene.last(id)?.name);
         self.reply(
             unit,
+            target,
             match order {
                 Order::Move => VoiceEvent::MoveOrder,
                 Order::Attack => VoiceEvent::AttackOrder,
@@ -94,35 +119,89 @@ impl Soundtrack {
     }
 
     /// Something the player's own unit says to them alone.
-    pub(super) fn reply(&mut self, unit: EntityId, event: VoiceEvent<'_>) -> Result<bool, Error> {
-        let Some(name) = self.scene.name_of(unit) else {
-            return Ok(false);
-        };
+    pub(super) fn reply(
+        &mut self,
+        unit: EntityId,
+        target: Option<&'static str>,
+        event: VoiceEvent<'_>,
+    ) -> Result<bool, Error> {
         let Some(seat) = self.seat() else {
             return Ok(false);
         };
         self.presses += 1;
         let request = Request {
             audience: Audience::Player(u16::from(seat.0)),
-            source: Some(Source::Follow(Self::emitter(unit, 0))),
             ..self.local(self.presses, Part::Speech)
         };
-        self.say(request, unit, name, &[], event)
+        self.remark(request, unit, target, event)
+    }
+
+    /// What the player's hero says to the result of the match.
+    pub(super) fn verdict(
+        &mut self,
+        hero: EntityId,
+        occurrence: u64,
+        event: VoiceEvent<'_>,
+    ) -> Result<(), Error> {
+        let request = self.local(occurrence, Part::Speech);
+        self.remark(request, hero, None, event).map(drop)
+    }
+
+    /// Something `unit` says between two ticks, as the last one left it.
+    fn remark(
+        &mut self,
+        request: Request,
+        unit: EntityId,
+        target: Option<&'static str>,
+        event: VoiceEvent<'_>,
+    ) -> Result<bool, Error> {
+        let Some(speaker) = self.scene.last(unit).copied() else {
+            return Ok(false);
+        };
+        let tick = self.scene.game_tick.unwrap_or(0);
+        let moment = Moment {
+            seconds: tick.div_euclid(i64::from(self.hz.get())),
+            target,
+            ..Moment::default()
+        };
+        let request = Request {
+            source: Some(Source::Follow(Self::emitter(unit, 0))),
+            ..request
+        };
+        self.say(request, unit, speaker, moment, event)
     }
 
     fn say(
         &mut self,
         request: Request,
         unit: EntityId,
-        name: &str,
-        facts: &[(&str, &str)],
+        speaker: Seen,
+        moment: Moment,
         event: VoiceEvent<'_>,
     ) -> Result<bool, Error> {
-        for &book in self.voices.books(name) {
+        let books = speaker.name.map_or(&[][..], |name| self.voices.books(name));
+        if books.is_empty() {
+            return Ok(false);
+        }
+        let seconds = moment.seconds.to_string();
+        let (health, most) = speaker.health;
+        let health = fraction(health, most);
+        let first_blood = if moment.first_blood { "1" } else { "0" };
+        let kills = moment.kills.map(|kills| kills.to_string());
+        let facts = [
+            Some(("gametime", seconds.as_str())),
+            Some(("healthfrac", health.as_str())),
+            Some(("firstblood", first_blood)),
+            moment.target.map(|class| ("targetclassname", class)),
+            moment.weapon.map(|weapon| ("abilityname", weapon)),
+            kills.as_deref().map(|kills| ("multiplekillcount", kills)),
+        ];
+        let facts: Vec<(&str, &str)> = facts.into_iter().flatten().collect();
+        for &book in books {
             let talker = Talker {
                 book,
                 speaker: Self::emitter(unit, 0).subject,
-                facts,
+                facts: &facts,
                 priority: 0,
                 muted: false,
             };
@@ -169,7 +248,27 @@ impl Soundtrack {
             }
             self.line(&stage, &fact)?;
         }
-        self.greet(&stage, now)
+        self.greet(&stage, now)?;
+        self.cry(&stage, now)
+    }
+
+    /// Every hero has a word to say as the match begins.
+    fn cry(&mut self, stage: &Scene<'_>, now: i64) -> Result<(), Error> {
+        let begin = BATTLE_CRY_MILLIS * i64::from(self.hz.get()) / 1000;
+        let before = self.scene.game_tick.is_some_and(|before| before < begin);
+        if !before || now < begin {
+            return Ok(());
+        }
+        // A greeting goes by the number of its hero, and this by the number of no unit.
+        let occurrence = change(stage.view.tick, u32::MAX);
+        let moment = Moment {
+            seconds: now.div_euclid(i64::from(self.hz.get())),
+            ..Moment::default()
+        };
+        for unit in &stage.view.units {
+            self.voice(stage, occurrence, unit.id, moment, VoiceEvent::GameStart)?;
+        }
+        Ok(())
     }
 
     fn greet(&mut self, stage: &Scene<'_>, now: i64) -> Result<(), Error> {
@@ -178,9 +277,12 @@ impl Soundtrack {
         for (unit, since) in greetings {
             let name = self.scene.seen(stage.view, unit).and_then(|seen| seen.name);
             if name.is_some_and(|name| !self.voices.books(name).is_empty()) {
-                let moment = change(stage.view.tick, unit.index());
-                let at = (moment, now.div_euclid(i64::from(self.hz.get())));
-                self.voice(stage, at, unit, None, VoiceEvent::Spawn)?;
+                let occurrence = change(stage.view.tick, unit.index());
+                let moment = Moment {
+                    seconds: now.div_euclid(i64::from(self.hz.get())),
+                    ..Moment::default()
+                };
+                self.voice(stage, occurrence, unit, moment, VoiceEvent::Spawn)?;
             } else if now - since < patience {
                 self.voices.greetings.insert(unit, since);
             }
@@ -190,7 +292,11 @@ impl Soundtrack {
 
     fn line(&mut self, stage: &Scene<'_>, fact: &Fact<'_>) -> Result<(), Error> {
         use VoiceEvent as V;
-        let moment = (fact.occurrence().id(), seconds(fact));
+        let id = fact.occurrence().id();
+        let now = Moment {
+            seconds: seconds(fact),
+            ..Moment::default()
+        };
         match fact.event() {
             EventKind::Died {
                 unit,
@@ -202,28 +308,22 @@ impl Soundtrack {
                 ..
             } => {
                 if stage.digest.heroes.contains_key(unit) {
-                    self.voice(stage, moment, *unit, None, V::Death)?;
-                    if let Some(killer) = credited_hero.as_deref() {
-                        self.voice(stage, moment, *killer, Some(*unit), V::Kill)?;
-                    }
-                    return Ok(());
+                    return self.fall(stage, id, now, *unit, credited_hero.as_deref().copied());
                 }
                 let Some(killer) = *killer else {
                     return Ok(());
                 };
                 let awards = awards.as_deref().map(Vec::as_slice);
                 if *denied {
-                    self.voice(stage, moment, killer, Some(*unit), V::Deny)
+                    self.voice(stage, id, killer, now, V::Deny)
                 } else if rewarded(awards, *bounty_gross) {
-                    self.voice(stage, moment, killer, Some(*unit), V::LastHit)
+                    self.voice(stage, id, killer, now, V::LastHit)
                 } else {
                     Ok(())
                 }
             }
-            EventKind::UnitRespawned { unit, .. } => {
-                self.voice(stage, moment, *unit, None, V::Respawn)
-            }
-            EventKind::LevelUp { unit, .. } => self.voice(stage, moment, *unit, None, V::LevelUp),
+            EventKind::UnitRespawned { unit, .. } => self.voice(stage, id, *unit, now, V::Respawn),
+            EventKind::LevelUp { unit, .. } => self.voice(stage, id, *unit, now, V::LevelUp),
             EventKind::AbilityCast {
                 caster,
                 ability,
@@ -238,7 +338,11 @@ impl Soundtrack {
                     ability: def.key,
                     level: *level,
                 };
-                self.voice(stage, moment, *caster, target.as_deref().copied(), event)
+                let moment = Moment {
+                    target: self.about(stage, target.as_deref().copied()),
+                    ..now
+                };
+                self.voice(stage, id, *caster, moment, event)
             }
             EventKind::ItemUsed {
                 caster: Some(caster),
@@ -249,62 +353,84 @@ impl Soundtrack {
                 let Some(def) = dotaoss_core::item_def(*item) else {
                     return Ok(());
                 };
-                self.voice(stage, moment, *caster, *target, V::ItemUsed(def.key))
+                let moment = Moment {
+                    target: self.about(stage, *target),
+                    ..now
+                };
+                self.voice(stage, id, *caster, moment, V::ItemUsed(def.key))
             }
             EventKind::RuneActivated { unit, kind, .. } => {
-                self.voice(stage, moment, *unit, None, V::RuneActivated(rune(*kind).1))
+                let event = V::RuneActivated(kind.dota_constant());
+                self.voice(stage, id, *unit, now, event)
             }
             EventKind::RuneBottled { unit, kind } => {
-                self.voice(stage, moment, *unit, None, V::RuneBottled(rune(*kind).1))
+                let event = V::RuneBottled(kind.dota_constant());
+                self.voice(stage, id, *unit, now, event)
             }
             EventKind::Damaged { target, amount, .. }
                 if *amount > 0 && !stage.digest.fallen.contains(target) =>
             {
-                self.voice(stage, moment, *target, None, V::Pain)
+                self.voice(stage, id, *target, now, V::Pain)
             }
             EventKind::ItemBought { slot, item } if Some(*slot) == self.seat() => {
                 let hero = stage.view.player(*slot).and_then(|p| p.unit);
                 let (Some(hero), Some(def)) = (hero, dotaoss_core::item_def(*item)) else {
                     return Ok(());
                 };
-                self.voice(stage, moment, hero, None, V::Purchase(def.key))
+                self.voice(stage, id, hero, now, V::Purchase(def.key))
             }
             _ => Ok(()),
         }
+    }
+
+    /// The last words of a hero, and what the one who is credited has to say of it.
+    fn fall(
+        &mut self,
+        stage: &Scene<'_>,
+        occurrence: u64,
+        now: Moment,
+        fallen: EntityId,
+        by: Option<EntityId>,
+    ) -> Result<(), Error> {
+        let blow = stage.digest.blows.get(&fallen).copied().flatten();
+        let fatal = Moment {
+            target: self.about(stage, by),
+            weapon: blow.and_then(weapon),
+            ..now
+        };
+        self.voice(stage, occurrence, fallen, fatal, VoiceEvent::Death)?;
+        let Some(killer) = by else {
+            return Ok(());
+        };
+        let kills: u32 = stage.view.players.iter().map(|p| u32::from(p.kills)).sum();
+        let seat = self.scene.seat_of(stage.view, killer);
+        let felled = Moment {
+            target: self.about(stage, Some(fallen)),
+            first_blood: kills == 1,
+            kills: seat.and_then(|(slot, _)| self.engine.quick_kills(u16::from(slot.0))),
+            ..fatal
+        };
+        self.voice(stage, occurrence, killer, felled, VoiceEvent::Kill)
+    }
+
+    /// The class of a unit the viewer has seen, for a line about it.
+    fn about(&self, stage: &Scene<'_>, unit: Option<EntityId>) -> Option<&'static str> {
+        self.scene.seen(stage.view, unit?)?.name
     }
 
     /// One line of `unit`, if it has a voice here and is in sight.
     fn voice(
         &mut self,
         stage: &Scene<'_>,
-        (occurrence, seconds): (u64, i64),
+        occurrence: u64,
         unit: EntityId,
-        target: Option<EntityId>,
+        moment: Moment,
         event: VoiceEvent<'_>,
     ) -> Result<(), Error> {
-        let Some(speaker) = self.scene.seen(stage.view, unit) else {
+        let speaker = self.scene.seen(stage.view, unit);
+        let Some(speaker) = speaker.filter(|s| s.hero.is_some() && !s.illusion) else {
             return Ok(());
         };
-        let real = speaker.hero.is_some() && !speaker.illusion;
-        let Some(name) = speaker.name.filter(|_| real) else {
-            return Ok(());
-        };
-        if self.voices.books(name).is_empty() {
-            return Ok(());
-        }
-        let class = target
-            .and_then(|id| self.scene.seen(stage.view, id))
-            .and_then(|seen| seen.name);
-        let kills: u32 = stage.view.players.iter().map(|p| u32::from(p.kills)).sum();
-        let first = matches!(event, VoiceEvent::Kill) && kills == 1;
-        let seconds = seconds.to_string();
-        let health = stage.view.unit(unit).map(|u| fraction(u.hp, u.max_hp));
-        let mut facts: Vec<(&str, &str)> = Vec::with_capacity(4);
-        facts.push(("firstblood", if first { "1" } else { "0" }));
-        facts.push(("gametime", &seconds));
-        facts.extend(class.map(|class| ("targetclassname", class)));
-        // Exact health is on every unit in view, for either side.
-        facts.extend(health.as_deref().map(|health| ("healthfrac", health)));
         // A fallen hero has left the view. Its last words come from where it was seen to fall.
         // One fact may make two heroes speak, so the speaker is part of the key.
         let request = Request {
@@ -317,24 +443,7 @@ impl Soundtrack {
             source: Some(Source::Follow(Self::emitter(unit, stage.attachment))),
             ..stage.base
         };
-        self.say(request, unit, name, &facts, event).map(drop)
-    }
-
-    /// What the player's hero says to the result of the match.
-    pub(super) fn verdict(
-        &mut self,
-        hero: EntityId,
-        occurrence: u64,
-        event: VoiceEvent<'_>,
-    ) -> Result<(), Error> {
-        let Some(name) = self.scene.name_of(hero) else {
-            return Ok(());
-        };
-        let request = Request {
-            source: Some(Source::Follow(Self::emitter(hero, 0))),
-            ..self.local(occurrence, Part::Speech)
-        };
-        self.say(request, hero, name, &[], event).map(drop)
+        self.say(request, unit, speaker, moment, event).map(drop)
     }
 }
 

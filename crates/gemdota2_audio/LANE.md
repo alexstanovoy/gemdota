@@ -29,11 +29,13 @@ the same ticks, and Native and Web pull the same samples from it.
   last blow and the last words are whole. A frame only moves those emitters. Purse, bag and
   refusals go to the player alone. The far end of an enemy's teleport is heard only where the
   viewer has eyes on it.
-- **Voices.** The stock rules pick each line. A hero answers one order at a time: a line, one
-  second, then the three-second pause stock shows between answers. Asked for what it cannot do, it
-  is calm the first time and loses patience the sooner it is asked again. The announcer queues its
-  news and drops what is six seconds old. A pause one of its lines asks for holds back that line
-  alone.
+- **Voices.** The stock rules pick each line. They are told what the client knows of the moment:
+  the time, the health of the speaker, whom the line is about and what dealt the blow. A hero
+  answers one order at a time: a line, one second, then the three-second pause stock shows between
+  answers. Asked for what it cannot do, it is calm the first time and loses patience the sooner it
+  is asked again. Every hero in sight says a word a second and a half after the horn, when the
+  server of the stock game calls for one. The announcer queues its news and drops what is six
+  seconds old. A pause one of its lines asks for holds back that line alone.
 - **Score.** The stock director event gets the state of the match through its own controls. The
   client's own trigger for battle music is closed code. Here four heroes trading blows near the
   player within four seconds start it, once a minute at most.

@@ -27,9 +27,8 @@ pub(super) struct Heard {
 /// The part of an order a player hears at once, before the server has answered.
 pub(crate) enum Spoken {
     Learn,
-    Move(EntityId),
-    Attack(EntityId),
-    Cast(EntityId, &'static str),
+    /// Who obeys, and which unit the order is about.
+    Order(EntityId, VoiceOrder<'static>, Option<EntityId>),
 }
 
 /// Whether the player is in the middle of something this frame.
@@ -73,16 +72,12 @@ impl AudioStage {
 
     /// The player's hero answers the order just sent.
     pub(crate) fn answer(&mut self, spoken: &Spoken) {
-        let (unit, order) = match *spoken {
-            Spoken::Learn => return self.press("learn"),
-            Spoken::Move(unit) => (unit, VoiceOrder::Move),
-            Spoken::Attack(unit) => (unit, VoiceOrder::Attack),
-            Spoken::Cast(unit, ability) => {
-                let item = false;
-                (unit, VoiceOrder::Cast { ability, item })
+        match *spoken {
+            Spoken::Learn => self.press("learn"),
+            Spoken::Order(unit, order, target) => {
+                self.sound(|track| track.acknowledge(unit, order, target));
             }
-        };
-        self.sound(|track| track.acknowledge(unit, order));
+        }
     }
 
     fn follow_input(&mut self, busy: Busy) {
@@ -193,19 +188,21 @@ impl Client {
         let snap = self.session.snapshot(at);
         let unit = snap.frame.as_ref()?.unit(snap.selected_unit?)?;
         let unit = unit.observation();
-        match *action {
+        let order = match *action {
             Action::Learn(_) | Action::LearnTalent(_) | Action::LearnAttributeBonus => {
-                Some(Spoken::Learn)
+                return Some(Spoken::Learn);
             }
-            Action::Move(_) | Action::Follow(_) => Some(Spoken::Move(unit.id)),
-            Action::Attack(Target::Pos(_) | Target::Unit(_)) => Some(Spoken::Attack(unit.id)),
+            Action::Move(_) | Action::Follow(_) => VoiceOrder::Move,
+            Action::Attack(Target::Pos(_) | Target::Unit(_)) => VoiceOrder::Attack,
             Action::Cast(slot, _) => {
                 let ability = unit.abilities.get(usize::from(slot.0))?;
-                let def = dotaoss_core::ability_def(ability.id)?;
-                Some(Spoken::Cast(unit.id, def.key))
+                let ability = dotaoss_core::ability_def(ability.id)?.key;
+                let item = false;
+                VoiceOrder::Cast { ability, item }
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(Spoken::Order(unit.id, order, action.target()))
     }
 
     /// The client turned an order down before any server saw it. That is heard like a refusal.

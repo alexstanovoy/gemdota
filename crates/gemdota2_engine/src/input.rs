@@ -111,7 +111,9 @@ impl Action {
         }
     }
 
-    pub(crate) fn target(self) -> Option<EntityId> {
+    /// The unit this is about, if it names one.
+    #[must_use]
+    pub fn target(self) -> Option<EntityId> {
         match self {
             Self::Follow(unit) => Some(unit),
             Self::Attack(target) | Self::Cast(_, target) => match target {
