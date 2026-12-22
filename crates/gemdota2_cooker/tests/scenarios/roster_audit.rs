@@ -540,7 +540,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     ]);
     assert_eq!(
         (lines, speakers),
-        (35_076, occasions),
+        (35_139, occasions),
         "expected every line of Dota 7029 that a client can call for, and how many heroes have one for each occasion"
     );
     let lies_with_a_hero = |clip: ClipId| {

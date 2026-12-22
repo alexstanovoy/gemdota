@@ -7,12 +7,15 @@ use dotaoss_proto::{
 };
 use gemdota2_audio::{
     Action, Audience, Catalog, Clip, Cooker, Epoch, Error, Listener, Media, Perspective, Point,
-    Routing, SAMPLE_RATE, Sample, Seed, VoiceBank,
+    Routing, SAMPLE_RATE, Sample, Seed, Speech, VoiceBank,
 };
 use gemdota2_engine::api::{ClientApp, Clock, Soundtrack, TickRate, VoiceOrder};
 use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
 use gemdota2_testkit::{Expected, Install, Manual, Server, expect};
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
 
 const HERTZ: u32 = 30;
 /// Seconds before the horn that a match opens.
@@ -25,8 +28,11 @@ const AXE: Hero = ("npc_dota_hero_axe", "axe");
 const BEX: Hero = ("npc_dota_hero_bex", "bex_bogg");
 const CRYSTAL_MAIDEN: Hero = ("npc_dota_hero_crystal_maiden", "crystalmaiden");
 const GYROCOPTER: Hero = ("npc_dota_hero_gyrocopter", "gyrocopter");
+const KEZ: Hero = ("npc_dota_hero_kez", "kez");
+const LARGO: Hero = ("npc_dota_hero_largo", "largo");
 const LINA: Hero = ("npc_dota_hero_lina", "lina");
 const MARS: Hero = ("npc_dota_hero_mars", "mars");
+const ORACLE: Hero = ("npc_dota_hero_oracle", "oracle");
 const SNIPER: Hero = ("npc_dota_hero_sniper", "sniper");
 const WINDRANGER: Hero = ("npc_dota_hero_windrunner", "windrunner");
 const ZEUS: Hero = ("npc_dota_hero_zuus", "zuus");
@@ -40,6 +46,8 @@ struct Stage {
     voices: Vec<VoiceBank>,
     heard_to: u64,
     said: Vec<String>,
+    /// The rule and the line that each of those was.
+    speech: Vec<Speech>,
 }
 
 /// A running match with one hero in sight, to make others from.
@@ -130,6 +138,7 @@ impl Stage {
             voices: banks,
             heard_to: 0,
             said: Vec::new(),
+            speech: Vec::new(),
         };
         for voice in 0..heroes.len() {
             stage.join(voice);
@@ -174,14 +183,12 @@ impl Stage {
             .commit_until(Sample(self.heard_to), &self.media)
             .unwrap();
         let catalog = Arc::clone(self.track.catalog());
-        self.said.extend(
-            self.track
-                .drain()
-                .filter_map(|command| match command.action {
-                    Action::Start(start) => Some(catalog.name(start.event).to_owned()),
-                    _ => None,
-                }),
-        );
+        for command in self.track.drain() {
+            if let Action::Start(start) = command.action {
+                self.said.push(catalog.name(start.event).to_owned());
+                self.speech.extend(start.speech);
+            }
+        }
         told
     }
 
@@ -454,6 +461,63 @@ fn no_hero_says_a_word_as_a_demo_begins() {
         Expected::contract(
             "silence when a match would have its words, from a hero that has a voice",
             (Vec::new(), owned(&["axe_axe_move"])),
+        ),
+    );
+}
+
+#[test]
+fn a_spell_on_an_ally_and_one_on_an_enemy_are_spoken_of_by_different_rules() {
+    // The stock rules that have a word for the spell of a hero, by whose side its target is on.
+    let answers = |hero: Hero, spell: &str| {
+        [Team::Radiant, Team::Dire].map(|side| {
+            let mut stage = Stage::with(&[hero, AXE], 60);
+            stage.view.units[1].team = side;
+            stage.view.players[1].team = side;
+            stage.tell([]).unwrap();
+            stage.speech.clear();
+            // They do not speak of every cast.
+            for _ in 0..12 {
+                let cast = EventKind::AbilityCast {
+                    caster: id(PLAYER),
+                    ability: AbilityId::from_key(spell).expect("a stock ability"),
+                    point: None,
+                    target: Some(Box::new(id(1))),
+                    facing: None,
+                    level: Some(1),
+                    audience: None,
+                };
+                stage.tell([cast]).unwrap();
+                stage.seconds(8);
+            }
+            let book = &stage.voices[PLAYER].books[0];
+            let rules = stage.speech.iter().map(|speech| book.rule(speech.rule));
+            let rules: BTreeSet<String> = rules.map(str::to_owned).collect();
+            Vec::from_iter(rules)
+        })
+    };
+    expect(
+        [
+            answers(ORACLE, "oracle_fates_edict"),
+            answers(LARGO, "largo_catchy_lick"),
+            answers(KEZ, "kez_grappling_claw"),
+        ],
+        Expected::contract(
+            "two rules for each hero, by the side of the target",
+            [
+                [
+                    "oracle_CastExecuteIsFatesEdictIsCastOnAllyChance_50%",
+                    "oracle_CastExecuteIsFatesEdictIsCastOnEnemyChance_50%",
+                ],
+                [
+                    "largo_CastExecuteIsLargoLickIsCasterTargetAlly",
+                    "largo_CastExecuteIsLargoLick",
+                ],
+                [
+                    "kez_CastExecuteIsGrappleClawChance_35%",
+                    "kez_CastExecuteIsGrappleClawIsGrappleEnemyChance_35%",
+                ],
+            ]
+            .map(|rules| rules.map(|rule| owned(&[rule]))),
         ),
     );
 }

@@ -11,11 +11,12 @@ the same ticks, and Native and Web pull the same samples from it.
   ambience of each map and the phoneme table. Each hero and the announcer has a voice bank of its
   own. It names its clips, so one request brings both, and it joins the catalogue when it arrives.
   Clips lie in themed bundles that no screen waits for. A hero's bundle holds only what nothing
-  else starts, for a match must not fetch a hero to hear an item. Every hero carries each line a
-  client can call for in a match, 35,076 of the full roster. What stays out asks for a cosmetic, an
-  ability or an item that is gone, or a fact no client is told. That is 3.5 MiB for the median
-  hero, 39 MiB for the largest and 690 MiB for all, which is why the ceiling of a pack leaves
-  sounds out.
+  else starts, for a match must not fetch a hero to hear an item. Every hero carries each line this
+  client can call for in a match, 35,139 of the full roster. That is 3.5 MiB for the median hero,
+  39 MiB for the largest and 690 MiB for all, which is why the ceiling of a pack leaves sounds out.
+  The other lines are for a cosmetic, for an ability or an item that is gone, or for an occasion or
+  a fact that `dialogue.rs` does not list. A client could tell some of those, such as the form a
+  hero has taken.
 - **Fetch.** No screen waits for a sound. In the background, what a queued cue starts with comes
   first, then the rules every speaker chooses its lines by, then all that the units in sight, the
   announcer and the hero of the player here can start. Everything that is not a sound follows. The
@@ -32,13 +33,14 @@ the same ticks, and Native and Web pull the same samples from it.
   refusals go to the player alone. The far end of an enemy's teleport is heard only where the
   viewer has eyes on it.
 - **Voices.** The stock rules pick each line. They are told what the client knows of the moment:
-  the time, the health of the speaker, whom the line is about and what dealt the blow. A hero
-  answers one order at a time: a line, one second, then the three-second pause stock shows between
-  answers. Asked for what it cannot do, it is calm the first time and loses patience the sooner it
-  is asked again. Every hero in sight says a word a second and a half after the horn, when the
-  server of the stock game calls for one. In a demo it calls for none. The announcer queues its
-  news and drops what is six seconds old. A pause one of its lines asks for holds back that line
-  alone. A match takes its voices with it, for the next has speakers of its own.
+  the time, the health of the speaker, whom the line is about, on whose side the target of a cast
+  is and what dealt the blow. A hero answers one order at a time: a line, one second, then the
+  three-second pause stock shows between answers. Asked for what it cannot do, it is calm the first
+  time and loses patience the sooner it is asked again. Every hero in sight says a word a second
+  and a half after the horn, when the server of the stock game calls for one. In a demo it calls
+  for none. The announcer queues its news and drops what is six seconds old. A pause one of its
+  lines asks for holds back that line alone. A match takes its voices with it, for the next has
+  speakers of its own.
 - **Score.** The stock director event gets the state of the match through its own controls. The
   client's own trigger for battle music is closed code. Here four heroes trading blows near the
   player within four seconds start it, once a minute at most.

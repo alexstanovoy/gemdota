@@ -33,6 +33,8 @@ struct Moment {
     seconds: i64,
     /// Whom the line is about.
     target: Option<&'static str>,
+    /// Whether the target of a cast is on the side of its caster.
+    ally: Option<bool>,
     /// The ability or item that felled a hero.
     weapon: Option<&'static str>,
     first_blood: bool,
@@ -188,11 +190,17 @@ impl Soundtrack {
         let health = fraction(health, most);
         let first_blood = if moment.first_blood { "1" } else { "0" };
         let kills = moment.kills.map(|kills| kills.to_string());
+        // Some stock rules ask for this by one name, and some by the other.
+        let side = moment
+            .ally
+            .map(|ally| if ally { ("1", "ally") } else { ("0", "enemy") });
         let facts = [
             Some(("gametime", seconds.as_str())),
             Some(("healthfrac", health.as_str())),
             Some(("firstblood", first_blood)),
             moment.target.map(|class| ("targetclassname", class)),
+            side.map(|(ally, _)| ("isally", ally)),
+            side.map(|(_, team)| ("targetrelativeteam", team)),
             moment.weapon.map(|weapon| ("abilityname", weapon)),
             kills.as_deref().map(|kills| ("multiplekillcount", kills)),
         ];
@@ -342,10 +350,7 @@ impl Soundtrack {
                     ability: def.key,
                     level: *level,
                 };
-                let moment = Moment {
-                    target: self.about(stage, target.as_deref().copied()),
-                    ..now
-                };
+                let moment = self.cast(stage, now, *caster, target.as_deref().copied());
                 self.voice(stage, id, *caster, moment, event)
             }
             EventKind::ItemUsed {
@@ -357,10 +362,7 @@ impl Soundtrack {
                 let Some(def) = dotaoss_core::item_def(*item) else {
                     return Ok(());
                 };
-                let moment = Moment {
-                    target: self.about(stage, *target),
-                    ..now
-                };
+                let moment = self.cast(stage, now, *caster, *target);
                 self.voice(stage, id, *caster, moment, V::ItemUsed(def.key))
             }
             EventKind::RuneActivated { unit, kind, .. } => {
@@ -415,6 +417,23 @@ impl Soundtrack {
             ..fatal
         };
         self.voice(stage, occurrence, killer, felled, VoiceEvent::Kill)
+    }
+
+    /// The moment of a spell or an item, which may be cast on a unit.
+    fn cast(
+        &self,
+        stage: &Scene<'_>,
+        now: Moment,
+        caster: EntityId,
+        target: Option<EntityId>,
+    ) -> Moment {
+        let side = |unit| Some(self.scene.seen(stage.view, unit)?.team);
+        let sides = side(caster).zip(target.and_then(side));
+        Moment {
+            target: self.about(stage, target),
+            ally: sides.map(|(caster, target)| caster == target),
+            ..now
+        }
     }
 
     /// The class of a unit the viewer has seen, for a line about it.
