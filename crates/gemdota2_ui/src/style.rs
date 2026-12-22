@@ -648,7 +648,7 @@ impl Style {
     pub fn property(&self, name: &str) -> Option<&str> {
         self.properties.get(name).map(AsRef::as_ref)
     }
-    /// A soundevent these rules name, without its quotes. An empty name is a rule for silence.
+    /// A soundevent these rules name, as authored. An empty name is a rule for silence.
     pub(crate) fn sound(&self, property: &str) -> Option<&Arc<str>> {
         let value = self.properties.get(property)?;
         let named = value.contains(|c: char| c.is_ascii_alphanumeric());

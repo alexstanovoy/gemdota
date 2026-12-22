@@ -151,7 +151,7 @@ fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires original build 7029 archives"]
 fn projection_layers_route_duel_and_a_disclosed_rupture_target_without_naming_the_hidden_caster() {
     let install = Install::open();
     let mut read = |p: &str| install.read(p);
