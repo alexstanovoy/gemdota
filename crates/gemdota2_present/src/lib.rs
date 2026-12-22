@@ -1,5 +1,5 @@
 //! Thin GPU presentation adapter driving `gemdota2_render::Renderer` from the
-//! pure-CPU `gemdota2_client::Client` (`DrawFrame` + `FrameDigest`).
+//! pure-CPU `gemdota2_client::Client` (`DrawFrame`, and its `FrameDigest` with feature `snapshot`).
 //!
 //! Shared identically by `gemdota2_native`, `gemdota2_web`, and deterministic capture.
 include!("../../../tools/product_guard.rs");

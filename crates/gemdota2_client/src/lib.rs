@@ -1,8 +1,8 @@
 //! Pure-CPU, `wgpu`-free Dota 2 client presentation pipeline shared identically by
 //! native Vulkan, browser WebGPU, headless servers/tests, and deterministic capture.
 //!
-//! Emits canonical `gemdota2_draw::DrawFrame` and deterministic `FrameDigest` without
-//! any GPU, windowing, OS audio-device, or browser DOM dependencies.
+//! Emits canonical `gemdota2_draw::DrawFrame` without any GPU, windowing, OS audio-device, or
+//! browser DOM dependencies, and with feature `snapshot` its deterministic `FrameDigest`.
 include!("../../../tools/product_guard.rs");
 
 pub mod audio;
@@ -152,8 +152,8 @@ impl From<PointerError> for ClientError {
     }
 }
 
-/// Complete output of one pure-CPU client presentation frame:
-/// canonical `DrawFrame` + deterministic `FrameDigest` plus incremental upload deltas.
+/// Complete output of one pure-CPU client presentation frame: canonical `DrawFrame` plus incremental
+/// upload deltas, and with feature `snapshot` the deterministic `FrameDigest` of the frame.
 pub struct PreparedFrame {
     pub draw: DrawFrame,
     /// Identifies `draw` for captures and tests. A player has no use for it, and hashing a frame
@@ -4571,8 +4571,8 @@ impl Client {
         Ok(())
     }
 
-    /// Evaluate all CPU presentation stages for `at`, returning canonical `DrawFrame`,
-    /// deterministic `FrameDigest`, and incremental FoW/UI deltas.
+    /// Evaluate all CPU presentation stages for `at`, returning canonical `DrawFrame` and
+    /// incremental FoW/UI deltas, and with feature `snapshot` the deterministic `FrameDigest`.
     pub fn build_draw_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
         let snap = self.session.snapshot(at);
         let phase = snap.phase;
@@ -5521,8 +5521,8 @@ impl Client {
         }))
     }
 
-    /// Run one full pure-CPU presentation frame (advance + rig/HUD sync + `DrawFrame` + `FrameDigest`)
-    /// with zero GPU dependency.
+    /// Run one full pure-CPU presentation frame (advance + rig/HUD sync + `DrawFrame`, and with
+    /// feature `snapshot` its `FrameDigest`) with zero GPU dependency.
     pub fn prepare_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
         self.advance_frame(at)?;
         if self.sync_scene_state(at)?.is_none() {
