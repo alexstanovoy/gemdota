@@ -19,7 +19,7 @@ pub use gemdota2_present::capture::{
     CapturePerspective, CaptureScene, CaptureSpec, EnvironmentSnapshot, FrameCapture,
     FrameStatsSnapshot, GpuSnapshot, ImageMeta, ItemSnapshot, KeyStep, PanelSnapshot,
     PointerGesture, PointerStep, TooltipSnapshot, UiSnapshot, UnitSnapshot, ViewSnapshot,
-    WorldSnapshot,
+    WorldPlateSnapshot, WorldSnapshot,
 };
 pub use native::NativeHarness;
 pub use web::{

@@ -2597,6 +2597,42 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
     );
 }
 
+/// Counting palettes and instances cannot tell a drawn corpse from a sunken, transparent or
+/// off-screen one, so compare the ground where the hero fell with and without the body.
+#[test]
+fn hero_corpse_shows_on_screen_while_falling_and_at_rest() {
+    let native = native_harness();
+    let pack = playable_showcase_pack_dir(native);
+    let _gpu = super::gpu_permit();
+    let mut failures = Vec::new();
+    for (stage, post_death_steps) in [("falling", 20), ("at rest", 75)] {
+        let captures = native
+            .capture_batch(&cases::corpse_and_reference_specs(pack, post_death_steps))
+            .expect("capture a corpse and the same instant without it");
+        let [corpse, reference] = &captures[..] else {
+            panic!("expected two captures, got {}", captures.len());
+        };
+        if let Some(out) = capture_out_dir() {
+            for (capture, suffix) in [(corpse, "body"), (reference, "reference")] {
+                let name = format!("corpse_on_screen_{post_death_steps}_{suffix}");
+                save_capture_pair(&out.join("single"), &name, capture).expect("save capture pair");
+            }
+        }
+        failures.extend(
+            cases::verify_corpse_on_screen(corpse, reference)
+                .into_iter()
+                .map(|err| format!("{stage}: {err}")),
+        );
+    }
+    expect(
+        failures,
+        Expected::contract(
+            "a fallen hero's body covers the ground where it fell, during and after the fall",
+            Vec::new(),
+        ),
+    );
+}
+
 #[test]
 fn menu_heroes_grid_and_showcase_captures() {
     let native = native_harness();

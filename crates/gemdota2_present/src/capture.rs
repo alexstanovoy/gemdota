@@ -22,7 +22,7 @@ use gemdota2_render::{
 use gemdota2_ui::{
     ImageSource, PanelId, Pointer, Ui,
     draw::{DrawList, Source as DrawSource},
-    hud::Edge,
+    hud::{Edge, WorldBars},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -274,6 +274,9 @@ pub enum CaptureScene {
         victim_hero_id: u16,
         #[serde(default)]
         post_death_steps: u32,
+        /// Remove the victim instead of killing it: the same instant, without a corpse.
+        #[serde(default)]
+        corpse_free: bool,
     },
     BootShaderLoading {
         compiled: u32,
@@ -668,6 +671,9 @@ pub struct WorldSnapshot {
     pub auto_attack_projectile_sources: Vec<String>,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub active_corpses: usize,
+    /// Ground point each active corpse fell on, in Q16.16 world units.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corpse_ground_q16: Vec<[i32; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -747,11 +753,23 @@ pub struct ScenePanelRegionSnapshot {
     pub atlas_rect: [u32; 4],
 }
 
+/// Overhead healthbar on screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldPlateSnapshot {
+    /// Style class that gives the bar its colours, such as `PlateEnemyHero`.
+    pub class: String,
+    pub name: Option<String>,
+    /// `[x, y, width, height]` of the HP bar in Q26.6 physical pixels.
+    pub hp_bar_q6: [i32; 4],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiSnapshot {
     pub quad_count: usize,
     #[serde(default)]
     pub world_overlay_quad_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_plates: Vec<WorldPlateSnapshot>,
     pub text_count: usize,
     pub clip_count: usize,
     pub draw_list_blake3: String,
@@ -1566,6 +1584,7 @@ fn prepare_capture_scene_cpu(
             hero_id,
             victim_hero_id,
             post_death_steps,
+            corpse_free,
         } => {
             let mut t = if base.nanos() == 0 {
                 advance_ns(base, BASE_NANOS)?
@@ -1635,15 +1654,18 @@ fn prepare_capture_scene_cpu(
                 .as_ref()
                 .ok_or_else(|| PresentError::Capture("missing frame before kill".into()))?
                 .presented();
-            presenter.input(
-                t,
-                Input::Play(
-                    stamp,
-                    gemdota2_engine::api::Action::Cheat(dotaoss_proto::Cheat::Destroy {
-                        target: dotaoss_proto::Target::Unit(victim_id),
-                    }),
-                ),
-            )?;
+            let end_victim = if *corpse_free {
+                presenter.input(t, Input::Select(stamp, victim_id))?;
+                gemdota2_engine::api::Action::UnitCheat {
+                    cheat: dotaoss_proto::Cheat::RemoveHero,
+                    skip_own_hero: true,
+                }
+            } else {
+                gemdota2_engine::api::Action::Cheat(dotaoss_proto::Cheat::Destroy {
+                    target: dotaoss_proto::Target::Unit(victim_id),
+                })
+            };
+            presenter.input(t, Input::Play(stamp, end_victim))?;
             let steps = (*post_death_steps).max(1);
             for _ in 0..steps {
                 t = advance_ns(t, tick_span_ns)?;
@@ -1852,6 +1874,13 @@ async fn execute_capture_from_prepared(
         })
         .unwrap_or_default();
     let active_corpses = presenter.client().cast().active_corpse_count();
+    let terrain = presenter.client().terrain();
+    let corpse_ground_q16: Vec<[i32; 3]> = presenter
+        .client()
+        .cast()
+        .corpse_positions()
+        .map(|at| [at.x.raw, at.y.raw, terrain.height_at(at).raw])
+        .collect();
     let world = match presenter.world_view(at) {
         Some(view) => snapshot_world(
             &view,
@@ -1862,6 +1891,7 @@ async fn execute_capture_from_prepared(
             },
             auto_attack_projectile_sources,
             active_corpses,
+            corpse_ground_q16,
         ),
         None if !spec.scene.has_world() => WorldSnapshot {
             tick: 0,
@@ -1869,6 +1899,7 @@ async fn execute_capture_from_prepared(
             units: Vec::new(),
             auto_attack_projectile_sources: Vec::new(),
             active_corpses,
+            corpse_ground_q16,
         },
         None => {
             return Err(PresentError::Capture(
@@ -1887,6 +1918,12 @@ async fn execute_capture_from_prepared(
         })
         .unwrap_or_else(empty_ui_snapshot);
     ui_snapshot.world_overlay_quad_count = presenter.world_overlay_quad_count();
+    ui_snapshot.world_plates = presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .map(snapshot_world_plates)
+        .unwrap_or_default();
     ui_snapshot.clamped_frames = presenter.clamped_frames();
     ui_snapshot.complex_clips = presenter.complex_clips();
     ui_snapshot.complex_clip_fallbacks = presenter.complex_clip_fallbacks();
@@ -2042,6 +2079,7 @@ fn snapshot_world(
     is_drawn: impl Fn(gemdota2_engine::api::InstanceKey) -> bool,
     auto_attack_projectile_sources: Vec<String>,
     active_corpses: usize,
+    corpse_ground_q16: Vec<[i32; 3]>,
 ) -> WorldSnapshot {
     let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
     for p in &view.players {
@@ -2136,13 +2174,28 @@ fn snapshot_world(
         units,
         auto_attack_projectile_sources,
         active_corpses,
+        corpse_ground_q16,
     }
+}
+
+fn snapshot_world_plates(bars: &WorldBars) -> Vec<WorldPlateSnapshot> {
+    let viewport = bars.ui().viewport();
+    bars.shown_plates()
+        .map(|plate| WorldPlateSnapshot {
+            class: plate.kind.class().to_owned(),
+            name: plate.name.map(str::to_owned),
+            hp_bar_q6: viewport
+                .physical(plate.hp_bar.geometry.bounds())
+                .map(|p| p.raw()),
+        })
+        .collect()
 }
 
 fn empty_ui_snapshot() -> UiSnapshot {
     UiSnapshot {
         quad_count: 0,
         world_overlay_quad_count: 0,
+        world_plates: Vec::new(),
         text_count: 0,
         clip_count: 0,
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
@@ -2249,7 +2302,12 @@ fn snapshot_ui(
         } else if panel.classes.iter().any(|c| {
             matches!(
                 c.as_str(),
-                "InnateIcon" | "Connector" | "ShopItemRowContainer" | "TickBox" | "RadioBox"
+                "InnateIcon"
+                    | "Connector"
+                    | "ShopItemRowContainer"
+                    | "TickBox"
+                    | "RadioBox"
+                    | "HorizontalRule"
             )
         }) || panel.kind == "DOTAHotkey"
             || (panel.kind == "Label"
@@ -2346,6 +2404,7 @@ fn snapshot_ui(
     UiSnapshot {
         quad_count: list.quads().len(),
         world_overlay_quad_count: 0,
+        world_plates: Vec::new(),
         text_count: list.text().len(),
         clip_count: list.clips().len(),
         draw_list_blake3,

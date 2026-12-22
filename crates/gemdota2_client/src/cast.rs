@@ -1430,6 +1430,14 @@ impl Cast {
         self.corpses.values().filter(|c| c.anim.is_some()).count()
     }
 
+    /// Where every active corpse fell.
+    pub fn corpse_positions(&self) -> impl Iterator<Item = Vec2> {
+        self.corpses
+            .values()
+            .filter(|c| c.anim.is_some())
+            .map(|c| c.pos)
+    }
+
     #[must_use]
     pub fn has_corpse(&self, id: EntityId) -> bool {
         self.corpses.get(&id).is_some_and(|c| c.anim.is_some())

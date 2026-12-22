@@ -1758,6 +1758,28 @@ fn clipped_panel_px(panel: &PanelSnapshot, viewport: [u32; 2]) -> Option<[u32; 4
     (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
 }
 
+/// Device pixels whose centres lie inside a Q26.6 `[x, y, width, height]` box, as half-open
+/// `[left, top, right, bottom]`.
+fn covered_pixels([x, y, width, height]: [i32; 4]) -> [i32; 4] {
+    [x, y, x + width, y + height].map(|edge| (edge + 31).div_euclid(64))
+}
+
+fn rgb_at(cap: &FrameCapture, x: i32, y: i32) -> [u8; 3] {
+    let [width, height] = [cap.image.width as i32, cap.image.height as i32];
+    assert!((0..width).contains(&x), "column {x} is outside the frame");
+    assert!((0..height).contains(&y), "row {y} is outside the frame");
+    let offset = (y * width + x) as usize * 4;
+    std::array::from_fn(|channel| cap.rgba8[offset + channel])
+}
+
+fn luma_at(cap: &FrameCapture, x: i32, y: i32) -> f64 {
+    luma_rgb(rgb_at(cap, x, y).map(f64::from))
+}
+
+fn max_channel_diff(a: [u8; 3], b: [u8; 3]) -> u8 {
+    (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
+}
+
 fn region_pixel_stats(cap: &FrameCapture, rect: [u32; 4]) -> (f64, f64, usize) {
     let w = cap.image.width as usize;
     let mut sum = 0.0_f64;
@@ -4672,6 +4694,120 @@ fn verify_playable_frame_basics(cap: &FrameCapture, label: &str, errs: &mut Vec<
     }
 }
 
+/// Stock separates the sections of the Hero Demo panel with three one-pixel rules.
+fn verify_hero_demo_dividers(cap: &FrameCapture, errs: &mut Vec<String>) {
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    let Some(root) = find_panel(&cap.ui.panels, "HudHeroDemoRoot") else {
+        errs.push("missing #HudHeroDemoRoot around the Hero Demo dividers".into());
+        return;
+    };
+    let rules: Vec<&PanelSnapshot> = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| {
+            p.visible
+                && p.classes.iter().any(|c| c == "HorizontalRule")
+                && is_descendant_of(p, root.slot, &by_slot)
+        })
+        .collect();
+    if rules.len() != 3 {
+        errs.push(format!(
+            "expected 3 Hero Demo dividers, got {}",
+            rules.len()
+        ));
+    }
+    for rule in rules {
+        let [left, top, right, _] = covered_pixels(rule.rect_q6);
+        let is_line = |y: i32| {
+            (left..right).all(|x| {
+                let around = luma_at(cap, x, y - 2).max(luma_at(cap, x, y + 2));
+                luma_at(cap, x, y) > around + 10.0
+            })
+        };
+        if left >= right || !(top - 1..=top + 1).any(is_line) {
+            errs.push(format!(
+                "Hero Demo divider at rows {}..={} does not show across columns {left}..{right}",
+                top - 1,
+                top + 1
+            ));
+        }
+    }
+}
+
+/// Stock never disables REMOVE: pressing it skips the player's own hero.
+fn verify_remove_button_enabled(cap: &FrameCapture, errs: &mut Vec<String>) {
+    let Some(label) = cap.ui.panels.iter().find(|p| {
+        p.visible
+            && p.text
+                .as_deref()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("REMOVE"))
+    }) else {
+        errs.push("missing visible REMOVE button label".into());
+        return;
+    };
+    let opacity = cap
+        .ui
+        .panels
+        .iter()
+        .find(|p| Some(p.slot) == label.parent_slot)
+        .map_or(label.opacity_q16, |button| button.opacity_q16);
+    if opacity < 65_000 {
+        errs.push(format!(
+            "expected REMOVE at full opacity with only the player's own hero selected, got opacity_q16={opacity}"
+        ));
+    }
+}
+
+/// Check the one bar of style `class`: its name label, and that channel `dominant` leads its fill.
+/// Returns the pixels it covers.
+fn verify_hero_plate(
+    cap: &FrameCapture,
+    class: &str,
+    name: Option<&str>,
+    dominant: usize,
+    errs: &mut Vec<String>,
+) -> Option<[i32; 4]> {
+    let plates: Vec<_> = cap
+        .ui
+        .world_plates
+        .iter()
+        .filter(|plate| plate.class == class)
+        .collect();
+    let [plate] = plates[..] else {
+        errs.push(format!("expected one {class} bar, got {}", plates.len()));
+        return None;
+    };
+    if plate.name.as_deref() != name {
+        errs.push(format!(
+            "expected {class} bar named {name:?}, got {:?}",
+            plate.name
+        ));
+    }
+    let bar = covered_pixels(plate.hp_bar_q6);
+    let [left, top, right, bottom] = bar;
+    // Health ticks are black, so the median pixel is the fill.
+    let fill: [u8; 3] = std::array::from_fn(|channel| {
+        let mut values: Vec<u8> = (top..bottom)
+            .flat_map(|y| (left..right).map(move |x| (x, y)))
+            .map(|(x, y)| rgb_at(cap, x, y)[channel])
+            .collect();
+        values.sort_unstable();
+        values.get(values.len() / 2).copied().unwrap_or(0)
+    });
+    let runner_up = (0..3)
+        .filter(|&channel| channel != dominant)
+        .map(|channel| fill[channel])
+        .max()
+        .unwrap_or(0);
+    if fill[dominant] < runner_up.saturating_add(40) {
+        errs.push(format!(
+            "expected channel {dominant} to lead the {class} fill, got rgb={fill:?} at {bar:?}"
+        ));
+    }
+    Some(bar)
+}
+
 fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     let sf_key = dotaoss_core::hero_def(HeroId::SHADOW_FIEND)
@@ -4788,34 +4924,15 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     } else {
         errs.push("missing visible portraitHUD panel in demo_hero_sf_spawn".into());
     }
-    // When only the player's own hero is selected, stock REMOVE must render disabled (dimmed
-    // opacity ~0.3, not full-brightness enabled) and unsupported +DUMMY stays hidden.
     if find_panel(&cap.ui.panels, "SpawnDummyButton").is_some_and(|p| p.visible) {
         errs.push(
             "expected #SpawnDummyButton hidden in demo_hero_sf_spawn until target dummy has a template row"
                 .into(),
         );
     }
-    if let Some(remove_lbl) = cap.ui.panels.iter().find(|p| {
-        p.visible
-            && p.text
-                .as_deref()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("REMOVE"))
-    }) {
-        let btn_opacity = cap
-            .ui
-            .panels
-            .iter()
-            .find(|p| Some(p.slot) == remove_lbl.parent_slot)
-            .map_or(remove_lbl.opacity_q16, |p| p.opacity_q16);
-        if btn_opacity >= 30_000 {
-            errs.push(format!(
-                "expected REMOVE button disabled (dimmed opacity_q16 < 30000) when only own hero is selected in demo_hero_sf_spawn, got {btn_opacity}"
-            ));
-        }
-    } else {
-        errs.push("missing visible REMOVE button label in demo_hero_sf_spawn".into());
-    }
+    verify_remove_button_enabled(cap, &mut errs);
+    verify_hero_demo_dividers(cap, &mut errs);
+    verify_hero_plate(cap, "PlateOwnHero", None, 1, &mut errs);
     verify_playable_frame_basics(cap, "demo_hero_sf_spawn", &mut errs);
     errs
 }
@@ -4854,9 +4971,18 @@ fn build_demo_hero_cheat_panel(_replay: &Path, pack: &Path) -> FrameSpec {
     click_panel(&mut pointer_steps, "LevelUpSelectedHeroesButton");
     click_panel(&mut pointer_steps, "FreeSpellsButton");
     click_panel(&mut pointer_steps, "SpawnEnemyButton");
-    // Park cursor near center-right and settle past live playout delay (~100 ms) so
-    // the spawned enemy hero model and checkbox visual state are displayed in the captured cut.
-    pointer_steps.push(PointerStep::move_pixel([720, 360], 250_000_000));
+    // The new hero appears inside the player's, and collision only parts them by their radii. Walk
+    // away like a player would, so both heroes and both bars stand in the open. A frame runs at
+    // most 4 live ticks, so the walk takes several.
+    pointer_steps.push(PointerStep::pixel_gesture(
+        [470, 330],
+        PointerGesture::Context,
+        100_000_000,
+    ));
+    pointer_steps.extend(std::iter::repeat_n(
+        PointerStep::move_pixel([560, 480], 100_000_000),
+        14,
+    ));
     FrameSpec {
         id: "demo_hero_cheat_panel".to_owned(),
         scene: CaptureScene::HeroDemo {
@@ -4972,6 +5098,18 @@ fn verify_demo_hero_cheat_panel(cap: &FrameCapture) -> Vec<String> {
             cap.world.units.len()
         )),
     }
+    // Both heroes are Shadow Fiend and both obey the player, so only the bars tell them apart.
+    let own_bar = verify_hero_plate(cap, "PlateOwnHero", None, 1, &mut errs);
+    let enemy_bar = verify_hero_plate(cap, "PlateEnemyHero", Some("Shadow Fiend"), 0, &mut errs);
+    if let (Some(own), Some(enemy)) = (own_bar, enemy_bar)
+        && own[2] > enemy[0]
+    {
+        errs.push(format!(
+            "expected the player's bar clear to the left of the enemy's, got {own:?} and {enemy:?}"
+        ));
+    }
+    verify_remove_button_enabled(cap, &mut errs);
+    verify_hero_demo_dividers(cap, &mut errs);
     verify_playable_frame_basics(cap, "demo_hero_cheat_panel", &mut errs);
     errs
 }
@@ -6198,6 +6336,131 @@ pub fn death_corpse_replay() -> &'static DeathCorpseReplay {
     })
 }
 
+fn live_corpse_spec(pack: &Path, post_death_steps: u32, corpse_free: bool) -> FrameSpec {
+    FrameSpec {
+        id: "death_animation_corpse_live".to_owned(),
+        scene: CaptureScene::LiveDeathCorpse {
+            hero_id: HeroId::SHADOW_FIEND.0,
+            victim_hero_id: HeroId::LINA.0,
+            post_death_steps,
+            corpse_free,
+        },
+        replay_path: None,
+        replay_bytes: None,
+        pack_dir: pack.to_path_buf(),
+        tick: 0,
+        play_from_tick: None,
+        fraction_q16: 0,
+        perspective: CapturePerspective::Radiant,
+        viewport: DEFAULT_VIEWPORT,
+        camera: CameraTarget::KeepInitial,
+        zoom_steps: -4,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+/// Lina `post_death_steps` ticks after her death, and the same instant without her body.
+#[must_use]
+pub fn corpse_and_reference_specs(pack: &Path, post_death_steps: u32) -> [FrameSpec; 2] {
+    [false, true].map(|corpse_free| live_corpse_spec(pack, post_death_steps, corpse_free))
+}
+
+/// Pixels around a hero-sized box that stands on a Q16.16 world point.
+fn hero_box_pixels(cap: &FrameCapture, ground_q16: [i32; 3]) -> [i32; 4] {
+    const HALF_WIDTH: f32 = 64.0;
+    const HEIGHT: f32 = 128.0;
+    let [x, y, z] = ground_q16.map(|v| v as f32 / 65536.0);
+    let viewport = [cap.image.width as f32, cap.image.height as f32];
+    let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    for corner in 0..8 {
+        let side = |bit: u32| {
+            if corner & bit == 0 {
+                -HALF_WIDTH
+            } else {
+                HALF_WIDTH
+            }
+        };
+        let point = [
+            x + side(1),
+            y + side(2),
+            if corner & 4 == 0 { z } else { z + HEIGHT },
+            1.0,
+        ];
+        let clip = |row: usize| -> f32 {
+            (0..4)
+                .map(|column| cap.camera.view_projection[column][row] * point[column])
+                .sum()
+        };
+        let pixel = [
+            (0.5 + 0.5 * clip(0) / clip(3)) * viewport[0],
+            (0.5 - 0.5 * clip(1) / clip(3)) * viewport[1],
+        ]
+        .map(|v| v as i32);
+        for axis in 0..2 {
+            bounds[axis] = bounds[axis].min(pixel[axis]);
+            bounds[axis + 2] = bounds[axis + 2].max(pixel[axis]);
+        }
+    }
+    bounds
+}
+
+/// Share of the pixels in `rect` that differ clearly between two captures.
+fn changed_share(a: &FrameCapture, b: &FrameCapture, rect: [i32; 4]) -> f64 {
+    let [left, top, right, bottom] = rect;
+    let changed = (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (x, y)))
+        .filter(|&(x, y)| max_channel_diff(rgb_at(a, x, y), rgb_at(b, x, y)) >= 24)
+        .count();
+    changed as f64 / f64::from((right - left) * (bottom - top))
+}
+
+/// Compare a corpse with the same instant without it: the body must cover the ground where it
+/// fell, while open ground nearby stays the same.
+#[must_use]
+pub fn verify_corpse_on_screen(corpse: &FrameCapture, reference: &FrameCapture) -> Vec<String> {
+    let [ground] = corpse.world.corpse_ground_q16[..] else {
+        return vec![format!(
+            "expected one corpse, got {:?}",
+            corpse.world.corpse_ground_q16
+        )];
+    };
+    let mut errs = Vec::new();
+    if !reference.world.corpse_ground_q16.is_empty() {
+        errs.push("the reference capture still has a corpse".into());
+    }
+    if corpse.meta.tick != reference.meta.tick || corpse.camera != reference.camera {
+        errs.push(format!(
+            "the reference shows another instant or view: tick {} vs {}",
+            corpse.meta.tick, reference.meta.tick
+        ));
+    }
+    let body = hero_box_pixels(corpse, ground);
+    let [x, y, z] = ground;
+    let open_ground = hero_box_pixels(corpse, [x - (500 << 16), y, z]);
+    let [body_share, open_share] =
+        [body, open_ground].map(|rect| changed_share(corpse, reference, rect));
+    eprintln!(
+        "CORPSE_PIXELS tick={} body={body:?} changed={body_share:.3} open_ground={open_ground:?} changed={open_share:.3}",
+        corpse.meta.tick
+    );
+    // A falling and a resting body change about a fifth of this box, and a missing one nothing.
+    if body_share < 0.1 {
+        errs.push(format!(
+            "the corpse does not show at {body:?}: only {:.1}% of the pixels change with it",
+            body_share * 100.0
+        ));
+    }
+    if open_share > 0.002 {
+        errs.push(format!(
+            "open ground at {open_ground:?} changes with the corpse: {:.1}% of the pixels",
+            open_share * 100.0
+        ));
+    }
+    errs
+}
+
 /// Visual capture of a TRUE LIVE (`Link::Local`) match death: killed enemy hero (`Lina`) playing
 /// `ACT_DOTA_DIE` ~0.67 s after `EventKind::UnitDeathPose` beside living Shadow Fiend, with ZERO
 /// Replay transport bar, ZERO overhead HP bar over the corpse, and desaturated TopBar `.Dead`
@@ -6207,27 +6470,7 @@ pub fn death_animation_corpse_live_case() -> TestCase {
     TestCase {
         id: "death_animation_corpse_live",
         description: "True live Link::Local hero death playing ACT_DOTA_DIE with zero Replay transport bar, zero corpse HP bar, and TopBar dead portrait greyscale + respawn timer",
-        build: |_replay, pack| FrameSpec {
-            id: "death_animation_corpse_live".to_owned(),
-            scene: CaptureScene::LiveDeathCorpse {
-                hero_id: HeroId::SHADOW_FIEND.0,
-                victim_hero_id: HeroId::LINA.0,
-                post_death_steps: 20,
-            },
-            replay_path: None,
-            replay_bytes: None,
-            pack_dir: pack.to_path_buf(),
-            tick: 0,
-            play_from_tick: None,
-            fraction_q16: 0,
-            perspective: CapturePerspective::Radiant,
-            viewport: DEFAULT_VIEWPORT,
-            camera: CameraTarget::KeepInitial,
-            zoom_steps: -4,
-            key_steps: Vec::new(),
-            pointer_steps: Vec::new(),
-            batching: CaptureBatching::Indirect,
-        },
+        build: |_replay, pack| live_corpse_spec(pack, 20, false),
         verify: |cap| {
             let mut errs = Vec::new();
             // Must be TRUE live match (no Replay transport bar or "FREE CAMERA" replay label).
@@ -6359,6 +6602,60 @@ pub fn death_animation_corpse_live_case() -> TestCase {
     }
 }
 
+/// Check that a panel's border is an unbroken line of `rgb`, one pixel wide, on all four sides.
+fn verify_border_lines(cap: &FrameCapture, id: &str, rgb: [u8; 3], errs: &mut Vec<String>) {
+    // The ends of each side belong to the rounded corners.
+    const CORNER: i32 = 4;
+    let Some(panel) = find_panel(&cap.ui.panels, id) else {
+        errs.push(format!("missing #{id} around its border"));
+        return;
+    };
+    let [left, top, right, bottom] = covered_pixels(panel.rect_q6);
+    let row = |y: i32| -> Vec<_> { (left + CORNER..right - CORNER).map(|x| (x, y)).collect() };
+    let column = |x: i32| -> Vec<_> { (top + CORNER..bottom - CORNER).map(|y| (x, y)).collect() };
+    let is_border = |x: i32, y: i32| max_channel_diff(rgb_at(cap, x, y), rgb) <= 3;
+    for (side, line, [dx, dy]) in [
+        ("top", row(top), [0, 1]),
+        ("right", column(right - 1), [-1, 0]),
+        ("bottom", row(bottom - 1), [0, -1]),
+        ("left", column(left), [1, 0]),
+    ] {
+        let wrong = line
+            .iter()
+            .filter(|&&(x, y)| !is_border(x, y) || is_border(x + dx, y + dy))
+            .count();
+        if line.is_empty() || wrong > 0 {
+            errs.push(format!(
+                "#{id} {side} border is not one clean line of {rgb:?} at {wrong} of {} pixels, first is {:?}",
+                line.len(),
+                line.first().map(|&(x, y)| rgb_at(cap, x, y))
+            ));
+        }
+    }
+}
+
+/// An outer shadow is darkest where it touches the panel, so any brighter row there is a gap.
+fn verify_shadow_touches_boot_card(cap: &FrameCapture, errs: &mut Vec<String>) {
+    let Some(card) = find_panel(&cap.ui.panels, "BootLoadingCard") else {
+        errs.push("missing #BootLoadingCard above its shadow".into());
+        return;
+    };
+    let [left, _, right, bottom] = covered_pixels(card.rect_q6);
+    let row_luma = |y: i32| -> f64 {
+        let columns = left + 20..right - 20;
+        let count = f64::from(columns.end - columns.start);
+        columns.map(|x| luma_at(cap, x, y)).sum::<f64>() / count
+    };
+    let touching = row_luma(bottom);
+    let darkest = (bottom..bottom + 12).map(row_luma).fold(touching, f64::min);
+    let background = row_luma(bottom + 24);
+    if touching > darkest + 1.0 || touching + 8.0 > background {
+        errs.push(format!(
+            "#BootLoadingCard shadow leaves a gap at row {bottom}: luma {touching:.1}, darkest shadow row {darkest:.1}, background {background:.1}"
+        ));
+    }
+}
+
 /// Visual capture of the unified boot-time shader precompilation loading screen (`#BootLoadingOverlay`)
 /// showing the progress bar and `"Compiling shaders (compiled / total)"` label (Native == Web parity).
 #[must_use]
@@ -6452,57 +6749,10 @@ pub fn loading_shader_progress_bar_case() -> TestCase {
                 }
             }
 
-            // Verify all 4 borders of #BootLoadingCard are visibly rendered (distinct from inner card fill
-            // and outer background — guards against sub-pixel border dropout at 720p scale).
-            if let Some(card) = find_panel(&cap.ui.panels, "BootLoadingCard") {
-                let cx0 = (card.rect_q6[0] / 64).max(0) as u32;
-                let cy0 = (card.rect_q6[1] / 64).max(0) as u32;
-                let cx1 = ((card.rect_q6[0] + card.rect_q6[2] - 1) / 64)
-                    .clamp(0, cap.meta.viewport[0] as i32 - 1) as u32;
-                let cy1 = ((card.rect_q6[1] + card.rect_q6[3] - 1) / 64)
-                    .clamp(0, cap.meta.viewport[1] as i32 - 1) as u32;
-                let cw = cx1.saturating_sub(cx0) + 1;
-                let ch = cy1.saturating_sub(cy0) + 1;
-                let mid_x = cx0 + cw / 2;
-                let mid_y = cy0 + ch / 2;
-                let w = cap.meta.viewport[0];
-                let px_at = |x: u32, y: u32| -> [u8; 3] {
-                    let off = ((y * w + x) * 4) as usize;
-                    [cap.rgba8[off], cap.rgba8[off + 1], cap.rgba8[off + 2]]
-                };
-                let body = px_at(cx0 + 8, mid_y);
-                let max_edge_diff =
-                    |xs: std::ops::RangeInclusive<u32>, ys: std::ops::RangeInclusive<u32>| -> u8 {
-                        let mut best = 0u8;
-                        for y in ys {
-                            for x in xs.clone() {
-                                let p = px_at(x, y);
-                                let d = p[0]
-                                    .abs_diff(body[0])
-                                    .max(p[1].abs_diff(body[1]))
-                                    .max(p[2].abs_diff(body[2]));
-                                best = best.max(d);
-                            }
-                        }
-                        best
-                    };
-                let top_d = max_edge_diff(mid_x..=mid_x, cy0..=(cy0 + 1).min(cy1));
-                let bot_d = max_edge_diff(mid_x..=mid_x, cy1.saturating_sub(1)..=cy1);
-                let left_d = max_edge_diff(cx0..=(cx0 + 1).min(cx1), mid_y..=mid_y);
-                let right_d = max_edge_diff(cx1.saturating_sub(1)..=cx1, mid_y..=mid_y);
-                for (side, diff) in [
-                    ("top", top_d),
-                    ("bottom", bot_d),
-                    ("left", left_d),
-                    ("right", right_d),
-                ] {
-                    if diff < 25 {
-                        errs.push(format!(
-                            "#BootLoadingCard {side} border missing/faint at 720p: max_channel_diff={diff} body_rgb={body:?} card_px=[{cx0},{cy0},{cw},{ch}]"
-                        ));
-                    }
-                }
+            for id in ["BootLoadingCard", "BootShaderProgressBar"] {
+                verify_border_lines(cap, id, [0x5b, 0x6a, 0x73], &mut errs);
             }
+            verify_shadow_touches_boot_card(cap, &mut errs);
 
             // Verify visible colored progress fill pixels inside #BootShaderProgressBar (left half bright stock fill vs right half dark track).
             if let Some(bar) = find_panel(&cap.ui.panels, "BootShaderProgressBar") {

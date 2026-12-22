@@ -184,6 +184,12 @@ pub fn compare_captures(
     );
     check_eq(
         &mut structural_mismatches,
+        "ui.world_plates",
+        &left.ui.world_plates,
+        &right.ui.world_plates,
+    );
+    check_eq(
+        &mut structural_mismatches,
         "ui.active_tooltip",
         &left.ui.active_tooltip,
         &right.ui.active_tooltip,
