@@ -886,6 +886,9 @@ impl ApplicationHandler for WindowHost {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if let Err(err) = self.presenter.forecast_audio() {
+                    tracing::warn!(error = %err, "audio forecast error");
+                }
                 self.sync_net();
                 self.poll_pending_recording();
                 self.poll_pending_recordings_scan();

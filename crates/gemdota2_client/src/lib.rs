@@ -3329,6 +3329,11 @@ impl Client {
         });
     }
 
+    /// Keep a device going through the frame that begins now, however long it takes.
+    pub fn forecast_audio(&mut self) -> Result<(), ClientError> {
+        self.audio.forecast()
+    }
+
     pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {
         &mut self.audio.supervisor
     }
@@ -4356,6 +4361,7 @@ impl Client {
         if std::mem::replace(&mut self.unsounded, true) {
             self.sound_frame(at)?;
         }
+        self.audio.begin_frame(at)?;
         self.flush_pending_scrub_seek(at)?;
         let observed_map = self.session.snapshot(at).frame.as_ref().map(|f| f.map_id());
         if observed_map.is_some() && observed_map != self.active_map_id {
@@ -4382,7 +4388,6 @@ impl Client {
         self.observe_session(|session, obs| session.advance(at, obs))?;
 
         self.update_audio_listener(at);
-        self.audio.advance_horizon(at);
         self.sync_epoch_and_audio(at)
     }
 

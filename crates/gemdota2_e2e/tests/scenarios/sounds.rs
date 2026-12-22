@@ -5,6 +5,7 @@
 mod duel;
 mod ear;
 mod fog;
+mod pace;
 mod places;
 mod screen;
 

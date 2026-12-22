@@ -171,7 +171,15 @@ ambient placement, streak windows and score policy remain client evidence work.
   after `consumed`. Offline `Mixer::pull` accepts any block size with resident
   media. For streams call `Media::prepare` in blocks of up to 512 frames.
   Restore paired engine/mixer checkpoints after failure. On epoch change
-  discard queued PCM, rebind books, reanchor and attach a fresh reader.
+  rebind books and reanchor. The reader stays attached.
+- `DeviceSupervisor::forecast` fills the ring behind what is final. A copy of the mixer
+  goes on without new commands, and what `produce` mixes next takes the place of that. The
+  client keeps 64 ms final, so a press is heard about that much later, and 171 ms in all, so
+  a frame may come that late unheard. If a device has begun to play a forecast that did not
+  come true, sound turns from it over 5 ms. It fades as long where a forecast ends. After
+  that the voices are moved to where the device is in one step, however far that is.
+- The client counts from what the device has played. The wall clock only bridges the time
+  between its periods, and what it gains on the device is taken back once a second.
 - `Media::with_budgets` bounds decoded PCM and encoded payload. Transport, decoder
   scratch, metadata, lip curves and output rings are additional. `decode` keeps an MP3
   of up to 512 KiB and cooked samples of up to 8 MiB decoded whole, and pages what is

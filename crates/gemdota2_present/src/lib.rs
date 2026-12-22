@@ -717,6 +717,11 @@ impl Presenter {
         self.client.camera_mut()
     }
 
+    /// Keep the sound device going through the frame that begins now, however long it takes.
+    pub fn forecast_audio(&mut self) -> Result<(), PresentError> {
+        Ok(self.client.forecast_audio()?)
+    }
+
     pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {
         self.client.supervisor_mut()
     }

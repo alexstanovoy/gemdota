@@ -113,6 +113,26 @@ impl Mixer {
         })
     }
 
+    /// Move on by `frames` that nobody hears. Consume exactly the returned command prefix.
+    pub(crate) fn pass(
+        &mut self,
+        media: &Media,
+        commands: &[Command],
+        frames: u64,
+    ) -> Result<usize, PullError> {
+        let passed = self.walk(media, commands, frames, |mixer, from, to| {
+            let speed = mixer.rate;
+            mixer
+                .active
+                .retain_mut(|voice| voice.pass(to - from, speed));
+        });
+        if passed.is_err() {
+            self.active.clear();
+            self.levels.reset();
+        }
+        passed
+    }
+
     /// Apply the commands of the next `frames`, each once the frames before it are played.
     fn walk(
         &mut self,
@@ -329,6 +349,17 @@ impl Voice {
         self.ramp = u64::from(ramp) * UNIT as u64;
         self.elapsed = 0;
     }
+    /// Leave the next `frames` out. Whether the voice goes on after them.
+    fn pass(&mut self, frames: u64, speed: Rate) -> bool {
+        if self.step == 0 && !self.stopping {
+            return true;
+        }
+        let delta = self.pace(speed);
+        self.elapsed = self.elapsed.saturating_add(delta.saturating_mul(frames));
+        self.cursor = self.start.advance(self.cursor, self.step, frames);
+        !(self.stopping && self.elapsed >= self.ramp) && self.cursor.frame() < self.clip.frames()
+    }
+
     /// How far a ramp gets in one frame.
     fn pace(&self, speed: Rate) -> u64 {
         if self.game && !self.stopping {
