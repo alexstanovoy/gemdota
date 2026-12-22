@@ -1,9 +1,6 @@
 use crate::{
-    Bone, Delta, Epoch, Error, FaceOffset, Instance, InstanceId,
-    cull::with_w,
-    geometry::{FACE_REACH, Pool},
-    gpu::*,
-    texture::Patch,
+    Bone, Delta, Epoch, Error, FACE_REACH, FaceOffset, Instance, InstanceId, cull::with_w,
+    geometry::Pool, gpu::*, texture::Patch,
 };
 
 #[derive(Default, Clone, Copy)]
@@ -588,10 +585,8 @@ impl State {
         self.palette_range(id)?;
         let pool = self.pools[id.model.get() as usize];
         let far = |offset: &FaceOffset| {
-            offset
-                .position
-                .iter()
-                .any(|v| v.unsigned_abs() > FACE_REACH)
+            let mut axes = offset.position.iter();
+            axes.any(|axis| axis.unsigned_abs() > FACE_REACH.unsigned_abs())
         };
         if face.len() > pool.faces as usize * 2 || face.iter().any(far) {
             return Err(Error::Invalid("face offsets"));

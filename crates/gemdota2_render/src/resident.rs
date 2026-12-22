@@ -981,11 +981,14 @@ impl Resident {
             storage,
             "instance table",
         )?;
-        let faces = model.faces();
-        if faces > 1 << 16 {
+        if model.faces > 1 << 16 {
             return Err(Error::Limit("face vertices"));
         }
-        let faces = face_rows(faces);
+        let mut vertices = model.parts.iter().flat_map(|part| part.vertices);
+        if vertices.any(|vertex| vertex.face > model.faces) {
+            return Err(Error::Invalid("face vertex number"));
+        }
+        let faces = face_rows(model.faces);
         let rows = u64::from(model.bones) + u64::from(faces);
         let next_bones = bounded::<GpuBone>(
             u64::from(self.bones_count) + rows * u64::from(model.capacity),

@@ -267,6 +267,7 @@ impl Stock {
             .map(|(i, b)| Model {
                 capacity: copies,
                 bones: b.poses[0].len() as u32,
+                faces: 0,
                 parts: &parts[i],
             })
             .collect::<Vec<_>>();

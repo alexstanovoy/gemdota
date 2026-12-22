@@ -212,6 +212,7 @@ fn setup(device: &wgpu::Device, queue: &wgpu::Queue, config: Config) -> Result<R
     let model = Model {
         capacity: 65,
         bones: 1,
+        faces: 0,
         parts: &[part],
     };
     let mut renderer = Renderer::new(

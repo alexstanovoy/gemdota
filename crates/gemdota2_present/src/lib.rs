@@ -225,6 +225,7 @@ pub struct Presenter {
     live_particle_global_wipes: u64,
     anim_program_rebuilds: u64,
     actors_capped: u64,
+    faces_refused: u64,
     last_logged_unplanned_templates: u64,
     match_steady_frames: u32,
     incremental_shader_precompile: bool,
@@ -261,6 +262,7 @@ impl Presenter {
             live_particle_global_wipes: 0,
             anim_program_rebuilds: 0,
             actors_capped: 0,
+            faces_refused: 0,
             last_logged_unplanned_templates: 0,
             match_steady_frames: 0,
             incremental_shader_precompile: false,
@@ -1253,6 +1255,12 @@ impl Presenter {
         self.actors_capped
     }
 
+    /// How many times a face did not fit the model on screen and was left at rest.
+    #[must_use]
+    pub fn faces_refused(&self) -> u64 {
+        self.faces_refused
+    }
+
     /// How many drawn bodies, wearables and portraits have their faces moved by a line.
     #[must_use]
     pub fn speaking(&self) -> usize {
@@ -1996,7 +2004,8 @@ impl Presenter {
             .scene_panels
             .iter()
             .flat_map(|panel| &panel.actors);
-        scene.move_faces(prepared.draw.actors.iter().chain(portraits))?;
+        let refused = scene.move_faces(prepared.draw.actors.iter().chain(portraits))?;
+        self.faces_refused = self.faces_refused.saturating_add(refused);
 
         let (plan, offscreen_backgrounds, offscreen_particles) =
             build_offscreen_plan(self.client.boot_shader_loading_active(), offscreen, scene);
@@ -2859,12 +2868,14 @@ impl GpuScene {
         }
     }
 
-    /// Move the face of every actor that speaks, and rest those that have stopped.
+    /// Move the face of every actor that speaks, and rest those that have stopped. Returns how many
+    /// did not fit their model. Those rest as well, for a frame is worth more than a face.
     fn move_faces<'a>(
         &mut self,
         actors: impl Iterator<Item = &'a ActorDraw>,
-    ) -> Result<(), PresentError> {
+    ) -> Result<u64, PresentError> {
         let before = std::mem::take(&mut self.speaking);
+        let mut refused = 0;
         for actor in actors.filter(|actor| !actor.face.is_empty()) {
             let DrawKey {
                 instance_key, part, ..
@@ -2873,8 +2884,11 @@ impl GpuScene {
                 self.projection
                     .instance_id_for_part(actor.offscreen, instance_key, part);
             if let Some(id) = instance {
-                self.renderer.set_face(id, &actor.face)?;
-                self.speaking.push(id);
+                match self.renderer.set_face(id, &actor.face) {
+                    Ok(()) => self.speaking.push(id),
+                    Err(gemdota2_render::Error::Invalid(_)) => refused += 1,
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         for id in before {
@@ -2886,7 +2900,7 @@ impl GpuScene {
                 }
             }
         }
-        Ok(())
+        Ok(refused)
     }
 
     /// Release all resident and partially-uploaded main-world static groups and environment

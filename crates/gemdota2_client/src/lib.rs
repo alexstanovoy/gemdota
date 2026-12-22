@@ -3065,6 +3065,12 @@ impl Client {
             + self.audio.clip_decode_errors
     }
 
+    /// Hold `mask` in the place of every face that speaks, whether its model has room for it.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub fn mask_faces(&mut self, mask: Option<Vec<gemdota2_draw::FaceOffset>>) {
+        self.faces.mask = mask;
+    }
+
     /// Every sound the mixer started since the last call. The first call begins to listen.
     #[cfg(any(test, feature = "snapshot"))]
     pub fn take_sounded(&mut self) -> Vec<audio::Sounded> {

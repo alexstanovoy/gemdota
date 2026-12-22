@@ -3,12 +3,13 @@
 use crate::hydrate::{self, HydrationErrors};
 use dotaoss_proto::EntityId;
 use gemdota2_anim::{
+    PoseValue,
     face::{FacePose, FaceRig},
     gpu::MorphPage,
 };
 use gemdota2_assets::{AssetState, Assets, Link, Model, Pack};
 use gemdota2_audio::Subject;
-use gemdota2_draw::{ActorDraw, FaceOffset};
+use gemdota2_draw::{ActorDraw, FACE_REACH, FaceOffset};
 use gemdota2_engine::api::Soundtrack;
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -23,6 +24,9 @@ pub(crate) struct Piece {
 #[derive(Default)]
 pub(crate) struct Faces {
     models: BTreeMap<Link<Model>, Vec<Piece>>,
+    /// What a test holds in the place of every face that speaks.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub mask: Option<Vec<FaceOffset>>,
 }
 
 /// What is being said, and by whom it can be seen.
@@ -61,6 +65,8 @@ impl Faces {
             };
             face.extend(moved);
         }
+        #[cfg(any(test, feature = "snapshot"))]
+        let face = self.mask.clone().unwrap_or(face);
         if face.iter().any(|offset| *offset != FaceOffset::default()) {
             actor.face = face;
         }
@@ -74,13 +80,40 @@ impl Piece {
         track
             .sample_face(subject, track.phonemes(), None, &mut pose)
             .ok()?;
-        let offset = |vertex| {
-            let [position, normal] = self.shapes.delta(vertex, pose.weights()).ok()?;
-            Some(FaceOffset {
-                position: [position[0], position[1], position[2]],
-                normal: [normal[0], normal[1], normal[2]],
-            })
+        let vertices = 0..self.shapes.vertices();
+        vertices
+            .map(|vertex| offset(&self.shapes, vertex, pose.weights()))
+            .collect()
+    }
+}
+
+/// How far these weights move one vertex. Shapes add up, and a renderer takes no more than its
+/// reach.
+fn offset(shapes: &MorphPage, vertex: u32, weights: &[PoseValue]) -> Option<FaceOffset> {
+    let [position, normal] = shapes.delta(vertex, weights).ok()?;
+    let [x, y, z, _] = position.map(|axis| axis.clamp(-FACE_REACH, FACE_REACH));
+    Some(FaceOffset {
+        position: [x, y, z],
+        normal: [normal[0], normal[1], normal[2]],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gemdota2_anim::gpu::Contribution;
+
+    #[test]
+    fn shapes_that_add_up_beyond_the_reach_of_a_face_stop_at_it() {
+        let shape = |flex| Contribution {
+            vertex: 0,
+            flex,
+            position: [20 << 16, -20 << 16, 1 << 16],
+            normal: [0.; 3],
         };
-        (0..self.shapes.vertices()).map(offset).collect()
+        let shapes = MorphPage::new(1, 2, [shape(0), shape(1)]).expect("two shapes of a vertex");
+        let whole = [PoseValue(1 << 16); 2];
+        let moved = offset(&shapes, 0, &whole).expect("a vertex of the face");
+        assert_eq!(moved.position, [FACE_REACH, -FACE_REACH, 2 << 16]);
     }
 }

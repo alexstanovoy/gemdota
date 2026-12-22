@@ -45,8 +45,8 @@ pub use device::{RenderDevice, ShaderWarmProgress};
 pub use gemdota2_anim::{Animator, gpu::MAX_BONES as MAX_ANIM_BONES};
 pub use gemdota2_draw::{
     ActorDraw, Batch, Batching, Blend, BlurPass, Bone, ClipRegion, Config, CubePageId, Delta,
-    DrawError, DrawFrame, DrawKey, DrawPass, Environment, Epoch, FaceOffset, Finish, FrameDigest,
-    FrameStats, GameTime, Gradient, GradientStop, Image, Instance, InstanceId, Layer,
+    DrawError, DrawFrame, DrawKey, DrawPass, Environment, Epoch, FACE_REACH, FaceOffset, Finish,
+    FrameDigest, FrameStats, GameTime, Gradient, GradientStop, Image, Instance, InstanceId, Layer,
     MAX_GEOMETRY_CHUNK_BYTES, MAX_PARTICLE_DRAWS, MAX_SURFACE_BUCKETS, MAX_VISIBLE_POINT_LIGHTS,
     Material, MaterialId, Model, ModelId, NormalPacking, OffscreenPasses, OpacityMask, Overlay,
     OverlayBlend, OverlayFrame, OverlayImage, OverlayPageId, OverlayShadow, OwnedPage,

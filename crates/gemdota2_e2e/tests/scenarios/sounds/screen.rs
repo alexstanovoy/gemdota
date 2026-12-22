@@ -4,7 +4,7 @@ use dotaoss_proto::{HeroId, SlotId, UnitView};
 use gemdota2_engine::api::{Action, Clock, Input};
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
-use gemdota2_render::Batching;
+use gemdota2_render::{Batching, FaceOffset};
 use gemdota2_testkit::Manual;
 
 pub struct Screen {
@@ -68,6 +68,16 @@ impl Screen {
             self.presenter.speaking()
         };
         (0..frames).map(|_| frame()).collect()
+    }
+
+    /// Put this in the place of every face that speaks from now on.
+    pub fn mask(&mut self, face: Option<Vec<FaceOffset>>) {
+        self.presenter.client_mut().mask_faces(face);
+    }
+
+    /// How many faces did not fit their models so far.
+    pub fn refused(&self) -> u64 {
+        self.presenter.faces_refused()
     }
 
     /// Give the player's hero an order that depends on where it is.

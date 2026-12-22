@@ -129,6 +129,7 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
     let models = [Model {
         capacity: 130,
         bones: 1,
+        faces: 0,
         parts: &parts,
     }];
     let scene = Scene {
@@ -400,11 +401,13 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &back,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &front,
         },
     ];
@@ -546,6 +549,7 @@ fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
     let models = [Model {
         capacity: 3,
         bones: 1,
+        faces: 0,
         parts: &parts,
     }];
     let scene = Scene {
@@ -646,6 +650,7 @@ fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
     let models = parts.each_ref().map(|parts| Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts,
     });
     let scene = Scene {
@@ -802,6 +807,7 @@ fn descending_positions_round_down_in_the_published_bracket() {
     let model = Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: &[part],
     };
     let scene = Scene {
@@ -935,6 +941,7 @@ fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
     let models = [Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: &parts,
     }];
     let epoch = Epoch::new(10);
@@ -1124,6 +1131,7 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
     let model = Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: &parts,
     };
     let scene = Scene {
@@ -1742,6 +1750,7 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
     let models = [Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: &parts,
     }];
     let glyph = Page {
@@ -1906,11 +1915,13 @@ fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_black,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_white,
         },
     ];
@@ -2095,21 +2106,25 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_upper,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_lower,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_up,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_down,
         },
     ];
@@ -2367,6 +2382,7 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
     let models = parts.each_ref().map(|p| Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: p,
     });
     let scene = Scene {
@@ -2652,6 +2668,7 @@ fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_ma
     let models = parts.each_ref().map(|p| Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: p,
     });
     let scene = Scene {
@@ -2801,11 +2818,13 @@ fn shadow_9tap_gaussian_pcf_produces_multi_level_penumbra() {
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &receiver_parts,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &caster_parts,
         },
     ];
@@ -2909,6 +2928,7 @@ fn fow_5tap_soft_filter_and_luma_power_transfer_reduce_chroma_and_smooth_boundar
     let models = [Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: &parts,
     }];
     let scene = Scene {
@@ -3382,16 +3402,19 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_add,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_opaque,
         },
         Model {
             capacity: 1,
             bones: 1,
+            faces: 0,
             parts: &parts_grazing,
         },
     ];
@@ -3543,6 +3566,7 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
     let models = [Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts: &parts,
     }];
     let dummy_page = [255u8; 4];
@@ -3706,6 +3730,7 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
     let model = Model {
         capacity: 1,
         bones: 0,
+        faces: 0,
         parts: &[part],
     };
     let mut floor_mat = unlit(0);
@@ -4165,6 +4190,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
     let model = Model {
         capacity: 1,
         bones: 0,
+        faces: 0,
         parts: &[part],
     };
     let mut mat = unlit(0);
@@ -4319,6 +4345,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
     let model = Model {
         capacity: 1,
         bones: 0,
+        faces: 0,
         parts: &[part],
     };
     // Opaque mid-dark gray (below 0.5 linear) so contrast=1.4 pulls brightness DOWN around mid=0.5,
@@ -4500,6 +4527,7 @@ fn static_model<'a>(parts: &'a [Part<'a>]) -> Model<'a> {
     Model {
         capacity: 1,
         bones: 1,
+        faces: 0,
         parts,
     }
 }
@@ -6331,6 +6359,7 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
                 &Model {
                     capacity: 1,
                     bones: 1,
+                    faces: 0,
                     parts: &[Part {
                         material: mat,
                         vertices: &quad,

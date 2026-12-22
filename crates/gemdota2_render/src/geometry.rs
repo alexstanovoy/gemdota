@@ -1,4 +1,4 @@
-use crate::{Blend, Error, Material, Page, Surface, Vertex, cull::with_w, gpu::*};
+use crate::{Blend, Error, FACE_REACH, Material, Page, Surface, Vertex, cull::with_w, gpu::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -56,9 +56,6 @@ pub(crate) fn face_rows(vertices: u32) -> u32 {
     vertices.div_ceil(2)
 }
 
-/// No expression moves a vertex further than this, in Q16.16 world units.
-pub(crate) const FACE_REACH: u32 = 32 << 16;
-
 pub(crate) fn bounded<T>(size: u64, limit: u64, field: &'static str) -> Result<u32, Error> {
     if size > limit / size_of::<T>() as u64 || size > u64::from(u32::MAX) {
         return Err(Error::Limit(field));
@@ -95,7 +92,11 @@ pub(crate) fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, 
         face => pool.bones * 2 + face,
     };
     if weight != 0 {
-        let reach = if face == 0 { 0 } else { FACE_REACH };
+        let reach = if face == 0 {
+            0
+        } else {
+            FACE_REACH.unsigned_abs()
+        };
         for (extent, position) in pool.extent.iter_mut().zip(vertex.position) {
             *extent = (*extent).max(position.unsigned_abs().saturating_add(reach));
         }

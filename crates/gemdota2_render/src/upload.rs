@@ -628,6 +628,7 @@ impl<'a> Upload<'a> {
             .map(|(pool, parts)| Model {
                 capacity: pool.capacity,
                 bones: pool.bones,
+                faces: pool.faces,
                 parts,
             })
             .collect::<Vec<_>>();
@@ -724,6 +725,7 @@ impl<'a> Upload<'a> {
             let model = Model {
                 capacity: pool.capacity,
                 bones: pool.bones,
+                faces: pool.faces,
                 parts: &parts,
             };
             let (id, added) = renderer.admit_model(model_keys[idx], &model)?;

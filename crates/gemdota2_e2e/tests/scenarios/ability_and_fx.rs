@@ -419,6 +419,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         models: &[gpu::Model {
             capacity: 4,
             bones: 0,
+            faces: 0,
             parts: &[],
         }],
         fog_size: [1, 1],

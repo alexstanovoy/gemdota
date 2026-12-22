@@ -824,7 +824,7 @@ impl Renderer {
             let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
             acc.saturating_add(v).saturating_add(i)
         });
-        let rows = u64::from(model.bones) + u64::from(face_rows(model.faces()));
+        let rows = u64::from(model.bones) + u64::from(face_rows(model.faces));
         let table_bytes = u64::from(model.capacity)
             .saturating_mul(size_of::<GpuSlot>() as u64)
             .saturating_add(

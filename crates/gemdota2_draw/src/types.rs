@@ -701,6 +701,10 @@ pub struct Vertex {
     pub face: u32,
 }
 
+/// No expression moves a vertex further than this along an axis, in Q16.16 world units. A renderer
+/// leaves as much room around a model when it looks for what is in sight.
+pub const FACE_REACH: i32 = 32 << 16;
+
 /// How far an expression moves one vertex of a face from rest, before its bones do. Model space,
 /// both in Q16.16.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -725,16 +729,9 @@ pub struct Part<'a> {
 pub struct Model<'a> {
     pub capacity: u32,
     pub bones: u32,
+    /// How many [`FaceOffset`]s each instance has. A face may move vertices that no part draws.
+    pub faces: u32,
     pub parts: &'a [Part<'a>],
-}
-
-impl Model<'_> {
-    /// How many [`FaceOffset`]s each instance has.
-    #[must_use]
-    pub fn faces(&self) -> u32 {
-        let vertices = self.parts.iter().flat_map(|part| part.vertices);
-        vertices.map(|vertex| vertex.face).max().unwrap_or(0)
-    }
 }
 
 #[derive(Clone, Copy, Debug)]

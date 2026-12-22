@@ -202,12 +202,14 @@ impl Fixture {
         let mut models = vec![Model {
             capacity: 1,
             bones: 0,
+            faces: 0,
             parts: &map,
         }];
         for (u, parts) in units.iter().zip(&pieces) {
             models.push(Model {
                 capacity: u.slots.len() as u32,
                 bones: u.bones,
+                faces: 0,
                 parts,
             });
         }

@@ -49,6 +49,11 @@ struct Stage {
 impl Stage {
     /// Two instances of a one-boned square share a pool.
     fn new() -> Self {
+        Self::with(2)
+    }
+
+    /// The same, each with room for so many offsets.
+    fn with(faces: u32) -> Self {
         let (permit, device, queue) = crate::shared_device();
         let config = gpu::config([16, 16], Batching::Indirect);
         let page = Page {
@@ -67,6 +72,7 @@ impl Stage {
         let models = [Model {
             capacity: 2,
             bones: 1,
+            faces,
             parts: &[part(&vertices)],
         }];
         let scene = Scene {
@@ -87,16 +93,21 @@ impl Stage {
         }
     }
 
-    /// Admit sixteen more of a square, and tell how much of the memory budget they take.
-    fn admit(&mut self, name: &[u8], vertices: &[Vertex]) -> u64 {
-        let before = self.renderer.available_budget().remaining_payload_bytes;
+    fn try_admit(&mut self, name: &[u8], vertices: &[Vertex], faces: u32) -> Result<(), Error> {
         let model = Model {
             capacity: 16,
             bones: 1,
+            faces,
             parts: &[part(vertices)],
         };
         let key = ResidencyKey::from_tagged(b"test.face", name);
-        self.renderer.admit_model(key, &model).unwrap();
+        self.renderer.admit_model(key, &model).map(drop)
+    }
+
+    /// Admit sixteen more of a square, and tell how much of the memory budget they take.
+    fn admit(&mut self, name: &[u8], vertices: &[Vertex], faces: u32) -> u64 {
+        let before = self.renderer.available_budget().remaining_payload_bytes;
+        self.try_admit(name, vertices, faces).unwrap();
         before - self.renderer.available_budget().remaining_payload_bytes
     }
 
@@ -197,11 +208,30 @@ fn a_face_the_model_does_not_have_is_refused() {
 }
 
 #[test]
+fn a_face_may_move_vertices_that_no_part_of_its_model_draws() {
+    let mut stage = Stage::with(5);
+    stage.spawn(id(0, 1));
+    let [rest, moved] = lip();
+    let face = [rest, moved, moved, moved, moved];
+    stage.renderer.set_face(id(0, 1), &face).unwrap();
+    assert_eq!(stage.moved(id(0, 1)), [REST, REST, REST, LIP]);
+}
+
+#[test]
+fn a_model_that_draws_more_of_a_face_than_it_has_is_refused() {
+    let mut stage = Stage::new();
+    assert_eq!(
+        stage.try_admit(b"short", &square(), 1),
+        Err(Error::Invalid("face vertex number"))
+    );
+}
+
+#[test]
 fn the_room_a_face_takes_counts_against_the_memory_budget() {
     let mut stage = Stage::new();
     let still = square().map(|vertex| Vertex { face: 0, ..vertex });
-    let without = stage.admit(b"still", &still);
-    let with = stage.admit(b"moving", &square());
+    let without = stage.admit(b"still", &still, 0);
+    let with = stage.admit(b"moving", &square(), 2);
     let row = size_of::<Bone>() as u64;
     assert_eq!(with - without, 16 * row, "two offsets in each instance");
 }
@@ -213,7 +243,7 @@ fn a_held_frame_stays_whole_while_a_model_with_a_face_is_admitted() {
     stage.renderer.set_face(id(0, 1), &lip()).unwrap();
     assert_eq!(stage.moved(id(0, 1))[3], LIP);
     let drawn = stage.palettes();
-    stage.admit(b"next", &square());
+    stage.admit(b"next", &square(), 2);
     stage.renderer.sync_slots().unwrap();
     let held = stage.palettes();
     assert_eq!(held.len(), drawn.len() + 16 * 2, "a bone and a face each");

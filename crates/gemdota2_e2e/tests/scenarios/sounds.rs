@@ -21,6 +21,7 @@ use gemdota2_client::{Client, audio::Sounded};
 use gemdota2_engine::api::{Action, Clock, Gesture, Perspective};
 use gemdota2_feed::Match;
 use gemdota2_present::capture::SoundSnapshot;
+use gemdota2_render::{FACE_REACH, FaceOffset};
 use gemdota2_testkit::{
     Expected, Manual,
     capture::{
@@ -878,6 +879,36 @@ fn a_speaking_face_reaches_the_screen_and_rests_after_the_line() {
         Expected::owner(
             "the hero and its portrait speak together on the GPU, and both rest after the line",
             ([Some(2); 2], true, Some(0)),
+        ),
+    );
+}
+
+#[test]
+fn a_face_that_does_not_fit_its_model_rests_and_costs_no_frame() {
+    let mut screen = Screen::in_demo(HeroId::SHADOW_FIEND);
+    screen.faces(360);
+    screen.order(|hero| Action::Move(beside(hero, 300, 0)));
+    let opened = (0..60).any(|_| screen.faces(1) == [2]);
+    let pulled = |x| FaceOffset {
+        position: [x, 0, 0],
+        normal: [0; 3],
+    };
+    let mut seen = Vec::new();
+    for misfit in [vec![pulled(FACE_REACH + 1)], vec![pulled(1); 1 << 17]] {
+        let before = screen.refused();
+        screen.mask(Some(misfit));
+        let rested = screen.faces(3);
+        let refused = screen.refused() - before;
+        screen.mask(None);
+        seen.push((rested, refused > 0, screen.faces(1)));
+    }
+    let answer = || (vec![0; 3], true, vec![2]);
+    expect(
+        (opened, seen),
+        Expected::contract(
+            "a face pulled too far and one with too many vertices both rest, in the world and on \
+             the portrait, and the hero speaks on when its own is back",
+            (true, vec![answer(), answer()]),
         ),
     );
 }
