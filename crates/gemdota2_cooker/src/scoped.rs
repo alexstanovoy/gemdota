@@ -1,6 +1,6 @@
 //! Fast scoped pack cooking for `.drp` replays and general `(map, heroes)` packs.
 use super::{
-    Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
+    Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan, UnitTemplate,
     closure::{
         HUD_BUFF_ICON_PATHS, ROOT_BOOT, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK,
         ROOT_SETTINGS, ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
@@ -12,13 +12,18 @@ use super::{
     world::{read_map_overview, resolve_map_frame},
 };
 use crate::{Error, Result};
-use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
+use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg, Team};
 use dotaoss_replay::reader::ReplayPlayer;
+use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
     IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
     ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, SoundBank,
     SourceSound, Texture, Tier, UnitCombatMeta,
+    dota_7029_constants::{
+        ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, TOWER_ANTICIPATION_DIRE_PARTICLE,
+        TOWER_ANTICIPATION_PARTICLE,
+    },
     texture::{Class, Role},
 };
 use heatel::{
@@ -1129,8 +1134,28 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     let mut model_geom_cache: BTreeMap<String, ModelCombatGeom> = BTreeMap::new();
+    let mut model_windup_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut unit_combat_meta: Vec<UnitCombatMeta> = Vec::new();
     for template in catalog.iter() {
+        if options.include_particles && cooked_appearances.contains(&template.name) {
+            let animated = template.model.as_deref().map(|model| {
+                model_windup_cache
+                    .entry(normalize_asset_path(model))
+                    .or_insert_with_key(|model| attack_animation_particles(&install, model))
+                    .clone()
+            });
+            let mut particles = animated.unwrap_or_default();
+            particles.extend(class_windup_particles(&catalog, template).map(str::to_owned));
+            for path in particles {
+                let path = normalize_asset_path(&path);
+                if install.contains_resource(&path) {
+                    let set = plan.particle(&path, Class::Hero)?;
+                    let hero = hero_name_to_id.get(&template.name).copied();
+                    roots.own(hero, &template.name, set.id());
+                    particle_count += 1;
+                }
+            }
+        }
         let mut projectile_path = None;
         let mut projectile_set = None;
         if options.include_particles
@@ -1140,17 +1165,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             let norm = normalize_asset_path(raw_proj);
             if install.contains_resource(&norm) {
                 let link = plan.particle(&norm, Class::Hero)?;
-                if let Some(&hero_id) = hero_name_to_id.get(&template.name)
-                    && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
-                {
-                    hero_entry.roots.insert(link.id());
-                } else {
-                    roots
-                        .units
-                        .entry(template.name.clone())
-                        .or_default()
-                        .insert(link.id());
-                }
+                let hero = hero_name_to_id.get(&template.name).copied();
+                roots.own(hero, &template.name, link.id());
                 projectile_path = Some(compiled(&norm));
                 projectile_set = Some(link);
                 particle_count += 1;
@@ -2329,6 +2345,42 @@ fn extract_scene_world_entities(
         }
     }
     (cameras, particles)
+}
+
+/// The particle systems a model's attack animations start.
+fn attack_animation_particles(install: &Install, model: &str) -> BTreeSet<String> {
+    let Ok(bytes) = install.read(&compiled(model)) else {
+        return BTreeSet::new();
+    };
+    let graph = Resource::parse(&bytes)
+        .ok()
+        .and_then(|resource| SequenceGraph::read_lazy(&resource).ok());
+    let Some(graph) = graph else {
+        return BTreeSet::new();
+    };
+    [ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY]
+        .into_iter()
+        .filter_map(|name| graph.activity(name))
+        .flat_map(|activity| graph.activity_particles(activity))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The particle systems the class of a unit starts with every windup. Only the class of the lanes'
+/// towers has any, and a tower's side picks its own.
+fn class_windup_particles(
+    catalog: &Catalog,
+    template: &UnitTemplate,
+) -> impl Iterator<Item = &'static str> {
+    let class_of = |name| catalog.named(name)?.base_class.as_deref();
+    let tower_class = dotaoss_core::tower_key(Team::Radiant, 0, 1).and_then(class_of);
+    let is_tower = tower_class.is_some() && tower_class == template.base_class.as_deref();
+    [
+        TOWER_ANTICIPATION_PARTICLE,
+        TOWER_ANTICIPATION_DIRE_PARTICLE,
+    ]
+    .into_iter()
+    .filter(move |_| is_tower)
 }
 
 #[derive(Clone, Copy, Default)]

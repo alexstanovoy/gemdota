@@ -16,6 +16,7 @@ ctt-etcpak.workspace = true
 dotaoss_core.workspace = true
 dotaoss_proto.workspace = true
 dotaoss_replay = { workspace = true, features = ["reader"] }
+gemdota2_anim.workspace = true
 gemdota2_assets = { workspace = true, features = ["cache"] }
 gemdota2_audio = { workspace = true, features = ["cook"] }
 gemdota2_wire.workspace = true
@@ -33,7 +34,6 @@ zune-jpeg = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 dotadem.workspace = true
-gemdota2_anim.workspace = true
 gemdota2_particles.workspace = true
 tracing = { workspace = true, features = ["std"] }
 
