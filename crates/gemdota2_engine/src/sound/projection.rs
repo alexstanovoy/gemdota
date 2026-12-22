@@ -4,7 +4,7 @@ use super::{
     Soundtrack,
     scene::{Digest, name},
 };
-use crate::api::{TickContext, WorldPoint};
+use crate::api::{TerrainGrid, TickContext, WorldPoint};
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2};
 use gemdota2_audio::{Emitter, Error, Listener, Point, View};
@@ -85,7 +85,7 @@ impl Soundtrack {
         &mut self,
         context: &TickContext<'_>,
         listener: Listener,
-        mut elevation: impl FnMut(Vec2) -> Option<Fixed>,
+        terrain: &TerrainGrid,
     ) -> Result<(), Error> {
         let (Some(game_tick), Some(view)) = (context.game_tick(), context.view()) else {
             return Ok(());
@@ -95,21 +95,19 @@ impl Soundtrack {
         let mut emitters = BTreeMap::new();
         for unit in &view.units {
             let before = self.scene.before(unit.id).map(|seen| seen.at);
-            if let Some(at) = point(unit.pos, &mut elevation) {
-                emitters.insert(unit.id, self.grants.emitter(unit, before, seat, at));
-            }
+            let at = thousandths(WorldPoint::at(unit.pos, context.ground(unit, terrain)));
+            emitters.insert(unit.id, self.grants.emitter(unit, before, seat, at));
         }
         let until = game_tick + BODY_SECONDS * i64::from(self.hz.get());
         for (id, at) in &digest.poses {
-            let last = self.grants.emitters.get(id).cloned();
-            if let (Some(last), Some(point)) = (last, point(*at, &mut elevation)) {
+            if let Some(last) = self.grants.emitters.get(id).cloned() {
                 let fallen = digest.heroes.get(id).copied();
                 let seat = fallen.or_else(|| self.scene.seat_of(view, *id));
                 let body = Body {
                     until,
                     seat: seat.map(|(slot, _)| slot),
                     emitter: Emitter {
-                        point,
+                        point: thousandths(WorldPoint::at(*at, terrain.height_at(*at))),
                         speed_milli: 0,
                         ..last
                     },

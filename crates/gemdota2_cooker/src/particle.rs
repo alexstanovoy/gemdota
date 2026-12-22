@@ -86,8 +86,8 @@ pub(super) fn read(
 }
 
 /// Whether a system picks animations of its models by name, which takes the models' own sources.
-/// Nothing else is asked of its data: build 7029 has a system with a field no reader takes, which
-/// has no bearing on this.
+/// Nothing else is asked of its data: `heatel` rejects a field, `m_nChildGroupID`, of twelve systems
+/// of build 7029, which has no bearing on this.
 fn names_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
     let data = resource.kv3(b"DATA");
     let data = data.ok_or(Error::Invalid("particle system without data"))??;

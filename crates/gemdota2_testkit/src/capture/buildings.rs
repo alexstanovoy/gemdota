@@ -93,6 +93,8 @@ pub const BUILDING_STAGES: [BuildingStage; 21] = {
         seen("radiant_ancient", "npc_dota_goodguys_fort", [-5920, -5352], [-5700, -5050], Untouched),
         seen("dire_ancient", "npc_dota_badguys_fort", [5528, 5000], [5400, 4800], Untouched),
         seen("radiant_barracks_mid", "npc_dota_goodguys_melee_rax_mid", [-4672, -4552], [-4800, -4400], Untouched),
+        // This picture of the Dire barracks also shows a filler. The stage asks for that one, because
+        // the map sinks it into the ground and no other stage asks for one.
         seen("dire_barracks_mid", "npc_dota_badguys_fillers", [4894, 4370], [4450, 3950], Untouched),
         seen("tower_mid_45", "npc_dota_goodguys_tower1_mid", [-1234, -1232], [-1234, -1232], Untouched),
         seen("tower_top_90", "npc_dota_goodguys_tower1_top", [-6336, 1856], [-6336, 1856], Untouched),

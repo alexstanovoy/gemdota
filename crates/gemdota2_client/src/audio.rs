@@ -361,8 +361,8 @@ impl AudioStage {
             return Ok(());
         };
         let units = frame.units().map(|unit| {
-            let seen = unit.observation();
-            (seen.id, WorldPoint::at(seen.pos, unit.ground(terrain)))
+            let at = WorldPoint::at(unit.position(), unit.ground(terrain));
+            (unit.observation().id, at)
         });
         track.project_frame(units, self.listener)?;
         let here = self.listener.position;
@@ -385,13 +385,13 @@ impl AudioStage {
         let (Some(view), Some(track)) = (ctx.view(), &mut self.soundtrack) else {
             return;
         };
-        let height = |pos| Some(terrain.height_at(pos));
-        if track.project_tick(ctx, self.listener, height).is_err() {
+        if track.project_tick(ctx, self.listener, terrain).is_err() {
             self.project_errors = self.project_errors.saturating_add(1);
             return;
         }
         (_, _, self.audience) = audio_identity(ctx.perspective(), self.seat, ctx.match_id());
         let audience = self.audience;
+        let height = |pos| Some(terrain.height_at(pos));
         self.sound(|track| track.commits(ctx, audience, 0, height));
         let name = |player: &PlayerView| dotaoss_core::hero_def(player.hero).map(|hero| hero.key);
         let own = self.seat.and_then(|seat| view.player(seat));

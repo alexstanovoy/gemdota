@@ -7,7 +7,9 @@ use gemdota2_audio::{
     MapAmbience, Media, Perspective, Phonemes, Point, Routing, Sample, Seed, SoundBank, Source,
     Trigger, VoiceBank, Zone,
 };
-use gemdota2_engine::api::{Action as Order, Clock, Input, Marker, Soundtrack, Speed, TickRate};
+use gemdota2_engine::api::{
+    Action as Order, Clock, Input, Marker, Soundtrack, Speed, TerrainGrid, TickRate,
+};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::{
@@ -593,7 +595,8 @@ fn strikes(
                 }
             }
             let height = |_| Some(Fixed::ZERO);
-            track.project_tick(context, listener, height).unwrap();
+            let ground = TerrainGrid::default();
+            track.project_tick(context, listener, &ground).unwrap();
             let own = Audience::Player(seat);
             track.commits(context, own, 0, height).unwrap();
         });
@@ -683,7 +686,8 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
         let mut world = start_live_seat(rate, Team::Radiant, 1, at);
         let height = |_| Some(Fixed::ZERO);
         ingest_tick(&mut world, at, view, vec![fact], |context| {
-            track.project_tick(&context, listener, height).unwrap();
+            let ground = TerrainGrid::default();
+            track.project_tick(&context, listener, &ground).unwrap();
             track
                 .commits(&context, Audience::Player(0), 0, height)
                 .unwrap();
@@ -808,7 +812,8 @@ fn a_speaker_is_known_by_its_name_and_not_by_how_many_books_it_has() {
         let mut world = start_live_seat(rate, Team::Radiant, 1, at);
         let height = |_| Some(Fixed::ZERO);
         ingest_tick(&mut world, at, view.clone(), Vec::new(), |context| {
-            track.project_tick(&context, listener, height).unwrap();
+            let ground = TerrainGrid::default();
+            track.project_tick(&context, listener, &ground).unwrap();
             let own = Audience::Player(0);
             track.commits(&context, own, 0, height).unwrap();
         })

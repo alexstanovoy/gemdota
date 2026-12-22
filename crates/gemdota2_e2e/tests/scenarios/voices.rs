@@ -9,7 +9,7 @@ use gemdota2_audio::{
     Action, Audience, Catalog, Clip, Cooker, Epoch, Error, Listener, Media, Perspective, Point,
     Routing, SAMPLE_RATE, Sample, Seed, Speech, VoiceBank,
 };
-use gemdota2_engine::api::{ClientApp, Clock, Soundtrack, TickRate, VoiceOrder};
+use gemdota2_engine::api::{ClientApp, Clock, Soundtrack, TerrainGrid, TickRate, VoiceOrder};
 use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
 use gemdota2_testkit::{Expected, Install, Manual, Server, expect};
 use std::{
@@ -173,7 +173,8 @@ impl Stage {
         let mut told = Ok(());
         let facts = facts.into_iter().collect();
         ingest_tick(&mut self.app, at, self.view.clone(), facts, |context| {
-            track.project_tick(&context, listener, height).unwrap();
+            let ground = TerrainGrid::default();
+            track.project_tick(&context, listener, &ground).unwrap();
             let own = Audience::Player(PLAYER as u16);
             told = track.commits(&context, own, 0, height);
         })
