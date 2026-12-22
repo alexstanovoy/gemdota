@@ -1,5 +1,8 @@
 //! Mode-blind Panorama HUD stage, retained `UiSurface`, and canonical `DrawList` hashing.
-use crate::{ClientError, hydrate::panorama_image_path};
+use crate::{
+    ClientError,
+    hydrate::{self, panorama_image_path},
+};
 use gemdota2_assets::{Link, Texture};
 use gemdota2_draw::{
     BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, BlurPass, BlurRegion, MAX_BLUR_CLIPS,
@@ -19,7 +22,10 @@ use gemdota2_ui::{
     ImageSource, PanelId, Ui, Viewport,
     draw::{DrawList, OffscreenSource, Op, ScenePanelAttrs, Source},
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub const GLYPH_ATLAS_SIDE: u32 = 512;
 pub const GLYPH_ATLAS_MAX_SIDE: u32 = 4096;
@@ -97,6 +103,8 @@ pub struct UiSurface {
     pub texture_links: Vec<Link<Texture>>,
     pub texture_regions: Vec<Option<PaintRegion>>,
     pub regions: BTreeMap<String, PaintRegion>,
+    /// Stock images whose region and size the surface and its document already have.
+    known_images: BTreeSet<Arc<str>>,
     pub clamped_frames: u64,
     pub complex_clip_fallbacks: u64,
     pub glyph_atlas_overflows: u64,
@@ -136,6 +144,7 @@ impl UiSurface {
             texture_links: Vec::new(),
             texture_regions: Vec::new(),
             regions,
+            known_images: BTreeSet::new(),
             clamped_frames: 0,
             complex_clip_fallbacks: 0,
             glyph_atlas_overflows: 0,
@@ -417,6 +426,16 @@ impl UiSurface {
     }
 }
 
+/// What came of the images that a surface is to paint for the first time.
+pub enum ImageLinks {
+    /// Some are still to load, so none is linked.
+    Loading,
+    /// All had been linked before.
+    Unchanged,
+    /// The regions of the texture links and of all stock images, the new ones among them.
+    Changed(Vec<Option<PaintRegion>>, BTreeMap<String, PaintRegion>),
+}
+
 /// Mode-blind Match HUD stage.
 #[derive(Default)]
 pub struct HudStage {
@@ -598,16 +617,42 @@ impl HudStage {
         Ok(true)
     }
 
+    /// Bring the surface up to the bound HUD. `link` gets the images it paints for the first time.
     pub fn refresh_surface(
         &mut self,
-        page_keys: &[ResidencyKey],
         available: OffscreenAvailability,
-    ) -> Result<Option<(OverlayFrame, DetectedOffscreen)>, ClientError> {
+        link: impl FnOnce(&mut MatchHud, &[Arc<str>]) -> ImageLinks,
+    ) -> Result<Option<DetectedOffscreen>, ClientError> {
         let Some((hud, surface)) = &mut self.hud else {
             return Ok(None);
         };
-        let detected = surface.refresh_with_offscreen(hud.ui(), available)?;
-        Ok(Some((surface.overlay_frame(page_keys), detected)))
+        surface.list.refresh(hud.ui());
+        let new: Vec<Arc<str>> = hydrate::stock_images(&surface.list)
+            .filter(|raw| !surface.known_images.contains(*raw))
+            .cloned()
+            .collect();
+        if !new.is_empty() {
+            let links = link(hud, &new);
+            let loaded = !matches!(links, ImageLinks::Loading);
+            if let ImageLinks::Changed(texture_regions, regions) = links {
+                surface.texture_regions = texture_regions;
+                surface.regions.extend(regions);
+                surface.invalidate(hud.ui())?;
+            }
+            let regions = &surface.regions;
+            let known = new
+                .into_iter()
+                .filter(|raw| loaded && regions.contains_key(&panorama_image_path(raw)));
+            surface.known_images.extend(known);
+        }
+        Ok(Some(surface.finish_refresh_offscreen(available, false)?))
+    }
+
+    /// What the last `refresh_surface` left on the surface.
+    #[must_use]
+    pub fn overlay_frame(&self, page_keys: &[ResidencyKey]) -> Option<OverlayFrame> {
+        let (_, surface) = self.hud.as_ref()?;
+        Some(surface.overlay_frame(page_keys))
     }
 
     pub fn bind_and_refresh(
@@ -620,7 +665,10 @@ impl HudStage {
         if !self.bind_snapshot(app, snap)? {
             return Ok(None);
         }
-        self.refresh_surface(page_keys, available)
+        let Some(detected) = self.refresh_surface(available, |_, _| ImageLinks::Loading)? else {
+            return Ok(None);
+        };
+        Ok(self.overlay_frame(page_keys).map(|frame| (frame, detected)))
     }
 }
 

@@ -689,3 +689,41 @@ fn panorama_closure_and_ui_native_tag_tables_match_exactly() {
         ),
     );
 }
+
+#[test]
+fn a_hud_asks_for_its_images_until_they_have_loaded_and_never_again() {
+    use gemdota2_client::hud::{HudStage, ImageLinks, OffscreenAvailability};
+    use gemdota2_client::hydrate::panorama_image_path;
+    use gemdota2_engine::api::PaintRegion;
+    use std::collections::BTreeMap;
+
+    let mut stage = HudStage::default();
+    stage.mount(bar(4), Vec::new(), BTreeMap::new()).unwrap();
+    let mut asked = |loaded: bool| {
+        let mut count = 0;
+        stage
+            .refresh_surface(OffscreenAvailability::default(), |_, images| {
+                count = images.len();
+                if !loaded {
+                    return ImageLinks::Loading;
+                }
+                let region = PaintRegion::full(1, 0, false);
+                let paths = images.iter().map(|raw| panorama_image_path(raw));
+                ImageLinks::Changed(Vec::new(), paths.map(|path| (path, region)).collect())
+            })
+            .unwrap();
+        count
+    };
+    let first = asked(false);
+    expect(
+        [first > 0, asked(false) == first, asked(true) == first],
+        Expected::contract(
+            "an image that is still to load is asked for every frame",
+            [true; 3],
+        ),
+    );
+    expect(
+        asked(true),
+        Expected::contract("an image with a region is not looked up again", 0),
+    );
+}

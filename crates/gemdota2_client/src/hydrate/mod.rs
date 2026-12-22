@@ -2302,30 +2302,28 @@ fn register_stock_image_link(
     }
 }
 
+/// Every stock image that `list` paints or masks with, as often as it does.
+pub fn stock_images(list: &DrawList) -> impl Iterator<Item = &Arc<str>> + Clone {
+    let blurred = list.blur_layers().iter().flat_map(|layer| &layer.quads);
+    list.quads().iter().chain(blurred).flat_map(|quad| {
+        let painted = match &quad.source {
+            DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) => Some(raw),
+            _ => None,
+        };
+        let mask = quad.opacity_mask.as_ref().map(|(path, _, _)| path);
+        painted.into_iter().chain(mask)
+    })
+}
+
 pub(crate) fn count_pending_stock_images(
     pack: &Pack,
     assets: &Assets,
     list: &DrawList,
     shared: Option<&PanoramaShared>,
 ) -> usize {
-    let mut count = 0usize;
-    for quad in list
-        .quads()
-        .iter()
-        .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
-    {
-        if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source
-            && stock_texture_is_pending(pack, assets, raw, shared)
-        {
-            count += 1;
-        }
-        if let Some((mask_path, _, _)) = &quad.opacity_mask
-            && stock_texture_is_pending(pack, assets, mask_path, shared)
-        {
-            count += 1;
-        }
-    }
-    count
+    stock_images(list)
+        .filter(|raw| stock_texture_is_pending(pack, assets, raw, shared))
+        .count()
 }
 
 fn draw_list_has_pending_stock_images(
@@ -2345,35 +2343,40 @@ pub fn collect_stock_image_links(
     ui: Option<&mut Ui>,
     shared: Option<&PanoramaShared>,
 ) -> bool {
-    if draw_list_has_pending_stock_images(pack, assets, list, shared) {
-        return false;
+    collect_image_links(pack, assets, stock_images(list), out, ui, shared) == Some(true)
+}
+
+/// Link every one of `images` that the pack holds and tell `ui` its size. Returns whether that told
+/// anything new, or `None` while any of them is still to load.
+pub fn collect_image_links<'a>(
+    pack: &Pack,
+    assets: &Assets,
+    images: impl Iterator<Item = &'a Arc<str>> + Clone,
+    out: &mut BTreeMap<String, Link<Texture>>,
+    ui: Option<&mut Ui>,
+    shared: Option<&PanoramaShared>,
+) -> Option<bool> {
+    let mut pending = 0_usize;
+    for raw in images.clone() {
+        pending += usize::from(stock_texture_is_pending(pack, assets, raw, shared));
+    }
+    if pending > 0 {
+        return None;
     }
     let before = out.len();
     let cache = (assets.census().pending == 0).then_some(shared).flatten();
-    let mut dims: Vec<(String, [u16; 2])> = Vec::new();
+    let mut dims: Vec<(&str, [u16; 2])> = Vec::new();
     let mut newly_cached: Vec<(String, [u16; 2])> = Vec::new();
-    let mut record = |raw: &str| {
+    for raw in images {
         let norm = panorama_image_path(raw);
         if let Ok(link) = Link::<Texture>::interface_texture(&norm)
             && let Some(key) = pack.key(link)
             && let AssetState::Ready(tex) = assets.get(key)
         {
             let display = texture_display_u16(tex);
-            dims.push((raw.to_owned(), display));
+            dims.push((raw, display));
             newly_cached.push((norm.clone(), display));
             out.entry(norm).or_insert(link);
-        }
-    };
-    for quad in list
-        .quads()
-        .iter()
-        .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
-    {
-        if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source {
-            record(raw);
-        }
-        if let Some((mask_path, _, _)) = &quad.opacity_mask {
-            record(mask_path);
         }
     }
     if !newly_cached.is_empty()
@@ -2385,7 +2388,7 @@ pub fn collect_stock_image_links(
         }
     }
     let sizes_changed = ui.is_some_and(|u| u.register_image_sizes(dims));
-    out.len() != before || sizes_changed
+    Some(out.len() != before || sizes_changed)
 }
 
 /// Register HUD texture links and stock image links into the client-wide append-only

@@ -4498,9 +4498,15 @@ impl Client {
                 }
             }
             let holding_live_match = self.holding_live_match_surface();
+            // A HUD that is already on screen is bound once a frame, by `build_draw_frame`.
+            let hud_on_screen = matches!(
+                self.last_active_surface,
+                ActiveSurface::Hud | ActiveSurface::ModalOverHud
+            );
             if snap.phase != Phase::Selecting
                 && snap.frame.is_some()
                 && !holding_live_match
+                && !hud_on_screen
                 && self.hud.bind_snapshot(app, &snap)?
             {
                 register_hud_dynamic_stock_images(
@@ -4758,14 +4764,17 @@ impl Client {
             }
             let app = self.session.app();
             if self.hud.bind_snapshot(app, &snap)? {
-                register_hud_dynamic_stock_images(
-                    app.pack(),
-                    app.assets(),
-                    &mut self.hydrated,
-                    &mut self.overlay_pages,
-                    &mut self.hud,
-                    &mut self.modal_surface,
-                )?;
+                // The HUD itself links its new images as it paints.
+                if target_surface == ActiveSurface::ModalOverHud {
+                    register_hud_dynamic_stock_images(
+                        app.pack(),
+                        app.assets(),
+                        &mut self.hydrated,
+                        &mut self.overlay_pages,
+                        &mut self.hud,
+                        &mut self.modal_surface,
+                    )?;
+                }
                 if let Some((match_hud, _)) = &self.hud.hud
                     && hydrate::collect_ui_scene_refs(
                         match_hud.ui(),
@@ -5017,8 +5026,20 @@ impl Client {
             }
             ActiveSurface::Hud => {
                 let _span = tracing::trace_span!("hud_paint").entered();
-                let refreshed = self.hud.refresh_surface(page_keys, offscreen_avail)?;
-                match refreshed {
+                let app = self.session.app();
+                let (hydrated, overlay_pages) = (&mut self.hydrated, &mut self.overlay_pages);
+                let detected = self.hud.refresh_surface(offscreen_avail, |hud, new| {
+                    link_hud_images(
+                        app.pack(),
+                        app.assets(),
+                        hydrated,
+                        overlay_pages,
+                        hud,
+                        new.iter(),
+                    )
+                })?;
+                let frame = self.hud.overlay_frame(self.overlay_pages.keys());
+                match frame.zip(detected) {
                     Some((frame, detected)) => (true, frame, detected),
                     None => (
                         false,
@@ -6239,37 +6260,52 @@ fn register_hud_dynamic_stock_images(
     hud: &mut hud::HudStage,
     modal_surface: &mut Option<hud::UiSurface>,
 ) -> Result<(), ClientError> {
-    if !hydrated.hud_hydrated {
-        return Ok(());
-    }
-    let (Some(pack), Some(assets)) = (pack, assets) else {
+    let Some(match_hud) = hud.match_hud_mut() else {
         return Ok(());
     };
-    let Some((match_hud, _)) = &mut hud.hud else {
-        return Ok(());
-    };
-    let shared_ref = hydrated.panorama_shared.as_deref();
     let list = match_hud.ui().draw_list();
-    if hydrate::collect_stock_image_links(
-        pack,
-        assets,
-        &list,
-        &mut hydrated.hud_image_links,
-        Some(match_hud.ui_mut()),
-        shared_ref,
-    ) {
-        hydrated.bump_hud_links_rev();
-        let (texture_regions, regions) = hydrate::register_overlay_textures(
-            overlay_pages,
-            pack,
-            assets,
-            &hydrated.hud_texture_links,
-            &hydrated.hud_image_links,
-        );
+    let images = hydrate::stock_images(&list);
+    let linked = link_hud_images(pack, assets, hydrated, overlay_pages, match_hud, images);
+    if let hud::ImageLinks::Changed(texture_regions, regions) = linked {
         hud.set_regions(texture_regions, regions)?;
         *modal_surface = None;
     }
     Ok(())
+}
+
+/// Give `images` a page and a region each, once all of them have loaded.
+fn link_hud_images<'a>(
+    pack: Option<&Pack>,
+    assets: Option<&Assets>,
+    hydrated: &mut hydrate::Hydrated,
+    overlay_pages: &mut overlay_pages::OverlayPageRegistry,
+    match_hud: &mut gemdota2_engine::api::MatchHud,
+    images: impl Iterator<Item = &'a Arc<str>> + Clone,
+) -> hud::ImageLinks {
+    let Some((pack, assets)) = pack.zip(assets).filter(|_| hydrated.hud_hydrated) else {
+        return hud::ImageLinks::Loading;
+    };
+    let changed = hydrate::collect_image_links(
+        pack,
+        assets,
+        images,
+        &mut hydrated.hud_image_links,
+        Some(match_hud.ui_mut()),
+        hydrated.panorama_shared.as_deref(),
+    );
+    match changed {
+        None => return hud::ImageLinks::Loading,
+        Some(false) => return hud::ImageLinks::Unchanged,
+        Some(true) => hydrated.bump_hud_links_rev(),
+    }
+    let (texture_regions, regions) = hydrate::register_overlay_textures(
+        overlay_pages,
+        pack,
+        assets,
+        &hydrated.hud_texture_links,
+        &hydrated.hud_image_links,
+    );
+    hud::ImageLinks::Changed(texture_regions, regions)
 }
 
 #[cfg(test)]
