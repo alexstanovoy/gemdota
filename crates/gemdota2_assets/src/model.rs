@@ -267,6 +267,15 @@ impl Lod {
     }
 }
 
+/// What the name of a mesh group (`spear_@1_#&huskar_weapon`) says of it.
+struct Selector<'a> {
+    body: &'a str,
+    choice: u64,
+    /// The radix of a packed body index includes empty choices beyond the last representable
+    /// visibility bit. Those choices set no mask bit.
+    bit: u64,
+}
+
 impl Model {
     pub fn levels(&self) -> impl Iterator<Item = Lod> {
         let mask = self.meshes.iter().fold(0, |mask, m| mask | m.lod_mask);
@@ -277,6 +286,12 @@ impl Model {
             mesh.lod_mask & (1u64 << level.0) != 0
                 && (mesh.group_mask == 0 || mesh.group_mask & mask != 0)
         })
+    }
+    /// Whether any of it shows with the mesh groups of `mask`. A choice may be empty.
+    #[must_use]
+    pub fn shows(&self, mask: u64) -> bool {
+        let finest = self.levels().next();
+        finest.is_some_and(|level| self.visible(level, mask).next().is_some())
     }
     pub fn triangles(&self, level: Lod, mask: u64) -> usize {
         self.visible(level, mask)
@@ -368,31 +383,77 @@ impl Model {
         )
     }
 
+    /// `mask` with a body group, counted in the order they are authored, at another of its
+    /// choices. Unchanged when the model has no such group or choice.
+    #[must_use]
+    pub fn with_choice(&self, mask: u64, group: u32, choice: u32) -> u64 {
+        let firsts = self
+            .selectors()
+            .flatten()
+            .enumerate()
+            .filter(|(index, own)| {
+                let mut all = self.selectors().flatten();
+                all.position(|other| other.body == own.body) == Some(*index)
+            });
+        let body = firsts.map(|(_, own)| own.body).nth(group as usize);
+        body.map_or(mask, |body| self.turned(mask, body, u64::from(choice)))
+    }
+
+    /// `mask` with the body group that has this mesh group for a choice at that choice.
+    /// Unchanged when none has.
+    #[must_use]
+    pub fn with_mesh_group(&self, mask: u64, index: u32) -> u64 {
+        let wanted = 1_u64.checked_shl(index);
+        let own = self
+            .selectors()
+            .flatten()
+            .find(|own| Some(own.bit) == wanted);
+        own.map_or(mask, |own| self.turned(mask, own.body, own.choice))
+    }
+
+    fn turned(&self, mask: u64, body: &str, choice: u64) -> u64 {
+        let (mut every, mut chosen) = (0, None);
+        for own in self.selectors().flatten().filter(|own| own.body == body) {
+            every |= own.bit;
+            if own.choice == choice {
+                chosen = Some(chosen.unwrap_or(0) | own.bit);
+            }
+        }
+        chosen.map_or(mask, |chosen| (mask & !every) | chosen)
+    }
+
+    /// The mesh groups that are choices of a body group, in authored order.
+    fn selectors(&self) -> impl Iterator<Item = Result<Selector<'_>>> {
+        self.groups.iter().zip(0..).filter_map(|(name, index)| {
+            let (body, tag) = name.split_once("_@")?;
+            let choice = tag.split_once("_#&").and_then(|(own, _)| own.parse().ok());
+            Some(match choice {
+                Some(choice) => Ok(Selector {
+                    body,
+                    choice,
+                    bit: 1_u64.checked_shl(index).unwrap_or(0),
+                }),
+                None => Err(Error::Invalid("group selector")),
+            })
+        })
+    }
+
     /// Resolve a legacy packed body index in the authored selector order.
     pub fn body_mask(&self, body: Option<u64>) -> Result<u64> {
         let Some(mut value) = body else {
             return Ok(self.default_mask);
         };
         let mut groups: Vec<(&str, std::collections::BTreeMap<u64, u64>)> = Vec::new();
-        for (bit, name) in self.groups.iter().enumerate() {
-            let Some((key, tag)) = name.split_once("_@") else {
-                continue;
-            };
-            let choice = tag
-                .split_once("_#&")
-                .and_then(|(s, _)| s.parse::<u64>().ok())
-                .ok_or(Error::Invalid("group selector"))?;
+        for selector in self.selectors() {
+            let Selector { body, choice, bit } = selector?;
             let slot = groups
                 .iter()
-                .position(|(k, _)| *k == key)
+                .position(|(k, _)| *k == body)
                 .unwrap_or_else(|| {
-                    groups.push((key, std::collections::BTreeMap::new()));
+                    groups.push((body, std::collections::BTreeMap::new()));
                     groups.len() - 1
                 });
-            // The selector radix includes empty choices beyond the last
-            // representable visibility bit. Those choices set no mask bit.
-            let flag = 1_u64.checked_shl(bit as u32).unwrap_or(0);
-            *groups[slot].1.entry(choice).or_default() |= flag;
+            *groups[slot].1.entry(choice).or_default() |= bit;
         }
         let mut mask = self.default_mask;
         for (_, choices) in groups {

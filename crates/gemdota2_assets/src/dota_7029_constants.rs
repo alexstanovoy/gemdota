@@ -170,6 +170,37 @@ pub const SELECTION_RING_CP2_HERO_FLAG: f32 = 0.0;
 /// Steady `selected_ring.vpcf` CP2.z flag for non-hero units (`1.0`: full 360 deg ring). [source: binary:particles/ui_mouseactions/selected_ring.vpcf]
 pub const SELECTION_RING_CP2_NON_HERO_FLAG: f32 = 1.0;
 
+// --- Attack Windup & Missile Attachments (`libclient.so` & `pak01_dir.vpk`, build 7029) ---
+
+/// Animation activity of an attack. [source: binary:ACT_DOTA_ATTACK]
+pub const ATTACK_ACTIVITY: &str = "ACT_DOTA_ATTACK";
+
+/// Animation activity of a model's second attack. Where a model has one, stock picks between the
+/// two evenly for every swing. [source: binary:ACT_DOTA_ATTACK2]
+pub const SECOND_ATTACK_ACTIVITY: &str = "ACT_DOTA_ATTACK2";
+
+/// Model attachment an attack's missile leaves from. [source: binary:attach_attack1]
+pub const ATTACK_ATTACHMENT: &str = "attach_attack1";
+
+/// Model attachment a second attack's missile leaves from. [source: binary:attach_attack2]
+pub const SECOND_ATTACK_ATTACHMENT: &str = "attach_attack2";
+
+/// Model attachment a missile lands on. [source: binary:attach_hitloc]
+pub const HIT_ATTACHMENT: &str = "attach_hitloc";
+
+/// `ProjectileCollisionSize` of every tower, in world units. No other unit has one, and a missile
+/// homing on it is done at its hull. [source: vpk:scripts/npc/npc_units.txt]
+pub const TOWER_PROJECTILE_COLLISION_SIZE: f32 = 50.0;
+
+/// Particle a tower starts on its attack attachment with every windup, whatever its animation
+/// says. [source: vpk:particles/base_attacks/ranged_tower_anticipation_good.vpcf_c]
+pub const TOWER_ANTICIPATION_PARTICLE: &str =
+    "particles/base_attacks/ranged_tower_anticipation_good.vpcf";
+
+/// What a Dire tower starts instead. [source: vpk:particles/base_attacks/ranged_tower_anticipation_bad.vpcf_c]
+pub const TOWER_ANTICIPATION_DIRE_PARTICLE: &str =
+    "particles/base_attacks/ranged_tower_anticipation_bad.vpcf";
+
 // --- Rendering & Lighting ConVars (`libclient.so`, build 7029) ---
 
 /// Runtime shadow ambient light scale (`1.5`). [source: convar:r_dota_shadow_ambient_light=1.5]
