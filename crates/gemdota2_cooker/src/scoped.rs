@@ -9,16 +9,19 @@ use super::{
     hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
     install::{compiled, mount_digest},
     partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
-    world::{read_map_overview, resolve_map_frame},
+    standing::standing_units,
+    world::{entity_lumps, read_map_overview, resolve_map_frame},
 };
 use crate::{Error, Result};
 use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
 use dotaoss_replay::reader::ReplayPlayer;
+use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
     IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
-    ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, Texture,
-    Tier, UnitCombatMeta,
+    ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog,
+    Texture, Tier, UnitCombatMeta,
+    dota_7029_constants::{ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY},
     texture::{Class, Role},
 };
 use heatel::{
@@ -28,7 +31,7 @@ use heatel::{
     panorama::{Panel as PanoramaPanel, read_layout_in},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -284,6 +287,7 @@ fn cook_map(
     game_root: &Path,
     choice: MapChoice,
     include_minimap: bool,
+    catalog: &mut Catalog,
     plan: &mut Plan,
     digest_files: &mut Vec<(String, PathBuf)>,
 ) -> Result<Option<MapAssets>> {
@@ -325,15 +329,27 @@ fn cook_map(
         None
     };
     let map_id = match choice {
-        MapChoice::Dota => dotaoss_core::DOTA_ID.0,
-        MapChoice::Demo => dotaoss_core::DEMO_ID.0,
+        MapChoice::Dota => dotaoss_core::DOTA_ID,
+        MapChoice::Demo => dotaoss_core::DEMO_ID,
     };
+    let mut placed_units = Vec::new();
+    if let Some(frame) = map_frame {
+        let lumps = entity_lumps(install, world_path)?;
+        let simulated = partition::map_spawnable_unit_templates(map_id);
+        for unit in standing_units(&lumps, &simulated, frame.sim_offset) {
+            if unit.model.is_some() {
+                placed_units.push(unit.placed.clone());
+            }
+            catalog.stand(&unit.placed.name, unit.model);
+        }
+    }
     Ok(Some(MapAssets {
-        map_id,
+        map_id: map_id.0,
         world,
         water_flow,
         map_frame,
         minimap,
+        placed_units,
     }))
 }
 
@@ -363,7 +379,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     };
 
-    let catalog = Catalog::read(&install)?;
+    let mut catalog = Catalog::read(&install)?;
     let cosmetics = Cosmetics::read(&install)?;
     let mut plan = Plan::new(options.tier, options.skip_mips);
 
@@ -414,6 +430,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             game_root,
             options.map,
             options.include_hud,
+            &mut catalog,
             &mut plan,
             &mut digest_files,
         )? {
@@ -437,6 +454,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 game_root,
                 MapChoice::Demo,
                 options.include_hud,
+                &mut catalog,
                 &mut plan,
                 &mut digest_files,
             )? {
@@ -552,6 +570,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             }
             unit_count += 1;
         }
+    }
+    for map in &mut maps {
+        let drawn = |unit: &PlacedUnit| cooked_appearances.contains(&unit.name);
+        map.placed_units.retain(drawn);
+        let names = map.placed_units.iter().map(|unit| unit.name.clone());
+        let world_path = MapChoice::from_map_id(MapId(map.map_id)).world_path();
+        plan.leave_out(world_path, names.collect());
     }
     let default_portrait = cosmetics.default_portrait(&mut plan)?;
     if let Some(bg) = default_portrait
@@ -1139,8 +1164,31 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         .filter_map(|template| Some((template.name.clone(), template.model.clone()?)))
         .collect();
     let mut model_geom_cache: BTreeMap<String, ModelCombatGeom> = BTreeMap::new();
+    let mut model_windup_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut unit_combat_meta: Vec<UnitCombatMeta> = Vec::new();
     for template in catalog.iter() {
+        if options.include_particles && cooked_appearances.contains(&template.name) {
+            let mut particles = match template.model.as_deref().map(normalize_asset_path) {
+                Some(model) => match model_windup_cache.entry(model) {
+                    Entry::Occupied(known) => known.get().clone(),
+                    Entry::Vacant(new) => {
+                        let started = attack_animation_particles(&install, new.key())?;
+                        new.insert(started).clone()
+                    }
+                },
+                None => BTreeSet::new(),
+            };
+            particles.extend(template.windup_particles.iter().cloned());
+            for path in particles {
+                let path = normalize_asset_path(&path);
+                if install.contains_resource(&path) {
+                    let set = plan.particle(&path, Class::Hero)?;
+                    let hero = hero_name_to_id.get(&template.name).copied();
+                    roots.own(hero, &template.name, set.id());
+                    particle_count += 1;
+                }
+            }
+        }
         let mut projectile_path = None;
         let mut projectile_set = None;
         if options.include_particles
@@ -1150,17 +1198,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             let norm = normalize_asset_path(raw_proj);
             if install.contains_resource(&norm) {
                 let link = plan.particle(&norm, Class::Hero)?;
-                if let Some(&hero_id) = hero_name_to_id.get(&template.name)
-                    && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
-                {
-                    hero_entry.roots.insert(link.id());
-                } else {
-                    roots
-                        .units
-                        .entry(template.name.clone())
-                        .or_default()
-                        .insert(link.id());
-                }
+                let hero = hero_name_to_id.get(&template.name).copied();
+                roots.own(hero, &template.name, link.id());
                 projectile_path = Some(compiled(&norm));
                 projectile_set = Some(link);
                 particle_count += 1;
@@ -1193,6 +1232,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             || hitloc_z.is_some()
             || bounds_height.is_some()
             || bounds_radius.is_some()
+            || template.projectile_collision_size.is_some()
+            || !template.windup_particles.is_empty()
             || projectile_set.is_some()
         {
             unit_combat_meta.push(UnitCombatMeta {
@@ -1203,6 +1244,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 hitloc_z,
                 bounds_height,
                 bounds_radius,
+                projectile_collision_size: template.projectile_collision_size,
+                windup_particles: template.windup_particles.clone(),
                 projectile_path,
                 projectile_set,
             });
@@ -2140,6 +2183,21 @@ fn extract_scene_world_entities(
     (cameras, particles)
 }
 
+/// The particle systems a model's attack animations start.
+fn attack_animation_particles(install: &Install, model: &str) -> Result<BTreeSet<String>> {
+    let graph = install.resource(model, |file| Ok(SequenceGraph::read_lazy(file)?));
+    let graph = graph.map_err(|source| Error::Import {
+        path: model.to_owned(),
+        source: Box::new(source),
+    })?;
+    Ok([ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY]
+        .into_iter()
+        .filter_map(|name| graph.activity(name))
+        .flat_map(|activity| graph.activity_particles(activity))
+        .map(str::to_owned)
+        .collect())
+}
+
 #[derive(Clone, Copy, Default)]
 struct ModelCombatGeom {
     attack_attach_z: Option<f32>,
@@ -2311,6 +2369,21 @@ mod tests {
             !default_portrait.activity.is_empty(),
             "parse_ordered must extract DefaultActivity / PortraitAnimationActivity from portraits.txt"
         );
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_read_fails_by_name_and_does_not_pass_for_one_without_effects() {
+        let name = format!("gemdota2_broken_model_{}", std::process::id());
+        let loose = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(loose.join("models")).expect("make a directory");
+        std::fs::write(loose.join("models/broken.vmdl_c"), b"no model").expect("write a file");
+        let install = Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"))
+            .and_then(|install| install.overlay_dir(&loose))
+            .expect("open install");
+        let started = attack_animation_particles(&install, "models/broken.vmdl");
+        std::fs::remove_dir_all(&loose).expect("clean up");
+        let error = started.expect_err("it is no model").to_string();
+        assert!(error.contains("models/broken.vmdl"), "{error}");
     }
 
     #[test]

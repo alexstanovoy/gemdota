@@ -198,7 +198,7 @@ pub(super) fn initializer(
             Some(Initializer::ParticleNumberToScalar {
                 field: ramp_field(*field, status_effect_only)?,
                 input: *input,
-                output: output.map(|v| angle_rate(*field, v, status_effect_only)),
+                output: *output,
                 active_range: *active_range,
                 invert: *invert,
                 wrap: *wrap,
@@ -242,8 +242,11 @@ pub(super) fn initializer(
         }),
         S::CreationNoise(n) if n.world_time_scale == 0. => Some(Initializer::Noise {
             field: ramp_field(n.field, status_effect_only)?,
-            output: [n.output_min, n.output_max]
-                .map(|v| angle_rate(n.field, v, status_effect_only)),
+            output: [n.output_min, n.output_max].map(|value| match n.field {
+                source::Field::ROLL if status_effect_only => value,
+                field if field.is_angle() => value.to_radians(),
+                _ => value,
+            }),
             noise: crate::NoiseDomain {
                 offset: n.offset,
                 scale: n.scale,
@@ -378,12 +381,18 @@ pub(super) fn initializer(
         }),
         S::RemapTransformToVector(value) => {
             let [input, output] = remap_corners(value)?;
+            let method = set_method_of(value.set_method);
+            // A rate has no step to act over at birth.
+            if method == SetMethod::RampCurrent {
+                return None;
+            }
             Some(Initializer::RemapPointToVector {
                 cp: transform(value.transform)?,
                 field: vector_field(value.field)?,
                 input,
                 output,
                 offset: value.offset,
+                method,
             })
         }
         S::Orient2dRelToCp {
@@ -718,7 +727,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             ease,
         } => Operator::ColorFade {
             time: TimeRange::Lifetime(*time),
-            color: Vec3::from_array(*fade),
+            colors: [Vec3::from_array(*fade); 2],
             ease: *ease,
         },
         S::SetFloat {
@@ -774,7 +783,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
         S::RampScalarLinearSimple { rate, time, field } => Operator::RampScalar {
             spline: None,
             field: ramp_field(*field, status_effect_only)?,
-            rate: [angle_rate(*field, *rate, status_effect_only); 2],
+            rate: [*rate; 2],
             start: [time[0]; 2],
             end: [time[1]; 2],
             proportional: true,
@@ -787,7 +796,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
         } => Operator::RampScalar {
             spline: Some((0.5, *ease_out)),
             field: ramp_field(*field, status_effect_only)?,
-            rate: [angle_rate(*field, *rate, status_effect_only); 2],
+            rate: [*rate; 2],
             start: [time[0]; 2],
             end: [time[1]; 2],
             proportional: true,
@@ -802,7 +811,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             ease_out,
         } => Operator::RampScalar {
             field: ramp_field(*field, status_effect_only)?,
-            rate: rate.map(|v| angle_rate(*field, v, status_effect_only)),
+            rate: *rate,
             start: *start,
             end: *end,
             proportional: *proportional,
@@ -817,7 +826,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
         } => Operator::RampScalar {
             spline: None,
             field: ramp_field(*field, status_effect_only)?,
-            rate: rate.map(|rate| angle_rate(*field, rate, status_effect_only)),
+            rate: *rate,
             start: *start,
             end: *end,
             proportional: *proportional,
@@ -923,14 +932,9 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
 }
 
 /// The input and output corners of a remap of a transform to a vector, if it is a plain one: the
-/// transform's position as it is, replacing the attribute or added to it, the output not turned.
+/// transform's position as it is, the output not turned.
 fn remap_corners(value: &source::TransformToVector) -> Option<[[Vec3; 2]; 2]> {
-    if value.local.is_some()
-        || value.window.is_some()
-        || value.accelerate
-        || value.bias != 0.5
-        || !matches!(value.set_method, source::SetMethod::Replace)
-    {
+    if value.local.is_some() || value.window.is_some() || value.accelerate || value.bias != 0.5 {
         return None;
     }
     let pair = |corners: [[f32; 3]; 2]| {
@@ -1090,9 +1094,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         S::PercentageBetweenTransforms(value) => Operator::Percentage {
             field: ramp_field(value.field, status_effect_only)?,
             input: value.input,
-            output: value
-                .output
-                .map(|v| angle_rate(value.field, v, status_effect_only)),
+            output: value.output,
             start: transform(value.start)?,
             end: transform(value.end)?,
             radial: value.radial,
@@ -1116,7 +1118,9 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             cp: control_point.map(cp),
             radius_scale: *radius_scale,
         },
-        S::RemapTransformToVector(value) if !value.offset => {
+        S::RemapTransformToVector(value)
+            if !value.offset && matches!(value.set_method, source::SetMethod::Replace) =>
+        {
             let [input, output] = remap_corners(value)?;
             Operator::RemapPointToVector {
                 cp: transform(value.transform)?,
@@ -1145,6 +1149,28 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             field: scalar_field(*field)?,
             offset: offset_degrees.to_radians(),
             strength: *strength,
+        },
+        S::RemapOrientationToRotations {
+            transform: frame,
+            rotation_offset,
+            use_quaternion: false,
+            write_normal: false,
+        } => Operator::PointAngles {
+            cp: transform(*frame)?,
+            offset: Vec3::from_array(rotation_offset.map(f32::to_radians)),
+        },
+        S::RemapParticleCountOnScalarEndCap {
+            field,
+            input,
+            output,
+            backwards,
+            set_method,
+        } => Operator::CountAtEndCap {
+            field: ramp_field(*field, status_effect_only)?,
+            input: *input,
+            output: *output,
+            backwards: *backwards,
+            method: set_method_of(*set_method),
         },
         S::SetToControlPoint {
             control_point,
@@ -1177,7 +1203,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         } => Operator::RemapSpeed {
             field: ramp_field(*field, status_effect_only)?,
             input: *input,
-            output: output.map(|v| angle_rate(*field, v, status_effect_only)),
+            output: *output,
         },
         S::MaxVelocity { max, min } => Operator::MaxVelocity {
             min: scalar_input(min)?,
@@ -1291,9 +1317,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         S::OscillateScalar(value) if fade_time_unmodified(&value.fade_time) => {
             Operator::OscillateScalar {
                 field: scalar_field(value.field)?,
-                rate: value
-                    .rate
-                    .map(|v| angle_rate(value.field, v, status_effect_only)),
+                rate: value.rate,
                 frequency: value.frequency,
                 phase: value.phase,
                 multiplier: value.multiplier,
@@ -1325,21 +1349,13 @@ fn set_field(field: source::Field, status_effect_only: bool) -> Option<ScalarFie
     scalar_field(field)
 }
 
-/// What a ramp may change: an angle too, its rate turned from degrees to radians (except `ROLL`
-/// in status-effect systems, which is a unitless scalar).
+/// What an operator that ramps, swings or remaps may change. An angle is one more attribute to it,
+/// in radians throughout.
 fn ramp_field(field: source::Field, status_effect_only: bool) -> Option<ScalarField> {
     if status_effect_only && field == source::Field::CREATION_TIME {
         return Some(ScalarField::StatusSpecExp);
     }
     scalar_field(field)
-}
-
-fn angle_rate(field: source::Field, rate: f32, status_effect_only: bool) -> f32 {
-    if field.is_angle() && !(status_effect_only && field == source::Field::ROLL) {
-        rate.to_radians()
-    } else {
-        rate
-    }
 }
 
 fn set_method_of(method: source::SetMethod) -> SetMethod {

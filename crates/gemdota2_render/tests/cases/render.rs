@@ -1691,7 +1691,7 @@ fn particle_pipelines_compiled_once() {
         };
         renderer.set_particles(epoch, &rows, &draws).unwrap();
         renderer.draw(camera(), &target).unwrap();
-        assert_eq!(renderer.particle_pipeline_compiles(), 3);
+        assert_eq!(renderer.particle_pipeline_compiles(), 4);
     }
     let before_resize = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert!(
@@ -1702,7 +1702,7 @@ fn particle_pipelines_compiled_once() {
     // Non-destructive resize preserves compiled particle pipelines, world/overlay pages, and renders cleanly.
     renderer.resize([32, 32]).unwrap();
     assert_eq!(renderer.size(), [32, 32]);
-    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    assert_eq!(renderer.particle_pipeline_compiles(), 4);
     assert_eq!(renderer.world_page_count(), 1);
     assert_eq!(renderer.overlay_page_count(), 1);
     let resized_cfg = gpu::config([32, 32], Batching::Direct);
@@ -1724,7 +1724,7 @@ fn particle_pipelines_compiled_once() {
         )
         .unwrap();
     renderer.draw(camera(), &resized_target).unwrap();
-    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    assert_eq!(renderer.particle_pipeline_compiles(), 4);
     let after_resize = pollster::block_on(renderer.snapshot(&resized_output)).unwrap();
     assert_eq!(after_resize.color.len(), 32 * 32 * 4);
     assert!(
@@ -3938,8 +3938,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             held: false,
         },
         definition: Arc::clone(&def),
+        launch: None,
         points: &points,
-        sprites: &[None],
+        sprites: &[],
     };
 
     // Two distinct LiveParticleEngines sharing one RenderDevice compile evaluate.wgsl ONCE.
@@ -3958,8 +3959,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             held: false,
         },
         definition: Arc::clone(&def),
+        launch: None,
         points: &points,
-        sprites: &[None],
+        sprites: &[],
     };
     let mut engine_b = LiveParticleEngine::default();
     engine_b
@@ -3987,8 +3989,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             held: false,
         },
         definition: def,
+        launch: None,
         points: &points,
-        sprites: &[None],
+        sprites: &[],
     };
     assert_eq!(
         tight_engine
@@ -4479,7 +4482,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
     );
 }
 
-fn flat_quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [Vertex; 4] {
+pub(crate) fn flat_quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [Vertex; 4] {
     let q = |v: f32| (v * UNIT as f32).round() as i32;
     let mk = |x: f32, y: f32| Vertex {
         position: [q(x), q(y), q(z)],
@@ -4513,7 +4516,7 @@ fn flat_normal_page() -> Page<'static> {
     pixel_page(PageFormat::Rgba8Unorm, &[128, 128, 255, 128])
 }
 
-fn quad_part<'a>(material: u32, vertices: &'a [Vertex]) -> [Part<'a>; 1] {
+pub(crate) fn quad_part<'a>(material: u32, vertices: &'a [Vertex]) -> [Part<'a>; 1] {
     [Part {
         material: MaterialId::new(material),
         vertices,
@@ -4691,6 +4694,112 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
             .all(|(a, b)| a.abs_diff(*b) <= 1),
         "riverbed under water must have identical single FoW ratio as adjacent dry bank (zero double-FoW): water={fow_water:?} bank={fow_bank:?}"
     );
+}
+
+/// Build 7029 takes the water's finished colour for the colour of its surface when it lights it: a
+/// missile casts a pool of its light on the river it flies over.
+#[test]
+fn a_point_light_brightens_the_water_below_it_by_the_waters_own_colour() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let pages = [white(), flat_normal_page()];
+    let [bed, water] = [0.2, 0.4].map(|z| flat_quad(-1.0, 1.0, -1.0, 1.0, z));
+    let [bed, water] = [quad_part(0, &bed), quad_part(1, &water)];
+    let models = [static_model(&bed), static_model(&water)];
+    let mut from_above = camera();
+    from_above.eye = [0, 0, 1000 * UNIT];
+    from_above.view_projection[2][2] = -0.5;
+    from_above.view_projection[3][2] = 0.5;
+    let shown = |[r, g, b]: [f32; 3], light: Option<([f32; 3], f32)>| {
+        let murky = Water {
+            reflection_tint: [0.0; 3],
+            fog: [r, g, b, 1e-3],
+            ..base_water()
+        };
+        let materials = [unlit(0), water_material(1, murky)];
+        let scene = simple_scene(&pages, &materials, &models);
+        let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+        let [bed, water] = [0, 1].map(|model| InstanceId {
+            model: ModelId::new(model),
+            slot: 0,
+            generation: 1,
+        });
+        let changes = [
+            Delta::Spawn(bed, instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(water, instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ];
+        apply(&mut renderer, 0, &changes).unwrap();
+        let lights: Vec<_> = light
+            .into_iter()
+            .map(|(color, z)| PointLightDraw {
+                id: 0,
+                origin: [0.0, 0.0, z],
+                color,
+                radius: 10.0,
+                start_falloff: 0.5,
+            })
+            .collect();
+        renderer.set_point_lights(&lights).unwrap();
+        renderer.draw(from_above, &target).unwrap();
+        let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let middle = 4 * (8 * 16 + 8);
+        [0, 1, 2].map(|channel| picture.color[middle + channel])
+    };
+    let red = [1.5, 0.0, 0.0];
+    let grey = [0.2; 3];
+    let [over, under] = [0.9, -0.1].map(|z| shown(grey, Some((red, z))));
+    let [unlit, expected] = [grey, [0.5, 0.2, 0.2]].map(|color| shown(color, None));
+    assert!(expected[0] > unlit[0] + 40, "{expected:?}, {unlit:?}");
+    assert!(
+        over.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+        "lit {over:?}, expected {expected:?}"
+    );
+    assert_eq!(under, unlit);
+}
+
+/// A match loads behind the screen still shown: its models are in the tables before any is drawn.
+#[test]
+fn models_admitted_behind_a_held_screen_leave_its_picture_and_the_tables_whole() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let quad = flat_quad(-0.5, 0.5, -0.5, 0.5, 0.5);
+    let quad = quad_part(0, &quad);
+    let models = [static_model(&quad)];
+    let pages = [white()];
+    let materials = [unlit(0)];
+    let scene = simple_scene(&pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let held = [
+        Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+        fog(&[255]),
+    ];
+    apply(&mut renderer, 0, &held).unwrap();
+    let shown = |renderer: &mut Renderer| {
+        renderer.draw(camera(), &target).unwrap();
+        pollster::block_on(renderer.snapshot(&output)).unwrap()
+    };
+    let before = shown(&mut renderer);
+
+    let crowd = Model {
+        capacity: 64,
+        bones: 100,
+        faces: 0,
+        parts: &quad,
+    };
+    let key = ResidencyKey::from_tagged(b"test.mdl", b"crowd");
+    renderer.admit_model(key, &crowd).unwrap();
+    renderer.sync_slots().unwrap();
+    let after = shown(&mut renderer);
+
+    assert!(before.color.iter().any(|&channel| channel > 200));
+    assert_eq!(after.color, before.color);
+    assert_eq!(after.palettes.len(), before.palettes.len() + 64 * 100);
+    assert_eq!(after.palettes[0], before.palettes[0]);
 }
 
 #[test]
@@ -5176,7 +5285,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
                 overbright: 1.0,
                 radius_scale: 1.0,
                 alpha_scale: 1.0,
-                ignore_fow: false,
+                ..SpriteDraw::default()
             }],
         )
         .unwrap();
@@ -5196,7 +5305,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
                 overbright: 4.0,
                 radius_scale: 2.0,
                 alpha_scale: 2.0,
-                ignore_fow: false,
+                ..SpriteDraw::default()
             }],
         )
         .unwrap();
@@ -5391,6 +5500,92 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
         g_dire.iter().zip(g_px).all(|(a, b)| a.abs_diff(b) <= 1),
         "mirrored scene reflection must not track Dire sky_tint (no bogus water*sky_tint): neutral={g_px:?} dire={g_dire:?}"
     );
+}
+
+#[test]
+fn a_model_hidden_from_the_mirror_stands_above_water_that_does_not_show_it() {
+    use glam::Vec3;
+
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([32, 32], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let green = Material {
+        tint: [0.0, 1.0, 0.0, 1.0],
+        double_sided: true,
+        ..unlit(0)
+    };
+    let mirror = water_material(
+        1,
+        Water {
+            reflectance: 1.0,
+            reflection: [0.0, 0.0, 0.0, 0.2],
+            refraction: [0.0; 4],
+            fog: [0.0, 0.0, 0.0, 35.0],
+            ..base_water()
+        },
+    );
+    let water = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
+    let water = quad_part(1, &water);
+    let wall = flat_quad(-160.0, 160.0, 0.0, 120.0, 0.0).map(|vertex| {
+        let [x, height, depth] = vertex.position;
+        Vertex {
+            position: [x, depth, height],
+            ..vertex
+        }
+    });
+    let wall = quad_part(0, &wall);
+    let (pages, materials) = ([white(), flat_normal_page()], [green, mirror]);
+    let models = [static_model(&water)];
+    let scene = simple_scene(&pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let key = ResidencyKey::from_tagged(b"test.mdl", b"wall");
+    let (wall, _) = renderer.admit_model(key, &static_model(&wall)).unwrap();
+    renderer.prepare().unwrap();
+    let wall = InstanceId {
+        model: wall,
+        ..id(0, 1)
+    };
+    let wide = Instance {
+        radius: 500,
+        ..instance(0)
+    };
+    let held = [
+        Delta::Spawn(id(0, 1), wide, &[Bone::IDENTITY]),
+        Delta::Spawn(wall, wide, &[Bone::IDENTITY]),
+        fog(&[255]),
+    ];
+    apply(&mut renderer, 0, &held).unwrap();
+
+    let lens =
+        glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 10.0, 2000.0);
+    let eye = Vec3::new(0.0, -300.0, 240.0);
+    let mut view = camera();
+    view.view_projection =
+        (lens * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Z)).to_cols_array_2d();
+    view.eye = [0, -300 * UNIT, 240 * UNIT];
+    view.environment = Some(Environment::default());
+    // The wall stands across the middle, its image on the water starts right below.
+    let green_above_and_on_the_water = |renderer: &mut Renderer| {
+        renderer.draw(view, &target).unwrap();
+        let shown = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let (pixels, _) = shown.color.as_chunks::<4>();
+        let green = |half: &[[u8; 4]]| {
+            let green =
+                |&&[red, green, blue, _]: &&[u8; 4]| green > red.max(blue).saturating_add(40);
+            half.iter().filter(green).count()
+        };
+        let (above, on_the_water) = pixels.split_at(pixels.len() / 2);
+        (green(above), green(on_the_water))
+    };
+    let (above, on_the_water) = green_above_and_on_the_water(&mut renderer);
+    assert!(above > 0);
+    assert!(on_the_water > 0);
+
+    renderer.hide_from_mirror(key);
+    renderer.prepare().unwrap();
+
+    assert_eq!(green_above_and_on_the_water(&mut renderer), (above, 0));
 }
 
 #[test]
@@ -6487,6 +6682,66 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
         cryst_head[2] > cryst_head[0] + 50 && cryst_graze[0] > cryst_head[0] + 40,
         "crystal must show blue interior head-on and Fresnel exterior orange at grazing angle: head={cryst_head:?} graze={cryst_graze:?}"
     );
+}
+
+/// A `hero` surface of one colour under a green detail texture, lit head-on by `sun`.
+fn detailed_surface(base: [u8; 3], mode: f32, strength: f32, sun: f32) -> [u8; 3] {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let [red, green, blue] = base;
+    let base = [red, green, blue, 255];
+    let pages = [
+        Page {
+            data: &base,
+            ..pixel_page(PageFormat::Rgba8UnormSrgb, &[])
+        },
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[0, 188, 0, 255]),
+    ];
+    let materials = [Material {
+        surface: Surface::Hero,
+        specular_scale: 0.0,
+        detail: Some(Image {
+            page: PageId::new(1),
+            layer: 0,
+        }),
+        detail_params: [strength, 1.0, 1.0, 1.0],
+        detail_offset_rot_mode: [0.0, 0.0, 0.0, mode],
+        ..unlit(0)
+    }];
+    let quad = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.5);
+    let part = quad_part(0, &quad);
+    let models = [static_model(&part)];
+    let scene = simple_scene(&pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let spawn = Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]);
+    apply(&mut renderer, 0, &[spawn, fog(&[255])]).unwrap();
+    let view = View {
+        sun: [sun; 3],
+        ..camera()
+    };
+    renderer.draw(view, &target).unwrap();
+    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let center = 4 * (4 * 8 + 4);
+    [0, 1, 2].map(|channel| picture.color[center + channel])
+}
+
+/// Build 7029 names `hero.vfx`'s detail modes None, Add, Add Self Illum and Mod2X.
+#[test]
+fn hero_detail_adds_glows_or_doubles_as_its_mode_names_it() {
+    const GREY: [u8; 3] = [128; 3];
+    // Half of 188 over 128 is 182 of light added, and 92 and 128 of light doubled.
+    for (mode, painted) in [(1.0, [128, 182, 128]), (3.0, [92, 128, 92])] {
+        let detailed = detailed_surface(GREY, mode, 0.5, 1.0);
+        let plain = detailed_surface(painted, mode, 0.0, 1.0);
+        let close = detailed.iter().zip(plain).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(close, "mode {mode} shades {detailed:?}, not {plain:?}");
+    }
+    // Only the mode that glows shows without the sun.
+    assert_eq!(detailed_surface(GREY, 1.0, 0.5, 0.0), [0; 3]);
+    let [red, green, _] = detailed_surface(GREY, 2.0, 0.5, 0.0);
+    assert!(green > red + 40, "glows {red} red and {green} green");
 }
 
 #[test]

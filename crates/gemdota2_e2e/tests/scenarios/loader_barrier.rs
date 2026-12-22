@@ -1708,6 +1708,7 @@ fn make_synthetic_multi_screen_pack() -> (
             water_flow: None,
             map_frame: None,
             minimap: None,
+            placed_units: Vec::new(),
         }],
         ..BootDescriptor::default()
     };
@@ -3359,9 +3360,9 @@ fn boot_compiles_more_shaders_per_frame_while_frames_are_short_and_fewer_after_a
         Expected::contract(
             "slices double at 16 ms per frame, halve after one 120 ms frame, and stay at four when every frame takes 120 ms",
             (
-                vec![2, 4, 8, 16, 26],
-                vec![2, 4, 8, 4, 8, 16, 14],
-                vec![2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2],
+                vec![2, 4, 8, 16, 27],
+                vec![2, 4, 8, 4, 8, 16, 15],
+                vec![2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3],
             ),
         ),
     );

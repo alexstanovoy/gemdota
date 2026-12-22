@@ -31,8 +31,12 @@ pub const MAX_SURFACE_BUCKETS: usize = 4096;
 /// Dedicated Panorama overlay draw-run budget, independent of 3D world and particle draws.
 pub const MAX_OVERLAY_DRAWS: usize = 1024;
 
-/// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
-pub const MAX_PARTICLE_DRAWS: usize = 256;
+/// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws. A missile
+/// takes up to 19, so a fight of both teams, their creeps and two towers fits twice over.
+pub const MAX_PARTICLE_DRAWS: usize = 512;
+
+/// Most straight pieces the curve between two rope particles is cut into.
+pub const MAX_ROPE_PIECES: u8 = 32;
 
 pub use gemdota2_gpu_types::GameTime;
 pub use gemdota2_gpu_types::overlay::{

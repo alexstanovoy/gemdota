@@ -25,25 +25,29 @@ use gemdota2_audio::{
 };
 use gemdota2_client::{
     cast::{HERO_MODEL_POOL_CAPACITY, UNIT_MODEL_POOL_CAPACITY},
+    effects::LiveEffect,
+    hydrate::mesh_groups,
     overlay_pages::OverlayPageSource,
 };
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawKey, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE, OffscreenPasses,
-    OverlayPageId, ResidencyKey, SpriteDraw,
+    ActorDraw, Bone, DrawKey, Instance, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE,
+    OffscreenPasses, OverlayPageId, ResidencyKey, SpriteDraw, TextureLayer,
+    Transform as DrawTransform,
 };
 use gemdota2_engine::api::{
-    AllyClick, CameraRig, Duration, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
-    MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack, TerrainGrid,
+    AllyClick, CameraRig, Duration, FrameHeader, GameTime, Gesture, Hover, Input, InstanceKey,
+    Instant, Keys, MatchHud, MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack,
+    TerrainGrid, Transform,
 };
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, FrameStats, InstanceId, LiveDispatchOutcome,
-    LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
+    LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
     OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
     OffscreenScenePanel, Page, PageId, Projection, RenderDevice, Renderer, Scene,
-    ShaderWarmProgress, StaticWorldHandle, TexturePageMeta, Upload, WearableMerge,
-    WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
-    pack_texture_residency_key, texture_page, texture_page_meta,
+    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, TexturePageMeta, Upload,
+    WearableMerge, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
+    from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -78,6 +82,67 @@ const fn actor_pool_capacity(is_hero: bool) -> usize {
     } else {
         UNIT_MODEL_POOL_CAPACITY + PORTRAIT_POOL_RESERVE
     }
+}
+
+/// Instances of one model all particles share.
+const PARTICLE_MODEL_POOL_CAPACITY: usize = 32;
+
+/// The instance generation of the models particles draw, which no unit's slot ever reaches.
+const PARTICLE_INSTANCE_GENERATION: u32 = u32::MAX;
+
+/// The parts of a model one pool of particles draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ParticleModelKey {
+    link: Link<Model>,
+    skin: u16,
+    /// The mesh groups shown.
+    mask: u64,
+}
+
+impl ParticleModelKey {
+    fn residency_key(self, graph: [u8; 32]) -> ResidencyKey {
+        let mut buf = [0u8; 58];
+        buf[..32].copy_from_slice(&graph);
+        buf[32..48].copy_from_slice(&self.link.digest());
+        buf[48..50].copy_from_slice(&self.skin.to_le_bytes());
+        buf[50..].copy_from_slice(&self.mask.to_le_bytes());
+        ResidencyKey::from_tagged(b"particle.model.", &buf)
+    }
+}
+
+/// The instances of a model particles draw.
+struct ParticleModelPool {
+    model: ModelId,
+    bones: usize,
+    /// How far the shown meshes extend from the model's origin.
+    reach: f32,
+}
+
+/// A model a particle of the last dispatch draws, on the GPU or not yet.
+struct DrawnModel {
+    live: LiveModel,
+    key: ParticleModelKey,
+    /// None where it has no animation.
+    pose: Option<Vec<Bone>>,
+}
+
+/// A model to upload as a pool of `capacity` instances.
+#[derive(Clone, Copy)]
+struct ModelPoolSpec {
+    key: ResidencyKey,
+    link: Link<Model>,
+    skin: u16,
+    /// The mesh groups shown. None shows the model's usual ones.
+    mask: Option<u64>,
+    capacity: usize,
+}
+
+/// What came of asking for a model on the GPU.
+enum ModelAdmission {
+    /// Its data is still on the way.
+    Pending,
+    Failed,
+    Resident(ModelId),
 }
 
 const fn is_recoverable_residency_error(err: &gemdota2_render::Error) -> bool {
@@ -169,6 +234,8 @@ pub(crate) struct GpuScene {
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
     failed_actors: BTreeSet<(Link<Model>, u16)>,
     actor_pool_caps: BTreeMap<ModelId, usize>,
+    particle_models: BTreeMap<ParticleModelKey, ParticleModelPool>,
+    failed_particle_models: BTreeSet<ParticleModelKey>,
     scene_worlds: BTreeMap<Link<World>, StaticWorldHandle>,
     failed_scene_worlds: BTreeSet<Link<World>>,
     portrait_bg_pages: BTreeMap<Link<Texture>, PageId>,
@@ -176,6 +243,7 @@ pub(crate) struct GpuScene {
     particle_pages: BTreeMap<Link<Texture>, PageId>,
     failed_particles: BTreeSet<Link<Texture>>,
     live_particles: LiveParticleEngine,
+    drawn_models: Vec<DrawnModel>,
     had_live_particles: bool,
     /// The instances whose faces are moved by what they say.
     speaking: Vec<InstanceId>,
@@ -1760,6 +1828,30 @@ impl Presenter {
         #[cfg(not(feature = "snapshot"))]
         let _ = offscreen_mutated_buckets;
 
+        // The models particles draw are placed with the rest of the frame's bodies.
+        let dispatch_outcome = scene.dispatch_particles(
+            &mut self.client,
+            &self.gpu.as_ref().expect("gpu attached above").render_device,
+            prepared.draw.game_time,
+            &mut self.residency_failures,
+        )?;
+        if dispatch_outcome.dropped_spans > 0 && self.live_particle_dropped_spans == 0 {
+            tracing::warn!(
+                dropped = dispatch_outcome.dropped_spans,
+                most = MAX_PARTICLE_DRAWS,
+                "more particle draws than a frame has room for, the last are left out"
+            );
+        }
+        self.live_particle_spawn_failures = self
+            .live_particle_spawn_failures
+            .saturating_add(dispatch_outcome.spawn_failures);
+        self.live_particle_dropped_spans = self
+            .live_particle_dropped_spans
+            .saturating_add(dispatch_outcome.dropped_spans);
+        self.live_particle_global_wipes = self
+            .live_particle_global_wipes
+            .saturating_add(dispatch_outcome.global_wipes);
+
         let offscreen = &prepared.draw.overlay.offscreen;
         let offscreen_actor_count: usize = offscreen
             .scene_panels
@@ -1841,6 +1933,12 @@ impl Presenter {
                 push_actor(&mut bodies, actor, model, true, &scene.projection);
             }
         }
+        bodies.extend(particle_bodies(
+            &scene.drawn_models,
+            &scene.particle_models,
+            &scene.projection,
+            &mut used_per_model,
+        ));
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
@@ -2017,104 +2115,12 @@ impl Presenter {
             .set_offscreen_backgrounds(offscreen_backgrounds);
         scene.renderer.set_offscreen_particles(offscreen_particles);
 
-        // Dispatch live GPU particle Evaluator and render through `Renderer::draw_evaluated`
-        // ONLY for effects whose start timestamp has been reached (`start.at <= now`).
-        let now_micros = prepared.draw.game_time.micros();
-        let actions = self.client.take_effect_actions_at(now_micros);
-        let started_effects: Vec<_> = self
-            .client
-            .live_effects()
-            .filter(|effect| effect.start.at.micros() <= now_micros)
-            .collect();
-        let resolved_sprites: Vec<Vec<Option<LiveSystemSprite>>> = started_effects
-            .iter()
-            .map(|effect| {
-                effect
-                    .sprites
-                    .iter()
-                    .map(|opt| {
-                        opt.and_then(|spec| {
-                            scene
-                                .particle_pages
-                                .get(&spec.texture)
-                                .copied()
-                                .map(|page| LiveSystemSprite {
-                                    page,
-                                    blend: spec.blend,
-                                    orientation: spec.orientation,
-                                    uv: spec.uv,
-                                    overbright: spec.overbright,
-                                    radius_scale: spec.radius_scale,
-                                    alpha_scale: spec.alpha_scale,
-                                    ignore_fow: spec.ignore_fow,
-                                })
-                        })
-                    })
-                    .collect()
-            })
-            .collect();
-        let live_inputs: Vec<LiveEffectInput<'_>> = started_effects
-            .iter()
-            .zip(&resolved_sprites)
-            .map(|(effect, sprites)| LiveEffectInput {
-                start: effect.start,
-                definition: Arc::clone(&effect.definition),
-                points: &effect.points,
-                sprites,
-            })
-            .collect();
-        let eval_bytes = scene.live_particles.storage_bytes();
-        let draw_copy_bytes = scene.renderer.particle_draw_bytes();
-        let free_for_live = scene.renderer.max_bytes().saturating_sub(
-            scene
-                .renderer
-                .resident_bytes()
-                .saturating_sub(eval_bytes)
-                .saturating_sub(draw_copy_bytes),
-        );
-        // Reserve 25% of live particle headroom for `copy_live` draw buffers (never below
-        // already-allocated evaluator bytes) so evaluator growth cannot starve draw copies.
-        let copy_reserve = (free_for_live / 4)
-            .max(draw_copy_bytes)
-            .min(free_for_live.saturating_sub(eval_bytes));
-        let eval_headroom = free_for_live.saturating_sub(copy_reserve);
-        let render_device = &self.gpu.as_ref().expect("gpu attached above").render_device;
-        let dispatch_outcome = match scene.live_particles.dispatch(
-            render_device,
-            prepared.draw.game_time,
-            &live_inputs,
-            &actions,
-            eval_headroom,
-        ) {
-            Ok(outcome) => outcome,
-            Err(err) if is_recoverable_residency_error(&err) => {
-                self.residency_failures = self.residency_failures.saturating_add(1);
-                LiveDispatchOutcome::default()
-            }
-            Err(err) => return Err(err.into()),
-        };
-        if let Err(err) = scene
-            .renderer
-            .set_external_particle_bytes(scene.live_particles.storage_bytes())
-        {
-            if is_recoverable_residency_error(&err) {
-                self.residency_failures = self.residency_failures.saturating_add(1);
-            } else {
-                return Err(err.into());
-            }
-        }
-        self.live_particle_spawn_failures = self
-            .live_particle_spawn_failures
-            .saturating_add(dispatch_outcome.spawn_failures);
-        self.live_particle_dropped_spans = self
-            .live_particle_dropped_spans
-            .saturating_add(dispatch_outcome.dropped_spans);
-        self.live_particle_global_wipes = self
-            .live_particle_global_wipes
-            .saturating_add(dispatch_outcome.global_wipes);
+        // The particles' own lights compete with the map's for the frame's few.
+        let map_lights = prepared.draw.point_lights.iter();
+        let lights = map_lights.chain(scene.live_particles.lights()).copied();
         scene
             .renderer
-            .set_point_lights(&prepared.draw.point_lights)?;
+            .set_point_lights(&view::strongest_point_lights(&prepared.camera, lights))?;
         Ok(Some(PreparedRender {
             at,
             prepared,
@@ -2394,6 +2400,9 @@ impl Presenter {
                 }
             }
         }
+        // A particle may ask for a skin of its model at any time.
+        let particle_models = client.particle_models().iter();
+        unbuilt_model_slots.extend(particle_models.filter_map(|m| pack.lookup(m.link.id())));
         for &(model_link, _) in scene.actor_models.keys() {
             if let Some(slot) = pack.lookup(model_link.id())
                 && !unbuilt_model_slots.contains(&slot)
@@ -2611,6 +2620,86 @@ pub const fn present_mode_to_wgpu(mode: PresentModeSetting) -> wgpu::PresentMode
     }
 }
 
+/// The bodies of the models the last dispatch's particles draw.
+fn particle_bodies<'a>(
+    drawn: &'a [DrawnModel],
+    pools: &BTreeMap<ParticleModelKey, ParticleModelPool>,
+    projection: &Projection,
+    used_per_model: &mut BTreeMap<ModelId, usize>,
+) -> Vec<Body<'a>> {
+    let bodies = drawn.iter().enumerate().filter_map(|(index, drawn)| {
+        let pool = pools.get(&drawn.key)?;
+        let used = used_per_model.entry(pool.model).or_insert(0);
+        if *used >= PARTICLE_MODEL_POOL_CAPACITY || pool.bones > MAX_ANIM_BONES {
+            return None;
+        }
+        *used += 1;
+        let key = InstanceKey {
+            slot: index as u32,
+            generation: PARTICLE_INSTANCE_GENERATION,
+        };
+        // An instance keeps the bones it was given last.
+        let palette = match &drawn.pose {
+            Some(pose) if pose.len() == pool.bones => pose.as_slice(),
+            _ if projection.has_live_part(false, key, 0, pool.model) => &[],
+            _ => &IDENTITY_PALETTE[..pool.bones],
+        };
+        Some(particle_body(&drawn.live, key, pool, palette))
+    });
+    bodies.collect()
+}
+
+/// A particle's model where and as it is this instant, with the bones to give the instance.
+fn particle_body<'a>(
+    drawn: &LiveModel,
+    key: InstanceKey,
+    pool: &ParticleModelPool,
+    palette: &'a [Bone],
+) -> Body<'a> {
+    let origin = drawn.position.map(|v| (v * 65536.0) as i32);
+    let at = DrawTransform {
+        origin,
+        rotation: drawn.rotation,
+        scale: drawn.scale,
+        ..DrawTransform::IDENTITY
+    };
+    let place = Transform {
+        xy: [origin[0], origin[1]],
+        facing: 0,
+    };
+    Body {
+        key,
+        part: 0,
+        model: pool.model,
+        offscreen: false,
+        bracket: [place; 2],
+        instance: Instance {
+            from: at,
+            to: at,
+            radius: (pool.reach * drawn.scale).ceil() as u16,
+            tint: drawn.tint,
+        },
+        palette,
+    }
+}
+
+/// The distance from a model's origin to the farthest vertex of the meshes `mask` shows.
+fn model_reach(model: &Model, mask: u64) -> f32 {
+    let farthest = model
+        .levels()
+        .next()
+        .into_iter()
+        .flat_map(|lod| model.visible(lod, mask))
+        .flat_map(|mesh| &mesh.buffers)
+        .flat_map(|buffer| (0..buffer.positions.len()).filter_map(|i| buffer.positions.get(i)))
+        .map(|p| {
+            let squares = p.iter().map(|&v| v as f32 / 65536.0).map(|v| v * v);
+            squares.sum::<f32>()
+        })
+        .fold(0.0, f32::max);
+    farthest.sqrt()
+}
+
 fn actor_model_key(graph: [u8; 32], link: Link<Model>, skin: u16) -> ResidencyKey {
     let mut buf = [0u8; 50];
     buf[..32].copy_from_slice(&graph);
@@ -2763,6 +2852,9 @@ impl GpuScene {
             actor_models: BTreeMap::new(),
             failed_actors: BTreeSet::new(),
             actor_pool_caps: BTreeMap::new(),
+            particle_models: BTreeMap::new(),
+            failed_particle_models: BTreeSet::new(),
+            drawn_models: Vec::new(),
             scene_worlds: BTreeMap::new(),
             failed_scene_worlds: BTreeSet::new(),
             portrait_bg_pages: BTreeMap::new(),
@@ -2808,61 +2900,78 @@ impl GpuScene {
         if self.actor_models.contains_key(&map_key) || self.failed_actors.contains(&map_key) {
             return Ok(false);
         }
-        let Some(asset_key) = pack.key(link) else {
-            return Ok(false);
+        let capacity = actor_pool_capacity(is_hero);
+        let spec = ModelPoolSpec {
+            key: actor_model_key(pack.graph(), link, skin),
+            link,
+            skin,
+            mask: None,
+            capacity,
+        };
+        match self.admit_model(pack, assets, spec, residency_failures)? {
+            ModelAdmission::Pending => Ok(false),
+            ModelAdmission::Failed => {
+                self.failed_actors.insert(map_key);
+                Ok(false)
+            }
+            ModelAdmission::Resident(resident_id) => {
+                self.actor_models.insert(map_key, resident_id);
+                self.actor_pool_caps.insert(resident_id, capacity);
+                Ok(true)
+            }
+        }
+    }
+
+    fn admit_model(
+        &mut self,
+        pack: &Pack,
+        assets: &Assets,
+        spec: ModelPoolSpec,
+        residency_failures: &mut u64,
+    ) -> Result<ModelAdmission, PresentError> {
+        let Some(asset_key) = pack.key(spec.link) else {
+            return Ok(ModelAdmission::Pending);
         };
         let AssetState::Ready(model) = assets.get(asset_key) else {
-            return Ok(false);
+            return Ok(ModelAdmission::Pending);
         };
         if !assets.is_closure_resolved(pack, asset_key) {
-            return Ok(false);
+            return Ok(ModelAdmission::Pending);
         }
         let Some(lod) = model.levels().next() else {
-            return Ok(false);
+            return Ok(ModelAdmission::Pending);
         };
         let avail = self.renderer.available_budget();
         let staging_bytes = UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
-        if avail.remaining_buckets == 0 || staging_bytes == 0 {
-            self.failed_actors.insert(map_key);
-            *residency_failures = residency_failures.saturating_add(1);
-            return Ok(false);
-        }
-        let capacity = actor_pool_capacity(is_hero);
         let mut upload = Upload::new(pack, assets, staging_bytes);
-        if upload
-            .model_for_renderer(
-                &self.renderer,
-                model,
-                lod,
-                model.default_mask,
-                usize::from(skin),
-                capacity as u32,
-            )
-            .is_err()
-        {
-            self.failed_actors.insert(map_key);
+        let staged = avail.remaining_buckets > 0
+            && staging_bytes > 0
+            && upload
+                .model_for_renderer(
+                    &self.renderer,
+                    model,
+                    lod,
+                    spec.mask.unwrap_or(model.default_mask),
+                    usize::from(spec.skin),
+                    spec.capacity as u32,
+                )
+                .is_ok();
+        if !staged {
             *residency_failures = residency_failures.saturating_add(1);
-            return Ok(false);
+            return Ok(ModelAdmission::Failed);
         }
-        let rkey = actor_model_key(pack.graph(), link, skin);
         match upload.admit_into(
             &mut self.renderer,
             &mut self.projection,
             &gpu::limits(),
-            &[rkey],
+            &[spec.key],
         ) {
-            Ok(mapped) => {
-                if let Some(&resident_id) = mapped.first() {
-                    self.actor_models.insert(map_key, resident_id);
-                    self.actor_pool_caps.insert(resident_id, capacity);
-                    return Ok(true);
-                }
-                Ok(false)
-            }
+            Ok(mapped) => Ok(mapped
+                .first()
+                .map_or(ModelAdmission::Pending, |&id| ModelAdmission::Resident(id))),
             Err(err) if is_recoverable_residency_error(&err) => {
-                self.failed_actors.insert(map_key);
                 *residency_failures = residency_failures.saturating_add(1);
-                Ok(false)
+                Ok(ModelAdmission::Failed)
             }
             Err(err) => Err(err.into()),
         }
@@ -3207,6 +3316,10 @@ impl GpuScene {
             outcome.mutated_3d |= world_mutated;
         }
 
+        let (_, admitted) =
+            self.admit_particle_models(client, pack, assets, budget, counters.residency_failures)?;
+        outcome.mutated_3d |= admitted;
+
         // 5. Admit newly-ready particle sprite textures (bounded by `budget` while holding).
         for &link in client.particle_texture_links() {
             if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
@@ -3423,6 +3536,10 @@ impl GpuScene {
             }
         }
 
+        let (models_done, admitted) =
+            self.admit_particle_models(client, pack, assets, budget, counters.residency_failures)?;
+        mutated_3d |= admitted;
+
         // 2. Bounded chunked world admission SECOND (at the tail of `slots`) + one-shot
         //    geometry flush when the full world completes.
         let was_world_admitted = self.world_admitted;
@@ -3460,8 +3577,12 @@ impl GpuScene {
             }
         }
 
-        let all_done =
-            overlays_done && actors_done && world_done && particles_done && !self.failed_world;
+        let all_done = overlays_done
+            && actors_done
+            && models_done
+            && world_done
+            && particles_done
+            && !self.failed_world;
         if mutated_3d {
             if all_done {
                 self.renderer.prepare()?;
@@ -3470,6 +3591,243 @@ impl GpuScene {
             }
         }
         Ok((all_done, overlay_enabled, mutated_3d))
+    }
+
+    /// Evaluate at `time` the live effects that have started by then, on the GPU where
+    /// `Renderer::draw_evaluated` reads them.
+    fn dispatch_particles(
+        &mut self,
+        client: &mut Client,
+        render_device: &RenderDevice,
+        time: GameTime,
+        residency_failures: &mut u64,
+    ) -> Result<LiveDispatchOutcome, PresentError> {
+        let actions = client.take_effect_actions_at(time.micros());
+        let effects = client.live_effects();
+        let started: Vec<_> = effects
+            .filter(|effect| effect.start.at.micros() <= time.micros())
+            .map(|effect| (effect, self.resident_sprites(effect)))
+            .collect();
+        let inputs: Vec<LiveEffectInput<'_>> = started
+            .iter()
+            .map(|(effect, sprites)| LiveEffectInput {
+                start: effect.start,
+                definition: Arc::clone(&effect.tree.definition),
+                launch: effect.launch.as_deref(),
+                points: &effect.points,
+                sprites,
+            })
+            .collect();
+        let eval_bytes = self.live_particles.storage_bytes();
+        let draw_copy_bytes = self.renderer.particle_draw_bytes();
+        let free_for_live = self.renderer.max_bytes().saturating_sub(
+            self.renderer
+                .resident_bytes()
+                .saturating_sub(eval_bytes)
+                .saturating_sub(draw_copy_bytes),
+        );
+        // Reserve 25% of live particle headroom for `copy_live` draw buffers (never below
+        // already-allocated evaluator bytes) so evaluator growth cannot starve draw copies.
+        let copy_reserve = (free_for_live / 4)
+            .max(draw_copy_bytes)
+            .min(free_for_live.saturating_sub(eval_bytes));
+        let eval_headroom = free_for_live.saturating_sub(copy_reserve);
+        let outcome = match self.live_particles.dispatch(
+            render_device,
+            time,
+            &inputs,
+            &actions,
+            eval_headroom,
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) if is_recoverable_residency_error(&err) => {
+                *residency_failures = residency_failures.saturating_add(1);
+                LiveDispatchOutcome::default()
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if let Err(err) = self
+            .renderer
+            .set_external_particle_bytes(self.live_particles.storage_bytes())
+        {
+            if is_recoverable_residency_error(&err) {
+                *residency_failures = residency_failures.saturating_add(1);
+            } else {
+                return Err(err.into());
+            }
+        }
+        self.drawn_models = self.find_drawn_models(client);
+        let admitted = self.admit_drawn_models(client, residency_failures)?;
+        #[cfg(feature = "snapshot")]
+        if admitted {
+            self.signature = None;
+        }
+        #[cfg(not(feature = "snapshot"))]
+        let _ = admitted;
+        Ok(outcome)
+    }
+
+    /// The sprites of an effect whose textures are on the GPU, with their pages filled in.
+    fn resident_sprites(&self, effect: &LiveEffect) -> Vec<LiveSystemSprite> {
+        let sprites = effect.tree.sprites.iter();
+        let resident = sprites.filter_map(|sprite| {
+            let draw = self.on_pages(sprite.texture, sprite.layer, sprite.draw)?;
+            Some(LiveSystemSprite {
+                system: sprite.system,
+                renderer: sprite.renderer,
+                draw: SpriteDraw {
+                    // What marks a unit shows also where nothing else is seen.
+                    ignore_fow: effect.is_selection(),
+                    ..draw
+                },
+            })
+        });
+        resident.collect()
+    }
+
+    /// `draw` with the pages of its textures filled in, or None while the first is not on the
+    /// GPU. It goes without the second until that is.
+    fn on_pages(
+        &self,
+        texture: Link<Texture>,
+        layer: Option<Link<Texture>>,
+        draw: SpriteDraw,
+    ) -> Option<SpriteDraw> {
+        let page = |link| self.particle_pages.get(&link).copied();
+        let mut draw = SpriteDraw {
+            page: page(texture)?,
+            ..draw
+        };
+        let over = draw.look.layer.zip(layer.and_then(page));
+        draw.look.layer = over.map(|(layer, page)| TextureLayer { page, ..layer });
+        Some(draw)
+    }
+
+    /// The loaded model each particle of the last dispatch draws. One that picked parts which are
+    /// empty draws none.
+    fn find_drawn_models(&self, client: &Client) -> Vec<DrawnModel> {
+        let live = self.live_particles.models().iter();
+        let drawn = live.filter_map(|live| {
+            let mut effects = client.live_effects();
+            let effect = effects.find(|effect| effect.start.id == live.key.effect)?;
+            let mut models = effect.tree.models.iter();
+            let (_, listed) = models.find(|(asset, _)| *asset == live.asset)?;
+            let model = client.model(listed.link)?;
+            Some(DrawnModel {
+                live: *live,
+                key: ParticleModelKey {
+                    link: listed.link,
+                    skin: u16::try_from(live.skin).ok()?,
+                    mask: mesh_groups(model, live.parts)?,
+                },
+                pose: client.particle_pose(model, live.playing),
+            })
+        });
+        drawn.collect()
+    }
+
+    /// Admit what the last dispatch draws and nothing announced, such as a skin a particle picks.
+    fn admit_drawn_models(
+        &mut self,
+        client: &Client,
+        residency_failures: &mut u64,
+    ) -> Result<bool, PresentError> {
+        let app = client.session().app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return Ok(false);
+        };
+        let wanted: BTreeSet<_> = self.drawn_models.iter().map(|drawn| drawn.key).collect();
+        let mut admitted = false;
+        for key in wanted {
+            admitted |= self.admit_particle_model(pack, assets, key, residency_failures)?;
+        }
+        if admitted {
+            self.renderer.prepare()?;
+        }
+        Ok(admitted)
+    }
+
+    /// Admit the models the match's effects may draw as far as `budget` goes. The first flag is
+    /// false while any is left to do, the second true when one was added.
+    fn admit_particle_models(
+        &mut self,
+        client: &Client,
+        pack: &Pack,
+        assets: &Assets,
+        budget: &mut TransitionBudget,
+        residency_failures: &mut u64,
+    ) -> Result<(bool, bool), PresentError> {
+        let (mut done, mut mutated) = (true, false);
+        for wanted in client.particle_models() {
+            let link = wanted.link;
+            let Some(model) = client.model(link) else {
+                continue;
+            };
+            for mask in wanted.masks(model) {
+                let key = ParticleModelKey {
+                    link,
+                    skin: 0,
+                    mask,
+                };
+                if self.particle_models.contains_key(&key)
+                    || self.failed_particle_models.contains(&key)
+                {
+                    continue;
+                }
+                if budget.exhausted() {
+                    return Ok((false, mutated));
+                }
+                let before_bytes = self.renderer.resident_bytes();
+                if self.admit_particle_model(pack, assets, key, residency_failures)? {
+                    mutated = true;
+                    let delta = self.renderer.resident_bytes().saturating_sub(before_bytes);
+                    budget.charge(delta.max(1), 1);
+                } else if !self.failed_particle_models.contains(&key) {
+                    done = false;
+                }
+            }
+        }
+        Ok((done, mutated))
+    }
+
+    fn admit_particle_model(
+        &mut self,
+        pack: &Pack,
+        assets: &Assets,
+        key: ParticleModelKey,
+        residency_failures: &mut u64,
+    ) -> Result<bool, PresentError> {
+        if self.particle_models.contains_key(&key) || self.failed_particle_models.contains(&key) {
+            return Ok(false);
+        }
+        let Some(AssetState::Ready(model)) = pack.key(key.link).map(|key| assets.get(key)) else {
+            return Ok(false);
+        };
+        let spec = ModelPoolSpec {
+            key: key.residency_key(pack.graph()),
+            link: key.link,
+            skin: key.skin,
+            mask: Some(key.mask),
+            capacity: PARTICLE_MODEL_POOL_CAPACITY,
+        };
+        match self.admit_model(pack, assets, spec, residency_failures)? {
+            ModelAdmission::Pending => Ok(false),
+            ModelAdmission::Failed => {
+                self.failed_particle_models.insert(key);
+                Ok(false)
+            }
+            ModelAdmission::Resident(resident) => {
+                // Build 7029's water mirrors nothing that particles draw.
+                self.renderer.hide_from_mirror(spec.key);
+                let pool = ParticleModelPool {
+                    model: resident,
+                    bones: model.bones.len(),
+                    reach: model_reach(model, key.mask),
+                };
+                self.particle_models.insert(key, pool);
+                Ok(true)
+            }
+        }
     }
 
     fn admit_particle_texture(
@@ -3497,14 +3855,24 @@ impl GpuScene {
                 Ok(false)
             }
             AssetState::Ready(tex) => {
-                let sheet_rects: Vec<[f32; 4]> = tex
+                let sheet: Vec<SheetSequence> = tex
                     .sequences()
                     .iter()
-                    .map(|seq| {
-                        seq.frames
-                            .first()
-                            .and_then(|f| f.images.first())
-                            .map_or([0.0, 0.0, 1.0, 1.0], |img| img.cropped)
+                    .map(|sequence| {
+                        let cells = sequence.frames.iter().filter_map(|f| f.images.first());
+                        let mut frames: Vec<_> = cells
+                            .map(|image| SheetFrame {
+                                cell: image.uncropped,
+                                crop: image.cropped,
+                            })
+                            .collect();
+                        if frames.is_empty() {
+                            frames.push(SheetFrame::whole([0.0, 0.0, 1.0, 1.0]));
+                        }
+                        SheetSequence {
+                            clamp: sequence.clamp,
+                            frames,
+                        }
                     })
                     .collect();
                 let rkey = pack_texture_residency_key(graph, link);
@@ -3530,8 +3898,8 @@ impl GpuScene {
                         }
                     }
                 };
-                if !sheet_rects.is_empty()
-                    && let Err(err) = self.renderer.set_page_sheet_rects(page, &sheet_rects)
+                if !sheet.is_empty()
+                    && let Err(err) = self.renderer.set_page_sheet(page, &sheet)
                 {
                     if is_recoverable_residency_error(&err) {
                         *residency_failures = residency_failures.saturating_add(1);
@@ -3821,23 +4189,13 @@ fn build_offscreen_plan(
             let mut draws = Vec::with_capacity(ps.particles.draws.len().min(MAX_PARTICLE_DRAWS));
             let mut cursor = 0usize;
             for draw in &ps.particles.draws {
-                let end = cursor.saturating_add(draw.count as usize);
+                let end = cursor.saturating_add(draw.draw.count as usize);
                 if draws.len() < MAX_PARTICLE_DRAWS
-                    && let Some(&page) = scene.particle_pages.get(&draw.texture)
+                    && let Some(sprite) = scene.on_pages(draw.texture, draw.layer, draw.draw)
                     && end <= ps.particles.rows.len()
                 {
                     rows.extend_from_slice(&ps.particles.rows[cursor..end]);
-                    draws.push(SpriteDraw {
-                        page,
-                        count: draw.count,
-                        blend: draw.blend,
-                        orientation: draw.orientation,
-                        uv: draw.uv,
-                        overbright: draw.overbright,
-                        radius_scale: draw.radius_scale,
-                        alpha_scale: draw.alpha_scale,
-                        ignore_fow: draw.ignore_fow,
-                    });
+                    draws.push(sprite);
                 }
                 cursor = end;
             }

@@ -1,24 +1,26 @@
 //! Bounded `EffectStream` lifecycle + GPU-evaluated live particle effect coordinator.
 //! Pure CPU: zero `wgpu`, zero direct `heatel` (drives real `dotaoss` spell, buff, and
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
-use crate::{hydrate, world_overlay};
+use crate::{
+    cast::{ActorPoses, WindupCue},
+    hydrate::{self, Hydrated, ParticleTree, WindupEffect},
+    world_overlay,
+};
 use dotaoss_proto::{
     AbilityId, Angle, EntityId, Fixed, Inflictor, ProjectileModel, ProjectileView, SlotId, Team,
     UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
-    AssetState, Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
+    Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
     dota_7029_constants::{
         SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
         SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
         SELECTION_RING_HOVER_ENEMY_CP1, SELECTION_RING_HOVER_SELECTED_CP1,
         SELECTION_RING_SECONDARY_CP1, SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,
     },
-    texture::{Class, Role},
 };
 use gemdota2_draw::{
-    Blend, MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey,
-    SpriteOrientation,
+    MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
 };
 use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame};
 use gemdota2_particles::{
@@ -29,28 +31,24 @@ use gemdota2_particles::{
     emit::Mode as EmitMode,
     geometry::{Terrain as FxTerrain, Trace as FxTrace},
     gpu::{Particle, State as FxGpuState},
+    turn_about,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 
+mod flight;
+mod missile;
+mod windup;
+
+use missile::{Figures, Homing};
+use windup::{Surroundings, Windup};
+
 const MAX_ACTIVE_CAST_EFFECTS: usize = 48;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
+const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
-
-/// Resolved sprite metadata for one preorder system node in a `SystemDefinition`.
-#[derive(Clone, Copy, Debug)]
-pub struct SystemSpriteSpec {
-    pub texture: Link<Texture>,
-    pub blend: Blend,
-    pub orientation: SpriteOrientation,
-    pub uv: [f32; 4],
-    pub overbright: f32,
-    pub radius_scale: f32,
-    pub alpha_scale: f32,
-    pub ignore_fow: bool,
-}
 
 #[derive(Clone, Debug)]
 enum EffectBinding {
@@ -66,8 +64,11 @@ enum EffectBinding {
     },
     Projectile {
         projectile_id: EntityId,
+        /// How a homing missile gets from hand to target. None for any other.
+        homing: Option<Homing>,
         ending_sent: bool,
     },
+    Windup(Windup),
     Selection {
         unit_id: EntityId,
         ending_sent: bool,
@@ -92,10 +93,10 @@ pub struct EffectSyncContext<'a> {
     pub frame: Option<&'a WorldFrame<'a>>,
     pub terrain: &'a TerrainGrid,
     pub game_micros: i64,
-    pub pack: Option<&'a Pack>,
-    pub assets: Option<&'a Assets>,
-    pub tracked_textures: &'a BTreeSet<Link<Texture>>,
     pub selection: SelectionRingInputs<'a>,
+    pub poses: &'a ActorPoses<'a>,
+    /// What windups have started since the last frame.
+    pub cues: Vec<WindupCue>,
 }
 
 /// One active GPU-evaluated spell/projectile effect managed by `EffectStage`.
@@ -103,9 +104,10 @@ pub struct LiveEffect {
     pub ability: Option<AbilityId>,
     pub template: Option<&'static str>,
     pub start: FxStart,
-    pub definition: Arc<SystemDefinition>,
+    pub tree: ParticleTree,
+    /// The points it started with, if they had moved on by the first frame it was seen on.
+    pub launch: Option<Box<ControlPoints>>,
     pub points: ControlPoints,
-    pub sprites: Vec<Option<SystemSpriteSpec>>,
     binding: EffectBinding,
     last_sync_micros: Option<i64>,
     pending_actions: Vec<FxAction>,
@@ -115,6 +117,27 @@ impl LiveEffect {
     #[must_use]
     pub fn is_projectile(&self) -> bool {
         matches!(self.binding, EffectBinding::Projectile { .. })
+    }
+
+    fn follows(&self, missile: EntityId) -> bool {
+        matches!(
+            self.binding,
+            EffectBinding::Projectile { projectile_id, .. } if projectile_id == missile
+        )
+    }
+
+    /// Where its control points 0 to 3 and 9 stand. Those of a missile are where it was launched,
+    /// where it is to land, its speed along X, the missile itself and the hand it left.
+    #[must_use]
+    pub fn missile_points(&self) -> [[f32; 3]; 5] {
+        [0, 1, 2, 3, 9].map(|index| {
+            CpIndex::new(index).map_or([0.0; 3], |point| self.points[point].pos.to_array())
+        })
+    }
+
+    #[must_use]
+    pub fn is_windup(&self) -> bool {
+        matches!(self.binding, EffectBinding::Windup(_))
     }
 
     #[must_use]
@@ -229,17 +252,17 @@ impl FxTerrain for TerrainGridTrace {
 #[derive(Default)]
 pub struct EffectStage {
     stream: EffectStream,
-    compiled: BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    sprite_templates: BTreeMap<AbilityId, Vec<Option<SystemSpriteSpec>>>,
-    unit_projectiles: BTreeMap<String, Arc<SystemDefinition>>,
-    unit_projectile_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
-    selection_defs: BTreeMap<String, Arc<SystemDefinition>>,
-    selection_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
+    compiled: BTreeMap<AbilityId, ParticleTree>,
+    unit_projectiles: BTreeMap<String, ParticleTree>,
+    windups: BTreeMap<String, WindupEffect>,
+    selection_defs: BTreeMap<String, ParticleTree>,
     terrain_handle: Option<Arc<dyn FxTerrain>>,
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
     next_projectile_id: u64,
     next_selection_id: u64,
+    /// When the frame before was.
+    last_sync: Option<i64>,
     draws_dropped: u64,
     evicted_effects: u64,
 }
@@ -250,19 +273,20 @@ pub struct EffectStage {
 pub struct EffectHydrationScope<'a> {
     pub abilities: Option<&'a BTreeSet<AbilityId>>,
     pub units: Option<&'a BTreeSet<&'a str>>,
+    /// The particle systems windups may start. There are none without a list.
+    pub windups: Option<&'a BTreeSet<&'a str>>,
 }
 
 impl EffectStage {
     pub fn reset_compiled(&mut self) {
         self.stream.clear();
         self.compiled.clear();
-        self.sprite_templates.clear();
         self.unit_projectiles.clear();
-        self.unit_projectile_sprites.clear();
+        self.windups.clear();
         self.selection_defs.clear();
-        self.selection_sprites.clear();
         self.pending_selection_flashes.clear();
         self.active.clear();
+        self.last_sync = None;
         self.draws_dropped = 0;
         self.evicted_effects = 0;
     }
@@ -300,6 +324,7 @@ impl EffectStage {
         self.stream.clear();
         self.pending_selection_flashes.clear();
         self.active.clear();
+        self.last_sync = None;
     }
 
     pub fn retire_before(&mut self, game_time: GameTime) {
@@ -374,7 +399,7 @@ impl EffectStage {
         assets: &Assets,
         desc: &MatchDescriptor,
         scope: EffectHydrationScope<'_>,
-        textures_out: &mut BTreeSet<Link<Texture>>,
+        hydrated: &mut Hydrated,
     ) -> bool {
         let saw_pending = hydrate::compile_ability_particles_scoped(
             pack,
@@ -382,63 +407,85 @@ impl EffectStage {
             desc,
             scope.abilities,
             &mut self.compiled,
-            textures_out,
+            hydrated,
         );
-        for (&ab_id, def) in &self.compiled {
-            self.sprite_templates.entry(ab_id).or_insert_with(|| {
-                let mut sprites = Vec::new();
-                collect_system_sprites(def, pack, assets, &mut sprites);
-                sprites
-            });
-        }
         let proj_pending = hydrate::compile_unit_projectiles_scoped(
             pack,
             assets,
             desc,
             scope.units,
             &mut self.unit_projectiles,
-            textures_out,
+            hydrated,
         );
-        for (name, def) in &self.unit_projectiles {
-            self.unit_projectile_sprites
-                .entry(name.clone())
-                .or_insert_with(|| {
-                    let mut sprites = Vec::new();
-                    collect_system_sprites(def, pack, assets, &mut sprites);
-                    sprites
-                });
+        let mut windup_pending = false;
+        for &system in scope.windups.into_iter().flatten() {
+            if self.windups.contains_key(system) {
+                continue;
+            }
+            let (effect, pending) = hydrate::compile_windup_effect(pack, assets, system, hydrated);
+            windup_pending |= pending;
+            self.windups
+                .extend(effect.map(|effect| (system.to_owned(), effect)));
         }
         let sel_pending = hydrate::compile_selection_particles(
             pack,
             assets,
             desc,
             &mut self.selection_defs,
-            textures_out,
+            hydrated,
         );
-        for (path, def) in &self.selection_defs {
-            self.selection_sprites
-                .entry(path.clone())
-                .or_insert_with(|| {
-                    let mut sprites = Vec::new();
-                    collect_system_sprites(def, pack, assets, &mut sprites);
-                    for spec in sprites.iter_mut().flatten() {
-                        spec.ignore_fow = true;
-                    }
-                    sprites
-                });
-        }
-        saw_pending || proj_pending || sel_pending
+        // An effect stays compiled while what it draws with may be given up and loaded again.
+        let trees: Vec<_> = self.trees_in(scope).collect();
+        let textures = trees.iter().flat_map(|tree| tree.textures());
+        let textures = textures.filter(|&link| hydrate::is_loaded(pack, assets, link));
+        hydrated.particle_textures.extend(textures);
+        let models = trees.iter().flat_map(|tree| tree.models.iter());
+        let models = models.map(|&(_, model)| model);
+        let models = models.filter(|model| hydrate::is_loaded(pack, assets, model.link));
+        hydrated.particle_models = models.collect();
+        saw_pending || proj_pending || windup_pending || sel_pending
+    }
+
+    /// The effects in `scope`, of all that were compiled for this and earlier matches.
+    fn trees_in<'a>(
+        &'a self,
+        scope: EffectHydrationScope<'a>,
+    ) -> impl Iterator<Item = &'a ParticleTree> {
+        let abilities = self.compiled.iter();
+        let abilities =
+            abilities.filter(move |(id, _)| scope.abilities.is_none_or(|some| some.contains(id)));
+        let projectiles = self
+            .unit_projectiles
+            .iter()
+            .filter(move |(name, _)| scope.units.is_none_or(|some| some.contains(name.as_str())));
+        let windups = scope.windups.into_iter().flatten();
+        let windups = windups.filter_map(|&system| Some(&self.windups.get(system)?.tree));
+        let abilities = abilities.map(|(_, tree)| tree);
+        let projectiles = projectiles.map(|(_, tree)| tree);
+        let selections = self.selection_defs.values();
+        abilities
+            .chain(projectiles)
+            .chain(windups)
+            .chain(selections)
+    }
+
+    fn runs(&self, id: FxEffectId) -> bool {
+        self.active.iter().any(|effect| effect.start.id == id)
     }
 
     fn push_live_effect(&mut self, mut effect: LiveEffect) {
         if let Some(handle) = &self.terrain_handle {
             effect.points.set_terrain(Arc::clone(handle));
+            if let Some(launch) = &mut effect.launch {
+                launch.set_terrain(Arc::clone(handle));
+            }
         }
         let (cap, same_category): (usize, fn(&LiveEffect) -> bool) = match effect.binding {
             EffectBinding::Cast { .. } => (MAX_ACTIVE_CAST_EFFECTS, LiveEffect::is_cast),
             EffectBinding::Projectile { .. } => {
                 (MAX_ACTIVE_PROJECTILE_EFFECTS, LiveEffect::is_projectile)
             }
+            EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, LiveEffect::is_windup),
             EffectBinding::Selection { .. } | EffectBinding::SelectionFlash { .. } => {
                 (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection)
             }
@@ -471,10 +518,10 @@ impl EffectStage {
             let Some(caster_unit) = view.unit(cast.caster()) else {
                 continue;
             };
-            let Some(definition) = self.compiled.get(&cast.ability()).cloned() else {
+            let Some(tree) = self.compiled.get(&cast.ability()).cloned() else {
                 continue;
             };
-            let continuous = has_continuous_emitter(&definition);
+            let continuous = has_continuous_emitter(&tree.definition);
             let duration_micros = if continuous {
                 ability_fx_duration_secs(cast.ability(), cast.level())
                     .map(|secs| libm::roundf(secs * 1_000_000.0) as i64)
@@ -502,7 +549,7 @@ impl EffectStage {
                 .point()
                 .map(|pt| FxVec3::from_array(world_pos(pt, terrain)));
             let radius = ability_fx_radius(cast.ability(), cast.level());
-            let spatial_cps = spatial_cp_mask(&definition);
+            let spatial_cps = spatial_cp_mask(&tree.definition);
 
             let mut points = ControlPoints::default();
             apply_cast_cps(
@@ -519,18 +566,13 @@ impl EffectStage {
             );
 
             let end_at = duration_micros.map(|d| start.at.micros().saturating_add(d));
-            let sprites = self
-                .sprite_templates
-                .get(&cast.ability())
-                .cloned()
-                .unwrap_or_default();
             self.push_live_effect(LiveEffect {
                 ability: Some(cast.ability()),
                 template: None,
                 start,
-                definition,
+                tree,
+                launch: None,
                 points,
-                sprites,
                 binding: EffectBinding::Cast {
                     caster: cast.caster(),
                     target: cast.target(),
@@ -554,167 +596,28 @@ impl EffectStage {
             frame,
             terrain,
             game_micros,
-            pack,
-            assets,
-            tracked_textures,
             selection,
+            poses,
+            cues,
         } = ctx;
         let combat_meta = selection.combat_meta;
         if self.terrain_handle.is_none() {
             self.set_terrain(terrain);
         }
 
-        // 1. Spawn / update projectile-bound live effects from real `WorldView.projectiles`
-        //    (interpolated by `header().fraction`, using cooked `.vmdl_c` attachment heights).
+        // 1. Windups and missiles, attached to the models their units are drawn with.
+        let figures = frame.map(|frame| Figures {
+            around: Surroundings {
+                frame,
+                terrain,
+                poses,
+            },
+            combat_meta,
+        });
         let mut live_projectile_ids = BTreeSet::new();
-        if let Some(frame) = frame {
-            let frac = f32::from(frame.header().fraction) / 65536.0;
-            for proj in frame.projectiles() {
-                live_projectile_ids.insert(proj.id);
-                let src_tpl = projectile_template_key(proj, frame);
-                let z_lift = src_tpl
-                    .and_then(|k| combat_meta.get(k))
-                    .and_then(|m| m.attack_attach_z.or_else(|| m.bounds_height.map(|h| h / 2)))
-                    .map_or(0.0, f32::from);
-                let next_info = frame.projectile_next(proj.id);
-                let interp_xy = match next_info {
-                    Some((next_xy, dt_ticks)) if dt_ticks > 0 && frac > 0.0 => {
-                        let t = (frac / dt_ticks as f32).clamp(0.0, 1.0);
-                        let dx = (next_xy.x.raw - proj.pos.x.raw) as f32 * t;
-                        let dy = (next_xy.y.raw - proj.pos.y.raw) as f32 * t;
-                        Vec2 {
-                            x: Fixed {
-                                raw: proj.pos.x.raw.saturating_add(libm::roundf(dx) as i32),
-                            },
-                            y: Fixed {
-                                raw: proj.pos.y.raw.saturating_add(libm::roundf(dy) as i32),
-                            },
-                        }
-                    }
-                    _ => proj.pos,
-                };
-                let raw_pos = world_pos(interp_xy, terrain);
-                let pos = [raw_pos[0], raw_pos[1], raw_pos[2] + z_lift];
-                let quat = facing_quat(proj.facing);
-                let vel = if let Some((next_xy, dt_ticks)) = next_info {
-                    let base_raw = world_pos(proj.pos, terrain);
-                    let next_raw = world_pos(next_xy, terrain);
-                    let scale = f32::from(frame.rate().per_second()) / dt_ticks.max(1) as f32;
-                    FxVec3::new(
-                        (next_raw[0] - base_raw[0]) * scale,
-                        (next_raw[1] - base_raw[1]) * scale,
-                        (next_raw[2] - base_raw[2]) * scale,
-                    )
-                } else {
-                    FxVec3::ZERO
-                };
-                let speed = libm::sqrtf(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
-                let target_pos = proj.target.and_then(|tid| frame.unit(tid)).map(|u| {
-                    let obs = u.observation();
-                    let t_xy = world_overlay::interpolated_unit_xy(&u);
-                    let tp = world_pos(t_xy, terrain);
-                    let hit_z = obs
-                        .template
-                        .and_then(|t| t.key())
-                        .and_then(|k| combat_meta.get(k))
-                        .and_then(|m| m.hitloc_z.or_else(|| m.bounds_height.map(|h| h / 2)))
-                        .map_or(0.0, f32::from);
-                    (
-                        [tp[0], tp[1], tp[2] + hit_z],
-                        facing_quat(Angle {
-                            brads: u.transform().facing,
-                        }),
-                    )
-                });
-                let apply_proj_cps = |points: &mut ControlPoints| {
-                    let origin_cp = ControlPoint {
-                        pos: FxVec3::from_array(pos),
-                        orientation: quat,
-                        entity_velocity: vel,
-                        ..ControlPoint::default()
-                    };
-                    points.set(CpIndex::ORIGIN, origin_cp.clone());
-                    if let Some(cp1) = CpIndex::new(1) {
-                        let (p1, q1) = target_pos.unwrap_or((pos, quat));
-                        points.set_transform(cp1, FxVec3::from_array(p1), q1);
-                    }
-                    if let Some(cp2) = CpIndex::new(2) {
-                        points.set(
-                            cp2,
-                            ControlPoint {
-                                pos: FxVec3::new(speed, 0.0, 0.0),
-                                ..ControlPoint::default()
-                            },
-                        );
-                    }
-                    if let Some(cp3) = CpIndex::new(3) {
-                        points.set(cp3, origin_cp);
-                    }
-                };
-                if let Some(existing) = self.active.iter_mut().find(|item| {
-                    matches!(
-                        item.binding,
-                        EffectBinding::Projectile { projectile_id, .. } if projectile_id == proj.id
-                    )
-                }) {
-                    apply_proj_cps(&mut existing.points);
-                    continue;
-                }
-                let resolved = match proj.inflictor {
-                    Some(Inflictor::Ability(ab)) => self.compiled.get(&ab).map(|def| {
-                        (
-                            Some(ab),
-                            None,
-                            Arc::clone(def),
-                            self.sprite_templates.get(&ab).cloned().unwrap_or_default(),
-                        )
-                    }),
-                    None => src_tpl.and_then(|k| {
-                        self.unit_projectiles.get(k).map(|def| {
-                            (
-                                None,
-                                Some(k),
-                                Arc::clone(def),
-                                self.unit_projectile_sprites
-                                    .get(k)
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            )
-                        })
-                    }),
-                    _ => None,
-                };
-                let Some((ability_opt, template, definition, sprites)) = resolved else {
-                    continue;
-                };
-                self.next_projectile_id = self.next_projectile_id.saturating_add(1);
-                let raw_id = (1_u64 << 62) | self.next_projectile_id;
-                if let Some(id) = FxEffectId::new(raw_id) {
-                    let start = FxStart {
-                        at: GameTime::from_micros(game_micros),
-                        id,
-                        variation: (u64::from(proj.id.generation()) << 32)
-                            | u64::from(proj.id.index()),
-                        held: true,
-                    };
-                    let mut points = ControlPoints::default();
-                    apply_proj_cps(&mut points);
-                    self.push_live_effect(LiveEffect {
-                        ability: ability_opt,
-                        template,
-                        start,
-                        definition,
-                        points,
-                        sprites,
-                        binding: EffectBinding::Projectile {
-                            projectile_id: proj.id,
-                            ending_sent: false,
-                        },
-                        last_sync_micros: Some(game_micros),
-                        pending_actions: Vec::new(),
-                    });
-                }
-            }
+        if let Some(figures) = figures {
+            self.start_windups(&cues, figures.around);
+            live_projectile_ids = self.sync_missiles(figures, game_micros);
         }
 
         // 1b. Spawn / update stock Dota 7029 steady selection & hover rings (`selected_ring.vpcf`)
@@ -808,14 +711,8 @@ impl EffectStage {
                     apply_sel_cps(&mut existing.points);
                     continue;
                 }
-                if let Some(definition) = self.selection_defs.get(SELECTION_SELECTED_RING_PARTICLE)
-                {
-                    let definition = Arc::clone(definition);
-                    let sprites = self
-                        .selection_sprites
-                        .get(SELECTION_SELECTED_RING_PARTICLE)
-                        .cloned()
-                        .unwrap_or_default();
+                let ring = self.selection_defs.get(SELECTION_SELECTED_RING_PARTICLE);
+                if let Some(tree) = ring.cloned() {
                     self.next_selection_id = self.next_selection_id.saturating_add(1);
                     let raw_id = (1_u64 << 61) | self.next_selection_id;
                     if let Some(id) = FxEffectId::new(raw_id) {
@@ -831,9 +728,9 @@ impl EffectStage {
                             ability: None,
                             template: Some(SELECTION_SELECTED_RING_PARTICLE),
                             start,
-                            definition,
+                            tree,
+                            launch: None,
                             points,
-                            sprites,
                             binding: EffectBinding::Selection {
                                 unit_id: uid,
                                 ending_sent: false,
@@ -847,13 +744,8 @@ impl EffectStage {
 
             // One-shot click flash (`select_unit.vpcf`) on explicit selection clicks only.
             if !pending_flashes.is_empty()
-                && let Some(flash_def) = self.selection_defs.get(SELECTION_UNIT_PARTICLE).cloned()
+                && let Some(flash) = self.selection_defs.get(SELECTION_UNIT_PARTICLE).cloned()
             {
-                let flash_sprites = self
-                    .selection_sprites
-                    .get(SELECTION_UNIT_PARTICLE)
-                    .cloned()
-                    .unwrap_or_default();
                 for uid in pending_flashes {
                     let Some(unit) = frame.unit(uid) else {
                         continue;
@@ -914,9 +806,9 @@ impl EffectStage {
                             ability: None,
                             template: Some(SELECTION_UNIT_PARTICLE),
                             start,
-                            definition: Arc::clone(&flash_def),
+                            tree: flash.clone(),
+                            launch: None,
                             points,
-                            sprites: flash_sprites.clone(),
                             binding: EffectBinding::SelectionFlash { unit_id: uid },
                             last_sync_micros: Some(game_micros),
                             pending_actions: Vec::new(),
@@ -938,7 +830,7 @@ impl EffectStage {
                 return true;
             }
             let prev = item.last_sync_micros.unwrap_or(item.start.at.micros());
-            let max_step = min_step_limit(&item.definition).max(1);
+            let max_step = min_step_limit(&item.tree.definition).max(1);
             if game_micros.abs_diff(prev) / max_step > 4000 {
                 dropped.push(item.start.id);
                 return false;
@@ -1019,11 +911,27 @@ impl EffectStage {
                         *ending_sent = true;
                     }
                 }
+                EffectBinding::Windup(windup) => {
+                    if let Some(figures) = figures {
+                        let actions = windup.follow(&mut item.points, figures.around);
+                        item.pending_actions.extend_from_slice(actions);
+                    }
+                }
                 EffectBinding::Projectile {
                     projectile_id,
+                    homing,
                     ending_sent,
                 } => {
+                    if let (Some(homing), Some(figures)) = (&homing, figures) {
+                        figures.tie(homing, &mut item.points);
+                    }
                     if !*ending_sent && !live_projectile_ids.contains(projectile_id) {
+                        let tick = frame.map_or(0.0, |f| 1.0 / f32::from(f.rate().per_second()));
+                        if let Some(Homing { flight, .. }) = homing
+                            && flight.landed(game_micros, tick)
+                        {
+                            flight.land(game_micros, &mut item.points);
+                        }
                         item.pending_actions.push(FxAction::EndCap);
                         item.pending_actions.push(FxAction::Release);
                         *ending_sent = true;
@@ -1057,17 +965,6 @@ impl EffectStage {
             true
         });
         self.stream.retire(&dropped);
-
-        // 3. Refresh sprite sheet UVs once textures become resident.
-        if let (Some(pack), Some(assets)) = (pack, assets) {
-            for item in &mut self.active {
-                for slot in item.sprites.iter_mut().flatten() {
-                    if tracked_textures.contains(&slot.texture) {
-                        slot.uv = texture_sheet_uv(pack, assets, slot.texture);
-                    }
-                }
-            }
-        }
 
         let live_effects_digest = hash_live_effects(&self.active, game_micros);
         ParticleFrame {
@@ -1157,9 +1054,11 @@ fn world_pos(xy: Vec2, terrain: &TerrainGrid) -> [f32; 3] {
     ]
 }
 
-fn facing_quat(angle: Angle) -> Quat {
-    let half = (f32::from(angle.brads) * core::f32::consts::PI) / 65536.0;
-    Quat::from_xyzw(0.0, 0.0, libm::sinf(half), libm::cosf(half))
+pub(crate) fn facing_quat(angle: Angle) -> Quat {
+    turn_about(
+        FxVec3::Z,
+        f32::from(angle.brads) * core::f32::consts::PI / 32768.0,
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -1347,61 +1246,6 @@ fn min_step_limit(def: &SystemDefinition) -> u64 {
     })
 }
 
-fn collect_system_sprites(
-    def: &SystemDefinition,
-    pack: &Pack,
-    assets: &Assets,
-    out: &mut Vec<Option<SystemSpriteSpec>>,
-) {
-    let is_ring_loop = def
-        .initializers
-        .iter()
-        .any(|s| matches!(s.function, FxInit::RingWave { .. }));
-    let mut found = None;
-    for stage in &def.renderers {
-        if let Some(info) = hydrate::sprite_renderer_info(&stage.function).or_else(|| {
-            is_ring_loop
-                .then(|| hydrate::rope_loop_renderer_info(&stage.function))
-                .flatten()
-        }) && let Ok(link) = Link::<Texture>::texture(info.path, Class::Hero, Role::Colour)
-        {
-            let uv = texture_sheet_uv(pack, assets, link);
-            found = Some(SystemSpriteSpec {
-                texture: link,
-                blend: info.blend,
-                orientation: info.orientation,
-                uv,
-                overbright: info.overbright,
-                radius_scale: info.radius_scale,
-                alpha_scale: info.alpha_scale,
-                ignore_fow: false,
-            });
-            break;
-        }
-        if let Some(proj) = hydrate::projected_renderer_spec(&stage.function, pack, assets) {
-            let mut uv = texture_sheet_uv(pack, assets, proj.texture);
-            if proj.flip_horizontal {
-                uv.swap(0, 2);
-            }
-            found = Some(SystemSpriteSpec {
-                texture: proj.texture,
-                blend: proj.blend,
-                orientation: proj.orientation,
-                uv,
-                overbright: proj.overbright,
-                radius_scale: proj.radius_scale,
-                alpha_scale: proj.alpha_scale,
-                ignore_fow: false,
-            });
-            break;
-        }
-    }
-    out.push(found);
-    for child in &def.children {
-        collect_system_sprites(&child.definition, pack, assets, out);
-    }
-}
-
 fn hash_f32(h: &mut blake3::Hasher, v: f32) {
     let bits = if v == 0.0 {
         0.0_f32.to_bits()
@@ -1483,8 +1327,6 @@ pub(crate) struct ParticleRenderSink<'a> {
 /// happens identically for UI and world particles in `sprite.wgsl` via `sequence_lifetime.x`.
 pub(crate) fn render_sim_into(
     sim: &CpuParticleSim,
-    pack: &Pack,
-    assets: &Assets,
     tracked_textures: &BTreeSet<Link<Texture>>,
     sink: &mut ParticleRenderSink<'_>,
 ) {
@@ -1493,15 +1335,18 @@ pub(crate) fn render_sim_into(
             *sink.draws_dropped = sink.draws_dropped.saturating_add(1);
             return;
         }
-        let Some(info) = hydrate::sprite_renderer_info(batch.renderer) else {
+        let Some(sprite) = hydrate::renderer_sprite(batch.renderer) else {
             return;
         };
-        let Ok(link) = Link::<Texture>::texture(info.path, Class::Hero, Role::Colour) else {
-            return;
-        };
-        if !tracked_textures.contains(&link) {
+        // A panel's particles are drawn on their own, so only plain cards have a place in it.
+        if sprite.draw.look.shape != SpriteShape::Card {
             return;
         }
+        let tracked =
+            |path| hydrate::particle_texture(path).filter(|link| tracked_textures.contains(link));
+        let Some(link) = tracked(sprite.texture) else {
+            return;
+        };
         sink.state.capture(batch.system);
         let captured =
             &sink.state.particles[..batch.particles.len().min(sink.state.particles.len())];
@@ -1524,12 +1369,12 @@ pub(crate) fn render_sim_into(
             let mut row = captured[sink.birth_index[pos].1];
             row.position = sample.position.to_array();
             row.radius = sample.radius.clamp(0.0, 16384.0);
-            let overbright = sample.paint.map_or(1.0, |p| p.overbright);
-            row.color = sample.color.to_array().map(|x| x * overbright);
+            row.color = sample.color.to_array();
             row.alpha = sample.alpha;
             row.alpha2 = 1.0;
             row.rotation = sample.roll;
             row.sequence = sample.sequence;
+            row.second_sequence = sample.second_sequence;
             if row
                 .position
                 .iter()
@@ -1541,34 +1386,20 @@ pub(crate) fn render_sim_into(
         }
         let count = (sink.rows.len() - start) as u32;
         if count > 0 {
+            // The rows already carry the renderer's scales.
+            let mut draw = sprite.draw;
+            draw.count = count;
+            draw.radius_scale = 1.0;
+            draw.alpha_scale = 1.0;
+            draw.look.color_scale = [1.0; 3];
             sink.draws.push(ParticleDraw {
                 texture: link,
                 texture_key: ResidencyKey::from_link(link),
-                count,
-                blend: info.blend,
-                orientation: info.orientation,
-                uv: texture_sheet_uv(pack, assets, link),
-                overbright: 1.0,
-                radius_scale: 1.0,
-                alpha_scale: 1.0,
-                ignore_fow: false,
+                layer: sprite.layer.and_then(tracked),
+                draw,
             });
         }
     });
-}
-
-fn texture_sheet_uv(pack: &Pack, assets: &Assets, link: Link<Texture>) -> [f32; 4] {
-    pack.key(link)
-        .and_then(|key| match assets.get(key) {
-            AssetState::Ready(tex) => tex
-                .sequences()
-                .first()
-                .and_then(|s| s.frames.first())
-                .and_then(|f| f.images.first())
-                .map(|i| i.cropped),
-            _ => None,
-        })
-        .unwrap_or([0.0, 0.0, 1.0, 1.0])
 }
 
 fn to_particle_row(p: Particle) -> ParticleRow {

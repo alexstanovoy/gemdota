@@ -595,18 +595,40 @@ pub fn night_blend(frame: Option<&WorldFrame<'_>>, turn_secs: f32) -> f32 {
     if is_night { 1.0 - progress } else { progress }
 }
 
-/// Frustum-cull cooked local deferred point lights against `camera`, shift from Source 2
-/// centered map coordinates into active simulation coordinates via `sim_offset`, rank
-/// above `MAX_VISIBLE_POINT_LIGHTS` by visual contribution (luma × radius² / distance² ×
-/// screen-center proximity, with canonical `id` tie-break), and return the kept lights in
-/// canonical ascending `id` order.
+/// The cooked map lights `camera` sees, shifted from Source 2 centered map coordinates into active
+/// simulation coordinates by `sim_offset`. See [`strongest_point_lights`].
 #[must_use]
 pub fn select_visible_point_lights(
     camera: &Camera,
     lights: &[PointLight],
     sim_offset: [f32; 2],
 ) -> Vec<PointLightDraw> {
-    if lights.is_empty() {
+    strongest_point_lights(
+        camera,
+        lights.iter().map(|light| PointLightDraw {
+            id: light.id,
+            origin: [
+                light.origin[0] + sim_offset[0],
+                light.origin[1] + sim_offset[1],
+                light.origin[2],
+            ],
+            color: light.color,
+            radius: light.radius,
+            start_falloff: light.start_falloff,
+        }),
+    )
+}
+
+/// Frustum-cull `lights` against `camera`, rank them above `MAX_VISIBLE_POINT_LIGHTS` by visual
+/// contribution (luma × radius² / distance² × screen-center proximity, with canonical `id`
+/// tie-break), and return the kept lights in canonical ascending `id` order.
+#[must_use]
+pub fn strongest_point_lights(
+    camera: &Camera,
+    lights: impl IntoIterator<Item = PointLightDraw>,
+) -> Vec<PointLightDraw> {
+    let mut lights = lights.into_iter().peekable();
+    if lights.peek().is_none() {
         return Vec::new();
     }
     let vp_mat = projection_matrix(camera);
@@ -662,16 +684,11 @@ pub fn select_visible_point_lights(
         }
     });
     let mut ranked: Vec<(f32, PointLightDraw)> = lights
-        .iter()
         .filter_map(|light| {
             if !(light.radius > 0.0 && light.radius.is_finite()) {
                 return None;
             }
-            let origin = [
-                light.origin[0] + sim_offset[0],
-                light.origin[1] + sim_offset[1],
-                light.origin[2],
-            ];
+            let origin = light.origin;
             if !origin.iter().all(|v| v.is_finite())
                 || !light.color.iter().all(|v| v.is_finite())
                 || !light.start_falloff.is_finite()
@@ -703,11 +720,8 @@ pub fn select_visible_point_lights(
             Some((
                 score,
                 PointLightDraw {
-                    id: light.id,
-                    origin,
-                    color: light.color,
-                    radius: light.radius,
                     start_falloff: light.start_falloff.clamp(0.0, 1.0),
+                    ..light
                 },
             ))
         })

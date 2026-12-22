@@ -726,15 +726,18 @@ impl<S: SessionPort> ClientApp<S> {
     }
 
     pub fn sample(&self, at: Instant) -> Result<WorldFrame<'_>, WorldError> {
-        self.world
+        let frame = self
+            .world
             .as_ref()
             .ok_or(WorldError::Timing(crate::api::TimingError::NoBaseline))?
-            .sample(self.effective_instant(at))
+            .sample(self.effective_instant(at))?;
+        let placed = self.resources.placed_units(frame.map_id());
+        Ok(frame.placed_by_map(placed))
     }
 
     pub fn snapshot(&self, at: Instant) -> MatchSnapshot<'_> {
         let effective = self.effective_instant(at);
-        let frame = self.world.as_ref().and_then(|w| w.sample(effective).ok());
+        let frame = self.sample(at).ok();
         let match_id = self.world.as_ref().map_or(0, World::match_id);
         let playback = self.world.as_ref().and_then(World::playback_status);
         MatchSnapshot {

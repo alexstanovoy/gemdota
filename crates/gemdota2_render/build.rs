@@ -9,7 +9,9 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let shared = fs::read_to_string("src/shaders/types.wgsl").unwrap();
     let mut code = String::new();
-    records(&mut code, &parse(&shared));
+    let module = parse(&shared);
+    constants(&mut code, &module);
+    records(&mut code, &module);
     for name in [
         "Cull",
         "Surface",
@@ -22,6 +24,7 @@ fn main() {
         "Overlay",
         "Probe",
         "Motion",
+        "Gauge",
         "Sprite",
         "Blur",
         "PortraitBg",
@@ -120,6 +123,18 @@ fn field_type(module: &Module, ty: Handle<Type>) -> String {
             ..
         } => format!("[{};{n}]", field_type(module, base)),
         _ => panic!("unsupported field {:?}", module.types[ty]),
+    }
+}
+
+/// The numbers the fields of a record are made of, by their names in the shader.
+fn constants(code: &mut String, module: &Module) {
+    for (_, constant) in module.constants.iter() {
+        let name = constant.name.as_ref().unwrap();
+        let value = &module.global_expressions[constant.init];
+        let naga::Expression::Literal(naga::Literal::U32(value)) = value else {
+            panic!("unsupported constant {name}: {value:?}");
+        };
+        writeln!(code, "pub const {name}: u32 = {value};").unwrap();
     }
 }
 

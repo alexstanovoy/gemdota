@@ -67,6 +67,8 @@ pub(crate) struct DrawEntry {
     pub key: ResidentDrawKey,
     pub vertex_family: VertexFamily,
     pub main_world: bool,
+    /// Whether the image the water mirrors shows it.
+    pub mirrored: bool,
     pub chunk_index: u16,
     pub bucket: GpuBucket,
     pub draw: GpuDraw,
@@ -888,26 +890,27 @@ impl Resident {
         Ok(id)
     }
 
-    pub(crate) fn set_page_sheet_rects(
+    /// Keep `rows` as the sheet of `sequences` sequences on `page`.
+    pub(crate) fn set_page_sheet(
         &mut self,
         device: &Device,
         page: PageId,
-        rects: &[[f32; 4]],
+        rows: &[[f32; 4]],
+        sequences: u32,
     ) -> u64 {
         let Some(slot) = self.page_sheets.get_mut(page.get() as usize) else {
             return 0;
         };
-        if slot.is_some() || rects.is_empty() {
+        if slot.is_some() || rows.is_empty() {
             return 0;
         }
-        let bytes = bytemuck::cast_slice(rects);
+        let bytes = bytemuck::cast_slice(rows);
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("sprite-sheet-rects"),
+            label: Some("sprite sheet"),
             contents: bytes,
             usage: U::STORAGE,
         });
-        let count = u32::try_from(rects.len()).unwrap_or(u32::MAX);
-        *slot = Some((buf, count));
+        *slot = Some((buf, sequences));
         let added = bytes.len() as u64;
         self.page_bytes = self.page_bytes.saturating_add(added);
         added
@@ -1231,6 +1234,15 @@ impl Resident {
         Ok((id, Some(pool)))
     }
 
+    pub(crate) fn hide_from_mirror(&mut self, key: ResidencyKey) {
+        for entry in &mut self.entries {
+            if entry.key.model_key == key {
+                entry.mirrored = false;
+            }
+        }
+        self.draws_dirty = true;
+    }
+
     /// Admit one static world chunk or hardware-instanced `StaticPropGroup` directly into
     /// `Static` (32 B) or `Terrain` (40 B) `<= 64 MiB` arenas without touching `Projection`.
     /// Main-world geometry (`main_world == true`) uses dedicated arenas so releasing the main
@@ -1454,6 +1466,7 @@ impl Resident {
                     },
                     vertex_family: family,
                     main_world,
+                    mirrored: false,
                     chunk_index,
                     bucket: GpuBucket {
                         plane_base: 6,
@@ -1481,6 +1494,7 @@ impl Resident {
                 },
                 vertex_family: family,
                 main_world,
+                mirrored: stage == Stage::Opaque,
                 chunk_index,
                 bucket: GpuBucket {
                     plane_base: 0,

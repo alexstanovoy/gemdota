@@ -6,7 +6,11 @@ use gemdota2_assets::{
     ParticleSet,
     texture::{Class, Role},
 };
+use heatel::particle::{Initializer, System};
 use std::collections::BTreeSet;
+
+/// What a renderer that names no texture draws, which no system lists among its references.
+const BASE_SPRITE: &str = "materials/particle/base_sprite.vtex_c";
 
 pub(super) fn read(
     install: &Install,
@@ -24,6 +28,12 @@ pub(super) fn read(
     };
     let mut pending = BTreeSet::from([root.to_owned()]);
     let mut seen = BTreeSet::new();
+    if install.contains(BASE_SPRITE) {
+        files
+            .textures
+            .push(plan.texture(BASE_SPRITE, class, Role::Colour)?);
+        seen.insert(BASE_SPRITE.to_owned());
+    }
     let mut remaining = 256_u64 << 20;
     while let Some(path) = pending.pop_first() {
         if !seen.insert(path.clone()) {
@@ -41,8 +51,12 @@ pub(super) fn read(
             .checked_sub(bytes.len() as u64)
             .ok_or(Error::Limit("particle closure bytes"))?;
         let resource = heatel::Resource::parse(&bytes)?;
+        let names_animations = names_animations(&resource);
         for entry in resource.external_refs()? {
             let name = compiled(&entry.name);
+            if names_animations && name.ends_with(".vmdl_c") {
+                plan.model(&name, class)?;
+            }
             if name.ends_with(".vpcf_c") {
                 if !seen.contains(&name) {
                     pending.insert(name);
@@ -69,4 +83,12 @@ pub(super) fn read(
         }
     }
     Ok(files)
+}
+
+/// Whether a system picks animations of its models by name, which takes the models' own sources.
+fn names_animations(resource: &heatel::Resource<'_>) -> bool {
+    System::read(resource).is_ok_and(|system| {
+        let mut initializers = system.initializers.iter();
+        initializers.any(|stage| matches!(stage.class, Initializer::RandomNamedModelSequence(_)))
+    })
 }

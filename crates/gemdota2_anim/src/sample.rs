@@ -1,8 +1,8 @@
 //! Pose evaluation is a pure function of the graph, drivers and current layers. Reuse
 //! one sampler for any number of instances sharing a graph, resetting before each pose.
 use crate::{
-    AnimState, BonePose, Clip, Cycle, Layer, PoseInputs, Sequence, SequenceGraph, SequenceId, Slot,
-    Source, Span, Weight,
+    Age, AnimState, BoneMatrices, BonePose, Clip, Cycle, Layer, PoseInputs, Sequence,
+    SequenceGraph, SequenceId, Slot, Source, Span, Weight,
 };
 
 impl SequenceGraph {
@@ -21,6 +21,18 @@ impl SequenceGraph {
             micros += u64::from(length.0) * u64::from(sample.weight.bits());
         }
         Some(Span(((micros + 32768) >> 16) as u32))
+    }
+
+    /// The bones of the model `elapsed` into one of its sequences, with nothing else playing.
+    pub fn pose(&self, sequence: SequenceId, elapsed: Age, looping: bool) -> Option<BoneMatrices> {
+        let inputs = PoseInputs::new(self);
+        let looping = looping || self.sequence(sequence)?.flags.looping;
+        let cycle = elapsed.cycle(self.duration(sequence, &inputs)?, looping);
+        let mut sampler = PoseSampler::new(self);
+        sampler.layer(sequence, cycle, Weight::ONE, &inputs).ok()?;
+        let mut bones = BoneMatrices::new(self);
+        bones.solve(self, sampler.local()).ok()?;
+        Some(bones)
     }
 }
 

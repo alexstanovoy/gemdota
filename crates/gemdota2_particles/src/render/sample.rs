@@ -2,14 +2,15 @@
 //! and tessellation remain with the renderer. A rope emits one vertex per live
 //! particle in birth order. A trail emits its own two endpoints.
 
-use super::{AssetId, Batch, CpMask, cp, source};
+use super::{AssetId, Batch, CpMask, ModelParts, Pick, cp, source};
 use crate::{
-    ScalarInput, Vec3, VectorInput,
+    Quat, ScalarInput, Vec3, VectorInput,
     bridge::stages::{scalar_input, vector_input},
-    math::{SplitMix64, particle_random},
+    math::{SplitMix64, particle_random, turn_by},
     ops::OperatorContext,
     scalar::ScalarContext,
 };
+use glam::Mat3;
 use source::Renderer as R;
 
 #[derive(Debug)]
@@ -211,14 +212,33 @@ pub enum Primitive {
     Model {
         asset: AssetId,
         skin: u32,
+        parts: ModelParts<u32>,
         offset: Vec3,
         rotation_degrees: Vec3,
         scale: Vec3,
+        /// All that turns the model: the way the particle faces, its own angles, then
+        /// `rotation_degrees`.
+        rotation: Quat,
+        /// None for a model that stands still.
+        playing: Option<Playing>,
     },
-    Light,
+    /// Shines as far as the sample's radius, as strongly as its alpha.
+    Light {
+        /// The share of the reach past which it starts to fade out.
+        start_falloff: f32,
+    },
     Status {
         specular_exponent: f32,
     },
+}
+
+/// The moment of an animation a particle's model shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Playing {
+    /// The sequence's place in the model's own list.
+    pub sequence: u32,
+    pub seconds: f32,
+    pub looping: bool,
 }
 
 impl Batch<'_> {
@@ -240,6 +260,7 @@ impl Batch<'_> {
             parent: None,
             seed: self.system.seed(),
             system_age: self.system.age_micros() as f32 / 1_000_000.,
+            step: 0.,
             end_cap_age: self.system.end_age(),
             strength: self.strength,
         };
@@ -286,10 +307,8 @@ impl Batch<'_> {
                 },
                 _,
             ) => {
-                let size = size.eval(&at, &mut rng);
-                if size <= 0. {
-                    return None;
-                }
+                // A texture of no length repeats so often that its mean colour shows.
+                let size = size.eval(&at, &mut rng).max(f32::EPSILON);
                 Primitive::Rope {
                     v: (distance
                         + offset.eval(&at, &mut rng)
@@ -352,13 +371,14 @@ impl Batch<'_> {
                 radius *= scale.eval(&at, &mut rng);
                 alpha *= intensity.eval(&at, &mut rng);
                 color = blend(light.color_blend, color, tint.eval(&at, &mut rng))?;
-                Primitive::Light
+                Primitive::Light {
+                    start_falloff: light.start_falloff,
+                }
             }
             (Geometry::Model(model), R::Models(settings)) => {
-                let asset = if self.renderer.model.is_some() {
-                    self.renderer.bound_model(at.points)?
-                } else {
-                    self.renderer.assets.get(model.choose(&at, &mut rng)?)?.1
+                let asset = match self.renderer.bound_model(at.points) {
+                    Some(bound) => bound,
+                    None => self.renderer.assets.get(model.choose(&at, &mut rng)?)?.1,
                 };
                 let mut scale = model.scale.eval(&at, &mut rng);
                 if !settings.ignore_radius {
@@ -371,12 +391,30 @@ impl Batch<'_> {
                 if settings.suppress_tint {
                     color = Vec3::ONE;
                 }
+                let rotation_degrees = model.rotation.eval(&at, &mut rng);
+                let rotation = facing(settings, pool.normal[i])
+                    * turn_by([pool.pitch[i], pool.yaw[i], roll])
+                    * turn_by(rotation_degrees.to_array().map(f32::to_radians));
+                let extras = &self.renderer.extras;
+                let number = |pick: Pick| pick.number(at.current, pool.second_sequence[i]);
                 Primitive::Model {
                     asset,
                     scale,
                     skin: model.skin.eval(&at, &mut rng) as u32,
+                    parts: extras.parts.map(number),
                     offset: model.offset.eval(&at, &mut rng),
-                    rotation_degrees: model.rotation.eval(&at, &mut rng),
+                    rotation_degrees,
+                    rotation: rotation.normalize(),
+                    playing: extras.animation.map(|animation| {
+                        let scale = |field| at.current.get(field).max(0.);
+                        Playing {
+                            sequence: number(animation.sequence),
+                            seconds: at.age
+                                * animation.speed
+                                * animation.speed_scale.map_or(1., scale),
+                            looping: animation.looping,
+                        }
+                    }),
                 }
             }
             (Geometry::Status, _) if i == 0 => Primitive::Status {
@@ -412,6 +450,26 @@ impl Model {
             .iter()
             .position(|&cumulative| draw < cumulative)
     }
+}
+
+/// The turn that points a model's X axis (or its Z) along its particle's normal, rolled about it as
+/// build 7029 does.
+fn facing(settings: &source::Models, normal: Vec3) -> Quat {
+    let Some(normal) = normal.try_normalize().filter(|_| !settings.ignore_normal) else {
+        return Quat::IDENTITY;
+    };
+    let Vec3 { x, y, z } = normal;
+    let aside = Vec3::new(z + y * y * (1. - z), 0., -x);
+    let aside = aside
+        .reject_from_normalized(normal)
+        .try_normalize()
+        .unwrap_or_else(|| normal.any_orthonormal_vector());
+    let across = normal.cross(aside);
+    Quat::from_mat3(&if settings.orient_z {
+        Mat3::from_cols(across, -aside, normal)
+    } else {
+        Mat3::from_cols(normal, aside, across)
+    })
 }
 
 fn blend(mode: source::ColorBlend, color: Vec3, scale: Vec3) -> Option<Vec3> {

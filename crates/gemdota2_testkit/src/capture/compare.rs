@@ -266,6 +266,12 @@ pub fn compare_captures(
         &left.gpu.particle_count,
         &right.gpu.particle_count,
     );
+    check_eq(
+        &mut structural_mismatches,
+        "effects",
+        &left.effects,
+        &right.effects,
+    );
     if policy.require_exact_draws {
         check_eq(
             &mut structural_mismatches,

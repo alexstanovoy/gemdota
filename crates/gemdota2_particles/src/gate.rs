@@ -9,7 +9,10 @@
 //!
 //! A function also waits for the control points it reads to hold a value: a point nothing has
 //! set holds only the zero that fills it, and a function fed that zero would draw a wrong
-//! picture rather than none.
+//! picture rather than none. It does not wait where the caller tells that all points are set.
+//! The point that gives a function its strength is no such input. Unset, its zero turns the
+//! function off: that is how the game leaves out what an effect only does on request, such as
+//! the recolour of a gem.
 
 use crate::cp::{ControlPoints, CpIndex, CpMask};
 
@@ -66,7 +69,7 @@ impl Gate {
     /// Whether the control points it needs hold a value.
     #[must_use]
     pub fn is_fed(self, points: &ControlPoints) -> bool {
-        points.written().contains_all(self.needs)
+        points.hold(self.needs)
     }
 
     /// Whether the strength only ever is nothing or full.

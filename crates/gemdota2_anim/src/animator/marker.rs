@@ -225,6 +225,18 @@ impl<'a> Animator<'a> {
         Some(next)
     }
 
+    /// The markers of a running action by how far into it they are, those it is past included.
+    pub fn markers(&self, handle: Handle) -> impl Iterator<Item = (Age, &Marker)> {
+        let track = &self.tracks[handle.slot.index()];
+        let running = track.current().is_some_and(|s| s.handle == handle);
+        let entries = track.schedule.entries.iter();
+        let starts = entries.filter(move |entry| running && entry.edge == Edge::Start);
+        starts.filter_map(|entry| {
+            let marker = self.graph.clip(entry.clip)?.markers.get(entry.marker)?;
+            Some((Age::from_micros(u64::from(entry.time.0))?, marker))
+        })
+    }
+
     /// Advances exactly one deadline. A stale or out-of-order token is inert.
     pub fn fire(&mut self, deadline: Deadline) -> Option<&Marker> {
         if self.next_marker() != Some(deadline) {

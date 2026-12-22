@@ -359,6 +359,26 @@ fn full_and_partial_gesture_use_the_same_mask_at_the_sampled_keys() {
     assert_eq!(sampler.local(), graph.bind_pose());
 }
 
+/// The weapon Lone Druid throws turns about its only bone.
+#[test]
+fn a_model_poses_in_one_sequence_alone_which_starts_over_when_told_to() {
+    let bytes = install().bytes("models/heroes/lone_druid/lone_druid_weapon_fx.vmdl_c");
+    let graph = SequenceGraph::read_lazy(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
+    let posed = |name, micros, looping| {
+        let sequence = graph.sequence_named(name).unwrap();
+        let elapsed = Age::from_micros(micros).unwrap();
+        graph.pose(sequence, elapsed, looping).unwrap().palette()[0]
+    };
+    let spin = "lone_druid_weapon_fx_anim";
+    let sequence = graph.sequence_named(spin).unwrap();
+    let length = graph.duration(sequence, &PoseInputs::new(&graph)).unwrap();
+    let (length, part) = (u64::from(length.0), u64::from(length.0) / 5);
+    assert!(posed("bindPose", part, true).abs_diff_eq(glam::Mat4::IDENTITY, 1e-4));
+    let turned = posed(spin, part, true);
+    assert!(!turned.abs_diff_eq(posed(spin, 0, true), 0.5));
+    assert!(turned.abs_diff_eq(posed(spin, length + part, true), 1e-4));
+}
+
 #[test]
 fn walk_uses_all_authored_turn_keys_as_deltas_over_the_same_base() {
     let graph = load(install(), "pudge");

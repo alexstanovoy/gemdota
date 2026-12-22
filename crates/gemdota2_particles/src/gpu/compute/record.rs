@@ -73,6 +73,12 @@ impl Feedback {
     }
 
     fn required(def: &SystemDefinition) -> Option<Self> {
+        let averages = |s: &crate::bridge::Stage<PreEmission>| {
+            matches!(s.function, PreEmission::Average { .. })
+        };
+        if def.pre_emission.iter().any(averages) {
+            return None;
+        }
         let mut f = Self {
             motion: def
                 .pre_emission
@@ -335,6 +341,7 @@ impl Deferred {
             return 0;
         };
         if !def.runnable
+            || def.renderers.iter().any(|r| r.function.draws_objects())
             || particles(def).next().is_none()
             || !particles(def).all(supports)
             || !def.forces.iter().all(|s| supported_force(&s.function))
@@ -477,10 +484,10 @@ impl Deferred {
         }
     }
 
-    pub(crate) fn begin(&mut self, pool: &ParticlePool) {
+    pub(crate) fn begin(&mut self, pool: &ParticlePool, moves: bool) {
         for (i, row) in self.rows.iter_mut().take(pool.len()).enumerate() {
             let born = row.bind(pool, i);
-            row.push(0, [pool.age[i], f32::from(!born)]);
+            row.push(0, [pool.age[i], f32::from(moves && !born)]);
             row.steps += 1;
         }
     }
@@ -1170,7 +1177,7 @@ impl Deferred {
                 ease,
                 bias,
             } => {
-                if p.time(time) < time.bounds()[0] {
+                if !p.interpolates(time) {
                     return;
                 }
                 let [a, b] = ctx.coefficients.radius(p, ctx, scale, ordinal);
@@ -1182,7 +1189,8 @@ impl Deferred {
                 };
                 row.push(8, [a, b, t, f32::from(ease)]);
             }
-            Op::ColorFade { time, color, ease } => {
+            Op::ColorFade { time, colors, ease } => {
+                let color = p.draw_color(colors, ctx.seed, ordinal);
                 row.push(
                     9,
                     [
@@ -1214,9 +1222,6 @@ impl Deferred {
                 bias,
                 ..
             } => {
-                if age <= dt {
-                    return;
-                }
                 let [start, end] =
                     window.map(|[lo, hi, exp]| lerp([lo, hi], power(rng.unit(), exp)));
                 let delta = ctx.points.displacement(cp);
@@ -1224,7 +1229,8 @@ impl Deferred {
                     1.
                 } else {
                     lock_strength([start, end.max(start)], age, life)
-                } * ctx.strength;
+                } * ctx.strength
+                    * ctx.share_lived(age);
                 let shift = delta * scale;
                 if range > 0. {
                     let c = ctx.points[cp].pos;

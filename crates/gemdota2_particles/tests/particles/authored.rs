@@ -1,0 +1,729 @@
+//! Particle functions as build 7029 stores them, each in a small system of its own.
+use gemdota2_particles::{
+    Action, ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, ModelParts,
+    Playing, Primitive, Quat, Sample, Start, Vec3,
+    bridge::{self, AssetId, AssetKind, Decoded},
+};
+use heatel::kv3::{Document, Object, Value};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+type Keys<'a> = &'a [(&'static str, Value)];
+
+const ALPHA_ALTERNATE: i64 = 16;
+const RADIUS: i64 = 3;
+const SEQUENCE: i64 = 9;
+const SCRATCH: i64 = 18;
+const UNUSED: i64 = 19;
+
+/// A system of particles that live ten seconds, and the functions that act on them.
+#[derive(Clone)]
+struct Authored(Object);
+
+impl bridge::Resources for Authored {
+    fn system(&self, _: &str) -> Result<Decoded, String> {
+        let document = Document {
+            format: [0; 16],
+            root: self.0.clone().into(),
+        };
+        Decoded::from_document(document).map_err(|error| error.to_string())
+    }
+    /// One slot for each letter a name may start with.
+    fn resolve(&self, _: AssetKind, path: &str) -> Option<AssetId> {
+        AssetId::new(u32::from(*path.as_bytes().first()?))
+    }
+}
+
+impl Authored {
+    fn new(particles: i64) -> Self {
+        let emitter: Keys<'_> = &[("m_nParticlesToEmit", Value::Int(particles))];
+        let root = [
+            ("m_flConstantLifespan", Value::Float(10.)),
+            ("m_flMaximumTimeStep", Value::Float(10.)),
+            ("m_nBehaviorVersion", Value::Int(12)),
+        ];
+        Self(root.into()).with("m_Emitters", "C_OP_InstantaneousEmitter", emitter)
+    }
+
+    fn with(mut self, list: &str, class: &str, keys: Keys<'_>) -> Self {
+        let class = ("_class", Value::from(class));
+        let function: Object = keys.iter().cloned().chain([class]).collect();
+        let held = self.0.get(list).and_then(Value::as_array);
+        let mut functions = held.unwrap_or_default().to_vec();
+        functions.push(function.into());
+        self.0.insert(list, Value::Array(functions));
+        self
+    }
+
+    fn start(&self, points: &ControlPoints) -> CpuParticleSim {
+        let effect = bridge::compile("authored.vpcf", self).unwrap();
+        assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(1).unwrap(),
+            variation: 0,
+            held: true,
+        };
+        CpuParticleSim::new(effect.definition, start, points)
+    }
+
+    /// The system half a second in.
+    fn run(&self, points: &ControlPoints) -> CpuParticleSim {
+        let mut sim = self.start(points);
+        sim.advance(GameTime::from_micros(500_000), points).unwrap();
+        sim
+    }
+}
+
+fn vector([x, y, z]: [f64; 3]) -> Value {
+    [x, y, z].into()
+}
+
+fn points(set: &[(usize, Vec3)]) -> ControlPoints {
+    let mut points = ControlPoints::default();
+    for (index, position) in set {
+        points.set_transform(CpIndex::new(*index).unwrap(), *position, Quat::IDENTITY);
+    }
+    points
+}
+
+/// The first component of a control point, as the input of a function.
+fn component(point: i64) -> Value {
+    Object::from([
+        ("m_nType", Value::from("PF_TYPE_CONTROL_POINT_COMPONENT")),
+        ("m_nControlPoint", Value::Int(point)),
+        ("m_nVectorComponent", Value::Int(0)),
+    ])
+    .into()
+}
+
+fn assert_close(found: f32, expected: f32) {
+    assert!((found - expected).abs() < 1e-4, "{found} is not {expected}");
+}
+
+/// The recolour of a gem reads its colour from one point and whether there is a gem at all from
+/// another. The game sets neither for a hero without one, whose particles look as ever.
+#[test]
+fn a_function_is_off_while_the_point_of_its_strength_is_unset() {
+    let system = Authored::new(1).with(
+        "m_Initializers",
+        "C_INIT_RemapCPtoVector",
+        &[
+            ("m_nCPInput", Value::Int(15)),
+            ("m_nFieldOutput", Value::Int(6)),
+            ("m_vInputMax", vector([255., 255., 255.])),
+            ("m_vOutputMax", vector([1., 1., 1.])),
+            ("m_nSetMethod", "PARTICLE_SET_SCALE_INITIAL_VALUE".into()),
+            ("m_flOpStrength", component(16)),
+        ],
+    );
+    let gem = (15, Vec3::new(255., 51., 0.));
+    for (set, expected) in [
+        (vec![], Vec3::ONE),
+        (vec![gem, (16, Vec3::ZERO)], Vec3::ONE),
+        (vec![gem, (16, Vec3::X)], Vec3::new(1., 0.2, 0.)),
+    ] {
+        let sim = system.run(&points(&set));
+        assert_eq!(sim.root().particles().color_rgb(), &[expected], "{set:?}");
+    }
+}
+
+#[test]
+fn particles_turn_with_the_point_they_are_tied_to() {
+    let turned = |class: &str, keys: Keys<'_>, turn: Quat| {
+        let mut points = ControlPoints::default();
+        points.set_transform(CpIndex::new(3).unwrap(), Vec3::ZERO, turn);
+        let keys: Vec<_> = keys.iter().cloned().chain([("m_nCP", 3.into())]).collect();
+        let sim = Authored::new(1)
+            .with("m_Operators", class, &keys)
+            .run(&points);
+        let particles = sim.root().particles();
+        [particles.pitch(), particles.yaw(), particles.rotation()].map(|angles| angles[0])
+    };
+    let level = Quat::from_rotation_z(FRAC_PI_2);
+    let yaw = "C_OP_RemapCPOrientationToYaw";
+    // From its back on, so that half a turn more is the way the point faces.
+    let ahead = turned(yaw, &[("m_flRotOffset", Value::Float(180.))], level);
+    assert_close(ahead[1].rem_euclid(TAU), FRAC_PI_2);
+    assert_close(turned(yaw, &[], level)[1], FRAC_PI_2 + PI);
+
+    let tilted =
+        Quat::from_rotation_z(0.5) * Quat::from_rotation_y(0.3) * Quat::from_rotation_x(0.2);
+    let rotations = "C_OP_RemapCPOrientationToRotations";
+    let own = turned(rotations, &[], tilted);
+    let offset = [("m_vecRotation", vector([0., -90., 45.]))];
+    let turned = turned(rotations, &offset, tilted);
+    for (axis, (angle, more)) in [(0.3, 0.), (0.5, -FRAC_PI_2), (0.2, PI / 4.)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_close(own[axis], angle);
+        assert_close(turned[axis], angle + more);
+    }
+}
+
+/// Troll Warlord's trail lets go of the axe at its end: the newest particles, nearest to it,
+/// fade out from the tip.
+#[test]
+fn the_end_cap_counts_a_trail_from_its_newest_particle_once() {
+    let system = Authored::new(6).with(
+        "m_Operators",
+        "C_OP_RemapParticleCountOnScalarEndCap",
+        &[
+            ("m_bBackwards", Value::Bool(true)),
+            ("m_nInputMax", Value::Int(2)),
+            ("m_nFieldOutput", Value::Int(ALPHA_ALTERNATE)),
+        ],
+    );
+    let points = ControlPoints::default();
+    let mut sim = system.run(&points);
+    assert_eq!(sim.root().particles().alpha2(), &[1.; 6]);
+    sim.apply(Action::EndCap);
+    for time in [600_000, 700_000] {
+        sim.advance(GameTime::from_micros(time), &points).unwrap();
+        let expected = [1., 1., 1., 1., 0.5, 0.];
+        assert_eq!(sim.root().particles().alpha2(), &expected);
+    }
+}
+
+#[test]
+fn the_end_cap_draws_an_attribute_anew_once() {
+    let ramp: Keys<'_> = &[
+        ("m_Rate", Value::Float(-100.)),
+        ("m_flEndTime", Value::Float(99_999.)),
+        ("m_nOpEndCapState", "PARTICLE_ENDCAP_ENDCAP_ON".into()),
+    ];
+    let drawn = [("m_flOutputMin", 40.into()), ("m_flOutputMax", 40.into())];
+    let system = Authored::new(1)
+        .with("m_Operators", "C_OP_RampScalarLinearSimple", ramp)
+        .with("m_Operators", "C_OP_ReinitializeScalarEndCap", &drawn);
+    let points = ControlPoints::default();
+    let mut sim = system.run(&points);
+    assert_eq!(sim.root().particles().radius(), &[5.]);
+    sim.apply(Action::EndCap);
+    for (time, radius) in [(600_000, 40.), (700_000, 30.), (800_000, 20.)] {
+        sim.advance(GameTime::from_micros(time), &points).unwrap();
+        assert_close(sim.root().particles().radius()[0], radius);
+    }
+}
+
+#[test]
+fn a_random_fade_ends_on_a_colour_of_each_particles_own() {
+    let system = Authored::new(32).with(
+        "m_Operators",
+        "C_OP_ColorInterpolateRandom",
+        &[
+            ("m_ColorFadeMin", vector([51., 0., 0.])),
+            ("m_ColorFadeMax", vector([51., 255., 0.])),
+            ("m_flFadeEndTime", Value::Float(0.1)),
+        ],
+    );
+    let points = ControlPoints::default();
+    let mut sim = system.run(&points);
+    let halfway = sim.root().particles().color_rgb().to_vec();
+    assert!(halfway.iter().all(|color| (color.x - 0.6).abs() < 1e-4));
+    sim.advance(GameTime::from_micros(1_000_000), &points)
+        .unwrap();
+    let faded = sim.root().particles().color_rgb().to_vec();
+    assert!(faded.iter().all(|color| (color.x - 0.2).abs() < 1e-4));
+    assert!(faded.iter().all(|color| color.z.abs() < 1e-4));
+    let greens: std::collections::BTreeSet<_> = faded
+        .iter()
+        .map(|color| (color.y * 1_000.) as i32)
+        .collect();
+    assert!(greens.len() > 16, "{greens:?}");
+    sim.advance(GameTime::from_micros(1_500_000), &points)
+        .unwrap();
+    assert_eq!(sim.root().particles().color_rgb(), faded);
+}
+
+/// The glow of Bex's missile runs from one colour to another over the life of each particle.
+#[test]
+fn a_blend_of_two_vectors_goes_from_the_first_to_the_second() {
+    let vector_at = |point: i64| {
+        Value::from(Object::from([
+            ("m_nType", Value::from("PVEC_TYPE_CP_VALUE")),
+            ("m_nControlPoint", Value::Int(point)),
+        ]))
+    };
+    let age = Object::from([("m_nType", "PF_TYPE_PARTICLE_AGE_NORMALIZED")]);
+    let system = Authored::new(1).with(
+        "m_Operators",
+        "C_OP_SetVectorAttributeToVectorExpression",
+        &[
+            ("m_nExpression", "VECTOR_EXPRESSION_LERP".into()),
+            ("m_nOutputField", Value::Int(6)),
+            ("m_vInput1", vector_at(15)),
+            ("m_vInput2", vector_at(16)),
+            ("m_flLerp", age.into()),
+        ],
+    );
+    let points = points(&[(15, Vec3::X), (16, Vec3::new(0., 0.8, 0.4))]);
+    let mut sim = system.start(&points);
+    for (seconds, expected) in [
+        (1, Vec3::new(0.9, 0.08, 0.04)),
+        (5, Vec3::new(0.5, 0.4, 0.2)),
+        (9, Vec3::new(0.1, 0.72, 0.36)),
+    ] {
+        sim.advance(GameTime::from_micros(seconds * 1_000_000), &points)
+            .unwrap();
+        let color = sim.root().particles().color_rgb()[0];
+        assert!(color.abs_diff_eq(expected, 1e-4), "{color} at {seconds} s");
+    }
+}
+
+/// The ghosts behind Luna's glaive turn with it, by a point that holds how far it has.
+#[test]
+fn the_mean_of_an_attribute_moves_a_point() {
+    let random = Object::from([
+        ("m_nType", Value::from("PF_TYPE_RANDOM_UNIFORM")),
+        ("m_flRandomMin", Value::Float(10.)),
+        ("m_flRandomMax", Value::Float(30.)),
+    ]);
+    let system = Authored::new(5)
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[("m_InputValue", random.into())],
+        )
+        .with(
+            "m_PreEmissionOperators",
+            "C_OP_RemapAverageScalarValuetoCP",
+            &[
+                ("m_nField", Value::Int(RADIUS)),
+                ("m_flInputMax", Value::Float(100.)),
+                ("m_flOutputMax", Value::Float(10.)),
+                ("m_nOutControlPointNumber", Value::Int(5)),
+                ("m_nOutVectorField", Value::Int(1)),
+            ],
+        );
+    let sim = system.run(&points(&[(5, Vec3::ONE)]));
+    let radii = sim.root().particles().radius();
+    assert_ne!(radii[0], radii[1]);
+    let moved = sim.root().control_points()[CpIndex::new(5).unwrap()].pos;
+    assert_close(moved.y, radii.iter().sum::<f32>() / 5. / 10.);
+    assert_eq!((moved.x, moved.z), (1., 1.));
+}
+
+/// The fountain's shot is over half a second before its parts would start again.
+#[test]
+fn a_restart_that_comes_after_the_end_is_none() {
+    let unsupported = |restart: f64| {
+        let due = Value::Float(restart);
+        let system = Authored::new(1)
+            .with(
+                "m_PreEmissionOperators",
+                "C_OP_StopAfterCPDuration",
+                &[("m_flDuration", Value::Float(1.5))],
+            )
+            .with(
+                "m_Operators",
+                "C_OP_RestartAfterDuration",
+                &[("m_flDurationMin", due.clone()), ("m_flDurationMax", due)],
+            );
+        let effect = bridge::compile("authored.vpcf", &system).unwrap();
+        effect.coverage.unsupported.len()
+    };
+    assert_eq!(unsupported(2.), 0);
+    assert_eq!(unsupported(1.), 1);
+}
+
+#[test]
+fn a_scalar_maps_onto_another_and_onto_a_colour() {
+    let system = Authored::new(1)
+        .with(
+            "m_Initializers",
+            "C_INIT_RemapScalarToVector",
+            &[
+                ("m_nFieldInput", Value::Int(RADIUS)),
+                ("m_flInputMax", Value::Float(10.)),
+                ("m_nFieldOutput", Value::Int(6)),
+                ("m_vecOutputMax", vector([1., 0.5, 0.])),
+            ],
+        )
+        .with(
+            "m_Operators",
+            "C_OP_RemapScalar",
+            &[
+                ("m_nFieldInput", Value::Int(RADIUS)),
+                ("m_flInputMin", Value::Float(4.)),
+                ("m_flInputMax", Value::Float(8.)),
+                ("m_nFieldOutput", Value::Int(SCRATCH)),
+                ("m_flOutputMax", Value::Float(2.)),
+            ],
+        );
+    let sim = system.run(&ControlPoints::default());
+    let particles = sim.root().particles();
+    assert_eq!(particles.radius(), &[5.]);
+    assert_eq!(particles.color_rgb(), &[Vec3::new(0.5, 0.25, 0.)]);
+    assert_eq!(particles.scratch()[0][0], 0.5);
+}
+
+#[test]
+fn the_seeds_of_a_sunflower_turn_and_spread_with_their_number() {
+    let at = Vec3::new(10., 20., 30.);
+    let class = "C_INIT_CreatePhyllotaxis";
+    let system = Authored::new(16).with(
+        "m_Initializers",
+        class,
+        &[("m_nControlPointNumber", 1.into())],
+    );
+    let sim = system.run(&points(&[(1, at)]));
+    let particles = sim.root().particles();
+    for number in [0, 1, 4, 9] {
+        let turn = number as f32 * 137.508_f32.to_radians();
+        let seed = Quat::from_rotation_z(turn) * Vec3::X * (number as f32).sqrt() * 15.;
+        let found = particles.pos()[number];
+        assert!(found.abs_diff_eq(at + seed, 1e-2), "{number}: {found}");
+        let grown = 0.25 + (TAU * 0.1 * number as f32).sqrt();
+        assert_close(particles.radius()[number], 5. * grown);
+    }
+}
+
+#[test]
+fn a_particle_picks_a_mesh_group_by_the_number_in_its_name() {
+    let names = ["default_@3", "default_@7"].map(Value::from);
+    let system = Authored::new(32).with(
+        "m_Initializers",
+        "C_INIT_RandomNamedModelMeshGroup",
+        &[
+            ("m_bModelFromRenderer", Value::Bool(true)),
+            ("m_names", names.into()),
+        ],
+    );
+    let sim = system.run(&ControlPoints::default());
+    let groups: std::collections::BTreeSet<_> =
+        sim.root().particles().sequence().iter().copied().collect();
+    assert_eq!(groups.into_iter().collect::<Vec<_>>(), [3, 7]);
+}
+
+/// One particle that shows a model, of a system with the constants, whose renderer has the keys.
+fn modelled(constants: Keys<'_>, renderer: Keys<'_>) -> Authored {
+    let list = Object::from([("m_model", "model.vmdl")]);
+    let mut keys = renderer.to_vec();
+    keys.push(("m_ModelList", Value::Array(vec![list.into()])));
+    let mut system = Authored::new(1).with("m_Renderers", "C_OP_RenderModels", &keys);
+    for (key, value) in constants {
+        system.0.insert(*key, value.clone());
+    }
+    system
+}
+
+fn model_of(system: &Authored) -> (ModelParts<u32>, Option<Playing>) {
+    let samples = drawn(&system.run(&ControlPoints::default()));
+    let [
+        Sample {
+            primitive: Primitive::Model { parts, playing, .. },
+            ..
+        },
+    ] = samples[..]
+    else {
+        panic!("{samples:?}");
+    };
+    (parts, playing)
+}
+
+/// A model points its X axis along its particle's normal, or its Z when told to. How build 7029
+/// rolls it about that hangs on where the normal points: Huskar's spear flies along X with its blade
+/// upright, which lies flat in the model.
+#[test]
+fn a_model_rolls_about_its_normal_as_build_7029_has_it() {
+    let axes = |normal: [f32; 3], renderer: Keys<'_>| {
+        let normal = normal.map(|v| Value::Float(v.into()));
+        let constant = [("m_ConstantNormal", Value::Array(normal.into()))];
+        let samples = drawn(&modelled(&constant, renderer).run(&ControlPoints::default()));
+        let Primitive::Model { rotation, .. } = samples[0].primitive else {
+            panic!("{samples:?}");
+        };
+        [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| rotation * axis)
+    };
+    let assert_axes = |drawn: [Vec3; 3], wanted: [[f32; 3]; 3]| {
+        for (axis, wanted) in drawn.into_iter().zip(wanted.map(Vec3::from_array)) {
+            assert!(axis.abs_diff_eq(wanted, 1e-3), "{drawn:?} {wanted:?}");
+        }
+    };
+    let ahead = axes([1., 0., 0.], &[]);
+    assert_axes(ahead, [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]]);
+    let left = axes([0., 1., 0.], &[]);
+    assert_axes(left, [[0., 1., 0.], [1., 0., 0.], [0., 0., -1.]]);
+    let slanted = axes([0.6, 0.8, 0.], &[]);
+    let [side, up] = [[0.519, -0.389, -0.761], [-0.609, 0.456, -0.649]];
+    assert_axes(slanted, [[0.6, 0.8, 0.], side, up]);
+    let on_end = axes([0., 0., 1.], &[("m_bOrientZ", Value::Bool(true))]);
+    assert_axes(on_end, [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
+    let as_it_is = axes([1., 0., 0.], &[("m_bIgnoreNormal", Value::Bool(true))]);
+    assert_axes(as_it_is, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+}
+
+/// Huskar's spear is the second choice of its body group, the first is empty. Nothing in his
+/// missile names either.
+#[test]
+fn a_model_shows_the_second_choice_of_its_first_body_group_unless_told_otherwise() {
+    let (parts, playing) = model_of(&modelled(&[], &[]));
+    assert_eq!(
+        parts,
+        ModelParts::Choice {
+            group: 0,
+            choice: 1
+        }
+    );
+    assert_eq!(playing, None);
+}
+
+/// The boulders of the Dire tower: the sequence number is taken, so another field that nothing
+/// writes stands for the group, and each boulder draws which of the shapes it has.
+#[test]
+fn a_particle_picks_the_choice_a_function_gives_it() {
+    let constant = [("m_nConstantSequenceNumber", Value::Int(5))];
+    let given = |field: i64| {
+        let value = Object::from([
+            ("m_nType", Value::from("PF_TYPE_LITERAL")),
+            ("m_flLiteralValue", Value::Float(3.9)),
+        ]);
+        let keys = [
+            ("m_InputValue", value.into()),
+            ("m_nOutputField", field.into()),
+        ];
+        modelled(&constant, &[("m_nBodyGroupField", 26.into())]).with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &keys,
+        )
+    };
+    let choice = |choice| ModelParts::Choice { group: 0, choice };
+    assert_eq!(model_of(&given(SCRATCH)).0, choice(3));
+    // What is written elsewhere is not the choice.
+    assert_eq!(model_of(&given(RADIUS)).0, choice(1));
+    let group = model_of(&modelled(&constant, &[])).0;
+    assert_eq!(
+        group,
+        ModelParts::Choice {
+            group: 5,
+            choice: 1
+        }
+    );
+}
+
+/// Most debris counts its shapes by the sequence number. A constant one is no particle's own.
+#[test]
+fn a_sequence_number_is_a_choice_only_if_a_function_gives_it() {
+    let keys = [
+        ("m_nBodyGroupField", UNUSED.into()),
+        ("m_nSubModelField", SEQUENCE.into()),
+    ];
+    let system = modelled(&[("m_nConstantSequenceNumber", 4.into())], &keys);
+    let choice = |choice| ModelParts::Choice { group: 0, choice };
+    assert_eq!(model_of(&system).0, choice(1));
+    let drawn = system.with(
+        "m_Initializers",
+        "C_INIT_RandomSequence",
+        &[("m_nSequenceMin", 7.into()), ("m_nSequenceMax", 7.into())],
+    );
+    assert_eq!(model_of(&drawn).0, choice(7));
+}
+
+#[test]
+fn a_renderer_may_pick_a_mesh_group_or_a_mask_instead_of_a_choice() {
+    let picked = |way: (&'static str, Value)| {
+        let named = [
+            ("m_bModelFromRenderer", Value::Bool(true)),
+            ("m_names", Value::Array(vec!["default_@6".into()])),
+        ];
+        let system = modelled(&[], &[way, ("m_nSubModelField", SEQUENCE.into())]);
+        let class = "C_INIT_RandomNamedModelMeshGroup";
+        model_of(&system.with("m_Initializers", class, &named)).0
+    };
+    let kind = |kind: &'static str| ("m_nSubModelFieldType", Value::from(kind));
+    let index = ModelParts::MeshGroup(6);
+    assert_eq!(picked(("m_bUseRawMeshGroup", true.into())), index);
+    assert_eq!(picked(kind("SUBMODEL_AS_MESHGROUP_INDEX")), index);
+    assert_eq!(
+        picked(kind("SUBMODEL_AS_MESHGROUP_MASK")),
+        ModelParts::Mask(6)
+    );
+}
+
+/// Skywrath Mage's bird and Weaver's beetle beat their wings in their second animation. The first
+/// is the pose they were modelled in.
+#[test]
+fn a_model_plays_the_animation_its_system_names_for_all() {
+    let renderer = [("m_bAnimated", Value::Bool(true))];
+    let sequence = |constants: Keys<'_>| {
+        let (_, playing) = model_of(&modelled(constants, &renderer));
+        playing.unwrap().sequence
+    };
+    assert_eq!(sequence(&[]), 0);
+    assert_eq!(sequence(&[("m_nConstantSequenceNumber1", 1.into())]), 1);
+    // The first sequence number is that of a sprite.
+    assert_eq!(sequence(&[("m_nConstantSequenceNumber", 1.into())]), 0);
+}
+
+/// A thrown weapon is the one its thrower has in the slot, or else the default the renderer
+/// lists. The list of a renderer that shows a unit is there for an editor alone: whose shape a
+/// marker takes is not for it to say.
+#[test]
+fn only_a_slots_default_stands_in_for_the_model_of_a_point() {
+    let shown = |slot: Option<&str>, holds: Option<ControlPoint>| {
+        let list = Object::from([("m_model", "default.vmdl")]);
+        let input = Object::from([
+            ("m_nType", Value::from("PM_TYPE_CONTROL_POINT")),
+            ("m_nControlPoint", Value::Int(9)),
+        ]);
+        let keys: Vec<_> = [
+            ("m_modelInput", input.into()),
+            ("m_ModelList", Value::Array(vec![list.into()])),
+        ]
+        .into_iter()
+        .chain(slot.map(|slot| ("m_EconSlotName", slot.into())))
+        .collect();
+        let system = Authored::new(1).with("m_Renderers", "C_OP_RenderModels", &keys);
+        let mut points = ControlPoints::default();
+        if let Some(point) = holds {
+            points.set(CpIndex::new(9).unwrap(), point);
+        }
+        let mut shown = Vec::new();
+        system.run(&points).root().render(|batch| {
+            shown.extend(batch.samples().filter_map(|sample| match sample.primitive {
+                Primitive::Model { asset, .. } => Some(asset.get() as u8),
+                _ => None,
+            }));
+        });
+        shown
+    };
+    let id = |name: u8| AssetId::new(name.into()).unwrap();
+    let unit = ControlPoint {
+        model: Some(id(b'u')),
+        equipment: Some([("weapon".into(), id(b'w'))].into()),
+        ..ControlPoint::default()
+    };
+    assert_eq!(shown(Some("weapon"), None), b"d");
+    assert_eq!(shown(Some("weapon"), Some(ControlPoint::default())), b"d");
+    assert_eq!(shown(Some("weapon"), Some(unit.clone())), b"w");
+    assert_eq!(shown(Some("shoulder"), Some(unit.clone())), b"d");
+    assert_eq!(shown(None, None), b"");
+    assert_eq!(shown(None, Some(ControlPoint::default())), b"");
+    assert_eq!(shown(None, Some(unit)), b"u");
+}
+
+/// What the only renderer of a system draws.
+fn drawn(sim: &CpuParticleSim) -> Vec<Sample> {
+    let mut samples = Vec::new();
+    sim.root().render(|batch| samples.extend(batch.samples()));
+    samples
+}
+
+fn flying_at(speed: f64) -> Authored {
+    let along = [
+        ("m_LocalCoordinateSystemSpeedMin", vector([speed, 0., 0.])),
+        ("m_LocalCoordinateSystemSpeedMax", vector([speed, 0., 0.])),
+    ];
+    Authored::new(1).with("m_Initializers", "C_INIT_CreateWithinSphere", &along)
+}
+
+/// A light reaches as far as its particle's radius and is as strong as its alpha, each times a scale
+/// of the renderer's, and keeps to a quarter of its reach before it fades.
+#[test]
+fn a_light_takes_its_reach_and_its_strength_from_its_particle() {
+    let half = ("m_InputValue", Value::Float(0.5));
+    let light = |keys: Keys<'_>| {
+        let system = Authored::new(1)
+            .with(
+                "m_Initializers",
+                "C_INIT_InitFloat",
+                &[half.clone(), ("m_nOutputField", ALPHA_ALTERNATE.into())],
+            )
+            .with("m_Renderers", "C_OP_RenderDeferredLight", keys);
+        let [sample] = drawn(&system.run(&ControlPoints::default()))[..] else {
+            panic!("a light a particle");
+        };
+        let Primitive::Light { start_falloff } = sample.primitive else {
+            panic!("{sample:?}");
+        };
+        [sample.radius, sample.alpha, start_falloff]
+    };
+    assert_eq!(light(&[]), [5., 0.5, 0.25]);
+    let scaled = [
+        ("m_flRadiusScale", Value::Float(7.)),
+        ("m_flAlphaScale", Value::Float(15.)),
+        ("m_flStartFalloff", Value::Float(0.)),
+    ];
+    assert_eq!(light(&scaled), [35., 7.5, 0.]);
+}
+
+/// The game keeps the speed of a particle as the way it came in the step before, which it takes
+/// to be a twentieth of a second at first. A blade or a spike that never moves shows that way.
+#[test]
+fn a_streak_that_never_moves_is_as_long_as_its_speed_made_it() {
+    let streak: Keys<'_> = &[("m_bIgnoreDT", true.into())];
+    let length = (
+        "m_InputValue",
+        Object::from([
+            ("m_nType", Value::from("PF_TYPE_LITERAL")),
+            ("m_flLiteralValue", Value::Float(2.)),
+        ])
+        .into(),
+    );
+    let system = flying_at(200.)
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[length, ("m_nOutputField", 10.into())],
+        )
+        .with("m_Renderers", "C_OP_RenderTrails", streak);
+    let samples = drawn(&system.run(&points(&[])));
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].position, Vec3::ZERO);
+    let Primitive::Trail { tail, .. } = samples[0].primitive else {
+        panic!("{samples:?}");
+    };
+    assert!((tail - Vec3::NEG_X * 20.).length() < 1e-3, "{tail}");
+}
+
+/// Troll Warlord's axe bursts into spokes, from the point it hit to a ring around it.
+#[test]
+fn a_streak_starts_where_a_point_tells_it_the_particle_was() {
+    let system = flying_at(200.)
+        .with(
+            "m_Initializers",
+            "C_INIT_RemapCPtoVector",
+            &[
+                ("m_nCPInput", 3.into()),
+                ("m_nFieldOutput", 2.into()),
+                ("m_vInputMax", vector([100., 100., 100.])),
+                ("m_vOutputMax", vector([100., 100., 100.])),
+            ],
+        )
+        .with("m_Renderers", "C_OP_RenderTrails", &[]);
+    let sim = system.run(&points(&[(3, Vec3::Y * 40.)]));
+    assert_eq!(sim.root().particles().prev_pos(), &[Vec3::Y * 40.]);
+    assert_eq!(drawn(&sim).len(), 1);
+}
+
+/// The flash of Huskar's spear gives its texture no length at all.
+#[test]
+fn a_rope_whose_texture_has_no_length_still_shows() {
+    let rope = |length: f64| {
+        let system = Authored::new(3).with(
+            "m_Renderers",
+            "C_OP_RenderRopes",
+            &[("m_flTextureVWorldSize", Value::Float(length))],
+        );
+        drawn(&system.run(&points(&[]))).len()
+    };
+    assert_eq!([rope(10.), rope(0.)], [3, 3]);
+}
+
+/// Old trails still follow a point that no game code sets any more. In the game it stays where
+/// it is. Here the trail waits for it, unless all there will ever be is known to be set.
+#[test]
+fn a_function_waits_for_a_point_until_all_of_them_are_set() {
+    let system = Authored::new(1).with(
+        "m_Initializers",
+        "C_INIT_InheritVelocity",
+        &[("m_nControlPointNumber", 5.into())],
+    );
+    let mut set = points(&[]);
+    assert_eq!(system.run(&set).root().particles().len(), 0);
+    set.complete();
+    let sim = system.run(&set);
+    assert_eq!(sim.root().particles().vel(), &[Vec3::ZERO]);
+}

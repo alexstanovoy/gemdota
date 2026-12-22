@@ -191,10 +191,29 @@ pub(crate) fn rotate(orientation: Quat, vector: Vec3) -> Vec3 {
 }
 
 /// The turn of `angle` radians about a unit `axis`.
-pub(crate) fn turn_about(axis: Vec3, angle: f32) -> Quat {
+#[must_use]
+pub fn turn_about(axis: Vec3, angle: f32) -> Quat {
     let cycles = f64::from(angle) * 0.5 / std::f64::consts::TAU;
     let (sine, cosine) = (sine_cycles(cycles), sine_cycles(cycles + 0.25));
     Quat::from_xyzw(axis.x * sine, axis.y * sine, axis.z * sine, cosine)
+}
+
+/// The turn of source angles in radians: a roll about X, then a pitch about Y, then a yaw about Z.
+#[must_use]
+pub fn turn_by([pitch, yaw, roll]: [f32; 3]) -> Quat {
+    turn_about(Vec3::Z, yaw) * turn_about(Vec3::Y, pitch) * turn_about(Vec3::X, roll)
+}
+
+/// The turn that points X along `direction` and keeps Y level.
+#[must_use]
+pub fn turn_toward(direction: Vec3) -> Quat {
+    let level = libm::hypotf(direction.x, direction.y);
+    let yaw = if level > 1e-6 {
+        atan2(direction.y, direction.x)
+    } else {
+        0.0
+    };
+    turn_by([atan2(-direction.z, level), yaw, 0.0])
 }
 
 pub(crate) fn sine_cycles(cycles: f64) -> f32 {
@@ -267,6 +286,34 @@ pub(crate) fn value_noise(seed: u64, point: [f32; 4]) -> f32 {
         }
     }
     values[0] as f32
+}
+
+/// What a noise emitter of build 7029 follows, in -1..1: values hashed onto an integer lattice and
+/// blended evenly between its points. Nothing seeds it.
+pub(crate) fn emission_noise(point: Vec3) -> f32 {
+    let floor = point.floor();
+    let share = point - floor;
+    let [x, y, z] = floor.to_array().map(|component| component as i32);
+    let edge = |y, z| {
+        let ends = [x, x.wrapping_add(1)].map(|x| lattice_value([x, y, z]));
+        lerp(ends, share.x)
+    };
+    let face = |z| lerp([edge(y, z), edge(y.wrapping_add(1), z)], share.y);
+    lerp([face(z), face(z.wrapping_add(1))], share.z) * 2.0 - 1.0
+}
+
+/// The value of a point of that lattice, in 0..1: MurmurHash3's mixing on 31 bits.
+fn lattice_value([x, y, z]: [i32; 3]) -> f32 {
+    let key = x.wrapping_add(y << 10).wrapping_add(z << 20);
+    let word = key.wrapping_mul(0x4c9e_2d51) & i32::MAX;
+    let word = word.rotate_left(15).wrapping_mul(0x1b87_3593) & i32::MAX;
+    let hash = word
+        .rotate_left(13)
+        .wrapping_mul(5)
+        .wrapping_sub(0x19ab_949c);
+    let hash = (hash ^ (hash >> 16)) & i32::MAX;
+    let hash = hash.wrapping_mul(0x04b2_ae35);
+    ((hash ^ (hash >> 16)) & 0xffff) as f32 / 65_536.0
 }
 
 /// Scalar operator on the same 64-bit lattice as value_noise. Match the

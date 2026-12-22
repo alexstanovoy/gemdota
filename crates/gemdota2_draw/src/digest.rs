@@ -2,8 +2,8 @@
 //! (`blake3` over canonical little-endian serialization, rejecting NaN and
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
-    Blend, ClipRegion, DrawError, Environment, FaceOffset, GameTime, Gradient, Instance,
-    OverlayPageId, ParticleRow, PointLightDraw, Quad, SpriteOrientation, View,
+    ClipRegion, DrawError, Environment, FaceOffset, GameTime, Gradient, Instance, OverlayPageId,
+    ParticleRow, PointLightDraw, Quad, SheetRate, SpriteDraw, SpriteShape, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture, World};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -100,16 +100,10 @@ pub struct ActorDraw {
 pub struct ParticleDraw {
     pub texture: Link<Texture>,
     pub texture_key: ResidencyKey,
-    pub count: u32,
-    pub blend: Blend,
-    pub orientation: SpriteOrientation,
-    pub uv: [f32; 4],
-    pub overbright: f32,
-    pub radius_scale: f32,
-    pub alpha_scale: f32,
-    /// True for UI mouseaction overlays (e.g. selection/hover rings on fogged structures)
-    /// that must remain visible even when `sight` fog-of-war is 0.
-    pub ignore_fow: bool,
+    /// The texture of its layer.
+    pub layer: Option<Link<Texture>>,
+    /// The pages are the presenter's to resolve.
+    pub draw: SpriteDraw,
 }
 
 /// Complete particle frame emitted by the CPU particle stage.
@@ -698,20 +692,104 @@ impl CanonicalHasher {
             self.particle_row(row)?;
         }
         self.u64(particles.draws.len() as u64);
-        for draw in &particles.draws {
-            self.fixed_bytes(&draw.texture.digest());
-            self.residency_key(draw.texture_key);
-            self.u32(draw.count);
-            self.u8(draw.blend as u8);
-            self.u8(draw.orientation as u8);
-            self.f32_slice("particle.draw.uv", &draw.uv)?;
-            self.f32("particle.draw.overbright", draw.overbright)?;
-            self.f32("particle.draw.radius_scale", draw.radius_scale)?;
-            self.f32("particle.draw.alpha_scale", draw.alpha_scale)?;
-            self.u8(u8::from(draw.ignore_fow));
+        for ParticleDraw {
+            texture,
+            texture_key,
+            layer,
+            draw,
+        } in &particles.draws
+        {
+            self.fixed_bytes(&texture.digest());
+            self.residency_key(*texture_key);
+            self.bool(layer.is_some());
+            if let Some(layer) = layer {
+                self.fixed_bytes(&layer.digest());
+            }
+            self.sprite_draw(draw)?;
         }
         self.residency_key(particles.live_effects_digest);
         Ok(())
+    }
+
+    fn sprite_draw(&mut self, draw: &SpriteDraw) -> Result<(), DrawError> {
+        let look = &draw.look;
+        let (SheetRate::Sequences(rate) | SheetRate::Frames(rate)) = look.playback.rate;
+        let (blend, over) = look
+            .layer
+            .map_or_else(Default::default, |layer| (layer.blend, layer.mix));
+        let (shape, pieces, on, figure) = match look.shape {
+            SpriteShape::Card => (0, 0, false, Vec::new()),
+            SpriteShape::Trail(trail) => {
+                let [r, g, b] = trail.tail_color;
+                let figure = vec![
+                    trail.least,
+                    trail.most,
+                    trail.length_scale,
+                    trail.fade_in,
+                    trail.radius_to_length,
+                    trail.forward_shift,
+                    trail.head_radius,
+                    trail.tail_radius,
+                    r,
+                    g,
+                    b,
+                    trail.tail_alpha,
+                ];
+                (1, 0, trail.per_step, figure)
+            }
+            SpriteShape::Rope(rope) => {
+                let figure = vec![
+                    rope.texture_length,
+                    rope.texture_offset,
+                    rope.texture_scroll,
+                ];
+                (2, rope.pieces, rope.closed, figure)
+            }
+        };
+        let proxy = look.visibility.map(|proxy| {
+            let ranges = [proxy.share, proxy.alpha, proxy.size].concat();
+            [&proxy.center[..], &[proxy.radius, proxy.bias], &ranges].concat()
+        });
+        self.u32(draw.count);
+        let codes = [
+            draw.blend as u8,
+            draw.orientation as u8,
+            look.base.channels,
+            blend,
+            over.channels,
+            shape,
+            pieces,
+        ];
+        let switches = [
+            draw.ignore_fow,
+            look.saturate,
+            look.gamma_colors,
+            look.ignore_depth,
+            look.bloom_only,
+            look.playback.blend_frames,
+            matches!(look.playback.rate, SheetRate::Frames(_)),
+            look.size_limits.is_some(),
+            look.layer.is_some(),
+            look.visibility.is_some(),
+            on,
+        ];
+        self.fixed_bytes(&codes);
+        self.fixed_bytes(&switches.map(u8::from));
+        let numbers: [&[f32]; 12] = [
+            &draw.uv,
+            &[draw.overbright, draw.radius_scale, draw.alpha_scale],
+            &look.color_scale,
+            &[look.add_self, look.depth_bias, rate],
+            &look.base.scale,
+            &look.base.offset,
+            &over.scale,
+            &over.offset,
+            &look.size_limits.unwrap_or_default(),
+            &[draw.clock.age, draw.clock.step],
+            &figure,
+            proxy.as_deref().unwrap_or_default(),
+        ];
+        self.f32_slice("particle.draw", &numbers.concat())
     }
 
     fn particles_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {

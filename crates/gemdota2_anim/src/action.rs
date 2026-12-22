@@ -3,7 +3,7 @@
 //! Nothing here detects a release, channel, attack or cancellation from samples.
 use crate::{
     ActionProgress, ActivityId, AnimError, AnimIntent, Animator, DecodeError, DrawKey, GameTime,
-    GraphRef, Handle, ModifierId, Phase, Selection, SequenceGraph, Slot, Span, Timing,
+    GraphRef, Handle, ModifierId, Phase, Purpose, Selection, SequenceGraph, Slot, Span, Timing,
     attack_point,
 };
 use heatel::keyvalues::Kv;
@@ -63,6 +63,7 @@ pub struct ActiveAction {
     phase: Phase,
     point: Option<Span>,
     playback: crate::Rate,
+    alternate: bool,
 }
 
 impl ActionTime {
@@ -85,6 +86,12 @@ impl ActiveAction {
     #[must_use]
     pub const fn point(self) -> Option<Span> {
         self.point
+    }
+
+    /// Whether this swing plays the model's second attack rather than its first.
+    #[must_use]
+    pub const fn is_alternate(self) -> bool {
+        self.alternate
     }
 
     pub fn reanchor(
@@ -201,6 +208,7 @@ impl Tiers {
 pub struct AttackBinding<'a> {
     graph: GraphRef<'a>,
     activity: ActivityId,
+    alternate: Option<ActivityId>,
     point: Option<Span>,
     distance: Tiers,
     speed: Tiers,
@@ -251,8 +259,16 @@ impl<'a> AttackBinding<'a> {
             speed: build_tiers(speed_tiers),
             graph: GraphRef::Shared(graph),
             activity,
+            alternate: None,
             point,
         })
+    }
+
+    /// Every swing is as likely to play `activity` as the first attack.
+    #[must_use]
+    pub fn with_alternate(mut self, activity: Option<ActivityId>) -> Self {
+        self.alternate = activity;
+        self
     }
 
     /// Bind an attack activity without unit KV thresholds (used when a pack has no unit script).
@@ -266,6 +282,7 @@ impl<'a> AttackBinding<'a> {
         Ok(AttackBinding {
             graph: GraphRef::Shared(graph),
             activity,
+            alternate: None,
             point: None,
             distance: Tiers(Vec::new()),
             speed: Tiers(Vec::new()),
@@ -287,6 +304,7 @@ impl<'a> AttackBinding<'a> {
         Ok(Self {
             graph,
             activity,
+            alternate: None,
             point,
             distance,
             speed,
@@ -297,8 +315,33 @@ impl<'a> AttackBinding<'a> {
         self.point
     }
 
+    /// Start the attack or, by the toss of a coin, its alternate.
     pub fn start(
         &self,
+        actor: &mut Animator<'_>,
+        swing: Swing,
+        visible: &[ModifierId],
+        key: DrawKey,
+        time: ActionTime,
+    ) -> Result<ActiveAction, ActionError> {
+        self.play(self.alternate, actor, swing, visible, key, time)
+    }
+
+    /// Start the attack itself, whatever `start` would pick.
+    pub fn start_first(
+        &self,
+        actor: &mut Animator<'_>,
+        swing: Swing,
+        visible: &[ModifierId],
+        key: DrawKey,
+        time: ActionTime,
+    ) -> Result<ActiveAction, ActionError> {
+        self.play(None, actor, swing, visible, key, time)
+    }
+
+    fn play(
+        &self,
+        alternate: Option<ActivityId>,
         actor: &mut Animator<'_>,
         swing: Swing,
         visible: &[ModifierId],
@@ -323,11 +366,15 @@ impl<'a> AttackBinding<'a> {
             *all.get_mut(n).ok_or(ActionError::TooManyModifiers)? = tag;
             n += 1;
         }
+        let modifiers = &all[..n];
+        let alternate = alternate.filter(|&second| {
+            key.draw(Purpose::SWING) & 1 == 1 && self.graph.select(second, modifiers, key).is_some()
+        });
         let phase = Phase::Attack;
         let handle = actor.start(
             Slot::Base,
             AnimIntent {
-                selection: Selection::Activity(self.activity, &all[..n]),
+                selection: Selection::Activity(alternate.unwrap_or(self.activity), modifiers),
                 phase,
                 key,
                 timing: time.timing(self.point)?,
@@ -338,6 +385,7 @@ impl<'a> AttackBinding<'a> {
             phase,
             point: self.point,
             playback: crate::Rate::NORMAL,
+            alternate: alternate.is_some(),
         })
     }
 }
@@ -576,6 +624,7 @@ impl<'a> CastBindings<'a> {
             phase,
             point,
             playback,
+            alternate: false,
         })
     }
 }

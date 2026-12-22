@@ -163,6 +163,10 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
     if slot.response.x == 1.0 && slot.status.a == 1.0 { discard; }
 }
 
+// `hero.vfx`'s other detail modes: 1 adds the detail to the base colour, and so does 2.
+const DETAIL_ADD_SELF_ILLUM = 2u;
+const DETAIL_MOD2X = 3u;
+
 struct Surface {
     color: vec3f,
     normal: vec3f,
@@ -216,6 +220,8 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     var diffuse = vec3f(select(saturate(nl), nl * 0.5 + 0.5, m.flags.x == 1u));
     var bloom_rgb = vec3f(0.0);
     if m.flags.x == 1u {
+        // The light of its own a detail gives the surface.
+        var glow = 0.0;
         if (m.extra_flags.x & 4u) != 0u && m.detail_params.x > 0.0 {
             let rot = m.detail_uv.z;
             let sr = sin(rot);
@@ -224,17 +230,15 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             let d_uv = fract(rmat * (i.uv * m.detail_params.zw) + m.detail_uv.xy) * m.uv_detail.xy;
             let d_du = (rmat * (du * m.detail_params.zw)) * m.uv_detail.xy;
             let d_dv = (rmat * (dv * m.detail_params.zw)) * m.uv_detail.xy;
-            let d_col = textureSampleGrad(detail_tex, repeat_sampler, d_uv, m.extra_flags.y, d_du, d_dv).rgb * m.detail_tint_bump.rgb;
-            let dw = saturate(max(a.r, m.detail_params.y) * m.detail_params.x);
+            let texel = textureSampleGrad(detail_tex, repeat_sampler, d_uv, m.extra_flags.y, d_du, d_dv);
+            let detail = texel.rgb * m.detail_tint_bump.rgb;
+            let weight = max(a.r, m.detail_params.y) * m.detail_params.x;
             let mode = u32(m.detail_uv.w + 0.5);
-            if mode == 2u {
-                base_rgb = base_rgb + d_col * dw;
-            } else if mode == 3u {
-                base_rgb = mix(base_rgb, d_col, dw);
-            } else if mode == 4u {
-                base_rgb = mix(base_rgb, base_rgb * d_col, dw);
+            if mode == DETAIL_MOD2X {
+                base_rgb *= mix(vec3f(1.0), detail * 2.0, weight);
             } else {
-                base_rgb = mix(base_rgb, base_rgb * d_col * 2.0, dw);
+                base_rgb += detail * weight;
+                glow = select(0.0, texel.a * weight, mode == DETAIL_ADD_SELF_ILLUM);
             }
         }
         let paint = base_rgb * tint;
@@ -262,7 +266,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
             let env_mask = max(select(b.r, metal, m.env_params.z > 0.5), m.env_params.y);
             env_spec = spec_tint * (m.env_params.x * env_mask * max(fresnel.b, metal));
         }
-        self_illum = saturate(max(a.a, m.floors.y));
+        self_illum = saturate(max(a.a, m.floors.y) + glow);
         emission = select(paint, paint * m.emission.rgb, any(m.emission.rgb > vec3f(0.0)));
         tint *= 1.0 - metal;
     } else if m.flags.x == 2u {

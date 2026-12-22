@@ -145,7 +145,6 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
     use gemdota2_engine::api::{Duration, TerrainGrid};
     use gemdota2_feed::Match;
     use gemdota2_testkit::Server;
-    use std::collections::BTreeSet;
 
     let native = super::deterministic_capture::native_harness();
     let fx = super::deterministic_capture::fixture(native);
@@ -156,7 +155,6 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
         .expect("mount cached pack");
 
     let mut stage = EffectStage::default();
-    let mut textures = BTreeSet::new();
     {
         let app = client.session().app();
         let pack = app.pack().expect("pack mounted");
@@ -167,7 +165,7 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
             assets,
             desc,
             gemdota2_client::effects::EffectHydrationScope::default(),
-            &mut textures,
+            &mut gemdota2_client::hydrate::Hydrated::default(),
         );
     }
 

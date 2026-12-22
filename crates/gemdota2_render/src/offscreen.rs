@@ -6,7 +6,7 @@ use crate::{
     device::RenderDevice,
     gpu::*,
     overlay::Paint,
-    particles::{OffscreenParticlePool, OffscreenParticleTarget, ParticlePipelines},
+    particles::{ParticlePipelines, SpritePool, SpriteScene, WHOLE},
     pipeline::{self, SurfacePass},
     resident::Resident,
     state::State,
@@ -149,7 +149,7 @@ pub(crate) struct Offscreen {
     scratch_blit_bind: BindGroup,
     portrait_out_2d: TextureView,
     particle_frames: Vec<Buffer>,
-    particle_pools: Vec<OffscreenParticlePool>,
+    particle_pools: Vec<SpritePool>,
     particle_out_2d: TextureView,
     visible_scratch: Vec<[u32; 2]>,
     draws_scratch: Vec<(usize, u32, u32)>,
@@ -451,7 +451,7 @@ impl Offscreen {
             portrait_out_2d,
             particle_frames,
             particle_pools: (0..MAX_PARTICLE_SCENES)
-                .map(|_| OffscreenParticlePool::default())
+                .map(|_| SpritePool::default())
                 .collect(),
             particle_out_2d,
             visible_scratch: Vec::with_capacity(MAX_PORTRAIT_VISIBLE_PER_PANEL),
@@ -1004,13 +1004,14 @@ impl Offscreen {
             let pool = &mut self.particle_pools[scene_idx];
             if let Some(batch) = batches.get(scene_idx) {
                 let remaining = ctx.max_additional_bytes.saturating_sub(added_pool_bytes);
-                match ctx.pipelines.prepare_offscreen_pooled(
+                match ctx.pipelines.prepare_offscreen(
                     pool,
-                    OffscreenParticleTarget {
+                    &SpriteScene {
                         device: ctx.device,
                         queue: ctx.queue,
                         frame: &self.particle_frames[scene_idx],
                         fog: ctx.fog_view,
+                        depth: None,
                         resident: ctx.resident,
                     },
                     &batch.rows,
@@ -1030,9 +1031,8 @@ impl Offscreen {
             } else {
                 pool.clear_active();
             }
-            if pool.dispatch(ctx.pipelines, encoder) {
-                dispatches += 1;
-            }
+            let moved = pool.dispatch(ctx.pipelines, ctx.queue, encoder, WHOLE, None);
+            dispatches += u32::from(moved) + u32::from(pool.gauge(ctx.pipelines, encoder));
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-particle-scene"),
@@ -1103,7 +1103,7 @@ impl Offscreen {
     pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
         self.particle_pools
             .iter()
-            .map(OffscreenParticlePool::max_storage_binding_bytes)
+            .map(SpritePool::max_storage_binding_bytes)
             .fold(self.portrait_visible.size(), u64::max)
     }
 }

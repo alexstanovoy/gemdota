@@ -1,23 +1,27 @@
 //! GPU rendering of birth-ordered particle-lane records. The caller owns
 //! emission, authored forces and CP history. Only approved rows reach the GPU.
 use crate::{
-    Blend, Epoch, Error, GameTime, PageId, ParticleRow, Renderer,
+    Blend, Epoch, Error, GameTime, PageId, ParticleRow, PointLightDraw, Renderer,
     device::{Limits, RenderDevice},
     gpu::*,
     pipeline, texture,
 };
-pub use gemdota2_draw::{SpriteDraw, SpriteOrientation};
+pub use gemdota2_draw::{
+    SheetPlayback, SheetRate, SpriteClock, SpriteDraw, SpriteLook, SpriteOrientation, SpriteShape,
+    TextureMix,
+};
 pub use gemdota2_particles::{
     Action as ParticleAction, ControlPoints as ParticleControlPoints, EffectId as ParticleEffectId,
     GameTime as ParticleGameTime, Start as ParticleStart,
-    bridge::SystemDefinition as ParticleSystemDefinition, gpu::Particle,
+    bridge::{AssetId as ParticleAssetId, SystemDefinition as ParticleSystemDefinition},
+    gpu::Particle,
 };
 use gemdota2_particles::{
-    EffectId,
+    EffectId, ModelParts, Playing, Primitive, Sample, Vec3,
     gpu::compute::{Evaluator, Launch},
 };
 use std::sync::Arc;
-use wgpu::{BufferUsages as U, util::DeviceExt};
+use wgpu::BufferUsages as U;
 
 const _: () = {
     assert!(size_of::<GpuParticle>() == size_of::<Particle>());
@@ -37,6 +41,8 @@ const _: () = {
             == std::mem::offset_of!(GpuParticle, normal_alpha2) + 12
     );
     assert!(std::mem::offset_of!(Particle, rotation) == std::mem::offset_of!(GpuParticle, angles));
+    assert!(LAST_TEXTURE_CHANNELS == gemdota2_draw::LAST_TEXTURE_CHANNELS as u32);
+    assert!(LAST_LAYER_BLEND == gemdota2_draw::LAST_LAYER_BLEND as u32);
 };
 
 /// One authorized and gated renderer run. The count must agree with
@@ -56,25 +62,53 @@ pub struct LiveParticles<'a> {
     pub sprites: &'a [LiveSprite],
 }
 
-/// Pre-resolved sprite texture page, blend mode, orientation, sheet UV, and literal scale overrides.
+/// How one renderer of an effect's tree draws, with its pages resolved.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveSystemSprite {
-    pub page: PageId,
-    pub blend: Blend,
-    pub orientation: SpriteOrientation,
-    pub uv: [f32; 4],
-    pub overbright: f32,
-    pub radius_scale: f32,
-    pub alpha_scale: f32,
-    pub ignore_fow: bool,
+    /// The system's place in the tree's preorder.
+    pub system: u32,
+    /// The renderer's place in its system's declaration.
+    pub renderer: u32,
+    /// The count, the clock and the point its visibility is measured at are the engine's to fill
+    /// in.
+    pub draw: SpriteDraw,
 }
 
 /// Host description of one active live GPU particle effect synchronized each frame.
 pub struct LiveEffectInput<'a> {
     pub start: ParticleStart,
     pub definition: Arc<ParticleSystemDefinition>,
+    /// Its points at `start`, when they have moved since.
+    pub launch: Option<&'a ParticleControlPoints>,
     pub points: &'a ParticleControlPoints,
-    pub sprites: &'a [Option<LiveSystemSprite>],
+    /// In order of system, then renderer.
+    pub sprites: &'a [LiveSystemSprite],
+}
+
+/// Identifies one particle of one effect over its life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ParticleKey {
+    pub effect: ParticleEffectId,
+    pub system: u32,
+    pub renderer: u32,
+    pub birth: u64,
+}
+
+/// A model a particle draws at the dispatched instant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveModel {
+    pub key: ParticleKey,
+    /// The model's slot in its tree's asset table.
+    pub asset: ParticleAssetId,
+    pub skin: u32,
+    pub parts: ModelParts<u32>,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: f32,
+    /// Linear colour and opacity.
+    pub tint: [f32; 4],
+    /// None for a model that stands still.
+    pub playing: Option<Playing>,
 }
 
 /// Outcome of one `LiveParticleEngine::dispatch` frame, isolating per-effect failures cleanly.
@@ -94,9 +128,29 @@ pub struct LiveParticleEngine {
     evaluator: Option<Evaluator>,
     last_time: Option<i64>,
     sprites: Vec<LiveSprite>,
+    models: Vec<LiveModel>,
+    lights: Vec<PointLightDraw>,
 }
 
 impl LiveParticleEngine {
+    /// What the last dispatch's particles are drawn as, in drawing order.
+    #[must_use]
+    pub fn sprites(&self) -> &[LiveSprite] {
+        &self.sprites
+    }
+
+    /// The models the last dispatch's particles draw, in key order.
+    #[must_use]
+    pub fn models(&self) -> &[LiveModel] {
+        &self.models
+    }
+
+    /// The lights the last dispatch's particles cast.
+    #[must_use]
+    pub fn lights(&self) -> &[PointLightDraw] {
+        &self.lights
+    }
+
     #[must_use]
     pub fn storage_bytes(&self) -> u64 {
         self.evaluator.as_ref().map_or(0, Evaluator::storage_bytes)
@@ -115,7 +169,13 @@ impl LiveParticleEngine {
             eval.clear();
         }
         self.last_time = None;
+        self.clear_draws();
+    }
+
+    fn clear_draws(&mut self) {
         self.sprites.clear();
+        self.models.clear();
+        self.lights.clear();
     }
 
     /// Synchronize active effects, dispatch GPU particle evaluation at `time` within `max_bytes`,
@@ -128,7 +188,7 @@ impl LiveParticleEngine {
         actions: &[(ParticleEffectId, ParticleAction)],
         max_bytes: u64,
     ) -> Result<LiveDispatchOutcome, Error> {
-        self.sprites.clear();
+        self.clear_draws();
         let mut outcome = LiveDispatchOutcome::default();
         if effects.is_empty() {
             if let Some(eval) = &mut self.evaluator
@@ -180,7 +240,7 @@ impl LiveParticleEngine {
                         Launch {
                             definition: Arc::clone(&item.definition),
                             start: item.start,
-                            points: item.points,
+                            points: item.launch.unwrap_or(item.points),
                         },
                         max_bytes,
                     )
@@ -274,36 +334,59 @@ impl LiveParticleEngine {
         }
         self.last_time = Some(now);
 
-        for span in eval.spans() {
-            if !span.drawable || span.count == 0 {
+        for run in eval.runs() {
+            let span = eval.spans()[run.span];
+            let Some(item) = effects.iter().find(|e| e.start.id == span.effect) else {
                 continue;
-            }
+            };
+            let key = (span.system, run.renderer as u32);
+            let Ok(at) = item
+                .sprites
+                .binary_search_by_key(&key, |s| (s.system, s.renderer))
+            else {
+                continue;
+            };
             if self.sprites.len() >= gemdota2_draw::MAX_PARTICLE_DRAWS {
                 outcome.dropped_spans = outcome.dropped_spans.saturating_add(1);
                 continue;
             }
-            let Some(item) = effects.iter().find(|e| e.start.id == span.effect) else {
-                continue;
+            let mut draw = item.sprites[at].draw;
+            draw.count = span.count;
+            draw.alpha_scale *= run.strength;
+            draw.clock = SpriteClock {
+                age: run.age,
+                step: run.step,
             };
-            let Some(Some(sprite)) = item.sprites.get(span.system as usize) else {
-                continue;
-            };
+            if let (Some(proxy), Some(at)) = (&mut draw.look.visibility, run.sighted_at) {
+                proxy.center = at.to_array();
+            }
             self.sprites.push(LiveSprite {
                 effect: span.effect,
                 system: span.system,
-                draw: SpriteDraw {
-                    page: sprite.page,
-                    count: span.count,
-                    blend: sprite.blend,
-                    orientation: sprite.orientation,
-                    uv: sprite.uv,
-                    overbright: sprite.overbright,
-                    radius_scale: sprite.radius_scale,
-                    alpha_scale: sprite.alpha_scale,
-                    ignore_fow: sprite.ignore_fow,
-                },
+                draw,
             });
         }
+        let (models, lights) = (&mut self.models, &mut self.lights);
+        eval.render_objects(|effect, system, batch| {
+            for sample in batch.samples() {
+                match sample.primitive {
+                    Primitive::Light { start_falloff } => {
+                        lights.extend(light_of(&sample, start_falloff, lights.len()));
+                    }
+                    Primitive::Model { .. } => models.extend(model_of(
+                        &sample,
+                        ParticleKey {
+                            effect,
+                            system,
+                            renderer: batch.ordinal as u32,
+                            birth: sample.birth,
+                        },
+                    )),
+                    _ => {}
+                }
+            }
+        });
+        self.models.sort_unstable_by_key(|model| model.key);
         for id in eval.finished_effects() {
             eval.retire(id);
             if !outcome.finished.contains(&id) {
@@ -326,77 +409,416 @@ impl LiveParticleEngine {
     }
 }
 
-fn sprite_style(draw: &SpriteDraw, first: u32, seq_count: u32) -> GpuSpriteStyle {
-    GpuSpriteStyle {
-        rect: draw.uv,
-        scales: [draw.overbright, draw.radius_scale, draw.alpha_scale, 0.0],
-        flags: [
-            draw.orientation as u32,
-            u32::from(draw.blend == Blend::Additive) | (u32::from(draw.ignore_fow) << 1),
-            first,
-            draw.count,
-        ],
-        sheet: [seq_count, u32::from(draw.uv[0] > draw.uv[2]), 0, 0],
+/// First identity of the lights particles cast, above any a map places.
+const PARTICLE_LIGHT_BASE: u32 = 1 << 31;
+
+/// A stock particle colour, which is authored in gamma space, as linear light.
+fn linear(color: Vec3) -> [f32; 3] {
+    color.to_array().map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            libm::powf((v + 0.055) / 1.055, 2.4)
+        }
+    })
+}
+
+fn light_of(sample: &Sample, start_falloff: f32, index: usize) -> Option<PointLightDraw> {
+    let color = linear(sample.color).map(|v| v * sample.alpha);
+    let lit = sample.radius > 0.0
+        && sample.radius.is_finite()
+        && sample.position.is_finite()
+        && color.iter().all(|v| v.is_finite())
+        && color.iter().any(|v| *v > 0.0);
+    lit.then(|| PointLightDraw {
+        id: PARTICLE_LIGHT_BASE + index as u32,
+        origin: sample.position.to_array(),
+        color,
+        radius: sample.radius,
+        start_falloff: start_falloff.clamp(0.0, 1.0),
+    })
+}
+
+fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
+    let Primitive::Model {
+        asset,
+        skin,
+        parts,
+        offset,
+        scale,
+        rotation,
+        playing,
+        ..
+    } = sample.primitive
+    else {
+        return None;
+    };
+    // An instance has one scale. The few models stretched along an axis take the mean.
+    let scale = (scale.x + scale.y + scale.z) / 3.0;
+    let position = sample.position + rotation * (offset * scale);
+    let [r, g, b] = linear(sample.color);
+    let shown = scale > 0.0
+        && scale.is_finite()
+        && position.is_finite()
+        && rotation.is_finite()
+        && sample.alpha > 0.0;
+    shown.then(|| LiveModel {
+        key,
+        asset,
+        skin,
+        parts,
+        position: position.to_array(),
+        rotation: rotation.to_array(),
+        scale,
+        tint: [r, g, b, sample.alpha.clamp(0.0, 1.0)],
+        playing,
+    })
+}
+
+/// The end of a `Q0.16` bracket.
+pub(crate) const WHOLE: u32 = 65536;
+
+/// Vertices an instance draws, and the instances a span of `count` rows draws.
+fn sprite_calls(draw: &SpriteDraw) -> (u32, u32) {
+    match draw.look.shape {
+        SpriteShape::Card | SpriteShape::Trail(_) => (6, draw.count),
+        SpriteShape::Rope(rope) => (
+            6 * u32::from(rope.pieces),
+            if rope.closed {
+                draw.count
+            } else {
+                draw.count - 1
+            },
+        ),
     }
 }
 
-struct PooledSpriteSlot {
-    style: wgpu::Buffer,
-    last_style: GpuSpriteStyle,
-    cached_page: Option<(PageId, u32, wgpu::BindGroup)>,
+fn feeds_bloom(draw: &SpriteDraw) -> bool {
+    draw.look.bloom_only && draw.blend != Blend::Mod2x
 }
 
-/// Reusable per-panel GPU buffers and bind groups for offscreen `<DOTAParticleScenePanel>` passes,
-/// avoiding per-frame buffer and bind-group allocations while strictly clamping to `storage_cap()`.
-#[derive(Default)]
-pub(crate) struct OffscreenParticlePool {
+/// Inverse scale and centred offset of a texture, as the shader applies them to a card.
+fn texture_transform(mix: TextureMix) -> [f32; 4] {
+    let inverse = |v: f32| if v == 0.0 { 1.0 } else { v.recip() };
+    let centred = |v: f32| (v + 0.5).rem_euclid(1.0);
+    [
+        inverse(mix.scale[0]),
+        inverse(mix.scale[1]),
+        centred(mix.offset[0]),
+        centred(mix.offset[1]),
+    ]
+}
+
+/// `sequences` are those of the base texture's sheet and of its layer's. `has_depth` when the
+/// scene's own depth is there to look for the draw's proxy in.
+fn sprite_style(
+    draw: &SpriteDraw,
+    first: u32,
+    sequences: [u32; 2],
+    has_depth: bool,
+) -> GpuSpriteStyle {
+    let look = &draw.look;
+    let mut switches = 0;
+    let mut set = |on: bool, bit: u32| switches |= if on { bit } else { 0 };
+    set(draw.ignore_fow, SPRITE_IGNORE_FOW);
+    set(draw.blend == Blend::Mod2x, SPRITE_MOD2X);
+    set(look.saturate, SPRITE_SATURATE);
+    set(look.gamma_colors, SPRITE_GAMMA);
+    set(look.ignore_depth, SPRITE_IGNORE_DEPTH);
+    set(look.playback.blend_frames, SPRITE_BLEND_FRAMES);
+    set(look.size_limits.is_some(), SPRITE_LIMITS);
+    set(look.layer.is_some(), SPRITE_LAYER);
+    let rate = match look.playback.rate {
+        SheetRate::Sequences(rate) => rate,
+        SheetRate::Frames(rate) => {
+            set(true, SPRITE_FRAMES_A_SECOND);
+            rate
+        }
+    };
+    let (mut line, mut ends, mut tail) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+    let shape = match look.shape {
+        SpriteShape::Card => 0,
+        SpriteShape::Trail(trail) => {
+            set(trail.per_step, SPRITE_PER_STEP);
+            line = [trail.least, trail.most, trail.length_scale, trail.fade_in];
+            ends = [
+                trail.radius_to_length,
+                trail.forward_shift,
+                trail.head_radius,
+                trail.tail_radius,
+            ];
+            let [r, g, b] = trail.tail_color;
+            tail = [r, g, b, trail.tail_alpha];
+            SHAPE_TRAIL << 8
+        }
+        SpriteShape::Rope(rope) => {
+            set(rope.closed, SPRITE_CLOSED);
+            line[0] = rope.texture_length.recip();
+            line[1] = rope.texture_offset + rope.texture_scroll * draw.clock.age;
+            (SHAPE_ROPE << 8) | (u32::from(rope.pieces) << 16)
+        }
+    };
+    let layer = look.layer.map_or(0, |layer| {
+        (u32::from(layer.mix.channels) << 8) | (u32::from(layer.blend) << 16)
+    });
+    let [r, g, b] = look.color_scale;
+    let mut sight = [[0.0; 4]; 3];
+    // Nothing stands before a proxy in a scene of particles alone.
+    let mut unseen = [1.0; 2];
+    if let Some(proxy) = &look.visibility {
+        let [x, y, z] = proxy.center;
+        let radius = if has_depth { proxy.radius } else { 0.0 };
+        sight = [
+            [x, y, z, radius],
+            [proxy.share[0], proxy.share[1], proxy.bias, 0.0],
+            [proxy.alpha[0], proxy.size[0], proxy.alpha[1], proxy.size[1]],
+        ];
+        if !has_depth {
+            unseen = proxy.scales(1.0);
+        }
+    }
+    GpuSpriteStyle {
+        rect: draw.uv,
+        scales: [
+            draw.overbright,
+            draw.radius_scale * unseen[1],
+            draw.alpha_scale * unseen[0],
+            1.0 + look.add_self,
+        ],
+        tint: [r, g, b, draw.blend.coverage()],
+        flags: [draw.orientation as u32 | shape, switches, first, draw.count],
+        sheet: [
+            sequences[0],
+            u32::from(draw.uv[0] > draw.uv[2]),
+            u32::from(look.base.channels) | layer,
+            sequences[1],
+        ],
+        limits: look.size_limits.unwrap_or_default(),
+        clock: [draw.clock.age, draw.clock.step, rate, look.depth_bias],
+        base_uv: texture_transform(look.base),
+        layer_uv: texture_transform(look.layer.map_or(look.base, |layer| layer.mix)),
+        line,
+        ends,
+        tail,
+        proxy: sight[0],
+        sight_range: sight[1],
+        sight_scales: sight[2],
+    }
+}
+
+struct RowBuffers {
     capacity: u32,
-    input: Option<wgpu::Buffer>,
-    sampled: Option<wgpu::Buffer>,
-    motion_bind: Option<wgpu::BindGroup>,
-    draw_bind: Option<wgpu::BindGroup>,
-    slots: Vec<PooledSpriteSlot>,
-    active_draws: Vec<SpriteDraw>,
-    active_count: u32,
+    rows: wgpu::Buffer,
+    sampled: wgpu::Buffer,
+    motion: wgpu::Buffer,
+    motion_bind: wgpu::BindGroup,
+    views: ViewBinds,
 }
 
-impl OffscreenParticlePool {
+/// What reads the scene the rows are drawn into.
+struct ViewBinds {
+    gauge: wgpu::BindGroup,
+    draw: wgpu::BindGroup,
+    depth: Option<wgpu::TextureView>,
+}
+
+struct SpriteSlot {
+    style: wgpu::Buffer,
+    gauge_bind: wgpu::BindGroup,
+    written: Option<GpuSpriteStyle>,
+    /// The two pages, and the sequences of their sheets, the bind group was made for.
+    bound: Option<([PageId; 2], [u32; 2], wgpu::BindGroup)>,
+}
+
+/// What a pool's draws read besides its own rows.
+pub(crate) struct SpriteScene<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub frame: &'a wgpu::Buffer,
+    pub fog: &'a wgpu::TextureView,
+    /// None for a scene of particles alone.
+    pub depth: Option<&'a wgpu::TextureView>,
+    pub resident: &'a crate::resident::Resident,
+}
+
+/// Particle rows on the GPU with a style a draw. Buffers only grow, so a steady scene writes no
+/// more than what changed and allocates nothing.
+#[derive(Default)]
+pub(crate) struct SpritePool {
+    buffers: Option<RowBuffers>,
+    slots: Vec<SpriteSlot>,
+    draws: Vec<SpriteDraw>,
+    count: u32,
+}
+
+impl SpritePool {
+    const ROW_BYTES: u64 = (size_of::<Particle>() + size_of::<GpuSprite>()) as u64;
+
+    fn bytes_of(capacity: u32, slots: usize) -> u64 {
+        if capacity == 0 {
+            return 0;
+        }
+        u64::from(capacity) * Self::ROW_BYTES
+            + size_of::<GpuMotion>() as u64
+            + (slots * size_of::<GpuSpriteStyle>()) as u64
+    }
+
+    fn capacity(&self) -> u32 {
+        self.buffers.as_ref().map_or(0, |b| b.capacity)
+    }
+
     pub(crate) fn storage_bytes(&self) -> u64 {
-        let input_bytes = self.input.as_ref().map_or(0, wgpu::Buffer::size);
-        let sampled_bytes = self.sampled.as_ref().map_or(0, wgpu::Buffer::size);
-        let slot_bytes = (self.slots.len() * size_of::<GpuSpriteStyle>()) as u64;
-        input_bytes + sampled_bytes + slot_bytes
+        Self::bytes_of(self.capacity(), self.slots.len())
     }
 
     pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
-        let input_bytes = self.input.as_ref().map_or(0, wgpu::Buffer::size);
-        let sampled_bytes = self.sampled.as_ref().map_or(0, wgpu::Buffer::size);
-        input_bytes.max(sampled_bytes)
+        u64::from(self.capacity()) * size_of::<Particle>().max(size_of::<GpuSprite>()) as u64
     }
 
     pub(crate) fn clear_active(&mut self) {
-        self.active_draws.clear();
-        self.active_count = 0;
+        self.draws.clear();
+        self.count = 0;
     }
 
+    /// The drawn rows and their sampled positions.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn readback(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u64)> {
+        let buffers = self.buffers.as_ref()?;
+        Some((&buffers.rows, &buffers.sampled, u64::from(self.count)))
+    }
+
+    /// Takes `draws` over `count` rows, within `max_additional_bytes` of new storage. Rows are
+    /// written by the caller. Returns the bytes uploaded and allocated.
+    fn stage(
+        &mut self,
+        pipelines: &ParticlePipelines,
+        scene: &SpriteScene<'_>,
+        draws: &[SpriteDraw],
+        count: u32,
+        max_additional_bytes: u64,
+    ) -> Result<(u64, u64), Error> {
+        self.clear_active();
+        let limits = Limits::portable();
+        let largest = [
+            limits.storage_cap() / size_of::<Particle>() as u64,
+            limits.storage_cap() / size_of::<GpuSprite>() as u64,
+            u64::from(limits.max_workgroups_per_dim()) * 64,
+            u64::from(u32::MAX),
+        ]
+        .into_iter()
+        .min()
+        .unwrap_or(0) as u32;
+        if count > largest {
+            return Err(Error::Limit("GPU particle storage"));
+        }
+        let capacity = if count > self.capacity() {
+            count.next_power_of_two().max(64).min(largest)
+        } else {
+            self.capacity()
+        };
+        let before = self.storage_bytes();
+        let after = Self::bytes_of(capacity, self.slots.len().max(draws.len()));
+        if after.saturating_sub(before) > max_additional_bytes {
+            return Err(Error::Limit("GPU particle storage"));
+        }
+        if capacity != self.capacity() {
+            self.buffers = Some(RowBuffers::new(pipelines, scene, capacity));
+        }
+        while self.slots.len() < draws.len() {
+            self.slots.push(SpriteSlot::new(pipelines, scene.device));
+        }
+        let mut uploaded = 0;
+        let mut first = 0;
+        for (draw, slot) in draws.iter().zip(&mut self.slots) {
+            uploaded += slot.bind(pipelines, scene, draw, first);
+            first += draw.count;
+        }
+        self.draws.extend_from_slice(draws);
+        self.count = count;
+        Ok((uploaded, after.saturating_sub(before)))
+    }
+
+    fn sees(&self, depth: &wgpu::TextureView) -> bool {
+        let buffers = self.buffers.as_ref();
+        buffers.is_none_or(|buffers| buffers.views.depth.as_ref() == Some(depth))
+    }
+
+    /// Reads another depth from now on.
+    fn look_at(&mut self, pipelines: &ParticlePipelines, scene: &SpriteScene<'_>) {
+        if let Some(buffers) = &mut self.buffers {
+            buffers.views = ViewBinds::new(pipelines, scene, &buffers.rows, &buffers.sampled);
+        }
+    }
+
+    fn write_rows(&self, queue: &wgpu::Queue, rows: &[Particle]) -> u64 {
+        let Some(buffers) = &self.buffers else {
+            return 0;
+        };
+        let bytes = bytemuck::cast_slice(rows);
+        queue.write_buffer(&buffers.rows, 0, bytes);
+        bytes.len() as u64
+    }
+
+    /// Samples the rows at the Q0.16 `fraction` of their last step.
     pub(crate) fn dispatch(
+        &self,
+        pipelines: &ParticlePipelines,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        fraction: u32,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) -> bool {
+        let Some(buffers) = self.buffers.as_ref().filter(|_| self.count > 0) else {
+            return false;
+        };
+        queue.write_buffer(
+            &buffers.motion,
+            0,
+            bytemuck::bytes_of(&GpuMotion {
+                fraction: [fraction; 4],
+            }),
+        );
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("particle motion"),
+            timestamp_writes,
+        });
+        pass.set_pipeline(&pipelines.motion);
+        pass.set_bind_group(0, &buffers.motion_bind, &[]);
+        pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
+        true
+    }
+
+    /// Works out what the vertices of a draw share, from the sampled rows and the finished depth.
+    pub(crate) fn gauge(
         &self,
         pipelines: &ParticlePipelines,
         encoder: &mut wgpu::CommandEncoder,
     ) -> bool {
-        let Some(motion_bind) = &self.motion_bind else {
+        let shares = |draw: &SpriteDraw| {
+            draw.look.visibility.is_some() || matches!(draw.look.shape, SpriteShape::Rope(_))
+        };
+        let Some(buffers) = &self.buffers else {
             return false;
         };
-        if self.active_count == 0 {
+        if !self.draws.iter().any(shares) {
             return false;
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("offscreen particle motion"),
+            label: Some("particle gauge"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&pipelines.motion);
-        pass.set_bind_group(0, motion_bind, &[]);
-        pass.dispatch_workgroups(self.active_count.div_ceil(64), 1, 1);
+        pass.set_pipeline(&pipelines.gauge);
+        pass.set_bind_group(0, &buffers.views.gauge, &[]);
+        for (_, slot) in self
+            .draws
+            .iter()
+            .zip(&self.slots)
+            .filter(|(d, _)| shares(d))
+        {
+            pass.set_bind_group(1, &slot.gauge_bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
         true
     }
 
@@ -405,31 +827,176 @@ impl OffscreenParticlePool {
         pipelines: &ParticlePipelines,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> u32 {
-        let Some(draw_bind) = &self.draw_bind else {
+        self.draw_with(pass, |draw| match draw.blend {
+            _ if draw.look.bloom_only => None,
+            Blend::Mod2x => Some(&pipelines.mod2x),
+            _ => Some(&pipelines.premultiplied),
+        })
+    }
+
+    /// Draws what only feeds the bloom. One that scales what is behind it finds nothing there.
+    fn feed_bloom(&self, pipeline: &wgpu::RenderPipeline, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+        self.draw_with(pass, |draw| feeds_bloom(draw).then_some(pipeline))
+    }
+
+    /// Draws each span that `pipeline` has one for.
+    fn draw_with<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: impl Fn(&SpriteDraw) -> Option<&'a wgpu::RenderPipeline>,
+    ) -> u32 {
+        let Some(buffers) = &self.buffers else {
             return 0;
         };
-        if self.active_draws.is_empty() {
-            return 0;
-        }
-        pass.set_bind_group(0, draw_bind, &[]);
-        let mut first = 0u32;
-        let mut calls = 0u32;
-        for (draw, slot) in self.active_draws.iter().zip(&self.slots) {
-            let Some((_, _, bind)) = &slot.cached_page else {
-                first += draw.count;
-                continue;
-            };
-            pass.set_pipeline(if draw.blend == Blend::Alpha {
-                &pipelines.alpha
-            } else {
-                &pipelines.additive
-            });
-            pass.set_bind_group(1, bind, &[]);
-            pass.draw(0..6, first..first + draw.count);
+        pass.set_bind_group(0, &buffers.views.draw, &[]);
+        let mut first = 0;
+        let mut calls = 0;
+        for (draw, slot) in self.draws.iter().zip(&self.slots) {
+            let (vertices, instances) = sprite_calls(draw);
+            if let Some((_, _, bind)) = &slot.bound
+                && instances > 0
+                && let Some(pipeline) = pipeline(draw)
+            {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(1, bind, &[]);
+                pass.draw(0..vertices, first..first + instances);
+                calls += 1;
+            }
             first += draw.count;
-            calls += 1;
         }
         calls
+    }
+}
+
+impl RowBuffers {
+    fn new(pipelines: &ParticlePipelines, scene: &SpriteScene<'_>, capacity: u32) -> Self {
+        let buffer = |label, bytes: usize, usage| {
+            scene.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let readback = super::renderer::readback();
+        let rows = buffer(
+            "particle rows",
+            capacity as usize * size_of::<Particle>(),
+            U::STORAGE | U::COPY_DST | readback,
+        );
+        let sampled = buffer(
+            "sampled particles",
+            capacity as usize * size_of::<GpuSprite>(),
+            U::STORAGE | readback,
+        );
+        let motion = buffer(
+            "particle motion",
+            size_of::<GpuMotion>(),
+            U::UNIFORM | U::COPY_DST,
+        );
+        let motion_bind = Motion0 {
+            motion_at: &motion,
+            rows: &rows,
+            sampled: &sampled,
+        }
+        .bind(scene.device, &pipelines.motion_layout);
+        let views = ViewBinds::new(pipelines, scene, &rows, &sampled);
+        Self {
+            capacity,
+            rows,
+            sampled,
+            motion,
+            motion_bind,
+            views,
+        }
+    }
+}
+
+impl ViewBinds {
+    fn new(
+        pipelines: &ParticlePipelines,
+        scene: &SpriteScene<'_>,
+        rows: &wgpu::Buffer,
+        sampled: &wgpu::Buffer,
+    ) -> Self {
+        let scene_depth = scene.depth.unwrap_or(&pipelines.no_depth);
+        let gauge = Gauge0 {
+            frame: scene.frame,
+            sampled,
+            scene_depth,
+        };
+        let draw = Sprite0 {
+            frame: scene.frame,
+            rows,
+            sampled,
+            clamp_sampler: &pipelines.clamp_sampler,
+            sight: scene.fog,
+            repeat_sampler: &pipelines.repeat_sampler,
+            scene_depth,
+        };
+        Self {
+            gauge: gauge.bind(scene.device, &pipelines.gauge_layouts[0]),
+            draw: draw.bind(scene.device, &pipelines.scene_layout),
+            depth: scene.depth.cloned(),
+        }
+    }
+}
+
+impl SpriteSlot {
+    fn new(pipelines: &ParticlePipelines, device: &wgpu::Device) -> Self {
+        let style = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprite style"),
+            size: size_of::<GpuSpriteStyle>() as u64,
+            usage: U::UNIFORM | U::STORAGE | U::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            gauge_bind: Gauge1 { style: &style }.bind(device, &pipelines.gauge_layouts[1]),
+            style,
+            written: None,
+            bound: None,
+        }
+    }
+
+    /// Points the slot at `draw`. Returns the bytes uploaded.
+    fn bind(
+        &mut self,
+        pipelines: &ParticlePipelines,
+        scene: &SpriteScene<'_>,
+        draw: &SpriteDraw,
+        first: u32,
+    ) -> u64 {
+        let pages = [draw.page, draw.look.layer.map_or(draw.page, |l| l.page)];
+        let [(sheet, under), (layer_sheet, over)] =
+            pages.map(|page| scene.resident.page_sheet(page));
+        let sequences = [under, over];
+        let style = sprite_style(draw, first, sequences, scene.depth.is_some());
+        let mut uploaded = 0;
+        if self.written != Some(style) {
+            scene
+                .queue
+                .write_buffer(&self.style, 0, bytemuck::bytes_of(&style));
+            self.written = Some(style);
+            uploaded = size_of::<GpuSpriteStyle>() as u64;
+        }
+        let current = self
+            .bound
+            .as_ref()
+            .is_some_and(|(p, n, _)| *p == pages && *n == sequences);
+        if !current {
+            let [image, layer_image] =
+                pages.map(|page| &scene.resident.page_views[page.get() as usize]);
+            let bind = Sprite1 {
+                image,
+                style: &self.style,
+                sheet,
+                layer_image,
+                layer_sheet,
+            }
+            .bind(scene.device, &pipelines.sheet_layout);
+            self.bound = Some((pages, sequences, bind));
+        }
+        uploaded
     }
 }
 
@@ -437,32 +1004,50 @@ impl OffscreenParticlePool {
 pub(crate) struct ParticlePipelines {
     motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::ComputePipeline,
+    gauge_layouts: [wgpu::BindGroupLayout; 2],
+    gauge: wgpu::ComputePipeline,
     scene_layout: wgpu::BindGroupLayout,
     sheet_layout: wgpu::BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
-    alpha: wgpu::RenderPipeline,
-    additive: wgpu::RenderPipeline,
+    repeat_sampler: wgpu::Sampler,
+    /// Bound, and never read, where a scene has no depth to give.
+    no_depth: wgpu::TextureView,
+    /// Every blend whose shader output already carries its alpha.
+    premultiplied: wgpu::RenderPipeline,
+    mod2x: wgpu::RenderPipeline,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
     compiles: u64,
 }
 
 impl ParticlePipelines {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let compute = |label, layouts: &[Option<&wgpu::BindGroupLayout>], source, entry_point| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline::layout(device, layouts)),
+                module: &pipeline::shader(device, label, source),
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let motion_layout = Motion0::layout(device);
-        let motion = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("particle motion"),
-            layout: Some(&pipeline::layout(device, &[Some(&motion_layout)])),
-            module: &pipeline::shader(
-                device,
-                "particle motion",
-                include_str!(concat!(env!("OUT_DIR"), "/motion.wgsl")),
-            ),
-            entry_point: Some("motion"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let motion = compute(
+            "particle motion",
+            &[Some(&motion_layout)],
+            include_str!(concat!(env!("OUT_DIR"), "/motion.wgsl")),
+            "motion",
+        );
+        let gauge_layouts = [Gauge0::layout(device), Gauge1::layout(device)];
+        let gauge = compute(
+            "particle gauge",
+            &gauge_layouts.each_ref().map(Some),
+            include_str!(concat!(env!("OUT_DIR"), "/gauge.wgsl")),
+            "gauge",
+        );
         let scene_layout = Sprite0::layout(device);
         let sheet_layout = Sprite1::layout(device);
-        let clamp_sampler = pipeline::sampler(device, false, false);
         let layout = pipeline::layout(device, &[Some(&scene_layout), Some(&sheet_layout)]);
         let module = pipeline::shader(
             device,
@@ -484,7 +1069,11 @@ impl ParticlePipelines {
                     entry_point: Some("paint"),
                     compilation_options: Default::default(),
                     targets: &[
-                        Some(pipeline::color(texture::HDR, blend)),
+                        Some(wgpu::ColorTargetState {
+                            format: texture::HDR,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
                         Some(pipeline::mask(false)),
                         Some(wgpu::ColorTargetState {
                             format: texture::HDR,
@@ -506,201 +1095,116 @@ impl ParticlePipelines {
                 cache: None,
             })
         };
+        let premultiplied = variant(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        // Twice the product of what is drawn and what is behind.
+        let mod2x = variant(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Dst,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
         Self {
             motion_layout,
             motion,
+            gauge_layouts,
+            gauge,
+            clamp_sampler: pipeline::sampler(device, false, false),
+            repeat_sampler: pipeline::sampler(device, true, false),
+            no_depth: texture::texture(
+                device,
+                "no depth",
+                [1, 1],
+                texture::DEPTH,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default()),
             scene_layout,
             sheet_layout,
-            clamp_sampler,
-            alpha: variant(Blend::Alpha),
-            additive: variant(Blend::Additive),
-            compiles: 3,
+            premultiplied,
+            mod2x,
+            module,
+            layout,
+            compiles: 4,
         }
+    }
+
+    /// The pipeline for what only feeds the bloom.
+    pub(crate) fn for_bloom(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bloom-effects"),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module: &self.module,
+                entry_point: Some("billboard"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some("shine"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: texture::HDR,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     pub(crate) fn compiles(&self) -> u64 {
         self.compiles
     }
-}
 
-pub(crate) struct OffscreenParticleTarget<'a> {
-    pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
-    pub frame: &'a wgpu::Buffer,
-    pub fog: &'a wgpu::TextureView,
-    pub resident: &'a crate::resident::Resident,
-}
-
-impl ParticlePipelines {
-    /// Upload offscreen `<DOTAParticleScenePanel>` particle rows into a persistent per-panel
-    /// buffer/bind-group pool, growing only when capacity increases and clamping to `storage_cap()`.
-    pub(crate) fn prepare_offscreen_pooled(
+    /// Stage the rows of an offscreen `<DOTAParticleScenePanel>` in its own pool.
+    pub(crate) fn prepare_offscreen(
         &self,
-        pool: &mut OffscreenParticlePool,
-        target: OffscreenParticleTarget<'_>,
+        pool: &mut SpritePool,
+        scene: &SpriteScene<'_>,
         rows: &[ParticleRow],
         draws: &[SpriteDraw],
         max_additional_bytes: u64,
     ) -> Result<(u64, u64), Error> {
-        let OffscreenParticleTarget {
-            device,
-            queue,
-            frame,
-            fog,
-            resident,
-        } = target;
-        let page_views = &resident.page_views;
-        pool.active_draws.clear();
-        pool.active_count = 0;
+        pool.clear_active();
         if rows.is_empty() || draws.is_empty() {
             return Ok((0, 0));
         }
-        let count = validate_sprite_groups(draws, page_views.len(), Some(rows.len()))?;
-        let limits = Limits::portable();
-        let max_by_input =
-            (limits.storage_cap() / size_of::<Particle>() as u64).min(u64::from(u32::MAX)) as u32;
-        let max_by_output =
-            (limits.storage_cap() / size_of::<GpuSprite>() as u64).min(u64::from(u32::MAX)) as u32;
-        let max_by_workgroups = limits.max_workgroups_per_dim().saturating_mul(64);
-        let max_cap = max_by_input.min(max_by_output).min(max_by_workgroups);
-        if count > max_cap {
-            return Err(Error::Limit("GPU particle storage"));
-        }
+        let pages = scene.resident.page_views.len();
+        let count = validate_sprite_groups(draws, pages, Some(rows.len()))?;
         let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
         validate(&converted)?;
-
-        let old_pool_bytes = pool.storage_bytes();
-        let grow_buffers = count > pool.capacity || pool.input.is_none();
-        let next_cap = if grow_buffers {
-            count.next_power_of_two().max(64).min(max_cap).max(count)
-        } else {
-            pool.capacity
-        };
-        let next_slots = pool.slots.len().max(draws.len());
-        let projected_pool_bytes = u64::from(next_cap)
-            * (size_of::<Particle>() + size_of::<GpuSprite>()) as u64
-            + (next_slots * size_of::<GpuSpriteStyle>()) as u64;
-        let added_bytes = projected_pool_bytes.saturating_sub(old_pool_bytes);
-        if added_bytes > max_additional_bytes {
-            return Err(Error::Limit("GPU particle storage"));
-        }
-
-        if grow_buffers {
-            let new_cap = next_cap;
-            let input_bytes = u64::from(new_cap) * size_of::<Particle>() as u64;
-            let output_bytes = u64::from(new_cap) * size_of::<GpuSprite>() as u64;
-            let input = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("offscreen particle rows"),
-                size: input_bytes,
-                mapped_at_creation: false,
-                usage: U::STORAGE | U::COPY_DST,
-            });
-            let sampled = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("offscreen particle sprites"),
-                size: output_bytes,
-                mapped_at_creation: false,
-                usage: U::STORAGE,
-            });
-            pool.motion_bind = Some(
-                Motion0 {
-                    frame,
-                    rows: &input,
-                    sampled: &sampled,
-                }
-                .bind(device, &self.motion_layout),
-            );
-            pool.draw_bind = Some(
-                Sprite0 {
-                    frame,
-                    rows: &input,
-                    sampled: &sampled,
-                    clamp_sampler: &self.clamp_sampler,
-                    sight: fog,
-                }
-                .bind(device, &self.scene_layout),
-            );
-            pool.input = Some(input);
-            pool.sampled = Some(sampled);
-            pool.capacity = new_cap;
-        }
-        let row_bytes = bytemuck::cast_slice(&converted);
-        queue.write_buffer(
-            pool.input.as_ref().expect("pooled particle input"),
-            0,
-            row_bytes,
-        );
-        let mut uploaded = row_bytes.len() as u64;
-
-        if pool.slots.len() < draws.len() {
-            for _ in pool.slots.len()..draws.len() {
-                let style = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("offscreen sprite style"),
-                    size: size_of::<GpuSpriteStyle>() as u64,
-                    mapped_at_creation: false,
-                    usage: U::UNIFORM | U::COPY_DST,
-                });
-                pool.slots.push(PooledSpriteSlot {
-                    style,
-                    last_style: GpuSpriteStyle {
-                        rect: [f32::NAN; 4],
-                        scales: [f32::NAN; 4],
-                        flags: [u32::MAX; 4],
-                        sheet: [u32::MAX; 4],
-                    },
-                    cached_page: None,
-                });
-            }
-        }
-        let mut first = 0u32;
-        for (draw, slot) in draws.iter().zip(&mut pool.slots) {
-            let (sheet_rects, seq_count) = resident.page_sheet(draw.page);
-            let next_style = sprite_style(draw, first, seq_count);
-            first += draw.count;
-            if slot.last_style != next_style {
-                queue.write_buffer(&slot.style, 0, bytemuck::bytes_of(&next_style));
-                slot.last_style = next_style;
-                uploaded += size_of::<GpuSpriteStyle>() as u64;
-            }
-            let page_matches = slot
-                .cached_page
-                .as_ref()
-                .is_some_and(|(page, count, _)| *page == draw.page && *count == seq_count);
-            if !page_matches {
-                let bind = Sprite1 {
-                    image: &page_views[draw.page.get() as usize],
-                    style: &slot.style,
-                    sheet_rects,
-                }
-                .bind(device, &self.sheet_layout);
-                slot.cached_page = Some((draw.page, seq_count, bind));
-            }
-        }
-        pool.active_draws.extend_from_slice(draws);
-        pool.active_count = count;
-        Ok((
-            uploaded,
-            pool.storage_bytes().saturating_sub(old_pool_bytes),
-        ))
+        let (uploaded, added) = pool.stage(self, scene, draws, count, max_additional_bytes)?;
+        Ok((uploaded + pool.write_rows(scene.queue, &converted), added))
     }
 }
 
 pub(crate) struct Particles {
-    motion_bind: wgpu::BindGroup,
-    draw_bind: wgpu::BindGroup,
-    groups: Vec<(SpriteDraw, u32, wgpu::BindGroup)>,
-    pub input: wgpu::Buffer,
+    pool: SpritePool,
+    /// The rows are evaluated at the presented instant, not over a tick bracket.
     pub live: bool,
-    #[cfg(feature = "snapshot")]
-    pub sampled: wgpu::Buffer,
     pub bytes: u64,
-    count: u32,
     pub dirty: bool,
 }
 
 impl Particles {
     pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
-        let sampled_bytes = u64::from(self.count) * size_of::<GpuSprite>() as u64;
-        self.input.size().max(sampled_bytes)
+        self.pool.max_storage_binding_bytes()
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn readback(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u64)> {
+        self.pool.readback()
     }
 }
 
@@ -738,16 +1242,17 @@ fn validate_sprite_groups(
         return Err(Error::DrawBudget("particle draws"));
     }
     let count = groups.iter().try_fold(0_u32, |count, g| {
+        let scale = |v: f32| v.is_finite() && v >= 0.0;
         if g.count == 0
             || g.blend == Blend::Opaque
             || g.page.get() as usize >= page_count
             || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
-            || !g.overbright.is_finite()
-            || g.overbright < 0.0
-            || !g.radius_scale.is_finite()
-            || g.radius_scale < 0.0
-            || !g.alpha_scale.is_finite()
-            || g.alpha_scale < 0.0
+            || !scale(g.overbright)
+            || !scale(g.radius_scale)
+            || !scale(g.alpha_scale)
+            || !valid_look(&g.look, page_count)
+            || !scale(g.clock.age)
+            || !scale(g.clock.step)
         {
             return Err(Error::Invalid("sprite group"));
         }
@@ -759,6 +1264,58 @@ fn validate_sprite_groups(
         return Err(Error::Invalid("sprite ranges"));
     }
     Ok(count)
+}
+
+fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
+    let finite = |values: &[f32]| values.iter().all(|v| v.is_finite());
+    let mix = |mix: &TextureMix| {
+        mix.channels <= gemdota2_draw::LAST_TEXTURE_CHANNELS
+            && finite(&mix.scale)
+            && finite(&mix.offset)
+    };
+    let shape = match look.shape {
+        SpriteShape::Card => true,
+        SpriteShape::Trail(t) => {
+            finite(&[
+                t.least,
+                t.most,
+                t.length_scale,
+                t.fade_in,
+                t.radius_to_length,
+                t.forward_shift,
+                t.head_radius,
+                t.tail_radius,
+                t.tail_alpha,
+            ]) && finite(&t.tail_color)
+        }
+        SpriteShape::Rope(r) => {
+            (1..=gemdota2_draw::MAX_ROPE_PIECES).contains(&r.pieces)
+                && r.texture_length > 0.0
+                && finite(&[r.texture_length, r.texture_offset, r.texture_scroll])
+        }
+    };
+    let (SheetRate::Sequences(rate) | SheetRate::Frames(rate)) = look.playback.rate;
+    shape
+        && finite(&look.color_scale)
+        && finite(&[look.add_self, look.depth_bias, rate])
+        && look.size_limits.is_none_or(|limits| finite(&limits))
+        && look.visibility.is_none_or(|proxy| {
+            let ranges = [
+                proxy.center.as_slice(),
+                &proxy.share,
+                &proxy.alpha,
+                &proxy.size,
+            ];
+            proxy.radius > 0.0
+                && finite(&[proxy.radius, proxy.bias])
+                && ranges.into_iter().all(finite)
+        })
+        && mix(&look.base)
+        && look.layer.is_none_or(|l| {
+            mix(&l.mix)
+                && l.blend <= gemdota2_draw::LAST_LAYER_BLEND
+                && (l.page.get() as usize) < page_count
+        })
 }
 
 fn validate(rows: &[Particle]) -> Result<(), Error> {
@@ -805,129 +1362,62 @@ impl Renderer {
             return self.clear_particles(epoch);
         }
         validate(rows)?;
-        self.install_particles(groups, Some(rows))
+        self.stage_particles(groups, Some(rows.len()))?;
+        if let Some(particles) = &mut self.particles {
+            particles.pool.write_rows(&self.queue, rows);
+            particles.live = false;
+        }
+        Ok(())
     }
 
-    fn install_particles(
-        &mut self,
-        groups: &[SpriteDraw],
-        rows: Option<&[Particle]>,
-    ) -> Result<(), Error> {
-        let old = self.particles.as_ref().map_or(0, |p| p.bytes);
-        if groups.is_empty() {
-            self.particles = None;
-            self.resident_bytes -= old;
-            return Ok(());
+    /// Points the staged particles at the depth target the next frame is drawn with.
+    pub(crate) fn show_depth_to_particles(&mut self) {
+        let Some(particles) = &mut self.particles else {
+            return;
+        };
+        let depth = &self.view_state.targets.depth;
+        if particles.pool.sees(depth) {
+            return;
         }
-        let count = validate_sprite_groups(
-            groups,
-            self.resident.page_views.len(),
-            rows.map(<[Particle]>::len),
-        )?;
-        let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
-        let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
-        let bytes =
-            input_bytes + output_bytes + size_of::<GpuSpriteStyle>() as u64 * groups.len() as u64;
-        let limits = Limits::portable();
-        if count.div_ceil(64) > limits.max_workgroups_per_dim()
-            || input_bytes > limits.storage_cap()
-            || output_bytes > limits.storage_cap()
-            || self.resident_bytes - old + bytes > self.config.max_bytes
-        {
-            return Err(Error::Limit("GPU particle storage"));
-        }
-        let device = &self.device;
+        let fog = self.state.fog.create_view(&Default::default());
+        let scene = SpriteScene {
+            device: &self.device,
+            queue: &self.queue,
+            frame: &self.buffers.frame,
+            fog: &fog,
+            depth: Some(depth),
+            resident: &self.resident,
+        };
         let pipelines = self.render_device.particle_pipelines();
-        let build_groups = |groups: &[SpriteDraw]| -> Vec<(SpriteDraw, u32, wgpu::BindGroup)> {
-            let mut first = 0u32;
-            groups
-                .iter()
-                .map(|&draw| {
-                    let (sheet_rects, seq_count) = self.resident.page_sheet(draw.page);
-                    let style = sprite_style(&draw, first, seq_count);
-                    first += draw.count;
-                    let bind = Sprite1 {
-                        image: &self.resident.page_views[draw.page.get() as usize],
-                        style: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("sprite style"),
-                            contents: bytemuck::bytes_of(&style),
-                            usage: U::UNIFORM,
-                        }),
-                        sheet_rects,
-                    }
-                    .bind(device, &pipelines.sheet_layout);
-                    (draw, seq_count, bind)
-                })
-                .collect()
-        };
-        if let Some(existing) = &mut self.particles
-            && existing.count == count
-        {
-            if let Some(rows) = rows {
-                self.queue
-                    .write_buffer(&existing.input, 0, bytemuck::cast_slice(rows));
-            }
-            if !existing.groups.iter().map(|&(d, s, _)| (d, s)).eq(groups
-                .iter()
-                .map(|&d| (d, self.resident.page_sheet(d.page).1)))
-            {
-                existing.groups = build_groups(groups);
-            }
-            existing.bytes = bytes;
-            existing.live = rows.is_none();
-            existing.dirty = true;
-            self.resident_bytes = self.resident_bytes - old + bytes;
-            return Ok(());
-        }
-        let usage = U::STORAGE | U::COPY_DST | super::renderer::readback();
-        let input = if let Some(rows) = rows {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("particle lane rows"),
-                contents: bytemuck::cast_slice(rows),
-                usage,
-            })
-        } else {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("drawable particle spans"),
-                size: input_bytes,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let sampled = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("interpolated particles"),
-            size: output_bytes,
-            mapped_at_creation: false,
-            usage: U::STORAGE | super::renderer::readback(),
-        });
-        let motion_bind = Motion0 {
+        particles.pool.look_at(&pipelines, &scene);
+    }
+
+    /// Point the main pass at `groups`. The caller supplies their rows.
+    fn stage_particles(&mut self, groups: &[SpriteDraw], rows: Option<usize>) -> Result<(), Error> {
+        let count = validate_sprite_groups(groups, self.resident.page_views.len(), rows)?;
+        let pipelines = self.render_device.particle_pipelines();
+        let fog = self.state.fog.create_view(&Default::default());
+        let scene = SpriteScene {
+            device: &self.device,
+            queue: &self.queue,
             frame: &self.buffers.frame,
-            rows: &input,
-            sampled: &sampled,
-        }
-        .bind(device, &pipelines.motion_layout);
-        let draw_bind = Sprite0 {
-            frame: &self.buffers.frame,
-            rows: &input,
-            sampled: &sampled,
-            clamp_sampler: &pipelines.clamp_sampler,
-            sight: &self.state.fog.create_view(&Default::default()),
-        }
-        .bind(device, &pipelines.scene_layout);
-        let groups = build_groups(groups);
-        self.particles = Some(Particles {
-            motion_bind,
-            draw_bind,
-            groups,
-            input,
-            count,
-            bytes,
-            live: rows.is_none(),
+            fog: &fog,
+            depth: Some(&self.view_state.targets.depth),
+            resident: &self.resident,
+        };
+        let spare = self.config.max_bytes.saturating_sub(self.resident_bytes);
+        let particles = self.particles.get_or_insert_with(|| Particles {
+            pool: SpritePool::default(),
+            live: false,
+            bytes: 0,
             dirty: true,
-            #[cfg(feature = "snapshot")]
-            sampled,
         });
-        self.resident_bytes = self.resident_bytes - old + bytes;
+        let (_, added) = particles
+            .pool
+            .stage(&pipelines, &scene, groups, count, spare)?;
+        particles.bytes += added;
+        particles.dirty = true;
+        self.resident_bytes += added;
         Ok(())
     }
 
@@ -937,11 +1427,11 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), Error> {
         self.state.check_epoch(frame.epoch)?;
-        if frame.sprites.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
-            return Err(Error::DrawBudget("particle draws"));
+        if frame.sprites.is_empty() {
+            return self.clear_particles(frame.epoch);
         }
-        let mut offsets = [0u32; gemdota2_draw::MAX_PARTICLE_DRAWS];
-        for (dst, sprite) in offsets.iter_mut().zip(frame.sprites) {
+        let mut sources = Vec::with_capacity(frame.sprites.len());
+        for sprite in frame.sprites {
             let span = frame
                 .evaluator
                 .spans()
@@ -949,75 +1439,72 @@ impl Renderer {
                 .find(|span| span.effect == sprite.effect && span.system == sprite.system)
                 .filter(|span| span.drawable && span.count == sprite.draw.count && span.count > 0)
                 .ok_or(Error::Invalid("particle span unavailable or changed"))?;
-            *dst = span.first;
+            sources.push(span.first);
         }
-        let reusable = self.particles.as_ref().is_some_and(|p| {
-            p.groups.iter().map(|&(d, s, _)| (d, s)).eq(frame
-                .sprites
-                .iter()
-                .map(|s| (s.draw, self.resident.page_sheet(s.draw.page).1)))
-        });
-        if !reusable {
-            let groups: Vec<_> = frame.sprites.iter().map(|s| s.draw).collect();
-            self.install_particles(&groups, None)?;
-        }
-        let Some(p) = &mut self.particles else {
+        let groups: Vec<_> = frame.sprites.iter().map(|s| s.draw).collect();
+        self.stage_particles(&groups, None)?;
+        let Some(particles) = &mut self.particles else {
+            return Ok(());
+        };
+        particles.live = true;
+        let Some(buffers) = &particles.pool.buffers else {
             return Ok(());
         };
         let stride = size_of::<Particle>() as u64;
         let mut destination = 0;
-        for (first, sprite) in offsets.iter().zip(frame.sprites) {
+        for (first, sprite) in sources.iter().zip(frame.sprites) {
             let bytes = u64::from(sprite.draw.count) * stride;
             encoder.copy_buffer_to_buffer(
                 frame.evaluator.output(),
                 u64::from(*first) * stride,
-                &p.input,
+                &buffers.rows,
                 destination,
                 bytes,
             );
             destination += bytes;
         }
-        p.dirty = true;
-        p.live = true;
         Ok(())
     }
 }
 
 impl Particles {
+    /// Resamples the rows when they or the frame changed. Live rows are already at the presented
+    /// instant, others are sampled at `fraction` of their bracket.
     pub fn dispatch(
         &mut self,
         pipelines: &ParticlePipelines,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         changed: bool,
+        fraction: u32,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> bool {
         if !self.dirty && !changed {
             return false;
         }
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("particle motion"),
-            timestamp_writes,
-        });
-        pass.set_pipeline(&pipelines.motion);
-        pass.set_bind_group(0, &self.motion_bind, &[]);
-        pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
         self.dirty = false;
-        true
+        let fraction = if self.live { WHOLE } else { fraction };
+        self.pool
+            .dispatch(pipelines, queue, encoder, fraction, timestamp_writes)
+    }
+
+    pub fn gauge(&self, pipelines: &ParticlePipelines, encoder: &mut wgpu::CommandEncoder) -> bool {
+        self.pool.gauge(pipelines, encoder)
     }
 
     pub fn draw(&self, pipelines: &ParticlePipelines, pass: &mut wgpu::RenderPass<'_>) -> u32 {
-        pass.set_bind_group(0, &self.draw_bind, &[]);
-        let mut first = 0;
-        for (group, _, bind) in &self.groups {
-            pass.set_pipeline(if group.blend == Blend::Alpha {
-                &pipelines.alpha
-            } else {
-                &pipelines.additive
-            });
-            pass.set_bind_group(1, bind, &[]);
-            pass.draw(0..6, first..first + group.count);
-            first += group.count;
-        }
-        self.groups.len() as u32
+        self.pool.draw(pipelines, pass)
+    }
+
+    pub fn feeds_bloom(&self) -> bool {
+        self.pool.draws.iter().any(feeds_bloom)
+    }
+
+    pub fn feed_bloom(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> u32 {
+        self.pool.feed_bloom(pipeline, pass)
     }
 }

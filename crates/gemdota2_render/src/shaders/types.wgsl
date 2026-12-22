@@ -170,6 +170,11 @@ fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
     return interpolate_position(slot.start_pos.xyz, slot.end_pos.xyz, alpha);
 }
 
+fn unit(v: vec3f, fallback: vec3f) -> vec3f {
+    let size = length(v);
+    return select(fallback, v / max(size, 1e-6), size > 1e-6);
+}
+
 fn interpolate_position(a:vec3i,b:vec3i,alpha:u32) -> vec3i {
     // The engine uses an arithmetic right shift even on a negative
     // difference. Reverse the bracket for descending axes to floor exactly.
@@ -237,16 +242,70 @@ struct GpuParticle {
     angles: vec4f,
     sequence_lifetime: vec4u,
 }
+// A particle at the instant it is drawn.
 struct GpuSprite {
     center_radius: vec4i,
-    identity: vec4u,
+    // How far it is along its rope, then nothing.
+    along: vec4f,
 }
 
+// One renderer's parameters. Lengths are in world units, times in seconds.
 struct GpuSpriteStyle {
+    // The texture cell of a page without a sheet.
     rect: vec4f,
+    // Overbright, radius, alpha, and the vertex colour's gain.
     scales: vec4f,
+    // Colour scale, and the blend's coverage.
+    tint: vec4f,
+    // Orientation | shape << 8 | rope pieces << 16, SPRITE_ switches, first row, row count.
     flags: vec4u,
+    // Sequences, mirrored, base channels | layer channels << 8 | layer blend << 16, the layer's
+    // sequences.
     sheet: vec4u,
+    // Least radius, fade start, fade end, largest radius, as shares of the view distance.
+    limits: vec4f,
+    // System age, last step, sheet rate, depth bias.
+    clock: vec4f,
+    // Inverse scale and centred offset of the base texture, then of the layer.
+    base_uv: vec4f,
+    layer_uv: vec4f,
+    // Trail: least length, most, scale, fade-in. Rope: 1 / texture length, texture offset.
+    line: vec4f,
+    // Trail: radius to length, forward shift, head radius, tail radius.
+    ends: vec4f,
+    // Trail: colour scale and alpha at the tail.
+    tail: vec4f,
+    // The point whose sight scales the draw, and the radius of the square about it, 0 for none.
+    proxy: vec4f,
+    // The shares in sight the scales run between, and how much further forward the square is. Then
+    // how far between the scales the draw is, which the GPU fills in.
+    sight_range: vec4f,
+    // Alpha and radius at the first share, then at the second.
+    sight_scales: vec4f,
+}
+
+// `GpuSpriteStyle::flags`: the shapes, a card being 0, then the switches.
+const SHAPE_TRAIL = 1u;
+const SHAPE_ROPE = 2u;
+const SPRITE_IGNORE_FOW = 1u;
+const SPRITE_MOD2X = 2u;
+const SPRITE_SATURATE = 4u;
+const SPRITE_GAMMA = 8u;
+const SPRITE_IGNORE_DEPTH = 16u;
+const SPRITE_CLOSED = 32u;
+const SPRITE_PER_STEP = 64u;
+const SPRITE_FRAMES_A_SECOND = 128u;
+const SPRITE_BLEND_FRAMES = 256u;
+const SPRITE_LIMITS = 512u;
+const SPRITE_LAYER = 1024u;
+
+// `GpuSpriteStyle::sheet`: the last of stock's numbers for channel mixes, and for layer blends.
+const LAST_TEXTURE_CHANNELS = 14u;
+const LAST_LAYER_BLEND = 6u;
+
+// The Q0.16 share of the last step at which particle rows are drawn.
+struct GpuMotion {
+    fraction: vec4u,
 }
 
 struct GpuBlurParams {
@@ -299,6 +358,15 @@ fn srgb_to_linear_rgb(c: vec3f) -> vec3f {
         pow(max((s + 0.055) / 1.055, vec3f(1e-6)), vec3f(2.4)),
         s / 12.92,
         s <= vec3f(0.04045),
+    );
+}
+
+fn linear_to_srgb_rgb(c: vec3f) -> vec3f {
+    let l = clamp(c, vec3f(0.0), vec3f(1.0));
+    return select(
+        1.055 * pow(max(l, vec3f(1e-6)), vec3f(1.0 / 2.4)) - 0.055,
+        12.92 * l,
+        l <= vec3f(0.0031308),
     );
 }
 

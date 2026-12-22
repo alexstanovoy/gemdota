@@ -2,6 +2,7 @@
 @group(0) @binding(1) var<storage, read> slots: array<GpuSlot>;
 @group(0) @binding(2) var<storage, read> materials: array<GpuMaterial>;
 @group(0) @binding(3) var repeat_sampler: sampler;
+@group(0) @binding(4) var<storage, read> point_lights: array<GpuPointLight>;
 @group(1) @binding(0) var flow_tex: texture_2d_array<f32>;
 @group(1) @binding(1) var normals: texture_2d_array<f32>;
 @group(1) @binding(2) var noise_tex: texture_2d_array<f32>;
@@ -24,13 +25,20 @@ struct WaterInterpolants {
     @location(0) world: vec3f,
     @location(1) @interpolate(flat) material: u32,
     @location(2) @interpolate(flat) owner: u32,
+    @location(3) normal: vec3f,
 }
 
 @vertex fn water_static_vertex(v: WaterStaticVertex) -> WaterInterpolants {
     let slot = slots[v.instance.x];
     let rotation = slot_rotation(slot, frame.fraction);
     let world = slot_world_pos(slot, frame.fraction, rotation, v.position);
-    return WaterInterpolants(frame.camera * vec4f(world, 1.0), world, v.instance.y, v.instance.x);
+    return WaterInterpolants(
+        frame.camera * vec4f(world, 1.0),
+        world,
+        v.instance.y,
+        v.instance.x,
+        rotate(rotation, decode_oct(v.normal_oct)),
+    );
 }
 
 // Two half-cycles of authored world flow with uniform-control-flow gradients.
@@ -114,5 +122,11 @@ struct WaterPixel {
     let indep = select(1.0, saturate(frame.spec_sky.x), shaded);
     let glint_col = mix(glint_base * frame.sun_exposure.rgb, glint_base, indep);
     let color = clamp(combined + glint_col * glint, vec3f(0.0), vec3f(1.0));
-    return WaterPixel(vec4f(color, 1.0), slots[i.owner].outline, vec4f(0.0));
+    // Dota 2 build 7029 lights the water as a surface of this colour, without its ripples.
+    var local_light = vec3f(0.0);
+    let light_count = min(frame.counts.x, 64u);
+    for (var li = 0u; li < light_count; li++) {
+        local_light += point_light_irradiance(i.world, normalize(i.normal), point_lights[li]);
+    }
+    return WaterPixel(vec4f(color * (1.0 + local_light), 1.0), slots[i.owner].outline, vec4f(0.0));
 }

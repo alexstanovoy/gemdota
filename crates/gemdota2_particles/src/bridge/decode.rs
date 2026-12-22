@@ -2,13 +2,20 @@
 //! Normalization is confined to the cook. Runtime instructions never see KV3.
 
 use super::{Operator, PreEmission, attributes};
-use crate::{CpIndex, Force, Initializer, ScalarInput, SetMethod, Vec3, geometry::Path};
+use crate::{
+    CpIndex, Force, Initializer, ModelAnimation, ModelParts, Pick, RendererExtras, ScalarInput,
+    ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3, VectorInput,
+    VisibilityInputs, geometry::Path,
+};
 use heatel::{
     Error, Resource, Result,
-    kv3::{Document, Value},
+    kv3::{Document, Object, Value},
     particle as source,
 };
 use std::collections::BTreeMap;
+
+/// The texture the stock build starts every texture entry out with.
+const BASE_SPRITE: &str = "materials/particle/base_sprite.vtex";
 
 #[derive(Clone, Debug)]
 pub struct Decoded {
@@ -20,6 +27,9 @@ pub struct Decoded {
     pub(super) operators: BTreeMap<usize, Operator>,
     pub(super) ground_orientations: BTreeMap<usize, (CpIndex, CpIndex)>,
     pub(super) shakes: BTreeMap<usize, crate::ScreenShake>,
+    pub(super) renderer_extras: BTreeMap<usize, RendererExtras>,
+    /// The second sequence number of a particle no function gives one.
+    pub(super) second_sequence: u32,
 }
 
 impl From<source::System> for Decoded {
@@ -33,6 +43,8 @@ impl From<source::System> for Decoded {
             operators: BTreeMap::new(),
             ground_orientations: BTreeMap::new(),
             shakes: BTreeMap::new(),
+            renderer_extras: BTreeMap::new(),
+            second_sequence: 0,
         }
     }
 }
@@ -49,7 +61,11 @@ impl Decoded {
         for key in ["m_PreEmissionOperators", "m_Operators"] {
             normalize_groups(&mut document, key)?;
         }
+        normalize_operators(&mut document);
+        normalize_textures(&mut document);
         let mut decoded = Self::from(source::System::from_document(&document)?);
+        let second_sequence = number(&document.root, "m_nConstantSequenceNumber1");
+        decoded.second_sequence = second_sequence.map_or(0, |number| number.max(0.) as u32);
         let raw = |key: &str| {
             document
                 .root
@@ -78,6 +94,10 @@ impl Decoded {
                     decoded.pre.insert(ordinal, op);
                 } else if name == "C_OP_SetCPOrientationToGroundNormal"
                     && let Some(op) = ground_normal_orientation(item)
+                {
+                    decoded.pre.insert(ordinal, op);
+                } else if name == "C_OP_RemapAverageScalarValuetoCP"
+                    && let Some(op) = average(item)
                 {
                     decoded.pre.insert(ordinal, op);
                 }
@@ -152,6 +172,7 @@ impl Decoded {
             .zip(raw("m_Renderers"))
             .enumerate()
         {
+            decoded.renderer_extras.insert(ordinal, extras(item));
             if let source::Renderer::Unsupported(name) = &stage.class
                 && name == "C_OP_RenderScreenShake"
                 && let Some(frequency) = literal(item, "m_flFrequencyScale", 1.)
@@ -170,6 +191,258 @@ impl Decoded {
         }
         Ok(decoded)
     }
+}
+
+fn extras(item: &Value) -> RendererExtras {
+    let flag = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let scale = |key: &str| literal_vector(item, key).unwrap_or(Vec3::ONE);
+    RendererExtras {
+        closed_loop: flag("m_bClosedLoop"),
+        bloom_only: flag("m_bOnlyRenderInEffectsBloomPass"),
+        head_color: scale("m_vecHeadColorScale"),
+        tail_color: scale("m_vecTailColorScale"),
+        parts: model_parts(item),
+        animation: flag("m_bAnimated").then(|| animation(item)).flatten(),
+        visibility: visibility(item),
+    }
+}
+
+/// The picks as the author names them, see [`ModelParts::settled`].
+fn model_parts(item: &Value) -> ModelParts<Pick> {
+    let pick = |key: &str, absent: source::Field| {
+        let named = item.get(key).and_then(Value::as_i64);
+        named
+            .map_or(Some(absent), source::Field::from_id)
+            .map_or(Pick::Always(0), pick_of)
+    };
+    let choice = pick("m_nSubModelField", source::Field::SCRATCH_FLOAT);
+    let kind = item.get("m_nSubModelFieldType").and_then(Value::as_str);
+    let raw = item.get("m_bUseRawMeshGroup").and_then(Value::as_bool) == Some(true);
+    match kind {
+        Some("SUBMODEL_AS_MESHGROUP_MASK") => ModelParts::Mask(choice),
+        Some("SUBMODEL_AS_MESHGROUP_INDEX") => ModelParts::MeshGroup(choice),
+        None if raw => ModelParts::MeshGroup(choice),
+        _ => ModelParts::Choice {
+            group: pick("m_nBodyGroupField", source::Field::SEQUENCE_NUMBER),
+            choice,
+        },
+    }
+}
+
+/// An attribute the game keeps unused holds 0.
+fn pick_of(field: source::Field) -> Pick {
+    match field {
+        source::Field::SECOND_SEQUENCE_NUMBER => Pick::SecondSequence,
+        _ => attributes::scalar_field(field).map_or(Pick::Always(0), Pick::Scalar),
+    }
+}
+
+/// None when it is not known how fast it plays.
+fn animation(item: &Value) -> Option<ModelAnimation> {
+    let flag = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let field = |key: &str, absent: source::Field| {
+        let named = item.get(key).and_then(Value::as_i64);
+        named.map_or(Some(absent), source::Field::from_id)
+    };
+    let picks = field("m_nAnimationField", source::Field::SECOND_SEQUENCE_NUMBER)?;
+    let scales = field("m_nAnimationScaleField", source::Field::TRAIL_LENGTH)?;
+    let frame_rate = literal_input(
+        item,
+        "m_flAnimationRate",
+        ModelAnimation::AUTHORED_FRAME_RATE,
+    )?;
+    // A frame its particle picks by hand is held.
+    let speed = if flag("m_bManualAnimFrame") {
+        0.
+    } else {
+        frame_rate / ModelAnimation::AUTHORED_FRAME_RATE
+    };
+    Some(ModelAnimation {
+        sequence: pick_of(picks),
+        speed,
+        speed_scale: flag("m_bScaleAnimationRate")
+            .then(|| attributes::scalar_field(scales))
+            .flatten(),
+        looping: flag("m_bForceLoopingAnimation"),
+    })
+}
+
+/// None unless a control point is named, which is off by default.
+fn visibility(item: &Value) -> Option<VisibilityInputs> {
+    let inputs = item.get("VisibilityInputs")?;
+    let point = inputs.get("m_nCPin").and_then(Value::as_i64)?;
+    let value = |key: &str, default: f32| number(inputs, key).unwrap_or(default);
+    Some(VisibilityInputs {
+        point: usize::try_from(point).ok().and_then(CpIndex::new)?,
+        radius: value("m_flProxyRadius", 1.0),
+        bias: value("m_flCameraBias", 0.0),
+        share: [value("m_flInputMin", 0.0), value("m_flInputMax", 1.0)],
+        alpha: [
+            value("m_flAlphaScaleMin", 0.0),
+            value("m_flAlphaScaleMax", 1.0),
+        ],
+        size: [
+            value("m_flRadiusScaleMin", 1.0),
+            value("m_flRadiusScaleMax", 1.0),
+        ],
+    })
+}
+
+/// A vector input that holds one value, plain or as a colour.
+fn literal_vector(item: &Value, key: &str) -> Option<Vec3> {
+    let input = item.get(key)?;
+    match input.get("m_nType").and_then(Value::as_str)? {
+        "PVEC_TYPE_LITERAL" => vector(input, "m_vLiteralValue", Vec3::ZERO),
+        "PVEC_TYPE_LITERAL_COLOR" => color(input, "m_LiteralColor"),
+        _ => None,
+    }
+}
+
+/// Leaves every card, trail and rope the textures it draws with. An entry that is switched off
+/// does not count, one that names nothing draws the base sprite every entry starts out with, and
+/// so does a renderer left without any.
+fn normalize_textures(document: &mut Document) {
+    const TEXTURED: [&str; 3] = [
+        "C_OP_RenderSprites",
+        "C_OP_RenderTrails",
+        "C_OP_RenderRopes",
+    ];
+    let is = |entry: &Value, key: &str| entry.get(key).and_then(Value::as_bool);
+    let named = |item: &Value| {
+        let path = item.get("m_hTexture").and_then(Value::as_str);
+        path.is_some_and(|path| !path.is_empty())
+    };
+    let Value::Object(root) = &mut document.root else {
+        return;
+    };
+    let Some(renderers) = root.get("m_Renderers").and_then(Value::as_array) else {
+        return;
+    };
+    let mut renderers = renderers.to_vec();
+    for renderer in &mut renderers {
+        let class = renderer.get("_class").and_then(Value::as_str);
+        let entries = renderer.get("m_vecTexturesInput").and_then(Value::as_array);
+        // The one texture of a renderer from before the list.
+        let alone = entries.is_none() && named(renderer);
+        if alone || class.is_none_or(|class| !TEXTURED.contains(&class)) {
+            continue;
+        }
+        let entries = entries.unwrap_or_default().iter();
+        let mut on: Vec<_> = entries
+            .filter(|entry| is(entry, "m_bEnabled") != Some(false))
+            .cloned()
+            .collect();
+        if on.is_empty() {
+            on.push(Object::new().into());
+        }
+        for entry in &mut on {
+            // A gradient stands in for the texture.
+            if named(entry) || is(entry, "m_bReplaceTextureWithGradient") == Some(true) {
+                continue;
+            }
+            if let Value::Object(entry) = entry {
+                entry.insert("m_hTexture", BASE_SPRITE);
+            }
+        }
+        if let Value::Object(renderer) = renderer {
+            renderer.insert("m_vecTexturesInput", Value::Array(on));
+        }
+    }
+    root.insert("m_Renderers", Value::Array(renderers));
+}
+
+/// Leaves only the operators that have something to do, in functions the reader knows. A restart
+/// that is due once its system has stopped never comes. A blend of two vectors is the first one
+/// set, and the second set the blend's share of the way over it.
+fn normalize_operators(document: &mut Document) {
+    let class = |item: &Value| {
+        item.get("_class")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let Value::Object(root) = &mut document.root else {
+        return;
+    };
+    let list = |key: &str| root.get(key).and_then(Value::as_array).unwrap_or_default();
+    let stop = list("m_PreEmissionOperators")
+        .iter()
+        .filter(|item| class(item).as_deref() == Some("C_OP_StopAfterCPDuration"))
+        .filter(|item| {
+            item.as_object()
+                .is_some_and(|keys| keys.iter().all(is_untimed))
+        })
+        .find_map(|item| literal_input(item, "m_flDuration", 1.));
+    let mut operators = Vec::new();
+    for item in list("m_Operators") {
+        match class(item).as_deref() {
+            Some("C_OP_RestartAfterDuration")
+                if stop.is_some_and(|stop| {
+                    item.get("m_nCP").is_none()
+                        && number(item, "m_flDurationMin").is_some_and(|due| due >= stop)
+                }) => {}
+            Some("C_OP_SetVectorAttributeToVectorExpression") => {
+                operators.extend(blend(item).map_or_else(|| vec![item.clone()], Vec::from));
+            }
+            _ => operators.push(item.clone()),
+        }
+    }
+    root.insert("m_Operators", Value::Array(operators));
+}
+
+/// Whether a function's parameter leaves it to run at every age of its system.
+fn is_untimed((key, _): (&str, &Value)) -> bool {
+    !key.starts_with("m_flOp") && !matches!(key, "m_nOpEndCapState" | "m_bDisableOperator")
+}
+
+/// The two set operators a blend of two vectors comes to.
+fn blend(item: &Value) -> Option<[Value; 2]> {
+    let blends = item.get("m_nExpression")?.as_str()? == "VECTOR_EXPRESSION_LERP";
+    let known = |(key, _): (&str, &Value)| {
+        !is_untimed((key, &Value::Null))
+            || matches!(
+                key,
+                "_class"
+                    | "m_Notes"
+                    | "m_nExpression"
+                    | "m_vInput1"
+                    | "m_vInput2"
+                    | "m_flLerp"
+                    | "m_nOutputField"
+            )
+    };
+    // What the second reads must not be what the first has just written.
+    let reads = |key: &str| {
+        let kind = item.get(key).and_then(|input| input.get("m_nType"));
+        kind.and_then(Value::as_str)
+            .is_some_and(|kind| kind.contains("PARTICLE"))
+    };
+    if !blends || !item.as_object()?.iter().all(known) || reads("m_vInput2") {
+        return None;
+    }
+    let set = |input: &str, share: Option<&Value>| {
+        let timing = item.as_object().into_iter().flat_map(Object::iter);
+        let timing = timing.filter(|(key, value)| !is_untimed((key, value)));
+        let mut set: Object = timing
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .collect();
+        set.insert("_class", "C_OP_SetVec");
+        for (from, to) in [
+            (input, "m_InputValue"),
+            ("m_nOutputField", "m_nOutputField"),
+        ] {
+            if let Some(value) = item.get(from) {
+                set.insert(to, value.clone());
+            }
+        }
+        if let Some(share) = share {
+            set.insert("m_Lerp", share.clone());
+        }
+        Value::from(set)
+    };
+    Some([
+        set("m_vInput1", None),
+        set("m_vInput2", Some(item.get("m_flLerp")?)),
+    ])
 }
 
 // Build 6997 uses both integers and literal float inputs for child groups.
@@ -252,6 +525,15 @@ fn vector(item: &Value, key: &str, absent: Vec3) -> Option<Vec3> {
     value.is_finite().then_some(value)
 }
 
+/// A colour of 0..255 a channel.
+fn color(item: &Value, key: &str) -> Option<Vec3> {
+    let [r, g, b, ..] = item.get(key)?.as_array()? else {
+        return None;
+    };
+    let channel = |v: &Value| v.as_f64().map(|v| (v / 255.) as f32);
+    Some(Vec3::new(channel(r)?, channel(g)?, channel(b)?))
+}
+
 fn point(item: &Value, key: &str, default: usize) -> Option<CpIndex> {
     CpIndex::new(match item.get(key) {
         Some(index) => index.as_usize()?,
@@ -289,6 +571,31 @@ fn rotation(item: &Value) -> Option<PreEmission> {
     })
 }
 
+fn average(item: &Value) -> Option<PreEmission> {
+    // The later form maps the mean with an input of its own.
+    if item.get("m_flOutputRemap").is_some() {
+        return None;
+    }
+    Some(PreEmission::Average {
+        field: attributes::scalar_field(field(item, "m_nField", source::Field::RADIUS)?)?,
+        cp: point(item, "m_nOutControlPointNumber", 1)?,
+        axis: item
+            .get("m_nOutVectorField")
+            .map_or(Some(0), Value::as_usize)
+            .filter(|axis| *axis < 3)?,
+        input: ends(item, "m_flInput", 1.)?,
+        output: ends(item, "m_flOutput", 1.)?,
+    })
+}
+
+/// The two ends of a range that starts at 0 unless it says otherwise.
+fn ends(item: &Value, stem: &str, high: f32) -> Option<[f32; 2]> {
+    Some([
+        literal(item, &format!("{stem}Min"), 0.)?,
+        literal(item, &format!("{stem}Max"), high)?,
+    ])
+}
+
 /// Source 2 `C_OP_SetCPOrientationToGroundNormal` control-point binding:
 /// schema defaults are `m_nCPInput` = 0 and `m_nCPOutput` = 1.
 fn ground_normal_cps(item: &Value) -> Option<(CpIndex, CpIndex)> {
@@ -321,18 +628,8 @@ fn ground_normal_orientation(item: &Value) -> Option<PreEmission> {
 
 fn operator(name: &str, item: &Value) -> Option<Operator> {
     let scalar = |key, default| attributes::scalar_field(field(item, key, default)?);
-    let input = |high| {
-        Some([
-            literal(item, "m_flInputMin", 0.)?,
-            literal(item, "m_flInputMax", high)?,
-        ])
-    };
-    let output = || {
-        Some([
-            literal(item, "m_flOutputMin", 0.)?,
-            literal(item, "m_flOutputMax", 1.)?,
-        ])
-    };
+    let input = |high| ends(item, "m_flInput", high);
+    let output = || ends(item, "m_flOutput", 1.);
     Some(match name {
         "C_OP_DifferencePreviousParticle" if item.get("m_nFieldInput").is_none() => {
             let field = scalar("m_nFieldOutput", source::Field::ALPHA)?;
@@ -370,6 +667,46 @@ fn operator(name: &str, item: &Value) -> Option<Operator> {
             input: input(128.)?,
             output: output()?,
             method: method(item)?,
+        },
+        "C_OP_RemapScalar" => Operator::Set {
+            field: scalar("m_nFieldOutput", source::Field::RADIUS)?,
+            method: SetMethod::Replace,
+            input: ScalarInput {
+                source: ScalarSource::Attribute {
+                    field: scalar("m_nFieldInput", source::Field::ALPHA)?,
+                    initial: false,
+                },
+                mapping: ScalarMapping::Remap {
+                    input: input(1.)?,
+                    output: output()?,
+                    looped: false,
+                    bias: None,
+                },
+            },
+            share: 1.,
+        },
+        "C_OP_ColorInterpolateRandom" if item.get("m_nFieldOutput").is_none() => {
+            Operator::ColorFade {
+                time: TimeRange::Lifetime([
+                    literal(item, "m_flFadeStartTime", 0.)?,
+                    literal(item, "m_flFadeEndTime", 1.)?,
+                ]),
+                colors: ["m_ColorFadeMin", "m_ColorFadeMax"]
+                    .map(|key| color(item, key).unwrap_or(Vec3::ONE)),
+                ease: item
+                    .get("m_bEaseInOut")
+                    .map_or(Some(true), Value::as_bool)?,
+            }
+        }
+        "C_OP_ReinitializeScalarEndCap" => Operator::DrawAtEndCap {
+            field: scalar("m_nFieldOutput", source::Field::RADIUS)?,
+            range: output()?,
+        },
+        "C_OP_RemapCPOrientationToYaw" => Operator::PointYaw {
+            cp: point(item, "m_nCP", 0)?,
+            field: scalar("m_nFieldOutput", source::Field::YAW)?,
+            offset: literal(item, "m_flRotOffset", 0.)?.to_radians(),
+            strength: literal(item, "m_flSpinStrength", 1.)?,
         },
         "C_OP_RotateVector" => Operator::RotateVector {
             field: attributes::vector_field(field(item, "m_nFieldOutput", source::Field::NORMAL)?)?,
@@ -425,6 +762,85 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
                 spread: literal(item, "m_fMaxDistance", 0.)?.max(0.),
             }
         }
+        "C_INIT_CreatePhyllotaxis" => {
+            // A scale from a point, a radius with an end of its own and the bends are not read.
+            let plain = item.as_object()?.iter().all(|(key, _)| {
+                matches!(
+                    key,
+                    "_class"
+                        | "m_nControlPointNumber"
+                        | "m_fRadCentCore"
+                        | "m_fRadPerPoint"
+                        | "m_fpointAngle"
+                        | "m_fsizeOverall"
+                        | "m_fMinRad"
+                )
+            });
+            if !plain {
+                return None;
+            }
+            Initializer::Phyllotaxis {
+                cp: point(item, "m_nControlPointNumber", 0)?,
+                core: literal(item, "m_fRadCentCore", 0.)?,
+                size: literal(item, "m_fsizeOverall", 60.)?.abs(),
+                turn: literal(item, "m_fpointAngle", 137.508)?.to_radians(),
+                smallest: literal(item, "m_fMinRad", 0.25)?,
+                growth: literal(item, "m_fRadPerPoint", 1.)?.abs(),
+            }
+        }
+        "C_INIT_RandomNamedModelMeshGroup" => {
+            let field = field(item, "m_nFieldOutput", source::Field::SEQUENCE_NUMBER)?;
+            let names = item.get("m_names")?.as_array()?;
+            let indices: Option<Vec<u32>> = names.iter().map(mesh_group).collect();
+            let flag = |key: &str| item.get(key).and_then(Value::as_bool) == Some(true);
+            if field != source::Field::SEQUENCE_NUMBER || names.is_empty() || flag("m_bLinear") {
+                return None;
+            }
+            Initializer::NamedSequence {
+                indices: indices?.into(),
+                secondary: false,
+                order: if flag("m_bShuffle") {
+                    SequenceOrder::Shuffled
+                } else {
+                    SequenceOrder::Random
+                },
+            }
+        }
+        "C_INIT_RemapScalarToVector" => {
+            let plain = ["m_flStartTime", "m_flEndTime", "m_flRemapBias"]
+                .iter()
+                .all(|key| item.get(key).is_none());
+            let output = field(item, "m_nFieldOutput", source::Field::POSITION)?;
+            let method = method(item)?;
+            // A position is placed about a point, and a rate has no step to act over at birth.
+            if !plain || output == source::Field::POSITION || method == SetMethod::RampCurrent {
+                return None;
+            }
+            let source = match field(item, "m_nFieldInput", source::Field::CREATION_TIME)? {
+                source::Field::CREATION_TIME => ScalarSource::CreationTime,
+                field => ScalarSource::Attribute {
+                    field: attributes::scalar_field(field)?,
+                    initial: false,
+                },
+            };
+            Initializer::SetVector {
+                field: attributes::vector_field(output)?,
+                method,
+                input: VectorInput::Interpolated {
+                    input: ScalarInput {
+                        source,
+                        mapping: ScalarMapping::Direct,
+                    },
+                    range: ends(item, "m_flInput", 1.)?,
+                    output: [
+                        vector(item, "m_vecOutputMin", Vec3::ZERO)?,
+                        vector(item, "m_vecOutputMax", Vec3::ONE)?,
+                    ],
+                    clamped: true,
+                },
+                write_previous: false,
+            }
+        }
         "C_INIT_CreateSpiralSphere" => {
             let control = item.get("m_nOverrideCP").map_or(Some(-1), Value::as_i64)?;
             let radius_cp = if control == -1 {
@@ -446,6 +862,12 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
         }
         _ => return None,
     })
+}
+
+/// The place of a mesh group in its model. Authors name them so in models of one body group alone,
+/// whose choices (`default_@3`) are the mesh groups in order.
+fn mesh_group(name: &Value) -> Option<u32> {
+    name.as_str()?.rsplit_once("_@")?.1.parse().ok()
 }
 
 fn force(name: &str, item: &Value) -> Option<Force> {

@@ -263,6 +263,7 @@ fn sprite_shader_resolves_per_particle_sheet_sequences_in_one_draw() {
         radius_scale: 1.0,
         alpha_scale: 1.0,
         ignore_fow: true,
+        ..SpriteDraw::default()
     }];
     renderer.set_particles(epoch, &rows, &draws).unwrap();
 

@@ -10,8 +10,8 @@ use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor, Model, Pack,
-    SourceModel, SourcePanorama, SourceParticle, SourceSound, Texture, World,
+    Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor, Model,
+    Pack, SourceModel, SourcePanorama, SourceParticle, SourceSound, Texture, World,
     model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
@@ -20,12 +20,19 @@ use gemdota2_audio::{
     Bindings, Catalog, Epoch as AudioEpoch, MapAmbience, Media, Perspective as AudioPerspective,
     Phonemes, Routing, Seed, SoundBank as AudioSoundBank, VoiceBank,
 };
-use gemdota2_draw::Blend;
+use gemdota2_draw::{
+    Blend, MAX_ROPE_PIECES, PageId, RopeShape, SheetPlayback, SheetRate, SpriteDraw, SpriteLook,
+    SpriteOrientation, SpriteShape, TextureLayer, TextureMix, TrailShape, VisibilityProxy,
+};
 use gemdota2_engine::api::{
     HeroMeta, Instant, MatchHud, MinimapSprites, PaintRegion, PickMesh, SelectionScreen,
     Soundtrack, TickRate, compute_hero_inspect_stats,
 };
-use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
+use gemdota2_particles::{
+    CpIndex, Hitbox, Hitboxes, ModelParts, Pick, Quat, Vec3,
+    bridge::{self, AssetId, AssetKind, Decoded, Resources},
+    turn_by,
+};
 use gemdota2_ui::{
     DocumentId, Fonts, Image as UiImage, LayoutIndex, Locale, Stock, TextureId, Ui, UiTime,
     Viewport,
@@ -33,11 +40,15 @@ use gemdota2_ui::{
     hud::Hud,
     menu::{Dashboard, HeroRole, Settings},
 };
+use heatel::particle::{self as source, FloatInput};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
+
+mod parts;
+pub use parts::{ParticleTree, SystemSprite};
 
 /// Assertable hydration/parse failure counters surfaced through `MountStats`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -207,6 +218,7 @@ pub struct Hydrated {
     pub hud_ui_particles: BTreeSet<String>,
     pub hud_links_rev: u64,
     pub particle_textures: BTreeSet<Link<Texture>>,
+    pub particle_models: BTreeSet<ParticleModel>,
 }
 
 impl Hydrated {
@@ -275,6 +287,32 @@ pub fn sequence_graph(
     parsed
 }
 
+/// The hitboxes particles and clicks land on, by the name stock models give them.
+const HITBOX_SET: &str = "default";
+
+/// The boxes particles cover a body with, each in the space of its bone, at the size the model
+/// is drawn. None when it has none.
+#[must_use]
+pub fn hitboxes(
+    model: &Model,
+    graph: &SequenceGraph,
+    lod: Lod,
+    scale: f32,
+) -> Option<Arc<Hitboxes>> {
+    let boxes = model
+        .visible(lod, model.default_mask)
+        .flat_map(|mesh| &mesh.hitboxes)
+        .filter(|hit| hit.set == HITBOX_SET)
+        .filter_map(|hit| {
+            let [min, max] = hit
+                .ordered_corners()
+                .map(|corner| Vec3::from_array(corner.map(|v| v as f32 / 65536.0)) * scale);
+            let bone = u16::try_from(graph.bone(&hit.bone)?.index()).ok()?;
+            Some(Hitbox { bone, min, max })
+        });
+    Hitboxes::new(HITBOX_SET, boxes.collect())
+}
+
 /// Build or fetch a cached `PickMesh` for `(template, appearance.base.model, scale_q16)`.
 pub fn pick_mesh(
     hydrated: &Hydrated,
@@ -300,7 +338,7 @@ pub fn pick_mesh(
         graph,
         lod,
         model.default_mask,
-        "default",
+        HITBOX_SET,
     )
     .or_else(|_| {
         PickMesh::from_model(
@@ -322,136 +360,293 @@ pub fn pick_mesh(
     built
 }
 
-/// Resolved sprite renderer texture path, blend, orientation, and literal scale overrides.
+/// Straight pieces a rope is cut into between two particles when its bounds leave the choice.
+const ROPE_PIECES: u8 = 4;
+
+/// How one renderer of a particle system draws its particles.
 #[derive(Clone, Copy, Debug)]
-pub struct SpriteRendererInfo<'a> {
-    pub path: &'a str,
-    pub blend: Blend,
-    pub orientation: gemdota2_draw::SpriteOrientation,
-    pub overbright: f32,
-    pub radius_scale: f32,
-    pub alpha_scale: f32,
+pub struct RendererSprite<'a> {
+    pub texture: &'a str,
+    pub layer: Option<&'a str>,
+    /// Everything but the pages, which the presenter resolves from the textures.
+    pub draw: SpriteDraw,
 }
 
-fn literal_scale(input: &heatel::particle::FloatInput) -> f32 {
-    match *input {
-        heatel::particle::FloatInput::Literal(v) if v.is_finite() => v.max(0.0),
-        _ => 1.0,
+/// The link of a texture a particle renderer names.
+#[must_use]
+pub fn particle_texture(path: &str) -> Option<Link<Texture>> {
+    Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()
+}
+
+/// A model particles draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ParticleModel {
+    pub link: Link<Model>,
+    /// None stands for a number each particle has its own of.
+    pub parts: ModelParts<Option<u32>>,
+}
+
+impl ParticleModel {
+    /// Every mask of mesh groups its particles may show. One that each particle holds for itself
+    /// is not known before.
+    #[must_use]
+    pub fn masks(&self, model: &Model) -> BTreeSet<u64> {
+        // No body group has more choices than the model has mesh groups.
+        let all = 0..(model.groups.len() as u32).max(1);
+        let numbers = |one: Option<u32>| one.map_or(all.clone(), |one| one..one.saturating_add(1));
+        let picks: Vec<_> = match self.parts {
+            ModelParts::Choice { group, choice } => numbers(group)
+                .flat_map(|group| numbers(choice).map(move |choice| (group, choice)))
+                .map(|(group, choice)| ModelParts::Choice { group, choice })
+                .collect(),
+            ModelParts::MeshGroup(index) => numbers(index).map(ModelParts::MeshGroup).collect(),
+            ModelParts::Mask(mask) => mask.map(ModelParts::Mask).into_iter().collect(),
+        };
+        let shown = picks
+            .into_iter()
+            .filter_map(|pick| mesh_groups(model, pick));
+        shown.collect()
     }
 }
 
-/// Resolved sprite/decal parameters for `C_OP_RenderProjected` using its cooked `.vmat_c`.
-#[derive(Clone, Copy, Debug)]
-pub struct ProjectedRendererSpec {
-    pub texture: Link<Texture>,
-    pub blend: Blend,
-    pub orientation: gemdota2_draw::SpriteOrientation,
-    pub flip_horizontal: bool,
-    pub overbright: f32,
-    pub radius_scale: f32,
-    pub alpha_scale: f32,
+/// The mask of the mesh groups a particle that picked these parts shows of its model. None when
+/// they are empty.
+#[must_use]
+pub fn mesh_groups(model: &Model, parts: ModelParts<u32>) -> Option<u64> {
+    let usual = model.default_mask;
+    let mask = match parts {
+        ModelParts::Choice { group, choice } => model.with_choice(usual, group, choice),
+        ModelParts::MeshGroup(index) => model.with_mesh_group(usual, index),
+        ModelParts::Mask(mask) => u64::from(mask),
+    };
+    model.shows(mask).then_some(mask)
 }
 
-/// Resolve a `C_OP_RenderProjected` particle decal renderer from its cooked `.vmat_c` material.
-pub fn projected_renderer_spec(
+/// The models a renderer may draw, by their slot in the tree's asset table.
+pub fn renderer_models(
+    renderer: &gemdota2_particles::Renderer,
+) -> impl Iterator<Item = (AssetId, ParticleModel)> {
+    let paths = match &renderer.class {
+        source::Renderer::Models(models) => models.models.as_slice(),
+        _ => &[],
+    };
+    let slots = renderer
+        .assets
+        .iter()
+        .filter(|(kind, _)| *kind == AssetKind::Model);
+    let parts = renderer.extras.parts.map(Pick::always);
+    paths
+        .iter()
+        .zip(slots)
+        .filter_map(move |((path, _), &(_, id))| {
+            let link = Link::<Model>::model(path, Class::Hero).ok()?;
+            Some((id, ParticleModel { link, parts }))
+        })
+}
+
+/// The value of an input the renderer reads once a draw. Those that vary take their mean.
+fn settled(input: &FloatInput, absent: f32) -> f32 {
+    match *input {
+        FloatInput::Literal(v) if v.is_finite() => v,
+        FloatInput::Random { min, max, .. } if (min + max).is_finite() => (min + max) * 0.5,
+        _ => absent,
+    }
+}
+
+fn settled_scale(input: &FloatInput) -> f32 {
+    settled(input, 1.0).max(0.0)
+}
+
+fn settled_tint(input: &source::VectorInput) -> Vec3 {
+    match *input {
+        source::VectorInput::Literal(v) if v.iter().all(|c| c.is_finite()) => Vec3::from_array(v),
+        _ => Vec3::ONE,
+    }
+}
+
+/// The draw of a `C_OP_RenderProjected` decal, whose cooked `.vmat_c` names its texture and blend.
+pub fn projected_renderer_sprite(
     renderer: &gemdota2_particles::Renderer,
     pack: &Pack,
     assets: &Assets,
-) -> Option<ProjectedRendererSpec> {
-    let heatel::particle::Renderer::Projected(proj) = &renderer.class else {
+) -> Option<(Link<Texture>, SpriteDraw)> {
+    let source::Renderer::Projected(projected) = &renderer.class else {
         return None;
     };
-    let mat_path = proj.materials.first()?;
+    let mat_path = projected.materials.first()?;
     let mat_link = Link::<gemdota2_assets::Material>::material(mat_path, Class::Hero).ok()?;
     let mat_key = pack.key(mat_link)?;
     let AssetState::Ready(material) = assets.surface(pack, mat_key) else {
         return None;
     };
     let texture = material.texture("g_tColor")?;
-    let blend = if material.flag("F_ADDITIVE_BLENDING").unwrap_or(false) {
-        Blend::Additive
-    } else {
-        Blend::Alpha
-    };
-    let orientation = if proj.orient_to_normal {
-        gemdota2_draw::SpriteOrientation::ParticleNormal
-    } else {
-        gemdota2_draw::SpriteOrientation::WorldZ
-    };
-    let mod_2x = if material.flag("F_MOD_2X").unwrap_or(false) {
-        2.0
-    } else {
-        1.0
-    };
-    Some(ProjectedRendererSpec {
+    let flag = |name| material.flag(name).unwrap_or(false);
+    let brightness = if flag("F_MOD_2X") { 2.0 } else { 1.0 };
+    Some((
         texture,
-        blend,
-        orientation,
-        flip_horizontal: proj.flip_horizontal,
-        overbright: literal_scale(&proj.look.overbright) * mod_2x,
-        radius_scale: literal_scale(&proj.look.radius_scale),
-        alpha_scale: literal_scale(&proj.look.alpha_scale),
+        SpriteDraw {
+            blend: if flag("F_ADDITIVE_BLENDING") {
+                Blend::Additive
+            } else {
+                Blend::Alpha
+            },
+            orientation: if projected.orient_to_normal {
+                SpriteOrientation::ParticleNormal
+            } else {
+                SpriteOrientation::WorldZ
+            },
+            uv: if projected.flip_horizontal {
+                [1.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            },
+            overbright: settled_scale(&projected.look.overbright) * brightness,
+            radius_scale: settled_scale(&projected.look.radius_scale),
+            alpha_scale: settled_scale(&projected.look.alpha_scale),
+            ..SpriteDraw::default()
+        },
+    ))
+}
+
+/// The draw of a sprite, trail or rope renderer. None for a normal map that bends the view, which
+/// the colour pass has no use for.
+pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<RendererSprite<'_>> {
+    let (look, shape, limits) = match &renderer.class {
+        source::Renderer::Sprites(sprites) => (
+            &sprites.look,
+            SpriteShape::Card,
+            Some([
+                settled(&sprites.min_size, 0.0),
+                settled(&sprites.start_fade_size, f32::MAX),
+                settled(&sprites.end_fade_size, f32::MAX),
+                settled(&sprites.max_size, f32::MAX),
+            ]),
+        ),
+        source::Renderer::Trails(trails) => (
+            &trails.look,
+            SpriteShape::Trail(trail_shape(renderer, trails)),
+            None,
+        ),
+        source::Renderer::Ropes(ropes) => (
+            &ropes.look,
+            SpriteShape::Rope(rope_shape(renderer, ropes)),
+            None,
+        ),
+        _ => return None,
+    };
+    if look.refract {
+        return None;
+    }
+    let texture = look.texture.as_deref()?;
+    let mut color_scale = settled_tint(&look.color_scale);
+    if let SpriteShape::Trail(_) = shape {
+        color_scale *= renderer.extras.head_color;
+    }
+    let layer = look.layers.first();
+    Some(RendererSprite {
+        texture,
+        layer: layer.map(|layer| layer.texture.as_str()),
+        draw: SpriteDraw {
+            blend: sprite_blend(look.blend),
+            orientation: gemdota2_particles::sprite_orientation(look.orientation),
+            overbright: settled_scale(&look.overbright),
+            radius_scale: settled_scale(&look.radius_scale),
+            alpha_scale: settled_scale(&look.alpha_scale),
+            look: SpriteLook {
+                shape,
+                color_scale: color_scale.to_array(),
+                add_self: settled(&look.add_self, 0.0),
+                saturate: look.saturate,
+                gamma_colors: look.gamma_vertex_colors,
+                ignore_depth: look.no_depth_test,
+                bloom_only: renderer.extras.bloom_only,
+                depth_bias: settled(&look.depth_bias, 0.0),
+                playback: SheetPlayback {
+                    rate: if look.animate_in_fps {
+                        SheetRate::Frames(look.animation_rate)
+                    } else {
+                        SheetRate::Sequences(look.animation_rate)
+                    },
+                    blend_frames: look.blend_frames,
+                },
+                size_limits: limits,
+                visibility: renderer.extras.visibility.map(|inputs| VisibilityProxy {
+                    center: [0.0; 3],
+                    radius: inputs.radius,
+                    bias: inputs.bias,
+                    share: inputs.share,
+                    alpha: inputs.alpha,
+                    size: inputs.size,
+                }),
+                base: texture_mix(look.channels, look.texture_transform),
+                layer: layer.map(|layer| TextureLayer {
+                    page: PageId::new(0),
+                    mix: texture_mix(layer.channels, layer.transform),
+                    blend: layer.blend as u8,
+                }),
+            },
+            ..SpriteDraw::default()
+        },
     })
 }
 
-/// Extract sprite texture path, draw blend mode, and card orientation from a particle
-/// renderer node. Refraction normal-map sprites (`m_bRefract`) are skipped because the
-/// color billboard pipeline does not perform screen-space refraction distortion.
-pub fn sprite_renderer_info(
-    renderer: &gemdota2_particles::Renderer,
-) -> Option<SpriteRendererInfo<'_>> {
-    let heatel::particle::Renderer::Sprites(sprite) = &renderer.class else {
-        return None;
-    };
-    if sprite.look.refract {
-        return None;
+fn trail_shape(renderer: &gemdota2_particles::Renderer, trails: &source::Trails) -> TrailShape {
+    TrailShape {
+        least: trails.min_length.max(0.0),
+        most: trails.max_length.max(0.0),
+        length_scale: trails.length_scale,
+        fade_in: trails.length_fade_in.max(0.0),
+        per_step: trails.ignore_dt,
+        radius_to_length: trails.radius_to_length.max(0.0),
+        forward_shift: trails.forward_shift,
+        head_radius: settled_scale(&trails.head_radius_scale),
+        tail_radius: settled_scale(&trails.tail_radius_scale),
+        tail_color: (settled_tint(&trails.look.color_scale) * renderer.extras.tail_color)
+            .to_array(),
+        tail_alpha: settled_scale(&trails.tail_alpha_scale),
     }
-    let path = sprite.look.texture.as_deref()?;
-    let blend = match sprite.look.blend {
-        heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,
-        _ => Blend::Alpha,
-    };
-    let orientation = gemdota2_particles::sprite_orientation(sprite.look.orientation);
-    Some(SpriteRendererInfo {
-        path,
-        blend,
-        orientation,
-        overbright: literal_scale(&sprite.look.overbright),
-        radius_scale: literal_scale(&sprite.look.radius_scale),
-        alpha_scale: literal_scale(&sprite.look.alpha_scale),
-    })
 }
 
-/// Extract closed-loop ribbon parameters for `C_OP_RenderRopes` systems (such as `selected_ring.vpcf`
-/// core and shadow rings).
-pub fn rope_loop_renderer_info(
-    renderer: &gemdota2_particles::Renderer,
-) -> Option<SpriteRendererInfo<'_>> {
-    let heatel::particle::Renderer::Ropes(rope) = &renderer.class else {
-        return None;
-    };
-    if rope.look.refract {
-        return None;
+fn rope_shape(renderer: &gemdota2_particles::Renderer, ropes: &source::Ropes) -> RopeShape {
+    RopeShape {
+        closed: renderer.extras.closed_loop,
+        pieces: ROPE_PIECES
+            .max(ropes.min_tessellation)
+            .min(ropes.max_tessellation)
+            .clamp(1, MAX_ROPE_PIECES),
+        // A texture of no length repeats so often that its mean colour shows.
+        texture_length: settled(&ropes.texture_v_world_size, 1.0).max(f32::EPSILON),
+        texture_offset: settled(&ropes.texture_v_offset, 0.0),
+        texture_scroll: settled(&ropes.texture_v_scroll_rate, 0.0),
     }
-    let path = rope.look.texture.as_deref()?;
-    let blend = match rope.look.blend {
-        heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,
+}
+
+/// `Lighten`, which no unit's attack uses, draws over by its alpha.
+fn sprite_blend(blend: source::Blend) -> Blend {
+    match blend {
+        source::Blend::Add => Blend::Additive,
+        source::Blend::BlendAdd => Blend::BlendAdd,
+        source::Blend::HalfBlendAdd => Blend::HalfBlendAdd,
+        source::Blend::NegHalfBlendAdd => Blend::NegHalfBlendAdd,
+        source::Blend::Mod2x => Blend::Mod2x,
         _ => Blend::Alpha,
-    };
-    let orientation = match rope.look.orientation {
-        heatel::particle::Orientation::ParticleNormal | heatel::particle::Orientation::WorldZ => {
-            gemdota2_draw::SpriteOrientation::RopeNormalLoop
-        }
-        _ => gemdota2_draw::SpriteOrientation::RopeCameraLoop,
-    };
-    Some(SpriteRendererInfo {
-        path,
-        blend,
-        orientation,
-        overbright: literal_scale(&rope.look.overbright),
-        radius_scale: literal_scale(&rope.look.radius_scale),
-        alpha_scale: literal_scale(&rope.look.alpha_scale),
-    })
+    }
+}
+
+/// The stock enumerations are declared in the order of their numbers.
+const _: () = {
+    assert!(source::TextureChannels::BAlpha as u8 == gemdota2_draw::LAST_TEXTURE_CHANNELS);
+    assert!(source::LayerBlend::Luminance as u8 == gemdota2_draw::LAST_LAYER_BLEND);
+};
+
+/// `transform` is the V scale and offset, then the U's.
+fn texture_mix(channels: source::TextureChannels, transform: [f32; 4]) -> TextureMix {
+    let [scale_v, offset_v, scale_u, offset_u] = transform;
+    TextureMix {
+        channels: channels as u8,
+        scale: [scale_u, scale_v],
+        offset: [offset_u, offset_v],
+    }
 }
 
 #[must_use]
@@ -526,6 +721,11 @@ fn register_ui_texture(
     };
     seen_links.insert(link, (id, display));
     Ok(UiImage::loaded(id, display))
+}
+
+pub(crate) fn is_loaded<T: Asset>(pack: &Pack, assets: &Assets, link: Link<T>) -> bool {
+    let state = pack.key(link).map(|key| assets.get(key));
+    matches!(state, Some(AssetState::Ready(_)))
 }
 
 #[must_use]
@@ -2588,6 +2788,7 @@ pub fn instantiate_audio(
 struct PackParticleResources<'a> {
     pack: &'a Pack,
     assets: &'a Assets,
+    hydrated: RefCell<&'a mut Hydrated>,
     table: RefCell<Vec<String>>,
     saw_pending: Cell<bool>,
 }
@@ -2644,7 +2845,20 @@ impl Resources for PackParticleResources<'_> {
                     AssetState::Missing(_) => return None,
                 }
             }
-            _ => {
+            AssetKind::Model => {
+                let key = self
+                    .pack
+                    .key(Link::<Model>::model(path, Class::Hero).ok()?)?;
+                match self.assets.get(key) {
+                    AssetState::Ready(_) => {}
+                    AssetState::Pending => {
+                        self.saw_pending.set(true);
+                        return None;
+                    }
+                    AssetState::Missing(_) => return None,
+                }
+            }
+            AssetKind::Texture => {
                 let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
                 let key = self.pack.key(link)?;
                 match self.assets.get(key) {
@@ -2683,6 +2897,32 @@ impl Resources for PackParticleResources<'_> {
                 .collect(),
         )
     }
+
+    fn model_sequences(&self, model: &str, names: &[String]) -> Option<Vec<u32>> {
+        let link = Link::<Model>::model(model, Class::Hero).ok()?;
+        let source = match self.assets.get(self.pack.key(link)?) {
+            AssetState::Ready(model) => model.source?,
+            AssetState::Pending => {
+                self.saw_pending.set(true);
+                return None;
+            }
+            AssetState::Missing(_) => return None,
+        };
+        let Some(graph) = sequence_graph(
+            &mut self.hydrated.borrow_mut(),
+            self.pack,
+            self.assets,
+            source,
+        ) else {
+            let key = self.pack.key(source)?;
+            if matches!(self.assets.get(key), AssetState::Pending) {
+                self.saw_pending.set(true);
+            }
+            return None;
+        };
+        let place = |name: &String| u32::try_from(graph.sequence_named(name)?.index()).ok();
+        names.iter().map(place).collect()
+    }
 }
 
 /// Compile any newly-ready ability `ParticleSet`s from the mounted pack and track
@@ -2693,21 +2933,21 @@ pub fn compile_ability_particles(
     pack: &Pack,
     assets: &Assets,
     desc: &MatchDescriptor,
-    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
+    compiled: &mut BTreeMap<AbilityId, ParticleTree>,
+    hydrated: &mut Hydrated,
 ) -> bool {
-    compile_ability_particles_scoped(pack, assets, desc, None, compiled, textures_out)
+    compile_ability_particles_scoped(pack, assets, desc, None, compiled, hydrated)
 }
 
-/// Compile a single cooked `ParticleSet` into an immutable `SystemDefinition` and register
-/// every ready sprite texture it references. Returns `(definition, saw_pending)`.
+/// Compile a single cooked `ParticleSet` into an immutable `ParticleTree` and register
+/// every ready sprite texture it references. Returns `(tree, saw_pending)`.
 pub fn compile_particle_set(
     pack: &Pack,
     assets: &Assets,
     path: &str,
     set_link: Link<gemdota2_assets::ParticleSet>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
-) -> (Option<Arc<SystemDefinition>>, bool) {
+    hydrated: &mut Hydrated,
+) -> (Option<ParticleTree>, bool) {
     let Some(set_key) = pack.key(set_link) else {
         return (None, false);
     };
@@ -2738,6 +2978,7 @@ pub fn compile_particle_set(
     let bridge_res = PackParticleResources {
         pack,
         assets,
+        hydrated: RefCell::new(&mut *hydrated),
         table: RefCell::new(Vec::new()),
         saw_pending: Cell::new(false),
     };
@@ -2746,6 +2987,7 @@ pub fn compile_particle_set(
     if bridge_res.saw_pending.get() {
         return (None, true);
     }
+    let resolved_paths = bridge_res.table.into_inner();
     let Ok(program) = program else {
         return (None, false);
     };
@@ -2753,7 +2995,7 @@ pub fn compile_particle_set(
         if let Some(key) = pack.key(tex_link)
             && matches!(assets.get(key), AssetState::Ready(_))
         {
-            textures_out.insert(tex_link);
+            hydrated.particle_textures.insert(tex_link);
         }
     }
     for &mat_link in &set.materials {
@@ -2761,18 +3003,19 @@ pub fn compile_particle_set(
             && let AssetState::Ready(material) = assets.surface(pack, key)
             && let Some(tex_link) = material.texture("g_tColor")
         {
-            textures_out.insert(tex_link);
+            hydrated.particle_textures.insert(tex_link);
         }
     }
-    for tex_path in bridge_res.table.borrow().iter() {
+    for tex_path in &resolved_paths {
         if let Ok(link) = Link::<Texture>::texture(tex_path, Class::Hero, Role::Colour)
             && let Some(key) = pack.key(link)
             && matches!(assets.get(key), AssetState::Ready(_))
         {
-            textures_out.insert(link);
+            hydrated.particle_textures.insert(link);
         }
     }
-    (Some(program.definition), false)
+    let tree = ParticleTree::new(program.definition, pack, assets);
+    (Some(tree), false)
 }
 
 /// Compile cooked ability `ParticleSet`s strictly for `allowed_abilities` (or all abilities
@@ -2782,8 +3025,8 @@ pub fn compile_ability_particles_scoped(
     assets: &Assets,
     desc: &MatchDescriptor,
     allowed_abilities: Option<&BTreeSet<AbilityId>>,
-    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
+    compiled: &mut BTreeMap<AbilityId, ParticleTree>,
+    hydrated: &mut Hydrated,
 ) -> bool {
     if allowed_abilities.is_some_and(BTreeSet::is_empty) {
         return false;
@@ -2805,15 +3048,10 @@ pub fn compile_ability_particles_scoped(
         if compiled.contains_key(&ab_id) {
             continue;
         }
-        let (def, pending) =
-            compile_particle_set(pack, assets, &binding.path, binding.set, textures_out);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(ab_id, def);
-        }
+        let (tree, pending) =
+            compile_particle_set(pack, assets, &binding.path, binding.set, hydrated);
+        any_pending |= pending;
+        compiled.extend(tree.map(|tree| (ab_id, tree)));
     }
     any_pending
 }
@@ -2825,8 +3063,8 @@ pub fn compile_unit_projectiles_scoped(
     assets: &Assets,
     desc: &MatchDescriptor,
     allowed_units: Option<&BTreeSet<&str>>,
-    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
+    compiled: &mut BTreeMap<String, ParticleTree>,
+    hydrated: &mut Hydrated,
 ) -> bool {
     if allowed_units.is_some_and(BTreeSet::is_empty) {
         return false;
@@ -2842,16 +3080,123 @@ pub fn compile_unit_projectiles_scoped(
         if compiled.contains_key(&meta.name) {
             continue;
         }
-        let (def, pending) = compile_particle_set(pack, assets, path, set, textures_out);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(meta.name.clone(), def);
-        }
+        let (tree, pending) = compile_particle_set(pack, assets, path, set, hydrated);
+        any_pending |= pending;
+        compiled.extend(tree.map(|tree| (meta.name.clone(), tree)));
     }
     any_pending
+}
+
+/// Where a control point of an effect on a unit is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anchor {
+    pub point: CpIndex,
+    pub place: AnchorPlace,
+    /// It moves on with its unit.
+    pub follows: bool,
+    /// It keeps the world's axes whichever way its place is turned.
+    pub upright: bool,
+    /// From its place, along the place's axes.
+    pub offset: Vec3,
+    pub turn: Quat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnchorPlace {
+    World,
+    /// The unit's origin.
+    Origin,
+    /// An attachment of the unit's model.
+    Attachment(String),
+}
+
+impl Anchor {
+    /// On the unit's origin and moving with it.
+    pub const ORIGIN: Self = Self {
+        point: CpIndex::ORIGIN,
+        place: AnchorPlace::Origin,
+        follows: true,
+        upright: false,
+        offset: Vec3::ZERO,
+        turn: Quat::IDENTITY,
+    };
+
+    /// As Dota's attach type says, which a particle system spells `PATTACH_POINT_FOLLOW` and an
+    /// animation `point_follow`. One that names none means `absorigin_follow`.
+    #[must_use]
+    pub fn attached(point: CpIndex, attach_type: Option<&str>, attachment: Option<&str>) -> Self {
+        let kind = attach_type.unwrap_or("absorigin_follow");
+        let kind = kind.to_ascii_lowercase();
+        let kind = kind.trim_start_matches("pattach_");
+        let place = match attachment {
+            _ if kind.starts_with("worldorigin") => AnchorPlace::World,
+            Some(name) if kind.starts_with("point") => AnchorPlace::Attachment(name.to_owned()),
+            _ => AnchorPlace::Origin,
+        };
+        Self {
+            point,
+            place,
+            follows: kind.ends_with("_follow"),
+            ..Self::ORIGIN
+        }
+    }
+}
+
+/// A compiled particle system a windup may start.
+#[derive(Clone, Debug)]
+pub struct WindupEffect {
+    pub tree: ParticleTree,
+    /// Its control point configurations, which an animation picks from by name.
+    pub configs: BTreeMap<String, Arc<[Anchor]>>,
+}
+
+/// Compile a particle system some unit's windup starts. The flag tells that it still waits for
+/// its assets.
+pub fn compile_windup_effect(
+    pack: &Pack,
+    assets: &Assets,
+    system: &str,
+    hydrated: &mut Hydrated,
+) -> (Option<WindupEffect>, bool) {
+    let (Ok(set), Ok(root)) = (
+        Link::<gemdota2_assets::ParticleSet>::particle(system, Class::Hero),
+        Link::<SourceParticle>::source_particle(system),
+    ) else {
+        return (None, false);
+    };
+    let (tree, pending) = compile_particle_set(pack, assets, system, set, hydrated);
+    let Some(tree) = tree else {
+        return (None, pending);
+    };
+    let configs = match pack.key(root).map(|key| assets.get(key)) {
+        Some(AssetState::Ready(source)) => anchor_configs(&source.bytes),
+        _ => BTreeMap::new(),
+    };
+    (Some(WindupEffect { tree, configs }), false)
+}
+
+fn anchor_configs(resource: &[u8]) -> BTreeMap<String, Arc<[Anchor]>> {
+    let configs = heatel::Resource::parse(resource)
+        .and_then(|resource| source::control_point_configurations(&resource))
+        .unwrap_or_default();
+    configs
+        .into_iter()
+        .map(|config| {
+            let anchors = config.drivers.iter().filter_map(anchor).collect();
+            (config.name, anchors)
+        })
+        .collect()
+}
+
+fn anchor(driver: &source::ControlPointDriver) -> Option<Anchor> {
+    let point = CpIndex::new(usize::from(driver.control_point))?;
+    let [attach_type, attachment] =
+        [&driver.attach_type, &driver.attachment].map(|text| text.as_deref());
+    Some(Anchor {
+        offset: Vec3::from_array(driver.offset),
+        turn: turn_by(driver.angles.map(f32::to_radians)),
+        ..Anchor::attached(point, attach_type, attachment)
+    })
 }
 
 /// Compile cooked Dota 7029 world selection & hover ring `.vpcf` particle sets from
@@ -2860,8 +3205,8 @@ pub fn compile_selection_particles(
     pack: &Pack,
     assets: &Assets,
     desc: &MatchDescriptor,
-    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
-    textures_out: &mut BTreeSet<Link<Texture>>,
+    compiled: &mut BTreeMap<String, ParticleTree>,
+    hydrated: &mut Hydrated,
 ) -> bool {
     let mut any_pending = false;
     for entry in &desc.selection_particles {
@@ -2873,15 +3218,9 @@ pub fn compile_selection_particles(
         if compiled.contains_key(&key) {
             continue;
         }
-        let (def, pending) =
-            compile_particle_set(pack, assets, &entry.path, entry.set, textures_out);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(key, def);
-        }
+        let (tree, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, hydrated);
+        any_pending |= pending;
+        compiled.extend(tree.map(|tree| (key, tree)));
     }
     any_pending
 }
@@ -2975,6 +3314,120 @@ mod synthetic_vmdl;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What particles that pick their parts so may show of a model with the mesh groups, of which
+    /// those named `empty` have no mesh.
+    fn may_show(groups: &[&str], default_mask: u64, parts: ModelParts<Option<u32>>) -> Vec<u64> {
+        let mesh = |group_mask| gemdota2_assets::model::Mesh {
+            name: String::new(),
+            lod_mask: 1,
+            group_mask,
+            bindings: Vec::new(),
+            buffers: Vec::new(),
+            primitives: Vec::new(),
+            hitboxes: Vec::new(),
+            face: None,
+        };
+        let filled = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !name.ends_with("empty"));
+        let mut meshes: Vec<_> = filled.map(|(bit, _)| mesh(1 << bit)).collect();
+        if groups.is_empty() {
+            meshes.push(mesh(0));
+        }
+        let model = Model {
+            source: None,
+            bones: Vec::new(),
+            attachments: Vec::new(),
+            groups: groups.iter().map(|&name| name.to_owned()).collect(),
+            default_mask,
+            skins: Vec::new(),
+            switch_distances: Vec::new(),
+            meshes,
+            cloth: None,
+        };
+        let link = Link::model("models/debris.vmdl", Class::Hero).unwrap();
+        let masks = ParticleModel { link, parts }.masks(&model);
+        masks.into_iter().collect()
+    }
+
+    #[test]
+    fn a_model_may_show_every_part_its_particles_pick_from() {
+        let debris = |parts| {
+            let groups = [
+                "rock_@0_#&round",
+                "rock_@1_#&flat",
+                "rock_@2_#&sharp",
+                "moss_@0_#&empty",
+                "moss_@1_#&thick",
+            ];
+            may_show(&groups, 0b01001, parts)
+        };
+        let choice = |choice| ModelParts::Choice {
+            group: Some(0),
+            choice,
+        };
+        assert_eq!(debris(choice(Some(1))), [0b01010]);
+        assert_eq!(debris(choice(None)), [0b01001, 0b01010, 0b01100]);
+        let any = ModelParts::MeshGroup(None);
+        assert_eq!(debris(any), [0b01001, 0b01010, 0b01100, 0b10001]);
+        assert_eq!(debris(ModelParts::Mask(Some(0b10))), [0b10]);
+    }
+
+    #[test]
+    fn a_choice_left_empty_shows_nothing() {
+        let spear = |choice| {
+            let group = Some(0);
+            let groups = ["spear_@0_#&empty", "spear_@1_#&weapon"];
+            may_show(&groups, 0b01, ModelParts::Choice { group, choice })
+        };
+        assert!(spear(Some(0)).is_empty());
+        assert_eq!(spear(None), [0b10]);
+    }
+
+    #[test]
+    fn a_model_without_choices_shows_as_it_is() {
+        for number in [None, Some(1)] {
+            let (group, choice) = (number, number);
+            let parts = [
+                ModelParts::Choice { group, choice },
+                ModelParts::MeshGroup(number),
+            ];
+            for parts in parts {
+                assert_eq!(may_show(&[], 1, parts), [1], "{parts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_point_goes_where_its_attach_type_says() {
+        let hand = "attach_attack1";
+        let on_hand = || AnchorPlace::Attachment(hand.to_owned());
+        let placed = |attach_type, attachment| {
+            let anchor = Anchor::attached(CpIndex::ORIGIN, attach_type, attachment);
+            (anchor.place, anchor.follows)
+        };
+        for (attach_type, place, follows) in [
+            (None, AnchorPlace::Origin, true),
+            (Some("PATTACH_ABSORIGIN"), AnchorPlace::Origin, false),
+            (Some("PATTACH_POINT"), on_hand(), false),
+            (Some("PATTACH_POINT_FOLLOW"), on_hand(), true),
+            (Some("point_follow"), on_hand(), true),
+            (Some("PATTACH_WORLDORIGIN"), AnchorPlace::World, false),
+        ] {
+            assert_eq!(
+                placed(attach_type, Some(hand)),
+                (place, follows),
+                "{attach_type:?}"
+            );
+        }
+        // Dawnbreaker's sweeps go on a point they do not name.
+        assert_eq!(
+            placed(Some("point_follow"), None),
+            (AnchorPlace::Origin, true)
+        );
+    }
 
     #[test]
     fn hydrated_total_errors_increments_errors_rig_on_lazy_clip_256_mib_overflow() {

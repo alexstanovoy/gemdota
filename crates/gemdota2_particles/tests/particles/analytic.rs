@@ -1,7 +1,7 @@
 //! Small analytic inputs isolate scheduling from the build 6997 tree scenarios.
 use gemdota2_particles::{
-    Action, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, Phase, Quat, Start, Vec3,
-    bridge,
+    Action, ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, Phase, Quat,
+    Start, Vec3, bridge,
 };
 use heatel::{
     kv3::{Document, Object, Value},
@@ -46,6 +46,10 @@ fn fixture() -> Fixture {
 
 impl Fixture {
     fn start(&self, points: &ControlPoints) -> CpuParticleSim {
+        self.start_varied(points, 0)
+    }
+
+    fn start_varied(&self, points: &ControlPoints, variation: u64) -> CpuParticleSim {
         let effect = bridge::compile("analytic.vpcf", self).unwrap();
         assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
         CpuParticleSim::new(
@@ -53,7 +57,7 @@ impl Fixture {
             Start {
                 at: GameTime::from_micros(0),
                 id: EffectId::new(1).unwrap(),
-                variation: 0,
+                variation,
                 held: true,
             },
             points,
@@ -94,6 +98,135 @@ fn continuous_births_interpolate_without_bridging_a_teleport() {
     sim.advance(GameTime::from_micros(1_000_000), &points)
         .unwrap();
     assert_eq!(&sim.root().particles().pos()[2..], &[Vec3::Y * 128.; 2]);
+}
+
+fn from_keys(list: &str, class: &str, keys: &[(&'static str, Value)]) -> System {
+    let class = ("_class", Value::String(class.into()));
+    let function: Object = keys.iter().cloned().chain([class]).collect();
+    let root = Object::from([(list, Value::Array(vec![function.into()]))]);
+    System::from_document(&Document {
+        format: [0; 16],
+        root: root.into(),
+    })
+    .unwrap()
+}
+
+/// Two tails of Lina's missile emit by noise, and in build 7029 each of four recorded missiles had
+/// these many particles at these ages: one at once, and then always the same.
+#[test]
+fn a_noise_emitter_emits_what_the_game_does_every_time() {
+    let recorded = [(50, 5, 3), (200, 17, 9), (350, 30, 15), (400, 34, 17)];
+    for variation in 0..8 {
+        let mut tails = [[80., 120.], [40., 60.]].map(|[low, high]| {
+            let keys = [
+                ("m_flOutputMin", Value::Float(low)),
+                ("m_flOutputMax", Value::Float(high)),
+            ];
+            let mut f = fixture();
+            f.0.emitters = from_keys("m_Emitters", "C_OP_NoiseEmitter", &keys).emitters;
+            f.start_varied(&ControlPoints::default(), variation)
+        });
+        for (millis, dense, sparse) in recorded {
+            let at = GameTime::from_micros(millis * 1_000);
+            let born = tails.each_mut().map(|tail| {
+                tail.advance(at, &ControlPoints::default()).unwrap();
+                tail.root().particles().len()
+            });
+            assert_eq!(born, [dense, sparse], "{millis} ms, variation {variation}");
+        }
+    }
+}
+
+fn vector(components: [f64; 3]) -> Value {
+    Value::Array(components.map(Value::Float).to_vec())
+}
+
+/// 64 particles at the origin on their first instant, spawned by one `C_INIT_CreateWithinSphere`.
+fn spawned_in_sphere(keys: &[(&'static str, Value)]) -> CpuParticleSim {
+    let mut f = fixture();
+    f.0.initializers = from_keys("m_Initializers", "C_INIT_CreateWithinSphere", keys).initializers;
+    f.0.emitters.push(burst(64., 0.));
+    f.start(&ControlPoints::default())
+}
+
+/// Build 7029 pushes a particle along the direction it drew, not along its offset, so a spawn
+/// with no radius still bursts every way.
+#[test]
+fn spawn_speed_points_every_way_without_a_radius() {
+    let sim = spawned_in_sphere(&[
+        ("m_fSpeedMin", Value::Float(100.)),
+        ("m_fSpeedMax", Value::Float(100.)),
+    ]);
+    let particles = sim.root().particles();
+    assert!(particles.pos().iter().all(|p| *p == Vec3::ZERO));
+    let speeds = particles.vel().iter().map(|v| v.length());
+    assert!(speeds.into_iter().all(|speed| (speed - 100.).abs() < 0.01));
+    let mean = particles.vel().iter().sum::<Vec3>() / particles.len() as f32;
+    assert!(mean.length() < 30., "64 pushes average {mean}");
+}
+
+/// A bias turns the direction a particle is spawned in and leaves how far out it is alone.
+#[test]
+fn a_flattened_spawn_sphere_keeps_its_radius() {
+    let sim = spawned_in_sphere(&[
+        ("m_fRadiusMin", Value::Float(10.)),
+        ("m_fRadiusMax", Value::Float(10.)),
+        ("m_vecDistanceBias", vector([1., 1., 0.])),
+    ]);
+    for place in sim.root().particles().pos() {
+        assert_eq!(place.z, 0.);
+        assert!((place.length() - 10.).abs() < 0.001, "spawned at {place}");
+    }
+}
+
+/// Build 7029 hands on what a control point moved since the last step, which is nothing yet for
+/// particles born with their system. The sparks of a launch burst where they are and do not run
+/// ahead of the missile.
+#[test]
+fn particles_born_with_their_system_inherit_no_velocity() {
+    let mut f = fixture();
+    let keys = [("m_flVelocityScale", Value::Float(5.))];
+    f.0.initializers = from_keys("m_Initializers", "C_INIT_InheritVelocity", &keys).initializers;
+    f.0.emitters.push(burst(1., 0.));
+    f.0.emitters.push(burst(1., 0.1));
+    let mut points = ControlPoints::default();
+    points.set(
+        CpIndex::ORIGIN,
+        ControlPoint {
+            entity_velocity: Vec3::X * 100.,
+            ..ControlPoint::default()
+        },
+    );
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(200_000), &points)
+        .unwrap();
+    assert_eq!(sim.root().particles().vel(), [Vec3::ZERO, Vec3::X * 500.]);
+}
+
+/// Build 7029 moves a locked particle by its point's travel since the particle was born, so one
+/// born with the system or between two frames does not trail the point by a frame's travel.
+#[test]
+fn locked_particles_stay_on_their_point_from_birth_at_any_frame_rate() {
+    let mut f = fixture();
+    f.0.operators = from_keys("m_Operators", "C_OP_PositionLock", &[]).operators;
+    f.0.emitters.push(burst(1., 0.));
+    f.0.emitters.push(continuous(23.));
+    for frame in [8_333, 33_333, 250_000] {
+        let mut points = ControlPoints::default();
+        let mut sim = f.start(&points);
+        for time in (frame..=500_000).step_by(frame as usize) {
+            let point = Vec3::X * (time as f32 * 0.001);
+            points.set_transform(CpIndex::ORIGIN, point, Quat::IDENTITY);
+            sim.advance(GameTime::from_micros(time), &points).unwrap();
+            for place in sim.root().particles().pos() {
+                assert!(
+                    place.distance(point) < 0.001,
+                    "a particle at {place} left {point} behind at {time} us, {frame} us a frame"
+                );
+            }
+        }
+        assert!(sim.root().particles().len() > 10);
+    }
 }
 
 #[test]
@@ -221,6 +354,43 @@ fn chained_interpolate_radius_skips_later_windows_until_their_start_time() {
     sim.advance(GameTime::from_micros(750_000), &points)
         .unwrap();
     assert!((sim.root().particles().radius()[0] - 5.0).abs() < 1e-4);
+}
+
+/// Build 7029 interpolates a radius until the first step past its window, which leaves the last
+/// value behind, and lets go of it then. What an end cap shrinks later stays shrunk.
+#[test]
+fn an_interpolated_radius_is_let_go_once_its_window_has_passed() {
+    let mut f = fixture();
+    f.0.emitters.push(burst(1., 0.));
+    f.0.constants.radius = 10.;
+    f.0.operators
+        .push(stage(source::Operator::InterpolateRadius {
+            time: [0., 0.5],
+            start_scale: Literal(0.),
+            end_scale: Literal(1.),
+            ease: false,
+            bias: 0.5,
+        }));
+    let shrink = from_keys(
+        "m_Operators",
+        "C_OP_RampScalarLinearSimple",
+        &[
+            ("m_nField", Value::Int(3)),
+            ("m_Rate", Value::Float(-10.)),
+            ("m_flStartTime", Value::Float(0.7)),
+            ("m_flEndTime", Value::Float(9.)),
+        ],
+    );
+    f.0.operators.extend(shrink.operators);
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    let radii = [250_000, 450_000, 600_000, 700_000, 800_000, 900_000].map(|micros| {
+        sim.advance(GameTime::from_micros(micros), &points).unwrap();
+        sim.root().particles().radius()[0]
+    });
+    for (radius, expected) in radii.into_iter().zip([5., 9., 10., 9., 8., 7.]) {
+        assert!((radius - expected).abs() < 1e-3, "{radii:?}");
+    }
 }
 
 #[test]
@@ -498,6 +668,67 @@ fn timed_position_warp_scales_a_radius_relative_offset_in_the_cp_frame() {
     assert_eq!(sim.root().particles().radius(), &[8.]);
 }
 
+/// Build 7029 starts every texture entry out with its base sprite, whatever shape the renderer
+/// draws, and passes over the entries that are switched off.
+#[test]
+fn a_renderer_draws_the_base_sprite_where_it_names_no_texture() {
+    const BASE: &str = "materials/particle/base_sprite.vtex";
+    let entry = |texture: Option<&str>, on: bool| {
+        let name = texture.map(|path| ("m_hTexture", Value::String(path.into())));
+        let off = (!on).then_some(("m_bEnabled", Value::Bool(false)));
+        Value::from(name.into_iter().chain(off).collect::<Object>())
+    };
+    let textures = |class: &str, entries: Vec<Value>| {
+        let renderer = Object::from([
+            ("_class", Value::String(class.into())),
+            ("m_vecTexturesInput", Value::Array(entries)),
+        ]);
+        let root = Object::from([("m_Renderers", Value::Array(vec![renderer.into()]))]);
+        let document = Document {
+            format: [0; 16],
+            root: root.into(),
+        };
+        let system = bridge::Decoded::from_document(document).unwrap().system;
+        let look = match &system.renderers[0].class {
+            source::Renderer::Sprites(sprites) => &sprites.look,
+            source::Renderer::Trails(trails) => &trails.look,
+            source::Renderer::Ropes(ropes) => &ropes.look,
+            other => panic!("{other:?}"),
+        };
+        let layers = look.layers.iter().map(|layer| layer.texture.clone());
+        look.texture
+            .iter()
+            .cloned()
+            .chain(layers)
+            .collect::<Vec<_>>()
+    };
+    for class in [
+        "C_OP_RenderSprites",
+        "C_OP_RenderTrails",
+        "C_OP_RenderRopes",
+    ] {
+        let [glow, flare] = ["glow.vtex", "flare.vtex"];
+        assert_eq!(textures(class, vec![]), [BASE]);
+        assert_eq!(textures(class, vec![entry(None, true)]), [BASE]);
+        assert_eq!(
+            textures(class, vec![entry(None, true), entry(Some(glow), true)]),
+            [BASE, glow]
+        );
+        assert_eq!(
+            textures(class, vec![entry(None, true), entry(Some(glow), false)]),
+            [BASE]
+        );
+        assert_eq!(
+            textures(
+                class,
+                vec![entry(Some(glow), false), entry(Some(flare), true)]
+            ),
+            [flare]
+        );
+        assert_eq!(textures(class, vec![entry(Some(glow), false)]), [BASE]);
+    }
+}
+
 #[test]
 fn dynamic_and_fractional_child_groups_are_rejected_instead_of_truncated() {
     for (kind, value) in [
@@ -545,7 +776,7 @@ fn collision_projects_velocity_once_even_with_multiple_constraint_passes() {
         }
     }
     let mut f = fixture();
-    f.0.emitters.push(burst(1., 0.));
+    f.0.emitters.push(burst(1., 0.05));
     f.0.initializers
         .push(stage(source::Initializer::InheritVelocity {
             control_point: source::ControlPoint::new(0).unwrap(),
@@ -631,6 +862,125 @@ fn a_driven_roll_maps_in_degrees_before_converting_to_radians() {
         sim.root().particles().rotation(),
         &[std::f32::consts::FRAC_PI_2]
     );
+}
+
+/// Build 7029 moves on a particle's previous position only as `C_OP_BasicMovement` moves the
+/// particle. An impact burst has its spikes from that: it gives every trail a previous position far
+/// off and never moves it.
+#[test]
+fn a_particle_that_never_moves_keeps_the_previous_position_it_was_given() {
+    let streaked = |operators: &[(&str, &[(&'static str, Value)])]| {
+        let literal = Object::from([
+            ("m_nType", Value::String("PVEC_TYPE_LITERAL".into())),
+            ("m_vLiteralValue", vector([0., 700., 0.])),
+        ]);
+        let mut f = fixture();
+        f.0.initializers = from_keys(
+            "m_Initializers",
+            "C_INIT_InitVec",
+            &[
+                ("m_nOutputField", Value::Int(2)),
+                ("m_InputValue", literal.into()),
+            ],
+        )
+        .initializers;
+        for (class, keys) in operators {
+            f.0.operators
+                .extend(from_keys("m_Operators", class, keys).operators);
+        }
+        f.0.emitters.push(burst(1., 0.));
+        let points = ControlPoints::default();
+        let mut sim = f.start(&points);
+        for time in [16_667, 33_333] {
+            sim.advance(GameTime::from_micros(time), &points).unwrap();
+        }
+        sim.root().particles().prev_pos()[0]
+    };
+    assert_eq!(streaked(&[]), Vec3::Y * 700.);
+    assert_eq!(streaked(&[("C_OP_BasicMovement", &[])]), Vec3::ZERO);
+}
+
+/// Build 7029 turns only the angles an artist sets (a random rotation, a spin, a set value) from
+/// degrees. Whatever ramps, swings or remaps one works in radians, as on any other attribute.
+#[test]
+fn an_angle_ramps_swings_and_remaps_in_radians() {
+    const SCRATCH: i64 = 18;
+    const YAW: i64 = 12;
+    let ranges = |low, high| {
+        [low, high]
+            .into_iter()
+            .zip([-9., 7.])
+            .map(|(key, value)| (key, Value::Float(value)))
+            .collect::<Vec<_>>()
+    };
+    let functions = [
+        (
+            "C_OP_RampScalarLinear",
+            "m_nField",
+            ranges("m_RateMin", "m_RateMax"),
+        ),
+        (
+            "C_OP_RampScalarSpline",
+            "m_nField",
+            ranges("m_RateMin", "m_RateMax"),
+        ),
+        (
+            "C_OP_RampScalarLinearSimple",
+            "m_nField",
+            ranges("m_Rate", "m_flEndTime"),
+        ),
+        (
+            "C_OP_RampScalarSplineSimple",
+            "m_nField",
+            ranges("m_Rate", "m_flEndTime"),
+        ),
+        (
+            "C_OP_OscillateScalar",
+            "m_nField",
+            ranges("m_RateMin", "m_RateMax"),
+        ),
+        (
+            "C_OP_RemapSpeed",
+            "m_nFieldOutput",
+            ranges("m_flOutputMin", "m_flOutputMax"),
+        ),
+        (
+            "C_OP_PercentageBetweenCPs",
+            "m_nFieldOutput",
+            ranges("m_flOutputMin", "m_flOutputMax"),
+        ),
+        (
+            "C_INIT_RemapParticleCountToScalar",
+            "m_nFieldOutput",
+            ranges("m_flOutputMin", "m_flOutputMax"),
+        ),
+    ];
+    for (class, output, keys) in functions {
+        let on = |field: i64| {
+            let mut f = fixture();
+            let keys: Vec<_> = keys
+                .iter()
+                .cloned()
+                .chain([(output, Value::Int(field))])
+                .collect();
+            if class.starts_with("C_INIT") {
+                f.0.initializers = from_keys("m_Initializers", class, &keys).initializers;
+            } else {
+                f.0.operators = from_keys("m_Operators", class, &keys).operators;
+            }
+            f.0.emitters.push(burst(1., 0.));
+            let mut points = ControlPoints::default();
+            points.set_transform(CpIndex::new(1).unwrap(), Vec3::X, Quat::IDENTITY);
+            let mut sim = f.start(&points);
+            sim.advance(GameTime::from_micros(250_000), &points)
+                .unwrap();
+            let particles = sim.root().particles();
+            (particles.scratch()[0][0], particles.yaw()[0])
+        };
+        let ((change, _), (_, turn)) = (on(SCRATCH), on(YAW));
+        assert_ne!(change, 0., "{class} changed nothing");
+        assert_eq!(turn, change, "{class}");
+    }
 }
 
 #[test]

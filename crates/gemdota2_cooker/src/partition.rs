@@ -72,6 +72,17 @@ pub struct PartitionRoots {
     pub audio: BTreeMap<String, BTreeSet<Id>>,
 }
 
+impl PartitionRoots {
+    /// Have the hero, or else the unit template `name`, own `root`.
+    pub fn own(&mut self, hero: Option<u16>, name: &str, root: Id) {
+        if let Some(entry) = hero.and_then(|id| self.heroes.get_mut(&id)) {
+            entry.roots.insert(root);
+        } else {
+            self.units.entry(name.to_owned()).or_default().insert(root);
+        }
+    }
+}
+
 /// Per-bucket byte and count accounting emitted for `inspect` and Gate `G45`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BucketStats {

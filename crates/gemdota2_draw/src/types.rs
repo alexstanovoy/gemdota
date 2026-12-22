@@ -527,6 +527,29 @@ pub enum Blend {
     Opaque = 0,
     Alpha = 1,
     Additive = 2,
+    /// Light added at full strength over what the alpha darkens.
+    BlendAdd = 3,
+    /// Halfway from `Additive` to `Alpha`.
+    HalfBlendAdd = 4,
+    /// Halfway from `Additive` to `BlendAdd`.
+    NegHalfBlendAdd = 5,
+    /// What is behind times twice the colour, so middle grey leaves it as it is.
+    Mod2x = 6,
+}
+
+impl Blend {
+    /// The share of its alpha a particle darkens what is behind by. Below zero, the alpha does
+    /// not dim the particle's own light.
+    #[must_use]
+    pub const fn coverage(self) -> f32 {
+        match self {
+            Self::Opaque | Self::Alpha | Self::Mod2x => 1.0,
+            Self::Additive => 0.0,
+            Self::BlendAdd => -1.0,
+            Self::HalfBlendAdd => 0.5,
+            Self::NegHalfBlendAdd => -0.5,
+        }
+    }
 }
 
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
@@ -956,6 +979,10 @@ pub struct SpriteDraw {
     pub alpha_scale: f32,
     #[cfg_attr(feature = "fixture", serde(default))]
     pub ignore_fow: bool,
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub look: SpriteLook,
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub clock: SpriteClock,
 }
 
 impl Default for SpriteDraw {
@@ -970,8 +997,206 @@ impl Default for SpriteDraw {
             radius_scale: 1.0,
             alpha_scale: 1.0,
             ignore_fow: false,
+            look: SpriteLook::default(),
+            clock: SpriteClock::default(),
         }
     }
+}
+
+/// The age and the last step of the system a renderer draws, in seconds. They scroll a rope's
+/// texture and turn a trail's travel into a speed.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpriteClock {
+    pub age: f32,
+    pub step: f32,
+}
+
+/// How a renderer shapes, shades and textures its particles. The default draws a card of the
+/// texel times the particle's linear colour.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteLook {
+    pub shape: SpriteShape,
+    /// Multiplies the particle's colour as it is authored, before `gamma_colors` applies.
+    pub color_scale: [f32; 3],
+    /// Extra colour, as a share of the particle's own.
+    pub add_self: f32,
+    /// The colour is clamped to 1 before it blends.
+    pub saturate: bool,
+    /// The particles' colours are authored in gamma space.
+    pub gamma_colors: bool,
+    /// Drawn over whatever is in front.
+    pub ignore_depth: bool,
+    /// It feeds the bloom and is not drawn itself.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub bloom_only: bool,
+    /// World units a card is moved toward the camera when it is depth-tested.
+    pub depth_bias: f32,
+    pub playback: SheetPlayback,
+    /// The least radius, the radii a card starts to fade and is gone at, and the largest, as
+    /// shares of the distance to the camera.
+    pub size_limits: Option<[f32; 4]>,
+    /// What the particles fade and shrink by as it goes out of sight.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub visibility: Option<VisibilityProxy>,
+    pub base: TextureMix,
+    pub layer: Option<TextureLayer>,
+}
+
+impl Default for SpriteLook {
+    fn default() -> Self {
+        Self {
+            shape: SpriteShape::Card,
+            color_scale: [1.0; 3],
+            add_self: 0.0,
+            saturate: false,
+            gamma_colors: false,
+            ignore_depth: false,
+            bloom_only: false,
+            depth_bias: 0.0,
+            playback: SheetPlayback::default(),
+            size_limits: None,
+            visibility: None,
+            base: TextureMix::default(),
+            layer: None,
+        }
+    }
+}
+
+/// A square facing the camera about a point of the world. The share of it in sight scales a
+/// draw's particles, so a flash drawn over everything still dims when a body hides what flashes.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisibilityProxy {
+    pub center: [f32; 3],
+    /// Half its diagonal, and how far it stands before its point.
+    pub radius: f32,
+    /// World units it is moved further toward the camera.
+    pub bias: f32,
+    /// The shares in sight that give the scales their first and their second value.
+    pub share: [f32; 2],
+    pub alpha: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl VisibilityProxy {
+    /// The alpha and size scales when `share` of it is in sight.
+    #[must_use]
+    pub fn scales(&self, share: f32) -> [f32; 2] {
+        let [first, second] = self.share;
+        let along = ((share - first) / (second - first).max(1e-6)).clamp(0.0, 1.0);
+        [self.alpha, self.size].map(|[from, to]| from + (to - from) * along)
+    }
+}
+
+/// What a renderer draws through its particles.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SpriteShape {
+    /// A card on each particle.
+    #[default]
+    Card,
+    /// A card stretched back along each particle's motion.
+    Trail(TrailShape),
+    /// A ribbon through the particles in birth order.
+    Rope(RopeShape),
+}
+
+/// Trail geometry, in world units and seconds.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrailShape {
+    pub least: f32,
+    pub most: f32,
+    pub length_scale: f32,
+    /// How long a trail takes to grow to its length.
+    pub fade_in: f32,
+    /// The length comes from the distance moved in the last step rather than from the speed.
+    pub per_step: bool,
+    /// The radius is at most this times the length.
+    pub radius_to_length: f32,
+    /// The head moves forward by this share of the length.
+    pub forward_shift: f32,
+    pub head_radius: f32,
+    pub tail_radius: f32,
+    /// Replaces the look's colour scale at the tail.
+    pub tail_color: [f32; 3],
+    pub tail_alpha: f32,
+}
+
+/// Rope geometry, in world units and seconds.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RopeShape {
+    /// The last particle joins the first.
+    pub closed: bool,
+    /// Straight pieces the curve between two particles is cut into.
+    pub pieces: u8,
+    /// The length one repeat of the texture covers.
+    pub texture_length: f32,
+    pub texture_offset: f32,
+    pub texture_scroll: f32,
+}
+
+/// How a sprite sheet's frames follow a particle's age.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheetPlayback {
+    pub rate: SheetRate,
+    /// Each frame fades into the next.
+    pub blend_frames: bool,
+}
+
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SheetRate {
+    /// Whole sequences a second.
+    Sequences(f32),
+    /// Frames a second.
+    Frames(f32),
+}
+
+impl Default for SheetRate {
+    fn default() -> Self {
+        Self::Sequences(0.0)
+    }
+}
+
+/// The last of the numbers stock gives the ways a texture's channels become a card's.
+pub const LAST_TEXTURE_CHANNELS: u8 = 14;
+/// The last of the numbers stock gives the ways a second texture goes over the first.
+pub const LAST_LAYER_BLEND: u8 = 6;
+
+/// How a texture gives a card its colour and alpha.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureMix {
+    /// Stock's number for the channels used. 1 takes colour and alpha as they are.
+    pub channels: u8,
+    /// Scale about the texture's centre and offset, across then along it.
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl Default for TextureMix {
+    fn default() -> Self {
+        Self {
+            channels: 1,
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+        }
+    }
+}
+
+/// A second texture over the first.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureLayer {
+    pub page: PageId,
+    pub mix: TextureMix,
+    /// Stock's number for the blend. 0 multiplies.
+    pub blend: u8,
 }
 
 /// Pure CPU→GPU particle row matching `gemdota2_particles::gpu::Particle` field-for-field.

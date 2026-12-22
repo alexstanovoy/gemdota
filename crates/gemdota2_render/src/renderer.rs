@@ -91,6 +91,71 @@ fn upload<T: bytemuck::Pod + Default>(device: &Device, name: &str, data: &[T], u
     })
 }
 
+/// One sequence of a sprite sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetSequence {
+    /// It holds its last frame rather than starting over.
+    pub clamp: bool,
+    pub frames: Vec<SheetFrame>,
+}
+
+/// One frame of a sprite sheet, as texture coordinates `[u0, v0, u1, v1]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetFrame {
+    /// The cell a whole card stands for, which may reach over the edge of the texture.
+    pub cell: [f32; 4],
+    /// What is left of the cell without its empty borders. The rest of it is not drawn: another
+    /// frame may lie there, or nothing.
+    pub crop: [f32; 4],
+}
+
+impl SheetFrame {
+    /// A frame that fills its cell.
+    #[must_use]
+    pub const fn whole(cell: [f32; 4]) -> Self {
+        Self { cell, crop: cell }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.cell.iter().all(|v| v.is_finite()) && self.crop.iter().all(|v| (0.0..=1.0).contains(v))
+    }
+
+    /// The crop as shares of the cell.
+    fn share(&self) -> [f32; 4] {
+        std::array::from_fn(|side| {
+            let axis = side % 2;
+            let size = self.cell[axis + 2] - self.cell[axis];
+            if size > 0.0 {
+                ((self.crop[side] - self.cell[axis]) / size).clamp(0.0, 1.0)
+            } else {
+                (side / 2) as f32
+            }
+        })
+    }
+}
+
+/// A row a sequence (its first frame's row, frames, clamped), then two a frame: its cell and the
+/// share of it that is drawn.
+fn sheet_rows(sequences: &[SheetSequence]) -> Vec<[f32; 4]> {
+    let mut first = sequences.len();
+    let mut rows: Vec<[f32; 4]> = sequences
+        .iter()
+        .map(|s| {
+            let row = [
+                first as f32,
+                s.frames.len() as f32,
+                f32::from(u8::from(s.clamp)),
+                0.0,
+            ];
+            first += 2 * s.frames.len();
+            row
+        })
+        .collect();
+    let frames = sequences.iter().flat_map(|s| &s.frames);
+    rows.extend(frames.flat_map(|frame| [frame.cell, frame.share()]));
+    rows
+}
+
 pub(crate) fn readback() -> U {
     if cfg!(feature = "snapshot") {
         U::COPY_SRC
@@ -731,15 +796,31 @@ impl Renderer {
         Ok(id)
     }
 
-    /// Attach cooked sprite-sheet sequence UV rects (`[u0, v0, u1, v1]` per sequence) to an
-    /// admitted particle texture `PageId` so `sprite.wgsl` resolves per-particle sequences
-    /// identically for world GPU particles and UI `<DOTAParticleScenePanel>` sprites.
+    /// Attach a sheet of one-frame sequences (`[u0, v0, u1, v1]` each) to an admitted page.
     pub fn set_page_sheet_rects(&mut self, page: PageId, rects: &[[f32; 4]]) -> Result<(), Error> {
+        let sequences: Vec<_> = rects
+            .iter()
+            .map(|&rect| SheetSequence {
+                clamp: true,
+                frames: vec![SheetFrame::whole(rect)],
+            })
+            .collect();
+        self.set_page_sheet(page, &sequences)
+    }
+
+    /// Attach a cooked sprite sheet to an admitted particle texture page, so `sprite.wgsl` picks
+    /// each particle's sequence and frame the same way for world particles and
+    /// `<DOTAParticleScenePanel>` sprites.
+    pub fn set_page_sheet(
+        &mut self,
+        page: PageId,
+        sequences: &[SheetSequence],
+    ) -> Result<(), Error> {
         let idx = page.get() as usize;
         if idx >= self.resident.page_views.len() {
             return Err(Error::Invalid("sprite sheet page"));
         }
-        if rects.is_empty()
+        if sequences.is_empty()
             || self
                 .resident
                 .page_sheets
@@ -748,19 +829,19 @@ impl Renderer {
         {
             return Ok(());
         }
-        if !rects
-            .iter()
-            .all(|r| r.iter().all(|x| (0.0..=1.0).contains(x)))
-        {
+        let valid =
+            |s: &SheetSequence| !s.frames.is_empty() && s.frames.iter().all(SheetFrame::is_valid);
+        if !sequences.iter().all(valid) {
             return Err(Error::Invalid("sprite sheet uv"));
         }
-        let bytes = size_of_val(rects) as u64;
+        let rows = sheet_rows(sequences);
+        let bytes = size_of_val(rows.as_slice()) as u64;
         if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
         let added = self
             .resident
-            .set_page_sheet_rects(&self.device, page, rects);
+            .set_page_sheet(&self.device, page, &rows, sequences.len() as u32);
         self.resident_bytes = self.resident_bytes.saturating_add(added);
         Ok(())
     }
@@ -847,6 +928,11 @@ impl Renderer {
         } else {
             Ok((id, false))
         }
+    }
+
+    /// Leave a model out of the image the water mirrors, from the next [`Self::prepare`] on.
+    pub fn hide_from_mirror(&mut self, key: ResidencyKey) {
+        self.resident.hide_from_mirror(key);
     }
 
     pub(crate) fn admit_world_group(
@@ -1029,18 +1115,15 @@ impl Renderer {
         self.resident.draws_dirty
     }
 
-    /// Sync `self.buffers.slots` on GPU with any newly admitted CPU static slots, and make room
-    /// for the palettes of newly admitted models, without flushing incomplete geometry arenas or
-    /// rebuilding draw buckets (keeps `snapshot()` readback of both tables 100% coherent during
-    /// held-Dashboard transition wait frames).
-    pub fn sync_slots(&mut self) -> Result<(), Error> {
-        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+    /// Grow the instance and bone tables on the GPU to all that is admitted and carry their rows
+    /// over. The flags tell which of the two grew.
+    fn grow_tables(&mut self, limits: &Limits) -> Result<(bool, bool), Error> {
         let slots_grew =
             self.buffers
-                .grow_slots(&self.device, self.resident.slots_count, &limits)?;
+                .grow_slots(&self.device, self.resident.slots_count, limits)?;
         let bones_grew =
             self.buffers
-                .grow_bones(&self.device, self.resident.bones_count, &limits)?;
+                .grow_bones(&self.device, self.resident.bones_count, limits)?;
         if slots_grew && !self.state.slots.is_empty() {
             self.queue.write_buffer(
                 &self.buffers.slots,
@@ -1055,30 +1138,44 @@ impl Renderer {
                 bytemuck::cast_slice(&self.state.bones),
             );
         }
-        if slots_grew || bones_grew {
-            self.surface.rebind_scene(
-                &self.device,
-                crate::pipeline::SceneBuffers {
-                    frame: &self.buffers.frame,
-                    reflect_frame: &self.buffers.reflect_frame,
-                    slots: &self.buffers.slots,
-                    bones: &self.buffers.bones,
-                    parameters: &self.resident.materials.buffer,
-                    point_lights: &self.buffers.point_lights,
-                },
+        Ok((slots_grew, bones_grew))
+    }
+
+    /// Point everything that reads the instance, bone and material tables at their buffers.
+    fn rebind_tables(&mut self, bones_grew: bool) {
+        self.surface.rebind_scene(
+            &self.device,
+            crate::pipeline::SceneBuffers {
+                frame: &self.buffers.frame,
+                reflect_frame: &self.buffers.reflect_frame,
+                slots: &self.buffers.slots,
+                bones: &self.buffers.bones,
+                parameters: &self.resident.materials.buffer,
+                point_lights: &self.buffers.point_lights,
+            },
+        );
+        if let Some(offscreen) = &mut self.offscreen {
+            offscreen.rebind_scene(
+                &self.render_device,
+                &self.buffers.slots,
+                &self.buffers.bones,
+                &self.resident.materials.buffer,
+                &self.surface,
             );
-            if let Some(offscreen) = &mut self.offscreen {
-                offscreen.rebind_scene(
-                    &self.render_device,
-                    &self.buffers.slots,
-                    &self.buffers.bones,
-                    &self.resident.materials.buffer,
-                    &self.surface,
-                );
-            }
         }
         if bones_grew && let Some(animation) = &mut self.animation {
             animation.rebind_bones(&self.device, &self.render_device, &self.buffers.bones);
+        }
+    }
+
+    /// Sync the instance and bone tables on GPU with any newly admitted CPU rows without
+    /// flushing incomplete geometry arenas or rebuilding draw buckets (keeps `snapshot()`
+    /// readback of both tables 100% coherent during held-Dashboard transition wait frames).
+    pub fn sync_slots(&mut self) -> Result<(), Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let (slots_grew, bones_grew) = self.grow_tables(&limits)?;
+        if slots_grew || bones_grew {
+            self.rebind_tables(bones_grew);
         }
         if slots_grew {
             self.visibility = Visibility::new(
@@ -1133,31 +1230,9 @@ impl Renderer {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let mut rebind_scene = self.resident.flush_gpu(&self.device, &self.queue, &limits);
 
-        let mut rebind_cull = false;
-        let slots_grew =
-            self.buffers
-                .grow_slots(&self.device, self.resident.slots_count, &limits)?;
-        let bones_grew =
-            self.buffers
-                .grow_bones(&self.device, self.resident.bones_count, &limits)?;
-        if slots_grew || bones_grew {
-            rebind_scene = true;
-            rebind_cull |= slots_grew;
-            if slots_grew && !self.state.slots.is_empty() {
-                self.queue.write_buffer(
-                    &self.buffers.slots,
-                    0,
-                    bytemuck::cast_slice(&self.state.slots),
-                );
-            }
-            if bones_grew && !self.state.bones.is_empty() {
-                self.queue.write_buffer(
-                    &self.buffers.bones,
-                    0,
-                    bytemuck::cast_slice(&self.state.bones),
-                );
-            }
-        }
+        let (slots_grew, bones_grew) = self.grow_tables(&limits)?;
+        rebind_scene |= slots_grew || bones_grew;
+        let mut rebind_cull = slots_grew;
         self.state
             .flush_static_slots(&self.queue, &self.buffers.slots);
 
@@ -1206,29 +1281,7 @@ impl Renderer {
         }
 
         if rebind_scene {
-            self.surface.rebind_scene(
-                &self.device,
-                crate::pipeline::SceneBuffers {
-                    frame: &self.buffers.frame,
-                    reflect_frame: &self.buffers.reflect_frame,
-                    slots: &self.buffers.slots,
-                    bones: &self.buffers.bones,
-                    parameters: &self.resident.materials.buffer,
-                    point_lights: &self.buffers.point_lights,
-                },
-            );
-            if let Some(offscreen) = &mut self.offscreen {
-                offscreen.rebind_scene(
-                    &self.render_device,
-                    &self.buffers.slots,
-                    &self.buffers.bones,
-                    &self.resident.materials.buffer,
-                    &self.surface,
-                );
-            }
-            if bones_grew && let Some(animation) = &mut self.animation {
-                animation.rebind_bones(&self.device, &self.render_device, &self.buffers.bones);
-            }
+            self.rebind_tables(bones_grew);
         }
         if rebind_cull {
             self.visibility = Visibility::new(
@@ -2239,11 +2292,14 @@ impl Renderer {
             let pipelines = self.render_device.particle_pipelines();
             p.dispatch(
                 &pipelines,
+                &self.queue,
                 &mut encoder,
                 changed,
+                frame.fraction,
                 self.timer.as_ref().map(|t| t.compute(2)),
             )
         });
+        self.show_depth_to_particles();
         let shadows = self.geometry(&mut encoder, GeometryPass::Shadow, 0..self.resident.shadows);
         let mut main = self.geometry(
             &mut encoder,
@@ -2274,6 +2330,9 @@ impl Renderer {
                 self.resident.opaque_end..self.resident.transparent_start,
             );
         }
+        let gauged = self.particles.as_ref().is_some_and(|particles| {
+            particles.gauge(&self.render_device.particle_pipelines(), &mut encoder)
+        });
         if !self.resident.buckets.is_empty() {
             if frame.ambient_unscaled[3] > 0.0 {
                 main += self.bloom(&mut encoder);
@@ -2381,6 +2440,7 @@ impl Renderer {
                 + u32::from(reflect_compute)
                 + u32::from(animated)
                 + u32::from(motion)
+                + u32::from(gauged)
                 + offscreen_dispatches,
         })
     }
@@ -2426,7 +2486,9 @@ impl Renderer {
                 } else {
                     &self.view_state.targets.depth
                 },
-                depth_ops: Some(wgpu::Operations {
+                // Nothing transparent hides anything, and particles look for themselves in the
+                // depth they are drawn against.
+                depth_ops: (stage != GeometryPass::Transparent).then_some(wgpu::Operations {
                     load: if resume {
                         wgpu::LoadOp::Load
                     } else {
@@ -2565,6 +2627,7 @@ impl Renderer {
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);
         };
+        let effects = self.bloom_effects(encoder);
         let b = &self.view_state.bloom;
         let (extract, blur_h, blur_v) = self.render_device.bloom_pipelines();
         run(
@@ -2588,7 +2651,23 @@ impl Renderer {
             &blur_v,
             &b.bind_blur_v,
         );
-        3
+        3 + effects
+    }
+
+    /// Gathers the particles that only feed the bloom in the half of its pair that the blur
+    /// leaves idle until later.
+    fn bloom_effects(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bloom-effects"),
+            color_attachments: &[Some(color_attachment(&self.view_state.targets.bloom_b))],
+            ..Default::default()
+        });
+        match &self.particles {
+            Some(particles) if particles.feeds_bloom() => {
+                particles.feed_bloom(&self.render_device.bloom_effects_pipeline(), &mut pass)
+            }
+            _ => 0,
+        }
     }
 
     fn composite(&self, encoder: &mut wgpu::CommandEncoder, output: &TextureView) -> u32 {

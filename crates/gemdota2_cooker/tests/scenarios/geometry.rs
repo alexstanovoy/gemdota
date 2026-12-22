@@ -233,6 +233,35 @@ fn hitbox_corners_keep_the_authored_order_and_offer_sorted_bounds() {
 }
 
 #[test]
+fn a_body_group_turns_to_another_choice_and_leaves_the_others_alone() {
+    let path = "models/heroes/huskar/huskar_spear.vmdl";
+    let mut model = gemdota2_cooker::model(super::install(), path, Class::Hero).unwrap();
+    // The first choice is empty, the second the spear.
+    assert_eq!(model.groups.len(), 2);
+    assert_eq!(model.default_mask, 0b01);
+    let more = ["autodefault", "shield_@0_#&none", "shield_@1_#&round"];
+    model.groups.extend(more.map(str::to_owned));
+    assert_eq!(model.with_choice(0b01101, 0, 1), 0b01110);
+    assert_eq!(model.with_choice(0b01110, 0, 0), 0b01101);
+    assert_eq!(model.with_choice(0b01101, 1, 1), 0b10101);
+    assert_eq!(model.with_mesh_group(0b01101, 1), 0b01110);
+    assert_eq!(model.with_mesh_group(0b01101, 4), 0b10101);
+}
+
+#[test]
+fn a_choice_the_model_lacks_changes_nothing() {
+    let path = "models/heroes/huskar/huskar_spear.vmdl";
+    let mut model = gemdota2_cooker::model(super::install(), path, Class::Hero).unwrap();
+    model.groups.push("autodefault".to_owned());
+    for (group, choice) in [(0, 2), (1, 0), (1, 1)] {
+        assert_eq!(model.with_choice(0b101, group, choice), 0b101);
+    }
+    for group in [2, 3, 64] {
+        assert_eq!(model.with_mesh_group(0b101, group), 0b101);
+    }
+}
+
+#[test]
 fn named_empty_choices_after_bit_63_do_not_wrap_or_truncate_the_model() {
     let install = super::install();
     for (name, choices) in [("main", 153), ("tree", 77), ("vines", 142)] {

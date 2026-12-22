@@ -15,7 +15,7 @@ use gemdota2_engine::api::{Action, Clock, Control, Input, Instant, Perspective, 
 use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, gpu};
 use gemdota2_render::{Batching, Config, Epoch, Renderer, Scene, View};
-use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
+use gemdota2_testkit::{Client, Expected, Manual, Server, capture::attacks::AttackMoment, expect};
 use std::{
     env, fs,
     path::PathBuf,
@@ -323,6 +323,69 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
         Expected::contract(
             "post-device-loss re-admission on a fresh wgpu::Device produces bitwise-identical FrameDigest, RGBA8, and Depth32F with 1 init per device",
             (true, true, true, 2_u64, true),
+        ),
+    );
+}
+
+/// A steady match lets go of the CPU copy of all that the GPU holds, so a new device needs it loaded
+/// again: the textures of effects that were compiled long ago too.
+#[test]
+fn a_missile_in_flight_looks_the_same_on_a_new_device_after_the_first_is_lost() {
+    /// More than a match needs to be steady.
+    const FRAMES: usize = 12;
+    let native = super::deterministic_capture::native_harness();
+    let recording = super::attack_projectiles::stage("radiant_tower").recording();
+    let cache = Cache::new(super::attack_projectiles::attack_pack_dir(native));
+    let pack = Arc::new(cache.open_current().expect("open the pack"));
+
+    let _gpu = super::gpu_permit();
+    let side = Perspective::Team(Team::Radiant);
+    let session = Match::recording(recording.replay.clone(), at(0), side).expect("open the match");
+    let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount the pack");
+    let feed = |presenter: &mut Presenter, now| {
+        super::pack_cache::feed_needed_shards(presenter, now, &pack, |p, req| cache.load(p, req))
+            .expect("the shards the match needs")
+    };
+    feed(&mut presenter, at(0));
+    let flight = recording.tick_of(AttackMoment::Flight);
+    let seek = Input::Transport(Control::Seek(Tick::new(flight)));
+    presenter.input(at(1_000_000), seek).expect("seek");
+    let now = at(200_000_000);
+    let [x, y] = recording.focus();
+    let mut show_on_new_device = |label| {
+        let gpu = pollster::block_on(gpu::request_headless(Some(label), true)).expect("a device");
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        presenter
+            .attach_gpu(device, queue, FORMAT, VIEWPORT, Batching::Indirect)
+            .expect("attach the device");
+        let target = create_readback_target(&gpu.device, VIEWPORT);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut loaded = 0;
+        for _ in 0..FRAMES {
+            loaded += feed(&mut presenter, now);
+            presenter.focus_point(now, Vec2::from_ints(x, y));
+            presenter.present(now, &view).expect("present");
+        }
+        let picture = pollster::block_on(presenter.snapshot(&target)).expect("snapshot");
+        // The middle of the screen, which the HUD leaves free.
+        let row = |y| &picture.color[4 * (y * VIEWPORT[0] as usize + 180)..][..4 * 280];
+        let world: Vec<u8> = (60..280).flat_map(row).copied().collect();
+        (loaded, picture.particles, world)
+    };
+    let [first, second] = ["first", "second"].map(&mut show_on_new_device);
+    expect(
+        (
+            second.0 > 0,
+            !first.1.is_empty(),
+            first.1 == second.1,
+            first.2 == second.2,
+        ),
+        Expected::contract(
+            "a match goes on where it was on a new graphics device, missiles in flight included",
+            (true, true, true, true),
         ),
     );
 }

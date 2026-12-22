@@ -23,6 +23,7 @@ pub struct ParticleDefaults {
     pub rot_speed: f32,
     pub lifetime: f32,
     pub sequence: u32,
+    pub second_sequence: u32,
     pub trail_length: f32,
     pub normal: Vec3,
     /// A particle's number over the count reaches 1 at the last slot (behaviour version 12 and on).
@@ -40,6 +41,7 @@ impl Default for ParticleDefaults {
             rot_speed: 0.0,
             lifetime: 1.0,
             sequence: 0,
+            second_sequence: 0,
             trail_length: 1.0,
             normal: Vec3::Z,
             last_slot_is_one: false,
@@ -118,6 +120,11 @@ macro_rules! columns {
 
             pub fn emitted(&self) -> u64 { self.next_id }
 
+            /// The longest step a live particle last took. Those born within it took less.
+            pub(crate) fn longest_step(&self) -> f32 {
+                self.step_time.iter().copied().fold(0., f32::max)
+            }
+
             pub(crate) fn push(&mut self, particle: Particle) {
                 assert!(self.len() < self.limit, "particle pool reservation is full");
                 for (_,v) in &mut self.ground {v.push(None);}
@@ -190,6 +197,7 @@ impl Particle {
             rot_speed: defaults.rot_speed,
             lifetime: defaults.lifetime,
             sequence: defaults.sequence,
+            second_sequence: defaults.second_sequence,
             trail_length: defaults.trail_length,
             normal: defaults.normal,
             ..Self::default()
@@ -240,11 +248,12 @@ impl Particle {
         }
     }
 
-    pub(crate) fn record_birth(&mut self, age: f32) {
+    /// `flown` is for how long it has come at its velocity to where it is born.
+    pub(crate) fn record_birth(&mut self, age: f32, flown: f32) {
         // A previous position an initializer gave stands: the gap to the position is the
         // particle's first step, which renders as a streak along it.
         if !self.previous_given {
-            self.prev_pos = self.pos;
+            self.prev_pos = self.pos - self.vel * flown;
         }
         self.unfaded_alpha = self.alpha;
         self.start_alpha = self.alpha;
@@ -340,8 +349,11 @@ impl ParticlePool {
         Some(id)
     }
 
-    pub(crate) fn begin_step(&mut self, dt: f32, at: f64) {
-        self.prev_pos.copy_from_slice(&self.pos);
+    /// The previous positions follow when the particles are to move on from where they are.
+    pub(crate) fn begin_step(&mut self, dt: f32, at: f64, moves: bool) {
+        if moves {
+            self.prev_pos.copy_from_slice(&self.pos);
+        }
         self.alpha.copy_from_slice(&self.unfaded_alpha);
         self.fade.fill(1.0);
         self.step_time.fill(dt);

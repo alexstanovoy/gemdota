@@ -11,6 +11,7 @@ use gemdota2_client::{
     world_overlay::{WorldOverlayContext, WorldOverlayStage, unit_ring_radius},
 };
 use gemdota2_cooker::{Catalog, CookOptions, HeroSelection, Install, MapChoice};
+use gemdota2_draw::SpriteShape;
 use gemdota2_engine::api::{Action, AllyClick, Clock, Control, Gesture, Hover, Input, MatchHud};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Expected, Manual, expect, panorama};
@@ -926,13 +927,13 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         let assets_ref = app.assets().unwrap();
         let desc_ref = app.match_descriptor().unwrap();
         let mut compiled = BTreeMap::new();
-        let mut tex = std::collections::BTreeSet::new();
+        let mut hydrated = gemdota2_client::hydrate::Hydrated::default();
         gemdota2_client::hydrate::compile_selection_particles(
             pack_ref,
             assets_ref,
             desc_ref,
             &mut compiled,
-            &mut tex,
+            &mut hydrated,
         );
         let ring_def = compiled
             .get(SELECTION_SELECTED_RING_PARTICLE)
@@ -972,7 +973,8 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 variation: 1,
                 held: true,
             };
-            let mut sim = CpuParticleSim::new(std::sync::Arc::clone(ring_def), start, &pts);
+            let mut sim =
+                CpuParticleSim::new(std::sync::Arc::clone(&ring_def.definition), start, &pts);
             for step_us in [100_000_i64, 1_000_000, 5_000_000] {
                 sim.advance(GameTime::from_micros(step_us), &pts)
                     .expect("advance selected_ring");
@@ -981,8 +983,10 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 let mut alpha_max = 0.0_f32;
                 let mut resolved_rope = false;
                 sim.root().render(|batch| {
-                    resolved_rope |=
-                        gemdota2_client::hydrate::rope_loop_renderer_info(batch.renderer).is_some();
+                    resolved_rope |= gemdota2_client::hydrate::renderer_sprite(batch.renderer)
+                        .is_some_and(|sprite| {
+                            matches!(sprite.draw.look.shape, SpriteShape::Rope(rope) if rope.closed)
+                        });
                     for s in batch.samples() {
                         samples += 1;
                         alpha_min = alpha_min.min(s.alpha);
@@ -1027,7 +1031,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
             },
         );
         let mut flash = CpuParticleSim::new(
-            std::sync::Arc::clone(flash_def),
+            std::sync::Arc::clone(&flash_def.definition),
             Start {
                 at: GameTime::from_micros(0),
                 id: EffectId::new(2).unwrap(),

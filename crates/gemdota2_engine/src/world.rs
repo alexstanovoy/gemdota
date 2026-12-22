@@ -16,6 +16,7 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{EntityId, EventKind, Team, UnitView, WorldView};
+use gemdota2_assets::PlacedUnit;
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 pub use occurrence::{ActiveEffect, EffectStream, Occurrence, ability_key};
 use scene::Scope;
@@ -591,6 +592,7 @@ impl World {
             earlier: view,
             next,
             visible_since: &self.visible_since,
+            placed: &[],
         })
     }
 }
@@ -611,9 +613,15 @@ pub struct WorldFrame<'a> {
     earlier: &'a WorldView,
     next: Option<&'a Record>,
     visible_since: &'a BTreeMap<EntityId, u32>,
+    placed: &'a [PlacedUnit],
 }
 
 impl<'a> WorldFrame<'a> {
+    /// Show the units its map has `placed` as the map does. Of most of them the simulation tells
+    /// where they stand, but not which way they face.
+    pub(crate) fn placed_by_map(self, placed: &'a [PlacedUnit]) -> Self {
+        Self { placed, ..self }
+    }
     pub fn rate(&self) -> TickRate {
         self.rate
     }
@@ -762,15 +770,33 @@ impl<'a> WorldFrame<'a> {
             .filter(|r| !r.jumps.contains(&unit.id))
             .and_then(|r| r.view.unit(unit.id))
             .unwrap_or(unit);
-        let start = scene::transform(unit);
-        let finish = scene::transform(end);
+        let placed = placed_as(self.placed, unit);
+        let transform = |unit| {
+            let own = scene::transform(unit);
+            Transform {
+                facing: placed.map_or(own.facing, |placed| placed.facing),
+                ..own
+            }
+        };
         Some(UnitSample {
             unit,
-            start,
-            finish,
+            start: transform(unit),
+            finish: transform(end),
             fraction: self.header.fraction,
+            placed,
         })
     }
+}
+
+/// How a map has `placed` the unit that stands there, to the whole unit.
+fn placed_as<'a>(placed: &'a [PlacedUnit], unit: &UnitView) -> Option<&'a PlacedUnit> {
+    let [x, y] = [unit.pos.x.raw >> 16, unit.pos.y.raw >> 16];
+    let first = placed.partition_point(|placed| placed.at[0] < x - 1);
+    let abreast = placed[first..].iter();
+    let abreast = abreast.take_while(|placed| placed.at[0] <= x + 1);
+    let mut near = abreast.filter(|placed| placed.at[1].abs_diff(y) <= 1);
+    let name = || unit.template?.key();
+    near.find(|placed| name() == Some(placed.name.as_str()))
 }
 
 pub struct UnitSample<'a> {
@@ -778,9 +804,14 @@ pub struct UnitSample<'a> {
     start: Transform,
     finish: Transform,
     fraction: u16,
+    placed: Option<&'a PlacedUnit>,
 }
 
 impl<'a> UnitSample<'a> {
+    /// What its map says of it, if the map has placed it.
+    pub fn placed(&self) -> Option<&'a PlacedUnit> {
+        self.placed
+    }
     pub fn key(&self) -> InstanceKey {
         scene::key(self.unit.id)
     }
@@ -1165,6 +1196,43 @@ mod tests {
         })
         .now()
         .unwrap()
+    }
+
+    #[test]
+    fn a_unit_is_the_one_its_map_has_placed_where_it_stands() {
+        use dotaoss_proto::{UnitKind, UnitTemplateId, Vec2};
+        let [middle, top] =
+            [1, 0].map(|lane| dotaoss_core::tower_key(Team::Radiant, lane, 1).unwrap());
+        let placed = [(90, 0), (100, 1), (100, 2), (110, 3)].map(|(x, facing)| PlacedUnit {
+            name: if facing == 2 { middle } else { top }.into(),
+            at: [x, 200],
+            facing,
+            colour: [255; 3],
+        });
+        let facing = |name, x, y| {
+            let id = EntityId::new(1, 1);
+            let mut unit = test_unit(
+                id,
+                UnitKind::Tower,
+                Team::Radiant,
+                None,
+                SlotId(0),
+                Vec::new(),
+                Vec::new(),
+            );
+            unit.template = UnitTemplateId::of_key(name);
+            unit.pos = Vec2::from_ints(x, y);
+            placed_as(&placed, &unit).map(|placed| placed.facing)
+        };
+        assert_eq!(facing(middle, 100, 200), Some(2));
+        assert_eq!(
+            facing(middle, 101, 199),
+            Some(2),
+            "rounded the other way by the simulation"
+        );
+        assert_eq!(facing(top, 100, 200), Some(1));
+        assert_eq!(facing(middle, 110, 200), None, "another unit's place");
+        assert_eq!(facing(middle, 102, 200), None, "elsewhere");
     }
 
     #[test]

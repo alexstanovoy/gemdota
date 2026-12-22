@@ -21,6 +21,7 @@ pub use cp::*;
 pub use emit::Emitter;
 pub use gate::*;
 pub use glam::{Quat, Vec3};
+pub use math::{turn_about, turn_by, turn_toward};
 pub use ops::*;
 pub use pool::*;
 pub use render::*;

@@ -120,3 +120,52 @@ fn the_client_decoder_accepts_source_literal_group_operands_for_world_pings() {
     })
     .unwrap();
 }
+
+/// A pack carries what the windups of its units start: the systems their attack animations name,
+/// and those the tower class starts by itself. Where a missile names an animation of its model, it
+/// carries that too.
+#[test]
+fn a_pack_holds_every_effect_the_attacks_of_its_units_start() {
+    use gemdota2_assets::{Link, ParticleSet, SourceModel, Texture, texture::Role};
+    use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice, cook_pack};
+    let heroes = ["nevermore", "bex", "lone_druid"].map(|name| format!("npc_dota_hero_{name}"));
+    let mut options = CookOptions::for_map(
+        super::dota_dir(),
+        MapChoice::Dota,
+        HeroSelection::List(heroes.to_vec()),
+    );
+    options.skip_mips = 2;
+    options.include_world = false;
+    options.include_hud = false;
+    options.include_audio = false;
+    let report = cook_pack(&options).expect("cook a pack of three heroes");
+    let pack = Pack::open(&report.cooked.store.manifest, report.cooked.identity).unwrap();
+    for system in [
+        "particles/units/heroes/hero_nevermore/nvm_atk_blur.vpcf",
+        "particles/units/heroes/hero_nevermore/nvm_atk_blur_b.vpcf",
+        "particles/units/heroes/hero_bex/bex_attack_animation.vpcf",
+        "particles/units/heroes/hero_lone_druid/lone_druid_attack_start.vpcf",
+        "particles/base_attacks/ranged_tower_anticipation_good.vpcf",
+        "particles/base_attacks/ranged_tower_anticipation_bad.vpcf",
+    ] {
+        let link = Link::<ParticleSet>::particle(system, Class::Hero).unwrap();
+        assert!(pack.key(link).is_some(), "{system} is not in the pack");
+    }
+    // The missile of Bex has a glow and a core that name no texture.
+    let base = Link::<Texture>::texture(
+        "materials/particle/base_sprite.vtex",
+        Class::Hero,
+        Role::Colour,
+    );
+    assert!(pack.key(base.unwrap()).is_some());
+    let animated = |model| {
+        let link = Link::<SourceModel>::source_model(model).unwrap();
+        pack.key(link).is_some()
+    };
+    assert!(animated(
+        "models/heroes/lone_druid/lone_druid_weapon_fx.vmdl"
+    ));
+    assert!(!animated(
+        "models/props_gameplay/tower_dire_projectiles.vmdl"
+    ));
+}

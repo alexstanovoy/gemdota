@@ -6,7 +6,7 @@ use super::{
 use crate::{Error, Result};
 use gemdota2_assets::{
     AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier, Placement,
-    Scale, TemplateId,
+    Scale, TemplateId, dota_7029_constants::CLASS_WINDUP_PARTICLES,
 };
 use heatel::{
     Budget,
@@ -31,6 +31,10 @@ pub struct UnitTemplate {
     pub health_bar_offset: Option<i16>,
     /// Selection ring world radius from Dota KV `RingRadius`.
     pub ring_radius: Option<i16>,
+    /// How near a missile homing on it gets, from Dota KV `ProjectileCollisionSize`.
+    pub projectile_collision_size: Option<i16>,
+    /// `.vpcf` systems its class starts with every windup.
+    pub windup_particles: Vec<String>,
     /// Auto-attack `.vpcf` projectile path from Dota KV `ProjectileModel`.
     pub projectile_model: Option<String>,
 }
@@ -111,26 +115,13 @@ impl Catalog {
             } else {
                 unit_base_key
             };
-            let health_bar_offset = inherit(&definitions, name, "HealthBarOffset")?
-                .or_else(|| {
-                    base_key.and_then(|bk| {
-                        definitions
-                            .get(bk)
-                            .and_then(|(_, kv)| kv.trimmed("HealthBarOffset"))
-                    })
-                })
-                .and_then(|s| s.trim().parse::<i16>().ok())
-                .filter(|&v| v > 0);
-            let ring_radius = inherit(&definitions, name, "RingRadius")?
-                .or_else(|| {
-                    base_key.and_then(|bk| {
-                        definitions
-                            .get(bk)
-                            .and_then(|(_, kv)| kv.trimmed("RingRadius"))
-                    })
-                })
-                .and_then(|s| s.trim().parse::<i16>().ok())
-                .filter(|&v| v > 0);
+            let length = |key| -> Result<Option<i16>> {
+                let own = inherit(&definitions, name, key)?;
+                let base = || definitions.get(base_key?)?.1.trimmed(key);
+                let length = own.or_else(base).and_then(|s| s.trim().parse().ok());
+                Ok(length.filter(|&length| length > 0))
+            };
+            let team = inherit(&definitions, name, "TeamName")?;
             let projectile_model = inherit(&definitions, name, "ProjectileModel")?
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && *s != "0")
@@ -146,8 +137,10 @@ impl Catalog {
                 placement: None,
                 anim,
                 hero_meta,
-                health_bar_offset,
-                ring_radius,
+                health_bar_offset: length("HealthBarOffset")?,
+                ring_radius: length("RingRadius")?,
+                projectile_collision_size: length("ProjectileCollisionSize")?,
+                windup_particles: class_windup_particles(entry.nonempty("BaseClass"), team),
                 projectile_model,
             });
         }
@@ -162,6 +155,14 @@ impl Catalog {
     }
     pub fn named(&self, name: &str) -> Option<&UnitTemplate> {
         self.iter().find(|unit| unit.name == name)
+    }
+
+    /// Give a unit the model a map stands it with, whatever its definition says, or none.
+    pub(super) fn stand(&mut self, name: &str, model: Option<String>) {
+        let mut templates = self.templates.iter_mut();
+        if let Some(template) = templates.find(|template| template.name == name) {
+            template.model = model;
+        }
     }
 
     pub fn add_map(&mut self, install: &Install, world: &str) -> Result<()> {
@@ -206,6 +207,8 @@ impl Catalog {
                     hero_meta: None,
                     health_bar_offset: None,
                     ring_radius: None,
+                    projectile_collision_size: None,
+                    windup_particles: Vec::new(),
                     projectile_model: None,
                 });
             }
@@ -213,6 +216,18 @@ impl Catalog {
         self.templates.extend(additions);
         Ok(())
     }
+}
+
+/// What a unit of `class` and `team` starts with every windup because of its class.
+fn class_windup_particles(class: Option<&str>, team: Option<&str>) -> Vec<String> {
+    // All names of classes begin alike.
+    let class = class.and_then(|class| class.split_once("_dota_"));
+    let side = usize::from(team == Some("DOTA_TEAM_BADGUYS"));
+    CLASS_WINDUP_PARTICLES
+        .iter()
+        .filter(|(name, _)| class.is_some_and(|(_, own)| own == *name))
+        .map(|(_, sides)| sides[side].to_owned())
+        .collect()
 }
 
 fn load_kv_with_includes(install: &Install, root: &str, budget: &mut Budget) -> Result<Vec<Kv>> {

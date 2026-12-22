@@ -179,6 +179,16 @@ impl ControlPoint {
         rotate(self.orientation.conjugate(), point - self.pos)
     }
 
+    /// The pitch, yaw and roll in radians that turn the axes to its own.
+    pub(crate) fn angles(&self) -> Vec3 {
+        let level = libm::hypotf(self.forward.x, self.forward.y);
+        Vec3::new(
+            libm::atan2f(-self.forward.z, level),
+            libm::atan2f(self.forward.y, self.forward.x),
+            libm::atan2f(self.right.z, self.up.z),
+        )
+    }
+
     pub(crate) fn set_orientation(&mut self, orientation: Quat) {
         self.orientation = normalize_orientation(orientation);
         self.forward = self.transform_direction(Vec3::X);
@@ -414,6 +424,8 @@ pub struct ControlPoints {
     /// system above it. A point outside it holds no value Dota would have set, only the zero
     /// that fills it, so a function that reads one is a gap.
     written: CpMask,
+    /// The caller sets all the points there are. The rest is meant to stay at zero.
+    complete: bool,
     /// The points this system, or the one that made it, has set itself: what it keeps when it
     /// takes the rest from the system above.
     own: CpMask,
@@ -436,6 +448,7 @@ impl Default for ControlPoints {
             previous_model_origin: [None; MAX_CONTROL_POINTS],
             // The origin is the caller's: every system has one.
             written: CpMask::of(CpIndex::ORIGIN),
+            complete: false,
             own: CpMask::EMPTY,
             cuts: CpMask::EMPTY,
             terrain: None,
@@ -532,6 +545,17 @@ impl ControlPoints {
         self.written
     }
 
+    /// Tells that the game sets no other point for this effect. A function that reads one then
+    /// finds the zero it finds in the game, where it would otherwise wait for a value.
+    pub fn complete(&mut self) {
+        self.complete = true;
+    }
+
+    /// Whether what a function finds in these points is what the game means it to.
+    pub(crate) fn hold(&self, points: CpMask) -> bool {
+        self.complete || self.written.contains_all(points)
+    }
+
     fn mark_own(&mut self, cp: CpIndex) {
         self.written = self.written.with(cp);
         self.own = self.own.with(cp);
@@ -585,6 +609,7 @@ impl ControlPoints {
 
     pub(crate) fn sample_frame(&mut self, frame: &Self, share: f32) {
         self.cuts = frame.cuts;
+        self.complete = frame.complete;
         self.terrain.clone_from(&frame.terrain);
         self.visibility.clone_from(&frame.visibility);
         let old = self.written;
@@ -621,6 +646,7 @@ impl ControlPoints {
     /// system above set stays set here.
     pub(crate) fn inherit(&mut self, parent: &Self) {
         self.cuts = CpMask(parent.cuts.0 & !self.own.0);
+        self.complete = parent.complete;
         self.terrain.clone_from(&parent.terrain);
         self.visibility.clone_from(&parent.visibility);
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
@@ -718,6 +744,13 @@ impl ControlPoints {
                 self.previous_orientation[i] =
                     self.previous_orientation[i].slerp(self.points[i].orientation, share);
             }
+        }
+    }
+
+    /// A velocity is what a point moved since the step before, so none has any in the first.
+    pub(crate) fn rest(&mut self) {
+        for point in &mut self.points {
+            point.entity_velocity = Vec3::ZERO;
         }
     }
 

@@ -189,7 +189,7 @@ fn resize_preserves_hud_and_scene() {
                 resized,
                 [resized[0] as i32, resized[1] as i32],
                 0,
-                3,
+                4,
                 (initial[0] * initial[1] * 4) as usize,
                 (resized[0] * resized[1] * 4) as usize,
                 true,
@@ -391,7 +391,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
         ),
         Expected::contract(
             "seek and perspective switches rebase GPU instances/particles/fog without rebuilding the GPU scene",
-            (1, true, 3, true, true, true, true),
+            (1, true, 4, true, true, true, true),
         ),
     );
 }
