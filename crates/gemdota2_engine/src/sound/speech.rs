@@ -22,12 +22,11 @@ pub enum Order<'a> {
 /// A hero whose voice is still on its way greets the world this long after entering it.
 const GREETING_SECONDS: i64 = 10;
 
-/// Books by the unit class that speaks them. They outlive an epoch, their numbers do not.
+/// Books by who speaks them. They outlive an epoch, their numbers do not.
 #[derive(Default)]
 pub(super) struct Voices {
     library: BTreeMap<String, Vec<Arc<Book>>>,
-    speakers: BTreeMap<String, BookId>,
-    pub announcer: Vec<BookId>,
+    speakers: BTreeMap<String, Vec<BookId>>,
     /// Heroes that entered before their voice did, and on which game tick.
     greetings: BTreeMap<EntityId, i64>,
 }
@@ -35,21 +34,24 @@ pub(super) struct Voices {
 impl Voices {
     pub fn register(&mut self, engine: &mut AudioEngine) -> Result<(), Error> {
         self.speakers.clear();
-        self.announcer.clear();
         self.greetings.clear();
         for (speaker, books) in &self.library {
-            // Only the announcer has several books. It speaks from the first that answers.
-            for book in books {
-                let id = engine.register_book(Arc::clone(book))?;
-                if books.len() == 1 {
-                    self.speakers.insert(speaker.clone(), id);
-                } else {
-                    self.announcer.push(id);
-                }
-            }
+            let numbers = number(engine, books)?;
+            self.speakers.insert(speaker.clone(), numbers);
         }
         Ok(())
     }
+
+    /// The books a speaker talks from, none before its voice has arrived. The first that has a
+    /// line for an occasion answers.
+    pub fn books(&self, speaker: &str) -> &[BookId] {
+        self.speakers.get(speaker).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn number(engine: &mut AudioEngine, books: &[Arc<Book>]) -> Result<Vec<BookId>, Error> {
+    let books = books.iter().map(Arc::clone);
+    books.map(|book| engine.register_book(book)).collect()
 }
 
 impl Soundtrack {
@@ -70,18 +72,12 @@ impl Soundtrack {
             .map_err(|_| Error::UnknownAsset)?;
         self.catalog = Arc::new(catalog);
         self.engine.extend_catalog(Arc::clone(&self.catalog))?;
-        self.voices
-            .library
-            .insert(bank.speaker.clone(), bank.books.clone());
-        let several = bank.books.len() > 1;
-        for book in &bank.books {
-            let id = self.engine.register_book(Arc::clone(book))?;
-            if several {
-                self.voices.announcer.push(id);
-            } else {
-                self.voices.speakers.insert(bank.speaker.clone(), id);
-            }
-        }
+        let numbers = number(&mut self.engine, &bank.books)?;
+        let Voices {
+            library, speakers, ..
+        } = &mut self.voices;
+        library.insert(bank.speaker.clone(), bank.books.clone());
+        speakers.insert(bank.speaker.clone(), numbers);
         Ok(())
     }
 
@@ -122,17 +118,19 @@ impl Soundtrack {
         facts: &[(&str, &str)],
         event: VoiceEvent<'_>,
     ) -> Result<bool, Error> {
-        let Some(&book) = self.voices.speakers.get(name) else {
-            return Ok(false);
-        };
-        let talker = Talker {
-            book,
-            speaker: Self::emitter(unit, 0).subject,
-            facts,
-            priority: 0,
-            muted: false,
-        };
-        Ok(self.engine.speak(request, talker, event)?.is_some())
+        for &book in self.voices.books(name) {
+            let talker = Talker {
+                book,
+                speaker: Self::emitter(unit, 0).subject,
+                facts,
+                priority: 0,
+                muted: false,
+            };
+            if self.engine.speak(request, talker, event)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Lines the tick's facts give every hero the viewer can see.
@@ -179,7 +177,7 @@ impl Soundtrack {
         let greetings = core::mem::take(&mut self.voices.greetings);
         for (unit, since) in greetings {
             let name = self.scene.seen(stage.view, unit).and_then(|seen| seen.name);
-            if name.is_some_and(|name| self.voices.speakers.contains_key(name)) {
+            if name.is_some_and(|name| !self.voices.books(name).is_empty()) {
                 let moment = change(stage.view.tick, unit.index());
                 let at = (moment, now.div_euclid(i64::from(self.hz.get())));
                 self.voice(stage, at, unit, None, VoiceEvent::Spawn)?;
@@ -295,7 +293,7 @@ impl Soundtrack {
         let Some(name) = speaker.name.filter(|_| real) else {
             return Ok(());
         };
-        if !self.voices.speakers.contains_key(name) {
+        if self.voices.books(name).is_empty() {
             return Ok(());
         }
         let class = target

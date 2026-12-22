@@ -43,7 +43,7 @@ pub use engine::{
 mod dialogue;
 pub use dialogue::{Book, CONCEPTS, Candidate, Cast, Choice, Query, Reply, Speaker};
 mod voice;
-pub use voice::{VOICE_BANK_SHAPE, VOICE_BANK_VERSION, VoiceBank};
+pub use voice::{ANNOUNCER, VOICE_BANK_SHAPE, VOICE_BANK_VERSION, VoiceBank};
 
 mod face;
 pub use face::{Channel, Flex, Phonemes};

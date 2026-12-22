@@ -7,6 +7,9 @@ use crate::{
 use gemdota2_wire::{Reader, Shape, Wire, shape_struct_typed};
 use std::{collections::BTreeSet, sync::Arc};
 
+/// The speaker of the bank that no unit talks from.
+pub const ANNOUNCER: &str = "announcer";
+
 const MAGIC: &[u8; 8] = b"GD2VOX\0\0";
 /// Binary wire version of a cooked [`VoiceBank`].
 pub const VOICE_BANK_VERSION: u16 = 1;
@@ -26,8 +29,9 @@ const MAX_EVENTS: usize = 8192;
 
 #[derive(Debug, PartialEq)]
 pub struct VoiceBank {
-    /// The unit class whose rules these are.
+    /// The unit class whose rules these are, or [`ANNOUNCER`].
     pub speaker: String,
+    /// Asked in this order. The first that has a line for an occasion answers.
     pub books: Vec<Arc<Book>>,
     pub(crate) events: Vec<Arc<Event>>,
     pub(crate) paths: Vec<String>,

@@ -2,13 +2,16 @@ use dotaoss_proto::{
     AbilityId, AbilitySlot, AbilityView, Cheat, EventKind, Fixed, HeroId, SlotId, Team, Vec2,
 };
 use gemdota2_audio::{
-    Action, Audience, Catalog, Clip, Cooker, Epoch, Key, Media, Perspective, Point, Routing,
-    Sample, Seed, Source, Trigger,
+    Action, Audience, Book, Cast, Catalog, Clip, Cooker, Epoch, Key, Media, Perspective, Point,
+    Routing, Sample, Seed, Source, Trigger, VoiceBank,
 };
 use gemdota2_engine::api::{Action as Order, Clock, Input, Marker, Soundtrack, Speed, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
 
 fn shared_axe_audio() -> &'static (gemdota2_testkit::Install, Cooker, Vec<u8>, Vec<u8>) {
     static SHARED: OnceLock<(gemdota2_testkit::Install, Cooker, Vec<u8>, Vec<u8>)> =
@@ -724,6 +727,101 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
                 Vec::new(),
                 vec!["Roshan.Bash".to_owned()],
             ],
+        ),
+    );
+}
+
+/// The bank of a speaker with so many books, each of the same stock rules.
+fn spoken(cook: &mut Cooker, speaker: &str, voice: &str, books: usize) -> VoiceBank {
+    let install = gemdota2_testkit::Install::open();
+    let mut read = |path: &str| install.read(path);
+    let sounds = format!("soundevents/voscripts/game_sounds_vo_{voice}.vsndevts");
+    cook.load(&mut read, &sounds).unwrap();
+    let rules = format!("scripts/talker/response_rules_{voice}.vrr");
+    let books = (0..books).map(|_| {
+        let book = Book::read(&mut read, &rules).unwrap();
+        let classname = book.classname.clone().unwrap_or_default();
+        let mut lines = book.candidates(Cast {
+            classname: &classname,
+            targets: &BTreeSet::new(),
+        });
+        let known = |event: &String| cook.graph.event_definition(event).is_some();
+        lines.retain(|line| line.events.iter().all(known));
+        book.retain(
+            &lines
+                .iter()
+                .map(|line| (line.rule, line.response))
+                .collect(),
+        )
+    });
+    let books = books.collect();
+    VoiceBank::compile(&cook.graph, speaker, books).unwrap()
+}
+
+#[test]
+fn a_speaker_is_known_by_its_name_and_not_by_how_many_books_it_has() {
+    let mut cook = Cooker::default();
+    let install = gemdota2_testkit::Install::open();
+    cook.load(
+        &mut |path| install.read(path),
+        "soundevents/soundevents_manifest.vrman",
+    )
+    .unwrap();
+    let banks = [
+        spoken(&mut cook, "npc_dota_hero_axe", "axe", 2),
+        spoken(&mut cook, "announcer", "announcer", 1),
+    ];
+    let mut catalog = Catalog::compile(&cook.graph, Routing::default(), ["General.Coins"]).unwrap();
+    for bank in &banks {
+        catalog.require_stacks(&cook.graph, bank.stacks()).unwrap();
+    }
+    let server = Server::demo();
+    let [mut axe, _pudge] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let mut view = axe.frame().snapshot().clone();
+    view.tick = dotaoss_proto::Tick::new(1);
+    let rate = axe.app().rate().unwrap();
+    let who = Perspective::Player { seat: 0, team: 0 };
+    let seed = Seed {
+        match_id: 1,
+        perspective: 0,
+    };
+    let mut track = Soundtrack::new(Arc::new(catalog), Epoch::default(), who, seed, rate, 0);
+    for bank in &banks {
+        track.add_voice(bank).unwrap();
+    }
+    let listener = gemdota2_audio::Listener::new(Point([0; 3]), [1, 0, 0]).unwrap();
+    let mut speakers = || {
+        let at = Clock::new(Manual::default()).now().unwrap();
+        let mut world = start_live_seat(rate, Team::Radiant, 1, at);
+        let height = |_| Some(Fixed::ZERO);
+        ingest_tick(&mut world, at, view.clone(), Vec::new(), |context| {
+            track.project_tick(&context, listener, height).unwrap();
+            let own = Audience::Player(0);
+            track.commits(&context, own, 0, height).unwrap();
+        })
+        .unwrap();
+        track.finish(Team::Radiant, None).unwrap();
+        let voices: BTreeSet<String> = track
+            .needed_clips(true)
+            .into_iter()
+            .filter_map(|clip| {
+                let voice = track.catalog().path(clip).strip_prefix("sounds/vo/")?;
+                voice.split('/').next().map(str::to_owned)
+            })
+            .collect();
+        let next = Epoch {
+            feed: track.epoch().feed + 1,
+            ..Epoch::default()
+        };
+        let end = gemdota2_audio::End::Cancelled;
+        track.reset(next, who, seed, Sample(0), 0, end).unwrap();
+        Vec::from_iter(voices)
+    };
+    expect(
+        [speakers(), speakers()],
+        Expected::contract(
+            "the hero greets the world and the announcer tells the result, in every epoch",
+            [["announcer", "axe"], ["announcer", "axe"]].map(|all| all.map(str::to_owned).to_vec()),
         ),
     );
 }

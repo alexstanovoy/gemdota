@@ -2,15 +2,13 @@
 //! them ahead of their first cue and decodes each one when it is due.
 use crate::hydrate::{self, Voice};
 use gemdota2_assets::{Assets, BucketId, Epoch, Link, Pack, SoundBank, SourceSound};
-use gemdota2_audio::{AudioError, Clip, ClipId, Media};
+use gemdota2_audio::{ANNOUNCER, AudioError, Clip, ClipId, Media};
 use gemdota2_engine::api::Soundtrack;
 use std::collections::{BTreeSet, VecDeque};
 
 /// Decoded samples, and the long tracks that stay compressed and decode as they play.
 const PCM_BYTES: usize = 64 << 20;
 const ENCODED_BYTES: usize = 40 << 20;
-/// The announcer's bank is filed under this name.
-const ANNOUNCER: &str = "announcer";
 
 pub(crate) fn media() -> Media {
     Media::with_budgets(PCM_BYTES, ENCODED_BYTES)

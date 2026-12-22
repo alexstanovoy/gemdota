@@ -8,8 +8,8 @@ use crate::api::{Fact, TickContext};
 use alloc::collections::{BTreeMap, VecDeque};
 use dotaoss_proto::{EntityId, EventKind, ObjectiveKind, SlotId, Team, UnitKind, WorldView};
 use gemdota2_audio::{
-    Announcement, Audience, Building, Credit, Error, KillCredit, Lane, Participant, Perspective,
-    Request, Side, Speaker, Time,
+    ANNOUNCER, Announcement, Audience, Building, Credit, Error, KillCredit, Lane, Participant,
+    Perspective, Request, Side, Speaker, Time,
 };
 
 /// A line that waited longer than this is news to nobody.
@@ -256,7 +256,7 @@ impl Soundtrack {
 
     /// Whether the announcer can say something now. Its own voice may still be on its way.
     pub(super) fn announcer_free(&self) -> bool {
-        !self.voices.announcer.is_empty() && !self.engine.speaking(Speaker::Announcer)
+        !self.voices.books(ANNOUNCER).is_empty() && !self.engine.speaking(Speaker::Announcer)
     }
 
     fn say_next(&mut self, game_tick: i64) -> Result<(), Error> {
@@ -286,8 +286,7 @@ impl Soundtrack {
     ) -> Result<(), Error> {
         let viewer = self.viewer();
         let request = self.public(occurrence, at);
-        for index in 0..self.voices.announcer.len() {
-            let book = self.voices.announcer[index];
+        for &book in self.voices.books(ANNOUNCER) {
             if self.engine.announce(request, book, viewer, news)?.is_some() {
                 break;
             }

@@ -5,13 +5,13 @@ use crate::{
     Error, Result,
     install::{Install, compiled},
 };
-use gemdota2_audio::{Book, Candidate, Cast, Catalog, Routing, RuleId, VoiceBank};
+use gemdota2_audio::{ANNOUNCER, Book, Candidate, Cast, Catalog, Routing, RuleId, VoiceBank};
 use heatel::{Budget, Resource, talker::read_response_rules};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TALKERS: &str = "scripts/talker/response_rules.vrr_c";
-/// The announcer's bank, filed under the name of its first voice.
-const ANNOUNCER: [&str; 2] = ["announcer", "announcer_killing_spree"];
+/// The two voices of the announcer. The second has the streaks of kills.
+const ANNOUNCERS: [&str; 2] = ["announcer", "announcer_killing_spree"];
 /// Packed bytes the heroes of a large roster share. All they can say is about 450 MiB.
 const HERO_VOICE_BUDGET: u64 = 14 << 20;
 
@@ -43,7 +43,7 @@ impl Studio<'_> {
 
     fn announcer(&mut self) -> Result<VoiceBank> {
         let mut books = Vec::new();
-        for voice in ANNOUNCER {
+        for voice in ANNOUNCERS {
             let mut read = reader(self.install);
             self.cooker
                 .load(
@@ -58,7 +58,7 @@ impl Studio<'_> {
             let lines = speaker.lines.iter().map(|line| line.id).collect();
             books.push(speaker.book.retain(&lines));
         }
-        self.bank(ANNOUNCER[0], books)
+        self.bank(ANNOUNCER, books)
     }
 
     fn bank(&self, speaker: &str, books: Vec<Book>) -> Result<VoiceBank> {
