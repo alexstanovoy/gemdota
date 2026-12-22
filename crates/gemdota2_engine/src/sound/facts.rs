@@ -591,7 +591,7 @@ impl Tick<'_> {
         let Some(unit) = self.view.player(slot).and_then(|p| p.unit) else {
             return Ok(());
         };
-        if let Some(before) = self.scene.units.get(&unit).map(|seen| seen.at) {
+        if let Some(before) = self.scene.before(unit).map(|seen| seen.at) {
             let origins = self.spot(before);
             self.world("TeleportFrom", id, origins)?;
         }
@@ -605,13 +605,8 @@ impl Tick<'_> {
         let view = self.view;
         for unit in &view.units {
             self.phases(unit)?;
-            let lit = unit.lit_for.is_some()
-                && self
-                    .scene
-                    .units
-                    .get(&unit.id)
-                    .is_some_and(|seen| seen.lit.is_none());
-            if lit {
+            let before = self.scene.before(unit.id);
+            if unit.lit_for.is_some() && before.is_some_and(|seen| seen.lit.is_none()) {
                 let origins = self.at_unit(unit.id);
                 self.world("WatcherLit", self.moment_of(unit.id), origins)?;
             }

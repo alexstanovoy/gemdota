@@ -4,6 +4,7 @@
 //! played in the menu and in a local demo.
 mod duel;
 mod ear;
+mod fog;
 mod places;
 mod screen;
 

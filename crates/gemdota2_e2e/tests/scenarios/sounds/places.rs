@@ -23,12 +23,12 @@ const QUIET: f32 = 0.07;
 const LOUDER: f32 = 1.2;
 
 /// A quiet seat whose world a test changes as a server would.
-struct Stage {
-    ear: Ear,
+pub struct Stage {
+    pub ear: Ear,
     record: SideRecord,
-    hero: UnitView,
+    pub hero: UnitView,
     /// Lina as the Radiant see her.
-    enemy: UnitView,
+    pub enemy: UnitView,
     tower: EntityId,
     _gpu: super::super::Permit,
 }
@@ -40,7 +40,7 @@ fn item(key: &str) -> ItemId {
 }
 
 impl Stage {
-    fn open() -> Self {
+    pub fn open() -> Self {
         let permit = super::super::gpu_permit();
         let (mut ear, record) = Ear::in_quiet();
         ear.seconds(2);
@@ -57,7 +57,7 @@ impl Stage {
         }
     }
 
-    fn view(&mut self) -> &mut WorldView {
+    pub fn view(&mut self) -> &mut WorldView {
         &mut self.record.view
     }
 
@@ -68,7 +68,7 @@ impl Stage {
     }
 
     /// Put another unit like this one next to the hero.
-    fn stand(&mut self, index: u32, mut unit: UnitView, kind: UnitKind) -> EntityId {
+    pub fn stand(&mut self, index: u32, mut unit: UnitView, kind: UnitKind) -> EntityId {
         unit.id = EntityId::side(1000 + index);
         unit.owner = None;
         unit.pos = beside(&self.hero, 150, 150);
@@ -81,7 +81,11 @@ impl Stage {
 
     /// Let so many ticks pass, the first of them with these facts. Returns the stock sounds they
     /// raised, sorted. The birds and the music go on, and a hero may have a word to say.
-    fn raised(&mut self, events: impl IntoIterator<Item = EventKind>, ticks: usize) -> Vec<String> {
+    pub fn raised(
+        &mut self,
+        events: impl IntoIterator<Item = EventKind>,
+        ticks: usize,
+    ) -> Vec<String> {
         self.ear.forget();
         self.ear.tell(&mut self.record, events);
         for _ in 1..ticks {

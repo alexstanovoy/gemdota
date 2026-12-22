@@ -84,7 +84,7 @@ impl Soundtrack {
         let digest = Digest::read(context.facts().map(|fact| fact.event()), &self.scene);
         let mut emitters = BTreeMap::new();
         for unit in &view.units {
-            let before = self.scene.units.get(&unit.id).map(|seen| seen.at);
+            let before = self.scene.before(unit.id).map(|seen| seen.at);
             if let Some(at) = point(unit.pos, &mut elevation) {
                 emitters.insert(unit.id, self.grants.emitter(unit, before, seat, at));
             }

@@ -19,6 +19,9 @@ pub(super) struct Seen {
     pub at: Vec2,
     pub action: Option<ActionPhaseView>,
     pub lit: Option<Team>,
+    /// Whether the last tick still showed it. What is kept from before that tells who it was, and
+    /// nothing of what it does now.
+    visible: bool,
 }
 
 impl Seen {
@@ -33,6 +36,7 @@ impl Seen {
             at: unit.pos,
             action: unit.action_phase,
             lit: unit.lit_for,
+            visible: true,
         }
     }
 
@@ -76,7 +80,7 @@ pub(super) enum Loop {
 
 #[derive(Default)]
 pub(super) struct Scene {
-    pub units: BTreeMap<EntityId, Seen>,
+    units: BTreeMap<EntityId, Seen>,
     /// Whose hero each body is. A side is told an enemy's only while it sees it alive.
     seats: BTreeMap<EntityId, (SlotId, Team)>,
     /// Kills on the public board, once the first tick has shown it.
@@ -104,6 +108,16 @@ impl Scene {
         view.unit(id)
             .map(Seen::of)
             .or_else(|| self.units.get(&id).copied())
+    }
+
+    /// The unit as the tick before this one showed it, if that one did.
+    pub fn before(&self, id: EntityId) -> Option<&Seen> {
+        self.units.get(&id).filter(|seen| seen.visible)
+    }
+
+    /// The template of a unit the viewer has seen at some time.
+    pub fn name_of(&self, id: EntityId) -> Option<&'static str> {
+        self.units.get(&id)?.name
     }
 
     /// The seat a hero's body belongs to, even once it has fallen.
@@ -141,12 +155,12 @@ impl Scene {
         started.is_some_and(|started| (tick - started).abs() <= CLAIM_SECONDS * second)
     }
 
-    /// Whether `unit` entered `phase` since the last tick, or is seen on its first tick of it.
+    /// Whether `unit` entered `phase` since the last tick, or comes into sight on its first one.
     pub fn entered(&self, unit: &UnitView, phase: UnitActionPhase) -> bool {
         let Some(now) = unit.action_phase.filter(|p| p.phase == phase) else {
             return false;
         };
-        match self.units.get(&unit.id).map(|seen| seen.action) {
+        match self.before(unit.id).map(|seen| seen.action) {
             Some(Some(then)) => then.phase != phase || now.elapsed < then.elapsed,
             Some(None) => true,
             None => now.elapsed.count() <= dotaoss_core::BEATS_PER_TICK,
@@ -157,8 +171,10 @@ impl Scene {
     pub fn remember(&mut self, view: &WorldView, game_tick: i64, second: i64) {
         // A body leaves the view when it falls, and its death may be told with it. Keep the last
         // look at a building, whose fall is public, and at a hero, whose return is.
-        let lasting = |seen: &Seen| seen.building() || seen.hero;
-        self.units.retain(|_, seen| lasting(seen));
+        self.units.retain(|_, seen| {
+            seen.visible = false;
+            seen.building() || seen.hero
+        });
         let shown = view.units.iter().map(|unit| (unit.id, Seen::of(unit)));
         self.units.extend(shown);
         let bodies = view.players.iter();

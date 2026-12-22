@@ -99,7 +99,7 @@ impl Soundtrack {
 
     /// Something the player's own unit says to them alone.
     pub(super) fn reply(&mut self, unit: EntityId, event: VoiceEvent<'_>) -> Result<bool, Error> {
-        let Some(name) = self.scene.units.get(&unit).and_then(|seen| seen.name) else {
+        let Some(name) = self.scene.name_of(unit) else {
             return Ok(false);
         };
         let Some(seat) = self.seat() else {
@@ -333,7 +333,7 @@ impl Soundtrack {
         occurrence: u64,
         event: VoiceEvent<'_>,
     ) -> Result<(), Error> {
-        let Some(name) = self.scene.units.get(&hero).and_then(|seen| seen.name) else {
+        let Some(name) = self.scene.name_of(hero) else {
             return Ok(());
         };
         let request = Request {
