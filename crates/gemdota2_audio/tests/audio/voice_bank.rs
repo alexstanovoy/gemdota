@@ -13,7 +13,13 @@ struct Cooked {
     candidates: Vec<Candidate>,
 }
 
-fn cook(speaker: &str, talker: &str, voice: &str, targets: &BTreeSet<String>) -> Cooked {
+fn cook(
+    speaker: &str,
+    talker: &str,
+    voice: &str,
+    targets: &BTreeSet<String>,
+    things: &[&str],
+) -> Cooked {
     let install = Install::open();
     let mut read = |p: &str| install.read(p);
     let mut cooker = Cooker::default();
@@ -22,9 +28,10 @@ fn cook(speaker: &str, talker: &str, voice: &str, targets: &BTreeSet<String>) ->
         .unwrap();
     cooker.load(&mut read, voice).unwrap();
     let book = Book::read(&mut read, talker).unwrap();
-    let candidates = book.candidates(Cast {
-        classname: speaker,
+    let candidates = book.candidates(Cast::Hero {
+        class: speaker,
         targets,
+        things: &things.iter().map(|name| (*name).to_owned()).collect(),
     });
     let lines = candidates.iter().map(|c| (c.rule, c.response)).collect();
     let bank = VoiceBank::compile(&cooker.graph, speaker, vec![book.retain(&lines)]).unwrap();
@@ -44,6 +51,7 @@ fn axe() -> Cooked {
         "scripts/talker/response_rules_axe.vrr",
         "soundevents/voscripts/game_sounds_vo_axe.vsndevts",
         &BTreeSet::new(),
+        &["axe_culling_blade", "item_blink", "DOTA_RUNE_HASTE"],
     )
 }
 
@@ -161,7 +169,7 @@ fn a_line_about_one_hero_is_carried_only_where_that_hero_can_be_its_target() {
     let about_warlock = |targets: &BTreeSet<String>| {
         let talker = "scripts/talker/response_rules_axe.vrr";
         let voice = "soundevents/voscripts/game_sounds_vo_axe.vsndevts";
-        let cooked = cook(AXE, talker, voice, targets);
+        let cooked = cook(AXE, talker, voice, targets, &[]);
         cooked
             .bank
             .clips()
@@ -172,6 +180,46 @@ fn a_line_about_one_hero_is_carried_only_where_that_hero_can_be_its_target() {
     assert!(about_warlock(&BTreeSet::from([
         "npc_dota_hero_warlock".to_owned()
     ])));
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn a_line_is_carried_only_if_what_it_asks_for_is_ever_stated() {
+    let rules = |things: &[&str]| -> BTreeSet<String> {
+        let talker = "scripts/talker/response_rules_tinker.vrr";
+        let voice = "soundevents/voscripts/game_sounds_vo_tinker.vsndevts";
+        let cooked = cook(
+            "npc_dota_hero_tinker",
+            talker,
+            voice,
+            &BTreeSet::new(),
+            things,
+        );
+        let install = Install::open();
+        let book = Book::read(&mut |p: &str| install.read(p), talker).unwrap();
+        let rules = cooked.candidates.iter().map(|line| line.rule);
+        rules.map(|rule| book.rule(rule).to_owned()).collect()
+    };
+    let rearm = "tinker_CastExecuteIsRearm";
+    let missile = "tinker_CastExecuteIsHeatSeekingMissile";
+    let has =
+        |rules: &BTreeSet<String>, name: &str| rules.iter().any(|rule| rule.starts_with(name));
+    let now = rules(&["tinker_rearm"]);
+    let before = rules(&["tinker_rearm", "tinker_heat_seeking_missile"]);
+    // The missile is gone from the game, and its lines from a pack.
+    assert_eq!(
+        [has(&now, rearm), has(&now, missile)],
+        [true, false],
+        "{now:?}"
+    );
+    assert_eq!(
+        [has(&before, rearm), has(&before, missile)],
+        [true, true],
+        "{before:?}"
+    );
+    let news = |rule: &&String| rule.contains("_Custom");
+    let news: Vec<&String> = now.iter().filter(news).collect();
+    assert_eq!(news, ["tinker_CustomIsGameStart"]);
 }
 
 #[test]
@@ -236,6 +284,7 @@ fn a_hero_whose_rules_all_test_a_cosmetic_still_speaks_in_the_default_voice() {
         "scripts/talker/response_rules_drowranger.vrr",
         "soundevents/voscripts/game_sounds_vo_drowranger.vsndevts",
         &BTreeSet::new(),
+        &[],
     );
     assert!(cooked.bank.clips().all(|p| !p.contains("arcana")));
     let (mut engine, media, talker, request) = speaking(cooked, DROW);

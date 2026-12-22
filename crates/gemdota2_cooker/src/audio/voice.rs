@@ -4,6 +4,7 @@ use crate::{
     Error, Result,
     install::{Install, compiled},
 };
+use dotaoss_proto::{AbilityId, ItemId, RuneKind};
 use gemdota2_audio::{ANNOUNCER, Book, Cast, Catalog, Routing, VoiceBank};
 use heatel::{Budget, Resource, talker::read_response_rules};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,11 +22,17 @@ impl Studio<'_> {
         let mut banks = vec![self.announcer()?];
         let talkers = talkers(self.install)?;
         let targets: BTreeSet<String> = self.input.models.keys().cloned().collect();
+        let things = things();
         // Two heroes may share a clip, which then ships with the first by name.
         let heroes: BTreeSet<&String> = self.input.heroes.iter().collect();
         for hero in heroes {
             if let Some(path) = talkers.get(&hero.to_ascii_lowercase()) {
-                let book = self.lines(read_book(self.install, path)?, hero, &targets)?;
+                let cast = Cast::Hero {
+                    class: hero,
+                    targets: &targets,
+                    things: &things,
+                };
+                let book = self.lines(read_book(self.install, path)?, cast)?;
                 banks.push(self.bank(hero, vec![book])?);
             }
         }
@@ -45,7 +52,7 @@ impl Studio<'_> {
             let path = format!("scripts/talker/response_rules_{voice}.vrr");
             let book = read_book(self.install, &path)?;
             let class = book.classname.clone().unwrap_or_default();
-            books.push(self.lines(book, &class, &BTreeSet::new())?);
+            books.push(self.lines(book, Cast::Announcer(&class))?);
         }
         self.bank(ANNOUNCER, books)
     }
@@ -55,14 +62,11 @@ impl Studio<'_> {
             .map_err(|_| Error::Invalid("voice bank"))
     }
 
-    /// The part of `book` that `class` can say here. A line is left out if the install lacks a
-    /// sound of it.
-    fn lines(&self, book: Book, class: &str, targets: &BTreeSet<String>) -> Result<Book> {
+    /// The part of `book` that can be called for in a match of `cast`. A line is left out if the
+    /// install lacks a sound of it.
+    fn lines(&self, book: Book, cast: Cast<'_>) -> Result<Book> {
         let graph = &self.cooker.graph;
-        let mut candidates = book.candidates(Cast {
-            classname: class,
-            targets,
-        });
+        let mut candidates = book.candidates(cast);
         candidates.retain(|c| c.events.iter().all(|e| graph.event_definition(e).is_some()));
         let events: BTreeSet<&str> = candidates
             .iter()
@@ -79,6 +83,16 @@ impl Studio<'_> {
         let whole = candidates.iter().filter(|c| c.events.iter().all(held));
         Ok(book.retain(&whole.map(|c| (c.rule, c.response)).collect()))
     }
+}
+
+/// Every ability, item and rune that a match can bring up, by its stock name.
+fn things() -> BTreeSet<String> {
+    let abilities = AbilityId::all().filter(|id| !id.is_retired());
+    let items = ItemId::all().filter(|id| !id.is_retired());
+    let runes = RuneKind::ALL.into_iter().map(RuneKind::dota_constant);
+    let names = abilities.filter_map(AbilityId::key);
+    let names = names.chain(items.filter_map(ItemId::key)).chain(runes);
+    names.map(str::to_owned).collect()
 }
 
 fn read_book(install: &Install, path: &str) -> Result<Book> {

@@ -11,9 +11,11 @@ the same ticks, and Native and Web pull the same samples from it.
   ambience of each map and the phoneme table. Each hero and the announcer has a voice bank of its
   own. It names its clips, so one request brings both, and it joins the catalogue when it arrives.
   Clips lie in themed bundles that no screen waits for. A hero's bundle holds only what nothing
-  else starts, for a match must not fetch a hero to hear an item. Every hero carries all it can say
-  in a match. That is 3.5 MiB for the median hero, 40 MiB for the largest and 690 MiB for the full
-  roster, which is why the ceiling of a pack leaves sounds out.
+  else starts, for a match must not fetch a hero to hear an item. Every hero carries each line a
+  client can call for in a match, 35,076 of the full roster. What stays out asks for a cosmetic, an
+  ability or an item that is gone, or a fact no client is told. That is 3.5 MiB for the median
+  hero, 39 MiB for the largest and 690 MiB for all, which is why the ceiling of a pack leaves
+  sounds out.
 - **Fetch.** No screen waits for a sound. In the background, what a queued cue starts with comes
   first, then the rules every speaker chooses its lines by, then all that the units in sight, the
   announcer and the hero of the player here can start. Everything that is not a sound follows. The

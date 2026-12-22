@@ -156,6 +156,9 @@ impl AudioEngine {
         criteria.extend_from_slice(talker.facts);
         // The first statement of a fact wins, so a caller that knows better overrides this one.
         criteria.push((crate::dialogue::UNEQUIPPED, ""));
+        // A pack holds only the lines that ask for what the cook expects to be stated here.
+        let expected = |fact: &(&str, &str)| crate::dialogue::states(concept, fact.0);
+        debug_assert!(criteria.iter().all(expected), "{concept}: {criteria:?}");
         self.respond_ranked(
             request,
             Query {

@@ -1,10 +1,11 @@
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, AbilityView, Cheat, EventKind, Fixed, HeroId, SlotId, Team, Vec2,
+    AbilityId, AbilitySlot, AbilityView, Cheat, EventKind, Fixed, HeroId, ItemId, RuneKind, SlotId,
+    Team, Vec2,
 };
 use gemdota2_audio::{
-    Action, Audience, Bindings, Book, Cast, Catalog, Clip, Cooker, Epoch, Key, MapAmbience, Media,
-    Perspective, Phonemes, Point, Routing, Sample, Seed, SoundBank, Source, Trigger, VoiceBank,
-    Zone,
+    ANNOUNCER, Action, Audience, Bindings, Book, Cast, Catalog, Clip, Cooker, Epoch, Key,
+    MapAmbience, Media, Perspective, Phonemes, Point, Routing, Sample, Seed, SoundBank, Source,
+    Trigger, VoiceBank, Zone,
 };
 use gemdota2_engine::api::{Action as Order, Clock, Input, Marker, Soundtrack, Speed, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
@@ -736,7 +737,7 @@ fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck
     );
 }
 
-/// The bank of a speaker with so many books, each of the same stock rules.
+/// The bank of a speaker with so many books, each of all its stock rules that a match can call for.
 pub(super) fn spoken(cook: &mut Cooker, speaker: &str, voice: &str, books: usize) -> VoiceBank {
     let install = gemdota2_testkit::Install::open();
     let mut read = |path: &str| install.read(path);
@@ -744,22 +745,28 @@ pub(super) fn spoken(cook: &mut Cooker, speaker: &str, voice: &str, books: usize
     cook.load(&mut read, &sounds).unwrap();
     let rules = format!("scripts/talker/response_rules_{voice}.vrr");
     let heroes = HeroId::all().filter_map(HeroId::key);
+    let abilities = AbilityId::all().filter(|id| !id.is_retired());
+    let items = ItemId::all().filter(|id| !id.is_retired());
+    let things = abilities.filter_map(AbilityId::key);
+    let things = things.chain(items.filter_map(ItemId::key));
+    let things = things.chain(RuneKind::ALL.map(RuneKind::dota_constant));
     let targets = heroes.map(str::to_owned).collect();
+    let things = things.map(str::to_owned).collect();
     let books = (0..books).map(|_| {
         let book = Book::read(&mut read, &rules).unwrap();
-        let classname = book.classname.clone().unwrap_or_default();
-        let mut lines = book.candidates(Cast {
-            classname: &classname,
-            targets: &targets,
+        let class = book.classname.clone().unwrap_or_default();
+        let mut lines = book.candidates(match speaker {
+            ANNOUNCER => Cast::Announcer(&class),
+            _ => Cast::Hero {
+                class: &class,
+                targets: &targets,
+                things: &things,
+            },
         });
         let known = |event: &String| cook.graph.event_definition(event).is_some();
         lines.retain(|line| line.events.iter().all(known));
-        book.retain(
-            &lines
-                .iter()
-                .map(|line| (line.rule, line.response))
-                .collect(),
-        )
+        let lines = lines.iter().map(|line| (line.rule, line.response));
+        book.retain(&lines.collect())
     });
     let books = books.collect();
     VoiceBank::compile(&cook.graph, speaker, books).unwrap()

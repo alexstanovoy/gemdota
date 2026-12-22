@@ -38,18 +38,43 @@ pub const CONCEPTS: [&str; 20] = [
     "TLK_DOTA_DEFEAT",
 ];
 
-/// Every other fact a client states. A rule that asks for anything else can never match.
-const FACTS: [&str; 27] = [
+/// What a client states with everything a hero says, as far as it was told.
+const ALWAYS: [&str; 7] = [
+    "classname",
     "randomnum",
-    "nagtime",
-    "abilityname",
-    "abilitylevel",
-    "isitem",
-    "itemname",
-    "poweruptype",
-    "healthfrac",
     "gametime",
+    "healthfrac",
+    "targetclassname",
     "firstblood",
+    UNEQUIPPED,
+];
+
+/// What it states besides, by what is asked of the hero.
+fn stated(concept: &str) -> &'static [&'static str] {
+    match concept {
+        "TLK_DOTA_CUSTOM" => &["announce_event"],
+        "TLK_DOTA_DEATH" => &["abilityname"],
+        "TLK_DOTA_KILL" => &["abilityname", "multiplekillcount"],
+        "TLK_DOTA_CAST_ORDER" => &["abilityname", "isitem"],
+        "TLK_DOTA_CAST_EXECUTE" => &["abilityname", "isitem", "abilitylevel"],
+        "TLK_DOTA_COOLDOWN" | "TLK_DOTA_NO_MANA" => &["nagtime"],
+        "TLK_DOTA_PURCHASE" => &["itemname"],
+        "TLK_DOTA_POWERUP" | "TLK_DOTA_BOTTLING" => &["poweruptype"],
+        _ => &[],
+    }
+}
+
+/// Whether a hero's rules for `concept` are ever told `fact`.
+pub(crate) fn states(concept: &str, fact: &str) -> bool {
+    ALWAYS.contains(&fact) || stated(concept).contains(&fact)
+}
+
+/// The one thing that is announced to heroes as well: the horn.
+pub(crate) const GAME_START: (&str, &str) = ("announce_event", "game_start");
+
+/// What the rules of the announcer are told of its news, all of it under one concept.
+const NEWS: [&str; 17] = [
+    "randomnum",
     "announce_event",
     "announce_gamemode",
     "line",
@@ -63,25 +88,27 @@ const FACTS: [&str; 27] = [
     "multiplekillcount",
     "victim_kill_streak",
     "team_kill_streak",
+    "firstblood",
     "lane",
     "deny",
-    "concept",
-    "classname",
 ];
-
-/// The one thing that is announced to heroes as well: the horn.
-pub(crate) const GAME_START: (&str, &str) = ("announce_event", "game_start");
 
 /// Stock states this fact for a worn cosmetic that changes the voice. Its default rules test
 /// that it is not some cosmetic's, so an actor wearing none states it empty.
 pub(crate) const UNEQUIPPED: &str = "customresponse";
 
-/// Who a cooked book speaks for, and about whom.
+/// Who a cooked book speaks for, by the class its rules ask for, and about what.
 #[derive(Clone, Copy, Debug)]
-pub struct Cast<'a> {
-    pub classname: &'a str,
-    /// Unit classes that can be the target of a line in this cook.
-    pub targets: &'a BTreeSet<String>,
+pub enum Cast<'a> {
+    Announcer(&'a str),
+    Hero {
+        class: &'a str,
+        /// Unit classes that can be the target of a line in this cook.
+        targets: &'a BTreeSet<String>,
+        /// Every ability, item and rune of the game by its stock name. Stock still has lines for
+        /// some that are gone.
+        things: &'a BTreeSet<String>,
+    },
 }
 
 /// One line that some disclosed occurrence can reach.
@@ -311,8 +338,8 @@ impl Book {
             .flat_map(|l| &l.sounds)
             .map(|s| s.0.as_str())
     }
-    /// Every line a disclosed occurrence can reach for `cast`. Equipment-only and event-only
-    /// rules drop out here: their facts are never stated.
+    /// Every line a client can call for in a match of `cast`. A rule that asks for a fact nobody
+    /// states, such as a worn cosmetic, drops out here.
     pub fn candidates(&self, cast: Cast<'_>) -> Vec<Candidate> {
         let mut out = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
@@ -346,24 +373,35 @@ impl Book {
 
     /// The concept `rule` answers, unless it asks for something a client never states.
     fn reach(&self, rule: &Rule, cast: Cast<'_>) -> Option<usize> {
-        let mut concept = None;
-        for name in &rule.requirements {
-            let c = self.criteria.get(name)?;
-            let known = match c.key.as_str() {
-                "concept" => {
-                    concept = CONCEPTS.iter().position(|v| matches(&c.expression, v));
-                    concept.is_some()
-                }
-                "classname" => matches(&c.expression, cast.classname),
-                "targetclassname" => cast.targets.iter().any(|v| matches(&c.expression, v)),
-                UNEQUIPPED => matches(&c.expression, ""),
-                key => FACTS.contains(&key),
+        let tests = rule.requirements.iter().map(|name| self.criteria.get(name));
+        let tests: Vec<&Criterion> = tests.collect::<Option<_>>()?;
+        let asked = tests.iter().rfind(|test| test.key == "concept")?;
+        let concept = CONCEPTS
+            .iter()
+            .position(|v| matches(&asked.expression, v))?;
+        let known = tests.iter().all(|test| {
+            let is = |value: &str| matches(&test.expression, value);
+            let among = |names: &BTreeSet<String>| {
+                names.contains(&test.expression) || names.iter().any(|name| is(name))
             };
-            if !known {
-                return None;
+            match (test.key.as_str(), cast) {
+                ("concept", _) => is(CONCEPTS[concept]),
+                ("classname", Cast::Announcer(class) | Cast::Hero { class, .. }) => is(class),
+                (UNEQUIPPED, _) => is(""),
+                (fact, Cast::Announcer(_)) => NEWS.contains(&fact),
+                (fact, Cast::Hero { .. }) if !states(CONCEPTS[concept], fact) => false,
+                ("targetclassname", Cast::Hero { targets, .. }) => among(targets),
+                ("abilityname" | "itemname" | "poweruptype", Cast::Hero { things, .. }) => {
+                    among(things)
+                }
+                (fact, _) if fact == GAME_START.0 => is(GAME_START.1),
+                _ => true,
             }
-        }
-        concept
+        });
+        // The horn is all the news a hero is told. The rule for it outdoes one for just any news.
+        let news = CONCEPTS[concept] == "TLK_DOTA_CUSTOM" && matches!(cast, Cast::Hero { .. });
+        let outdone = news && tests.iter().all(|test| test.key != GAME_START.0);
+        (known && !outdone).then_some(concept)
     }
 
     /// Keep only `lines`, with the groups they defer to and the criteria they test.

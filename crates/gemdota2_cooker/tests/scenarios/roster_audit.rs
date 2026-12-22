@@ -1,4 +1,4 @@
-use dotaoss_proto::UnitTemplateId;
+use dotaoss_proto::{AbilityId, ItemId, RuneKind, UnitTemplateId};
 use gemdota2_assets::{
     AssetState, Assets, BootDescriptor, BucketRole, Cache, EncodedBundle, Epoch, Link,
     MatchDescriptor, Pack, SoundBank, SourceSound, Tier, texture::Class,
@@ -494,14 +494,21 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     );
     let heroes = || dotaoss_core::HEROES.iter().map(|hero| hero.key);
     let targets: BTreeSet<String> = heroes().map(str::to_owned).collect();
+    let abilities = AbilityId::all().filter(|id| !id.is_retired());
+    let items = ItemId::all().filter(|id| !id.is_retired());
+    let things = abilities.filter_map(AbilityId::key);
+    let things = things.chain(items.filter_map(ItemId::key));
+    let things = things.chain(RuneKind::ALL.map(RuneKind::dota_constant));
+    let things: BTreeSet<String> = things.map(str::to_owned).collect();
     let mut lines = 0;
     let mut speakers: BTreeMap<&str, usize> = BTreeMap::new();
     for hero in heroes() {
         let voice = Link::<SoundBank>::voice(hero).expect("voice link");
         let voice = VoiceBank::decode(&read_bank(voice)).expect("decode voice bank");
-        let said = voice.books[0].candidates(Cast {
-            classname: hero,
+        let said = voice.books[0].candidates(Cast::Hero {
+            class: hero,
             targets: &targets,
+            things: &things,
         });
         lines += said.len();
         let concepts: BTreeSet<usize> = said.iter().map(|line| line.concept).collect();
@@ -512,7 +519,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     let occasions = BTreeMap::from([
         ("TLK_DOTA_ATTACK", 127),
         ("TLK_DOTA_BOTTLING", 125),
-        ("TLK_DOTA_CAST_EXECUTE", 105),
+        ("TLK_DOTA_CAST_EXECUTE", 104),
         ("TLK_DOTA_CAST_ORDER", 118),
         ("TLK_DOTA_COOLDOWN", 127),
         ("TLK_DOTA_CUSTOM", 125),
@@ -533,7 +540,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     ]);
     assert_eq!(
         (lines, speakers),
-        (35_270, occasions),
+        (35_076, occasions),
         "expected every line of Dota 7029 that a client can call for, and how many heroes have one for each occasion"
     );
     let lies_with_a_hero = |clip: ClipId| {
