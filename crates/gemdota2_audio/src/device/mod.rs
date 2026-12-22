@@ -119,6 +119,9 @@ pub struct DeviceSupervisor {
     output: Option<Arc<Ring>>,
     line: Option<Line>,
     scratch: Box<[[f32; 2]]>,
+    /// What was mixed and is not on the ring yet, for behind it a device would be back in a forecast
+    /// that did not come true.
+    fresh: Vec<[f32; 2]>,
     /// Runs while a block is being mixed, as the callback of a device may.
     #[cfg(test)]
     interrupt: Option<Box<dyn FnMut()>>,
@@ -144,6 +147,7 @@ impl DeviceSupervisor {
             output: None,
             line: None,
             scratch: vec![[0.; 2]; BLOCK].into_boxed_slice(),
+            fresh: Vec::with_capacity(capacity),
             #[cfg(test)]
             interrupt: None,
         })
@@ -186,6 +190,7 @@ impl DeviceSupervisor {
         });
         self.output = Some(ring.clone());
         self.forecast = None;
+        self.fresh.clear();
         self.anchor_ring = 0;
         self.anchor_sample = self.mixer.next_sample().0;
         self.ring_head = 0;
@@ -232,6 +237,7 @@ impl DeviceSupervisor {
     /// goes on with the new mixer from the frame it has reached, or once a forecast has faded out.
     pub fn reanchor(&mut self, mixer: Mixer) {
         self.mixer = mixer;
+        self.fresh.clear();
         self.forecast = None;
         self.skipped = 0;
         self.anchor_sample = self.mixer.next_sample().0;
@@ -264,7 +270,7 @@ impl DeviceSupervisor {
         media
             .prepare(&self.mixer, commands, frames)
             .map_err(PullError::Stream)?;
-        self.render(media, commands, frames, passed)
+        self.render(media, commands, frames, passed, until)
     }
 
     /// Fill the rest of the ring with what plays if no command comes in time. The blocks produced
@@ -272,6 +278,7 @@ impl DeviceSupervisor {
     /// waits for the next block, which knows where to go on.
     pub fn forecast(&mut self, media: &mut Media) -> Result<(), PullError> {
         self.listen();
+        self.publish();
         let Some(ring) = self.output.as_ref().filter(|r| r.active.load(Acquire)) else {
             return Ok(());
         };
@@ -336,7 +343,7 @@ impl DeviceSupervisor {
     ) -> Result<Produced, PullError> {
         let passed = self.pass(media, commands, until)?;
         let commands = &commands[passed.consumed..];
-        self.render(media, commands, self.available(until), passed)
+        self.render(media, commands, self.available(until), passed, until)
     }
 
     /// Once the ring has run dry, nobody hears what was missed. However long that is, move the
@@ -358,6 +365,7 @@ impl DeviceSupervisor {
         if frames == 0 {
             return Ok(Produced::default());
         }
+        self.publish();
         let consumed = self.mixer.pass(media, commands, frames)?;
         self.forecast = None;
         self.ring_head = self.ring_head.saturating_add(frames);
@@ -372,6 +380,7 @@ impl DeviceSupervisor {
         commands: &[Command],
         frames: usize,
         passed: Produced,
+        until: Sample,
     ) -> Result<Produced, PullError> {
         if frames == 0 {
             return Ok(passed);
@@ -386,16 +395,32 @@ impl DeviceSupervisor {
         if consumed > 0 {
             self.forecast = None;
         }
-        // The device goes on while a block is mixed, so where it is counts only now.
+        self.fresh.extend_from_slice(&self.scratch[..frames]);
+        self.ring_head = self.ring_head.saturating_add(frames as u64);
+        let output = self.output.as_ref();
+        let stale = output.is_some_and(|ring| ring.written.load(Relaxed) > self.ring_head);
+        let full = self.fresh.len() + BLOCK > self.capacity;
+        if !stale || full || self.available(until) == 0 {
+            self.publish();
+        }
+        Ok(Produced {
+            consumed: passed.consumed + consumed,
+            frames: passed.frames + frames,
+        })
+    }
+
+    /// Put what was mixed on the ring. The device went on meanwhile, so where it is counts only now.
+    fn publish(&mut self) {
+        let frames = self.fresh.len();
+        let ring_at = self.ring_head - frames as u64;
         let output = self.output.as_ref().filter(|r| r.active.load(Acquire));
-        let ring_at = self.ring_head;
         let skipped = output.map_or(frames, |ring| {
             let played = ring.played.load(Acquire);
             played.saturating_sub(ring_at).min(frames as u64) as usize
         });
         if let Some(ring) = output {
             let at = ring_at + skipped as u64;
-            let block = &mut self.scratch[skipped..frames];
+            let block = &mut self.fresh[skipped..];
             if skipped > 0 && ring.soft.load(Relaxed) {
                 // Not beyond the forecast. Close to its end the device plays it faintly.
                 self.turn = at..ring.written.load(Relaxed).min(at + u64::from(FADE));
@@ -408,12 +433,8 @@ impl DeviceSupervisor {
             }
             ring.write(at, block);
         }
-        self.ring_head = ring_at.saturating_add(frames as u64);
         self.skipped = self.skipped.saturating_add(skipped as u64);
-        Ok(Produced {
-            consumed: passed.consumed + consumed,
-            frames: passed.frames + frames,
-        })
+        self.fresh.clear();
     }
     pub fn metrics(&self) -> DeviceMetrics {
         let written = self.mixer.next_sample();

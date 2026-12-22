@@ -177,7 +177,8 @@ ambient placement, streak windows and score policy remain client evidence work.
   client keeps 64 ms final, so a press is heard about that much later, and 171 ms in all, so
   a frame may come that late unheard. If a device has begun to play a forecast that did not
   come true, sound turns from it over 5 ms. It fades as long where a forecast ends. After
-  that the voices are moved to where the device is in one step, however far that is.
+  that the voices are moved to where the device is in one step, however far that is. What a
+  frame mixes goes on the ring in one piece, so a device is never between new and old.
 - A sound waits for the frame that raises it, and starts where the final part ended when that
   frame began. If the frame works for longer than that lasts, some 50 to 60 ms, the sound
   loses the part of its beginning that the device has passed by then.

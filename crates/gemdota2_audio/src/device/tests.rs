@@ -416,6 +416,86 @@ fn a_callback_while_a_late_block_is_mixed_does_not_cut_the_turn_short() {
 }
 
 #[test]
+fn a_callback_between_the_blocks_of_a_late_frame_does_not_play_on_into_what_did_not_come_true() {
+    for block in 0..3 {
+        let (mut device, mut media, start) = long_loop();
+        let sink = device.attach(SAMPLE_RATE, 2).unwrap();
+        device
+            .produce_streaming(&mut media, &[start], Sample(300))
+            .unwrap();
+        device.forecast(&mut media).unwrap();
+        let sink = Rc::new(RefCell::new(sink));
+        let heard = Rc::new(RefCell::new(hear(&mut sink.borrow_mut(), 512)));
+        device.interrupt = Some(Box::new({
+            let (sink, heard) = (Rc::clone(&sink), Rc::clone(&heard));
+            let mut blocks = 0..;
+            move || {
+                if blocks.next() == Some(block) {
+                    let period = hear(&mut sink.borrow_mut(), 512);
+                    heard.borrow_mut().extend(period);
+                }
+            }
+        }));
+        // It should have been silent since sample 400.
+        let mut due = &[stop(400)][..];
+        loop {
+            let made = device.produce_streaming(&mut media, due, Sample(1424));
+            let made = made.unwrap();
+            due = &due[made.consumed..];
+            if made.frames == 0 {
+                break;
+            }
+        }
+        device.forecast(&mut media).unwrap();
+        let mut heard = heard.borrow_mut();
+        heard.extend(hear(&mut sink.borrow_mut(), 400));
+        assert_eq!(heard.len(), 1424);
+        let step = step(&heard);
+        assert!(
+            step < 0.01,
+            "a step of {step} by a callback in block {block}"
+        );
+    }
+}
+
+#[test]
+fn what_a_frame_mixed_is_heard_even_if_the_frame_ends_early() {
+    let (mut device, mut media, start) = long_loop();
+    let mut sink = device.attach(SAMPLE_RATE, 2).unwrap();
+    device
+        .produce_streaming(&mut media, &[start], Sample(300))
+        .unwrap();
+    device.forecast(&mut media).unwrap();
+    // One block of two, in which the loop stops. Then the frame fails, and the next one begins.
+    let made = device
+        .produce_streaming(&mut media, &[stop(400)], Sample(1024))
+        .unwrap();
+    assert_eq!(made.frames, BLOCK);
+    device.forecast(&mut media).unwrap();
+    let heard = hear(&mut sink, 1024);
+    assert_eq!(heard[FADE as usize..400], of_loop(240, 160));
+    assert_eq!(heard[400..], [0.; 624]);
+}
+
+#[test]
+fn a_block_is_on_the_ring_at_once_where_nothing_was_forecast() {
+    let (mut device, mut media, start) = long_loop();
+    let mut sink = device.attach(SAMPLE_RATE, 2).unwrap();
+    // The device asks for each block as soon as it has the last, and never finds the ring full.
+    let mut due = &[start][..];
+    let mut heard = Vec::new();
+    for _ in 0..8 {
+        let made = device
+            .produce_streaming(&mut media, due, Sample(8192))
+            .unwrap();
+        due = &due[made.consumed..];
+        heard.extend(hear(&mut sink, BLOCK));
+    }
+    assert_eq!(heard, of_loop(0, 4096));
+    assert_eq!(device.metrics().starved, 0);
+}
+
+#[test]
 fn sound_fades_out_when_a_new_mixer_takes_over() {
     // The new one comes at once, or only after a while.
     for wait in [0, 100, 480] {
