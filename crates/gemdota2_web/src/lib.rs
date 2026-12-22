@@ -842,8 +842,13 @@ impl WebClient {
         Ok(presented)
     }
 
-    pub fn attach_audio(&mut self, rate: u32) -> Result<BrowserDevice, String> {
-        BrowserDevice::attach(self.presenter.supervisor_mut(), rate).map_err(str::to_owned)
+    /// Mix what a page needs to play on through the next frame, however long that takes.
+    pub fn forecast_audio(&mut self) -> Result<(), String> {
+        self.presenter.forecast_audio().map_err(|e| e.to_string())
+    }
+
+    pub fn attach_audio(&mut self) -> Result<BrowserDevice, String> {
+        BrowserDevice::attach(self.presenter.supervisor_mut()).map_err(str::to_owned)
     }
 }
 

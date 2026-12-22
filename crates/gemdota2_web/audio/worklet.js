@@ -1,105 +1,81 @@
-// Eight reusable transfers go directly between the producer and this node (start playback
-// once 2 blocks are queued, ~23 ms at 44.1 kHz, with ~93 ms headroom against main-thread stalls).
-// An expired buffer is recycled. It must never play late after an underrun.
-const BLOCK = 512;
-const SLOTS = 8;
+// Plays the newest sound the page has sent. Every message holds all that is to be played from its
+// frame of the context on, so a page that is late is heard only once the last one has run out.
+const FADE = 240;
+const SILENCE = {frame: 0, frames: 0, samples: new Float32Array(0)};
 
 class StereoOutput extends AudioWorkletProcessor {
     constructor() {
         super();
         this.generation = 0;
-        this.source = null;
-        this.blocks = new Array(SLOTS).fill(null);
         this.clear();
-        this.port.onmessage = ({data}) => {
-            if (data.type === "metrics") {
-                this.port.postMessage({
-                    type: "metrics", generation: this.generation, played: this.played,
-                    starved: this.starved, queued: this.queued, quantum: this.quantum,
-                    contextFrame: currentFrame, sampleRate
-                });
-                return;
-            }
-            if (data.generation <= this.generation) return;
-            this.source?.close();
-            this.source = null;
-            this.generation = data.generation;
-            this.clear();
-            if (data.type !== "bind") return;
-            this.source = data.port;
-            this.source.onmessage = ({data}) => this.receive(data);
-            for (let i = 0; i < SLOTS; ++i) {
-                this.request({generation: this.generation, samples: new Float32Array(BLOCK * 2)});
-            }
-        };
+        this.port.onmessage = ({data}) => this.receive(data);
     }
 
     clear() {
-        this.blocks.fill(null);
         this.started = false;
-        this.played = this.requested = this.starved = this.queued = this.quantum = 0;
-    }
-
-    request(message) {
-        message.frame = this.requested;
-        this.requested += BLOCK;
-        this.source.postMessage(message, [message.samples.buffer]);
+        // What came in place of the sound before is faded in, for it may not go on where that was.
+        this.sound = this.before = SILENCE;
+        this.first = this.starved = this.quantum = this.faded = 0;
+        this.least = Infinity;
     }
 
     receive(message) {
-        if (message.generation !== this.generation || !this.source) return;
-        if (message.error) {
+        if (message.type === "metrics") {
+            const queued = this.left(currentFrame);
+            this.port.postMessage({
+                type: "metrics", generation: this.generation,
+                played: this.started ? currentFrame - this.first : 0,
+                starved: this.starved, queued, quantum: this.quantum,
+                // How little was left to play at the worst moment since this was last asked.
+                least: Math.min(this.least, queued),
+                contextFrame: currentFrame, sampleRate
+            });
+            this.least = Infinity;
+            return;
+        }
+        if (message.generation < this.generation) return;
+        if (message.generation > this.generation) {
+            this.generation = message.generation;
             this.clear();
-            this.source.close();
-            this.source = null;
-            this.port.postMessage({type: "failure", generation: this.generation, error: message.error});
-            return;
         }
-        if (message.samples?.length !== BLOCK * 2) return;
-        if (message.frame + BLOCK <= this.played) {
-            this.request(message);
-            return;
-        }
-        this.blocks[(message.frame / BLOCK) % SLOTS] = message;
-        this.queued += BLOCK - Math.max(0, this.played - message.frame);
-        if (!this.started && this.queued >= BLOCK * 2) {
-            this.started = true;
-            this.port.postMessage({type: "started", generation: this.generation});
-        }
+        if (message.type === "flush") return;
+        const {samples} = this.before;
+        // Its memory goes back, for nothing may be collected on this thread.
+        if (samples.length > 0) this.port.postMessage({type: "spare", samples}, [samples.buffer]);
+        this.before = this.sound;
+        this.sound = message;
+        this.faded = 0;
+        if (this.started) return;
+        this.started = true;
+        this.first = currentFrame;
+        this.port.postMessage({type: "started", generation: this.generation});
+    }
+
+    left(frame) {
+        return Math.max(0, this.sound.frame + this.sound.frames - frame);
     }
 
     process(_inputs, outputs) {
-        const left = outputs[0][0], right = outputs[0][1];
+        const [left, right] = outputs[0];
         this.quantum = left.length;
-        if (!this.started) {
-            left.fill(0);
-            right.fill(0);
-            return true;
-        }
-        let offset = 0;
-        while (offset < left.length) {
-            const head = this.played % BLOCK;
-            const index = Math.floor(this.played / BLOCK) % SLOTS;
-            const block = this.blocks[index];
-            const count = Math.min(BLOCK - head, left.length - offset);
-            if (block && block.frame + head === this.played) {
-                for (let i = 0; i < count; ++i) {
-                    left[offset + i] = block.samples[(head + i) * 2];
-                    right[offset + i] = block.samples[(head + i) * 2 + 1];
-                }
-                this.queued -= count;
-                if (head + count === BLOCK) {
-                    this.blocks[index] = null;
-                    this.request(block);
-                }
+        if (!this.started) return true;
+        const {sound, before} = this;
+        for (let i = 0; i < left.length; ++i) {
+            const at = currentFrame + i - sound.frame;
+            if (at < sound.frames) {
+                left[i] = sound.samples[at * 2];
+                right[i] = sound.samples[at * 2 + 1];
             } else {
-                left.fill(0, offset, offset + count);
-                right.fill(0, offset, offset + count);
-                this.starved += count;
+                this.starved += 1;
             }
-            offset += count;
-            this.played += count;
+            if (this.faded === FADE) continue;
+            const old = currentFrame + i - before.frame;
+            const known = old < before.frames;
+            const gain = this.faded++ / FADE;
+            left[i] = left[i] * gain + (known ? before.samples[old * 2] : 0) * (1 - gain);
+            right[i] = right[i] * gain + (known ? before.samples[old * 2 + 1] : 0) * (1 - gain);
         }
+        this.least = Math.min(this.least, this.left(currentFrame + left.length));
         return true;
     }
 }

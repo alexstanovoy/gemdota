@@ -1544,6 +1544,38 @@ fn cooked_pack_v14_qoa_clips_preserve_metadata_and_snr_across_sound_bank() {
     );
 }
 
+/// The one Hero Demo played in Chromium that the tests below ask about.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn end_user_web_audio() -> &'static gemdota2_testkit::capture::EndUserWebAudioReport {
+    static REPORT: std::sync::OnceLock<gemdota2_testkit::capture::EndUserWebAudioReport> =
+        std::sync::OnceLock::new();
+    REPORT.get_or_init(|| {
+        let native = super::deterministic_capture::native_harness();
+        let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+        let _web = super::web_permit();
+        gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
+            .expect("run real headless Chromium index.html audio check")
+    })
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn web_frames_that_come_late_are_not_heard_and_a_freeze_costs_only_what_nobody_could_mix() {
+    let report = end_user_web_audio();
+    let played = [&report.uneven, &report.frozen, &report.thawed];
+    let missing: Vec<_> = played
+        .into_iter()
+        .filter(|stretch| stretch.starved_ms > stretch.excused_ms)
+        .collect();
+    expect(
+        (missing, report.frozen.longest_ms >= 400.),
+        Expected::owner(
+            "uneven frames play on, and so does all but the length of a freeze",
+            (Vec::new(), true),
+        ),
+    );
+}
+
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
@@ -1643,12 +1675,7 @@ fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
     // 2. Boot REAL index.html in headless Chromium Hero Demo, perform a trusted user gesture,
     //    cast Shadowraze, and assert AudioContext + AudioWorklet attach with zero errors and
     //    non-zero stereo PCM samples delivered.
-    let native = super::deterministic_capture::native_harness();
-    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    let _web = super::web_permit();
-    let report = gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
-        .expect("run real headless Chromium index.html audio check");
-
+    let report = end_user_web_audio();
     expect(
         (
             report.before_gesture_contexts,

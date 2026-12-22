@@ -89,6 +89,8 @@
 - **Full vmix + projection audio (`cost_of_projected_fight_and_full_vmix_at_240_hz`, release):**
   - 8 voices: mix **56.7 µs** (p99 **60.2 µs**) + projected **26.8 µs** (p99 **30.0 µs**). 64 voices: mix **187.6 µs** (p99 **192.8 µs**) + projected **219.3 µs** (p99 **224.0 µs**), peak RSS **63.7 MiB**.
   - Before voices were mixed in spans. Side by side on a busy machine since then, 200 frames of 8 voices take a median **12.8 µs** instead of **76.8 µs**, and of 64 voices **44.9 µs** instead of **217.7 µs**.
+- **Sound over late frames (Hero Demo, `index.html` in headless Chromium and CPAL on a private PipeWire, old and new side by side):**
+  - Missing of some 13 s in the browser at 55 fps: **0 ms** instead of **953 ms** as it is, **0 ms** instead of **1,041 ms** with a stall of 100 ms every 1.5 s, **384 ms** instead of **1,617 ms** with one of 250 ms every 3 s. New sound begins about 64 ms ahead of the device, and frames may come up to some 150 ms apart.
 - Earlier combined render-lane fixture (1080p Vulkan + terrain) measured 2.967 ms deterministic p99 / 0 misses over 720 frames and 59.92 fps on 60 Hz desktop Chromium (`match_scene cook` requires external golden captures). **Full live interactive 240 fps end-to-end and 15 fps on Pixel 10 Chrome remain unverified.**
 - The render lane’s regional lighting survey has 15 bound frames (mean ΔE2000 18.4822 → 14.9800, SSIM 0.5380 → 0.6183) and five diagnostic frames. No visual admission yet.
 - Desktop [range delivery](crates/gemdota2_assets/DELIVERY.md) took 5.429–8.475 s across three full-resolution tiers. [Pixel memory figures](crates/gemdota2_assets/PIXEL.md) are estimates. No handset measurement.

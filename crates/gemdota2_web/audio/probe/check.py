@@ -86,17 +86,20 @@ def exercise(pipe, url):
     initial = wait("r.ready")
     assert initial["starts"] == 0 and initial["gestures"] == 0, initial
     gesture()
-    wait("r.retry")
+    wait("r.failures === 1")
     gesture()
     result = wait("r.done")
     print(json.dumps(result,sort_keys=True),flush=True)
     assert result["starts"] == 2 and result["gestures"] == 2
     assert result["failures"] == 1 and result["decode"]["clips"] == 32
-    assert result["metrics"]["played"] > 0 and result["metrics"]["quantum"] > 0
-    assert len(result["mix"]) == 2
-    assert result["mix"][1]["generation"] > result["mix"][0]["generation"]
-    for sample in result["mix"]:
-        assert sample["peak"] > 0 and sample["skipped"] == 0 and sample["pcm"] <= 256 << 10
+    assert result["peak"] > 0 and result["missed"] == 0 and result["pcm"] <= 256 << 10
+    names = [stretch["name"] for stretch in result["stretches"]]
+    assert names == ["steady", "uneven", "frozen", "thawed", "returned"]
+    generations = [stretch["metrics"]["generation"] for stretch in result["stretches"]]
+    assert generations[-1] > generations[-2] == generations[0], generations
+    for stretch in result["stretches"]:
+        assert stretch["metrics"]["quantum"] > 0
+        assert stretch["starved"] <= stretch["excused"], stretch
 
 
 def run(tmp):
@@ -104,7 +107,7 @@ def run(tmp):
     subprocess.run([binder, TARGET/"wasm32-unknown-unknown/release/examples/browser_probe.wasm",
                     "--target","web","--out-dir", tmp],check=True)
     subprocess.run([TARGET/"release/examples/probe_media",tmp/"media"],check=True)
-    paths = {"index.html":HERE/"index.html","worker.js":HERE/"worker.js",
+    paths = {"index.html":HERE/"index.html",
              "device.js":HERE.parent/"device.js","worklet.js":HERE.parent/"worklet.js",
              "browser_probe.js":tmp/"browser_probe.js","browser_probe_bg.wasm":tmp/"browser_probe_bg.wasm"}
     paths.update({"media/"+p.name:p for p in (tmp/"media").iterdir()})

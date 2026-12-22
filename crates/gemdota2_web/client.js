@@ -585,7 +585,6 @@ export function bindWebClient({
 
     // Lazy-load `./audio/device.js` on the first user gesture, so that missing or blocked audio
     // scripts never prevent Main Menu boot. The game goes on without sound and says so once.
-    let audioTarget = null;
     let audio = null;
     let audioInitPromise = null;
     let audioUnavailable = false;
@@ -612,29 +611,23 @@ export function bindWebClient({
         }
         if (audioInitPromise) return;
         audioInitPromise = import("./audio/device.js")
-            .then(({ audioDevice, localAudioTarget }) => {
+            .then(({ audioDevice }) => {
                 if (closed) return;
-                audioTarget = localAudioTarget(rate => {
-                    if (closed) throw new Error("client closed");
-                    const device = client.attach_audio(rate);
-                    let released = false;
+                const connect = () => {
+                    const device = client.attach_audio();
                     return {
-                        render(samples) {
-                            if (closed || released) return;
-                            device.render(samples);
+                        reach(frames) {
+                            device.reach(frames);
+                            client.forecast_audio();
                         },
+                        render: samples => device.render(samples),
                         close() {
-                            if (released) return;
-                            released = true;
-                            try {
-                                device.close();
-                            } finally {
-                                device.free();
-                            }
+                            device.close();
+                            device.free();
                         },
                     };
-                });
-                audio = audioDevice(audioTarget, status => {
+                };
+                audio = audioDevice(connect, status => {
                     if (status.type === "failure") reportAudioFailure(status.error);
                 });
                 audio.enable();
@@ -734,7 +727,6 @@ export function bindWebClient({
             } else if (kind === "disconnect") {
                 flush();
                 detachSocket(true);
-                audio?.reanchor();
                 client.disconnect(stamp(ms));
             }
         }
@@ -849,7 +841,6 @@ export function bindWebClient({
         if (closed) return;
         closed = true;
         audio?.close();
-        audioTarget?.close();
         activePackLoader?.close?.();
         detachSocket(true);
         controller.abort();
@@ -860,7 +851,7 @@ export function bindWebClient({
     }, { signal });
     window.addEventListener("pageshow", event => {
         if (event.persisted && !closed) {
-            audio?.reanchor();
+            audio?.enable();
         }
     }, { signal });
 
@@ -874,9 +865,11 @@ export function bindWebClient({
             flush();
             // Advance WebClient host clock first so pack_work_dirty() observes expired backoff
             // retries; run pumpNeeded in finally so a throwing present() never stalls loads.
+            audio?.begin();
             try {
                 return client.present(stamp(timeStampMs));
             } finally {
+                audio?.send();
                 if (activePackLoader) activePackLoader.pumpNeeded(false);
             }
         },

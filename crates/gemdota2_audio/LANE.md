@@ -191,11 +191,13 @@ ambient placement, streak windows and score policy remain client evidence work.
   `recover` outside the callback and prime the new generation. CPAL negotiated
   stereo at 48 kHz and reopened with a process-local ALSA null configuration.
 - Serve `gemdota2_web/audio/device.js` and `worklet.js` together over HTTPS or localhost.
-  Call `audioDevice(worker,onStatus)` on the page and `serveAudio(connect)` on
-  the producer worker. On each connect restore the current cut and use
-  `BrowserDevice::attach(&mut supervisor, rate)` to fill requested stereo arrays. See
-  `examples/browser_probe.rs`. Reanchor explicitly on seek or feed switch.
-  Four transferred 512-frame buffers cost 16 KiB.
+  Call `audioDevice(connect,onStatus)` on the page, where `connect` returns the output of
+  `BrowserDevice::attach(&mut supervisor)`. The page mixes on its own thread. `begin()`
+  before a frame and `send()` after it each post all that is to be played from the current
+  frame of the AudioContext on, and the worklet plays the newest. It asks for nothing, so
+  nothing can fall behind. The context runs at 48 kHz and the browser converts that for the
+  hardware. Each message transfers 64 KiB, which goes back for the next one. See
+  `examples/browser_probe.rs`.
 
 ## Verification
 
