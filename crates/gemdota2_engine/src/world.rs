@@ -85,6 +85,7 @@ pub use gemdota2_gpu_types::GameTime;
 /// One delivery edge. An event in a skipped prefix deliberately has no view.
 pub struct TickContext<'a> {
     rate: TickRate,
+    preset: dotaoss_proto::RulePreset,
     scope: Scope,
     game_tick: Option<i64>,
     tick: Tick,
@@ -95,6 +96,9 @@ pub struct TickContext<'a> {
 impl<'a> TickContext<'a> {
     pub fn rate(&self) -> TickRate {
         self.rate
+    }
+    pub fn is_hero_demo(&self) -> bool {
+        self.preset == dotaoss_proto::RulePreset::HeroDemo
     }
     pub fn epoch(&self) -> u64 {
         self.scope.epoch
@@ -465,6 +469,7 @@ impl World {
             self.bosses.record(skipped_game_tick, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
+                preset: self.preset,
                 scope: self.scope,
                 game_tick: None,
                 tick: skipped.tick,
@@ -475,6 +480,7 @@ impl World {
         self.bosses.record(view.game_tick().index(), events);
         on_tick(TickContext {
             rate: self.rate,
+            preset: self.preset,
             scope: self.scope,
             game_tick: Some(i64::from(view.game_tick().index()) - i64::from(self.pregame)),
             tick,

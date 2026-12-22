@@ -2,15 +2,15 @@
 //! voices of its few heroes from the install, and every clip has a short stand-in.
 use super::audio::spoken;
 use dotaoss_proto::{
-    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, PlayerView, SlotId, Team,
-    Tick, Ticks, UnitView, Vec2, WorldView,
+    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, PlayerView, RulePreset,
+    SlotId, Team, Tick, Ticks, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
     Action, Audience, Catalog, Clip, Cooker, Epoch, Error, Listener, Media, Perspective, Point,
     Routing, SAMPLE_RATE, Sample, Seed, VoiceBank,
 };
 use gemdota2_engine::api::{ClientApp, Clock, Soundtrack, TickRate, VoiceOrder};
-use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
+use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
 use gemdota2_testkit::{Expected, Install, Manual, Server, expect};
 use std::sync::{Arc, OnceLock};
 
@@ -65,6 +65,10 @@ impl Stage {
     /// The first of these heroes is the player's and the others are against it. All stand in sight
     /// of each other, so many seconds into the match.
     fn with(heroes: &[Hero], seconds: i32) -> Self {
+        Self::by_rules(RulePreset::Default, heroes, seconds)
+    }
+
+    fn by_rules(preset: RulePreset, heroes: &[Hero], seconds: i32) -> Self {
         let mut cook = Cooker::default();
         let install = Install::open();
         cook.load(
@@ -109,6 +113,7 @@ impl Stage {
         let mut clock = Clock::new(Manual::default());
         let at = clock.now().unwrap();
         let rate = TickRate::new(HERTZ as u16).unwrap();
+        let seat = SyntheticSession::live_seat(rate, Team::Radiant, PREGAME * HERTZ);
         let who = Perspective::Player { seat: 0, team: 0 };
         let seed = Seed {
             match_id: 1,
@@ -118,7 +123,7 @@ impl Stage {
         let catalog = Arc::new(catalog);
         let mut stage = Self {
             track: Soundtrack::new(catalog, Epoch::default(), who, seed, rate, opening),
-            app: start_live_seat(rate, Team::Radiant, PREGAME * HERTZ, at),
+            app: start_app(seat.by_rules(preset), at),
             clock,
             media: Media::new(64 << 20),
             view,
@@ -435,6 +440,20 @@ fn every_hero_in_sight_says_a_word_as_the_match_begins() {
         Expected::contract(
             "silence at the horn, and one word from each hero a second and a half after it",
             (Vec::new(), [true, true]),
+        ),
+    );
+}
+
+#[test]
+fn no_hero_says_a_word_as_a_demo_begins() {
+    let mut stage = Stage::by_rules(RulePreset::HeroDemo, &[AXE, SNIPER], -1);
+    stage.seconds(3);
+    let begins = stage.said();
+    expect(
+        (begins, stage.answer(VoiceOrder::Move, None)),
+        Expected::contract(
+            "silence when a match would have its words, from a hero that has a voice",
+            (Vec::new(), owned(&["axe_axe_move"])),
         ),
     );
 }

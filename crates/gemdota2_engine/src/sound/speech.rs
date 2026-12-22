@@ -249,6 +249,10 @@ impl Soundtrack {
             self.line(&stage, &fact)?;
         }
         self.greet(&stage, now)?;
+        if context.is_hero_demo() {
+            // Stock calls for no cry in a custom game, which a demo is.
+            return Ok(());
+        }
         self.cry(&stage, now)
     }
 

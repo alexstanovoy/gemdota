@@ -120,6 +120,13 @@ impl SyntheticSession {
         )
     }
 
+    /// The same match by the rules of `preset`.
+    #[must_use]
+    pub fn by_rules(mut self, preset: dotaoss_proto::RulePreset) -> Self {
+        self.start.preset = preset;
+        self
+    }
+
     pub fn set_lobby(
         &mut self,
         seats: Vec<LobbySlot>,
