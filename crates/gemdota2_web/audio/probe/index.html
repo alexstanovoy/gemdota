@@ -3,41 +3,120 @@
 <title>Audio path probe</title>
 <button id="start">Start audio</button>
 <script type="module">
+// The page mixes on its own thread, as the client does, and takes far too long for some frames.
 import {audioDevice} from "./device.js";
-const worker = new Worker("./worker.js", {type:"module"});
-const result = {gestures:0, starts:0, failures:0};
-window.result = result;
-const device = audioDevice(worker, data => {
+import init, {start_probe, decode_line} from "./browser_probe.js";
+
+const result = window.result = {gestures: 0, starts: 0, failures: 0, peak: 0, stretches: []};
+const fail = error => { result.error = String(error?.stack ?? error); };
+addEventListener("error", event => fail(event.error));
+addEventListener("unhandledrejection", event => fail(event.reason));
+document.addEventListener("pointerdown", event => { if (event.isTrusted) ++result.gestures; });
+const clock = () => performance.now();
+const frame = () => new Promise(requestAnimationFrame);
+const spin = ms => { for (const end = clock() + ms; clock() < end;); };
+
+async function read(name) {
+    const response = await fetch("./media/" + name);
+    if (!response.ok) throw new Error("Missing test input " + name);
+    return new Uint8Array(await response.arrayBuffer());
+}
+
+function decode(lines) {
+    const view = new DataView(lines.buffer);
+    const before = clock();
+    let samples = 0, clips = 0;
+    for (let at = 0; at < lines.length; ++clips) {
+        const count = view.getUint32(at, true);
+        at += 4;
+        samples += decode_line(lines.subarray(at, at + count));
+        at += count;
+    }
+    return {clips, samples, ms: clock() - before};
+}
+
+await init();
+result.decode = decode(await read("lines"));
+const files = [];
+for (const name of ["tracks", "events", "music", "mix", "graph"]) files.push(await read(name));
+const probe = start_probe(...files);
+
+let answer = null, refused = false;
+const device = audioDevice(outlet => {
+    if (!refused) { refused = true; throw new Error("exercise retry"); }
+    probe.attach({
+        played: outlet.played,
+        play(at, stereo) {
+            for (const v of stereo) result.peak = Math.max(result.peak, Math.abs(v));
+            outlet.play(at, stereo);
+        },
+    });
+}, data => {
     if (data.type === "failure") {
-        result.failures += 1;
-        if (result.failures === 1 && data.error.includes("retry")) result.retry = true;
-        else result.error = data.error;
+        ++result.failures;
+        if (result.failures > 1 || !data.error.includes("retry")) fail(data.error);
     }
-    if (data.type === "started") {
-        ++result.starts;
-        result.generation = data.generation;
-    }
-    if (data.type === "metrics" && data.generation === result.generation) {
-        result.metrics = data;
-        if (result.starts === 1) device.reanchor();
-        else if (result.starts === 2) {
-            device.close().then(() => {
-                worker.terminate();
-                result.done = true;
-            });
-        }
-    }
+    if (data.type === "started") ++result.starts;
+    if (data.type === "metrics") answer?.(data);
 });
-worker.onerror = e => { result.error = e.message; };
-worker.onmessage = ({data}) => {
-    if (data.ready) result.ready = true;
-    if (data.error) result.error = data.error;
-    if (data.decode) result.decode = data.decode;
-    if (data.mix) {
-        result.mix ??= [];
-        result.mix.push(data.mix);
-        device.metrics();
+const metrics = () => new Promise(resolve => { answer = resolve; device.metrics(); });
+
+// Draw so many frames, each held up for `late(n)` milliseconds before its sound is mixed.
+async function stretch(name, frames, late) {
+    const before = await metrics();
+    const costs = [];
+    let last = 0, longest = 0, excused = 0;
+    for (let n = 0; n < frames; ++n) {
+        await frame();
+        const at = clock();
+        if (last) {
+            longest = Math.max(longest, at - last);
+            // A busy host has late frames of its own.
+            excused += Math.max(0, at - last - 120);
+        }
+        last = at;
+        probe.forecast();
+        spin(late(n));
+        const mixing = clock();
+        probe.frame();
+        costs.push(clock() - mixing);
     }
-};
-document.addEventListener("pointerdown",e => { if(e.isTrusted) result.gestures++; });
+    const after = await metrics();
+    costs.sort((a, b) => a - b);
+    result.stretches.push({
+        name, frames, longest, excused,
+        starved: (after.starved - before.starved) / after.sampleRate * 1000,
+        least: after.least / after.sampleRate * 1000,
+        mixing: {median: costs[frames >> 1], longest: costs[frames - 1]},
+        metrics: after,
+    });
+}
+
+// Draw until the worklet has started for the n-th time.
+async function started(n) {
+    while (result.starts < n) {
+        await frame();
+        probe.forecast();
+        probe.frame();
+    }
+}
+function hide(hidden) {
+    Object.defineProperty(document, "hidden", {configurable: true, get: () => hidden});
+    document.dispatchEvent(new Event("visibilitychange"));
+}
+
+result.ready = true;
+await started(1);
+await stretch("steady", 90, () => 0);
+await stretch("uneven", 120, n => n % 40 === 39 ? 90 : [0, 9, 25, 4, 17, 12][n % 6]);
+await stretch("frozen", 30, n => n === 10 ? 400 : 0);
+await stretch("thawed", 60, () => 0);
+hide(true);
+for (let n = 0; n < 12; ++n) await frame();
+hide(false);
+await started(2);
+await stretch("returned", 60, () => 0);
+Object.assign(result, {missed: probe.missed(), pcm: probe.pcm(), encoded: probe.encoded()});
+await device.close();
+result.done = true;
 </script>

@@ -18,7 +18,7 @@ use gemdota2_assets::{
 use gemdota2_present::api::{
     AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
     MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
-    resolve_hero_name,
+    SlotId, resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -172,6 +172,14 @@ impl WebClient {
         Self::from_session(micros, |at| {
             Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())
         })
+    }
+
+    /// Jump the recording to `second` and keep the camera on the hero of seat `slot`.
+    pub fn watch_player(&mut self, micros: u64, slot: u8, second: u32) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        self.presenter
+            .watch_player(at, SlotId(slot), second)
+            .map_err(|e| e.to_string())
     }
 
     pub fn incoming(&mut self, micros: u64, frame: &[u8]) -> Result<(), String> {
@@ -803,7 +811,12 @@ impl WebClient {
     }
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
+        // The clock goes on whatever fails, for the page counts its retries by it.
         let at = self.stamp(micros)?;
+        // Then the sound, for the frame may take longer than what the page was given lasts.
+        if let Err(err) = self.presenter.forecast_audio() {
+            tracing::warn!(error = %err, "audio forecast error");
+        }
         let waiting_transition = matches!(
             self.presenter.transition_state(),
             TransitionState::Waiting { .. }
@@ -834,8 +847,10 @@ impl WebClient {
         Ok(presented)
     }
 
-    pub fn attach_audio(&mut self, rate: u32) -> Result<BrowserDevice, String> {
-        BrowserDevice::attach(self.presenter.supervisor_mut(), rate).map_err(str::to_owned)
+    pub fn attach_audio(&mut self, outlet: BrowserOutlet) -> Result<(), String> {
+        let supervisor = self.presenter.supervisor_mut();
+        supervisor.attach_outlet(Box::new(outlet))?;
+        Ok(())
     }
 }
 
@@ -937,7 +952,7 @@ const _: () = assert!(
 #[cfg(target_arch = "wasm32")]
 mod audio;
 #[cfg(target_arch = "wasm32")]
-pub use audio::BrowserDevice;
+pub use audio::BrowserOutlet;
 #[cfg(target_arch = "wasm32")]
 mod log;
 

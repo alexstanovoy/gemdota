@@ -34,6 +34,7 @@ const CLIENT_JS: &str = include_str!("../../../gemdota2_web/client.js");
 const INDEX_HTML: &str = include_str!("../../../gemdota2_web/index.html");
 const AUDIO_DEVICE_JS: &str = include_str!("../../../gemdota2_web/audio/device.js");
 const AUDIO_WORKLET_JS: &str = include_str!("../../../gemdota2_web/audio/worklet.js");
+const AUDIO_PATH_HTML: &str = include_str!("web_audio.html");
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
@@ -1346,8 +1347,48 @@ pub struct EndUserWebAudioReport {
     pub blocks_delivered: u64,
     pub non_zero_samples: u64,
     pub peak_abs: f64,
+    /// Frames of 16 to 45 ms with a spike of some 100 ms now and then.
+    pub uneven: WebAudioStretch,
+    /// One frame that takes far longer than any sound is mixed ahead, and those after it.
+    pub frozen: WebAudioStretch,
+    /// Ordinary frames again.
+    pub thawed: WebAudioStretch,
     pub console_errors: Vec<String>,
     pub page_errors: Vec<String>,
+}
+
+/// What the worklet had nothing to play for while the page drew these frames.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct WebAudioStretch {
+    pub frames: u32,
+    pub longest_ms: f64,
+    pub starved_ms: f64,
+    /// By how much frames came later than 120 ms after the last. A busy host has such frames, and
+    /// no more than this may be lost to them.
+    pub excused_ms: f64,
+}
+
+/// What a page plays while its audio stands still between the steps of `web_audio.html`.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct WebAudioPathReport {
+    /// How far any frame was from what the mixer meant for it.
+    pub off: f64,
+    /// Messages whose memory came back to the page.
+    pub returned: u32,
+    /// The largest step while sounds took the place of each other amid their turns.
+    pub step: f64,
+    pub not_a_number: u32,
+    /// Frames that were heard before the first one the mixer meant to be.
+    pub early: u32,
+    pub on_time: f64,
+    pub connected_at_another_rate: u32,
+    pub rate_errors: Vec<String>,
+    /// What a message that could not be sent did to the frame at work.
+    pub thrown: Option<String>,
+    pub told_amid: u32,
+    pub send_errors: Vec<String>,
+    pub let_go: bool,
+    pub sounds_again: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1642,6 +1683,39 @@ const E2E_AUDIO_OBSERVER_SCRIPT: &str = r#"<script>
         if (p) p.addEventListener("animationiteration", () => { spy.pumpTicks += 1; });
     });
 
+    // Every frame of the page begins here, and takes as much longer as a test asks for.
+    let begun = [];
+    let busy = () => 0;
+    window.addEventListener("animationiteration", () => {
+        begun.push(performance.now());
+        const until = performance.now() + busy(begun.length);
+        while (performance.now() < until) {}
+    }, { capture: true });
+    const starved = () => new Promise(resolve => {
+        const port = spy.node.port;
+        const answer = ({ data }) => {
+            if (data.type !== "metrics") return;
+            port.removeEventListener("message", answer);
+            resolve(data.starved / data.sampleRate * 1000);
+        };
+        port.addEventListener("message", answer);
+        port.postMessage({ type: "metrics" });
+    });
+    spy.stretch = async (frames, load) => {
+        const before = await starved();
+        begun = [];
+        busy = load;
+        while (begun.length < frames) await new Promise(r => setTimeout(r, 20));
+        busy = () => 0;
+        const gaps = begun.slice(1).map((at, n) => at - begun[n]);
+        return {
+            frames: begun.length,
+            longest_ms: Math.max(...gaps),
+            excused_ms: gaps.reduce((sum, gap) => sum + Math.max(0, gap - 120), 0),
+            starved_ms: await starved() - before,
+        };
+    };
+
     const origConsoleErr = console.error.bind(console);
     console.error = (...args) => {
         spy.consoleErrors.push(args.map(String).join(" "));
@@ -1713,6 +1787,7 @@ const E2E_AUDIO_OBSERVER_SCRIPT: &str = r#"<script>
             const node = new OrigWorkletNode(ctx, name, options);
             if (name === "gemdota2-stereo") {
                 spy.workletNodeCreated = true;
+                spy.node = node;
                 node.port.addEventListener("message", ev => {
                     if (ev.data && ev.data.type === "started") {
                         spy.workletStarted = true;
@@ -1843,6 +1918,7 @@ enum EndUserFaultMode {
     LateSpawnReplay,
     IndexHtmlAudio,
     IndexHtmlCanvas,
+    AudioPath,
 }
 
 struct EndUserServerState {
@@ -1951,6 +2027,14 @@ fn handle_end_user_conn(
                     &mut stream,
                     "text/html; charset=utf-8",
                     E2E_LATE_SPAWN_HTML.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            } else if matches!(state.mode, EndUserFaultMode::AudioPath) {
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    AUDIO_PATH_HTML.as_bytes(),
                     head_only,
                     keep_alive,
                 )?;
@@ -2111,7 +2195,8 @@ fn handle_end_user_conn(
                     | EndUserFaultMode::LifecycleCycle
                     | EndUserFaultMode::LateSpawnReplay
                     | EndUserFaultMode::IndexHtmlAudio
-                    | EndUserFaultMode::IndexHtmlCanvas => {}
+                    | EndUserFaultMode::IndexHtmlCanvas
+                    | EndUserFaultMode::AudioPath => {}
                 }
             }
             let file_path = state.pack_dir.join(rel);
@@ -2688,6 +2773,26 @@ pub fn run_end_user_web_late_spawn_check(
         .map_err(|e| CaptureError::Web(format!("parse late-spawn report ({raw_json}): {e}")))
 }
 
+/// Run the real `/audio/device.js` and `/audio/worklet.js` in headless Chromium on a clock that only
+/// the check moves, so that all it hears is the same each time.
+pub fn run_web_audio_path_check() -> Result<WebAudioPathReport, CaptureError> {
+    let nothing = Path::new("");
+    let ctx = EndUserCaseCtx {
+        chromium: &find_chromium()?,
+        pack_dir: nothing,
+        pkg_dir: nothing,
+        menu_blob_rel: "",
+        replay_bytes: &[],
+    };
+    let mode = EndUserFaultMode::AudioPath;
+    let limit = Duration::from_secs(60);
+    let result = run_one_end_user_case(&ctx, mode, "", limit, |told, _, _| !told.is_empty())?;
+    let told = result.events.last();
+    let (_, raw) = told.ok_or_else(|| CaptureError::Web("the audio path never reported".into()))?;
+    serde_json::from_str(raw)
+        .map_err(|e| CaptureError::Web(format!("audio path report {raw}: {e}")))
+}
+
 /// Poll `expr` until it is neither `null` nor `undefined`, for at most `limit`.
 fn cdp_wait_for(
     cdp: &mut CdpClient,
@@ -2758,7 +2863,8 @@ fn cdp_poll_world_diff_above(
 /// `/audio/device.js`, `/audio/worklet.js`, and fresh `gemdota2_web` WASM:
 /// boots Hero Demo (Shadow Fiend), dispatches trusted CDP user gestures, casts Shadowraze,
 /// and proves AudioContext attaches, AudioWorklet runs, 0 console/page errors occur, and
-/// non-zero stereo PCM samples are delivered to the worklet.
+/// non-zero stereo PCM samples are delivered to the worklet. Then it holds up the page's own
+/// frames and asks the worklet how much of its output was missing.
 pub fn run_end_user_web_audio_check(
     pack_dir: &Path,
 ) -> Result<EndUserWebAudioReport, CaptureError> {
@@ -2919,7 +3025,17 @@ pub fn run_end_user_web_audio_check(
             thread::sleep(Duration::from_millis(80));
         }
 
-        let snap = cdp
+        // Extra milliseconds of each frame. The demo itself takes some 15 more.
+        let mut stretch = |frames: u32, load: &str| {
+            let run = format!("window.__gemdotaAudioSpy.stretch({frames}, {load})");
+            cdp.eval_async_json(&run)
+                .map_err(|e| CaptureError::Web(format!("cdp stretch {load}: {e}")))
+        };
+        let uneven = stretch(160, "n => n % 40 === 0 ? 90 : [0, 9, 25, 4, 17, 12][n % 6]")?;
+        let frozen = stretch(40, "n => n === 10 ? 400 : 0")?;
+        let thawed = stretch(80, "() => 0")?;
+
+        let mut snap = cdp
             .eval_json(
                 "(() => { const s = window.__gemdotaAudioSpy; return { \
                  before_gesture_contexts: 0, \
@@ -2936,6 +3052,9 @@ pub fn run_end_user_web_audio_check(
                  page_errors: s.pageErrors }; })()",
             )
             .map_err(|e| CaptureError::Web(format!("cdp final snap: {e}")))?;
+        for (name, stretch) in [("uneven", uneven), ("frozen", frozen), ("thawed", thawed)] {
+            snap[name] = stretch;
+        }
         let mut report: EndUserWebAudioReport = serde_json::from_value(snap)?;
         report.before_gesture_contexts = before_gesture_contexts;
         Ok(report)

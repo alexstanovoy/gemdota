@@ -337,16 +337,37 @@ fn visible(frame: &GpuFrame, slot: &GpuSlot, bucket: &GpuBucket) -> bool {
     })
 }
 
+/// Returns `true` if at least one instance in `bucket` passes `frame` frustum/LOD culling.
+fn bucket_visible(frame: &GpuFrame, slots: &[GpuSlot], bucket: &GpuBucket) -> bool {
+    (bucket.first..bucket.first + bucket.count)
+        .any(|index| visible(frame, &slots[index as usize], bucket))
+}
+
 /// Returns `true` if at least one instance in `buckets` passes `frame` frustum/LOD culling.
 pub(crate) fn any_bucket_visible(
     frame: &GpuFrame,
     slots: &[GpuSlot],
     buckets: &[GpuBucket],
 ) -> bool {
-    buckets.iter().any(|bucket| {
-        (bucket.first..bucket.first + bucket.count)
-            .any(|index| visible(frame, &slots[index as usize], bucket))
-    })
+    buckets
+        .iter()
+        .any(|bucket| bucket_visible(frame, slots, bucket))
+}
+
+/// Note in `occupied` which of `buckets` the compute shader leaves with an instance to draw.
+/// It decides by the same integers, so a draw call for any other bucket would draw nothing.
+pub(crate) fn mark_occupied(
+    frame: &GpuFrame,
+    slots: &[GpuSlot],
+    buckets: &[GpuBucket],
+    occupied: &mut Vec<bool>,
+) {
+    occupied.clear();
+    occupied.extend(
+        buckets
+            .iter()
+            .map(|bucket| bucket_visible(frame, slots, bucket)),
+    );
 }
 
 /// The CPU path and the compute shader deliberately use different arithmetic

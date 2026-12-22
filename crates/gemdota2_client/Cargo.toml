@@ -40,3 +40,4 @@ glam = { workspace = true, features = ["std"] }
 heatel = { workspace = true, features = ["face", "panorama", "particle", "resource"] }
 libm.workspace = true
 thiserror = { workspace = true, features = ["std"] }
+tracing = { workspace = true, features = ["std"] }

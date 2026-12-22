@@ -18,15 +18,21 @@ use library::Library;
 pub(crate) use library::{Turn, media, sound_links};
 use std::sync::Arc;
 
-/// The ring between the mixer and a device, in 48 kHz stereo frames.
-const AUDIO_RING_CAPACITY: usize = 4096;
+/// The ring between the mixer and a device, in 48 kHz stereo frames (~171 ms). It is always kept
+/// full, so no frame that comes later than the last one by less than that is heard.
+const AUDIO_RING_CAPACITY: usize = 8192;
 const AUDIO_BLOCK_FRAMES: u64 = 512;
-/// Bounded audio blocks mixed per frame: what the ring holds (8 * 512 = 4096 frames ~ 85 ms). A
-/// device can take no more, and whoever listens without one catches up over the next frames.
-const MAX_AUDIO_BLOCKS_PER_FRAME: usize = AUDIO_RING_CAPACITY / AUDIO_BLOCK_FRAMES as usize;
-/// How far the mixer stays ahead of what a device has read (2048 frames ~ 43 ms). Sound servers
-/// read a period of some 25 ms at once, and the frame that mixes the next one may be late.
-const AUDIO_OUTPUT_LEAD_FRAMES: u64 = 4 * AUDIO_BLOCK_FRAMES;
+/// How much of the ring is final after a frame (3072 frames = 64 ms). A new cue starts behind it,
+/// so about this long a press waits for its sound. The rest is what plays if the next frame is late.
+const AUDIO_OUTPUT_LEAD_FRAMES: u64 = 6 * AUDIO_BLOCK_FRAMES;
+/// How far ahead of the device a cue starts at least (1024 frames = 21 ms), for a device gets its
+/// sound only once the frame that raises it is prepared.
+const AUDIO_CUE_LEAD_FRAMES: u64 = 2 * AUDIO_BLOCK_FRAMES;
+/// Devices read a period of up to some 40 ms at once. The wall clock bridges the time between.
+const AUDIO_PERIOD_FRAMES: u64 = 4 * AUDIO_BLOCK_FRAMES;
+/// Bounded audio blocks mixed per frame while no device sets the pace (8 * 512 = 4096 frames ~
+/// 85 ms). Whoever listens then catches up over the next frames.
+const MAX_AUDIO_BLOCKS_PER_FRAME: u64 = 8;
 /// Bounded per-frame lazy `.vsnd_c` decode budget to prevent frame hitching during teamfight spikes.
 const MAX_LAZY_CLIPS_PER_PUMP: usize = 8;
 const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 2 << 20;
@@ -80,6 +86,7 @@ pub struct AudioStage {
     pub(crate) media: Media,
     pub(crate) soundtrack: Option<Soundtrack>,
     pub(crate) horizon: AudioSample,
+    slack: Slack,
     pub(crate) committed: AudioSample,
     pub(crate) epoch_gen: u64,
     pub(crate) world_epoch: Option<u64>,
@@ -122,6 +129,7 @@ impl AudioStage {
             media: media(),
             soundtrack: None,
             horizon: AudioSample(0),
+            slack: Slack::default(),
             committed: AudioSample(0),
             epoch_gen: 0,
             world_epoch: None,
@@ -276,6 +284,21 @@ impl AudioStage {
         self.reanchor(routing, epoch);
     }
 
+    /// Begin the frame at `at`. If it is late, what has been known so far is mixed first, so that
+    /// whatever the frame brings starts ahead of the device. What was forecast before that is not to
+    /// be heard while the frame is at work.
+    pub(crate) fn begin_frame(&mut self, at: Instant) -> Result<(), ClientError> {
+        self.advance_horizon(at);
+        let spare = AUDIO_OUTPUT_LEAD_FRAMES - AUDIO_CUE_LEAD_FRAMES;
+        let least = AudioSample(self.horizon.0.saturating_sub(spare));
+        if self.soundtrack.is_some() && self.supervisor.metrics().active && least > self.committed {
+            self.mix(least)?;
+            self.forecast()?;
+        }
+        Ok(())
+    }
+
+    /// Go on to the time of the frame at `at`. Does nothing if that has been done.
     pub(crate) fn advance_horizon(&mut self, at: Instant) {
         if self.soundtrack.is_none() {
             self.last_audio_at = Some(at);
@@ -293,6 +316,22 @@ impl AudioStage {
         } else {
             self.last_audio_at = Some(at);
         }
+        self.follow_device();
+    }
+
+    /// The clock of a device is never quite the wall clock, and it alone says when the next sample
+    /// is due. Between its periods the wall clock moves the horizon on, always a lead ahead of the
+    /// device and never more than a period further.
+    fn follow_device(&mut self) {
+        self.supervisor.listen();
+        let device = self.supervisor.metrics();
+        if !device.active {
+            return;
+        }
+        let lead = device.played.0.saturating_add(AUDIO_OUTPUT_LEAD_FRAMES);
+        let ahead = self.horizon.0.saturating_sub(lead).min(AUDIO_PERIOD_FRAMES);
+        let ahead = ahead - self.slack.take(ahead, self.horizon).min(ahead);
+        self.horizon = AudioSample((lead + ahead).max(self.committed.0));
     }
 
     /// Start over when the match, its timeline or the viewer changed.
@@ -382,20 +421,68 @@ impl AudioStage {
         }
     }
 
-    /// The sample to mix up to this frame. A device buffers ahead of the wall clock, so once one
-    /// is attached it sets the pace: the mixer leads what it has read, by no more than the ring
-    /// holds.
+    /// The sample to mix up to this frame. Without a device that is the wall clock, or as much of
+    /// the way there as one frame may mix.
     fn output_target(&mut self) -> AudioSample {
+        self.follow_device();
         let device = self.supervisor.metrics();
-        let blocks = MAX_AUDIO_BLOCKS_PER_FRAME as u64 * AUDIO_BLOCK_FRAMES;
-        let mut end = device.written.0.saturating_add(blocks);
-        if device.active {
-            let lead = device.played.0.saturating_add(AUDIO_OUTPUT_LEAD_FRAMES);
-            let full = device.played.0.saturating_add(AUDIO_RING_CAPACITY as u64);
-            self.horizon = AudioSample(self.horizon.0.max(lead).min(full).max(self.committed.0));
-            end = end.min(full);
+        let most = MAX_AUDIO_BLOCKS_PER_FRAME * AUDIO_BLOCK_FRAMES;
+        let end = match device.active {
+            true => self.horizon.0,
+            false => self.horizon.0.min(device.written.0.saturating_add(most)),
+        };
+        AudioSample(end.max(self.committed.0))
+    }
+
+    /// Fill what the device has played since the last frame. That takes next to no time, so a host
+    /// does it before a frame that may take long.
+    pub(crate) fn forecast(&mut self) -> Result<(), ClientError> {
+        Ok(self.supervisor.forecast(&mut self.media)?)
+    }
+
+    /// Settle what sounds up to `target`, and mix it.
+    fn mix(&mut self, target: AudioSample) -> Result<(), ClientError> {
+        while self.committed < target {
+            let Some(track) = &mut self.soundtrack else {
+                return Ok(());
+            };
+            // A device may be far ahead of a window that was hidden for long.
+            let step = self.committed.0.saturating_add(AUDIO_RING_CAPACITY as u64);
+            let until = AudioSample(target.0.min(step));
+            track.commit_until(until, &self.media)?;
+            #[cfg(any(test, feature = "snapshot"))]
+            if self.sounded.is_some() {
+                self.unheard.extend(turned_down(track));
+            }
+            track.forget_receipts();
+            self.committed = until;
+            self.produce()?;
         }
-        AudioSample(self.horizon.0.min(end).max(self.committed.0))
+        self.produce()
+    }
+
+    /// Mix all that is settled.
+    fn produce(&mut self) -> Result<(), ClientError> {
+        let Some(track) = &mut self.soundtrack else {
+            return Ok(());
+        };
+        loop {
+            let (media, commands) = (&mut self.media, track.commands());
+            let produced = self
+                .supervisor
+                .produce_streaming(media, commands, self.committed)?;
+            if produced.frames == 0 {
+                return Ok(());
+            }
+            #[cfg(any(test, feature = "snapshot"))]
+            if let Some(sounded) = &mut self.sounded {
+                sounded.extend(started(track, produced.consumed));
+            }
+            track.drain_consumed(produced.consumed);
+            let (consumed, frames) = (produced.consumed as u64, produced.frames as u64);
+            self.commands_drained = self.commands_drained.saturating_add(consumed);
+            self.frames_produced = self.frames_produced.saturating_add(frames);
+        }
     }
 
     pub(crate) fn pump(
@@ -413,48 +500,18 @@ impl AudioStage {
             self.library.resolve(track, pack);
         }
         let target = self.output_target();
-        if target > self.committed {
-            let mut budget = LazyDecodeBudget::default();
+        let mut budget = LazyDecodeBudget::default();
+        let more = target > self.committed;
+        if more {
             self.decode_needed(false, pack, assets, &mut budget);
-            let track = self
-                .soundtrack
-                .as_mut()
-                .expect("checked soundtrack present");
-            track.commit_until(target, &self.media)?;
-            #[cfg(any(test, feature = "snapshot"))]
-            if self.sounded.is_some() {
-                self.unheard.extend(turned_down(track));
-            }
-            track.forget_receipts();
-            self.committed = target;
+        }
+        self.mix(target)?;
+        if more {
             // Cues that fell due have chosen by now, and theirs come first. What is left of the
             // budget goes to the takes of cues still to come, so that few of them start late.
             self.decode_needed(true, pack, assets, &mut budget);
         }
-        let track = self
-            .soundtrack
-            .as_mut()
-            .expect("checked soundtrack present");
-        for _ in 0..MAX_AUDIO_BLOCKS_PER_FRAME {
-            let produced =
-                self.supervisor
-                    .produce_streaming(&mut self.media, track.commands(), target)?;
-            if produced.consumed > 0 {
-                #[cfg(any(test, feature = "snapshot"))]
-                if let Some(sounded) = &mut self.sounded {
-                    sounded.extend(started(track, produced.consumed));
-                }
-                track.drain_consumed(produced.consumed);
-                self.commands_drained = self
-                    .commands_drained
-                    .saturating_add(produced.consumed as u64);
-            }
-            self.frames_produced = self.frames_produced.saturating_add(produced.frames as u64);
-            if produced.frames == 0 {
-                break;
-            }
-        }
-        Ok(())
+        self.forecast()
     }
 
     /// Decode what [`Soundtrack::needed_clips`] asks for, in its order, while the budget lasts.
@@ -533,6 +590,29 @@ fn turned_down(track: &Soundtrack) -> impl Iterator<Item = Unheard> {
             why: receipt.decision.clone(),
         })
     })
+}
+
+/// How far the horizon was from the lead at the least, over the last second. A wall clock that
+/// runs fast, or a device that stopped for a while, would leave all sound that much later.
+#[derive(Default)]
+struct Slack {
+    since: AudioSample,
+    least: Option<u64>,
+}
+impl Slack {
+    /// What to take back now, given how far ahead the horizon is.
+    fn take(&mut self, ahead: u64, horizon: AudioSample) -> u64 {
+        let least = self.least.map_or(ahead, |least| least.min(ahead));
+        self.least = Some(least);
+        if horizon.0.saturating_sub(self.since.0) < u64::from(SAMPLE_RATE) {
+            return 0;
+        }
+        *self = Self {
+            since: horizon,
+            least: None,
+        };
+        least
+    }
 }
 
 #[derive(Default)]

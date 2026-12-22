@@ -1,8 +1,8 @@
 //! Pure-CPU, `wgpu`-free Dota 2 client presentation pipeline shared identically by
 //! native Vulkan, browser WebGPU, headless servers/tests, and deterministic capture.
 //!
-//! Emits canonical `gemdota2_draw::DrawFrame` and deterministic `FrameDigest` without
-//! any GPU, windowing, OS audio-device, or browser DOM dependencies.
+//! Emits canonical `gemdota2_draw::DrawFrame` without any GPU, windowing, OS audio-device, or
+//! browser DOM dependencies, and with feature `snapshot` its deterministic `FrameDigest`.
 include!("../../../tools/product_guard.rs");
 
 pub mod audio;
@@ -43,8 +43,10 @@ use gemdota2_assets::{
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
 };
+#[cfg(feature = "snapshot")]
+use gemdota2_draw::FrameDigest;
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, Instance, OverlayFrame,
+    ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, Instance, OverlayFrame,
     OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground, ResidencyKey,
     Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
@@ -149,10 +151,13 @@ impl From<PointerError> for ClientError {
     }
 }
 
-/// Complete output of one pure-CPU client presentation frame:
-/// canonical `DrawFrame` + deterministic `FrameDigest` plus incremental upload deltas.
+/// Complete output of one pure-CPU client presentation frame: canonical `DrawFrame` plus incremental
+/// upload deltas, and with feature `snapshot` the deterministic `FrameDigest` of the frame.
 pub struct PreparedFrame {
     pub draw: DrawFrame,
+    /// Identifies `draw` for captures and tests. A player has no use for it, and hashing a frame
+    /// takes longer than most stages that make one.
+    #[cfg(feature = "snapshot")]
     pub digest: FrameDigest,
     pub cut: FrameHeader,
     pub phase: Phase,
@@ -297,6 +302,7 @@ pub struct Client {
     last_glyph_check_rev: u64,
     initial_camera_framed: bool,
     scene_revision: u64,
+    #[cfg(feature = "snapshot")]
     last_digest: Option<FrameDigest>,
     input_errors: u64,
     pending_scrub_seek: Option<(Instant, Tick)>,
@@ -376,6 +382,7 @@ impl Client {
             last_glyph_check_rev: 0,
             initial_camera_framed: false,
             scene_revision: 1,
+            #[cfg(feature = "snapshot")]
             last_digest: None,
             input_errors: 0,
             pending_scrub_seek: None,
@@ -2314,6 +2321,7 @@ impl Client {
         self.scene_revision
     }
 
+    #[cfg(feature = "snapshot")]
     #[must_use]
     pub fn last_frame_digest(&self) -> Option<FrameDigest> {
         self.last_digest
@@ -3358,6 +3366,11 @@ impl Client {
         });
     }
 
+    /// Keep a device going through the frame that begins now, however long it takes.
+    pub fn forecast_audio(&mut self) -> Result<(), ClientError> {
+        self.audio.forecast()
+    }
+
     pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {
         &mut self.audio.supervisor
     }
@@ -4380,10 +4393,12 @@ impl Client {
 
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
+        let _span = tracing::trace_span!("replay").entered();
         // A frame that drew nothing still sounds, so music plays on behind a loading screen.
         if std::mem::replace(&mut self.unsounded, true) {
             self.sound_frame(at)?;
         }
+        self.audio.begin_frame(at)?;
         self.flush_pending_scrub_seek(at)?;
         let observed_map = self.session.snapshot(at).frame.as_ref().map(|f| f.map_id());
         if observed_map.is_some() && observed_map != self.active_map_id {
@@ -4410,13 +4425,16 @@ impl Client {
         self.observe_session(|session, obs| session.advance(at, obs))?;
 
         self.update_audio_listener(at);
+        self.sync_epoch_and_audio(at)?;
+        // Sound that was started over in this frame counts from here on.
         self.audio.advance_horizon(at);
-        self.sync_epoch_and_audio(at)
+        Ok(())
     }
 
     /// Synchronize visible CPU actor rigs and HUD stock image links prior to GPU scene staging.
     /// Returns `Ok(None)` when a seekable timeline has not yet produced a displayed frame.
     pub fn sync_scene_state(&mut self, at: Instant) -> Result<Option<FrameHeader>, ClientError> {
+        let _span = tracing::trace_span!("scene").entered();
         let mut revision_bumped = false;
         let mut templates_changed = false;
         let cut = {
@@ -4533,9 +4551,15 @@ impl Client {
                 }
             }
             let holding_live_match = self.holding_live_match_surface();
+            // A HUD that is already on screen is bound once a frame, by `build_draw_frame`.
+            let hud_on_screen = matches!(
+                self.last_active_surface,
+                ActiveSurface::Hud | ActiveSurface::ModalOverHud
+            );
             if snap.phase != Phase::Selecting
                 && snap.frame.is_some()
                 && !holding_live_match
+                && !hud_on_screen
                 && self.hud.bind_snapshot(app, &snap)?
             {
                 register_hud_dynamic_stock_images(
@@ -4592,8 +4616,8 @@ impl Client {
         Ok(())
     }
 
-    /// Evaluate all CPU presentation stages for `at`, returning canonical `DrawFrame`,
-    /// deterministic `FrameDigest`, and incremental FoW/UI deltas.
+    /// Evaluate all CPU presentation stages for `at`, returning canonical `DrawFrame` and
+    /// incremental FoW/UI deltas, and with feature `snapshot` the deterministic `FrameDigest`.
     pub fn build_draw_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
         let snap = self.session.snapshot(at);
         let phase = snap.phase;
@@ -4769,12 +4793,14 @@ impl Client {
             })
         };
         let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
+        let fog_span = tracing::trace_span!("fog").entered();
         let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
         let minimap_fog = map_frame.and_then(|mf| {
             self.fog
                 .minimap_fog(snap.frame.as_ref(), mf.minimap_bounds, mf.fog_bounds_f32())
         });
         self.hud.set_minimap_fog(minimap_fog);
+        drop(fog_span);
 
         if phase == Phase::Selecting {
             self.menu.sync_selection_chat(snap.chat)?;
@@ -4783,6 +4809,7 @@ impl Client {
             target_surface,
             ActiveSurface::Hud | ActiveSurface::ModalOverHud
         ) {
+            let _span = tracing::trace_span!("hud_bind").entered();
             let frustum = self.project_minimap_frustum(at, hero_pos);
             self.hud.set_minimap_frustum(frustum);
             if let Some(hud) = self.hud.match_hud_mut() {
@@ -4790,14 +4817,17 @@ impl Client {
             }
             let app = self.session.app();
             if self.hud.bind_snapshot(app, &snap)? {
-                register_hud_dynamic_stock_images(
-                    app.pack(),
-                    app.assets(),
-                    &mut self.hydrated,
-                    &mut self.overlay_pages,
-                    &mut self.hud,
-                    &mut self.modal_surface,
-                )?;
+                // The HUD itself links its new images as it paints.
+                if target_surface == ActiveSurface::ModalOverHud {
+                    register_hud_dynamic_stock_images(
+                        app.pack(),
+                        app.assets(),
+                        &mut self.hydrated,
+                        &mut self.overlay_pages,
+                        &mut self.hud,
+                        &mut self.modal_surface,
+                    )?;
+                }
                 if let Some((match_hud, _)) = &self.hud.hud
                     && hydrate::collect_ui_scene_refs(
                         match_hud.ui(),
@@ -5048,8 +5078,21 @@ impl Client {
                 }
             }
             ActiveSurface::Hud => {
-                let refreshed = self.hud.refresh_surface(page_keys, offscreen_avail)?;
-                match refreshed {
+                let _span = tracing::trace_span!("hud_paint").entered();
+                let app = self.session.app();
+                let (hydrated, overlay_pages) = (&mut self.hydrated, &mut self.overlay_pages);
+                let detected = self.hud.refresh_surface(offscreen_avail, |hud, new| {
+                    link_hud_images(
+                        app.pack(),
+                        app.assets(),
+                        hydrated,
+                        overlay_pages,
+                        hud,
+                        new.iter(),
+                    )
+                })?;
+                let frame = self.hud.overlay_frame(self.overlay_pages.keys());
+                match frame.zip(detected) {
                     Some((frame, detected)) => (true, frame, detected),
                     None => (
                         false,
@@ -5078,6 +5121,7 @@ impl Client {
         }
         let mut active_portrait_panels = BTreeSet::new();
         if ui_ready {
+            let _span = tracing::trace_span!("portraits").entered();
             let app = self.session.app();
             let (pack_opt, assets_opt, desc_opt) =
                 (app.pack(), app.assets(), app.boot_descriptor());
@@ -5358,6 +5402,7 @@ impl Client {
 
         let mut actors = match &snap.frame {
             Some(frame) if !suppress_world => {
+                let _span = tracing::trace_span!("actors").entered();
                 let audio = &mut self.audio;
                 let reached = &mut |marker: cast::ReachedMarker<'_>| audio.reach(&marker);
                 self.cast
@@ -5409,6 +5454,7 @@ impl Client {
         ) && self.world_overlay.is_mounted()
             && let Some(frame) = snap.frame.as_ref()
         {
+            let _span = tracing::trace_span!("unit_plates").entered();
             let page_keys = self.overlay_pages.keys();
             let wo = self.world_overlay.refresh(
                 &world_overlay::WorldOverlayContext {
@@ -5430,6 +5476,7 @@ impl Client {
         } else {
             (false, OverlayFrame::default())
         };
+        let effects_span = tracing::trace_span!("effects").entered();
         let cues = self.cast.take_windup_cues();
         let poses = cast::ActorPoses::new(&self.cast, GameTime::from_micros(game_micros));
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
@@ -5451,6 +5498,8 @@ impl Client {
             poses: &poses,
             cues,
         });
+
+        drop(effects_span);
 
         let fog_size = self.fog.dimensions();
         let fog_visibility = self.fog.texels().to_vec();
@@ -5494,13 +5543,20 @@ impl Client {
             world_overlay,
             overlay,
         };
+        #[cfg(feature = "snapshot")]
         let digest = draw.digest()?;
-        self.last_digest = Some(digest);
+        #[cfg(feature = "snapshot")]
+        {
+            self.last_digest = Some(digest);
+        }
         self.check_missing_glyphs();
+        let sound_span = tracing::trace_span!("sound").entered();
         self.sound_frame(at)?;
+        drop(sound_span);
 
         Ok(Some(PreparedFrame {
             draw,
+            #[cfg(feature = "snapshot")]
             digest,
             cut,
             phase,
@@ -5512,8 +5568,8 @@ impl Client {
         }))
     }
 
-    /// Run one full pure-CPU presentation frame (advance + rig/HUD sync + `DrawFrame` + `FrameDigest`)
-    /// with zero GPU dependency.
+    /// Run one full pure-CPU presentation frame (advance + rig/HUD sync + `DrawFrame`, and with
+    /// feature `snapshot` its `FrameDigest`) with zero GPU dependency.
     pub fn prepare_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
         self.advance_frame(at)?;
         if self.sync_scene_state(at)?.is_none() {
@@ -6261,37 +6317,52 @@ fn register_hud_dynamic_stock_images(
     hud: &mut hud::HudStage,
     modal_surface: &mut Option<hud::UiSurface>,
 ) -> Result<(), ClientError> {
-    if !hydrated.hud_hydrated {
-        return Ok(());
-    }
-    let (Some(pack), Some(assets)) = (pack, assets) else {
+    let Some(match_hud) = hud.match_hud_mut() else {
         return Ok(());
     };
-    let Some((match_hud, _)) = &mut hud.hud else {
-        return Ok(());
-    };
-    let shared_ref = hydrated.panorama_shared.as_deref();
     let list = match_hud.ui().draw_list();
-    if hydrate::collect_stock_image_links(
-        pack,
-        assets,
-        &list,
-        &mut hydrated.hud_image_links,
-        Some(match_hud.ui_mut()),
-        shared_ref,
-    ) {
-        hydrated.bump_hud_links_rev();
-        let (texture_regions, regions) = hydrate::register_overlay_textures(
-            overlay_pages,
-            pack,
-            assets,
-            &hydrated.hud_texture_links,
-            &hydrated.hud_image_links,
-        );
+    let images = hydrate::stock_images(&list);
+    let linked = link_hud_images(pack, assets, hydrated, overlay_pages, match_hud, images);
+    if let hud::ImageLinks::Changed(texture_regions, regions) = linked {
         hud.set_regions(texture_regions, regions)?;
         *modal_surface = None;
     }
     Ok(())
+}
+
+/// Give `images` a page and a region each, once all of them have loaded.
+fn link_hud_images<'a>(
+    pack: Option<&Pack>,
+    assets: Option<&Assets>,
+    hydrated: &mut hydrate::Hydrated,
+    overlay_pages: &mut overlay_pages::OverlayPageRegistry,
+    match_hud: &mut gemdota2_engine::api::MatchHud,
+    images: impl Iterator<Item = &'a Arc<str>> + Clone,
+) -> hud::ImageLinks {
+    let Some((pack, assets)) = pack.zip(assets).filter(|_| hydrated.hud_hydrated) else {
+        return hud::ImageLinks::Loading;
+    };
+    let changed = hydrate::collect_image_links(
+        pack,
+        assets,
+        images,
+        &mut hydrated.hud_image_links,
+        Some(match_hud.ui_mut()),
+        hydrated.panorama_shared.as_deref(),
+    );
+    match changed {
+        None => return hud::ImageLinks::Loading,
+        Some(false) => return hud::ImageLinks::Unchanged,
+        Some(true) => hydrated.bump_hud_links_rev(),
+    }
+    let (texture_regions, regions) = hydrate::register_overlay_textures(
+        overlay_pages,
+        pack,
+        assets,
+        &hydrated.hud_texture_links,
+        &hydrated.hud_image_links,
+    );
+    hud::ImageLinks::Changed(texture_regions, regions)
 }
 
 #[cfg(test)]

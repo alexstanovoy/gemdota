@@ -68,16 +68,16 @@ pub struct Unit {
     pub bones: u32,
 }
 
-fn actor<'a>(
-    graph: &'a anim::SequenceGraph,
+fn actor(
+    graph: &std::sync::Arc<anim::SequenceGraph>,
     action: &str,
     i: usize,
-) -> Result<anim::Animator<'a>, String> {
+) -> Result<anim::Animator<'static>, String> {
     use anim::{
         Age, AnimIntent, DrawKey, GameTime, InstanceId, MatchId, OccurrenceId, Perspective, Phase,
         Rate, Selection, Slot, Timing,
     };
-    let mut player = anim::Animator::new(graph);
+    let mut player = anim::Animator::new_shared(graph.clone());
     let activity = graph
         .activity(action)
         .ok_or_else(|| format!("no such activity {action}"))?;
@@ -272,7 +272,7 @@ impl Fixture {
                 &heatel::Resource::parse(&u.body).map_err(|e| e.to_string())?,
             )
             .map_err(|e| format!("{e:?}"))?;
-            graphs.push(graph);
+            graphs.push(std::sync::Arc::new(graph));
             let palette = identity.get(..u.bones as usize).ok_or("palette length")?;
             for (j, &slot) in u.slots.iter().enumerate() {
                 changes.push(Delta::Spawn(id(i + 1, j), slot, palette));

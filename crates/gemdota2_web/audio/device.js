@@ -1,41 +1,61 @@
 // Page adapter. No audio action blocks app startup. The first real user
 // gesture creates/resumes the context, with later gestures available for retry.
-export function audioDevice(worker, status = () => {}) {
-    let context, node, loading, generation = 0, closed = false, bound = false;
-    let rate = 0;
+
+// The rate of the mixer. The browser converts it for the hardware.
+const RATE = 48000;
+
+// `connect(outlet)` attaches the mixer. Right before it goes on, the mixer asks `outlet.played()`
+// how many frames have been played, and right after that it hands `outlet.play(at, stereo)` all that
+// is to follow from the frame `at` on.
+export function audioDevice(connect, status = () => {}) {
+    let context, node, loading, connected = false, generation = 0, closed = false;
+    const spare = [];
     const events = new AbortController();
     const listen = (target, name, callback) =>
         target.addEventListener(name, callback, {signal: events.signal, capture: true});
+    const now = () => Math.round(context.currentTime * RATE);
 
     function flush() {
-        bound = false;
         ++generation;
+        connected = false;
         node?.port.postMessage({type: "flush", generation});
-        worker.postMessage({type: "audio-stop", generation});
     }
     function bind() {
-        if (closed || bound || !node || context.state !== "running" || document.hidden) return;
-        bound = true;
-        const {port1, port2} = new MessageChannel();
-        ++generation;
-        worker.postMessage({type: "audio-bind", generation, rate, port: port1}, [port1]);
-        node.port.postMessage({type: "bind", generation, port: port2}, [port2]);
+        if (closed || connected || !node || context.state !== "running" || document.hidden) return;
+        const own = ++generation, origin = now();
+        connect({
+            // Nothing once this sound was cut, which lets the mixer go.
+            played: () => own === generation ? now() - origin : undefined,
+            // A failure of the sound never costs the page the frame that is at work. It waits until
+            // that is over.
+            play(at, stereo) {
+                try {
+                    send(origin + at, stereo);
+                } catch (error) { queueMicrotask(() => failed(error)); }
+            },
+        });
+        connected = true;
     }
-    function reanchor() { flush(); bind(); }
+    function send(frame, stereo) {
+        const samples = spare.pop() ?? new Float32Array(stereo.length);
+        samples.set(stereo);
+        const frames = stereo.length / 2;
+        node.port.postMessage({generation, frame, frames, samples}, [samples.buffer]);
+    }
     function failed(error) {
         if (closed) return;
         flush();
         status({type: "failure", error: String(error), generation});
     }
     function receive({data}) {
+        if (data.type === "spare") { spare.push(data.samples); return; }
         if (data.generation !== generation) return;
-        if (data.type === "failure") { failed(data.error); return; }
         if (data.type === "metrics") {
             const stamp = context.getOutputTimestamp?.();
             if (stamp) {
                 data.outputTime = stamp.contextTime;
                 data.performanceTime = stamp.performanceTime;
-                data.latencyFrames = Math.max(0, data.contextFrame - Math.round(stamp.contextTime * rate));
+                data.latencyFrames = Math.max(0, data.contextFrame - Math.round(stamp.contextTime * RATE));
                 data.audibleFrame = Math.max(0, data.played - data.latencyFrames);
             }
         }
@@ -56,17 +76,20 @@ export function audioDevice(worker, status = () => {}) {
         node.connect(context.destination);
     }
     async function enable() {
-        if (closed || bound) return;
+        if (closed || connected) return;
         try {
             if (!context || context.state === "closed") {
-                context = new AudioContext({latencyHint: "interactive"});
-                rate = context.sampleRate;
-                if (!context.audioWorklet) throw new Error("AudioWorklet requires a secure context");
+                context = new AudioContext({latencyHint: "interactive", sampleRate: RATE});
                 listen(context, "statechange", () => {
                     if (context.state !== "running") flush();
-                    else bind();
+                    else void enable();
                 });
             }
+            // All that follows counts in frames of the mixer.
+            if (context.sampleRate !== RATE) {
+                throw new Error(`AudioContext runs at ${context.sampleRate} Hz instead of ${RATE} Hz`);
+            }
+            if (!context.audioWorklet) throw new Error("AudioWorklet requires a secure context");
             if (context.state !== "running") await context.resume();
             if (context.state !== "running" || closed) return;
             if (!node) {
@@ -83,10 +106,8 @@ export function audioDevice(worker, status = () => {}) {
         if (document.hidden) { flush(); void context.suspend().catch(failed); }
         else void enable();
     });
-    if (navigator.mediaDevices) listen(navigator.mediaDevices, "devicechange", reanchor);
     return {
         enable: () => void enable(),
-        reanchor,
         metrics: () => node?.port.postMessage({type: "metrics"}),
         async close() {
             if (closed) return;
@@ -96,93 +117,5 @@ export function audioDevice(worker, status = () => {}) {
             node?.disconnect();
             await context?.close();
         }
-    };
-}
-
-// Run in the dedicated producer worker. Connect returns a synchronous
-// render(samples) and optional close(). Prepare the Rust mixer to the
-// current audible cut on each new generation, including focus recovery.
-export function serveAudio(connect) {
-    let generation = 0, current, source;
-    const stop = () => {
-        current?.close();
-        current = null;
-        source?.close?.();
-        source = null;
-    };
-    const handle = async ({data}) => {
-        if (data.type !== "audio-bind" && data.type !== "audio-stop") return;
-        if (data.generation <= generation) return;
-        generation = data.generation;
-        stop();
-        if (data.type === "audio-stop") return;
-        const id = generation;
-        const port = current = data.port;
-        const fail = error => {
-            if (id !== generation) return;
-            port.postMessage({generation: id, error: String(error)});
-            stop();
-        };
-        try {
-            const producer = await connect(data.rate, id);
-            if (id !== generation || current !== port) { producer.close?.(); return; }
-            source = producer;
-            port.onmessage = ({data: block}) => {
-                if (id !== generation || block.generation !== id) return;
-                try {
-                    source.render(block.samples);
-                    port.postMessage(block, [block.samples.buffer]);
-                } catch (error) { fail(error); }
-            };
-        } catch (error) { fail(error); }
-    };
-    self.addEventListener("message", handle);
-    return () => { self.removeEventListener("message", handle); stop(); };
-}
-
-// Run on the page thread when the Rust mixer lives in the main Wasm instance
-// instead of a dedicated Worker. Uses the same generation and MessagePort
-// protocol as serveAudio() so audioDevice() and worklet.js stay shared.
-export function localAudioTarget(connect) {
-    let generation = 0, current = null, source = null;
-    const stop = () => {
-        current?.close();
-        current = null;
-        source?.close?.();
-        source = null;
-    };
-    return {
-        postMessage(data) {
-            if (!data || (data.type !== "audio-bind" && data.type !== "audio-stop")) return;
-            if (data.generation <= generation) return;
-            generation = data.generation;
-            stop();
-            if (data.type === "audio-stop") return;
-            const id = generation;
-            const port = current = data.port;
-            const fail = error => {
-                if (id !== generation) return;
-                port.postMessage({generation: id, error: String(error)});
-                stop();
-            };
-            Promise.resolve()
-                .then(() => connect(data.rate, id))
-                .then(producer => {
-                    if (id !== generation || current !== port) {
-                        producer?.close?.();
-                        return;
-                    }
-                    source = producer;
-                    port.onmessage = ({data: block}) => {
-                        if (id !== generation || block.generation !== id) return;
-                        try {
-                            source.render(block.samples);
-                            port.postMessage(block, [block.samples.buffer]);
-                        } catch (error) { fail(error); }
-                    };
-                })
-                .catch(fail);
-        },
-        close: stop,
     };
 }

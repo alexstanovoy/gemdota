@@ -54,7 +54,20 @@ struct Rig<'a> {
     graph: GraphRef<'a>,
     bones: u32,
     masks: Vec<u32>,
-    clips: Vec<Option<u32>>,
+    clips: Vec<Option<PackedClip>>,
+    /// Words of the skeleton, without clips.
+    words: usize,
+    /// The last update that an instance of the skeleton took part in, and the words it played then.
+    update: u64,
+    live: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PackedClip {
+    at: u32,
+    words: usize,
+    /// The last update that played it.
+    update: u64,
 }
 
 fn offset(words: &[u32]) -> Result<u32, Error> {
@@ -111,21 +124,39 @@ impl<'a> Rig<'a> {
             bones,
             masks,
             clips: vec![None; clip_count],
+            words: words.len() - start,
+            update: 0,
+            live: 0,
         })
+    }
+
+    fn take_part(&mut self, update: u64) {
+        if self.update != update {
+            self.update = update;
+            self.live = self.words;
+        }
     }
 
     fn clip(&mut self, id: ClipId, words: &mut Vec<u32>) -> Result<u32, Error> {
         let cached = &mut self.clips[id.index()];
-        if let Some(at) = *cached {
-            return Ok(at);
+        let clip = match cached {
+            Some(clip) => clip,
+            None => {
+                let start = words.len();
+                let at = pack_clip(self.graph.clip(id).ok_or(Error::Range)?, words)
+                    .inspect_err(|_| words.truncate(start))?;
+                cached.insert(PackedClip {
+                    at,
+                    words: words.len() - start,
+                    update: 0,
+                })
+            }
+        };
+        if clip.update != self.update {
+            clip.update = self.update;
+            self.live += clip.words;
         }
-        let start = words.len();
-        let address = pack_clip(self.graph.clip(id).ok_or(Error::Range)?, words);
-        if address.is_err() {
-            words.truncate(start);
-        }
-        *cached = Some(address?);
-        address
+        Ok(clip.at)
     }
 }
 
@@ -186,6 +217,7 @@ pub struct Batch<'a> {
     last: crate::GameTime,
     count: u32,
     end: u32,
+    updates: u64,
 }
 
 impl Default for Batch<'_> {
@@ -200,12 +232,14 @@ impl Default for Batch<'_> {
             last: crate::GameTime(i64::MAX),
             count: 0,
             end: 0,
+            updates: 0,
         }
     }
 }
 
 impl<'a> Batch<'a> {
     pub fn update(&mut self, instances: &[Instance<'_, 'a>]) -> Result<(), Error> {
+        self.updates += 1;
         self.count = 0;
         self.end = 0;
         self.first = crate::GameTime(i64::MIN);
@@ -255,6 +289,7 @@ impl<'a> Batch<'a> {
                     self.rigs.last_mut().ok_or(Error::Empty)?
                 }
             };
+            rig.take_part(self.updates);
             self.state[i] = offset(&self.state)?;
             self.scratch
                 .write(instance, rig, &mut self.assets, &mut self.state)?;
@@ -270,6 +305,12 @@ impl<'a> Batch<'a> {
 
     pub fn assets(&self) -> &[u32] {
         &self.assets
+    }
+    /// How many of the words of `assets` the instances of the last update play. A batch that starts
+    /// over with them has no others.
+    pub fn live_words(&self) -> usize {
+        let live = self.rigs.iter().filter(|rig| rig.update == self.updates);
+        1 + live.map(|rig| rig.live).sum::<usize>()
     }
     pub fn instances(&self) -> &[u32] {
         if self.count == 0 { &[] } else { &self.state }

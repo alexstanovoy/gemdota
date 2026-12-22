@@ -1,5 +1,5 @@
 //! Main graph sends, control heap, sidechains, compressors and limiter.
-use super::{Buses, Levels, Routing};
+use super::{Buses, Lanes, Levels, Routing};
 use crate::SAMPLE_RATE;
 #[cfg(feature = "cook")]
 use heatel::{Resource, kv3::Value};
@@ -302,22 +302,20 @@ fn num(value: &Value, key: &str) -> Option<f32> {
     }
 }
 impl Levels {
-    pub(super) fn sum(&mut self, rules: &Routing, buses: &Buses) -> [f64; 2] {
+    pub(super) fn sum(&mut self, rules: &Routing, sounding: Lanes, buses: &Buses) -> [f64; 2] {
         let Some(graph) = &rules.graph else {
             return buses
                 .iter()
                 .fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
         };
         let mut submixes = [[0.0; 2]; 32];
-        for (i, mask) in graph.submixes.iter().enumerate() {
-            for (g, bus) in buses.iter().enumerate() {
-                if mask & (1 << g) != 0 {
-                    submixes[i][0] += bus[0];
-                    submixes[i][1] += bus[1];
-                }
+        for (submix, &groups) in submixes.iter_mut().zip(&graph.submixes) {
+            for g in sounding.among(groups).iter() {
+                submix[0] += buses[g][0];
+                submix[1] += buses[g][1];
             }
         }
-        let mut heap = [0.0_f32; 256];
+        let heap = &mut self.heap;
         heap[..graph.heap.len()].copy_from_slice(&graph.heap);
         let mut output = [0.0; 2];
         let mut sidechains = [None; 32];
@@ -329,7 +327,7 @@ impl Levels {
                     target,
                     gain,
                 } => {
-                    let g = gain.value(&heap) as f64;
+                    let g = gain.value(heap) as f64;
                     submixes[target as usize] = submixes[source as usize].map(|x| x * g);
                 }
                 Accumulate {
@@ -338,7 +336,7 @@ impl Levels {
                     gain,
                 } => {
                     let source = submixes[source as usize];
-                    let g = gain.value(&heap) as f64;
+                    let g = gain.value(heap) as f64;
                     submixes[target as usize][0] += source[0] * g;
                     submixes[target as usize][1] += source[1] * g;
                 }
@@ -348,7 +346,7 @@ impl Levels {
                     only_negative,
                 } => {
                     if !only_negative || heap[target as usize] < 0.0 {
-                        heap[target as usize] = source.value(&heap);
+                        heap[target as usize] = source.value(heap);
                     }
                 }
                 Sidechain { source, processor } => {
@@ -361,13 +359,11 @@ impl Levels {
                     target,
                     processor,
                 } => {
+                    let i = usize::from(processor);
                     let mut b = submixes[source as usize];
-                    if let Some(config) = rules.dynamics.get(processor as usize) {
-                        self.states[processor as usize].process(
-                            config,
-                            &mut b,
-                            sidechains[processor as usize],
-                        );
+                    if let (Some(config), Some(curve)) = (rules.dynamics.get(i), self.curves.get(i))
+                    {
+                        self.states[i].process(config, curve, &mut b, sidechains[i]);
                     }
                     submixes[target as usize] = b;
                 }
@@ -379,8 +375,8 @@ impl Levels {
                 } => {
                     let a = submixes[source as usize];
                     let b = submixes[other as usize];
-                    let ga = gain.value(&heap) as f64;
-                    let gb = other_gain.value(&heap) as f64;
+                    let ga = gain.value(heap) as f64;
+                    let gb = other_gain.value(heap) as f64;
                     output = [a[0] * ga + b[0] * gb, a[1] * ga + b[1] * gb];
                 }
             }
@@ -389,53 +385,96 @@ impl Levels {
     }
 }
 
+/// How fast a processor answers, and what it does to a sound it leaves alone.
+pub(super) struct Curve {
+    rms: f32,
+    attack: f32,
+    release: f32,
+    /// Power below which nothing is reduced, a little short of where that begins.
+    quiet: f32,
+    idle: f32,
+}
+impl Curve {
+    pub(super) fn new(c: &Dynamics) -> Self {
+        let rate = SAMPLE_RATE as f32;
+        let answer = |seconds: f32| match seconds > 0.0 {
+            true => 1.0 - exp(-1.0 / (seconds * rate)),
+            false => 1.0,
+        };
+        let mut begins = c.threshold - c.knee.max(0.0) * 0.5;
+        if c.limiter_ratio > 0.0 {
+            begins = begins.min(c.limiter - c.gain);
+        }
+        Self {
+            rms: 1.0 - exp(-1.0 / (c.rms.max(1.0 / rate) * rate)),
+            attack: answer(c.attack),
+            release: answer(c.release),
+            quiet: pow(10.0, (begins - 0.1) / 10.0),
+            idle: gain(c, 0.0),
+        }
+    }
+}
+
+fn gain(c: &Dynamics, reduction: f32) -> f32 {
+    pow(10., (reduction + c.gain) / 20.0)
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Compressor {
     rms: f32,
     gain: f32,
 }
 impl Compressor {
-    fn process(&mut self, c: &Dynamics, sample: &mut [f64; 2], sidechain: Option<f32>) {
+    fn process(
+        &mut self,
+        c: &Dynamics,
+        curve: &Curve,
+        sample: &mut [f64; 2],
+        sidechain: Option<f32>,
+    ) {
         if c.ratio <= 0.0 {
             return;
         }
         let power =
             sidechain.unwrap_or(((sample[0] * sample[0] + sample[1] * sample[1]) * 0.5) as f32);
-        let coeff = 1.0 - exp(-1.0 / (c.rms.max(1.0 / SAMPLE_RATE as f32) * SAMPLE_RATE as f32));
-        self.rms += (power - self.rms) * coeff;
-        let db = 10.0 * log10(self.rms.max(1e-18));
-        let excess = db - c.threshold;
-        let mut reduction = if c.knee > 0.0 && excess.abs() < c.knee * 0.5 {
-            let k = excess + c.knee * 0.5;
-            (1.0 / c.ratio - 1.0) * (k * k) / (2.0 * c.knee)
-        } else if excess > 0.0 {
-            (1.0 / c.ratio - 1.0) * excess
+        self.rms += (power - self.rms) * curve.rms;
+        let level = self.rms.max(1e-18);
+        let wanted = if level < curve.quiet {
+            curve.idle
         } else {
-            0.0
+            gain(c, reduction(c, 10.0 * log10(level)))
         };
-        let limited_db = db + reduction + c.gain;
-        if c.limiter_ratio > 0.0 && limited_db > c.limiter {
-            reduction += (1.0 / c.limiter_ratio - 1.0) * (limited_db - c.limiter);
-        }
-        let wanted = pow(10., (reduction + c.gain) / 20.0);
         if self.gain == 0.0 {
             self.gain = 1.0;
         }
-        let seconds = if wanted < self.gain {
-            c.attack
+        let coeff = if wanted < self.gain {
+            curve.attack
         } else {
-            c.release
-        };
-        let coeff = if seconds > 0.0 {
-            1.0 - exp(-1.0 / (seconds * SAMPLE_RATE as f32))
-        } else {
-            1.0
+            curve.release
         };
         self.gain += (wanted - self.gain) * coeff;
         for x in sample {
             *x *= f64::from(self.gain);
         }
     }
+}
+
+/// What the curve of a processor takes from a sound this loud, both in decibels.
+fn reduction(c: &Dynamics, db: f32) -> f32 {
+    let excess = db - c.threshold;
+    let mut reduction = if c.knee > 0.0 && excess.abs() < c.knee * 0.5 {
+        let k = excess + c.knee * 0.5;
+        (1.0 / c.ratio - 1.0) * (k * k) / (2.0 * c.knee)
+    } else if excess > 0.0 {
+        (1.0 / c.ratio - 1.0) * excess
+    } else {
+        0.0
+    };
+    let limited_db = db + reduction + c.gain;
+    if c.limiter_ratio > 0.0 && limited_db > c.limiter {
+        reduction += (1.0 / c.limiter_ratio - 1.0) * (limited_db - c.limiter);
+    }
+    reduction
 }
 
 use libm::{expf as exp, log10f as log10, powf as pow};

@@ -1,40 +1,23 @@
-//! Wasm-facing adapter for the producer worker. The application owns the
-//! supervisor, media and committed commands in that worker.
-use gemdota2_present::api::audio::{DeviceReader, DeviceSupervisor};
-use js_sys::Float32Array;
+//! Wasm-facing output of the mixer. The page is asked where it is right before the mixer goes on,
+//! and is given the sound right after.
+use gemdota2_present::api::audio::Outlet;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-pub struct BrowserDevice {
-    reader: DeviceReader,
-    samples: Box<[f32]>,
+extern "C" {
+    /// What `audio/device.js` connects. It must not throw, for a frame is at work.
+    pub type BrowserOutlet;
+    #[wasm_bindgen(method)]
+    fn played(this: &BrowserOutlet) -> Option<f64>;
+    #[wasm_bindgen(method)]
+    fn play(this: &BrowserOutlet, at: f64, stereo: &[f32]);
 }
-impl BrowserDevice {
-    /// Connect at the actual AudioContext rate, including non-48 kHz devices.
-    pub fn attach(
-        supervisor: &mut DeviceSupervisor,
-        rate: u32,
-    ) -> Result<BrowserDevice, &'static str> {
-        Ok(BrowserDevice {
-            reader: supervisor.attach(rate, 2)?,
-            samples: vec![0.; 1024].into_boxed_slice(),
-        })
+
+impl Outlet for BrowserOutlet {
+    fn played(&mut self) -> Option<u64> {
+        BrowserOutlet::played(self).map(|frames| frames as u64)
     }
-}
-#[wasm_bindgen]
-impl BrowserDevice {
-    /// render() receives one of the worklet's transferable stereo buffers.
-    pub fn render(&mut self, dst: &Float32Array) -> Result<(), JsError> {
-        let n = dst.length() as usize;
-        if n > self.samples.len() || !n.is_multiple_of(2) {
-            return Err(JsError::new("invalid stereo block size"));
-        }
-        let src = &mut self.samples[..n];
-        self.reader.fill(src);
-        dst.copy_from(src);
-        Ok(())
-    }
-    pub fn close(&self) {
-        self.reader.close();
+    fn play(&mut self, at: u64, stereo: &[f32]) {
+        BrowserOutlet::play(self, at as f64, stereo);
     }
 }

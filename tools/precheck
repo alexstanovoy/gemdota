@@ -6,6 +6,7 @@ if [[ ${1:-} != --inside ]]; then
     exec "${HEAVY:?source the unit environment first}" "$PWD/tools/precheck" --inside
 fi
 python3 -B tools/test_gates.py
+python3 -B tools/test_bench_replay.py
 tools/check-product
 python3 tools/gates.py
 cargo deny check

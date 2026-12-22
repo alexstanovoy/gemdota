@@ -1,24 +1,24 @@
 //! A browser host for the isolated worklet acceptance probe.
 #![cfg(target_arch = "wasm32")]
 use gemdota2_audio::*;
-use gemdota2_web::BrowserDevice;
-use js_sys::Float32Array;
+use gemdota2_web::BrowserOutlet;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
+/// As far ahead of the page as the client settles its sound.
+const LEAD: u64 = 3072;
+
 #[wasm_bindgen]
 pub struct Probe {
-    output: BrowserDevice,
     supervisor: DeviceSupervisor,
     media: Media,
-    commands: Vec<Command>,
-    used: usize,
+    engine: AudioEngine,
+    frames: u32,
 }
 
 /// The host passes original installed bytes. No encoded audio is embedded.
 #[wasm_bindgen]
 pub fn start_probe(
-    rate: u32,
     stack: &[u8],
     events: &[u8],
     music: &[u8],
@@ -27,13 +27,11 @@ pub fn start_probe(
 ) -> Result<Probe, JsError> {
     let mut cook = Cooker::default();
     for (key, bytes) in [("stack.vsndstck", stack), ("events.vsndevts", events)] {
-        cook.load(&mut |_| Ok(bytes.to_vec()), key)
-            .map_err(|e| JsError::new(&e))?;
+        cook.load(&mut |_| Ok::<_, AudioError>(bytes.to_vec()), key)?;
     }
     let name = "valve_dota_001.music.killed";
-    let routing = Routing::read(mix, Some(graph)).map_err(|e| JsError::new(&e))?;
-    let bank =
-        Arc::new(Catalog::compile(&cook.graph, routing, [name]).map_err(|e| JsError::new(&e))?);
+    let routing = Routing::read(mix, Some(graph))?;
+    let bank = Arc::new(Catalog::compile(&cook.graph, routing, [name])?);
     let event = bank
         .event(name)
         .ok_or_else(|| JsError::new("missing music"))?;
@@ -42,7 +40,7 @@ pub fn start_probe(
         .next()
         .ok_or_else(|| JsError::new("missing track"))?;
     let mut media = Media::mobile();
-    media.decode(clip, music).map_err(|e| JsError::new(&e))?;
+    media.decode(clip, music)?;
     let mut engine = AudioEngine::new(
         bank.clone(),
         Epoch::default(),
@@ -52,7 +50,7 @@ pub fn start_probe(
             perspective: 0,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     engine
         .submit(Cue {
@@ -66,38 +64,54 @@ pub fn start_probe(
             },
         })
         .map_err(|_| JsError::new("cue rejected"))?;
-    engine
-        .advance(Sample(48_000 * 30), &media)
-        .map_err(|_| JsError::new("advance failed"))?;
     let mixer = Mixer::new(bank.routing().clone(), Epoch::default(), Sample(0));
-    let mut supervisor = DeviceSupervisor::new(mixer, 2048).map_err(JsError::new)?;
-    let output = BrowserDevice::attach(&mut supervisor, rate).map_err(JsError::new)?;
     Ok(Probe {
-        output,
-        supervisor,
+        supervisor: DeviceSupervisor::new(mixer, 8192).map_err(JsError::new)?,
         media,
-        commands: engine.drain().collect(),
-        used: 0,
+        engine,
+        frames: 0,
     })
 }
 #[wasm_bindgen]
 impl Probe {
-    pub fn render(&mut self, dst: &Float32Array) -> Result<(), JsError> {
-        for _ in 0..4 {
-            let until = Sample(self.supervisor.mixer().next_sample().0 + 512);
+    pub fn attach(&mut self, outlet: BrowserOutlet) -> Result<(), JsError> {
+        let attached = self.supervisor.attach_outlet(Box::new(outlet));
+        attached.map_err(JsError::new)
+    }
+    /// Go on with what plays, as the client does before a frame.
+    pub fn forecast(&mut self) -> Result<(), JsError> {
+        self.supervisor
+            .forecast(&mut self.media)
+            .map_err(|_| JsError::new("forecast failed"))
+    }
+    /// Settle the sound of a frame. Every one changes the volume, so nothing forecast is of use
+    /// again, which is as much work as a frame can be.
+    pub fn frame(&mut self) -> Result<(), JsError> {
+        self.frames += 1;
+        self.supervisor.set_gains(AudioGains {
+            master: 1000 - self.frames % 2,
+            ..AudioGains::UNITY
+        });
+        self.supervisor.listen();
+        let until = Sample(self.supervisor.metrics().played.0 + LEAD).max(self.engine.sample());
+        self.engine
+            .advance(until, &self.media)
+            .map_err(|_| JsError::new("advance failed"))?;
+        loop {
+            let commands = self.engine.commands();
             let work = self
                 .supervisor
-                .produce_streaming(&mut self.media, &self.commands[self.used..], until)
+                .produce_streaming(&mut self.media, commands, until)
                 .map_err(|_| JsError::new("stream preparation failed"))?;
-            self.used += work.consumed;
-            if work.frames < 512 {
-                break;
+            if work.frames == 0 {
+                return self.forecast();
             }
+            self.engine.drain_prefix(work.consumed);
         }
-        self.output.render(dst)
     }
-    pub fn skipped(&self) -> u32 {
-        (self.supervisor.metrics().starved + self.supervisor.mixer().meters().stream_starved) as u32
+    /// Frames for which the music had no page at hand.
+    pub fn missed(&self) -> u32 {
+        self.supervisor.mixer().meters().stream_starved as u32
     }
     pub fn pcm(&self) -> usize {
         self.media.pcm_bytes()
@@ -109,7 +123,5 @@ impl Probe {
 
 #[wasm_bindgen]
 pub fn decode_line(vsnd: &[u8]) -> Result<usize, JsError> {
-    Clip::decode(vsnd)
-        .map(|c| c.samples().len())
-        .map_err(|e| JsError::new(&e))
+    Ok(Clip::decode(vsnd)?.samples().len())
 }

@@ -585,7 +585,6 @@ export function bindWebClient({
 
     // Lazy-load `./audio/device.js` on the first user gesture, so that missing or blocked audio
     // scripts never prevent Main Menu boot. The game goes on without sound and says so once.
-    let audioTarget = null;
     let audio = null;
     let audioInitPromise = null;
     let audioUnavailable = false;
@@ -612,29 +611,9 @@ export function bindWebClient({
         }
         if (audioInitPromise) return;
         audioInitPromise = import("./audio/device.js")
-            .then(({ audioDevice, localAudioTarget }) => {
+            .then(({ audioDevice }) => {
                 if (closed) return;
-                audioTarget = localAudioTarget(rate => {
-                    if (closed) throw new Error("client closed");
-                    const device = client.attach_audio(rate);
-                    let released = false;
-                    return {
-                        render(samples) {
-                            if (closed || released) return;
-                            device.render(samples);
-                        },
-                        close() {
-                            if (released) return;
-                            released = true;
-                            try {
-                                device.close();
-                            } finally {
-                                device.free();
-                            }
-                        },
-                    };
-                });
-                audio = audioDevice(audioTarget, status => {
+                audio = audioDevice(outlet => client.attach_audio(outlet), status => {
                     if (status.type === "failure") reportAudioFailure(status.error);
                 });
                 audio.enable();
@@ -734,7 +713,6 @@ export function bindWebClient({
             } else if (kind === "disconnect") {
                 flush();
                 detachSocket(true);
-                audio?.reanchor();
                 client.disconnect(stamp(ms));
             }
         }
@@ -849,7 +827,6 @@ export function bindWebClient({
         if (closed) return;
         closed = true;
         audio?.close();
-        audioTarget?.close();
         activePackLoader?.close?.();
         detachSocket(true);
         controller.abort();
@@ -860,7 +837,7 @@ export function bindWebClient({
     }, { signal });
     window.addEventListener("pageshow", event => {
         if (event.persisted && !closed) {
-            audio?.reanchor();
+            audio?.enable();
         }
     }, { signal });
 

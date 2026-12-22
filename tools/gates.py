@@ -113,9 +113,9 @@ PORTABLE_MATH_METHODS = (
 REQUIRED_DISALLOWED_MATH = {
     f"{ty}::{fn}" for ty in ("f32", "f64") for fn in PORTABLE_MATH_METHODS
 }
-# Only standalone measurement workers read a JS clock. Count each call.
+# Only standalone measurement pages read a JS clock. Count each call.
 PROBE_CLOCKS = {
-    "crates/gemdota2_web/audio/probe/worker.js": 6,
+    "crates/gemdota2_web/audio/probe/index.html": 1,
     "crates/gemdota2_render/examples/web_match.html": 2,
 }
 # Reviewed I/O timeout/watchdog deadlines in the Web pack loader (G1 exception:
@@ -125,6 +125,7 @@ LOADER_IO_DEADLINES = {
     "crates/gemdota2_web/pack_worker.js": 3,
 }
 FRAME_PROBES = {
+    "crates/gemdota2_web/audio/probe/index.html",
     "crates/gemdota2_render/examples/web_match.html",
     "crates/gemdota2_render/examples/web_probe.html",
 }
@@ -398,6 +399,7 @@ ALLOWED_WEB_EXPORTS = {
     "launch_demo",
     "launch_practice",
     "open_recording",
+    "watch_player",
     "incoming",
     "outgoing",
     "phase",
@@ -429,9 +431,8 @@ ALLOWED_WEB_EXPORTS = {
 }
 
 ALLOWED_WEB_AUDIO_EXPORTS = {
-    "attach",
-    "render",
-    "close",
+    "played",
+    "play",
 }
 
 

@@ -9,9 +9,31 @@ use heatel::{
     Budget,
     sound::{GroupLevel, read_sound_mixer},
 };
+use std::sync::Arc;
 
 pub(crate) const GROUPS: usize = 32;
 pub(crate) type Buses = [[f64; 2]; GROUPS];
+
+/// The groups a voice is on. All others are silent, and add nothing to any sum.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Lanes(u32);
+impl Lanes {
+    /// Whether the group was silent until now.
+    fn add(&mut self, group: usize) -> bool {
+        let silent = self.0 & (1 << group) == 0;
+        self.0 |= 1 << group;
+        silent
+    }
+    /// Those of them that `mask` holds too, in order.
+    fn among(self, mask: u32) -> Self {
+        Self(self.0 & mask)
+    }
+    fn iter(self) -> impl Iterator<Item = usize> {
+        let rest = |&left: &u32| Some(left & left.wrapping_sub(1)).filter(|&left| left != 0);
+        let first = Some(self.0).filter(|&all| all != 0);
+        std::iter::successors(first, rest).map(|left| left.trailing_zeros() as usize)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GroupId(pub(crate) u8);
@@ -329,12 +351,22 @@ impl Envelope {
         self.elapsed = self.elapsed.saturating_add(1);
         if self.frames == 0 { target } else { value }
     }
+
+    /// Whether the last step gave its target, as every later one will.
+    fn settled(&self) -> bool {
+        self.elapsed > self.frames
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct Levels {
     envelopes: Vec<Envelope>,
     pub(crate) gain: [f32; GROUPS],
+    /// What `gain` was found for, while no envelope is on its way.
+    settled: Option<(MixId, Lanes, [f32; GROUPS])>,
+    curves: Arc<[graph::Curve]>,
+    /// What the graph computes for a frame before it is mixed.
+    heap: [f32; 256],
     states: Vec<graph::Compressor>,
 }
 impl Levels {
@@ -345,6 +377,9 @@ impl Levels {
                 rules.layers.iter().map(|l| l.triggers.len()).sum()
             ],
             gain: [1.; GROUPS],
+            settled: None,
+            curves: rules.dynamics.iter().map(graph::Curve::new).collect(),
+            heap: [0.; 256],
             states: vec![graph::Compressor::default(); rules.dynamics.len()],
         }
     }
@@ -352,9 +387,26 @@ impl Levels {
         &mut self,
         rules: &Routing,
         mix: MixId,
+        sounding: Lanes,
         activity: &[f32; GROUPS],
         buses: &mut Buses,
     ) -> [f64; 2] {
+        let same = |(old, lanes, before): &(MixId, Lanes, [f32; GROUPS])| {
+            (*old, *lanes) == (mix, sounding) && sounding.iter().all(|i| before[i] == activity[i])
+        };
+        if !self.settled.as_ref().is_some_and(same) {
+            self.follow(rules, mix, activity);
+            let settled = self.envelopes.iter().all(Envelope::settled);
+            self.settled = settled.then_some((mix, sounding, *activity));
+        }
+        for i in sounding.iter() {
+            buses[i] = buses[i].map(|sample| sample * f64::from(self.gain[i]));
+        }
+        self.sum(rules, sounding, buses)
+    }
+
+    /// Find the gain of every group for one frame, and move the envelopes past it.
+    fn follow(&mut self, rules: &Routing, mix: MixId, activity: &[f32; GROUPS]) {
         let base = &rules.mixes[mix.0 as usize];
         for (i, group) in rules.groups.iter().enumerate() {
             self.gain[i] = base.gain[i] as f32 / UNIT as f32;
@@ -386,18 +438,11 @@ impl Levels {
                 }
             }
         }
-        for (bus, gain) in buses.iter_mut().zip(self.gain).take(rules.groups.len()) {
-            for sample in bus {
-                *sample *= f64::from(gain);
-            }
-        }
-        self.sum(rules, buses)
     }
-}
 
-impl Levels {
     fn reset(&mut self) {
         self.gain.fill(1.);
+        self.settled = None;
         self.states.fill(graph::Compressor::default());
         self.envelopes.fill(Envelope::default());
     }

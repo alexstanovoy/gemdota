@@ -1544,6 +1544,116 @@ fn cooked_pack_v14_qoa_clips_preserve_metadata_and_snr_across_sound_bank() {
     );
 }
 
+/// The one Hero Demo played in Chromium that the tests below ask about.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn end_user_web_audio() -> &'static gemdota2_testkit::capture::EndUserWebAudioReport {
+    static REPORT: std::sync::OnceLock<gemdota2_testkit::capture::EndUserWebAudioReport> =
+        std::sync::OnceLock::new();
+    REPORT.get_or_init(|| {
+        let native = super::deterministic_capture::native_harness();
+        let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
+        let _web = super::web_permit();
+        gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
+            .expect("run real headless Chromium index.html audio check")
+    })
+}
+
+/// What the page plays of sounds that are known to the sample, for the tests below.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn web_audio_path() -> &'static gemdota2_testkit::capture::WebAudioPathReport {
+    use gemdota2_testkit::capture::{WebAudioPathReport, run_web_audio_path_check};
+    static REPORT: std::sync::OnceLock<WebAudioPathReport> = std::sync::OnceLock::new();
+    REPORT.get_or_init(|| {
+        let _web = super::web_permit();
+        run_web_audio_path_check().expect("run the audio path in headless Chromium")
+    })
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn a_page_plays_every_frame_when_the_mixer_meant_it_and_nothing_before() {
+    let report = web_audio_path();
+    expect(
+        (
+            report.off < 1e-6,
+            report.not_a_number,
+            report.early,
+            report.on_time,
+            report.returned,
+        ),
+        Expected::owner(
+            "the mixer and the page count the same frames, and memory goes round",
+            (true, 0, 0, 0.5, 5),
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn a_page_turns_from_sound_to_sound_without_a_step_even_amid_a_turn() {
+    let step = web_audio_path().step;
+    expect(
+        (step < 0.01, step),
+        Expected::owner("no change of what is to be heard clicks", (true, step)),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn a_browser_that_does_not_run_at_the_rate_of_the_mixer_is_refused_with_a_reason() {
+    let report = web_audio_path();
+    expect(
+        (
+            report.connected_at_another_rate,
+            report.rate_errors.join(", "),
+        ),
+        Expected::owner(
+            "sound at the wrong pitch and time is no sound",
+            (
+                0,
+                "Error: AudioContext runs at 44100 Hz instead of 48000 Hz".to_owned(),
+            ),
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn a_sound_that_cannot_be_sent_costs_neither_the_frame_at_work_nor_the_sounds_to_come() {
+    let report = web_audio_path();
+    expect(
+        (
+            report.thrown.clone(),
+            report.told_amid,
+            report.send_errors.join(", "),
+            report.let_go,
+            report.sounds_again,
+        ),
+        Expected::owner(
+            "the page is told once the frame is over, and connects again",
+            (None, 0, "Error: out of memory".to_owned(), true, 0.5),
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn web_frames_that_come_late_are_not_heard_and_a_freeze_costs_only_what_nobody_could_mix() {
+    let report = end_user_web_audio();
+    let played = [&report.uneven, &report.frozen, &report.thawed];
+    let missing: Vec<_> = played
+        .into_iter()
+        .filter(|stretch| stretch.starved_ms > stretch.excused_ms)
+        .collect();
+    expect(
+        (missing, report.frozen.longest_ms >= 400.),
+        Expected::owner(
+            "uneven frames play on, and so does all but the length of a freeze",
+            (Vec::new(), true),
+        ),
+    );
+}
+
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
@@ -1643,12 +1753,7 @@ fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
     // 2. Boot REAL index.html in headless Chromium Hero Demo, perform a trusted user gesture,
     //    cast Shadowraze, and assert AudioContext + AudioWorklet attach with zero errors and
     //    non-zero stereo PCM samples delivered.
-    let native = super::deterministic_capture::native_harness();
-    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    let _web = super::web_permit();
-    let report = gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
-        .expect("run real headless Chromium index.html audio check");
-
+    let report = end_user_web_audio();
     expect(
         (
             report.before_gesture_contexts,

@@ -171,7 +171,25 @@ ambient placement, streak windows and score policy remain client evidence work.
   after `consumed`. Offline `Mixer::pull` accepts any block size with resident
   media. For streams call `Media::prepare` in blocks of up to 512 frames.
   Restore paired engine/mixer checkpoints after failure. On epoch change
-  discard queued PCM, rebind books, reanchor and attach a fresh reader.
+  rebind books and reanchor. The reader stays attached.
+- `DeviceSupervisor::forecast` fills the ring behind what is final. A copy of the mixer
+  goes on without new commands, and what `produce` mixes next takes the place of that. The
+  client keeps 64 ms final, so a press is heard about that much later, and 171 ms in all, so
+  a frame may come that late unheard. If a device has begun to play a forecast that did not
+  come true, sound turns from it over 5 ms. It fades as long where a forecast ends. After
+  that the voices are moved to where the device is in one step, however far that is. What a
+  frame mixes goes on the ring in one piece, so a device is never between new and old.
+- A sound waits for the frame that raises it, and starts where the final part ended when that
+  frame began. If the frame works for longer than that lasts, some 50 to 60 ms, the sound
+  loses the part of its beginning that the device has passed by then.
+- `DeviceSupervisor::attach_outlet` is for an output that cannot read the ring. The mixer asks
+  the `Outlet` how far it has played in `listen` and before every forecast, and gives it all
+  that is to follow after every forecast. It is let go once it answers with nothing.
+  Its answer has to grow while a frame is at work. `AudioContext.currentTime` does in
+  Chromium, the only browser this was tested in. In one that moves it only between tasks, a
+  new sound would start late by as long as its frame works.
+- The client counts from what the device has played. The wall clock only bridges the time
+  between its periods, and what it gains on the device is taken back once a second.
 - `Media::with_budgets` bounds decoded PCM and encoded payload. Transport, decoder
   scratch, metadata, lip curves and output rings are additional. `decode` keeps an MP3
   of up to 512 KiB and cooked samples of up to 8 MiB decoded whole, and pages what is
@@ -183,11 +201,13 @@ ambient placement, streak windows and score policy remain client evidence work.
   `recover` outside the callback and prime the new generation. CPAL negotiated
   stereo at 48 kHz and reopened with a process-local ALSA null configuration.
 - Serve `gemdota2_web/audio/device.js` and `worklet.js` together over HTTPS or localhost.
-  Call `audioDevice(worker,onStatus)` on the page and `serveAudio(connect)` on
-  the producer worker. On each connect restore the current cut and use
-  `BrowserDevice::attach(&mut supervisor, rate)` to fill requested stereo arrays. See
-  `examples/browser_probe.rs`. Reanchor explicitly on seek or feed switch.
-  Four transferred 512-frame buffers cost 16 KiB.
+  Call `audioDevice(connect,onStatus)` on the page, where `connect(outlet)` passes the
+  `BrowserOutlet` to `attach_outlet`. The page mixes on its own thread, and posts what it is
+  given under the frame of the AudioContext it begins at. The worklet plays the newest
+  message. It asks for nothing, so nothing can fall behind. It turns from one message to the
+  next over 5 ms, from whatever is heard at that moment. The context runs at 48 kHz or is
+  refused, and the browser converts that for the hardware. Each message transfers 64 KiB,
+  which goes back for the next one. See `examples/browser_probe.rs`.
 
 ## Verification
 
@@ -226,6 +246,10 @@ and main VMIX. Times in µs, mean / p99, on a shared machine.
 Native decode of 32 Axe lines took 22.9 ms total, 715 µs mean and 1,819 µs
 p99. The selected five-hero bank held 7,287,260 PCM bytes in 17 clips. Peak
 test process RSS was 65,432 KiB including VPK and cook overhead.
+
+The table is from before voices were mixed in spans and silent groups were left out. On one
+busy machine that took 8 voices from 77 to 13 µs per pull and 64 from 218 to 45 µs, median,
+with the same samples bit for bit.
 
 Headless Chromium with gesture-required autoplay passed forced failure,
 trusted retry and rebind. Wasm decoded 32 Axe lines, 3,151,449 scalar samples,

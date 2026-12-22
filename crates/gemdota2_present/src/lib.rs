@@ -1,5 +1,5 @@
 //! Thin GPU presentation adapter driving `gemdota2_render::Renderer` from the
-//! pure-CPU `gemdota2_client::Client` (`DrawFrame` + `FrameDigest`).
+//! pure-CPU `gemdota2_client::Client` (`DrawFrame`, and its `FrameDigest` with feature `snapshot`).
 //!
 //! Shared identically by `gemdota2_native`, `gemdota2_web`, and deterministic capture.
 include!("../../../tools/product_guard.rs");
@@ -35,9 +35,9 @@ use gemdota2_draw::{
     Transform as DrawTransform,
 };
 use gemdota2_engine::api::{
-    AllyClick, CameraRig, Duration, FrameHeader, GameTime, Gesture, Hover, Input, InstanceKey,
-    Instant, Keys, MatchHud, MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack,
-    TerrainGrid, Transform,
+    AllyClick, CameraRig, Control, Duration, FrameHeader, GameTime, Gesture, Hover, Input,
+    InstanceKey, Instant, Keys, MatchHud, MatchSnapshot, PaintRegion, Phase, SelectionScreen,
+    Soundtrack, TerrainGrid, Tick, Transform,
 };
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_render::{
@@ -159,6 +159,8 @@ pub enum PresentError {
     Client(ClientError),
     Render(gemdota2_render::Error),
     Capture(String),
+    /// There is no match to watch a player of.
+    NoMatch,
 }
 
 impl std::fmt::Display for PresentError {
@@ -167,6 +169,7 @@ impl std::fmt::Display for PresentError {
             Self::Client(e) => write!(f, "{e}"),
             Self::Render(e) => write!(f, "render: {e}"),
             Self::Capture(e) => write!(f, "capture: {e}"),
+            Self::NoMatch => f.write_str("watch_player: no active match"),
         }
     }
 }
@@ -726,6 +729,23 @@ impl Presenter {
         self.client.focus_point(at, pos);
     }
 
+    /// Jump a recording to `second` of its match and keep the camera on the hero of `seat`,
+    /// like a spectator who seeks there and follows that player.
+    pub fn watch_player(
+        &mut self,
+        at: Instant,
+        seat: dotaoss_proto::SlotId,
+        second: u32,
+    ) -> Result<(), PresentError> {
+        let app = self.client.session().app();
+        let rate = app.rate().ok_or(PresentError::NoMatch)?;
+        let tick = Tick::new(second.saturating_mul(u32::from(rate.per_second())));
+        self.input(at, Input::Transport(Control::Seek(tick)))?;
+        self.input(at, Input::Focus(Some(seat)))?;
+        self.camera_mut().set_follow(at, true, None);
+        Ok(())
+    }
+
     pub fn on_wheel(&mut self, at: Instant, steps: i32) {
         self.client.on_wheel(at, steps);
     }
@@ -763,6 +783,11 @@ impl Presenter {
 
     pub fn camera_mut(&mut self) -> &mut CameraRig {
         self.client.camera_mut()
+    }
+
+    /// Keep the sound device going through the frame that begins now, however long it takes.
+    pub fn forecast_audio(&mut self) -> Result<(), PresentError> {
+        Ok(self.client.forecast_audio()?)
     }
 
     pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {
@@ -1202,6 +1227,7 @@ impl Presenter {
         scene.renderer.instance_slot(id)
     }
 
+    #[cfg(feature = "snapshot")]
     #[must_use]
     pub fn last_frame_digest(&self) -> Option<FrameDigest> {
         self.client.last_frame_digest()
@@ -1942,6 +1968,7 @@ impl Presenter {
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
+        let publish_span = tracing::trace_span!("publish").entered();
         let mut deltas = Vec::new();
         let fog_delta = prepared.fog_patch.as_ref().map(|patch| Delta::Fog {
             origin: patch.origin,
@@ -1998,6 +2025,8 @@ impl Presenter {
             }
         }
 
+        drop(publish_span);
+        let animation_span = tracing::trace_span!("animation").entered();
         // Synchronize GPU animation + wearable bone-merge compute program across all
         // live world actors and isolated offscreen portrait actors.
         let anim_time = prepared.draw.game_time;
@@ -2105,6 +2134,8 @@ impl Presenter {
         let refused = scene.move_faces(prepared.draw.actors.iter().chain(portraits))?;
         self.faces_refused = self.faces_refused.saturating_add(refused);
 
+        drop(animation_span);
+        let _particles_span = tracing::trace_span!("particles").entered();
         let (plan, offscreen_backgrounds, offscreen_particles) =
             build_offscreen_plan(self.client.boot_shader_loading_active(), offscreen, scene);
         #[cfg(feature = "snapshot")]
@@ -2135,6 +2166,7 @@ impl Presenter {
         ready: &PreparedRender,
         output: &wgpu::TextureView,
     ) -> Result<FrameStats, PresentError> {
+        let _span = tracing::trace_span!("encode").entered();
         let scene = self.scene.as_mut().expect("scene prepared above");
         let epoch = Epoch::new(ready.prepared.cut.epoch);
         let drops_before = scene.renderer.particle_budget_drops();
