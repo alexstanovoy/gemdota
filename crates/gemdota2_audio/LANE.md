@@ -25,8 +25,10 @@ the same ticks, and Native and Web pull the same samples from it.
   refusals go to the player alone. The far end of an enemy's teleport is heard only where the
   viewer has eyes on it.
 - **Voices.** The stock rules pick each line. A hero answers one order at a time: a line, one
-  second, then the three-second pause stock shows between answers. The announcer queues its news
-  and drops what is six seconds old. A pause one of its lines asks for holds back that line alone.
+  second, then the three-second pause stock shows between answers. Asked for what it cannot do, it
+  is calm the first time and loses patience the sooner it is asked again. The announcer queues its
+  news and drops what is six seconds old. A pause one of its lines asks for holds back that line
+  alone.
 - **Score.** The stock director event gets the state of the match through its own controls. The
   client's own trigger for battle music is closed code. Here four heroes trading blows near the
   player within four seconds start it, once a minute at most.

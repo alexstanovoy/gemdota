@@ -291,3 +291,41 @@ fn aligning_after_a_pause_plays_later_cues_on_time_and_keeps_a_cooldown() {
         .next_back();
     assert_eq!(start, Some((Sample(11 * 48_000), 0)));
 }
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn a_hero_that_is_nagged_answers_by_how_soon_it_was_asked_before() {
+    let cooked = axe();
+    let catalog = cooked.main.with_voice(&cooked.bank).unwrap();
+    let (mut engine, media, talker, mut request) = speaking(cooked, AXE);
+    // Each of its three moods has three lines, numbered in this order.
+    let mut ask = |second: u64, event| {
+        engine.advance(Sample(second * 48_000), &media).unwrap();
+        request.key.occurrence += 1;
+        request.at = Time::Ui(engine.sample());
+        let choice = engine.speak(request, talker, event).unwrap()?;
+        engine.advance(Sample(second * 48_000 + 1), &media).unwrap();
+        let said = engine.drain().filter_map(|c| match c.action {
+            Action::Start(start) => Some(catalog.name(start.event).to_owned()),
+            _ => None,
+        });
+        assert_eq!(choice.candidates, 3);
+        let line = said.last().expect("the chosen line starts");
+        let (occasion, take) = line.rsplit_once('_').unwrap();
+        let mood = ["calm", "cross", "furious"][take.parse::<usize>().unwrap().div_ceil(3) - 1];
+        Some((occasion.to_owned(), mood))
+    };
+    let said = |occasion: &str, mood| Some((format!("axe_axe_{occasion}"), mood));
+    assert_eq!(ask(10, VoiceEvent::NotReady), said("notyet", "calm"));
+    assert_eq!(ask(16, VoiceEvent::NotReady), said("notyet", "cross"));
+    // Asked once a second, it keeps its pauses and loses its temper.
+    let pestered: Vec<_> = (17..27).map(|t| ask(t, VoiceEvent::NotReady)).collect();
+    let answers: Vec<_> = pestered.iter().flatten().cloned().collect();
+    assert!((1..=2).contains(&answers.len()), "{pestered:?}");
+    assert!(
+        answers
+            .iter()
+            .all(|a| Some(a.clone()) == said("notyet", "furious"))
+    );
+    assert_eq!(ask(60, VoiceEvent::NoMana), said("nomana", "calm"));
+}

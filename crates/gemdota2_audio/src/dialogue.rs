@@ -1,6 +1,6 @@
 //! Compile VRR includes before their users. Names are resolved at cook time,
 //! while speaker, concept, contexts and history belong to a projected occurrence.
-use crate::{BookId, RuleId, Speech, Subject, Time, asset, mix::fixed, stack::frames};
+use crate::{BookId, RuleId, Sample, Speech, Subject, Time, asset, mix::fixed, stack::frames};
 use heatel::{
     Budget, Resource,
     face::Scene,
@@ -39,8 +39,9 @@ pub const CONCEPTS: [&str; 20] = [
 ];
 
 /// Every other fact a client states. A rule that asks for anything else can never match.
-const FACTS: [&str; 26] = [
+const FACTS: [&str; 27] = [
     "randomnum",
+    "nagtime",
     "abilityname",
     "abilitylevel",
     "isitem",
@@ -600,4 +601,6 @@ pub(crate) struct History {
     pub cooldown: BTreeMap<RuleId, Time>,
     pub mute: Option<Time>,
     pub concepts: BTreeMap<String, Time>,
+    /// When it was last asked for what it could not do.
+    pub nagged: Option<Sample>,
 }

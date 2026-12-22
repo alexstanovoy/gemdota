@@ -68,14 +68,20 @@ impl AudioEngine {
         };
         let class = actor.class.clone();
         let mut criteria = Vec::new();
-        let level;
+        let (level, nagged);
         let concept = match event {
             Spawn => "TLK_DOTA_SPAWN",
             Respawn => "TLK_DOTA_RESPAWN",
             MoveOrder => "TLK_DOTA_MOVE",
             AttackOrder => "TLK_DOTA_ATTACK",
-            NotReady => "TLK_DOTA_COOLDOWN",
-            NoMana => "TLK_DOTA_NO_MANA",
+            NotReady | NoMana => {
+                nagged = self.nag(talker.book, talker.speaker);
+                criteria.push(("nagtime", nagged.as_str()));
+                match event {
+                    NotReady => "TLK_DOTA_COOLDOWN",
+                    _ => "TLK_DOTA_NO_MANA",
+                }
+            }
             CastOrder { ability, item } => {
                 criteria.extend([
                     ("abilityname", ability),
@@ -157,6 +163,24 @@ impl AudioEngine {
             talker.priority,
         )
     }
+
+    /// Seconds since the player last asked a speaker for what it cannot do. The rules answer by
+    /// how soon that was, whether or not it had a word to say then.
+    fn nag(&mut self, book: BookId, speaker: Subject) -> String {
+        let speaker = (book, Speaker::Unit(speaker));
+        let history = self.dialogue.speakers.entry(speaker).or_default();
+        let before = history.nagged.replace(self.now);
+        let rate = u64::from(SAMPLE_RATE);
+        // The first time comes after any length of peace.
+        before.map_or_else(
+            || u32::MAX.to_string(),
+            |before| {
+                let since = self.now.0.saturating_sub(before.0);
+                format!("{}.{:03}", since / rate, since % rate * 1000 / rate)
+            },
+        )
+    }
+
     /// An explicit stop marker can retire only that sound on the very same
     /// projected binding. A later generation never matches the previous one.
     pub(crate) fn stop_marker(&mut self, request: Request, event: EventId) -> Result<(), Error> {

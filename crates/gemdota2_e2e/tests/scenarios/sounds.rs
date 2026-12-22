@@ -418,6 +418,41 @@ fn a_hero_ordered_about_without_pause_answers_only_as_often_as_stock_lets_it() {
 }
 
 #[test]
+fn a_hero_pressed_for_a_spell_it_has_no_mana_for_says_so_and_loses_patience() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    ear.cheat(Cheat::Levels { count: 1 });
+    ear.order(Action::Learn(AbilitySlot(0)));
+    ear.seconds(12);
+    ear.cheat(Cheat::SetPools {
+        health: 100,
+        mana: 0,
+    });
+    ear.forget();
+    // Twice a second for eight seconds.
+    for _ in 0..16 {
+        drop(ear.give(Action::Cast(AbilitySlot(0), Target::None)));
+        ear.frames(15);
+    }
+    let spoken = ear.heard.iter();
+    let spoken = spoken.filter(|(_, sound)| sound.key.role == SPEECH);
+    // Each of its three moods has two lines, numbered in this order.
+    let moods = spoken.map(|(_, sound)| match sound.event.as_str() {
+        "nevermore_nev_nomana_01" | "nevermore_nev_nomana_02" => "calm",
+        "nevermore_nev_nomana_03" | "nevermore_nev_nomana_04" => "cross",
+        "nevermore_nev_nomana_05" | "nevermore_nev_nomana_06" => "furious",
+        _ => "about something else",
+    });
+    expect(
+        moods.collect::<Vec<_>>(),
+        Expected::contract(
+            "the stock lines for want of mana, by how soon it is asked again, with a pause between",
+            vec!["calm", "furious"],
+        ),
+    );
+}
+
+#[test]
 fn a_hero_moves_its_lips_in_the_world_and_on_its_portrait_only_while_it_speaks() {
     let _gpu = super::gpu_permit();
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
