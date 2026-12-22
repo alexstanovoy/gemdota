@@ -82,14 +82,14 @@ pub(super) fn feed_needed_shards(
 use std::{
     collections::BTreeMap,
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::UNIX_EPOCH,
+    time::{Duration, UNIX_EPOCH},
 };
 
 // Bounded by both entry count and total disk bytes (env-overridable via
@@ -98,6 +98,12 @@ use std::{
 const MAX_CACHE_ENTRIES: usize = 64;
 const DEFAULT_MAX_CACHE_BYTES: u64 = 16 << 30;
 const MAX_CONCURRENT_COOKS: usize = 2;
+
+// A full cold suite cooks its packs two at a time in under three minutes, and a loaded host is
+// several times slower. Waiting longer than this means the lock holder is stuck.
+const LOCK_WAIT_LIMIT: Duration = Duration::from_secs(15 * 60);
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const MAX_PUBLISH_ATTEMPTS: u32 = 3;
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -161,11 +167,59 @@ fn release_process_lease(root: &Path, key: &str) {
         .remove(&path);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum LockMode {
+    Shared,
+    Exclusive,
+}
+
+/// Take the per-key cross-process `flock`, giving up with a specific error after polling for
+/// `limit`.
+fn lock_key_within(
+    root: &Path,
+    key: &str,
+    mode: LockMode,
+    limit: Duration,
+) -> Result<File, String> {
+    let path = lock_file_path(root, key);
+    let file = open_lock_file(root, key)
+        .map_err(|err| format!("open pack cache lock {}: {err}", path.display()))?;
+    let mut polls_left = limit.as_millis() / LOCK_POLL_INTERVAL.as_millis();
+    loop {
+        let attempt = match mode {
+            LockMode::Shared => file.try_lock_shared(),
+            LockMode::Exclusive => file.try_lock(),
+        };
+        match attempt {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if polls_left > 0 => {
+                polls_left -= 1;
+                std::thread::sleep(LOCK_POLL_INTERVAL);
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "timed out after {}s waiting for the {mode:?} pack cache lock {}",
+                    limit.as_secs(),
+                    path.display()
+                ));
+            }
+            Err(TryLockError::Error(err)) => {
+                return Err(format!(
+                    "take the {mode:?} pack cache lock {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+}
+
 fn lock_key_shared(root: &Path, key: &str) -> File {
-    let file = open_lock_file(root, key).expect("open per-key pack cache lock file");
-    file.lock_shared()
-        .expect("acquire shared per-key pack cache flock");
-    file
+    lock_key_within(root, key, LockMode::Shared, LOCK_WAIT_LIMIT).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn lock_key_exclusive(root: &Path, key: &str) -> File {
+    lock_key_within(root, key, LockMode::Exclusive, LOCK_WAIT_LIMIT)
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn dir_size_bytes(path: &Path) -> u64 {
@@ -211,12 +265,6 @@ fn open_lock_file(root: &Path, key: &str) -> std::io::Result<File> {
         .write(true)
         .truncate(false)
         .open(lock_file_path(root, key))
-}
-
-fn lock_key_exclusive(root: &Path, key: &str) -> File {
-    let file = open_lock_file(root, key).expect("open per-key pack cache lock file");
-    file.lock().expect("acquire per-key pack cache flock");
-    file
 }
 
 fn try_lock_key_file(root: &Path, key: &str) -> Option<File> {
@@ -416,7 +464,7 @@ fn ensure_entry_in(
     max_entries: usize,
     max_bytes: u64,
     is_valid: impl Fn(&Path) -> bool,
-    populate: impl FnOnce(&Path),
+    populate: impl Fn(&Path),
 ) -> PathBuf {
     let entry_dir = root.join(key_hex);
     fs::create_dir_all(root).expect("create pack cache root");
@@ -424,38 +472,62 @@ fn ensure_entry_in(
     let lock = key_lock(key_hex);
     let _in_proc = lock.lock().unwrap_or_else(|e| e.into_inner());
 
-    // Fast path: if this process already holds a shared lease (or acquires one cleanly)
-    // and the entry validates, keep the shared lease for the process lifetime so no
-    // concurrent eviction pass can remove an in-use pack.
-    if has_process_lease(root, key_hex) && is_valid(&entry_dir) {
-        touch_ready_marker(&entry_dir, key_hex);
-        return entry_dir;
-    }
-    {
-        let shared = lock_key_shared(root, key_hex);
-        if is_valid(&entry_dir) {
-            store_process_lease(root, key_hex, shared);
-            touch_ready_marker(&entry_dir, key_hex);
-            return entry_dir;
+    // `flock` cannot turn an exclusive lock into a shared one atomically, so another process may
+    // evict an entry between its publication and the lease. Leasing therefore always validates
+    // under the shared lock, and publishes again when the entry is gone.
+    let mut published = 0;
+    while !lease_valid_entry(root, key_hex, &entry_dir, &is_valid) {
+        if published == MAX_PUBLISH_ATTEMPTS {
+            panic!(
+                "pack cache entry {} was evicted after each of {published} publications",
+                entry_dir.display()
+            );
         }
+        // This process's own shared lease would block its exclusive lock.
+        release_process_lease(root, key_hex);
+        let _flock = lock_key_exclusive(root, key_hex);
+        if !is_valid(&entry_dir) {
+            publish_entry(root, key_hex, &entry_dir, &is_valid, &populate);
+        }
+        published += 1;
     }
+    if published > 0 {
+        evict_oldest_entries(root, max_entries, max_bytes, key_hex);
+    }
+    entry_dir
+}
 
-    // Release any prior process-local shared lease on this key before taking the exclusive lock.
-    release_process_lease(root, key_hex);
-    let flock = lock_key_exclusive(root, key_hex);
-
-    if is_valid(&entry_dir) {
-        drop(flock);
-        let shared = lock_key_shared(root, key_hex);
+/// Hold a shared lease on `entry_dir` for the process lifetime if the entry validates under it,
+/// so no concurrent eviction pass can remove an in-use pack.
+fn lease_valid_entry(
+    root: &Path,
+    key_hex: &str,
+    entry_dir: &Path,
+    is_valid: impl Fn(&Path) -> bool,
+) -> bool {
+    let new_lease = (!has_process_lease(root, key_hex)).then(|| lock_key_shared(root, key_hex));
+    if !is_valid(entry_dir) {
+        return false;
+    }
+    if let Some(shared) = new_lease {
         store_process_lease(root, key_hex, shared);
-        touch_ready_marker(&entry_dir, key_hex);
-        return entry_dir;
     }
+    touch_ready_marker(entry_dir, key_hex);
+    true
+}
 
+/// Populate, verify and atomically publish `entry_dir`. The caller holds the exclusive lock.
+fn publish_entry(
+    root: &Path,
+    key_hex: &str,
+    entry_dir: &Path,
+    is_valid: impl Fn(&Path) -> bool,
+    populate: impl Fn(&Path),
+) {
     // Any existing entry at `entry_dir` failed validation while we hold the exclusive lock:
     // move it aside cleanly so recovery can re-cook without panicking forever.
     if entry_dir.exists() {
-        move_aside_corrupt_entry(root, key_hex, &entry_dir);
+        move_aside_corrupt_entry(root, key_hex, entry_dir);
     }
 
     sweep_stale_staging_dirs(root, Some(key_hex));
@@ -484,12 +556,12 @@ fn ensure_entry_in(
         panic!("staged dual pack failed self-verification before publish");
     }
 
-    if let Err(err) = fs::rename(&stage_dir, &entry_dir) {
-        if is_valid(&entry_dir) {
+    if let Err(err) = fs::rename(&stage_dir, entry_dir) {
+        if is_valid(entry_dir) {
             super::remove_dir_if_exists(&stage_dir);
         } else {
-            move_aside_corrupt_entry(root, key_hex, &entry_dir);
-            if let Err(retry_err) = fs::rename(&stage_dir, &entry_dir) {
+            move_aside_corrupt_entry(root, key_hex, entry_dir);
+            if let Err(retry_err) = fs::rename(&stage_dir, entry_dir) {
                 super::remove_dir_if_exists(&stage_dir);
                 panic!(
                     "atomic pack cache publish failed ({} -> {}): {err}; retry: {retry_err}",
@@ -499,14 +571,6 @@ fn ensure_entry_in(
             }
         }
     }
-
-    // Downgrade from exclusive write lock to a shared process-lifetime read lease before eviction.
-    drop(flock);
-    let shared = lock_key_shared(root, key_hex);
-    store_process_lease(root, key_hex, shared);
-
-    evict_oldest_entries(root, max_entries, max_bytes, key_hex);
-    entry_dir
 }
 
 #[test]
@@ -642,7 +706,6 @@ fn pack_cache_key_invalidates_on_options_and_version_and_requires_ready_marker()
 #[test]
 fn pack_cache_sweeps_stale_tmp_recovers_corrupt_and_evicts_oldest() {
     use gemdota2_testkit::{Expected, expect};
-    use std::time::Duration;
 
     let tmp = env::temp_dir().join(format!(
         "gemdota2_pack_cache_maint_{}_{}",
@@ -756,4 +819,92 @@ fn pack_cache_sweeps_stale_tmp_recovers_corrupt_and_evicts_oldest() {
         ),
     );
     super::remove_dir_if_exists(&tmp);
+}
+
+#[test]
+fn pack_cache_republishes_entry_evicted_between_publication_and_lease() {
+    use gemdota2_testkit::{Expected, expect};
+    use std::cell::Cell;
+
+    let tmp = env::temp_dir().join(format!(
+        "gemdota2_pack_cache_handover_{}_{}",
+        std::process::id(),
+        STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    super::remove_dir_if_exists(&tmp);
+
+    let key = "handoverkey";
+    let entry = tmp.join(key);
+    let publications = Cell::new(0_u32);
+    let evicted = Cell::new(false);
+    let leased = ensure_entry_in(
+        &tmp,
+        key,
+        16,
+        DEFAULT_MAX_CACHE_BYTES,
+        |dir| {
+            // The first look at the published entry stands in for another process that won the
+            // exclusive lock in the handover window and evicted it.
+            if dir == entry && dir.exists() && !evicted.replace(true) {
+                super::remove_dir_if_exists(&entry);
+            }
+            dir.join(".ready").is_file() && dir.join("ok.bin").is_file()
+        },
+        |stage| {
+            publications.set(publications.get() + 1);
+            fs::write(stage.join("ok.bin"), b"valid").expect("write synthetic payload");
+        },
+    );
+    let entry_is_leased = has_process_lease(&tmp, key)
+        && lock_key_within(&tmp, key, LockMode::Exclusive, Duration::ZERO).is_err();
+    let entry_survived = leased == entry && entry.join("ok.bin").is_file();
+    release_process_lease(&tmp, key);
+    super::remove_dir_if_exists(&tmp);
+
+    expect(
+        (publications.get(), entry_survived, entry_is_leased),
+        Expected::contract(
+            "an entry evicted between publication and lease is published once more and then leased",
+            (2, true, true),
+        ),
+    );
+}
+
+#[test]
+fn pack_cache_lock_wait_is_bounded_and_names_the_contended_lock() {
+    use gemdota2_testkit::{Expected, expect};
+
+    let tmp = env::temp_dir().join(format!(
+        "gemdota2_pack_cache_lock_{}_{}",
+        std::process::id(),
+        STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    super::remove_dir_if_exists(&tmp);
+    fs::create_dir_all(&tmp).expect("create temp cache root");
+
+    let holder = lock_key_exclusive(&tmp, "busykey");
+    let contended = [LockMode::Shared, LockMode::Exclusive].map(|mode| {
+        lock_key_within(&tmp, "busykey", mode, Duration::ZERO)
+            .expect_err("the lock is held exclusively")
+            .replace(&tmp.display().to_string(), "<root>")
+    });
+    drop(holder);
+    let free_again = lock_key_within(&tmp, "busykey", LockMode::Exclusive, Duration::ZERO).is_ok();
+    super::remove_dir_if_exists(&tmp);
+
+    expect(
+        (contended, free_again),
+        Expected::contract(
+            "a contended pack cache lock fails after its limit with the mode and path, and is free once released",
+            (
+                [
+                    "timed out after 0s waiting for the Shared pack cache lock <root>/busykey.lock"
+                        .to_owned(),
+                    "timed out after 0s waiting for the Exclusive pack cache lock <root>/busykey.lock"
+                        .to_owned(),
+                ],
+                true,
+            ),
+        ),
+    );
 }
