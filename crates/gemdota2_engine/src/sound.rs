@@ -65,7 +65,7 @@ enum Part {
     Animation,
 }
 
-/// A cue that chooses among more clips than this, as the score does, is waited for until it names
+/// A cue that may start with more clips than this, as the score does, is waited for until it names
 /// the one it wants.
 const MAX_CHOICES: usize = 16;
 
@@ -321,40 +321,41 @@ impl Soundtrack {
         self.engine.waiting_clips().count()
     }
 
-    /// Collect clip IDs referenced by currently queued or waiting audio cues that are not yet
-    /// resident in `media`, enabling lazy on-demand `.vsnd_c` decoding.
-    pub fn needed_clips(&self, media: &Media) -> Vec<audio::ClipId> {
-        let mut clips: BTreeSet<_> = self.engine.waiting_clips().collect();
+    /// The clips that queued cues start with, the most urgent first: those a cue has chosen and
+    /// waits for, then those of cues that leave nothing to choose and, if `guess`, every take of
+    /// the rest at last.
+    #[must_use]
+    pub fn needed_clips(&self, guess: bool) -> Vec<audio::ClipId> {
+        let mut clips: Vec<_> = self.engine.waiting_clips().collect();
+        let mut takes = Vec::new();
         for event in self.engine.pending_events() {
             let mut choices = BTreeSet::new();
-            self.catalog.reachable_clips(event, &mut choices);
-            if choices.len() <= MAX_CHOICES {
+            let most = self.catalog.reachable_clips(event, &mut choices);
+            if choices.len() > MAX_CHOICES {
+                continue;
+            }
+            if most > 1 {
+                takes.extend(choices);
+            } else {
                 clips.extend(choices);
             }
         }
+        if guess {
+            clips.append(&mut takes);
+        }
+        let mut listed = BTreeSet::new();
+        clips.retain(|clip| listed.insert(*clip));
         clips
-            .into_iter()
-            .filter(|&id| media.get(id).is_none())
-            .collect()
     }
 
-    /// What the mixer decided about every cue since they were last drained.
+    /// What the mixer decided about every cue since they were last forgotten.
     #[must_use]
     pub fn receipts(&self) -> &[audio::Receipt] {
         self.engine.receipts()
     }
 
-    /// Drain engine receipts and return any clip IDs reported as `Decision::Waiting`.
-    pub fn drain_waiting_clips(&mut self) -> Vec<audio::ClipId> {
-        let mut waiting = Vec::new();
-        for receipt in self.engine.drain_receipts() {
-            if let audio::Decision::Waiting(clip) = receipt.decision
-                && !waiting.contains(&clip)
-            {
-                waiting.push(clip);
-            }
-        }
-        waiting
+    pub fn forget_receipts(&mut self) {
+        self.engine.drain_receipts().for_each(drop);
     }
 
     /// Re-project the soundtrack onto a fresh epoch and listener perspective

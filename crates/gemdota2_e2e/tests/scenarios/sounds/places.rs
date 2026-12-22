@@ -3,14 +3,14 @@
 use super::{
     INTERFACE, SPEECH, calls,
     duel::{beside, first_seen},
-    ear::Ear,
+    ear::{Ear, FRAME_NANOS},
     names,
 };
 use dotaoss_proto::{
-    Audience, Body, EffectId, EffectView, EntityId, EventKind, Heard, HeroId, Inflictor, ItemId,
-    Line, LootView, LotusTier, ObjectiveKind, Ping, PingAt, PingKind, RadarView, RuneKind,
-    ServerMsg, SideRecord, SlotId, Speaker, Team, TeleportView, Ticks, UnitKind, UnitTemplateId,
-    UnitView, WorldView,
+    ActionPhaseView, Audience, Body, EffectId, EffectView, EntityId, EventKind, Heard, HeroId,
+    Inflictor, ItemId, Line, LootView, LotusTier, ObjectiveKind, Ping, PingAt, PingKind, RadarView,
+    RuneKind, ServerMsg, SideRecord, SlotId, Speaker, Team, TeleportView, Ticks, UnitActionPhase,
+    UnitKind, UnitTemplateId, UnitView, WorldView,
 };
 use gemdota2_audio::AudioGains;
 use gemdota2_testkit::{Expected, expect};
@@ -648,6 +648,72 @@ fn a_word_and_a_ping_ring_for_whom_they_are_meant_and_never_for_whoever_spoke() 
                     .map(str::to_owned)
                     .into(),
             ],
+        ),
+    );
+}
+
+#[test]
+fn a_burst_of_blows_with_many_takes_holds_no_other_sound_back() {
+    let mut stage = Stage::open();
+    let creep = first_seen(|unit| unit.kind == UnitKind::CreepMelee);
+    let sides = [
+        (Team::Radiant, "npc_dota_creep_goodguys_melee"),
+        (Team::Dire, "npc_dota_creep_badguys_melee"),
+    ];
+    let creeps = [0, 1].map(|index: u32| {
+        let (team, template) = sides[index as usize];
+        let body = UnitView {
+            team,
+            ..creep.clone()
+        };
+        stage.stand_as(index, body, UnitKind::CreepMelee, template)
+    });
+    stage.raised([], 10);
+    for unit in stage.view().units.iter_mut() {
+        if creeps.contains(&unit.id) {
+            unit.action_phase = Some(ActionPhaseView {
+                phase: UnitActionPhase::AttackWindup,
+                elapsed: Ticks::ZERO,
+            });
+        }
+    }
+    let (hero, at) = (stage.hero.id, stage.hero.pos);
+    let blows = creeps.map(|attacker| EventKind::AttackLaunched {
+        attacker,
+        target: Some(hero),
+    });
+    let trees = [
+        EventKind::TreeFelled { at, by: Some(hero) },
+        EventKind::TreeGrew { at },
+    ];
+    let items = [
+        "item_blink",
+        "item_black_king_bar",
+        "item_phase_boots",
+        "item_force_staff",
+        "item_cyclone",
+        "item_ghost",
+    ];
+    let used = items.map(|key| EventKind::ItemUsed {
+        caster: Some(hero),
+        item: item(key),
+        at: Some(at),
+        target: None,
+    });
+    let raised = stage.raised(blows.into_iter().chain(trees).chain(used), 20);
+    // For how many whole frames of the screen each sound was due before it started.
+    let late = |takes: bool| {
+        let sounds = stage.ear.heard.iter().map(|(_, sound)| sound);
+        let named = sounds.filter(|sound| sound.event.starts_with("DOTA_Item.") != takes);
+        let started = named.filter(|sound| raised.contains(&sound.event));
+        let lost = started.map(|sound| sound.start.cursor.micros(sound.start.rate));
+        lost.map(|lost| lost * 1000 / FRAME_NANOS).max()
+    };
+    expect(
+        (raised.len(), late(false), late(true)),
+        Expected::contract(
+            "six items heard from their first sample, and six blows and trees a frame later at most",
+            (12, Some(0), Some(1)),
         ),
     );
 }

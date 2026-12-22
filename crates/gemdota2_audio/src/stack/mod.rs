@@ -544,7 +544,8 @@ impl Catalog {
     }
 
     /// Collect every `ClipId` referenced by `root` and any statically reachable child events.
-    pub fn reachable_clips(&self, root: EventId, out: &mut BTreeSet<ClipId>) {
+    /// Returns the most clips that one of these events chooses among.
+    pub fn reachable_clips(&self, root: EventId, out: &mut BTreeSet<ClipId>) -> usize {
         fn collect_port_clips(port: &Port, out: &mut BTreeSet<ClipId>) {
             match port {
                 Port::Sample(id, _) => {
@@ -561,6 +562,7 @@ impl Catalog {
 
         let mut stack = vec![root];
         let mut visited = BTreeSet::new();
+        let mut takes = 0;
         while let Some(id) = stack.pop() {
             if !visited.insert(id) || visited.len() > 256 {
                 continue;
@@ -569,6 +571,7 @@ impl Catalog {
                 continue;
             };
             for track in ev.tracks.values() {
+                takes = takes.max(track.files.len());
                 for &(clip, _) in &track.files {
                     out.insert(clip);
                 }
@@ -584,6 +587,7 @@ impl Catalog {
                 }
             }
         }
+        takes
     }
 }
 

@@ -30,9 +30,13 @@ fn shared_axe_audio() -> &'static (gemdota2_testkit::Install, Cooker, Vec<u8>, V
 }
 
 fn install_event(root: &str) -> (Arc<Catalog>, Media) {
+    install_events([root])
+}
+
+fn install_events<const N: usize>(roots: [&str; N]) -> (Arc<Catalog>, Media) {
     let (install, cooker, mixers, vmix) = shared_axe_audio();
     let routing = Routing::read(mixers, Some(vmix)).unwrap();
-    let catalog = Catalog::compile(&cooker.graph, routing, [root]).unwrap();
+    let catalog = Catalog::compile(&cooker.graph, routing, roots).unwrap();
     let mut media = Media::new(16 << 20);
     for id in catalog.clips() {
         media
@@ -136,6 +140,61 @@ fn a_projected_marker_reaches_the_engine_audio_stream_without_a_render() {
             ),
         );
     }
+}
+
+#[test]
+fn a_clip_that_was_chosen_is_asked_for_before_every_take_of_the_cues_to_come() {
+    let roots = ["Creep_Good_Melee.Attack", "Hero_Axe.Berserkers_Call"];
+    let (catalog, _) = install_events(roots);
+    let [blow, call] = roots.map(|root| catalog.event(root).unwrap());
+    let clips = |event| {
+        let mut clips = std::collections::BTreeSet::new();
+        catalog.reachable_clips(event, &mut clips);
+        Vec::from_iter(clips)
+    };
+    let mut audio = Soundtrack::new(
+        catalog.clone(),
+        Epoch::default(),
+        Perspective::Player { seat: 1, team: 0 },
+        Seed {
+            match_id: 3,
+            perspective: 1,
+        },
+        TickRate::new(30).unwrap(),
+        0,
+    );
+    let cue = |audio: &mut Soundtrack, tick: i64, event, occurrence| {
+        let marker = Marker {
+            event,
+            key: Key {
+                occurrence,
+                ..Key::default()
+            },
+            audience: Audience::Player(1),
+            source: Some(Source::WorldPoint(Point([0; 3]))),
+        };
+        audio.schedule(tick, 0, marker).unwrap();
+    };
+    cue(&mut audio, 0, call, 0);
+    audio.commit_until(Sample(1), &Media::new(0)).unwrap();
+    for occurrence in 1..=3 {
+        cue(&mut audio, 30, blow, occurrence);
+    }
+    let (chosen, takes) = (clips(call), clips(blow));
+    expect(
+        (takes.len() >= 8, takes < chosen, audio.waiting_count()),
+        Expected::self_check(
+            "the call waits for its clip, which is numbered after the many takes of a blow",
+            (true, true, 1),
+        ),
+    );
+    expect(
+        [audio.needed_clips(false), audio.needed_clips(true)],
+        Expected::contract(
+            "the clip of the call alone, and before the takes when there is room to guess",
+            [chosen.clone(), [chosen, takes].concat()],
+        ),
+    );
 }
 
 #[test]

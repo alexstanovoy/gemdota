@@ -166,6 +166,13 @@ impl AudioStage {
         self.gains
     }
 
+    /// Every clip a queued cue may start with that is not decoded and has not failed to.
+    fn missing_clips(&self, track: &Soundtrack) -> Vec<ClipId> {
+        let mut clips = track.needed_clips(true);
+        clips.retain(|&id| self.media.get(id).is_none() && !self.library.failed(id));
+        clips
+    }
+
     /// Cheap 64-bit fingerprint of currently needed unresident clip IDs (zero string allocation
     /// or cryptographic hashing on idle frames).
     #[must_use]
@@ -173,12 +180,8 @@ impl AudioStage {
         let Some(track) = &self.soundtrack else {
             return 0;
         };
-        let mut ids: Vec<u64> = track
-            .needed_clips(&self.media)
-            .into_iter()
-            .filter(|&id| !self.library.failed(id))
-            .map(|id| id.index() as u64)
-            .collect();
+        let missing = self.missing_clips(track).into_iter();
+        let mut ids: Vec<u64> = missing.map(|id| id.index() as u64).collect();
         if ids.is_empty() {
             return 0;
         }
@@ -199,13 +202,8 @@ impl AudioStage {
         let Some(track) = &self.soundtrack else {
             return Vec::new();
         };
-        let catalog = track.catalog();
-        track
-            .needed_clips(&self.media)
-            .into_iter()
-            .filter(|&id| !self.library.failed(id))
-            .map(|id| catalog.path(id))
-            .collect()
+        let missing = self.missing_clips(track).into_iter();
+        missing.map(|id| track.catalog().path(id)).collect()
     }
 
     /// The session is over. Everything it was playing stops, and the soundtrack waits for the
@@ -416,32 +414,21 @@ impl AudioStage {
         let target = self.output_target();
         if target > self.committed {
             let mut budget = LazyDecodeBudget::default();
-            if let (Some(pack), Some(assets)) = (pack, assets) {
-                let needed = self
-                    .soundtrack
-                    .as_ref()
-                    .expect("checked soundtrack present")
-                    .needed_clips(&self.media);
-                self.decode_lazy_clips(&needed, pack, assets, &mut budget);
+            self.decode_needed(false, pack, assets, &mut budget);
+            let track = self
+                .soundtrack
+                .as_mut()
+                .expect("checked soundtrack present");
+            track.commit_until(target, &self.media)?;
+            #[cfg(any(test, feature = "snapshot"))]
+            if self.sounded.is_some() {
+                self.unheard.extend(turned_down(track));
             }
-            let waiting = {
-                let track = self
-                    .soundtrack
-                    .as_mut()
-                    .expect("checked soundtrack present");
-                track.commit_until(target, &self.media)?;
-                #[cfg(any(test, feature = "snapshot"))]
-                if self.sounded.is_some() {
-                    self.unheard.extend(turned_down(track));
-                }
-                track.drain_waiting_clips()
-            };
+            track.forget_receipts();
             self.committed = target;
-            if !waiting.is_empty()
-                && let (Some(pack), Some(assets)) = (pack, assets)
-            {
-                self.decode_lazy_clips(&waiting, pack, assets, &mut budget);
-            }
+            // Cues that fell due have chosen by now, and theirs come first. What is left of the
+            // budget goes to the takes of cues still to come, so that few of them start late.
+            self.decode_needed(true, pack, assets, &mut budget);
         }
         let track = self
             .soundtrack
@@ -469,17 +456,18 @@ impl AudioStage {
         Ok(())
     }
 
-    fn decode_lazy_clips(
+    /// Decode what [`Soundtrack::needed_clips`] asks for, in its order, while the budget lasts.
+    fn decode_needed(
         &mut self,
-        clips: &[ClipId],
-        pack: &Pack,
-        assets: &Assets,
+        guess: bool,
+        pack: Option<&Pack>,
+        assets: Option<&Assets>,
         budget: &mut LazyDecodeBudget,
     ) {
-        let Some(track) = &mut self.soundtrack else {
+        let (Some(track), Some(pack), Some(assets)) = (&mut self.soundtrack, pack, assets) else {
             return;
         };
-        for &clip in clips {
+        for clip in track.needed_clips(guess) {
             if self.media.get(clip).is_some() {
                 self.library.touch(clip);
                 continue;
