@@ -175,6 +175,43 @@ fn a_hero_that_stands_where_the_fog_lifts_does_not_sound_as_if_it_ran() {
 }
 
 #[test]
+fn a_hero_that_returned_unseen_says_nothing_where_its_body_lay() {
+    let mut heard = Vec::new();
+    for back in ["never", "bought", "raised"] {
+        let mut stage = Stage::open();
+        let lina = stage.appear(150, 150).id;
+        stage.raised([], 5);
+        let fall = stage.slay();
+        stage.count(PLAYER, LINA);
+        stage.raised(fall, 90);
+        if back != "never" {
+            stage.row(LINA).respawn_left = Ticks::ZERO;
+        }
+        let paid = EventKind::BoughtBack { slot: SlotId(LINA) };
+        stage.raised((back == "bought").then_some(paid), 30);
+        // A spell she left behind takes the player's hero.
+        let hero = stage.hero.id;
+        stage.view().units.retain(|unit| unit.id != hero);
+        stage.count(LINA, PLAYER);
+        stage.raised([killed(hero, lina)], 60);
+        let (_, mut lines) = stage.said();
+        lines.retain(|line| line.starts_with("lina_"));
+        heard.push((back, lines));
+    }
+    expect(
+        heard,
+        Expected::contract(
+            "a boast from the body while it lies there, and none once its hero stands elsewhere",
+            vec![
+                ("never", owned(&["lina_lina_kill"])),
+                ("bought", Vec::new()),
+                ("raised", Vec::new()),
+            ],
+        ),
+    );
+}
+
+#[test]
 fn a_run_of_kills_on_a_hero_never_seen_is_called_as_it_grows() {
     let mut stage = Stage::open();
     let hero = stage.hero.id;

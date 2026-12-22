@@ -13,17 +13,25 @@ use gemdota2_audio::{Emitter, Error, Listener, Point, View};
 /// felled it nor its last words are cut short by its body leaving the view.
 const BODY_SECONDS: i64 = 10;
 
+/// Where a unit was seen to fall.
+struct Body {
+    until: i64,
+    /// The seat whose hero it was.
+    seat: Option<SlotId>,
+    emitter: Emitter,
+}
+
 #[derive(Default)]
 pub(super) struct Grants {
     emitters: BTreeMap<EntityId, Emitter>,
-    bodies: BTreeMap<EntityId, (i64, Emitter)>,
+    bodies: BTreeMap<EntityId, Body>,
     classes: BTreeMap<&'static str, Arc<str>>,
     selected: Option<EntityId>,
 }
 
 impl Grants {
     fn view(&self, listener: Listener) -> View {
-        let bodies = self.bodies.iter().map(|(id, (_, body))| (id, body));
+        let bodies = self.bodies.iter().map(|(id, body)| (id, &body.emitter));
         let emitters = bodies
             .chain(&self.emitters)
             .map(|(&id, emitter)| (Soundtrack::emitter(id, 0), emitter.clone()))
@@ -90,20 +98,29 @@ impl Soundtrack {
             }
         }
         let until = game_tick + BODY_SECONDS * i64::from(self.hz.get());
-        for (id, at) in digest.poses {
-            let last = self.grants.emitters.get(&id).cloned();
-            if let (Some(last), Some(point)) = (last, point(at, &mut elevation)) {
-                let body = Emitter {
-                    point,
-                    speed_milli: 0,
-                    ..last
+        for (id, at) in &digest.poses {
+            let last = self.grants.emitters.get(id).cloned();
+            if let (Some(last), Some(point)) = (last, point(*at, &mut elevation)) {
+                let fallen = digest.heroes.get(id).copied();
+                let seat = fallen.or_else(|| self.scene.seat_of(view, *id));
+                let body = Body {
+                    until,
+                    seat: seat.map(|(slot, _)| slot),
+                    emitter: Emitter {
+                        point,
+                        speed_milli: 0,
+                        ..last
+                    },
                 };
-                self.grants.bodies.insert(id, (until, body));
+                self.grants.bodies.insert(*id, body);
             }
         }
-        self.grants
-            .bodies
-            .retain(|id, (until, _)| *until > game_tick && !emitters.contains_key(id));
+        // Both sides are told that a hero stands again. From then on it is heard where it is seen.
+        let returned = |slot| digest.returned.contains(&slot) || self.scene.rose(view, slot);
+        self.grants.bodies.retain(|id, body| {
+            let lies = body.until > game_tick && !emitters.contains_key(id);
+            lies && !body.seat.is_some_and(returned)
+        });
         self.grants.emitters = emitters;
         let view = self.grants.view(listener);
         self.project(view)

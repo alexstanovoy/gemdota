@@ -87,6 +87,7 @@ pub(super) enum Loop {
 struct Standing {
     kills: u16,
     deaths: u16,
+    fallen: bool,
 }
 
 #[derive(Default)]
@@ -183,6 +184,12 @@ impl Scene {
         alone.then_some((scorer.slot, scorer.team))
     }
 
+    /// Whether the fallen hero of a seat stands again since the last tick, seen or not.
+    pub fn rose(&self, view: &WorldView, slot: SlotId) -> bool {
+        let fallen = self.board.get(&slot).is_some_and(|seat| seat.fallen);
+        fallen && view.player(slot).is_some_and(|p| p.respawn_left.is_zero())
+    }
+
     /// Whether nobody had killed before this tick, whose own kills the board counts already.
     pub fn bloodless(&self, view: &WorldView) -> bool {
         if self.board.is_empty() {
@@ -226,6 +233,7 @@ impl Scene {
         let standing = |p: &PlayerView| Standing {
             kills: p.kills,
             deaths: p.deaths,
+            fallen: !p.respawn_left.is_zero(),
         };
         let board = view.players.iter().map(|p| (p.slot, standing(p)));
         self.board = board.collect();
