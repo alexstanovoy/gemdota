@@ -54,6 +54,7 @@ pub struct Renderer {
     external_particle_bytes: u64,
     particle_budget_drops: u64,
     pub(crate) animation: Option<crate::animation::Animation>,
+    pub(crate) clips: crate::animation::ClipPage,
     timer: Option<Timer>,
 }
 
@@ -586,6 +587,7 @@ impl Renderer {
             external_particle_bytes: 0,
             particle_budget_drops: 0,
             animation: None,
+            clips: Default::default(),
             timer: if config.timestamps {
                 Timer::new(device, queue)
             } else {
@@ -1491,7 +1493,7 @@ impl Renderer {
         if let Some(particles) = self.particles.take() {
             self.resident_bytes = self.resident_bytes.saturating_sub(particles.bytes);
         }
-        self.clear_animation();
+        self.release_animation();
         self.offscreen_plan = OffscreenPlan::default();
         self.offscreen_backgrounds.clear();
         self.offscreen_particles.clear();
@@ -1524,6 +1526,7 @@ impl Renderer {
         if let Some(animation) = self.animation.take() {
             self.resident_bytes = self.resident_bytes.saturating_sub(animation.bytes);
         }
+        self.release_animation();
         self.offscreen_plan = OffscreenPlan::default();
         self.offscreen_backgrounds.clear();
         self.offscreen_particles.clear();

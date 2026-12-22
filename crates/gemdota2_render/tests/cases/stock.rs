@@ -174,25 +174,36 @@ fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
     }
 }
 
+/// An axe with nothing to do.
 #[cfg(feature = "deterministic-render")]
-#[test]
-fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
-    use gemdota2_anim as a;
-    use gemdota2_render::{Epoch, InstanceId, ModelId};
+fn axe() -> gemdota2_anim::Animator<'static> {
     let bytes = stock::install::Install::open().model_bytes("axe");
-    let graph = a::SequenceGraph::read(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
-    let mut player = a::Animator::new(&graph);
+    let model = heatel::Resource::parse(&bytes).unwrap();
+    let graph = gemdota2_anim::SequenceGraph::read(&model).unwrap();
+    gemdota2_anim::Animator::new_shared(std::sync::Arc::new(graph))
+}
+
+/// `player` begins `activity` as the match starts.
+#[cfg(feature = "deterministic-render")]
+fn begin(
+    player: &mut gemdota2_anim::Animator<'static>,
+    activity: &str,
+    phase: gemdota2_anim::Phase,
+    occurrence: u64,
+) {
+    use gemdota2_anim as a;
+    let activity = player.graph().activity(activity).unwrap();
     player
         .start(
             a::Slot::Base,
             a::AnimIntent {
-                selection: a::Selection::Activity(graph.activity("ACT_DOTA_ATTACK").unwrap(), &[]),
-                phase: a::Phase::Attack,
+                selection: a::Selection::Activity(activity, &[]),
+                phase,
                 key: a::DrawKey {
                     match_id: a::MatchId(1),
                     perspective: a::Perspective(1),
                     instance: a::InstanceId(1),
-                    occurrence: a::OccurrenceId(1),
+                    occurrence: a::OccurrenceId(occurrence),
                     role: 0,
                     path: 0,
                     ordinal: 0,
@@ -205,6 +216,15 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
             },
         )
         .unwrap();
+}
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
+    use gemdota2_anim as a;
+    use gemdota2_render::{Epoch, InstanceId, ModelId};
+    let mut player = axe();
+    begin(&mut player, "ACT_DOTA_ATTACK", a::Phase::Attack, 1);
     let (_gpu, device, queue) = crate::shared_device();
     let stock = Stock::load();
     let config = gpu::config([320, 180], Batching::Indirect);
@@ -222,8 +242,8 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
         .unwrap();
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
-    let mut sampler = a::PoseSampler::new(&graph);
-    let mut cpu = a::gpu::Palette::new(&graph).unwrap();
+    let mut sampler = a::PoseSampler::new(player.graph());
+    let mut cpu = a::gpu::Palette::new(player.graph()).unwrap();
     let offset = stock.bodies[0].poses[0].len();
     for t in [0, 241357, 499999] {
         sampler
@@ -246,4 +266,56 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
             assert_eq!(actual, reference_vertex(vertex, &image.palettes[offset..]));
         }
     }
+}
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn a_unit_that_changes_its_action_uploads_only_the_clips_it_has_not_played() {
+    use gemdota2_anim as a;
+    use gemdota2_render::{Epoch, InstanceId, ModelId};
+    let mut player = axe();
+    begin(&mut player, "ACT_DOTA_ATTACK", a::Phase::Attack, 1);
+    let (_gpu, device, queue) = crate::shared_device();
+    let stock = Stock::load();
+    let config = gpu::config([32, 18], Batching::Indirect);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let actor = InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation: 1,
+    };
+    let new_renderer = || {
+        let mut renderer = stock
+            .scene(1, |s| Renderer::new(&device, &queue, config, s))
+            .unwrap();
+        publish(&mut renderer, 0, &stock.changes(1, 0));
+        renderer
+    };
+    let time = GameTime::from_micros(150_000);
+    // The palettes that `player` has at `time`, and how much of its clips went up so far.
+    let pose = |renderer: &mut Renderer, player: &a::Animator<'static>| {
+        renderer
+            .set_animation(Epoch::new(1), time, &[(actor, player)])
+            .unwrap();
+        renderer
+            .draw_at(view(1, Sample::START), time, &target)
+            .unwrap();
+        let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        (image.palettes, renderer.clip_upload_bytes())
+    };
+    let mut kept = new_renderer();
+    let (_, attack) = pose(&mut kept, &player);
+    let (_, again) = pose(&mut kept, &player);
+    assert_eq!(again, attack, "the attack was there already");
+
+    begin(&mut player, "ACT_DOTA_RUN", a::Phase::Walk, 2);
+    let (kept_pose, both) = pose(&mut kept, &player);
+    let (fresh_pose, fresh) = pose(&mut new_renderer(), &player);
+    assert!(both > attack, "the run was new");
+    assert!(both - attack < fresh, "the skeleton was not");
+    assert_eq!(kept_pose, fresh_pose);
+
+    kept.set_animation(Epoch::new(1), time, &[]).unwrap();
+    assert_eq!(kept.clip_upload_bytes(), 0, "nothing moves any more");
 }

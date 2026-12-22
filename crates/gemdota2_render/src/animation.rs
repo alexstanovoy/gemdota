@@ -33,6 +33,61 @@ pub(crate) struct Animation {
     pub bytes: u64,
 }
 
+/// Skeletons and clips as the pose program reads them. Whatever moved since the page was last
+/// released stays packed and uploaded, so a unit that changes its action adds the clips it has not
+/// played yet and no others.
+#[derive(Default)]
+pub(crate) struct ClipPage {
+    batch: gpu::Batch<'static>,
+    buffer: Option<wgpu::Buffer>,
+    uploaded_words: usize,
+    /// Everything ever uploaded, to tell how much of it was new.
+    upload_bytes: u64,
+}
+
+impl ClipPage {
+    pub fn bytes(&self) -> u64 {
+        self.buffer.as_ref().map_or(0, wgpu::Buffer::size)
+    }
+
+    /// Bytes that hold the page as it is packed now, in the present buffer or in a larger one.
+    fn needed_bytes(&self, cap: u64) -> Result<u64, Error> {
+        let packed = size_of_val(self.batch.assets()) as u64;
+        if packed > cap {
+            return Err(Error::Limit("animation pages"));
+        }
+        if packed <= self.bytes() {
+            return Ok(self.bytes());
+        }
+        Ok(packed.next_power_of_two().min(cap))
+    }
+
+    /// Upload what was packed since the last call.
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: u64) -> wgpu::Buffer {
+        let buffer = match self.buffer.take().filter(|buffer| buffer.size() == bytes) {
+            Some(buffer) => buffer,
+            None => {
+                self.uploaded_words = 0;
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("animation words"),
+                    size: bytes,
+                    usage: U::STORAGE | U::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            }
+        };
+        let words = self.batch.assets();
+        let tail = &words[self.uploaded_words..];
+        if !tail.is_empty() {
+            let offset = (self.uploaded_words * size_of::<u32>()) as u64;
+            queue.write_buffer(&buffer, offset, bytemuck::cast_slice(tail));
+            self.upload_bytes += size_of_val(tail) as u64;
+        }
+        self.uploaded_words = words.len();
+        self.buffer.insert(buffer).clone()
+    }
+}
+
 struct WearablePass {
     pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
@@ -45,6 +100,12 @@ impl Renderer {
     #[must_use]
     pub fn has_animation(&self) -> bool {
         self.animation.is_some()
+    }
+
+    /// Bytes of skeletons and clips uploaded since they were last released.
+    #[must_use]
+    pub fn clip_upload_bytes(&self) -> u64 {
+        self.clips.upload_bytes
     }
 
     /// Whether the currently installed GPU animation program accepts `time`.
@@ -62,7 +123,7 @@ impl Renderer {
         &mut self,
         epoch: Epoch,
         first: GameTime,
-        actors: &[(InstanceId, &Animator<'_>)],
+        actors: &[(InstanceId, &Animator<'static>)],
     ) -> Result<(), Error> {
         self.set_animation_with_wearables(epoch, first, actors, &[])
     }
@@ -73,14 +134,31 @@ impl Renderer {
         &mut self,
         epoch: Epoch,
         first: GameTime,
-        actors: &[(InstanceId, &Animator<'_>)],
+        actors: &[(InstanceId, &Animator<'static>)],
         wearables: &[WearableMerge<'_>],
     ) -> Result<(), Error> {
         self.state.check_epoch(epoch)?;
         if actors.is_empty() {
-            self.clear_animation();
+            self.release_animation();
             return Ok(());
         }
+        let kept_bytes = self.clips.bytes();
+        match self.install_animation(first, actors, wearables) {
+            Err(Error::Limit(_) | Error::Animation(gpu::Error::Capacity)) if kept_bytes > 0 => {
+                // Make room by letting go of the clips of units that are no longer here.
+                self.release_animation();
+                self.install_animation(first, actors, wearables)
+            }
+            done => done,
+        }
+    }
+
+    fn install_animation(
+        &mut self,
+        first: GameTime,
+        actors: &[(InstanceId, &Animator<'static>)],
+        wearables: &[WearableMerge<'_>],
+    ) -> Result<(), Error> {
         let limits = crate::device::Limits::portable();
         if actors.len() > limits.max_workgroups_per_dim() as usize {
             return Err(Error::Limit("animation workgroups"));
@@ -154,23 +232,20 @@ impl Renderer {
             return Err(Error::Limit("wearable merge workgroups"));
         }
 
-        let mut batch = gpu::Batch::default();
-        batch.update(&inputs).map_err(Error::Animation)?;
+        let packed = self.clips.batch.update(&inputs);
+        packed.map_err(Error::Animation)?;
+        let batch = &self.clips.batch;
         let template = batch.sample(first).map_err(Error::Animation)?;
         // The batch borrows the animators, whereas the GPU program outlives
         // them. Retain its validated time range directly from `Batch::window()`.
         let (_, last) = batch.window().ok_or(Error::Animation(gpu::Error::Empty))?;
-        let data_bytes = bytemuck::cast_slice(batch.assets());
         let state_bytes = bytemuck::cast_slice(batch.instances());
         let links_bytes: &[u8] = bytemuck::cast_slice(&merge_links);
-        let bytes = (data_bytes.len() + state_bytes.len() + links_bytes.len() + 16) as u64;
-        let old = self.animation.as_ref().map_or(0, |a| a.bytes);
-        if data_bytes
-            .len()
-            .max(state_bytes.len())
-            .max(links_bytes.len()) as u64
-            > limits.storage_cap()
-            || self.resident_bytes - old + bytes > self.config.max_bytes
+        let bytes = (state_bytes.len() + links_bytes.len() + 16) as u64;
+        let kept = self.clips.bytes() + self.animation.as_ref().map_or(0, |a| a.bytes);
+        let clip_bytes = self.clips.needed_bytes(limits.storage_cap())?;
+        if state_bytes.len().max(links_bytes.len()) as u64 > limits.storage_cap()
+            || self.resident_bytes - kept + clip_bytes + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("animation pages"));
         }
@@ -181,7 +256,7 @@ impl Renderer {
             usage: U::UNIFORM | U::COPY_DST,
             mapped_at_creation: false,
         });
-        let upload = |label, contents| {
+        let upload = |label, contents: &[u8]| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
@@ -189,8 +264,9 @@ impl Renderer {
                     usage: U::STORAGE,
                 })
         };
-        let data = upload("animation words", data_bytes);
         let state = upload("animation state", state_bytes);
+        self.resident_bytes = self.resident_bytes - self.clips.bytes() + clip_bytes;
+        let data = self.clips.upload(&self.device, &self.queue, clip_bytes);
         let bindings = crate::gpu::Animation0 {
             sample_time: &sample,
             data: &data,
@@ -228,6 +304,13 @@ impl Renderer {
             owners,
         });
         Ok(())
+    }
+
+    /// Retire the pose program and let go of the clips packed for it.
+    pub(crate) fn release_animation(&mut self) {
+        self.clear_animation();
+        self.resident_bytes -= self.clips.bytes();
+        self.clips = ClipPage::default();
     }
 
     pub(crate) fn clear_animation(&mut self) {
