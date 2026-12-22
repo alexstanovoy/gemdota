@@ -31,6 +31,8 @@ pub struct Purpose(pub u32);
 
 impl Purpose {
     pub const VARIANT: Self = Self(1);
+    /// Which of a model's two attacks a swing plays.
+    pub const SWING: Self = Self(3);
 }
 
 impl DrawKey {

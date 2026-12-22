@@ -883,3 +883,142 @@ fn cast_recovery_continues_without_rewind() {
         .cycle;
     assert!(later > at_recovery);
 }
+
+/// Shadow Fiend blurs his claws from one moment of each attack on.
+const CLAWS: [(&str, &str); 2] = [
+    (
+        "ACT_DOTA_ATTACK",
+        "particles/units/heroes/hero_nevermore/nvm_atk_blur.vpcf",
+    ),
+    (
+        "ACT_DOTA_ATTACK2",
+        "particles/units/heroes/hero_nevermore/nvm_atk_blur_b.vpcf",
+    ),
+];
+
+/// What a swing at twice its authored speed starts before its release, and when, for a viewer
+/// who comes upon it some time after its start.
+fn cues_seen_from(
+    binding: &AttackBinding<'_>,
+    graph: &SequenceGraph,
+    late: u32,
+) -> Vec<(GameTime, String)> {
+    let start = GameTime(1_000_000);
+    let point = binding.point().unwrap();
+    let mut actor = Animator::new(graph);
+    let swing = binding
+        .start(
+            &mut actor,
+            attack(Some(150), Some(100 << 16)),
+            &[],
+            occurrence(),
+            ActionTime::Elapsed(Timing {
+                at: GameTime(start.0 + i64::from(late)),
+                age: Age::from_micros(u64::from(late) * 2).unwrap(),
+                rate: Rate::fit(Span(2), Span(1)).unwrap(),
+            }),
+        )
+        .unwrap();
+    let cue = |at, marker: &Marker| Some((at, marker.particle()?.system.to_owned()));
+    let mut cues: Vec<_> = actor
+        .skipped(swing.handle)
+        .filter_map(|(at, marker)| cue(at, marker))
+        .collect();
+    let release = GameTime(start.0 + i64::from(point.0 / 2));
+    while let Some(due) = actor.next_marker().filter(|due| due.at < release) {
+        cues.extend(actor.fire(due).and_then(|marker| cue(due.at, marker)));
+    }
+    cues
+}
+
+#[test]
+fn a_swing_joined_midway_tells_what_it_has_started_and_when() {
+    let file = install().hero("nevermore");
+    let unit = hero(&file, "nevermore");
+    let graph = graph(unit);
+    for (activity, blur) in CLAWS {
+        let activity = graph.activity(activity).unwrap();
+        let binding = AttackBinding::read(&graph, unit, None, activity).unwrap();
+        let watched = cues_seen_from(&binding, &graph, 0);
+        assert_eq!(watched.len(), 1, "{watched:?}");
+        assert_eq!(watched[0].1, blur);
+        let last = binding.point().unwrap().0 / 2 - 1;
+        assert!(watched[0].0 < GameTime(1_000_000 + i64::from(last)));
+        assert_eq!(cues_seen_from(&binding, &graph, last), watched);
+    }
+}
+
+#[test]
+fn the_particles_of_an_attack_are_known_without_decoding_a_clip() {
+    let bytes = install().bytes("models/heroes/shadow_fiend/shadow_fiend.vmdl_c");
+    let graph = SequenceGraph::read_lazy(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
+    for (activity, blur) in CLAWS {
+        let particles = graph.activity_particles(graph.activity(activity).unwrap());
+        assert_eq!(particles.into_iter().collect::<Vec<_>>(), [blur]);
+    }
+}
+
+/// Bex's attacks start their effect with an event that names the attachment it goes on, where
+/// others name one of the system's configurations.
+#[test]
+fn an_animation_may_name_the_attachment_its_particles_go_on() {
+    let bytes = install().bytes("models/heroes/bex/bex_base.vmdl_c");
+    let graph = SequenceGraph::read_lazy(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
+    let sparks = "particles/units/heroes/hero_bex/bex_attack_animation.vpcf";
+    let attack = graph.activity("ACT_DOTA_ATTACK").unwrap();
+    assert_eq!(graph.activity_particles(attack), [sparks].into());
+
+    let markers = graph.clips().flat_map(|(_, clip)| &clip.markers);
+    let cues = markers.filter_map(Marker::particle);
+    let placed: Vec<_> = cues
+        .filter(|cue| cue.system == sparks)
+        .map(|cue| cue.placement)
+        .collect();
+    let hand = CuePoint {
+        attach_type: Some("point_follow"),
+        attachment: Some("attach_attack1"),
+    };
+    assert!(!placed.is_empty());
+    assert_eq!(placed, vec![CuePlacement::Points(hand, None); placed.len()]);
+}
+
+/// Stock tosses a fair coin for every swing of a model with two attacks. The same swing always
+/// lands the same way.
+#[test]
+fn a_model_with_two_attacks_plays_either_as_often() {
+    const SWINGS: u32 = 1000;
+    let file = install().hero("nevermore");
+    let unit = hero(&file, "nevermore");
+    let graph = graph(unit);
+    let [first, second] = CLAWS.map(|(name, _)| graph.activity(name).unwrap());
+    let binding = AttackBinding::read(&graph, unit, None, first).unwrap();
+    let swing = |binding: &AttackBinding<'_>, number| {
+        let mut actor = Animator::new(&graph);
+        let key = DrawKey {
+            occurrence: OccurrenceId(number),
+            ..occurrence()
+        };
+        let time = ActionTime::Elapsed(Timing {
+            at: GameTime(0),
+            age: Age::ZERO,
+            rate: Rate::NORMAL,
+        });
+        let tiers = attack(Some(150), Some(100 << 16));
+        let active = binding.start(&mut actor, tiers, &[], key, time).unwrap();
+        let played = actor.current(Slot::Base).unwrap().activity.unwrap();
+        assert_eq!(played == second, active.is_alternate());
+        active.is_alternate()
+    };
+    let alternates = |binding: &AttackBinding<'_>| -> Vec<bool> {
+        (0..SWINGS)
+            .map(|number| swing(binding, number.into()))
+            .collect()
+    };
+    let lone = alternates(&binding);
+    assert!(lone.iter().all(|second| !second));
+    let binding = binding.with_alternate(Some(second));
+    let tossed = alternates(&binding);
+    let share = tossed.iter().filter(|second| **second).count();
+    assert!((450..=550).contains(&share), "{share} of {SWINGS}");
+    assert_eq!(alternates(&binding), tossed);
+}

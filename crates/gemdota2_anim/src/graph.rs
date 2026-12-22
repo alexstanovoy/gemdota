@@ -5,11 +5,15 @@ use crate::{
 use heatel::{
     Resource,
     anim::{self, AnimationSet, SequenceFlags},
+    kv3::Value,
     model::ModelRig,
 };
-use std::sync::{
-    Mutex, OnceLock,
-    atomic::{AtomicU32, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 macro_rules! model_id {
@@ -75,6 +79,89 @@ pub struct Marker {
     pub suppress_constant: Option<bool>,
 }
 
+/// A particle system an animation starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParticleCue<'a> {
+    /// The system's resource name.
+    pub system: &'a str,
+    pub placement: CuePlacement<'a>,
+    /// It ends when the sequence does, `at_once` without fading out.
+    pub ends_with_sequence: bool,
+    pub at_once: bool,
+}
+
+/// What puts the control points of a cued particle system in their places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CuePlacement<'a> {
+    /// The system's own configuration of this name.
+    Config(&'a str),
+    /// The animation itself, for control point 0 and maybe for 1.
+    Points(CuePoint<'a>, Option<CuePoint<'a>>),
+}
+
+/// How an animation attaches a control point to its unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CuePoint<'a> {
+    /// Dota's name for it (`point_follow`).
+    pub attach_type: Option<&'a str>,
+    pub attachment: Option<&'a str>,
+}
+
+impl<'a> ParticleCue<'a> {
+    fn of(event: &'a anim::AnimEvent) -> Option<Self> {
+        match &event.data {
+            anim::EventData::Particle {
+                particle,
+                config,
+                stop_on_seq_change,
+                stop_immediately,
+                ..
+            } => Some(Self {
+                system: particle,
+                placement: CuePlacement::Config(config),
+                ends_with_sequence: *stop_on_seq_change,
+                at_once: *stop_immediately,
+            }),
+            anim::EventData::Other(Some(event_data))
+                if event.name == "AE_CL_CREATE_PARTICLE_EFFECT" =>
+            {
+                Self::placed_by_event(event_data)
+            }
+            _ => None,
+        }
+    }
+
+    fn placed_by_event(event_data: &'a Value) -> Option<Self> {
+        let text = |key| {
+            let text = event_data.get(key).and_then(Value::as_str);
+            text.filter(|text| !text.is_empty())
+        };
+        let flag = |key| event_data.get(key).and_then(Value::as_bool) == Some(true);
+        let origin = CuePoint {
+            attach_type: text("attachment_type"),
+            attachment: text("attachment_point"),
+        };
+        let second = text("attachment_point_cp1").map(|attachment| CuePoint {
+            attach_type: text("attachment_type_cp1"),
+            attachment: Some(attachment),
+        });
+        Some(Self {
+            system: text("name")?,
+            placement: CuePlacement::Points(origin, second),
+            ends_with_sequence: flag("stop_on_seq_change"),
+            at_once: flag("stop_immediately"),
+        })
+    }
+}
+
+impl Marker {
+    /// The particle system this marker starts, if that is what it does.
+    #[must_use]
+    pub fn particle(&self) -> Option<ParticleCue<'_>> {
+        ParticleCue::of(&self.event)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Clip {
     pub name: String,
@@ -106,6 +193,8 @@ pub struct SequenceGraph {
     clips: Vec<ClipSlot>,
     lazy: Option<Mutex<LazyDecodeState>>,
     lazy_decode_errors: AtomicU32,
+    /// The particle systems each clip starts, known before its tracks are decoded.
+    clip_particles: Vec<Box<[String]>>,
     masks: Vec<BoneMask>,
     parameters: Vec<Parameter>,
     pub(crate) depth: usize,
@@ -165,6 +254,14 @@ impl SequenceGraph {
             sequences.push(sequence);
         }
         let depth = validate_graph(&sequences, &set.clips)?;
+        let clip_particles = set
+            .clips
+            .iter()
+            .map(|clip| {
+                let cues = clip.events.iter().filter_map(ParticleCue::of);
+                cues.map(|cue| cue.system.to_owned()).collect()
+            })
+            .collect();
         let (clips, lazy) = if lazy_clips {
             let count = set.clips.len();
             let slots = (0..count)
@@ -217,6 +314,7 @@ impl SequenceGraph {
             clips,
             lazy,
             lazy_decode_errors: AtomicU32::new(0),
+            clip_particles,
             masks,
             parameters,
             depth,
@@ -259,6 +357,30 @@ impl SequenceGraph {
     #[must_use]
     pub fn lazy_decode_errors(&self) -> u32 {
         self.lazy_decode_errors.load(Ordering::Relaxed)
+    }
+
+    /// The particle systems an activity's animations may start, whichever modifiers pick them.
+    /// Decodes no clip.
+    #[must_use]
+    pub fn activity_particles(&self, activity: crate::ActivityId) -> BTreeSet<&str> {
+        let variants = self.variants(activity).unwrap_or_default();
+        let sequences = variants.iter().map(|variant| variant.sequence);
+        let mut pending: Vec<_> = sequences.map(Source::Sequence).collect();
+        let mut particles = BTreeSet::new();
+        // The graph has no cycles and a bounded expansion, both checked as it was read.
+        while let Some(source) = pending.pop() {
+            match source {
+                Source::Clip(id) => {
+                    particles.extend(self.clip_particles[id.0].iter().map(String::as_str));
+                }
+                Source::Sequence(id) => {
+                    let sequence = &self.sequences[id.0];
+                    pending.extend_from_slice(sequence.grid.cells());
+                    pending.extend(sequence.layers.iter().map(|layer| layer.target));
+                }
+            }
+        }
+        particles
     }
 
     pub fn sequence_count(&self) -> usize {

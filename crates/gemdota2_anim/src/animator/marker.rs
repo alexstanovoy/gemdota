@@ -225,6 +225,23 @@ impl<'a> Animator<'a> {
         Some(next)
     }
 
+    /// The markers `start` skipped because its action was already past them, each with the time
+    /// it was due. Ask right after the start.
+    pub fn skipped(&self, handle: Handle) -> impl Iterator<Item = (GameTime, &Marker)> {
+        let track = &self.tracks[handle.slot.index()];
+        let segment = track.current().filter(|s| s.handle == handle);
+        segment.into_iter().flat_map(move |segment| {
+            let schedule = &track.schedule;
+            let past = schedule.entries[..schedule.next].iter();
+            past.filter(|entry| entry.edge == Edge::Start)
+                .filter_map(move |entry| {
+                    let age = Age::from_micros(u64::from(entry.time.0))?;
+                    let marker = self.graph.clip(entry.clip)?.markers.get(entry.marker)?;
+                    Some((segment.timing.passed(age)?, marker))
+                })
+        })
+    }
+
     /// Advances exactly one deadline. A stale or out-of-order token is inert.
     pub fn fire(&mut self, deadline: Deadline) -> Option<&Marker> {
         if self.next_marker() != Some(deadline) {
