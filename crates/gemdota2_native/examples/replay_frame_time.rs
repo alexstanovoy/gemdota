@@ -359,13 +359,20 @@ fn run(options: &Options) -> Result<String, String> {
     ))
 }
 
-/// Folds the digest of what the last frame drew into `seed` (FNV-1a).
+/// Folds what identifies the last frame drawn into `seed` (FNV-1a). Only a build with the
+/// `snapshot` feature hashes its frames, to compare them all and not to time them.
+#[cfg(feature = "snapshot")]
 fn fold_digest(seed: u64, presenter: &Presenter) -> u64 {
     presenter.last_frame_digest().map_or(seed, |digest| {
         digest.as_bytes().iter().fold(seed, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
         })
     })
+}
+
+#[cfg(not(feature = "snapshot"))]
+fn fold_digest(seed: u64, _: &Presenter) -> u64 {
+    seed
 }
 
 fn main() -> Result<(), String> {

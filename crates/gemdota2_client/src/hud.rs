@@ -419,10 +419,18 @@ impl UiSurface {
 
     #[must_use]
     pub fn overlay_frame(&self, page_keys: &[ResidencyKey]) -> OverlayFrame {
-        self.publication.overlay_frame(
+        // Only the digest of a frame reads these two.
+        #[cfg(feature = "snapshot")]
+        let (list, pages) = (
             hash_draw_list(&self.list, &self.texture_links, &self.paths),
             page_keys.to_vec(),
-        )
+        );
+        #[cfg(not(feature = "snapshot"))]
+        let (list, pages) = {
+            let _ = page_keys;
+            (ResidencyKey::default(), Vec::new())
+        };
+        self.publication.overlay_frame(list, pages)
     }
 }
 

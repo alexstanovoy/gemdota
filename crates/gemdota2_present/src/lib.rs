@@ -1153,6 +1153,7 @@ impl Presenter {
         scene.renderer.instance_slot(id)
     }
 
+    #[cfg(feature = "snapshot")]
     #[must_use]
     pub fn last_frame_digest(&self) -> Option<FrameDigest> {
         self.client.last_frame_digest()

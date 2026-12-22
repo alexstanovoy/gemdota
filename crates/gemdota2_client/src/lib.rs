@@ -45,10 +45,12 @@ use gemdota2_audio::{
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_draw::Bone;
+#[cfg(feature = "snapshot")]
+use gemdota2_draw::FrameDigest;
 use gemdota2_draw::{
-    ActorDraw, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, Instance, OverlayFrame,
-    OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground, ResidencyKey,
-    Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
+    ActorDraw, DrawError, DrawFrame, DrawKey, DrawPass, Instance, OverlayFrame, OverlayPageId,
+    OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground, ResidencyKey, Sample,
+    ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
@@ -154,6 +156,9 @@ impl From<PointerError> for ClientError {
 /// canonical `DrawFrame` + deterministic `FrameDigest` plus incremental upload deltas.
 pub struct PreparedFrame {
     pub draw: DrawFrame,
+    /// Identifies `draw` for captures and tests. A player has no use for it, and hashing a frame
+    /// takes longer than most stages that make one.
+    #[cfg(feature = "snapshot")]
     pub digest: FrameDigest,
     pub cut: FrameHeader,
     pub phase: Phase,
@@ -298,6 +303,7 @@ pub struct Client {
     last_glyph_check_rev: u64,
     initial_camera_framed: bool,
     scene_revision: u64,
+    #[cfg(feature = "snapshot")]
     last_digest: Option<FrameDigest>,
     input_errors: u64,
     pending_scrub_seek: Option<(Instant, Tick)>,
@@ -377,6 +383,7 @@ impl Client {
             last_glyph_check_rev: 0,
             initial_camera_framed: false,
             scene_revision: 1,
+            #[cfg(feature = "snapshot")]
             last_digest: None,
             input_errors: 0,
             pending_scrub_seek: None,
@@ -2309,6 +2316,7 @@ impl Client {
         self.scene_revision
     }
 
+    #[cfg(feature = "snapshot")]
     #[must_use]
     pub fn last_frame_digest(&self) -> Option<FrameDigest> {
         self.last_digest
@@ -5488,10 +5496,12 @@ impl Client {
             world_overlay,
             overlay,
         };
-        let digest_span = tracing::trace_span!("digest").entered();
+        #[cfg(feature = "snapshot")]
         let digest = draw.digest()?;
-        drop(digest_span);
-        self.last_digest = Some(digest);
+        #[cfg(feature = "snapshot")]
+        {
+            self.last_digest = Some(digest);
+        }
         self.check_missing_glyphs();
         let sound_span = tracing::trace_span!("sound").entered();
         self.sound_frame(at)?;
@@ -5499,6 +5509,7 @@ impl Client {
 
         Ok(Some(PreparedFrame {
             draw,
+            #[cfg(feature = "snapshot")]
             digest,
             cut,
             phase,
