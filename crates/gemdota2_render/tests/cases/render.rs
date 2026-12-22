@@ -1486,6 +1486,126 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
 }
 
 #[test]
+fn outer_shadow_surrounds_the_panel_box_without_a_gap_and_never_paints_under_it() {
+    use gemdota2_render::OverlayShadow;
+
+    const SIZE: usize = 16;
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([SIZE as u32; 2], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let atlas = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &[atlas],
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+
+    // Panel box in device pixels, and the CSS shadow `0px 3px 2px <spread>px` around it.
+    let panel = [4, 3, 12, 9];
+    let blur = 2;
+    let mut render = |sequence: u64, spread: i32, radius: i32, shadow_mode: OverlayShadow| {
+        let grow = spread + blur;
+        let quad = [
+            panel[0] - grow,
+            panel[1] + 3 - grow,
+            panel[2] + grow,
+            panel[3] + 3 + grow,
+        ];
+        let [left, top, right, bottom] = quad.map(|v| v * 64);
+        let shadow = Quad {
+            corners: [[left, top], [right, top], [right, bottom], [left, bottom]],
+            clip: [0, 0, SIZE as i32 * 64, SIZE as i32 * 64],
+            tint: [1., 0., 0., 1.],
+            mask: true,
+            radii: [radius * 64; 4],
+            border: [
+                panel[1] - quad[1],
+                quad[2] - panel[2],
+                quad[3] - panel[3],
+                panel[0] - quad[0],
+            ]
+            .map(|v| v * 64),
+            shadow_blur: blur * 64,
+            shadow_mode,
+            ..Quad::default()
+        };
+        apply(
+            &mut renderer,
+            sequence,
+            &[Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[shadow],
+            }],
+        )
+        .unwrap();
+        renderer.draw(camera(), &target).unwrap();
+        let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        move |x: i32, y: i32| image.color[(y as usize * SIZE + x as usize) * 4 + 3]
+    };
+    let inside = |x, y| (panel[0]..panel[2]).contains(&x) && (panel[1]..panel[3]).contains(&y);
+
+    // The row that touches the panel's bottom edge carries the shadow at full strength.
+    let square = render(0, 0, 0, OverlayShadow::OuterHollow);
+    for x in panel[0]..panel[2] {
+        assert_eq!(
+            square(x, panel[3]),
+            255,
+            "unshadowed gap below the panel at x={x}"
+        );
+    }
+    for y in 0..SIZE as i32 {
+        for x in 0..SIZE as i32 {
+            assert!(
+                !inside(x, y) || square(x, y) == 0,
+                "painted under the panel at {x},{y}"
+            );
+        }
+    }
+
+    // A positive spread widens the shadow on every side, still up to the panel's own edge.
+    let spread = render(1, 1, 0, OverlayShadow::OuterHollow);
+    assert_eq!(spread(panel[2], panel[3] - 1), 255, "gap beside the panel");
+    assert_eq!(spread(panel[2] - 1, panel[3] - 1), 0);
+
+    // A negative spread shrinks the shadow, not the box it is cut by, and keeps the panel's corners.
+    let tight = render(2, -1, 2, OverlayShadow::OuterHollow);
+    assert_eq!(
+        tight(7, panel[3]),
+        255,
+        "gap below the panel with a negative spread"
+    );
+    assert_eq!(tight(7, panel[3] - 1), 0);
+
+    // Outside a rounded corner the shadow shows; just inside the same corner it does not.
+    let rounded = render(3, 0, 3, OverlayShadow::OuterHollow);
+    assert!(
+        rounded(panel[0], panel[3] - 1) > 0,
+        "gap outside the rounded corner"
+    );
+    assert_eq!(rounded(panel[0] + 1, panel[3] - 2), 0);
+
+    // `fill` shadows are drawn behind the entire box.
+    let filled = render(4, 0, 0, OverlayShadow::OuterFill);
+    assert_eq!(filled(7, panel[3] - 1), 255);
+}
+
+#[test]
 fn particle_pipelines_compiled_once() {
     use bytemuck::Zeroable;
     use gemdota2_render::particles::{Particle, SpriteDraw};

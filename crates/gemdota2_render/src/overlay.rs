@@ -710,7 +710,11 @@ impl Paint {
                 || q.ycocg && q.mask
                 || q.radius < 0
                 || q.radii.iter().any(|&r| r < 0)
-                || q.border.iter().any(|&b| b < 0)
+                || (q.border.iter().any(|&b| b < 0)
+                    && !matches!(
+                        q.shadow_mode,
+                        OverlayShadow::OuterFill | OverlayShadow::OuterHollow
+                    ))
                 || q.shadow_blur < 0
                 || q.clip_node > clips
                 || !q.hue.is_finite()

@@ -263,6 +263,7 @@ pub struct OverlayQuad {
     /// Per-corner radii `[top_left, top_right, bottom_right, bottom_left]` in Q26.6.
     pub radii: [i32; 4],
     /// Hollow border stroke widths `[top, right, bottom, left]` in Q26.6 (`[0; 4]` = filled).
+    /// For an outer shadow, the insets from this quad to the panel box that casts it instead.
     pub border: [i32; 4],
     pub radial_clip: Option<RadialClip>,
     /// Soft shadow blur radius in Q26.6 (`0` = no blur falloff).

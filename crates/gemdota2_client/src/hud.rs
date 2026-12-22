@@ -813,7 +813,8 @@ fn build_blur_pass(
             ];
             q.radii = q.radii.map(map_len);
             q.radius = q.radii[0];
-            q.border = q.border.map(map_len);
+            // Outer shadow insets are negative where the panel sticks out of its shadow.
+            q.border = q.border.map(|v| libm::roundf(v as f32 * pack.scale) as i32);
             q.shadow_blur = map_len(q.shadow_blur);
             if q.clip_node != 0 {
                 q.clip_node += clip_base;

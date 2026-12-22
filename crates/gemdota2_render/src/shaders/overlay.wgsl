@@ -149,10 +149,24 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
     var coverage = 1.0;
 
     if shadow_mode == 1u || shadow_mode == 2u {
+        // This quad is the panel box moved by the shadow offset and grown by spread + blur, so the
+        // insets back to that box on two opposite sides average to spread + blur.
         let blur = max(q.shadow_mask.x, 0.0);
+        let spread = 0.5 * (q.border.y + q.border.w) - blur;
+        if shadow_mode == 2u {
+            let panel_min = q.border.wx - half_size;
+            let panel_max = half_size - q.border.yz;
+            let d_panel = sd_rounded_box(
+                p - 0.5 * (panel_min + panel_max),
+                0.5 * (panel_max - panel_min),
+                q.radii,
+            );
+            // A pixel centre exactly on the panel's edge may rasterize outside the panel. Keep it
+            // shadowed: at worst the shadow is then hidden behind the panel's own edge.
+            if d_panel < -0.5 { discard; }
+        }
         let box_half = max(half_size - vec2f(blur), vec2f(0.0));
-        let d_sh = sd_rounded_box(p, box_half, q.radii);
-        if shadow_mode == 2u && d_sh <= 0.0 { discard; }
+        let d_sh = sd_rounded_box(p, box_half, max(q.radii + vec4f(spread), vec4f(0.0)));
         if blur > 0.0 {
             if d_sh > blur { discard; }
             let f = 1.0 - clamp(d_sh / blur, 0.0, 1.0);

@@ -789,6 +789,26 @@ fn fill_corners(vp: Viewport, map: Affine, r: Rect) -> Corners {
     quad
 }
 
+/// Insets `[top, right, bottom, left]` from the sides of `outer` to the same sides of `inner`,
+/// negative where `inner` sticks out. Exact for axis-aligned quads.
+fn side_insets(outer: Corners, inner: Corners) -> [i32; 4] {
+    let along = |from: [i32; 2], to: [i32; 2], side: [usize; 2]| {
+        let dot = |a: [i64; 2], b: [i64; 2]| a[0] * b[0] + a[1] * b[1];
+        let step = |a: [i32; 2], b: [i32; 2]| -> [i64; 2] {
+            std::array::from_fn(|i| i64::from(b[i]) - i64::from(a[i]))
+        };
+        let direction = step(outer[side[0]], outer[side[1]]);
+        let length = dot(direction, direction).isqrt().max(1);
+        div_round(dot(step(from, to), direction), length)
+    };
+    [
+        along(outer[0], inner[0], [0, 3]),
+        along(inner[2], outer[2], [0, 1]),
+        along(inner[2], outer[2], [0, 3]),
+        along(outer[0], inner[0], [0, 1]),
+    ]
+}
+
 fn scissor(vp: Viewport, clip: Rect) -> [i32; 4] {
     let [left, top, w, h] = vp.physical(clip).map(PhysicalPx::raw);
     [left, top, left.saturating_add(w), top.saturating_add(h)]
@@ -1318,16 +1338,16 @@ fn emit(
                 ],
             };
             if srect.size[0] > U::ZERO && srect.size[1] > U::ZERO {
-                let spread_q6 = viewport.scale(shadow.spread).raw();
-                let sradii = radii.map(|r| (r + spread_q6).max(0));
-                w.emit_rect(
-                    srect,
+                let quad = corners(viewport, g.transform, srect);
+                let border_box = corners(viewport, g.transform, g.rect);
+                w.emit_quad(
+                    quad,
                     Source::Solid,
                     shadow.color,
                     QuadSpec {
                         uv_q16: PaintRegion::FULL_UV,
-                        radii: sradii,
-                        border: [0; 4],
+                        radii,
+                        border: side_insets(quad, border_box),
                         shadow_blur: viewport.scale(shadow.blur).raw(),
                         shadow_mode: shadow.mode,
                         silhouette: false,
