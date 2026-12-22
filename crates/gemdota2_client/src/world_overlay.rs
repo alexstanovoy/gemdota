@@ -292,17 +292,17 @@ fn is_friendly_team(unit: &UnitView, viewer_team: Option<Team>) -> bool {
     }
 }
 
+/// `own_hero` is the player's assigned hero. Other heroes under the player's control, such as
+/// illusions and Hero Demo spawns, keep the bar of their team, as in Dota 7029.
 fn classify_plate_kind(
-    frame: &WorldFrame<'_>,
     unit: &UnitView,
-    seat: Option<SlotId>,
+    own_hero: Option<EntityId>,
     viewer_team: Option<Team>,
 ) -> PlateKind {
     let friendly = is_friendly_team(unit, viewer_team);
     match unit.kind {
         UnitKind::Hero => {
-            let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
-            if controllable {
+            if own_hero == Some(unit.id) {
                 PlateKind::OwnHero
             } else if friendly {
                 PlateKind::AllyHero
@@ -463,10 +463,11 @@ pub fn build_world_plates(
         projected.drain(..start);
     }
 
+    let own_hero = seat.and_then(|slot| frame.own_hero_entity(slot));
     projected
         .into_iter()
         .map(|(_, anchor_q6, obs)| {
-            let kind = classify_plate_kind(frame, obs, seat, viewer_team);
+            let kind = classify_plate_kind(obs, own_hero, viewer_team);
             let is_hero = kind.is_hero();
             let show_ticks = is_hero || kind == PlateKind::Roshan;
             let ticks = (show_ticks && obs.max_hp as u32 > HEALTH_PER_VERTICAL_MARKER).then_some(

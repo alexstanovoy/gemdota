@@ -1321,6 +1321,18 @@ fn heroes_in_match(client: &Client, clock: &mut Clock<Manual>) -> Vec<(EntityId,
         .collect()
 }
 
+/// Style class and name label of every hero healthbar on screen, sorted by class.
+fn hero_bars(client: &Client) -> Vec<(&'static str, Option<String>)> {
+    let bars = client.world_overlay().bars().expect("healthbars mounted");
+    let mut shown: Vec<_> = bars
+        .shown_plates()
+        .filter(|plate| plate.kind.is_hero())
+        .map(|plate| (plate.kind.class(), plate.name.map(str::to_owned)))
+        .collect();
+    shown.sort();
+    shown
+}
+
 #[test]
 fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state() {
     let dota_dir =
@@ -1679,8 +1691,8 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         ),
     );
 
-    // 7. +ENEMY and +ALLY spawn heroes that the player controls. REMOVE then takes away the
-    // selected ones and spares the player's own hero.
+    // 7. +ENEMY and +ALLY spawn heroes that the player controls but that keep the healthbar of
+    // their own team. REMOVE then takes away the selected ones and spares the player's own hero.
     let units_before_spawns = {
         let t = clock.now().expect("t");
         client
@@ -1720,6 +1732,19 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         .find(|&(id, team)| id != own_hero && team == Team::Radiant)
         .map(|(id, _)| id)
         .expect("spawned allied hero");
+    let shadow_fiend = || Some("Shadow Fiend".to_owned());
+    expect(
+        hero_bars(&client),
+        Expected::contract(
+            "spawned heroes show their name on an ally or enemy bar, and only the player's own hero has the own bar",
+            vec![
+                ("PlateAllyHero", shadow_fiend()),
+                ("PlateEnemyHero", shadow_fiend()),
+                ("PlateOwnHero", None),
+            ],
+        ),
+    );
+
     let select = |client: &mut Client, clock: &mut Clock<Manual>, ids: Vec<EntityId>| {
         clock.port_mut().nanos += 16_000_000;
         let t = clock.now().expect("t");

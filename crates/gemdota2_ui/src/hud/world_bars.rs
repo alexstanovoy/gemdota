@@ -4,8 +4,8 @@
 //!
 //! Mounted on its own dedicated underlay `Ui` document so `MatchHud` remains strictly incremental.
 use crate::{
-    Document, Error, HealthTicks, Image, LayoutUnit, PanelId, PanelPlacement, PlayerText, Ratio,
-    Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml, stock::root,
+    Document, Error, HealthTicks, Image, LayoutUnit, Panel, PanelId, PanelPlacement, PlayerText,
+    Ratio, Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml, stock::root,
 };
 use heatel::panorama::{Attribute, Panel as Xml, StyleInclude};
 
@@ -150,6 +150,14 @@ struct PlateSlot {
     mana_bar: PanelId,
     level_label: PanelId,
     active_kind: Option<PlateKind>,
+}
+
+/// A healthbar as it is on screen now.
+#[derive(Clone, Copy, Debug)]
+pub struct ShownPlate<'a> {
+    pub kind: PlateKind,
+    pub name: Option<&'a str>,
+    pub hp_bar: &'a Panel,
 }
 
 /// Retained Panorama document hosting native Dota 7029 world-space unit healthbars and
@@ -308,6 +316,19 @@ impl WorldBars {
 
     pub fn plate_root(&self, index: usize) -> Option<PanelId> {
         self.plates.get(index).map(|p| p.root)
+    }
+
+    /// Healthbars on screen, back to front.
+    pub fn shown_plates(&self) -> impl Iterator<Item = ShownPlate<'_>> {
+        let shown = |id| self.ui.panel(id).ok().filter(|p| p.geometry.visible);
+        self.plates.iter().filter_map(move |slot| {
+            shown(slot.root)?;
+            Some(ShownPlate {
+                kind: slot.active_kind?,
+                name: shown(slot.name_label).and_then(|label| label.text.as_deref()),
+                hp_bar: shown(slot.hp_bar)?,
+            })
+        })
     }
 
     pub fn resize(&mut self, viewport: Viewport) {

@@ -36,7 +36,8 @@ use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work
 use heatel::panorama::StyleInclude;
 use slots::Slots;
 pub use world_bars::{
-    MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView, WorldPlate,
+    MAX_WORLD_PLATES, PlateKind, ShownPlate, TowerBarSprites, WorldBars, WorldOverlayView,
+    WorldPlate,
 };
 
 const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
