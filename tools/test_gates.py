@@ -446,7 +446,7 @@ class Gates(unittest.TestCase):
         gates.no_host_transport_chrome(
             "web",
             "crates/gemdota2_web/src/audio.rs",
-            "pub fn render(&mut self) {} pub(crate) fn helper() {}",
+            "pub fn play(&mut self) {} pub(crate) fn helper() {}",
         )
         gates.no_host_transport_chrome(
             "web",
@@ -474,6 +474,11 @@ class Gates(unittest.TestCase):
             ("web", "crates/gemdota2_web/src/lib.rs", "pub const SECRET_FLAG: u32 = 1;"),
             ("web", "crates/gemdota2_web/src/extra.rs", "pub fn sneaked_export() {}"),
             ("web", "crates/gemdota2_web/src/audio.rs", "pub fn sneaked_audio_export() {}"),
+            (
+                "web",
+                "crates/gemdota2_web/src/audio.rs",
+                "#[wasm_bindgen(method)]\nfn sneaked_call(this: &BrowserOutlet);",
+            ),
             (
                 "web",
                 "crates/gemdota2_web/src/lib.rs",

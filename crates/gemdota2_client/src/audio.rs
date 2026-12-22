@@ -320,6 +320,7 @@ impl AudioStage {
     /// is due. Between its periods the wall clock moves the horizon on, always a lead ahead of the
     /// device and never more than a period further.
     fn follow_device(&mut self) {
+        self.supervisor.listen();
         let device = self.supervisor.metrics();
         if !device.active {
             return;

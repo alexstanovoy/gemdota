@@ -427,14 +427,11 @@ ALLOWED_WEB_EXPORTS = {
     "attach_canvas",
     "present",
     "attach_audio",
-    "forecast_audio",
 }
 
 ALLOWED_WEB_AUDIO_EXPORTS = {
-    "attach",
-    "reach",
-    "render",
-    "close",
+    "played",
+    "play",
 }
 
 

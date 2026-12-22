@@ -58,7 +58,7 @@ mod bank;
 pub use bank::{SOUND_BANK_SHAPE, SOUND_BANK_VERSION, SoundBank};
 
 pub mod device;
-pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};
+pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Outlet, Produced};
 mod panorama;
 
 pub(crate) fn asset(path: &str) -> Result<String, AudioError> {

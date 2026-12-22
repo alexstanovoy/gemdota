@@ -60,6 +60,28 @@ fn fade(frames: u64) -> f32 {
     frames.min(u64::from(FADE)) as f32 / FADE as f32
 }
 
+/// An output that cannot read the ring. It keeps the sound it is given, and plays it by a clock of
+/// its own.
+pub trait Outlet {
+    /// How many frames it has played by now. Nothing once it is closed.
+    fn played(&mut self) -> Option<u64>;
+    /// Play these stereo frames from its frame `at` on, in place of all it was given before.
+    fn play(&mut self, at: u64, stereo: &[f32]);
+}
+
+/// A client may move between threads, except on the web, where a page has but one.
+#[cfg(not(target_arch = "wasm32"))]
+type AnyOutlet = dyn Outlet + Send;
+#[cfg(target_arch = "wasm32")]
+type AnyOutlet = dyn Outlet;
+
+/// Reads the ring for an outlet.
+struct Line {
+    outlet: Box<AnyOutlet>,
+    reader: DeviceReader,
+    stereo: Box<[f32]>,
+}
+
 /// Device observations are diagnostics. They never select a sound or variant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeviceMetrics {
@@ -95,6 +117,7 @@ pub struct DeviceSupervisor {
     /// Where sound last turned from a forecast the device had begun to play.
     turn: Range<u64>,
     output: Option<Arc<Ring>>,
+    line: Option<Line>,
     scratch: Box<[[f32; 2]]>,
     /// Runs while a block is being mixed, as the callback of a device may.
     #[cfg(test)]
@@ -119,6 +142,7 @@ impl DeviceSupervisor {
             ring_head: 0,
             turn: 0..0,
             output: None,
+            line: None,
             scratch: vec![[0.; 2]; BLOCK].into_boxed_slice(),
             #[cfg(test)]
             interrupt: None,
@@ -177,9 +201,30 @@ impl DeviceSupervisor {
             risen: 0,
         })
     }
+    /// The outlet runs at the rate of the mixer. It is given sound with every forecast.
+    pub fn attach_outlet(&mut self, outlet: Box<AnyOutlet>) -> Result<(), &'static str> {
+        let reader = self.attach(SAMPLE_RATE, 2)?;
+        self.line = Some(Line {
+            outlet,
+            reader,
+            stereo: vec![0.; self.capacity * 2].into_boxed_slice(),
+        });
+        Ok(())
+    }
     pub fn detach(&mut self) {
+        self.line = None;
         if let Some(output) = self.output.take() {
             output.active.store(false, Release);
+        }
+    }
+    /// Ask an outlet how far it is. A device that reads the ring has left that there.
+    pub fn listen(&mut self) {
+        let Some(line) = &mut self.line else {
+            return;
+        };
+        match line.outlet.played() {
+            Some(frames) => line.reader.reach(frames),
+            None => self.detach(),
         }
     }
     /// Seek, perspective switch, focus recovery or an output gap. Swaps the
@@ -226,6 +271,7 @@ impl DeviceSupervisor {
     /// next replace it, so a device gets this far only when they are late. One that has run dry
     /// waits for the next block, which knows where to go on.
     pub fn forecast(&mut self, media: &mut Media) -> Result<(), PullError> {
+        self.listen();
         let Some(ring) = self.output.as_ref().filter(|r| r.active.load(Acquire)) else {
             return Ok(());
         };
@@ -254,6 +300,11 @@ impl DeviceSupervisor {
             ring.write(at, block);
         }
         self.forecast = Some(mixer);
+        if let Some(line) = &mut self.line {
+            let frames = line.reader.copy(&mut line.stereo);
+            let stereo = &line.stereo[..frames * 2];
+            line.outlet.play(line.reader.cursor, stereo);
+        }
         Ok(())
     }
 
@@ -498,8 +549,8 @@ impl DeviceReader {
     }
 }
 impl DeviceReader {
-    /// For an output that keeps what it is sent: it has played `frames` of the ring by now.
-    pub fn reach(&mut self, frames: u64) {
+    /// All in all, `frames` of the ring have been played by now.
+    fn reach(&mut self, frames: u64) {
         let written = self.ring.written.load(Acquire);
         let dry = frames.saturating_sub(self.cursor.max(written));
         self.ring.starved.fetch_add(dry, Relaxed);
@@ -511,7 +562,7 @@ impl DeviceReader {
     }
 
     /// Copy the stereo frames from there to the end of the ring. Returns how many they are.
-    pub fn copy(&self, interleaved: &mut [f32]) -> usize {
+    fn copy(&self, interleaved: &mut [f32]) -> usize {
         if self.revoked() {
             return 0;
         }

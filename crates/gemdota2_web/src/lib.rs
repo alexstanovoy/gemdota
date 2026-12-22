@@ -811,6 +811,8 @@ impl WebClient {
     }
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
+        // Before anything else, for the frame may take longer than what the page was given lasts.
+        self.presenter.forecast_audio().map_err(|e| e.to_string())?;
         let at = self.stamp(micros)?;
         let waiting_transition = matches!(
             self.presenter.transition_state(),
@@ -842,13 +844,10 @@ impl WebClient {
         Ok(presented)
     }
 
-    /// Mix what a page needs to play on through the next frame, however long that takes.
-    pub fn forecast_audio(&mut self) -> Result<(), String> {
-        self.presenter.forecast_audio().map_err(|e| e.to_string())
-    }
-
-    pub fn attach_audio(&mut self) -> Result<BrowserDevice, String> {
-        BrowserDevice::attach(self.presenter.supervisor_mut()).map_err(str::to_owned)
+    pub fn attach_audio(&mut self, outlet: BrowserOutlet) -> Result<(), String> {
+        let supervisor = self.presenter.supervisor_mut();
+        supervisor.attach_outlet(Box::new(outlet))?;
+        Ok(())
     }
 }
 
@@ -950,7 +949,7 @@ const _: () = assert!(
 #[cfg(target_arch = "wasm32")]
 mod audio;
 #[cfg(target_arch = "wasm32")]
-pub use audio::BrowserDevice;
+pub use audio::BrowserOutlet;
 #[cfg(target_arch = "wasm32")]
 mod log;
 

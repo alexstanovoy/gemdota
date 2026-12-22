@@ -37,5 +37,7 @@ pub use gemdota2_ui::{
 };
 
 pub mod audio {
-    pub use gemdota2_audio::{DeviceReader, DeviceSupervisor, SAMPLE_RATE, device::OutputFault};
+    pub use gemdota2_audio::{
+        DeviceReader, DeviceSupervisor, Outlet, SAMPLE_RATE, device::OutputFault,
+    };
 }

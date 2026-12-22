@@ -1,12 +1,15 @@
 //! A display and a sound card that keep their own time, as real ones do. Frames come late and the
 //! card asks for a period whenever its own clock says so, whatever the client is doing.
-use super::ear::Ear;
+use super::{duel::duel, ear::Ear};
 use dotaoss_proto::HeroId;
-use gemdota2_audio::DeviceReader;
-use gemdota2_engine::api::Gesture;
+use gemdota2_audio::{DeviceReader, Outlet};
+use gemdota2_engine::api::{Gesture, Perspective};
 use gemdota2_testkit::{Expected, expect};
 use gemdota2_ui::Pointer;
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -252,5 +255,105 @@ fn a_window_that_was_hidden_for_a_minute_sounds_again_with_its_first_frame() {
     expect(
         whole(&heard),
         Expected::owner("nothing is made up for that nobody could hear", WHOLE),
+    );
+}
+
+/// A page on the web. It is given sound, and plays it while the frame that comes next is at work.
+#[derive(Clone, Default)]
+struct Page(Arc<Mutex<Given>>);
+
+impl Page {
+    fn given(&self) -> MutexGuard<'_, Given> {
+        self.0.lock().expect("a page")
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Given {
+    /// How long the page has been playing.
+    nanos: u64,
+    at: u64,
+    stereo: Vec<f32>,
+}
+
+impl Outlet for Page {
+    fn played(&mut self) -> Option<u64> {
+        // A browser renders this many frames at once.
+        Some(self.given().nanos * 48 / 1_000_000 / 128 * 128)
+    }
+    fn play(&mut self, at: u64, stereo: &[f32]) {
+        let mut given = self.given();
+        given.at = at;
+        given.stereo = stereo.to_vec();
+    }
+}
+
+/// The recorded duel on a page.
+struct Tab {
+    ear: Ear,
+    page: Page,
+}
+
+impl Tab {
+    fn new() -> Self {
+        let mut ear = Ear::at_menu();
+        ear.open(duel().recording.clone(), Perspective::Spectator);
+        ear.watch(None);
+        ear.seconds(1);
+        let page = Page::default();
+        let attached = ear.client.supervisor_mut();
+        let attached = attached.attach_outlet(Box::new(page.clone()));
+        attached.expect("attach the page");
+        ear.client.take_sounded();
+        Self { ear, page }
+    }
+
+    fn pass(&mut self, nanos: u64) {
+        self.ear.clock.port_mut().nanos += nanos;
+        self.page.given().nanos += nanos;
+    }
+
+    /// Wait for the display, and draw a frame that takes `work` until it gets to its sound. Returns
+    /// what sounds from it on, and how many samples ahead of the page.
+    fn frame(&mut self, work: u64) -> Vec<(String, i64)> {
+        let refresh = SECOND / 60;
+        let passed = self.page.given().nanos;
+        self.pass(passed.next_multiple_of(refresh) - passed);
+        let at = self.ear.now();
+        let client = &mut self.ear.client;
+        client.forecast_audio().expect("go on with what plays");
+        client.advance_frame(at).expect("advance a frame");
+        self.pass(work);
+        let client = &mut self.ear.client;
+        client.sync_scene_state(at).expect("set the scene");
+        client.build_draw_frame(at).expect("draw a frame");
+        let played = client.supervisor_mut().metrics().played.0 as i64;
+        let sounded = client.take_sounded().into_iter();
+        let sounded = sounded.map(|sound| (sound.event, sound.at.0 as i64 - played));
+        sounded.collect()
+    }
+}
+
+#[test]
+fn every_sound_of_a_duel_begins_ahead_of_a_page_whose_frames_are_slow_and_uneven() {
+    let _gpu = super::super::gpu_permit();
+    let mut tab = Tab::new();
+    let (mut sounds, mut late) = (0, Vec::new());
+    for n in 0.. {
+        let usual = [16, 25, 41, 20, 33, 28, 45][n % 7];
+        let work = if n % 40 == 39 { 100 } else { usual };
+        let sounded = tab.frame(work * 1_000_000);
+        sounds += sounded.len();
+        late.extend(sounded.into_iter().filter(|(_, ahead)| *ahead < 0));
+        if tab.page.given().nanos > 45 * SECOND {
+            break;
+        }
+    }
+    expect(
+        (sounds > 60, late),
+        Expected::owner(
+            "no sound loses its beginning to a slow frame",
+            (true, Vec::new()),
+        ),
     );
 }

@@ -3,7 +3,7 @@ use crate::{
     Action, Clip, ClipId, Command, Cursor, Epoch, EventId, Gain, GroupId, Header, Key, Rate,
     Routing, Start, Time, VoiceId,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Mutex};
 
 fn setup() -> (DeviceSupervisor, Media, Command) {
     let mut media = Media::new(256);
@@ -438,4 +438,68 @@ fn sound_fades_out_when_a_new_mixer_takes_over() {
         assert!(step(&heard) < 0.01, "a step of {}", step(&heard));
         assert_eq!(heard[500 + FADE as usize..], [0.; 760]);
     }
+}
+
+/// A page that has played as much as a test says, and keeps what it was given last.
+#[derive(Clone, Default)]
+struct Page(Arc<Mutex<Given>>);
+
+#[derive(Default)]
+struct Given {
+    played: Option<u64>,
+    at: u64,
+    stereo: Vec<f32>,
+}
+
+impl Page {
+    /// It has played this much by now. Nothing means it is closed.
+    fn reach(&self, played: Option<u64>) {
+        self.0.lock().unwrap().played = played;
+    }
+}
+
+impl Outlet for Page {
+    fn played(&mut self) -> Option<u64> {
+        self.0.lock().unwrap().played
+    }
+    fn play(&mut self, at: u64, stereo: &[f32]) {
+        let mut given = self.0.lock().unwrap();
+        given.at = at;
+        given.stereo = stereo.to_vec();
+    }
+}
+
+#[test]
+fn an_outlet_is_given_what_follows_from_the_very_frame_it_has_reached() {
+    let (mut device, mut media, start) = long_loop();
+    let page = Page::default();
+    page.reach(Some(0));
+    device.attach_outlet(Box::new(page.clone())).unwrap();
+    device
+        .produce_streaming(&mut media, &[start], Sample(300))
+        .unwrap();
+    for played in [0, 128, 700] {
+        page.reach(Some(played));
+        device.forecast(&mut media).unwrap();
+        let given = page.0.lock().unwrap();
+        assert_eq!((given.at, given.stereo.len()), (played, 2 * 1024));
+        let left = given.stereo.chunks(2).map(|frame| frame[0]);
+        let whole = 1024 - FADE as usize;
+        let left: Vec<f32> = left.take(whole).collect();
+        assert_eq!(left, of_loop(played as usize, whole));
+    }
+}
+
+#[test]
+fn an_outlet_that_was_closed_is_let_go() {
+    let (mut device, mut media, _) = long_loop();
+    let page = Page::default();
+    page.reach(Some(0));
+    device.attach_outlet(Box::new(page.clone())).unwrap();
+    assert!(device.metrics().active);
+    page.reach(None);
+    device.forecast(&mut media).unwrap();
+    assert!(!device.metrics().active);
+    assert!(page.0.lock().unwrap().stereo.is_empty());
+    assert_eq!(Arc::strong_count(&page.0), 1);
 }

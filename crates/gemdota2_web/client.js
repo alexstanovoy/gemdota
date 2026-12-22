@@ -613,21 +613,7 @@ export function bindWebClient({
         audioInitPromise = import("./audio/device.js")
             .then(({ audioDevice }) => {
                 if (closed) return;
-                const connect = () => {
-                    const device = client.attach_audio();
-                    return {
-                        reach(frames) {
-                            device.reach(frames);
-                            client.forecast_audio();
-                        },
-                        render: samples => device.render(samples),
-                        close() {
-                            device.close();
-                            device.free();
-                        },
-                    };
-                };
-                audio = audioDevice(connect, status => {
+                audio = audioDevice(outlet => client.attach_audio(outlet), status => {
                     if (status.type === "failure") reportAudioFailure(status.error);
                 });
                 audio.enable();
@@ -865,11 +851,9 @@ export function bindWebClient({
             flush();
             // Advance WebClient host clock first so pack_work_dirty() observes expired backoff
             // retries; run pumpNeeded in finally so a throwing present() never stalls loads.
-            audio?.begin();
             try {
                 return client.present(stamp(timeStampMs));
             } finally {
-                audio?.send();
                 if (activePackLoader) activePackLoader.pumpNeeded(false);
             }
         },

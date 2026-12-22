@@ -3,16 +3,12 @@
 
 // The rate of the mixer. The browser converts it for the hardware.
 const RATE = 48000;
-// As many as the ring of the mixer holds.
-const FRAMES = 8192;
 
-// `connect` attaches the mixer and returns its output. `reach(frames)` tells it what has been
-// played since and has it mix enough to go on, `render(samples)` copies what is to follow, and
-// `close()` lets it go.
+// `connect(outlet)` attaches the mixer. Right before it goes on, the mixer asks `outlet.played()`
+// how many frames have been played, and right after that it hands `outlet.play(at, stereo)` all that
+// is to follow from the frame `at` on.
 export function audioDevice(connect, status = () => {}) {
-    let context, node, loading, source = null, generation = 0, closed = false;
-    // Frames of the context: when the source was attached, and as of the frame being drawn.
-    let origin = 0, reached = 0;
+    let context, node, loading, connected = false, generation = 0, closed = false;
     const spare = [];
     const events = new AbortController();
     const listen = (target, name, callback) =>
@@ -21,31 +17,30 @@ export function audioDevice(connect, status = () => {}) {
 
     function flush() {
         ++generation;
-        source?.close();
-        source = null;
+        connected = false;
         node?.port.postMessage({type: "flush", generation});
     }
     function bind() {
-        if (closed || source || !node || context.state !== "running" || document.hidden) return;
-        ++generation;
-        source = connect();
-        origin = reached = now();
+        if (closed || connected || !node || context.state !== "running" || document.hidden) return;
+        const own = ++generation, origin = now();
+        connect({
+            // Nothing once this sound was cut, which lets the mixer go.
+            played: () => own === generation ? now() - origin : undefined,
+            // A failure of the sound never costs the page the frame that is at work. It waits until
+            // that is over.
+            play(at, stereo) {
+                try {
+                    send(origin + at, stereo);
+                } catch (error) { queueMicrotask(() => failed(error)); }
+            },
+        });
+        connected = true;
     }
-    // A failure of the sound never costs the page the frame it belongs to.
-    function begin() {
-        if (!source) return;
-        try {
-            reached = now();
-            source.reach(reached - origin);
-            send();
-        } catch (error) { failed(error); }
-    }
-    function send() {
-        if (!source) return;
-        const samples = spare.pop() ?? new Float32Array(FRAMES * 2);
-        const frames = source.render(samples);
-        if (frames === 0) { spare.push(samples); return; }
-        node.port.postMessage({generation, frame: reached, frames, samples}, [samples.buffer]);
+    function send(frame, stereo) {
+        const samples = spare.pop() ?? new Float32Array(stereo.length);
+        samples.set(stereo);
+        const frames = stereo.length / 2;
+        node.port.postMessage({generation, frame, frames, samples}, [samples.buffer]);
     }
     function failed(error) {
         if (closed) return;
@@ -81,16 +76,16 @@ export function audioDevice(connect, status = () => {}) {
         node.connect(context.destination);
     }
     async function enable() {
-        if (closed || source) return;
+        if (closed || connected) return;
         try {
             if (!context || context.state === "closed") {
                 context = new AudioContext({latencyHint: "interactive", sampleRate: RATE});
-                if (!context.audioWorklet) throw new Error("AudioWorklet requires a secure context");
                 listen(context, "statechange", () => {
                     if (context.state !== "running") flush();
                     else void enable();
                 });
             }
+            if (!context.audioWorklet) throw new Error("AudioWorklet requires a secure context");
             if (context.state !== "running") await context.resume();
             if (context.state !== "running" || closed) return;
             if (!node) {
@@ -109,10 +104,6 @@ export function audioDevice(connect, status = () => {}) {
     });
     return {
         enable: () => void enable(),
-        // A frame begins. However long it takes, what is playing goes on.
-        begin,
-        // The frame has been drawn, and what it brought is mixed.
-        send,
         metrics: () => node?.port.postMessage({type: "metrics"}),
         async close() {
             if (closed) return;

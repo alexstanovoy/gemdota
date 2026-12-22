@@ -178,6 +178,9 @@ ambient placement, streak windows and score policy remain client evidence work.
   a frame may come that late unheard. If a device has begun to play a forecast that did not
   come true, sound turns from it over 5 ms. It fades as long where a forecast ends. After
   that the voices are moved to where the device is in one step, however far that is.
+- `DeviceSupervisor::attach_outlet` is for an output that cannot read the ring. The mixer asks
+  the `Outlet` how far it has played in `listen` and before every forecast, and gives it all
+  that is to follow after every forecast. It is let go once it answers with nothing.
 - The client counts from what the device has played. The wall clock only bridges the time
   between its periods, and what it gains on the device is taken back once a second.
 - `Media::with_budgets` bounds decoded PCM and encoded payload. Transport, decoder
@@ -191,13 +194,12 @@ ambient placement, streak windows and score policy remain client evidence work.
   `recover` outside the callback and prime the new generation. CPAL negotiated
   stereo at 48 kHz and reopened with a process-local ALSA null configuration.
 - Serve `gemdota2_web/audio/device.js` and `worklet.js` together over HTTPS or localhost.
-  Call `audioDevice(connect,onStatus)` on the page, where `connect` returns the output of
-  `BrowserDevice::attach(&mut supervisor)`. The page mixes on its own thread. `begin()`
-  before a frame and `send()` after it each post all that is to be played from the current
-  frame of the AudioContext on, and the worklet plays the newest. It asks for nothing, so
-  nothing can fall behind. The context runs at 48 kHz and the browser converts that for the
-  hardware. Each message transfers 64 KiB, which goes back for the next one. See
-  `examples/browser_probe.rs`.
+  Call `audioDevice(connect,onStatus)` on the page, where `connect(outlet)` passes the
+  `BrowserOutlet` to `attach_outlet`. The page mixes on its own thread, and posts what it is
+  given under the frame of the AudioContext it begins at. The worklet plays the newest
+  message. It asks for nothing, so nothing can fall behind. The context runs at 48 kHz and
+  the browser converts that for the hardware. Each message transfers 64 KiB, which goes back
+  for the next one. See `examples/browser_probe.rs`.
 
 ## Verification
 

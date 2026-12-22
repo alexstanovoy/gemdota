@@ -1,7 +1,7 @@
 //! A browser host for the isolated worklet acceptance probe.
 #![cfg(target_arch = "wasm32")]
 use gemdota2_audio::*;
-use gemdota2_web::BrowserDevice;
+use gemdota2_web::BrowserOutlet;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
@@ -74,8 +74,9 @@ pub fn start_probe(
 }
 #[wasm_bindgen]
 impl Probe {
-    pub fn attach(&mut self) -> Result<BrowserDevice, JsError> {
-        BrowserDevice::attach(&mut self.supervisor).map_err(JsError::new)
+    pub fn attach(&mut self, outlet: BrowserOutlet) -> Result<(), JsError> {
+        let attached = self.supervisor.attach_outlet(Box::new(outlet));
+        attached.map_err(JsError::new)
     }
     /// Go on with what plays, as the client does before a frame.
     pub fn forecast(&mut self) -> Result<(), JsError> {
@@ -91,6 +92,7 @@ impl Probe {
             master: 1000 - self.frames % 2,
             ..AudioGains::UNITY
         });
+        self.supervisor.listen();
         let until = Sample(self.supervisor.metrics().played.0 + LEAD).max(self.engine.sample());
         self.engine
             .advance(until, &self.media)
