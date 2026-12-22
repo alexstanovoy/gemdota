@@ -1,0 +1,811 @@
+//! What a player hears, from the fact or the press that raises a sound to the samples a device
+//! plays. One duel on the real server is heard live from its own seat, and again from its
+//! recording by either side and by a spectator. What only the person at the client does is
+//! played in the menu and in a local demo.
+mod duel;
+mod ear;
+mod places;
+mod screen;
+
+use dotaoss_proto::{AbilitySlot, Cheat, EntityId, EventKind, HeroId, Target};
+use duel::{DIRE, DRAFT, Listening, RADIANT, beside, chapter, duel, live, watching};
+use ear::{Ear, names, times};
+use gemdota2_audio::{AudioGains, SAMPLE_RATE, Source};
+use gemdota2_client::audio::Sounded;
+use gemdota2_engine::api::{Action, Gesture, Perspective};
+use gemdota2_present::capture::SoundSnapshot;
+use gemdota2_testkit::{
+    Expected,
+    capture::{CameraTarget, CaptureBackend, CapturePerspective, FrameSpec, web::WebHarness},
+    expect,
+};
+use screen::Screen;
+
+/// Sixty decibels below full scale. A quieter stretch counts as silence.
+const AUDIBLE: f32 = 1e-3;
+/// The roles the engine tells cues apart by.
+const SPEECH: u16 = 13;
+const INTERFACE: u16 = 17;
+
+/// What the announcer said, without the pack it is from and which take it is.
+fn calls(heard: &[(u32, Sounded)]) -> Vec<&str> {
+    let said = names(heard).into_iter();
+    said.filter_map(|name| {
+        let (_, line) = name.strip_prefix("announcer_")?.split_once("announcer_")?;
+        let take = line.rsplit_once('_');
+        let numbered = take.filter(|(_, number)| number.parse::<u8>().is_ok());
+        Some(numbered.map_or(line, |(line, _)| line))
+    })
+    .collect()
+}
+
+#[test]
+fn a_draft_opens_with_its_music_and_the_announcer_and_every_pick_is_heard() {
+    let draft = live().during(DRAFT);
+    let heard = |event| times(&draft, event);
+    expect(
+        [
+            heard("valve_dota_001.music.ui_hero_select"),
+            heard("Stinger.MatchReady"),
+            heard("ui.pick_play"),
+        ],
+        Expected::contract(
+            "one track, one call to the draft, two heroes taken",
+            [1, 1, 2],
+        ),
+    );
+    let voiced = |line: &str| {
+        let names = names(&draft);
+        names.iter().filter(|name| name.starts_with(line)).count()
+    };
+    expect(
+        [voiced("nevermore_nev_spawn_"), voiced("lina_lina_spawn_")],
+        Expected::contract("each hero taken says a word of its own", [1, 1]),
+    );
+    expect(
+        calls(&draft),
+        Expected::contract(
+            "the announcer names the mode and calls for a choice",
+            vec!["type_all_pick", "now_select"],
+        ),
+    );
+}
+
+#[test]
+fn the_match_begins_with_a_prelude_and_both_ancients_sound_the_horn_at_zero() {
+    let listening = watching(Perspective::Spectator);
+    let horn = chapter("horn").start;
+    let started = |event: &str| -> Vec<bool> {
+        let named = listening.heard.iter().filter(|(_, s)| s.event == event);
+        named.map(|(tick, _)| *tick >= horn).collect()
+    };
+    expect(
+        [
+            started("valve_dota_001.music.countdown"),
+            started("GameStart.RadiantAncient"),
+            started("GameStart.DireAncient"),
+        ],
+        Expected::contract(
+            "the prelude before the horn, and one horn for each side after it",
+            [vec![false], vec![true], vec![true]],
+        ),
+    );
+}
+
+#[test]
+fn a_device_that_reads_ahead_in_its_own_periods_never_runs_dry() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::at_menu();
+    // Sound servers fill a buffer of several periods at once and then ask for one at a time. The
+    // display runs on its own clock.
+    const PERIOD: usize = 1200;
+    let mut period = vec![0_f32; PERIOD * 2];
+    for _ in 0..4 {
+        ear.device.fill(&mut period);
+    }
+    let (mut drawn, mut read) = (0_u64, 0_u64);
+    let mut opening = 0;
+    let mut loudest = 0_f32;
+    for frame in 1..=600_u64 {
+        ear.clock.port_mut().nanos += 1_000_000_000 / 144;
+        let at = ear.now();
+        ear.client.prepare_frame(at).expect("prepare a frame");
+        drawn += 1;
+        while read * PERIOD as u64 * 144 < drawn * u64::from(SAMPLE_RATE) {
+            ear.device.fill(&mut period);
+            read += 1;
+            loudest = period.iter().fold(loudest, |peak, v| peak.max(v.abs()));
+        }
+        if frame == 60 {
+            opening = ear.client.supervisor_mut().metrics().starved;
+            loudest = 0.;
+        }
+    }
+    let starved = ear.client.supervisor_mut().metrics().starved;
+    expect(
+        (starved - opening, loudest > AUDIBLE),
+        Expected::owner(
+            "the menu music plays without a gap once the device has started",
+            (0, true),
+        ),
+    );
+}
+
+/// What `act` makes the interface say within the next third of a second.
+fn answer(ear: &mut Ear, act: impl FnOnce(&mut Ear)) -> Vec<String> {
+    ear.forget();
+    act(ear);
+    ear.frames(10);
+    let cues = ear
+        .heard
+        .iter()
+        .filter(|(_, sound)| sound.key.role == INTERFACE);
+    cues.map(|(_, sound)| sound.event.clone()).collect()
+}
+
+#[test]
+fn the_menu_plays_its_theme_and_answers_the_pointer() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::at_menu();
+    // The stock track itself opens near silence.
+    ear.seconds(12);
+    expect(
+        (names(&ear.heard), ear.peak > AUDIBLE),
+        Expected::contract(
+            "the theme of the menu starts once and is heard",
+            (vec!["valve_dota_001.music.ui_main"], true),
+        ),
+    );
+    let tab = ear.panel(&["TopBarLearn"]);
+    let pointed = answer(&mut ear, |ear| ear.pointer(Gesture::Move, tab));
+    let clicked = answer(&mut ear, |ear| ear.click(&["TopBarLearn"]));
+    expect(
+        [pointed, clicked],
+        Expected::contract(
+            "a tab answers the pointer, the click, and turns to its page",
+            [
+                vec!["General.Buttonrollover".to_owned()],
+                [
+                    "General.ButtonClick",
+                    "General.ButtonClickRelease",
+                    "ui_topmenu_select",
+                    "ui_topmenu_swt",
+                ]
+                .map(str::to_owned)
+                .into(),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn the_menu_after_a_match_asks_for_no_sound_of_the_match() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::at_menu();
+    ear.frames(10);
+    let before = ear.wants();
+    let at = ear.now();
+    let launched = ear.client.launch_demo(at, HeroId::SHADOW_FIEND);
+    launched.expect("launch the demo");
+    ear.frames(10);
+    let during = ear.wants();
+    let at = ear.now();
+    ear.client.leave_to_dashboard(at);
+    ear.frames(10);
+    expect(
+        (
+            before.is_empty(),
+            during.is_superset(&before),
+            during.len() > before.len() + 5,
+            ear.wants() == before,
+        ),
+        Expected::contract(
+            "a match asks for sounds of its own besides those of the menu, and only while it lasts",
+            (false, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn every_press_in_a_match_is_answered_by_its_stock_cue() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    let raze = |ear: &mut Ear| drop(ear.give(Action::Cast(AbilitySlot(0), Target::None)));
+    let shop = |ear: &mut Ear| ear.click(&["quickbuy", "ShopButton"]);
+    let mut heard = vec![
+        ("open the shop", answer(&mut ear, shop)),
+        ("close the shop", answer(&mut ear, shop)),
+        (
+            "begin to type",
+            answer(&mut ear, |ear| drop(ear.press("Enter"))),
+        ),
+        (
+            "stop typing",
+            answer(&mut ear, |ear| drop(ear.press("Escape"))),
+        ),
+        ("cast what is not learned", answer(&mut ear, raze)),
+    ];
+    ear.cheat(Cheat::Levels { count: 3 });
+    let learn = |ear: &mut Ear| ear.order(Action::Learn(AbilitySlot(0)));
+    heard.push(("learn", answer(&mut ear, learn)));
+    heard.push(("cast", answer(&mut ear, raze)));
+    heard.push(("cast again at once", answer(&mut ear, raze)));
+    ear.cheat(Cheat::Refresh);
+    ear.cheat(Cheat::SetPools {
+        health: 100,
+        mana: 0,
+    });
+    heard.push(("cast without mana", answer(&mut ear, raze)));
+    let heard: Vec<(&str, Vec<&str>)> = heard
+        .iter()
+        .map(|(press, cues)| (*press, cues.iter().map(String::as_str).collect()))
+        .collect();
+    let button = ["General.ButtonClick", "General.ButtonClickRelease"];
+    expect(
+        heard,
+        Expected::contract(
+            "one stock cue for each press, and none for a cast that is under way",
+            vec![
+                ("open the shop", [&button[..], &["Shop.PanelUp"]].concat()),
+                (
+                    "close the shop",
+                    [&button[..], &["Shop.PanelDown"]].concat(),
+                ),
+                ("begin to type", vec!["ui.chat_open"]),
+                ("stop typing", vec!["ui.chat_close"]),
+                (
+                    "cast what is not learned",
+                    vec!["General.CastFail_AbilityNotLearned"],
+                ),
+                ("learn", vec!["General.AbilityLearned"]),
+                ("cast", vec![]),
+                (
+                    "cast again at once",
+                    vec!["General.CastFail_AbilityInCooldown"],
+                ),
+                ("cast without mana", vec!["General.CastFail_NoMana"]),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_hero_ordered_about_without_pause_answers_only_as_often_as_stock_lets_it() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    ear.seconds(12);
+    ear.forget();
+    let home = ear.hero();
+    for order in 0..60 {
+        let step = if order % 2 == 0 { 300 } else { -300 };
+        ear.order(Action::Move(beside(&home, step, 0)));
+        ear.frames(15);
+    }
+    let lines: Vec<u64> = ear
+        .heard
+        .iter()
+        .filter(|(_, sound)| sound.key.role == SPEECH)
+        .map(|(_, sound)| sound.at.0)
+        .collect();
+    let shortest = lines.windows(2).map(|pair| pair[1] - pair[0]).min();
+    // Each answer is followed by a second of silence and a pause of three more.
+    let pause = 4 * u64::from(SAMPLE_RATE);
+    expect(
+        (
+            (4..=8).contains(&lines.len()),
+            shortest.is_some_and(|gap| gap > pause),
+        ),
+        Expected::owner(
+            "sixty orders in thirty seconds get a handful of answers, never closer than stock lets them come",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn a_hero_moves_its_lips_in_the_world_and_on_its_portrait_only_while_it_speaks() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    ear.seconds(12);
+    ear.forget();
+    let home = ear.hero();
+    ear.order(Action::Move(beside(&home, 300, 0)));
+    let mut moved = Vec::new();
+    for _ in 0..150 {
+        ear.frame();
+        moved.push(ear.lips);
+    }
+    let spoken = ear
+        .heard
+        .iter()
+        .filter(|(_, sound)| sound.key.role == SPEECH);
+    expect(
+        (
+            spoken.count(),
+            moved.iter().all(|[world, portrait]| world == portrait),
+            moved.iter().filter(|[world, _]| *world).count() > 15,
+            moved[90..].contains(&[true; 2]),
+        ),
+        Expected::owner(
+            "one line moves both faces alike for as long as it lasts, and they rest after it",
+            (1, true, true, false),
+        ),
+    );
+}
+
+#[test]
+fn each_volume_slider_silences_its_own_sounds_and_no_others() {
+    let _gpu = super::gpu_permit();
+    let only = |game, music, voice| AudioGains {
+        game,
+        music,
+        voice,
+        ..AudioGains::UNITY
+    };
+    let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+    ear.cheat(Cheat::Levels { count: 1 });
+    ear.order(Action::Learn(AbilitySlot(0)));
+    // The greeting, the levels and the start of the score.
+    ear.seconds(30);
+    let home = ear.hero();
+    let mut loud = |gains: AudioGains, act: &dyn Fn(&mut Ear)| {
+        ear.client.set_audio_gains(gains);
+        ear.seconds(8);
+        ear.forget();
+        act(&mut ear);
+        ear.seconds(2);
+        ear.peak
+    };
+    let walk = |ear: &mut Ear| ear.order(Action::Move(beside(&home, 300, 0)));
+    let raze = |ear: &mut Ear| ear.order(Action::Cast(AbilitySlot(0), Target::None));
+    let wait = |_: &mut Ear| {};
+    let voice = [loud(only(0, 0, 1000), &wait), loud(only(0, 0, 1000), &walk)];
+    let game = [loud(only(1000, 0, 0), &wait), loud(only(1000, 0, 0), &raze)];
+    let music = loud(only(0, 1000, 0), &wait);
+    let none = loud(only(0, 0, 0), &raze);
+    expect(
+        (
+            voice[0] < AUDIBLE && voice[1] > AUDIBLE,
+            game[1] > 4. * game[0],
+            music > AUDIBLE,
+            none < AUDIBLE,
+        ),
+        Expected::owner(
+            "an order is heard on the voice slider, a spell on the game slider, the score on its own, and nothing with all three down",
+            (true, true, true, true),
+        ),
+    );
+}
+
+/// Every way the duel was heard, all of them listened to at once.
+fn listeners() -> [(&'static str, &'static Listening); 4] {
+    std::thread::scope(|scope| {
+        let sides = [RADIANT, DIRE, Perspective::Spectator];
+        let recorded = sides.map(|side| scope.spawn(move || watching(side)));
+        let played = live();
+        let [radiant, dire, spectator] = recorded.map(|side| side.join().expect("a listener"));
+        [
+            ("the Radiant player", played),
+            ("the Radiant side", radiant),
+            ("the Dire side", dire),
+            ("a spectator", spectator),
+        ]
+    })
+}
+
+#[test]
+fn every_chapter_of_the_duel_is_audible_and_no_sound_is_lost() {
+    for (who, listening) in listeners() {
+        let quiet: Vec<&str> = listening
+            .loudest
+            .iter()
+            .filter(|(_, peak)| **peak < 10. * AUDIBLE)
+            .map(|(chapter, _)| *chapter)
+            .collect();
+        expect(
+            (who, quiet, listening.lost(), listening.errors),
+            Expected::owner(
+                "a device hears every chapter, and no sound comes late, is pushed out or does not decode",
+                (who, Vec::new(), Vec::new(), 0),
+            ),
+        );
+    }
+}
+
+#[test]
+fn what_the_enemy_does_in_the_fog_is_heard_by_the_enemy_and_the_spectator_alone() {
+    let casts = |listening: &Listening| {
+        let fog = listening.during("fog");
+        let cast = ["Hero_Lina.DragonSlave", "Ability.LightStrikeArray"];
+        cast.map(|event| times(&fog, event))
+    };
+    expect(
+        listeners().map(|(_, listening)| casts(listening)),
+        Expected::owner(
+            "two spells a map away from every Radiant eye are heard by neither the player nor a recording of that side",
+            [[0; 2], [0; 2], [1; 2], [1; 2]],
+        ),
+    );
+}
+
+#[test]
+fn a_player_hears_nothing_follow_a_unit_it_has_not_just_seen() {
+    let shown = duel::shown();
+    let unseen: Vec<(u32, &str)> = live()
+        .heard
+        .iter()
+        .filter_map(|(tick, sound)| {
+            let Source::Follow(of) = sound.start.source else {
+                return None;
+            };
+            // A fallen hero says its last words from where it was seen to fall.
+            let mut lately = shown.range(tick.saturating_sub(30)..=tick + 2);
+            let seen = lately.any(|(_, units)| units.contains(&of.subject.name));
+            (!seen).then_some((*tick, sound.event.as_str()))
+        })
+        .collect();
+    expect(
+        unseen,
+        Expected::owner(
+            "every sound that comes from a unit comes from one in the player's own view",
+            Vec::new(),
+        ),
+    );
+}
+
+#[test]
+fn a_recording_sounds_as_the_match_did_to_the_same_side() {
+    // Which of three creeps swinging at once stays silent depends on the camera.
+    let tick = |sound: &Sounded| sound.key.occurrence << 1 >> 33;
+    // Whoever plays also hears their purse and their hero's answers. The world is the same.
+    let world = |listening: &Listening| {
+        let cues = listening.heard.iter().map(|(_, sound)| sound);
+        let placed = cues.filter(|sound| !matches!(sound.start.source, Source::Listener));
+        let mut heard: Vec<(u16, u64, String)> = placed
+            .filter(|sound| sound.key.role < SPEECH)
+            .map(|sound| (sound.key.role, tick(sound), sound.event.clone()))
+            .collect();
+        heard.sort_unstable();
+        heard
+    };
+    let (played, recorded) = (world(live()), world(watching(RADIANT)));
+    expect(
+        played.len() > 50,
+        Expected::self_check("the duel gives the comparison something to compare", true),
+    );
+    expect(
+        recorded,
+        Expected::owner(
+            "the same ticks raise the same sounds in the match and in its recording",
+            played,
+        ),
+    );
+}
+
+#[test]
+fn both_hosts_play_the_same_samples_of_the_duel() {
+    let native = super::deterministic_capture::native_harness();
+    let pack = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let spec = FrameSpec {
+        id: "duel_heard".to_owned(),
+        scene: Default::default(),
+        replay_path: None,
+        replay_bytes: Some(duel().recording.clone()),
+        pack_dir: pack.clone(),
+        tick: chapter("creeps").start,
+        play_from_tick: Some(chapter("meeting").start),
+        fraction_q16: 0,
+        perspective: CapturePerspective::Radiant,
+        viewport: [640, 360],
+        camera: CameraTarget::FocusSeat(0),
+        zoom_steps: 0,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: Default::default(),
+    };
+    let specs = [spec];
+    let (_gpu, _web) = super::gpu_and_web_permit();
+    let web = WebHarness::discover().expect("Chromium WebGPU harness");
+    let sound = |captures: Vec<gemdota2_testkit::capture::FrameCapture>| -> SoundSnapshot {
+        let capture = captures.into_iter().next();
+        capture.expect("one capture").sound
+    };
+    let (native, web) = std::thread::scope(|scope| {
+        let web = scope.spawn(|| web.capture_batch(&specs).expect("browser capture"));
+        let native = native.capture_batch(&specs).expect("native capture");
+        (sound(native), sound(web.join().expect("browser thread")))
+    });
+    expect(
+        (native.started.len() > 30, native.peak_millionths > 50_000),
+        Expected::self_check("the fight is loud and full of sounds", (true, true)),
+    );
+    expect(
+        web,
+        Expected::owner(
+            "the browser starts the same sounds on the same samples and plays the same signal",
+            native,
+        ),
+    );
+}
+
+/// How often the Radiant were told of something, and the ticks they were told it on.
+fn told(fact: impl Fn(&EventKind) -> bool) -> Vec<u32> {
+    let facts = duel().told.iter().filter(|(_, event)| fact(event));
+    facts.map(|(tick, _)| *tick).collect()
+}
+
+fn launches(by: EntityId) -> Vec<u32> {
+    told(|event| matches!(event, EventKind::AttackLaunched { attacker, .. } if *attacker == by))
+}
+
+fn hits(by: EntityId) -> usize {
+    let hit = |event: &EventKind| matches!(event, EventKind::Damaged { source: Some(source), inflictor: None, .. } if *source == by);
+    told(hit).len()
+}
+
+#[test]
+fn every_blow_is_heard_once_when_it_is_let_go_and_once_when_it_lands() {
+    let (duel, heard) = (duel(), live());
+    let (fiend, lina) = (launches(duel.fiend).len(), launches(duel.lina).len());
+    expect(
+        fiend > 5 && lina > 2,
+        Expected::self_check("both heroes attacked", true),
+    );
+    expect(
+        [
+            heard.times("Hero_Nevermore.Attack"),
+            heard.times("Hero_Nevermore.ProjectileImpact"),
+            heard.times("Hero_Lina.attack"),
+            heard.times("Hero_Lina.ProjectileImpact"),
+        ],
+        Expected::contract(
+            "one launch for each launch told, one impact for each hit told",
+            [fiend, hits(duel.fiend), lina, hits(duel.lina)],
+        ),
+    );
+}
+
+#[test]
+fn a_blow_is_heard_on_the_frame_that_shows_it() {
+    let heard = live().heard.iter();
+    let launched = launches(duel().fiend);
+    let apart: Vec<i64> = heard
+        .filter(|(_, sound)| sound.event == "Hero_Nevermore.Attack")
+        .zip(&launched)
+        .map(|((shown, _), told)| i64::from(*shown) - i64::from(*told))
+        .collect();
+    expect(
+        apart.iter().all(|apart| (-1..=1).contains(apart)) && !apart.is_empty(),
+        Expected::owner(
+            "sound and picture of one blow are at most a tick apart",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn purchases_levels_and_gold_are_heard_by_their_own_player_alone() {
+    let purse = |listening: &Listening| {
+        let cue = ["General.Buy", "General.LevelUp", "General.Coins"];
+        cue.map(|event| listening.times(event))
+    };
+    let fiend = duel().fiend;
+    let paid = told(|event| {
+        matches!(event, EventKind::Died { killer, bounty_gross: Some(gold), .. }
+            if *killer == Some(fiend) && *gold > 0)
+    })
+    .len();
+    expect(
+        paid >= 3,
+        Expected::self_check("a hero, a creep and a tower paid the player", true),
+    );
+    expect(
+        listeners().map(|(_, listening)| purse(listening)),
+        Expected::owner(
+            "two purchases, nine levels at once and every bounty ring for whoever got them",
+            [[2, 1, paid], [0; 3], [0; 3], [0; 3]],
+        ),
+    );
+}
+
+#[test]
+fn the_announcer_tells_each_side_its_own_news_until_the_result() {
+    let match_calls = |listening: &'static Listening| {
+        let played = listening.heard.iter().filter(|(tick, _)| *tick > 0);
+        let played: Vec<_> = played.cloned().collect();
+        calls(&played)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let news = |tower: &[&str]| {
+        let opening = ["battle_prepare", "battle_begin", "1stblood"];
+        let all = opening.iter().chain(tower).chain(&["victory_rad"]);
+        all.map(|call| (*call).to_owned()).collect::<Vec<_>>()
+    };
+    expect(
+        listeners().map(|(who, listening)| (who, match_calls(listening))),
+        Expected::contract(
+            "the attacked side is warned of the attack, everyone is told of the fall and of the result",
+            [
+                ("the Radiant player", news(&["twr_fall_enm_mid"])),
+                ("the Radiant side", news(&["twr_fall_enm_mid"])),
+                (
+                    "the Dire side",
+                    news(&["twr_attack_yr_mid", "twr_fall_yr_mid"]),
+                ),
+                (
+                    "a spectator",
+                    news(&["twr_attack_dire_mid", "twr_fall_dire_mid"]),
+                ),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_fall_is_heard_with_last_words_a_boast_and_first_blood_by_all_who_saw_it() {
+    let fall = |listening: &Listening| {
+        let heard = listening.during("first blood");
+        let names = names(&heard);
+        let said = |line: &str| names.iter().filter(|name| name.starts_with(line)).count();
+        [
+            said("Hero_Lina.Death"),
+            said("lina_lina_death_"),
+            said("nevermore_nev_firstblood_"),
+            said("announcer_killing_spree_announcer_1stblood_"),
+        ]
+    };
+    expect(
+        listeners().map(|(_, listening)| fall(listening)),
+        Expected::contract("each of the four once for every listener", [[1; 4]; 4]),
+    );
+}
+
+#[test]
+fn the_player_hears_their_own_fall_in_the_score_and_a_word_on_their_return() {
+    let revenge = |listening: &Listening| {
+        let heard = listening.during("revenge");
+        let names = names(&heard);
+        let said = |line: &str| names.iter().filter(|name| name.starts_with(line)).count();
+        [
+            said("Hero_Nevermore.Death"),
+            said("nevermore_nev_death_"),
+            said("nevermore_nev_respawn_"),
+            said("valve_dota_001.music.killed"),
+        ]
+    };
+    expect(
+        listeners().map(|(_, listening)| revenge(listening)),
+        Expected::contract(
+            "everyone hears the fall and the return, and only the player the music of it",
+            [[1; 4], [1, 1, 1, 0], [1, 1, 0, 0], [1, 1, 1, 0]],
+        ),
+    );
+}
+
+#[test]
+fn a_tower_falls_with_its_own_sound_and_only_a_hero_rings_the_feed() {
+    let rung = |listening: &Listening| {
+        let chimes = ["notification.teammate.kill", "notification.teammate.death"];
+        let chimes = chimes.map(|event| listening.times(event));
+        let tower = [
+            "Building_DireTower.Destruction",
+            "Building_DireTower.Destruction.Distant",
+        ];
+        let [near, far] = tower.map(|event| listening.times(event));
+        [chimes[0] + chimes[1], near, far]
+    };
+    expect(
+        listeners().map(|(_, listening)| rung(listening)),
+        Expected::contract(
+            "two heroes, one tower and one Ancient fell, and the feed rings for the heroes",
+            [[2, 1, 1]; 4],
+        ),
+    );
+}
+
+#[test]
+fn every_hero_in_view_greets_the_world_once_live_in_a_recording_and_in_a_demo() {
+    let greetings = |names: &[&str]| {
+        let greeted = ["nevermore_nev_spawn_", "lina_lina_spawn_"];
+        greeted.map(|line| names.iter().filter(|name| name.starts_with(line)).count())
+    };
+    // In the draft the same lines tell of the picks.
+    let in_match = |listening: &'static Listening| {
+        let heard = listening.heard.iter().filter(|(tick, _)| *tick > 0);
+        let names: Vec<&str> = heard.map(|(_, sound)| sound.event.as_str()).collect();
+        greetings(&names)
+    };
+    expect(
+        listeners().map(|(_, listening)| in_match(listening)),
+        Expected::contract(
+            "each side its own hero, and a spectator both",
+            [[1, 0], [1, 0], [0, 1], [1, 1]],
+        ),
+    );
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::at_menu();
+    let at = ear.now();
+    let launched = ear.client.launch_demo(at, HeroId::SHADOW_FIEND);
+    launched.expect("launch the demo");
+    ear.seconds(10);
+    expect(
+        greetings(&names(&ear.heard)),
+        Expected::contract("the hero of a demo as well", [1, 0]),
+    );
+}
+
+#[test]
+fn the_map_sounds_of_night_until_the_horn_and_after_dusk_and_of_day_between() {
+    let beds = |chapter: &str| {
+        let heard = live().during(chapter);
+        let laid = |bed: &str| names(&heard).iter().any(|name| name.starts_with(bed));
+        [
+            laid("soundscape:default_night:"),
+            laid("soundscape:default_day:"),
+        ]
+    };
+    let turned = ["horn", "night"].map(|chapter| {
+        let heard = live().during(chapter);
+        [
+            times(&heard, "General.Morning"),
+            times(&heard, "General.Night"),
+        ]
+    });
+    expect(
+        (["pregame", "horn", "night"].map(beds), turned),
+        Expected::contract(
+            "one bed at a time, and each turn of the sky is told once",
+            (
+                [[true, false], [false, true], [true, false]],
+                [[1, 0], [0, 1]],
+            ),
+        ),
+    );
+}
+
+#[test]
+fn the_score_tells_a_return_from_the_dead_and_each_side_its_own_result() {
+    let told = |listening: &Listening| {
+        let result = names(&listening.heard);
+        let result = result.iter().filter_map(|name| {
+            let stinger = name.strip_prefix("valve_dota_001.stinger.")?;
+            Some(stinger.to_owned())
+        });
+        result.collect::<Vec<_>>()
+    };
+    let ends = |own: &str, result: &str| ["buy_back", own, result].map(str::to_owned).to_vec();
+    expect(
+        listeners().map(|(_, listening)| told(listening)),
+        Expected::contract(
+            "the enemy's return, one's own by another stinger, then victory or defeat",
+            [
+                ends("buy_back_player", "radiant_win"),
+                ends("buy_back", "radiant_win"),
+                ends("buy_back", "dire_lose"),
+                ends("buy_back", "radiant_win"),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_speaking_face_reaches_the_screen_and_rests_after_the_line() {
+    let mut screen = Screen::in_demo(HeroId::SHADOW_FIEND);
+    let greeting = screen.faces(360);
+    screen.order(|hero| Action::Move(beside(hero, 300, 0)));
+    let answer = screen.faces(180);
+    let most = |faces: &[usize]| faces.iter().copied().max();
+    expect(
+        (
+            [most(&greeting), most(&answer)],
+            answer.iter().filter(|faces| **faces > 0).count() > 15,
+            most(&answer[120..]),
+        ),
+        Expected::owner(
+            "the hero and its portrait speak together on the GPU, and both rest after the line",
+            ([Some(2); 2], true, Some(0)),
+        ),
+    );
+}

@@ -52,6 +52,8 @@ mod scenarios {
     mod rts_playability;
     mod scene;
     mod shop;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod sounds;
     mod team;
     mod ui;
     mod world;
