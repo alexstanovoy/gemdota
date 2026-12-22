@@ -29,7 +29,7 @@ pub struct Stage {
     pub hero: UnitView,
     /// Lina as the Radiant see her.
     pub enemy: UnitView,
-    tower: EntityId,
+    pub tower: EntityId,
     _gpu: super::super::Permit,
 }
 

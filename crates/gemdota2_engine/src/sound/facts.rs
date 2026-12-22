@@ -708,8 +708,8 @@ impl Tick<'_> {
         Ok(())
     }
 
-    /// A scroll sounds where its hero stands and where it will land. The other side hears the
-    /// far end only where it could see it.
+    /// A scroll sounds where its hero stands, if that is in sight, and where it will land. The
+    /// other side is told of one only if it sees that ground.
     fn portals(&mut self, wanted: &mut BTreeMap<Loop, (HookId, Origins)>) {
         let scroll = ItemId::TOWN_PORTAL_SCROLL;
         let view = self.view;
@@ -721,27 +721,12 @@ impl Tick<'_> {
                 wanted.insert(Loop::Depart(teleport.slot), (hook, origins));
             }
             let to = self.desk.item(scroll, Trigger::ChannelDestination);
-            if let Some(hook) = to
-                && self.overlooks(teleport.team, teleport.destination)
-            {
+            if let Some(hook) = to {
                 let mut origins = self.spot(teleport.destination);
                 origins.target = origins.point.map(Source::WorldPoint);
                 wanted.insert(Loop::Arrive(teleport.slot), (hook, origins));
             }
         }
-    }
-
-    /// Whether the viewer is on `team`, watches everyone, or has eyes on the spot.
-    fn overlooks(&self, team: Team, spot: Vec2) -> bool {
-        self.view.viewer.is_none_or(|viewer| {
-            viewer == team
-                || self.view.units.iter().any(|unit| {
-                    unit.team == viewer
-                        && unit
-                            .vision_radius
-                            .is_some_and(|radius| unit.pos.within(spot, radius))
-                })
-        })
     }
 
     /// Dawn, dusk and the horn both Ancients sound when the match begins.

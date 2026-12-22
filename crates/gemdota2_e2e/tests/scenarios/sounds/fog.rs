@@ -6,8 +6,8 @@ use super::{
     places::{Stage, killed},
 };
 use dotaoss_proto::{
-    ActionPhaseView, EntityId, EventKind, HeroId, PlayerView, SlotId, Ticks, UnitActionPhase,
-    UnitKind, UnitView,
+    ActionPhaseView, EntityId, EventKind, HeroId, PlayerView, SlotId, Team, TeleportView, Ticks,
+    UnitActionPhase, UnitKind, UnitView,
 };
 use gemdota2_testkit::{Expected, expect};
 
@@ -125,6 +125,34 @@ fn a_hero_that_lands_out_of_the_fog_is_not_heard_to_leave_where_it_was_last_seen
                 owned(&["Portal.Hero_Appear"]),
                 owned(&["Portal.Hero_Appear", "Portal.Hero_Disappear"]),
             ],
+        ),
+    );
+}
+
+#[test]
+fn a_scroll_of_the_enemy_is_heard_wherever_its_far_end_is_told() {
+    let mut stage = Stage::open();
+    let scroll = TeleportView {
+        slot: SlotId(LINA),
+        team: Team::Dire,
+        building: stage.tower,
+        destination: beside(&stage.hero, 150, 150),
+        ticks_left: Ticks::new(90),
+        ticks_total: Ticks::new(90),
+    };
+    // The side sees that ground by a spell, and nobody of its own looks there.
+    for unit in &mut stage.view().units {
+        unit.vision_radius = None;
+    }
+    stage.raised([], 5);
+    stage.view().teleports.push(scroll);
+    let told = stage.raised([], 10);
+    stage.view().teleports.clear();
+    expect(
+        [told, stage.raised([], 10)],
+        Expected::contract(
+            "the far end alone while it is told, and nothing after",
+            [owned(&["Portal.Loop_Appear"]), Vec::new()],
         ),
     );
 }
