@@ -227,6 +227,10 @@ Native decode of 32 Axe lines took 22.9 ms total, 715 µs mean and 1,819 µs
 p99. The selected five-hero bank held 7,287,260 PCM bytes in 17 clips. Peak
 test process RSS was 65,432 KiB including VPK and cook overhead.
 
+The table is from before voices were mixed in spans and silent groups were left out. On one
+busy machine that took 8 voices from 77 to 13 µs per pull and 64 from 218 to 45 µs, median,
+with the same samples bit for bit.
+
 Headless Chromium with gesture-required autoplay passed forced failure,
 trusted retry and rebind. Wasm decoded 32 Axe lines, 3,151,449 scalar samples,
 in 52.3 ms. Two 49,152-frame runs spent 38.3 and 34.8 ms producing music

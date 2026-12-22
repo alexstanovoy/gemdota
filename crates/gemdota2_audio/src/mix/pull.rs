@@ -1,4 +1,4 @@
-use super::{AudioGains, Buses, GroupId as MixGroupId, Levels, Routing};
+use super::{AudioGains, Buses, GROUPS, GroupId as MixGroupId, Lanes, Levels, Routing};
 use crate::{
     Action, Clip, Command, Cursor, Epoch, Gain, GroupId, MAX_VOICES, Media, MixId, Rate, Sample,
     Start, Time, VoiceId, time::UNIT,
@@ -108,12 +108,21 @@ impl Mixer {
         commands: &[Command],
         output: &mut [[f32; 2]],
     ) -> Result<usize, PullError> {
-        let end = self
-            .next
-            .0
-            .checked_add(output.len() as u64)
-            .ok_or(PullError::ClockOverflow)?;
-        let mut offset = 0;
+        self.walk(media, commands, output.len() as u64, |mixer, from, to| {
+            mixer.render(media, &mut output[from as usize..to as usize]);
+        })
+    }
+
+    /// Apply the commands of the next `frames`, each once the frames before it are played.
+    fn walk(
+        &mut self,
+        media: &Media,
+        commands: &[Command],
+        frames: u64,
+        mut play: impl FnMut(&mut Self, u64, u64),
+    ) -> Result<usize, PullError> {
+        let start = self.next.0;
+        let end = start.checked_add(frames).ok_or(PullError::ClockOverflow)?;
         let mut count = 0;
         for cmd in commands {
             if cmd.header.epoch != self.epoch {
@@ -130,15 +139,13 @@ impl Mixer {
             {
                 return Err(PullError::LateOrUnordered);
             }
-            let until = offset + (at - self.next.0) as usize;
-            self.render(media, &mut output[offset..until]);
+            play(self, self.next.0 - start, at - start);
             self.next = Sample(at);
-            offset = until;
             self.apply(media, cmd)?;
             self.last_sequence = Some(cmd.header.sequence);
             count += 1;
         }
-        self.render(media, &mut output[offset..]);
+        play(self, self.next.0 - start, frames);
         self.next = Sample(end);
         Ok(count)
     }
@@ -224,44 +231,68 @@ impl Mixer {
     }
 
     fn render(&mut self, media: &Media, output: &mut [[f32; 2]]) {
-        for pair in output {
-            let mut buses: Buses = [[0.; 2]; 32];
-            let mut activity = [0.; 32];
+        let groups = self.routing.group_count();
+        let scale: [f64; GROUPS] = std::array::from_fn(|i| {
+            if i >= groups {
+                return 1.;
+            }
+            let category = self.routing.bus_category(MixGroupId(i as u8));
+            self.gains.category_scale(category)
+        });
+        let master = self.gains.master_scale();
+        let mut lanes = [Lane::SILENT; GROUPS];
+        for span in output.chunks_mut(SPAN) {
+            let mut sounding = Lanes::default();
+            for voice in &self.active {
+                let group = usize::from(voice.start.group.0);
+                if sounding.add(group) {
+                    lanes[group] = Lane::SILENT;
+                }
+            }
+            let mut buses: Buses = [[0.; 2]; GROUPS];
+            let mut activity = [0.; GROUPS];
             // Retain preserves insertion order, including when a voice ends mid-block.
+            let (speed, missed) = (self.rate, &mut self.meters.stream_starved);
             self.active.retain_mut(|voice| {
-                voice.mix(
-                    &mut buses,
-                    &mut activity,
-                    self.rate,
-                    media,
-                    &mut self.meters.stream_starved,
-                )
+                let lane = &mut lanes[usize::from(voice.start.group.0)];
+                voice.mix(lane, span.len(), speed, media, missed)
             });
-            for (i, bus) in buses
-                .iter_mut()
-                .take(self.routing.group_count())
-                .enumerate()
-            {
-                let scale = self
-                    .gains
-                    .category_scale(self.routing.bus_category(MixGroupId(i as u8)));
-                bus[0] *= scale;
-                bus[1] *= scale;
+            for (n, pair) in span.iter_mut().enumerate() {
+                for i in sounding.iter() {
+                    buses[i] = lanes[i].bus[n].map(|sample| sample * scale[i]);
+                    activity[i] = lanes[i].activity[n];
+                }
+                let mixed =
+                    self.levels
+                        .output(&self.routing, self.mix, sounding, &activity, &mut buses);
+                let result = mixed.map(|sample| sample * master);
+                for i in sounding.iter() {
+                    let [l, r] = buses[i];
+                    let peak = l.abs().max(r.abs()) as f32;
+                    self.meters.peak[i] = self.meters.peak[i].max(peak);
+                    self.meters.clipped[i] += u64::from(peak > 1.);
+                }
+                self.meters.output_clipped += u64::from(result[0].abs().max(result[1].abs()) > 1.);
+                *pair = result.map(|x| x.clamp(-1., 1.) as f32);
             }
-            let raw_result = self
-                .levels
-                .output(&self.routing, self.mix, &activity, &mut buses);
-            let master = self.gains.master_scale();
-            let result = [raw_result[0] * master, raw_result[1] * master];
-            for (i, [l, r]) in buses.iter().take(self.routing.group_count()).enumerate() {
-                let peak = l.abs().max(r.abs()) as f32;
-                self.meters.peak[i] = self.meters.peak[i].max(peak);
-                self.meters.clipped[i] += u64::from(peak > 1.);
-            }
-            self.meters.output_clipped += u64::from(result[0].abs().max(result[1].abs()) > 1.);
-            *pair = result.map(|x| x.clamp(-1., 1.) as f32);
         }
     }
+}
+
+/// Frames that voices are mixed for at once.
+const SPAN: usize = 64;
+
+/// What the voices of one group sound like together over a span, and how much they trigger.
+#[derive(Clone, Copy)]
+struct Lane {
+    bus: [[f64; 2]; SPAN],
+    activity: [f32; SPAN],
+}
+impl Lane {
+    const SILENT: Self = Self {
+        bus: [[0.; 2]; SPAN],
+        activity: [0.; SPAN],
+    };
 }
 
 #[derive(Clone)]
@@ -298,58 +329,139 @@ impl Voice {
         self.ramp = u64::from(ramp) * UNIT as u64;
         self.elapsed = 0;
     }
+    /// How far a ramp gets in one frame.
+    fn pace(&self, speed: Rate) -> u64 {
+        if self.game && !self.stopping {
+            u64::from(speed.0)
+        } else {
+            UNIT as u64
+        }
+    }
+
+    /// Add the next `frames` to a lane. Whether the voice goes on after them.
     fn mix(
         &mut self,
-        buses: &mut Buses,
-        activity: &mut [f32; 32],
+        lane: &mut Lane,
+        frames: usize,
         speed: Rate,
         media: &Media,
         missed: &mut u64,
     ) -> bool {
         if self.step == 0 {
-            if !self.stopping {
-                return true;
+            if self.stopping {
+                let passed = frames as u64 * UNIT as u64;
+                self.elapsed = self.elapsed.saturating_add(passed);
             }
-            self.elapsed = self.elapsed.saturating_add(UNIT as u64);
-            return self.elapsed < self.ramp;
+            return !self.stopping || self.elapsed < self.ramp;
         }
-        let index = self.start.group.0 as usize;
-        let gain = self.gain();
-        let channels = usize::from(self.clip.channels());
-        let frame = self.cursor.frame();
-        let next = match self.start.looping {
-            Some([first, end]) if frame + 1 >= end => first,
-            _ => (frame + 1).min(self.clip.frames() - 1),
-        };
-        let t = self.cursor.fraction() as f64 / Cursor::DENOMINATOR as f64;
-        let sample = |at: u32| -> Option<[f32; 2]> {
-            if self.clip.streamed() {
-                return media.streams.get(&self.start.clip)?.frame(at);
-            }
-            let i = at as usize * channels;
-            Some([
-                self.clip.samples()[i],
-                self.clip.samples()[i + channels - 1],
-            ])
-        };
-        if let (Some(a), Some(b)) = (sample(frame), sample(next)) {
-            for (channel, dst) in buses[index].iter_mut().enumerate() {
-                let (x, y) = (f64::from(a[channel]), f64::from(b[channel]));
-                *dst += (x + (y - x) * t) * (f64::from(gain.stereo[channel]) / UNIT as f64);
-            }
-            if gain.peak() != 0 && self.clip.peak_millionths() != 0 {
-                activity[index] += gain.trigger as f32 / UNIT as f32;
-            }
-        } else {
-            *missed = missed.saturating_add(1);
+        let clip = Arc::clone(&self.clip);
+        if !clip.streamed() {
+            let (samples, channels) = (clip.samples(), usize::from(clip.channels()));
+            return self.play(lane, frames, speed, missed, |at| {
+                let i = at as usize * channels;
+                Some([samples[i], samples[i + channels - 1]])
+            });
         }
-        let delta = if self.game && !self.stopping {
-            u64::from(speed.0)
-        } else {
-            UNIT as u64
-        };
-        self.elapsed = self.elapsed.saturating_add(delta);
-        self.cursor = self.start.advance(self.cursor, self.step, 1);
-        !(self.stopping && self.elapsed >= self.ramp) && self.cursor.frame() < self.clip.frames()
+        let stream = media.streams.get(&self.start.clip);
+        self.play(lane, frames, speed, missed, |at| stream?.frame(at))
+    }
+
+    fn play(
+        &mut self,
+        lane: &mut Lane,
+        frames: usize,
+        speed: Rate,
+        missed: &mut u64,
+        sample: impl Fn(u32) -> Option<[f32; 2]>,
+    ) -> bool {
+        let delta = self.pace(speed);
+        let (length, audible) = (self.clip.frames(), self.clip.peak_millionths() != 0);
+        let mut level = Level::of(self.gain());
+        let mut playhead = Playhead::new(self.cursor, self.step, self.start.looping);
+        let mut goes_on = true;
+        let outputs = lane.bus.iter_mut().zip(&mut lane.activity);
+        for (bus, activity) in outputs.take(frames) {
+            let frame = playhead.frame;
+            let next = match self.start.looping {
+                Some([first, end]) if frame + 1 >= end => first,
+                _ => (frame + 1).min(length - 1),
+            };
+            if let (Some(a), Some(b)) = (sample(frame), sample(next)) {
+                let t = playhead.phase as f64 / Cursor::DENOMINATOR as f64;
+                for (channel, dst) in bus.iter_mut().enumerate() {
+                    let (x, y) = (f64::from(a[channel]), f64::from(b[channel]));
+                    *dst += (x + (y - x) * t) * level.stereo[channel];
+                }
+                if level.sounds && audible {
+                    *activity += level.trigger;
+                }
+            } else {
+                *missed = missed.saturating_add(1);
+            }
+            let ramping = self.elapsed < self.ramp;
+            self.elapsed = self.elapsed.saturating_add(delta);
+            if ramping {
+                level = Level::of(self.gain());
+            }
+            playhead.advance();
+            if self.stopping && self.elapsed >= self.ramp || playhead.frame >= length {
+                goes_on = false;
+                break;
+            }
+        }
+        self.cursor = playhead.cursor();
+        goes_on
+    }
+}
+
+/// A gain as the factors samples are multiplied by.
+struct Level {
+    stereo: [f64; 2],
+    trigger: f32,
+    sounds: bool,
+}
+impl Level {
+    fn of(gain: Gain) -> Self {
+        Self {
+            stereo: gain.stereo.map(|side| f64::from(side) / UNIT as f64),
+            trigger: gain.trigger as f32 / UNIT as f32,
+            sounds: gain.peak() != 0,
+        }
+    }
+}
+
+/// A cursor taken apart, so that a frame costs additions and not a wide division.
+struct Playhead {
+    frame: u32,
+    phase: u64,
+    step: (u32, u64),
+    looping: Option<[u32; 2]>,
+}
+impl Playhead {
+    fn new(cursor: Cursor, step: u128, looping: Option<[u32; 2]>) -> Self {
+        let step = Cursor(step);
+        Self {
+            frame: cursor.frame(),
+            phase: cursor.fraction(),
+            step: (step.frame(), step.fraction()),
+            looping,
+        }
+    }
+    fn advance(&mut self) {
+        self.phase += self.step.1;
+        let carry = self.phase >= Cursor::DENOMINATOR;
+        if carry {
+            self.phase -= Cursor::DENOMINATOR;
+        }
+        let whole = self.step.0.saturating_add(u32::from(carry));
+        self.frame = self.frame.saturating_add(whole);
+        if let Some([first, end]) = self.looping
+            && self.frame >= end
+        {
+            self.frame = first + (self.frame - first) % (end - first);
+        }
+    }
+    fn cursor(&self) -> Cursor {
+        Cursor(Cursor::at(self.frame).0 + u128::from(self.phase))
     }
 }
