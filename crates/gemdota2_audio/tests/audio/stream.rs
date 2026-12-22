@@ -5,6 +5,43 @@ use gemdota2_audio::{
 };
 use std::sync::Arc;
 
+/// These events of the install, some of which are in the scripts of `heroes`.
+fn catalog<const N: usize>(src: &Install, heroes: &[&str], names: [&str; N]) -> Arc<Catalog> {
+    let shared = "soundevents/soundevents_manifest.vrman".to_owned();
+    let own = |hero| format!("soundevents/game_sounds_heroes/game_sounds_{hero}.vsndevts");
+    let mut cook = Cooker::default();
+    for script in [shared].into_iter().chain(heroes.iter().map(own)) {
+        cook.load(&mut |p| src.read(p), &script).unwrap();
+    }
+    Arc::new(Catalog::compile(&cook.graph, Routing::default(), names).unwrap())
+}
+
+fn engine(bank: &Arc<Catalog>) -> AudioEngine {
+    let seed = Seed {
+        match_id: 1,
+        perspective: 0,
+    };
+    let (epoch, who) = (Epoch::default(), Perspective::Spectator);
+    let bank = Arc::clone(bank);
+    AudioEngine::new(bank, epoch, who, seed, Sample(0), AudioTime::default())
+}
+
+fn start(event: EventId, occurrence: u64, at: Sample) -> Cue {
+    Cue {
+        event,
+        request: Request {
+            epoch: Epoch::default(),
+            key: Key {
+                occurrence,
+                ..Key::default()
+            },
+            at: Time::Ui(at),
+            source: Some(Source::Listener),
+            audience: Audience::Public,
+        },
+    }
+}
+
 /// How a track of the install is stored in a pack.
 fn packed(vsnd: Vec<u8>) -> Vec<u8> {
     transcode_vsnd_wav(&vsnd).unwrap().unwrap_or(vsnd)
@@ -203,28 +240,100 @@ fn mobile_worker_automatically_pages_a_long_track_into_the_device_ring() {
 
 #[test]
 #[ignore = "requires original build 7029 archives"]
+fn a_long_sound_started_again_and_again_loses_some_voices_and_never_the_mix() {
+    // Eight starts, a third of a second apart. Frames are a sixtieth of a second.
+    const STARTS: u64 = 8;
+    const GAP: u64 = 20;
+    const FRAME: u64 = 800;
+    let src = Install::open();
+    let name = "Hero_Weaver.Swarm.Projectile";
+    let bank = catalog(&src, &["weaver"], [name]);
+    let event = bank.event(name).unwrap();
+    let id = bank.files(event).next().unwrap();
+    let bytes = src.read(bank.path(id)).unwrap();
+    // One plays it as it decodes, and the other has all of it at hand.
+    let mut media = [Media::mobile(), Media::new(16 << 20)];
+    let streamed = media.each_mut().map(|media| {
+        media.decode(id, &bytes).unwrap();
+        media.get(id).unwrap().streamed()
+    });
+    assert_eq!(streamed, [true, false]);
+    let mut devices = [(); 2].map(|()| {
+        let mixer = Mixer::new(bank.routing().clone(), Epoch::default(), Sample(0));
+        let mut supervisor = DeviceSupervisor::new(mixer, 4096).unwrap();
+        let reader = supervisor.attach(SAMPLE_RATE, 2).unwrap();
+        (supervisor, reader)
+    });
+    let mut e = engine(&bank);
+    let clip = media[1].get(id).unwrap();
+    let samples = u64::from(clip.frames()) * u64::from(SAMPLE_RATE);
+    // One more start comes once all the others are over.
+    let over = STARTS * GAP + samples.div_ceil(u64::from(clip.rate()) * FRAME);
+    let (mut most, mut starved, mut peak) = (0, 0, 0_f32);
+    for frame in 0..over + GAP {
+        if frame % GAP == 0 && frame < STARTS * GAP || frame == over {
+            e.submit(start(event, frame, Sample(frame * FRAME)))
+                .unwrap();
+        }
+        let until = Sample((frame + 1) * FRAME);
+        let before = e.voice_count();
+        e.advance(until, &media[0]).unwrap();
+        let voices = before.max(e.voice_count());
+        most = most.max(voices);
+        loop {
+            let mut done = [Produced::default(); 2];
+            for (n, (supervisor, _)) in devices.iter_mut().enumerate() {
+                let made = supervisor.produce_streaming(&mut media[n], e.commands(), until);
+                done[n] = made.unwrap_or_else(|error| panic!("frame {frame}: {error:?}"));
+            }
+            assert_eq!(done[0], done[1]);
+            if done[0].frames == 0 {
+                break;
+            }
+            e.drain_prefix(done[0].consumed);
+        }
+        let [paged, whole] = devices.each_mut().map(|(_, reader)| {
+            let mut mixed = [0.; 2 * FRAME as usize];
+            reader.fill(&mut mixed);
+            mixed
+        });
+        let missed = devices[0].0.mixer().meters().stream_starved - starved;
+        starved += missed;
+        // Four voices always find their pages, wherever in the sound each of them is.
+        assert!(missed == 0 || voices > 4, "frame {frame}: {missed}");
+        assert!(missed > 0 || paged == whole, "frame {frame} differs");
+        if frame >= over {
+            peak = paged.iter().fold(peak, |peak, v| peak.max(v.abs()));
+        }
+    }
+    assert_eq!(most, STARTS as usize);
+    assert!(starved > 0);
+    assert!(peak > 0.);
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
 fn a_cooked_sound_of_a_few_seconds_decodes_whole_and_a_long_one_as_it_plays() {
     let src = Install::open();
-    let mut cook = Cooker::default();
-    cook.load(
-        &mut |p| src.read(p),
-        "soundevents/soundevents_manifest.vrman",
-    )
-    .unwrap();
-    let names = ["General.Coins", "valve_dota_001.music.ui_hero_select"];
-    let bank = Catalog::compile(&cook.graph, Routing::default(), names).unwrap();
+    let names = [
+        "General.Coins",
+        "Hero_Puck.Dream_Coil",
+        "valve_dota_001.music.ui_hero_select",
+    ];
+    let bank = catalog(&src, &["puck"], names);
+    let clip = |name| bank.files(bank.event(name).unwrap()).next().unwrap();
     let mut media = Media::with_budgets(64 << 20, 40 << 20);
     let streamed = names.map(|name| {
-        let id = bank.files(bank.event(name).unwrap()).next().unwrap();
+        let id = clip(name);
         let bytes = packed(src.read(bank.path(id)).unwrap());
         assert!(is_cooked_audio(&bytes), "{name}");
         media.decode(id, &bytes).unwrap();
         media.get(id).unwrap().streamed()
     });
-    assert_eq!(streamed, [false, true]);
+    assert_eq!(streamed, [false, false, true]);
     // Without room for compressed tracks everything is decoded whole.
     let mut whole = Media::new(64 << 20);
-    let track = bank.files(bank.event(names[1]).unwrap()).next().unwrap();
+    let track = clip(names[2]);
     let bytes = packed(src.read(bank.path(track)).unwrap());
     whole.decode(track, &bytes).unwrap();
     assert!(!whole.get(track).unwrap().streamed());

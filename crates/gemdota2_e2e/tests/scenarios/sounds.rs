@@ -10,7 +10,7 @@ mod screen;
 
 use super::{
     deterministic_capture::{native_harness, playable_showcase_pack_dir},
-    pack_cache::pump_client_needed,
+    pack_cache::{open_cached_pack, pump_client_needed},
 };
 use dotaoss_proto::{AbilitySlot, Cheat, EntityId, EventKind, HeroId, Target};
 use duel::{DIRE, DRAFT, Listening, RADIANT, beside, chapter, duel, live, watching};
@@ -20,6 +20,7 @@ use gemdota2_assets::{
 };
 use gemdota2_audio::{ANNOUNCER, AudioGains, Clip, SAMPLE_RATE, Source};
 use gemdota2_client::{Client, audio::Sounded, hydrate};
+use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, Clock, Gesture, Perspective};
 use gemdota2_feed::Match;
 use gemdota2_present::capture::SoundSnapshot;
@@ -30,7 +31,7 @@ use gemdota2_testkit::{
         CameraTarget, CaptureBackend, CapturePerspective, FrameSpec, native::mount_pack_any,
         web::WebHarness,
     },
-    expect,
+    expect, resolve_dota_dir,
 };
 use screen::Screen;
 use std::sync::Arc;
@@ -546,6 +547,66 @@ fn a_second_match_is_heard_in_the_voice_of_its_own_hero() {
                 ("nevermore".to_owned(), true, 0),
                 ("lina".to_owned(), true, 0),
             ],
+        ),
+    );
+}
+
+#[test]
+fn a_spell_cast_again_and_again_over_its_own_long_sound_stops_neither_picture_nor_sound() {
+    let _gpu = super::gpu_permit();
+    // The sound of one was samples and is cooked. The other's is an MP3. Each lasts for seconds.
+    let spells = [
+        (
+            "npc_dota_hero_puck",
+            "puck_dream_coil",
+            "Hero_Puck.Dream_Coil",
+        ),
+        (
+            "npc_dota_hero_weaver",
+            "weaver_the_swarm",
+            "Hero_Weaver.Swarm.Projectile",
+        ),
+    ];
+    let heroes = HeroSelection::List(spells.map(|(hero, ..)| hero.to_owned()).into());
+    let mut options = CookOptions::for_map(resolve_dota_dir(), MapChoice::Dota, heroes);
+    options.include_world = false;
+    options.include_hud = false;
+    options.include_particles = false;
+    options.include_all_units = false;
+    options.skip_mips = 2;
+    let (_, cache, pack) = open_cached_pack(&options);
+    let heard = spells.map(|(hero, spell, sound)| {
+        let mut ear = Ear::before(Arc::clone(&pack));
+        let at = ear.now();
+        let hero = HeroId::from_key(hero).expect("a hero of the game");
+        ear.client.launch_demo(at, hero).expect("launch the demo");
+        ear.fetch(&cache, &pack);
+        ear.cheat(Cheat::Levels { count: 29 });
+        ear.cheat(Cheat::MaxAbilities);
+        ear.cheat(Cheat::Wtf { on: true });
+        ear.fetch(&cache, &pack);
+        let hero = ear.hero();
+        let known = hero.abilities.iter();
+        let slot = known.map(|a| a.id).position(|id| id.key() == Some(spell));
+        let slot = AbilitySlot(slot.expect("a spell of the hero") as u8);
+        let cast = Action::Cast(slot, Target::Pos(beside(&hero, 300, 0)));
+        ear.forget();
+        for _ in 0..8 {
+            ear.order(cast);
+            ear.frames(10);
+        }
+        ear.seconds(8);
+        let casts = times(&ear.heard, sound);
+        ear.forget();
+        ear.order(cast);
+        ear.seconds(1);
+        (casts, times(&ear.heard, sound), ear.peak > AUDIBLE)
+    });
+    expect(
+        heard,
+        Expected::contract(
+            "eight casts within three seconds are heard, and once they are over one more is",
+            [(8, 1, true); 2],
         ),
     );
 }

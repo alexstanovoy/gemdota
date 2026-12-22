@@ -172,10 +172,11 @@ ambient placement, streak windows and score policy remain client evidence work.
   discard queued PCM, rebind books, reanchor and attach a fresh reader.
 - `Media::with_budgets` bounds decoded PCM and encoded payload. Transport, decoder
   scratch, metadata, lip curves and output rings are additional. `decode` keeps an MP3
-  of up to 512 KiB and cooked samples of up to 2 MiB decoded whole, and pages what is
+  of up to 512 KiB and cooked samples of up to 8 MiB decoded whole, and pages what is
   longer. `stream` forces paging. Up to 32 streams have eight pages each, of 4,096 frames
-  for an MP3 and 5,120 for cooked samples, 320 KiB maximum per stereo window. Evict
-  unpinned clips only.
+  for an MP3 and 5,120 for cooked samples, 320 KiB maximum per stereo window. When the
+  voices of one clip need more pages than that, the latest are silent meanwhile, and
+  `Meters::stream_starved` counts what they miss. Evict unpinned clips only.
 - Native hosts call `NativeDevice::open` or `NativeDevice::open_on`, prime and `play`. On loss call
   `recover` outside the callback and prime the new generation. CPAL negotiated
   stereo at 48 kHz and reopened with a process-local ALSA null configuration.

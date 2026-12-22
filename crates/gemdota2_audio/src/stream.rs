@@ -18,9 +18,9 @@ const PAGES: usize = 8;
 const MAX_STREAMS: usize = 32;
 /// A shorter MP3 decodes whole, within a few milliseconds.
 const WHOLE_MP3_BYTES: u64 = 512 << 10;
-/// Cooked samples decode several times as fast. A longer clip would by itself take more than a
-/// frame has for all of them.
-const WHOLE_COOKED_BYTES: u64 = 2 << 20;
+/// Cooked samples decode several times as fast. Only music is longer, and no track of it plays over
+/// itself. An effect can, and then all of its voices have their samples at hand.
+const WHOLE_COOKED_BYTES: u64 = 8 << 20;
 
 /// The compressed samples of a clip.
 enum Source {
@@ -102,10 +102,11 @@ impl Stream {
             self.protected[i] = true;
             return Ok(false);
         }
-        let slot = (0..PAGES)
-            .map(|n| (self.slot + n) % PAGES)
-            .find(|&i| !self.protected[i])
-            .ok_or("stream span exceeds page budget")?;
+        let mut slots = (0..PAGES).map(|n| (self.slot + n) % PAGES);
+        // More voices than pages. The mixer leaves this one silent until there is room for it.
+        let Some(slot) = slots.find(|&i| !self.protected[i]) else {
+            return Ok(false);
+        };
         let length = size.min(self.frames - page * size);
         self.tags[slot] = None;
         let first = slot * size as usize * self.channels;
@@ -148,9 +149,6 @@ impl Stream {
             reads += usize::from(self.ensure(frame)?);
             if next / size != frame / size {
                 reads += usize::from(self.ensure(next)?);
-            }
-            if reads > PAGES {
-                return Err("stream span exceeds page budget");
             }
             cursor = start.advance(cursor, step, 1);
         }

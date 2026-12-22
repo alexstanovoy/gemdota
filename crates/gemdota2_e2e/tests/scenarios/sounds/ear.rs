@@ -8,7 +8,10 @@ use gemdota2_engine::api::{Action, Clock, Gesture, Input, Instant, Perspective};
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
 use gemdota2_ui::Pointer;
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use super::super::deterministic_capture::{native_harness, playable_showcase_pack_dir};
 
@@ -60,11 +63,22 @@ impl Ear {
     }
 
     pub fn at_menu() -> Self {
+        Self::start(Self::mount)
+    }
+
+    /// At the menu with a pack that is yet to be fetched.
+    pub fn before(pack: Arc<Pack>) -> Self {
+        Self::start(|client, at| {
+            client.mount_pack(at, pack).expect("mount a pack");
+        })
+    }
+
+    fn start(mount: impl FnOnce(&mut Client, Instant)) -> Self {
         let mut clock = Clock::new(Manual::default());
         clock.port_mut().nanos = 1_000_000_000;
         let at = clock.now().expect("scenario clock");
         let mut client = Client::new(Match::network(), at, VIEWPORT);
-        Self::mount(&mut client, at);
+        mount(&mut client, at);
         client.take_sounded();
         let device = client.supervisor_mut().attach(SAMPLE_RATE, 2);
         Self {
