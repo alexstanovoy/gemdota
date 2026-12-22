@@ -734,3 +734,16 @@ fn watching_a_player_seeks_and_keeps_the_camera_on_that_hero_as_it_walks() {
         ),
     );
 }
+
+#[test]
+fn watching_a_player_without_a_match_says_that_there_is_none() {
+    let mut presenter = Presenter::new(Match::network(), at(0), [1280, 720]);
+    let refusal = presenter.watch_player(at(0), SlotId(1), 1).unwrap_err();
+    expect(
+        refusal.to_string().as_str(),
+        Expected::contract(
+            "a player can be watched only in a match",
+            "watch_player: no active match",
+        ),
+    );
+}

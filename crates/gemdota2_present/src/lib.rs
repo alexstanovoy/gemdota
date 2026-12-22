@@ -94,6 +94,8 @@ pub enum PresentError {
     Client(ClientError),
     Render(gemdota2_render::Error),
     Capture(String),
+    /// There is no match to watch a player of.
+    NoMatch,
 }
 
 impl std::fmt::Display for PresentError {
@@ -102,6 +104,7 @@ impl std::fmt::Display for PresentError {
             Self::Client(e) => write!(f, "{e}"),
             Self::Render(e) => write!(f, "render: {e}"),
             Self::Capture(e) => write!(f, "capture: {e}"),
+            Self::NoMatch => f.write_str("watch_player: no active match"),
         }
     }
 }
@@ -667,9 +670,7 @@ impl Presenter {
         second: u32,
     ) -> Result<(), PresentError> {
         let app = self.client.session().app();
-        let rate = app
-            .rate()
-            .ok_or_else(|| PresentError::Capture("no match to watch".into()))?;
+        let rate = app.rate().ok_or(PresentError::NoMatch)?;
         let tick = Tick::new(second.saturating_mul(u32::from(rate.per_second())));
         self.input(at, Input::Transport(Control::Seek(tick)))?;
         self.input(at, Input::Focus(Some(seat)))?;
