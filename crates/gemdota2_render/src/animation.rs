@@ -288,7 +288,9 @@ impl Renderer {
                 workgroups: wearable_workgroups,
             }
         });
-        self.clear_animation();
+        // The new program poses its units before they are drawn, so only those that it leaves out
+        // need the palettes they were published with.
+        self.retire_animation(&owners);
         self.resident_bytes += bytes;
         self.animation = Some(Animation {
             pipeline,
@@ -314,10 +316,17 @@ impl Renderer {
     }
 
     pub(crate) fn clear_animation(&mut self) {
+        self.retire_animation(&[]);
+    }
+
+    /// Retire the pose program and restore the palettes of its units, except for the `posed`.
+    fn retire_animation(&mut self, posed: &[InstanceId]) {
         if let Some(previous) = self.animation.take() {
             self.resident_bytes -= previous.bytes;
             for id in previous.owners {
-                self.state.restore_palette(id);
+                if !posed.contains(&id) {
+                    self.state.restore_palette(id);
+                }
             }
         }
     }

@@ -319,3 +319,46 @@ fn a_unit_that_changes_its_action_uploads_only_the_clips_it_has_not_played() {
     kept.set_animation(Epoch::new(1), time, &[]).unwrap();
     assert_eq!(kept.clip_upload_bytes(), 0, "nothing moves any more");
 }
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn a_unit_that_the_gpu_poses_uploads_no_palette_when_its_program_is_replaced() {
+    use gemdota2_anim as a;
+    use gemdota2_render::{Epoch, InstanceId, ModelId};
+    let mut player = axe();
+    begin(&mut player, "ACT_DOTA_ATTACK", a::Phase::Attack, 1);
+    let (_gpu, device, queue) = crate::shared_device();
+    let stock = Stock::load();
+    let config = gpu::config([32, 18], Batching::Indirect);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let mut renderer = stock
+        .scene(1, |s| Renderer::new(&device, &queue, config, s))
+        .unwrap();
+    publish(&mut renderer, 0, &stock.changes(1, 0));
+    let actor = InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation: 1,
+    };
+    let time = GameTime::from_micros(150_000);
+    let draw = |renderer: &mut Renderer, actors: &[_]| {
+        renderer.set_animation(Epoch::new(1), time, actors).unwrap();
+        let drawn = renderer.draw_at(view(1, Sample::START), time, &target);
+        let uploaded = drawn.unwrap().uploaded_bytes;
+        let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        (image.palettes, uploaded)
+    };
+    let (first, _) = draw(&mut renderer, &[(actor, &player)]);
+    let (second, uploaded) = draw(&mut renderer, &[(actor, &player)]);
+    assert_eq!(second, first);
+    assert_eq!(uploaded, 16, "the time of the pose is all it needs");
+
+    let (idle, uploaded) = draw(&mut renderer, &[]);
+    assert_ne!(
+        idle, first,
+        "the unit has the palette it was published with"
+    );
+    let bones = player.graph().bind_pose().len() * size_of::<gemdota2_render::Bone>();
+    assert_eq!(uploaded, bones as u64);
+}
