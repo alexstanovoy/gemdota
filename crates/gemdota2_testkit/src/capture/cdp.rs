@@ -3,12 +3,29 @@
 use super::CaptureError;
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::TcpStream,
     path::Path,
     thread,
     time::Duration,
 };
+
+/// Longest wait for one reply. On a busy host the page's main thread can compile shaders for many
+/// seconds before it answers, so this only catches a page that hangs.
+const REPLY_LIMIT: Duration = Duration::from_secs(60);
+
+/// Name the call behind a read timeout, which the plain I/O error does not.
+fn unanswered(method: &str, error: CaptureError) -> CaptureError {
+    match error {
+        CaptureError::Io(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            CaptureError::Web(format!(
+                "Chromium did not answer {method} within {} s",
+                REPLY_LIMIT.as_secs()
+            ))
+        }
+        other => other,
+    }
+}
 
 pub(super) struct CdpClient {
     stream: TcpStream,
@@ -39,8 +56,8 @@ impl CdpClient {
     fn connect_ws(cdp_port: u16, ws_path: &str) -> Result<Self, CaptureError> {
         let mut stream = TcpStream::connect(("127.0.0.1", cdp_port))?;
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+        stream.set_read_timeout(Some(REPLY_LIMIT))?;
+        stream.set_write_timeout(Some(REPLY_LIMIT))?;
         write!(
             stream,
             "GET {ws_path} HTTP/1.1\r\n\
@@ -266,7 +283,7 @@ impl CdpClient {
         let text = serde_json::to_string(&req)?;
         self.send_frame(0x01, text.as_bytes())?;
         for _ in 0..512 {
-            let reply_text = self.recv_text()?;
+            let reply_text = self.recv_text().map_err(|e| unanswered(method, e))?;
             let val: serde_json::Value = serde_json::from_str(&reply_text)?;
             if val.get("id").and_then(|v| v.as_u64()) == Some(id) {
                 if let Some(err) = val.get("error") {
@@ -363,5 +380,26 @@ impl CdpClient {
             }),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_timeout_names_the_unanswered_call_and_other_errors_pass_through() {
+        for kind in [ErrorKind::WouldBlock, ErrorKind::TimedOut] {
+            let error = unanswered("Runtime.evaluate", CaptureError::Io(kind.into()));
+            assert_eq!(
+                error.to_string(),
+                "browser WebGPU harness error: Chromium did not answer Runtime.evaluate within 60 s"
+            );
+        }
+        let reset = CaptureError::Io(ErrorKind::ConnectionReset.into());
+        assert!(matches!(
+            unanswered("Runtime.evaluate", reset),
+            CaptureError::Io(e) if e.kind() == ErrorKind::ConnectionReset
+        ));
     }
 }

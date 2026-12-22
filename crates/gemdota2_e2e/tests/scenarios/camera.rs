@@ -740,6 +740,7 @@ fn web_end_user_index_html_edge_pan_handles_fast_exit_hud_border_and_blur() {
     let _web = super::web_permit();
     let report = gemdota2_testkit::capture::run_end_user_web_edge_pan_check(pack_dir)
         .expect("real Chromium index.html edge-pan E2E");
+    eprintln!("EDGE_PAN {report:?}");
     expect(
         (
             report.console_errors.is_empty(),

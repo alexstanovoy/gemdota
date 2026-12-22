@@ -2575,7 +2575,7 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
         let mut cdp = CdpClient::connect_page(profile.path(), &page)?;
         cdp_wait_for(
             &mut cdp,
-            "document.body.dataset.screenReady === '1' \
+            "document.body?.dataset.screenReady === '1' \
              && !document.getElementById('notice').classList.contains('visible') || null",
             Duration::from_secs(45),
         )?
@@ -2830,7 +2830,7 @@ pub fn run_end_user_web_audio_check(
         for _ in 0..400 {
             let st = cdp
                 .eval_json(
-                    "({ ready: document.body.dataset.screenReady === '1', \
+                    "({ ready: document.body?.dataset.screenReady === '1', \
                      ticks: window.__gemdotaAudioSpy ? window.__gemdotaAudioSpy.pumpTicks : 0 })",
                 )
                 .map_err(|e| CaptureError::Web(format!("cdp wait screenReady: {e}")))?;
@@ -3039,7 +3039,7 @@ pub fn run_end_user_web_edge_pan_check(
                      const b = document.getElementById('error-banner'); \
                      return { \
                        visible: n ? n.classList.contains('visible') : true, \
-                       screenReady: document.body.dataset.screenReady === '1', \
+                       screenReady: document.body?.dataset.screenReady === '1', \
                        text: n ? (n.textContent || '').trim() : '', \
                        banner: b ? (b.textContent || '').trim() : '', \
                        ticks: window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.pumpTicks : 0, \
@@ -3101,10 +3101,24 @@ pub fn run_end_user_web_edge_pan_check(
             .map_err(|e| CaptureError::Web(format!("capture s3: {e}")))?;
         let interior_hold_diff = center_world_rgb_diff(&s2, &s3);
 
+        // The camera moves with time, not with frames, so on a slow host one pan can run off the
+        // map. Start the next one from mid-lane again, with a click on the minimap.
+        let recenter = |cdp: &mut CdpClient| -> Result<(), CaptureError> {
+            let [x, y] = [rw * 0.05, rh * 0.89];
+            cdp.dispatch_mouse("mouseMoved", x, y, "none", 0, 0)?;
+            cdp.dispatch_mouse("mousePressed", x, y, "left", 1, 1)?;
+            cdp.dispatch_mouse("mouseReleased", x, y, "left", 0, 1)?;
+            cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
+            cdp_wait_pump_ticks(cdp, "__gemdotaCanvasSpy", 6, 120).map(drop)
+        };
+
         // 3. Trusted move onto the top border (over the TopBar HUD) -> camera must pan north.
+        recenter(&mut cdp)?;
+        let mid_lane = cdp_capture_world_grid(&mut cdp)
+            .map_err(|e| CaptureError::Web(format!("capture mid_lane: {e}")))?;
         cdp.dispatch_mouse("mouseMoved", cx, 2.0, "none", 0, 0)?;
         let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20, 160)?;
-        let (_s4, hud_border_exit_diff) = cdp_poll_world_diff_above(&mut cdp, &s3, 10.0, 20)
+        let (_s4, hud_border_exit_diff) = cdp_poll_world_diff_above(&mut cdp, &mid_lane, 10.0, 20)
             .map_err(|e| CaptureError::Web(format!("poll hud_border_exit_diff: {e}")))?;
 
         // 4. Active minimap drag onto the right screen border must keep edge-pan suppressed.
@@ -3123,15 +3137,8 @@ pub fn run_end_user_web_edge_pan_check(
         cdp.dispatch_mouse("mouseReleased", cx, cy, "left", 0, 1)?;
         cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
 
-        // 5. Recenter onto mid-lane via minimap click, pause via stock F9 hotkey, and prove
-        //    edge-pan continues working while paused.
-        let center_mm_x = rw * 0.05;
-        let center_mm_y = rh * 0.89;
-        cdp.dispatch_mouse("mouseMoved", center_mm_x, center_mm_y, "none", 0, 0)?;
-        cdp.dispatch_mouse("mousePressed", center_mm_x, center_mm_y, "left", 1, 1)?;
-        cdp.dispatch_mouse("mouseReleased", center_mm_x, center_mm_y, "left", 0, 1)?;
-        cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 6, 120)?;
+        // 5. Recenter, pause via stock F9 hotkey, and prove edge-pan continues working while paused.
+        recenter(&mut cdp)?;
         cdp.dispatch_key("keyDown", "F9", "F9", 120, 0)?;
         cdp.dispatch_key("keyUp", "F9", "F9", 120, 0)?;
         let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4, 120)?;
