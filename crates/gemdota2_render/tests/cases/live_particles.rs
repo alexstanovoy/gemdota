@@ -224,9 +224,11 @@ fn sprite_shader_resolves_per_particle_sheet_sequences_in_one_draw() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let page_id = PageId::new(0);
-    renderer
-        .set_page_sheet_rects(page_id, &[[0.0, 0.0, 0.45, 1.0], [0.55, 0.0, 1.0, 1.0]])
-        .unwrap();
+    let halves = [[0.0, 0.0, 0.45, 1.0], [0.55, 0.0, 1.0, 1.0]].map(|half| SheetSequence {
+        clamp: true,
+        frames: vec![SheetFrame::whole(half)],
+    });
+    renderer.set_page_sheet(page_id, &halves).unwrap();
 
     // Two particles in ONE single `SpriteDraw`: left particle uses sequence 0 (red),
     // right particle uses sequence 1 (blue).

@@ -796,18 +796,6 @@ impl Renderer {
         Ok(id)
     }
 
-    /// Attach a sheet of one-frame sequences (`[u0, v0, u1, v1]` each) to an admitted page.
-    pub fn set_page_sheet_rects(&mut self, page: PageId, rects: &[[f32; 4]]) -> Result<(), Error> {
-        let sequences: Vec<_> = rects
-            .iter()
-            .map(|&rect| SheetSequence {
-                clamp: true,
-                frames: vec![SheetFrame::whole(rect)],
-            })
-            .collect();
-        self.set_page_sheet(page, &sequences)
-    }
-
     /// Attach a cooked sprite sheet to an admitted particle texture page, so `sprite.wgsl` picks
     /// each particle's sequence and frame the same way for world particles and
     /// `<DOTAParticleScenePanel>` sprites.
