@@ -1059,6 +1059,24 @@ mod tests {
     }
 
     #[test]
+    fn no_layout_of_a_pack_names_a_sound_that_would_stay_silent() {
+        let (_, install) = open_full_install();
+        let closure = PanoramaClosure::walk(&install).expect("full Panorama closure");
+        let mut named = gemdota2_audio::Bindings::default();
+        for path in &closure.layouts {
+            let bytes = install.read(path).expect("read a layout");
+            let resource = Resource::parse(&bytes).expect("a compiled layout");
+            let budget = &mut heatel::Budget::new(64 << 20);
+            let layout = heatel::panorama::layout_from_resource(&resource, budget);
+            named.layout(&layout.expect("parse a layout"));
+        }
+        // The interface raises what stylesheets name, and no action of a layout.
+        let silent: Vec<&str> = named.subjects(gemdota2_audio::Trigger::Panorama).collect();
+        assert_eq!(silent, Vec::<&str>::new());
+        assert!(closure.layouts.len() > 200, "{}", closure.layouts.len());
+    }
+
+    #[test]
     fn closure_classifies_all_tags_has_zero_missing_and_sizes_courier_svgs() {
         let (_, install) = open_full_install();
         let closure = PanoramaClosure::walk(&install).expect("full Panorama closure");

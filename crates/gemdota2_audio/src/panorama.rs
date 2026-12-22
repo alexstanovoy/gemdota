@@ -1,5 +1,5 @@
-//! Only collect literal bindings at cook time. The UI owns style transitions,
-//! conditional actions and the time of nested AsyncEvent calls.
+//! Only collect literal bindings at cook time. The UI owns style transitions. It does not raise
+//! what an action of a layout names, now, on a condition or after a while.
 #[cfg(feature = "cook")]
 use crate::Bindings;
 use crate::{HookId, Hooks, Trigger};

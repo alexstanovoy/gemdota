@@ -15,9 +15,9 @@ use gemdota2_audio::{
     VoiceBank, Zone,
 };
 use heatel::{
-    Budget, Resource,
+    Resource,
     anim::{AnimEvent, AnimationInfo, AnimationSet},
-    panorama::{layout_from_resource, read_style},
+    panorama::read_style,
     sound::soundscapes::placed_soundscapes,
 };
 use std::{
@@ -30,7 +30,6 @@ const MIX_GRAPH: &str = "sounds/graphs/__main__.vmix_c";
 const MANIFEST: &str = "soundevents/soundevents_manifest.vrman_c";
 const SOUNDSCAPES: &str = "scripts/soundscapes_manifest.txt";
 const PHONEMES: &str = "expressions/heroes/phonemes.txt";
-const MAX_PANORAMA_BYTES: usize = 64 << 20;
 
 /// Up to this many heroes a pack carries everything they can say, and their selection stingers.
 const FULL_ROSTER: usize = 16;
@@ -619,19 +618,13 @@ fn marker_sound(marker: &AnimEvent) -> Option<&str> {
     gemdota2_audio::marker_name(marker).filter(|name| heard && !name.is_empty())
 }
 
+/// Bind what the stylesheets name. An action of a layout may name a sound too. The interface
+/// raises none of those, and no layout of a pack has any.
 fn collect_interface(
     install: &Install,
     closure: &PanoramaClosure,
     bindings: &mut Bindings,
 ) -> Result<()> {
-    for path in &closure.layouts {
-        let bytes = install.read(path)?;
-        let resource = Resource::parse(&bytes)?;
-        bindings.layout(&layout_from_resource(
-            &resource,
-            &mut Budget::new(MAX_PANORAMA_BYTES),
-        )?);
-    }
     for path in &closure.stylesheets {
         bindings.stylesheet(&read_style(&install.read(path)?)?);
     }

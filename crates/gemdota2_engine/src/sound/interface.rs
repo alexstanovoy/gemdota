@@ -15,7 +15,7 @@ impl Soundtrack {
         self.here(hooks.and_then(|hooks| hooks.lookup(Trigger::Interface, action)))
     }
 
-    /// A sound a Panorama layout or stylesheet names itself.
+    /// A sound a Panorama stylesheet names itself, as authored.
     pub fn panel(&mut self, event: &str) -> Result<bool, Error> {
         let hooks = self.desk.as_ref().map(|desk| &desk.hooks);
         self.here(hooks.and_then(|hooks| hooks.panel_sound(event)))

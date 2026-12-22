@@ -35,7 +35,9 @@ the same ticks, and Native and Web pull the same samples from it.
 
 Known gaps: `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
 `ui_startup` music and gank music are not played. The client has no order to use or sell an item
-yet, so the refusals of those orders are bound and never heard.
+yet, so the refusals of those orders are bound and never heard. The interface raises the sounds
+that stylesheets name, and not those in an action of a layout. No layout of a pack has such an
+action.
 
 ## Integration
 
@@ -46,7 +48,7 @@ yet, so the refusals of those orders are bound and never heard.
   and main VMIX bytes. Load the selected `Book` includes and sound scripts.
 - `Bindings::read` visits NPC includes, shared abilities, items and evidence.
   `load` resolves the entire install for audit. For match cooking feed chosen
-  animation markers, layouts and stylesheets, then `resolve` against mounted
+  animation markers and stylesheets, then `resolve` against mounted
   content. `Catalog::compile` takes the graph, routing and selected roots,
   including `Bindings::roots`, `Book::events` and `Scape::events`. Hold IDs
   within one catalog and epoch. Register the returned hooks with `bind`.
@@ -55,8 +57,8 @@ yet, so the refusals of those orders are bound and never heard.
   caster, target and world positions. Never fill an absent origin from another
   layer. Use `unit` to suppress table roles owned by the chosen sequence,
   `fire_marker` at unsuppressed marker deadlines and `cancel` on stop-on-change.
-  `panel_sound` resolves the UI's actual style or action edge. Nested timers
-  stay with Panorama. `enter` and `cancel` use one key per ambient placement.
+  `panel_sound` resolves the UI's actual style edge. `enter` and `cancel` use
+  one key per ambient placement.
 - `AudioEngine::new(catalog,epoch,perspective,seed,sample,game)` starts at 1×.
   Time uses absolute 48 kHz stereo frames, or signed `GameTime::ticks(tick,
   phase_q16,hz)` / microseconds. `set_rate` holds game deadlines and restores
