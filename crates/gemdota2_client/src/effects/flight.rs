@@ -3,16 +3,18 @@
 //! The simulation moves a point from the centre of one unit to the centre of another. What a
 //! viewer sees leaves an attachment of the thrower's posed model for one of the target's, and is
 //! done once the target's size reaches it. Both start and land together, so the visible one
-//! keeps its own pace.
+//! goes at a pace of its own.
 
 use super::{ControlPoint, ControlPoints, CpIndex, FxVec3, Quat};
 use crate::cast::AttachmentPose;
+use gemdota2_particles::turn_toward;
 use glam::Vec2;
 
 // Stock's control points of a homing missile. The first is where it was let go.
 /// The point it homes on.
 pub(super) const LANDING: CpIndex = control_point(1);
-/// Its speed, along X.
+/// How fast it goes, along X. Stock's missiles read it as the speed limit of a particle that flies
+/// to the point it homes on by itself.
 const SPEED: CpIndex = control_point(2);
 /// The missile itself.
 const BODY: CpIndex = control_point(3);
@@ -21,6 +23,15 @@ pub(super) const HAND: CpIndex = control_point(9);
 
 const fn control_point(index: usize) -> CpIndex {
     CpIndex::new(index).expect("a control point")
+}
+
+/// The control points of a missile that homes on nothing: all on the missile itself.
+pub(super) fn place_unguided(body: ControlPoint, points: &mut ControlPoints) {
+    let speed = FxVec3::X * body.entity_velocity.length();
+    points.set_transform(LANDING, body.pos, body.orientation);
+    points.set_transform(SPEED, speed, Quat::IDENTITY);
+    points.set(BODY, body.clone());
+    points.set(CpIndex::ORIGIN, body);
 }
 
 /// A homing missile on one frame.
@@ -44,6 +55,9 @@ pub(super) struct Flight {
     /// Where the visible one was let go, turned as its thrower stood.
     launch: AttachmentPose,
     body: FxVec3,
+    /// When it got there, and the speed at which it came from where it had been.
+    since: i64,
+    pace: f32,
     seen: Sighting,
 }
 
@@ -53,8 +67,16 @@ impl Flight {
             from,
             launch,
             body: launch.position,
+            since: 0,
+            pace: seen.speed,
             seen,
         };
+        flight.since = flight.started();
+        let simulated = (seen.target - from).length();
+        if simulated > 0.0 {
+            let visible = (flight.end(&seen) - launch.position).length();
+            flight.pace *= visible / simulated;
+        }
         flight.follow(seen);
         flight
     }
@@ -65,8 +87,18 @@ impl Flight {
         let share = self.share_flown(&seen);
         let ahead = (start.truncate() - self.from).lerp(end.truncate() - seen.target, share);
         let height = start.z + (end.z - start.z) * share;
-        self.body = (seen.missile + ahead).extend(height);
+        self.go_to((seen.missile + ahead).extend(height), seen.micros);
         self.seen = seen;
+    }
+
+    fn go_to(&mut self, place: FxVec3, micros: i64) {
+        let seconds = (micros - self.since) as f32 / 1_000_000.0;
+        if seconds > 0.0 {
+            // Stock takes a limit of 0 for none.
+            self.pace = ((place - self.body).length() / seconds).max(1.0);
+        }
+        self.body = place;
+        self.since = micros;
     }
 
     pub fn body(&self) -> FxVec3 {
@@ -104,25 +136,6 @@ impl Flight {
         }
     }
 
-    /// The pace at which the visible missile is done when the simulated one lands.
-    fn visible_speed(&self) -> f32 {
-        let seen = &self.seen;
-        let end = self.end(seen);
-        let left = (seen.target - seen.missile).length();
-        // Next to the target the ratio is that of the whole flight.
-        let (visible, simulated) = if left > 1.0 {
-            ((end - self.body).length(), left)
-        } else {
-            let visible = end - self.launch.position;
-            (visible.length(), (seen.target - self.from).length())
-        };
-        if simulated > 0.0 {
-            seen.speed * visible / simulated
-        } else {
-            seen.speed
-        }
-    }
-
     /// Whether a missile gone by `micros` could have reached its target. One that could not was
     /// dodged, or lost its target.
     pub fn landed(&self, micros: i64, tick: f32) -> bool {
@@ -147,27 +160,26 @@ impl Flight {
     }
 
     fn place_at(&self, body: FxVec3, points: &mut ControlPoints) {
-        let speed = self.visible_speed();
         let landing = self.seen.landing;
-        let rotation = toward(landing.position - body);
+        let rotation = turn_toward(landing.position - body);
         points.set_transform(LANDING, landing.position, landing.rotation);
-        points.set_transform(SPEED, FxVec3::X * speed, Quat::IDENTITY);
+        points.set_transform(SPEED, FxVec3::X * self.pace, Quat::IDENTITY);
         points.set(
             BODY,
             ControlPoint {
                 pos: body,
                 orientation: rotation,
-                entity_velocity: rotation * FxVec3::X * speed,
+                entity_velocity: rotation * FxVec3::X * self.pace,
                 ..ControlPoint::default()
             },
         );
     }
 
-    /// Put the missile where it is done.
-    pub fn land(&mut self, points: &mut ControlPoints) {
-        self.body = self.end(&self.seen);
+    /// Put the missile where it is done. It is gone by `micros`.
+    pub fn land(&mut self, micros: i64, points: &mut ControlPoints) {
+        self.go_to(self.end(&self.seen), micros);
+        self.place(points);
         let arrived = ControlPoint {
-            pos: self.body,
             entity_velocity: FxVec3::ZERO,
             ..points[BODY].clone()
         };
@@ -175,26 +187,10 @@ impl Flight {
     }
 }
 
-/// The turn that points X along `direction` and keeps Y level.
-fn toward(direction: FxVec3) -> Quat {
-    let level = libm::hypotf(direction.x, direction.y);
-    let yaw = if level > 0.0 {
-        libm::atan2f(direction.y, direction.x)
-    } else {
-        0.0
-    };
-    let pitch = libm::atan2f(-direction.z, level);
-    about(FxVec3::Z, yaw) * about(FxVec3::Y, pitch)
-}
-
-fn about(axis: FxVec3, angle: f32) -> Quat {
-    let v = axis * libm::sinf(angle * 0.5);
-    Quat::from_xyzw(v.x, v.y, v.z, libm::cosf(angle * 0.5))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemdota2_particles::turn_about;
 
     fn pose(x: f32, y: f32, z: f32) -> AttachmentPose {
         AttachmentPose {
@@ -222,7 +218,7 @@ mod tests {
     fn thrown(missile: f32, micros: i64) -> Flight {
         let launch = AttachmentPose {
             position: RELEASE,
-            rotation: about(FxVec3::Z, core::f32::consts::FRAC_PI_2),
+            rotation: turn_about(FxVec3::Z, core::f32::consts::FRAC_PI_2),
         };
         Flight::new(Vec2::ZERO, launch, sighting(missile, micros))
     }
@@ -273,7 +269,7 @@ mod tests {
         points.set_transform(HAND, lowered.position, lowered.rotation);
         flight.follow(sighting(300.0, 250_000));
         flight.place(&mut points);
-        flight.land(&mut points);
+        flight.land(500_000, &mut points);
         assert_eq!(points[HAND].pos, lowered.position);
     }
 
@@ -284,23 +280,56 @@ mod tests {
         let speed = points[SPEED].pos.x;
         assert!(speed > 0.0);
         assert!((points[BODY].entity_velocity.length() - speed).abs() < 0.01);
-        flight.land(&mut points);
+        flight.land(500_000, &mut points);
         assert_eq!(points[BODY].entity_velocity, FxVec3::ZERO);
     }
 
+    /// The simulated missile lands on a whole tick, which it seldom needs all of. Frames come when
+    /// they do.
     #[test]
-    fn a_missile_at_the_given_speed_arrives_with_the_simulated_one() {
-        let mut flight = thrown(0.0, 0);
-        let mut body = flight.body();
-        let step = 1200.0 / 60.0;
-        for frame in 1..=30_u16 {
-            let speed = placed(&flight)[SPEED].pos.x;
-            let way = flight.seen.landing.position - body;
-            body += way.normalize() * (speed / 60.0);
-            flight.follow(sighting(f32::from(frame) * step, i64::from(frame) * 16_667));
-            assert!((body - flight.body()).length() < 0.01);
+    fn what_flies_by_itself_at_the_given_speed_stays_with_the_missile_on_any_frames() {
+        const TICK: i64 = 33_333;
+        const STEP: f32 = 40.0;
+        // 540 units apart: the fourteenth step is half as long.
+        const LANDS: i64 = 14 * TICK;
+        let simulated = |micros: i64| {
+            let ticks = (micros / TICK) as f32;
+            let into = (micros % TICK) as f32 / TICK as f32;
+            let start = ticks * STEP;
+            start + (540.0 - start).min(STEP) * into
+        };
+        for every in [2_000, 6_944, 16_667, TICK, 50_000] {
+            let sighting = |micros| Sighting {
+                target: Vec2::new(540.0, 0.0),
+                ..sighting(simulated(micros), micros)
+            };
+            let first = every.min(TICK);
+            let mut flight = Flight::new(Vec2::ZERO, pose(60.0, 20.0, 150.0), sighting(first));
+            let mut points = placed(&flight);
+            let mut head = points[CpIndex::ORIGIN].pos;
+            let mut last = 0;
+            for frame in 0.. {
+                let micros = first + frame * every;
+                if micros < LANDS {
+                    flight.follow(sighting(micros));
+                    flight.place(&mut points);
+                } else {
+                    flight.land(micros, &mut points);
+                }
+                let way = points[LANDING].pos - head;
+                let seconds = (micros - last) as f32 / 1_000_000.0;
+                head += way.normalize() * (points[SPEED].pos.x * seconds);
+                let off = (head - points[BODY].pos).length();
+                assert!(
+                    off < 0.1,
+                    "{off} off {micros} us into it, drawn every {every}"
+                );
+                if micros >= LANDS {
+                    break;
+                }
+                last = micros;
+            }
         }
-        assert!((body - FxVec3::new(537.0, 20.0, 105.0)).length() < 0.01);
     }
 
     #[test]
@@ -319,7 +348,7 @@ mod tests {
     fn landing_leaves_the_missile_as_near_as_its_target_reaches() {
         let mut flight = thrown(570.0, 0);
         let mut points = placed(&flight);
-        flight.land(&mut points);
+        flight.land(500_000, &mut points);
         let [homed_on, body] = [LANDING, BODY].map(|index| points[index].pos);
         assert_eq!(body, FxVec3::new(537.0, 20.0, 105.0));
         assert_eq!((homed_on - body).truncate().length(), 53.0);

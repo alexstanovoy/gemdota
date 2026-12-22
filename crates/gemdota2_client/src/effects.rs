@@ -606,15 +606,18 @@ impl EffectStage {
         }
 
         // 1. Windups and missiles, attached to the models their units are drawn with.
-        let mut live_projectile_ids = BTreeSet::new();
-        if let Some(frame) = frame {
-            let around = Surroundings {
+        let figures = frame.map(|frame| Figures {
+            around: Surroundings {
                 frame,
                 terrain,
                 poses,
-            };
-            self.start_windups(&cues, around);
-            live_projectile_ids = self.sync_missiles(around, combat_meta, game_micros);
+            },
+            combat_meta,
+        });
+        let mut live_projectile_ids = BTreeSet::new();
+        if let Some(figures) = figures {
+            self.start_windups(&cues, figures.around);
+            live_projectile_ids = self.sync_missiles(figures, game_micros);
         }
 
         // 1b. Spawn / update stock Dota 7029 steady selection & hover rings (`selected_ring.vpcf`)
@@ -909,13 +912,8 @@ impl EffectStage {
                     }
                 }
                 EffectBinding::Windup(windup) => {
-                    if let Some(frame) = frame {
-                        let around = Surroundings {
-                            frame,
-                            terrain,
-                            poses,
-                        };
-                        let actions = windup.follow(&mut item.points, around);
+                    if let Some(figures) = figures {
+                        let actions = windup.follow(&mut item.points, figures.around);
                         item.pending_actions.extend_from_slice(actions);
                     }
                 }
@@ -924,18 +922,7 @@ impl EffectStage {
                     homing,
                     ending_sent,
                 } => {
-                    if let Some(homing) = homing
-                        && let Some(frame) = frame
-                    {
-                        let around = Surroundings {
-                            frame,
-                            terrain,
-                            poses,
-                        };
-                        let figures = Figures {
-                            around,
-                            combat_meta,
-                        };
+                    if let (Some(homing), Some(figures)) = (&homing, figures) {
                         figures.tie(homing, &mut item.points);
                     }
                     if !*ending_sent && !live_projectile_ids.contains(projectile_id) {
@@ -943,7 +930,7 @@ impl EffectStage {
                         if let Some(Homing { flight, .. }) = homing
                             && flight.landed(game_micros, tick)
                         {
-                            flight.land(&mut item.points);
+                            flight.land(game_micros, &mut item.points);
                         }
                         item.pending_actions.push(FxAction::EndCap);
                         item.pending_actions.push(FxAction::Release);

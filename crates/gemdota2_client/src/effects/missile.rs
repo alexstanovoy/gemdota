@@ -1,22 +1,17 @@
 //! Effects of the missiles in flight.
 
 use super::{
-    ControlPoint, ControlPoints, CpIndex, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
-    LiveEffect, ParticleTree, Quat, SystemDefinition, facing_quat,
-    flight::{Flight, HAND, LANDING, Sighting},
+    ControlPoint, ControlPoints, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
+    LiveEffect, ParticleTree, SystemDefinition, facing_quat,
+    flight::{Flight, HAND, LANDING, Sighting, place_unguided},
     projectile_template_key,
     windup::Surroundings,
 };
 use crate::cast::{AttachmentPose, root_of};
-use dotaoss_proto::{
-    AbilityId, Angle, EntityId, Inflictor, ProjectileView, UnitKind, Vec2 as FixedVec2,
-};
+use dotaoss_proto::{AbilityId, Angle, EntityId, Inflictor, ProjectileView, Vec2 as FixedVec2};
 use gemdota2_assets::{
     UnitCombatMeta,
-    dota_7029_constants::{
-        ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT,
-        TOWER_PROJECTILE_COLLISION_SIZE,
-    },
+    dota_7029_constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
 };
 use gemdota2_engine::api::{GameTime, UnitSample};
 use glam::Vec2;
@@ -27,21 +22,17 @@ impl EffectStage {
     /// the missiles in view.
     pub(super) fn sync_missiles(
         &mut self,
-        around: Surroundings<'_>,
-        combat_meta: &BTreeMap<String, UnitCombatMeta>,
+        figures: Figures<'_>,
         micros: i64,
     ) -> BTreeSet<EntityId> {
         // A missile that was not there on the frame before has flown no longer than since then.
         let since = self.last_sync.replace(micros).map(|last| micros - last);
         let since = since.filter(|since| *since >= 0);
         let mut in_view = BTreeSet::new();
-        for missile in around.frame.projectiles() {
+        for missile in figures.around.frame.projectiles() {
             in_view.insert(missile.id);
             let seen = Missile {
-                figures: Figures {
-                    around,
-                    combat_meta,
-                },
+                figures,
                 missile,
                 micros,
             };
@@ -85,7 +76,7 @@ impl EffectStage {
             (Some(homing), Some(launch), points, homing.flight.started())
         } else {
             let mut points = ControlPoints::default();
-            seen.place_unguided(&mut points);
+            place_unguided(seen.unguided(), &mut points);
             (None, None, points, seen.micros)
         };
         self.next_projectile_id = self.next_projectile_id.saturating_add(1);
@@ -180,7 +171,9 @@ impl Figures<'_> {
     /// Where a unit holds what it throws: an attachment, or straight above it when its model
     /// does not have that.
     fn hand(&self, unit: &UnitSample<'_>, attachment: &str) -> AttachmentPose {
-        let posed = self.attachment(unit, attachment);
+        let ground = self.around.terrain.height_at(unit.observation().pos);
+        let poses = self.around.poses;
+        let posed = poses.throwing_attachment(unit, ground, attachment);
         posed.unwrap_or_else(|| self.above(unit, |meta| meta.attack_attach_z))
     }
 
@@ -200,13 +193,16 @@ impl Figures<'_> {
         unit: &UnitSample<'_>,
         of: impl Fn(&UnitCombatMeta) -> Option<i16>,
     ) -> AttachmentPose {
-        let observed = unit.observation();
-        let root = root_of(unit, self.around.terrain.height_at(observed.pos));
-        let template = observed.template.and_then(|template| template.key());
+        let ground = self.around.terrain.height_at(unit.observation().pos);
+        let root = root_of(unit, ground);
         AttachmentPose {
-            position: root.position + FxVec3::Z * height(self.meta(template), of),
+            position: root.position + FxVec3::Z * height(self.meta_of(unit), of),
             ..root
         }
+    }
+
+    fn meta_of(&self, unit: &UnitSample<'_>) -> Option<&UnitCombatMeta> {
+        self.meta(unit.observation().template?.key())
     }
 
     fn meta(&self, template: Option<&str>) -> Option<&UnitCombatMeta> {
@@ -225,13 +221,29 @@ struct Missile<'a> {
     micros: i64,
 }
 
+/// Where the simulation has a missile, this tick and when it moves it next.
+struct Course {
+    start: Vec2,
+    /// Where to, and in how many seconds.
+    next: Option<(Vec2, f32)>,
+    /// How far into the tick the frame is, in seconds.
+    into: f32,
+}
+
+impl Course {
+    fn now(&self) -> Option<Vec2> {
+        let (next, seconds) = self.next?;
+        Some(self.start.lerp(next, (self.into / seconds).min(1.0)))
+    }
+}
+
 impl Missile<'_> {
     fn follow(&self, effect: &mut LiveEffect) {
         let EffectBinding::Projectile { homing, .. } = &mut effect.binding else {
             return;
         };
         let Some(homing) = homing else {
-            self.place_unguided(&mut effect.points);
+            place_unguided(self.unguided(), &mut effect.points);
             return;
         };
         homing.target = self.missile.target.or(homing.target);
@@ -279,15 +291,23 @@ impl Missile<'_> {
         })
     }
 
+    fn course(&self) -> Course {
+        let frame = self.figures.around.frame;
+        let next = frame.projectile_next(self.missile.id);
+        Course {
+            start: ground_plane(self.missile.pos),
+            next: next.map(|(next, ticks)| (ground_plane(next), ticks.max(1) as f32 * self.tick())),
+            into: f32::from(frame.header().fraction) / 65536.0 * self.tick(),
+        }
+    }
+
     fn sight(&self, known: Option<&Flight>) -> Option<Sighting> {
         let frame = self.figures.around.frame;
-        let start = ground_plane(self.missile.pos);
-        let fraction = f32::from(frame.header().fraction) / 65536.0;
-        let next = frame
-            .projectile_next(self.missile.id)
-            .map(|(next, ticks)| (ground_plane(next), ticks.max(1) as f32));
-        let speed = next
-            .map(|(next, ticks)| (next - start).length() / (ticks * self.tick()))
+        let course = self.course();
+        let start = course.start;
+        let speed = course
+            .next
+            .map(|(next, seconds)| (next - start).length() / seconds)
             .filter(|speed| *speed > 0.0)
             .or_else(|| known.map(Flight::speed))
             .or_else(|| self.thrower_speed())?;
@@ -305,14 +325,10 @@ impl Missile<'_> {
             let position = ahead.extend(height);
             (ahead, AttachmentPose { position, rotation }, 0.0)
         };
-        let missile = match next {
-            Some((next, ticks)) => start.lerp(next, (fraction / ticks).min(1.0)),
-            // It lands before the next tick.
-            None if (target - start).length() <= speed * self.tick() * 1.01 => {
-                start.lerp(target, fraction)
-            }
-            None => start,
-        };
+        // One there is no next for lands within the tick, if it can.
+        let lands = (target - start).length() <= speed * self.tick() * 1.01;
+        let landing_now = || lands.then(|| start.lerp(target, course.into / self.tick()));
+        let missile = course.now().or_else(landing_now).unwrap_or(start);
         Some(Sighting {
             micros: self.micros,
             missile,
@@ -358,10 +374,11 @@ impl Missile<'_> {
     /// How near a unit's hit point, over the ground, a missile homing on it is done: its
     /// projectile collision size, or its hull's radius when it has none.
     fn reach(&self, unit: &UnitSample<'_>) -> f32 {
-        if unit.observation().kind == UnitKind::Tower {
-            return TOWER_PROJECTILE_COLLISION_SIZE;
-        }
-        self.definition(unit).map_or(0.0, |unit| unit.bound as f32)
+        let own = self.figures.meta_of(unit);
+        own.and_then(|meta| meta.projectile_collision_size)
+            .map(f32::from)
+            .or_else(|| Some(self.definition(unit)?.bound as f32))
+            .unwrap_or(0.0)
     }
 
     /// How high above the ground its kind of thrower lets go.
@@ -374,43 +391,25 @@ impl Missile<'_> {
         1.0 / f32::from(self.figures.around.frame.rate().per_second())
     }
 
-    /// The control points of a missile that homes on nothing: all on the missile itself.
-    fn place_unguided(&self, points: &mut ControlPoints) {
-        let frame = self.figures.around.frame;
-        let fraction = f32::from(frame.header().fraction) / 65536.0;
-        let start = ground_plane(self.missile.pos);
-        let next = frame
-            .projectile_next(self.missile.id)
-            .map(|(next, ticks)| (next, ticks.max(1) as f32));
-        let place = next.map_or(start, |(next, ticks)| {
-            start.lerp(ground_plane(next), (fraction / ticks).min(1.0))
-        });
-        let level = |place: Vec2| {
+    /// A missile that homes on nothing keeps to the ground it flies over.
+    fn unguided(&self) -> ControlPoint {
+        let course = self.course();
+        let over_ground = |place: Vec2| {
             let [x, y] = place.to_array().map(|v| dotaoss_proto::Fixed {
                 raw: libm::roundf(v * 65536.0) as i32,
             });
             place.extend(self.figures.ground(FixedVec2 { x, y }))
         };
-        let velocity = next.map_or(FxVec3::ZERO, |(next, ticks)| {
-            (level(ground_plane(next)) - level(start)) / (ticks * self.tick())
+        let velocity = course.next.map_or(FxVec3::ZERO, |(next, seconds)| {
+            (over_ground(next) - over_ground(course.start)) / seconds
         });
-        let body = ControlPoint {
-            pos: level(place) + FxVec3::Z * self.hand_height(),
+        let place = course.now().unwrap_or(course.start);
+        ControlPoint {
+            pos: over_ground(place) + FxVec3::Z * self.hand_height(),
             orientation: facing_quat(self.missile.facing),
             entity_velocity: velocity,
             ..ControlPoint::default()
-        };
-        if let Some(target) = CpIndex::new(1) {
-            points.set_transform(target, body.pos, body.orientation);
         }
-        if let Some(speed) = CpIndex::new(2) {
-            let pos = FxVec3::new(velocity.length(), 0.0, 0.0);
-            points.set_transform(speed, pos, Quat::IDENTITY);
-        }
-        if let Some(head) = CpIndex::new(3) {
-            points.set(head, body.clone());
-        }
-        points.set(CpIndex::ORIGIN, body);
     }
 }
 

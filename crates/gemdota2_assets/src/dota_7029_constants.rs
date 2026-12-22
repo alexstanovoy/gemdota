@@ -188,10 +188,6 @@ pub const SECOND_ATTACK_ATTACHMENT: &str = "attach_attack2";
 /// Model attachment a missile lands on. [source: binary:attach_hitloc]
 pub const HIT_ATTACHMENT: &str = "attach_hitloc";
 
-/// `ProjectileCollisionSize` of every tower, in world units. No other unit has one, and a missile
-/// homing on it is done at its hull. [source: vpk:scripts/npc/npc_units.txt]
-pub const TOWER_PROJECTILE_COLLISION_SIZE: f32 = 50.0;
-
 /// Particle a Radiant tower starts on its attack attachment with every windup, whatever its
 /// animation says. [source: binary:particles/base_attacks/ranged_tower_anticipation_good.vpcf]
 pub const TOWER_ANTICIPATION_PARTICLE: &str =

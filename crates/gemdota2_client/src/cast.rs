@@ -356,6 +356,8 @@ pub struct ActorAnim {
     cues: Vec<WindupCue>,
     /// The attachment the last swing throws from.
     attack_attachment: &'static str,
+    /// The animation of that swing as it is seen, once it has let go.
+    throw: Option<Timing>,
 }
 
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
@@ -385,6 +387,7 @@ impl ActorAnim {
             awaited: Vec::new(),
             cues: Vec::new(),
             attack_attachment: ATTACK_ATTACHMENT,
+            throw: None,
         }
     }
 
@@ -395,6 +398,7 @@ impl ActorAnim {
     fn reset(&mut self, rig: &ActorRig) {
         self.animator = Animator::new_shared(Arc::clone(&rig.graph));
         self.awaited.clear();
+        self.throw = None;
         self.bump_program();
         self.base_mode = BaseMode::None;
         self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
@@ -471,6 +475,7 @@ impl ActorAnim {
 
     fn stop_active_action(&mut self, at: GameTime, pose_errors: &mut u64) {
         self.awaited.clear();
+        self.throw = None;
         if let Some((_, active)) = self.action.take()
             && active.handle.slot() != Slot::Base
         {
@@ -901,7 +906,23 @@ impl ActorAnim {
             progress.windup.retime(released_at, current.timing.rate)
         });
         self.cue_due(obs.id, at, progress.windup, recovering);
+        self.throw = progress.throw;
         true
+    }
+
+    /// Its body as its throw is seen. None when it is not in one.
+    fn throwing(&self, at: GameTime) -> Option<Animator<'static>> {
+        let Some((ActionKind::Attack { .. }, active)) = self.action else {
+            return None;
+        };
+        let throw = self.throw?;
+        let mut body = self.animator.clone();
+        let current = body.current(active.handle.slot())?;
+        let (phase, rate) = (current.phase, current.timing.rate);
+        let age = Timing { rate, ..throw }.age_at(at)?;
+        body.reanchor(active.handle, phase, Timing { at, age, rate })
+            .ok()?;
+        Some(body)
     }
 
     fn drive_locomotion(
@@ -1149,6 +1170,10 @@ struct SwingProgress {
     released_at: Option<GameTime>,
     /// How far along that is by now, or was at the release.
     windup_age: Age,
+    /// Its animation as it is seen, from the first tick that has it let go. In build 7029 the body
+    /// that is seen swings a tick after the one the simulation moves, so it is still a tick short of
+    /// the attack point then.
+    throw: Option<Timing>,
     backswing: Span,
 }
 
@@ -1187,11 +1212,19 @@ impl SwingProgress {
             let age = from(GameTime(0)).age_at(GameTime(micros));
             age.unwrap_or(Age::ZERO)
         };
+        let throw = || {
+            let first_tick = -(-released).div_euclid(gain);
+            Timing {
+                age: windup_age(micros(windup) - step.tick_micros()),
+                ..from(GameTime(micros(first_tick.saturating_mul(gain))))
+            }
+        };
         Self {
             began: began.div_euclid(gain),
             windup: from(GameTime(micros(began))),
             released_at: step.recovery.then(|| GameTime(micros(released))),
             windup_age: windup_age(micros(windup)),
+            throw: step.recovery.then(throw),
             backswing: Span(u32::try_from(micros(backswing)).unwrap_or(u32::MAX)),
         }
     }
@@ -2294,7 +2327,8 @@ pub struct Body {
 pub struct ActorPoses<'a> {
     cast: &'a Cast,
     at: GameTime,
-    posed: RefCell<BTreeMap<EntityId, Option<BoneMatrices>>>,
+    /// Of each unit as it is drawn, and as it throws.
+    posed: RefCell<BTreeMap<(EntityId, bool), Option<BoneMatrices>>>,
 }
 
 impl<'a> ActorPoses<'a> {
@@ -2321,15 +2355,24 @@ impl<'a> ActorPoses<'a> {
         ground: Fixed,
         name: &str,
     ) -> Option<AttachmentPose> {
-        self.posed(unit, |rig, bones| {
-            let attachment = rig.graph.attachment(name)?;
-            let AttachmentPose { position, rotation } = root_of(unit, ground);
-            let model_to_world =
-                Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), rotation, position);
-            let (_, rotation, position) = bones
-                .attachment_world(&rig.graph, attachment, model_to_world)?
-                .to_scale_rotation_translation();
-            Some(AttachmentPose { position, rotation })
+        let root = root_of(unit, ground);
+        self.posed(unit, false, |rig, bones| {
+            attachment_of(rig, bones, root, name)
+        })
+    }
+
+    /// The named attachment of `unit` as what it throws leaves it: that of a swing is where
+    /// build 7029 shows it.
+    #[must_use]
+    pub fn throwing_attachment(
+        &self,
+        unit: &UnitSample<'_>,
+        ground: Fixed,
+        name: &str,
+    ) -> Option<AttachmentPose> {
+        let root = root_of(unit, ground);
+        self.posed(unit, true, |rig, bones| {
+            attachment_of(rig, bones, root, name)
         })
     }
 
@@ -2337,7 +2380,7 @@ impl<'a> ActorPoses<'a> {
     /// model no hitboxes.
     #[must_use]
     pub fn body(&self, unit: &UnitSample<'_>, ground: Fixed) -> Option<Body> {
-        self.posed(unit, |rig, bones| {
+        self.posed(unit, false, |rig, bones| {
             let joints = bones.model().iter().map(|joint| {
                 let (_, orientation, translation) = joint.to_scale_rotation_translation();
                 BonePose {
@@ -2356,15 +2399,18 @@ impl<'a> ActorPoses<'a> {
     fn posed<T>(
         &self,
         unit: &UnitSample<'_>,
+        throwing: bool,
         look: impl FnOnce(&ActorRig, &BoneMatrices) -> Option<T>,
     ) -> Option<T> {
         let id = unit.observation().id;
         let anim = self.cast.anims.get(&id)?;
         let rig = self.cast.rigs.get(&anim.template)?;
+        let throwing = throwing && anim.throw.is_some();
         let mut posed = self.posed.borrow_mut();
-        let bones = posed
-            .entry(id)
-            .or_insert_with(|| pose_bones(rig, anim, self.at));
+        let bones = posed.entry((id, throwing)).or_insert_with(|| {
+            let body = throwing.then(|| anim.throwing(self.at)).flatten();
+            pose_bones(rig, body.as_ref().unwrap_or(&anim.animator), self.at)
+        });
         look(rig, bones.as_ref()?)
     }
 }
@@ -2381,9 +2427,24 @@ pub(crate) fn root_of(unit: &UnitSample<'_>, ground: Fixed) -> AttachmentPose {
     }
 }
 
-fn pose_bones(rig: &ActorRig, anim: &ActorAnim, at: GameTime) -> Option<BoneMatrices> {
+fn attachment_of(
+    rig: &ActorRig,
+    bones: &BoneMatrices,
+    root: AttachmentPose,
+    name: &str,
+) -> Option<AttachmentPose> {
+    let attachment = rig.graph.attachment(name)?;
+    let model_to_world =
+        Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), root.rotation, root.position);
+    let (_, rotation, position) = bones
+        .attachment_world(&rig.graph, attachment, model_to_world)?
+        .to_scale_rotation_translation();
+    Some(AttachmentPose { position, rotation })
+}
+
+fn pose_bones(rig: &ActorRig, body: &Animator<'_>, at: GameTime) -> Option<BoneMatrices> {
     let mut sampler = PoseSampler::new(&rig.graph);
-    sampler.sample(anim.animator.state(at)?).ok()?;
+    sampler.sample(body.state(at)?).ok()?;
     let mut bones = BoneMatrices::new(&rig.graph);
     bones.solve(&rig.graph, sampler.local()).ok()?;
     Some(bones)
