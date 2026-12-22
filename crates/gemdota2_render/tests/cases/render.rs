@@ -4659,6 +4659,70 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
     );
 }
 
+/// Build 7029 takes the water's finished colour for the colour of its surface when it lights it: a
+/// missile casts a pool of its light on the river it flies over.
+#[test]
+fn a_point_light_brightens_the_water_below_it_by_the_waters_own_colour() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let pages = [white(), flat_normal_page()];
+    let [bed, water] = [0.2, 0.4].map(|z| flat_quad(-1.0, 1.0, -1.0, 1.0, z));
+    let [bed, water] = [quad_part(0, &bed), quad_part(1, &water)];
+    let models = [static_model(&bed), static_model(&water)];
+    let mut from_above = camera();
+    from_above.eye = [0, 0, 1000 * UNIT];
+    from_above.view_projection[2][2] = -0.5;
+    from_above.view_projection[3][2] = 0.5;
+    let shown = |[r, g, b]: [f32; 3], light: Option<([f32; 3], f32)>| {
+        let murky = Water {
+            reflection_tint: [0.0; 3],
+            fog: [r, g, b, 1e-3],
+            ..base_water()
+        };
+        let materials = [unlit(0), water_material(1, murky)];
+        let scene = simple_scene(&pages, &materials, &models);
+        let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+        let [bed, water] = [0, 1].map(|model| InstanceId {
+            model: ModelId::new(model),
+            slot: 0,
+            generation: 1,
+        });
+        let changes = [
+            Delta::Spawn(bed, instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(water, instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ];
+        apply(&mut renderer, 0, &changes).unwrap();
+        let lights: Vec<_> = light
+            .into_iter()
+            .map(|(color, z)| PointLightDraw {
+                id: 0,
+                origin: [0.0, 0.0, z],
+                color,
+                radius: 10.0,
+                start_falloff: 0.5,
+            })
+            .collect();
+        renderer.set_point_lights(&lights).unwrap();
+        renderer.draw(from_above, &target).unwrap();
+        let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let middle = 4 * (8 * 16 + 8);
+        [0, 1, 2].map(|channel| picture.color[middle + channel])
+    };
+    let red = [1.5, 0.0, 0.0];
+    let grey = [0.2; 3];
+    let [over, under] = [0.9, -0.1].map(|z| shown(grey, Some((red, z))));
+    let [unlit, expected] = [grey, [0.5, 0.2, 0.2]].map(|color| shown(color, None));
+    assert!(expected[0] > unlit[0] + 40, "{expected:?}, {unlit:?}");
+    assert!(
+        over.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+        "lit {over:?}, expected {expected:?}"
+    );
+    assert_eq!(under, unlit);
+}
+
 /// A match loads behind the screen still shown: its models are in the tables before any is drawn.
 #[test]
 fn models_admitted_behind_a_held_screen_leave_its_picture_and_the_tables_whole() {

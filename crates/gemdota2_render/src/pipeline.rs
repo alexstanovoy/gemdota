@@ -193,6 +193,7 @@ impl SurfacePass {
             slots: b.slots,
             materials: b.parameters,
             repeat_sampler,
+            point_lights: b.point_lights,
         }
         .bind(device, water_layout);
         (
