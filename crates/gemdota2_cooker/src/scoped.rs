@@ -1234,6 +1234,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             || bounds_radius.is_some()
             || template.projectile_collision_size.is_some()
             || !template.windup_particles.is_empty()
+            || !template.objective_poses.is_empty()
             || projectile_set.is_some()
         {
             unit_combat_meta.push(UnitCombatMeta {
@@ -1246,6 +1247,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 bounds_radius,
                 projectile_collision_size: template.projectile_collision_size,
                 windup_particles: template.windup_particles.clone(),
+                objective_poses: template.objective_poses.clone(),
                 projectile_path,
                 projectile_set,
             });

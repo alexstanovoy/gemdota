@@ -35,8 +35,9 @@ pub use cache::{Cache, GcStats};
 pub use descriptor::{
     AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon, HeroDemoArgKind,
     HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction, HeroDemoUnitSpawner, HeroScriptMeta,
-    MapAssets, MatchDescriptor, NamedParticle, NamedPath, ParticleBinding, PlacedUnit, SceneCamera,
-    SceneParticleEmitter, SceneWorldEntry, UnitCombatMeta,
+    MapAssets, MatchDescriptor, NamedParticle, NamedPath, ObjectivePose, ObjectiveState,
+    ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
+    UnitCombatMeta,
 };
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, ShopCatalog,

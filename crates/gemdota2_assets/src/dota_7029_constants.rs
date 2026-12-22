@@ -207,6 +207,70 @@ pub const CLASS_WINDUP_PARTICLES: &[(&str, [&str; 2])] = &[(
     ],
 )];
 
+/// Activity of an objective of the map at rest. A Watcher lies folded in it, a Shrine is a ruin.
+/// [source: binary:ACT_DOTA_IDLE]
+pub const OBJECTIVE_ACTIVITY: &str = "ACT_DOTA_IDLE";
+
+/// Activity of a Watcher that waits to be lit, standing with its eyes shut
+/// (`lantern_idle_ready_to_be_captured`). [source: binary:ACT_DOTA_RUN]
+pub const READY_WATCHER_ACTIVITY: &str = "ACT_DOTA_RUN";
+
+/// Activity of a lit Watcher by day (`lantern_idle_open`). [source: binary:ACT_DOTA_CHANNEL_ABILITY_2]
+pub const LIT_WATCHER_ACTIVITY: &str = "ACT_DOTA_CHANNEL_ABILITY_2";
+
+/// Activity of a lit Watcher by night (`lantern_idle_open_night`). [source: binary:ACT_DOTA_CHANNEL_ABILITY_3]
+pub const LIT_WATCHER_NIGHT_ACTIVITY: &str = "ACT_DOTA_CHANNEL_ABILITY_3";
+
+/// Modifier that picks the rest of an Outpost a side holds (`outpost_captured_idle`).
+/// [source: binary:captured]
+pub const HELD_OUTPOST_MODIFIER: &str = "captured";
+
+/// Modifier that picks the rest of a Shrine with something to give (`xp_shrine_idle_active_loop`).
+/// [source: binary:active]
+pub const READY_SHRINE_MODIFIER: &str = "active";
+
+/// An activity of a model and the modifier that picks among the sequences of that. Without an
+/// activity the model stands as it was made.
+pub type ClassPose = (Option<&'static str>, Option<&'static str>);
+
+/// How an objective of the map rests because of its class, in each state of
+/// [`ObjectiveState::ALL`](crate::ObjectiveState::ALL). The class goes less the prefix all of them
+/// share. These are what the client of the game plays; on its server every Watcher lies folded.
+/// [source: binary:npc_dota_lantern]
+pub const CLASS_OBJECTIVE_POSES: &[(&str, [ClassPose; 5])] = &[
+    (
+        "lantern",
+        [
+            (Some(READY_WATCHER_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(READY_WATCHER_ACTIVITY), None),
+            (Some(LIT_WATCHER_ACTIVITY), None),
+            (Some(LIT_WATCHER_NIGHT_ACTIVITY), None),
+        ],
+    ),
+    (
+        "watch_tower",
+        [
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), Some(HELD_OUTPOST_MODIFIER)),
+            (Some(OBJECTIVE_ACTIVITY), Some(HELD_OUTPOST_MODIFIER)),
+        ],
+    ),
+    (
+        "xp_fountain",
+        [
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), Some(READY_SHRINE_MODIFIER)),
+            (Some(OBJECTIVE_ACTIVITY), None),
+            (Some(OBJECTIVE_ACTIVITY), None),
+        ],
+    ),
+    ("unit_twin_gate", [(None, None); 5]),
+];
+
 // --- Rendering & Lighting ConVars (`libclient.so`, build 7029) ---
 
 /// Runtime shadow ambient light scale (`1.5`). [source: convar:r_dota_shadow_ambient_light=1.5]

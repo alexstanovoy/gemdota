@@ -5,8 +5,9 @@ use super::{
 };
 use crate::{Error, Result};
 use gemdota2_assets::{
-    AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier, Placement,
-    Scale, TemplateId, dota_7029_constants::CLASS_WINDUP_PARTICLES,
+    AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier,
+    ObjectivePose, Placement, Scale, TemplateId,
+    dota_7029_constants::{CLASS_OBJECTIVE_POSES, CLASS_WINDUP_PARTICLES},
 };
 use heatel::{
     Budget,
@@ -35,6 +36,7 @@ pub struct UnitTemplate {
     pub projectile_collision_size: Option<i16>,
     /// `.vpcf` systems its class starts with every windup.
     pub windup_particles: Vec<String>,
+    pub objective_poses: Vec<ObjectivePose>,
     /// Auto-attack `.vpcf` projectile path from Dota KV `ProjectileModel`.
     pub projectile_model: Option<String>,
 }
@@ -141,6 +143,7 @@ impl Catalog {
                 ring_radius: length("RingRadius")?,
                 projectile_collision_size: length("ProjectileCollisionSize")?,
                 windup_particles: class_windup_particles(entry.nonempty("BaseClass"), team),
+                objective_poses: class_objective_poses(entry.nonempty("BaseClass")),
                 projectile_model,
             });
         }
@@ -209,6 +212,7 @@ impl Catalog {
                     ring_radius: None,
                     projectile_collision_size: None,
                     windup_particles: Vec::new(),
+                    objective_poses: Vec::new(),
                     projectile_model: None,
                 });
             }
@@ -218,15 +222,31 @@ impl Catalog {
     }
 }
 
+/// What `table` has for `class`, less the prefix with which the names of all classes begin.
+fn of_class<T>(table: &'static [(&str, T)], class: Option<&str>) -> Option<&'static T> {
+    let (_, class) = class?.split_once("_dota_")?;
+    let row = table.iter().find(|(name, _)| *name == class);
+    row.map(|(_, value)| value)
+}
+
 /// What a unit of `class` and `team` starts with every windup because of its class.
 fn class_windup_particles(class: Option<&str>, team: Option<&str>) -> Vec<String> {
-    // All names of classes begin alike.
-    let class = class.and_then(|class| class.split_once("_dota_"));
     let side = usize::from(team == Some("DOTA_TEAM_BADGUYS"));
-    CLASS_WINDUP_PARTICLES
-        .iter()
-        .filter(|(name, _)| class.is_some_and(|(_, own)| own == *name))
-        .map(|(_, sides)| sides[side].to_owned())
+    let started = of_class(CLASS_WINDUP_PARTICLES, class);
+    started
+        .map(|sides| sides[side].to_owned())
+        .into_iter()
+        .collect()
+}
+
+/// How a unit of `class` rests in each state, if it is an objective of the map.
+fn class_objective_poses(class: Option<&str>) -> Vec<ObjectivePose> {
+    let poses = of_class(CLASS_OBJECTIVE_POSES, class).into_iter().flatten();
+    poses
+        .map(|&(activity, modifier)| ObjectivePose {
+            activity: activity.map(str::to_owned),
+            modifier: modifier.map(str::to_owned),
+        })
         .collect()
 }
 

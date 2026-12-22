@@ -6,7 +6,7 @@ use crate::{
 };
 use dotaoss_proto::{
     AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, SlotId, StatusFlags,
-    TickRate, UnitActionPhase, UnitTemplateId, Vec2,
+    Team, TickRate, UnitActionPhase, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
@@ -18,7 +18,8 @@ use gemdota2_anim::{
     Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
 };
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, Link, Model, Pack, UnitCombatMeta,
+    Appearance, AssetKey, AssetState, Assets, Link, Model, ObjectivePose, ObjectiveState, Pack,
+    UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, ATTACK_ATTACHMENT, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
     },
@@ -208,6 +209,7 @@ enum BaseMode {
     Dead,
     Disabled,
     Flail,
+    Objective(ObjectiveState),
     FallbackSequence,
 }
 
@@ -1029,10 +1031,50 @@ impl ActorAnim {
         }
     }
 
+    /// Rest as `poses` have the objective of the map that it is, in its state. Whether it is one.
+    fn rest_as_objective(
+        &mut self,
+        rig: &ActorRig,
+        poses: &[ObjectivePose],
+        unit: &UnitSample<'_>,
+        frame: &WorldFrame<'_>,
+        pose_errors: &mut u64,
+    ) -> bool {
+        let obs = unit.observation();
+        let last = match self.base_mode {
+            BaseMode::Objective(state) => Some(state),
+            _ => None,
+        };
+        let state = objective_state(obs, frame, last);
+        let Some(pose) = poses.get(state as usize) else {
+            return false;
+        };
+        let activity = pose.activity.as_deref();
+        let activity = activity.map(|name| rig.graph.activity(name));
+        if activity == Some(None) {
+            return false;
+        }
+        let modifier = pose.modifier.as_deref();
+        let modifier = modifier.and_then(|name| rig.graph.modifier(name));
+        let mode = BaseMode::Objective(state);
+        if last.is_some_and(|last| poses.get(last as usize) == Some(pose)) {
+            // Both states look the same: it goes on as it is.
+            self.base_mode = mode;
+        }
+        self.force_base(
+            obs.id,
+            (mode, activity.flatten(), Phase::Rest),
+            modifier.as_slice(),
+            frame.game_time(),
+            pose_errors,
+        );
+        true
+    }
+
     fn drive(
         &mut self,
         rig: &ActorRig,
-        windups: &[String],
+        meta: Option<&UnitCombatMeta>,
         unit: &UnitSample<'_>,
         frame: &WorldFrame<'_>,
         pose_errors: &mut u64,
@@ -1081,6 +1123,13 @@ impl ActorAnim {
             return;
         }
 
+        if let Some(meta) = meta
+            && self.rest_as_objective(rig, &meta.objective_poses, unit, frame, pose_errors)
+        {
+            return;
+        }
+
+        let windups = meta.map_or(&[][..], |meta| &meta.windup_particles);
         let tick = frame.game_tick();
         let tick_rate = frame.rate();
         let beats_per_second =
@@ -1872,7 +1921,8 @@ impl Cast {
         combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
     ) -> impl Iterator<Item = &'a str> {
         self.rigs.iter().flat_map(|(&template, rig)| {
-            let classed = class_windups(template, combat_meta);
+            let meta = combat_meta_of(template, combat_meta);
+            let classed = meta.map_or(&[][..], |meta| &meta.windup_particles);
             rig.attack_particles
                 .iter()
                 .chain(classed)
@@ -2132,8 +2182,8 @@ impl Cast {
             if anim.template != template {
                 *anim = ActorAnim::new(template, key, rig);
             }
-            let windups = class_windups(template, combat_meta);
-            anim.drive(rig, windups, &unit, frame, &mut self.pose_errors, reached);
+            let meta = combat_meta_of(template, combat_meta);
+            anim.drive(rig, meta, &unit, frame, &mut self.pose_errors, reached);
 
             let z = unit.ground(terrain);
             let mut transform = DrawTransform::IDENTITY;
@@ -2554,13 +2604,37 @@ fn build_cooked_bindings(
     (cast_bindings, attack_binding)
 }
 
-/// The particle systems the class of a unit starts with every windup.
-fn class_windups(
+fn combat_meta_of(
     template: UnitTemplateId,
     combat_meta: &BTreeMap<String, UnitCombatMeta>,
-) -> &[String] {
-    let meta = template.key().and_then(|key| combat_meta.get(key));
-    meta.map_or(&[], |meta| &meta.windup_particles)
+) -> Option<&UnitCombatMeta> {
+    combat_meta.get(template.key()?)
+}
+
+/// The state of an objective of the map that was in its `last` one before.
+fn objective_state(
+    unit: &UnitView,
+    frame: &WorldFrame<'_>,
+    last: Option<ObjectiveState>,
+) -> ObjectiveState {
+    // An Outpost changes sides. A Watcher stays the map's own and tells for whom it is lit.
+    let owned = matches!(unit.team, Team::Radiant | Team::Dire);
+    if owned || unit.lit_for.is_some() {
+        return if frame.night() {
+            ObjectiveState::HeldAtNight
+        } else {
+            ObjectiveState::Held
+        };
+    }
+    let opens = i64::from(dotaoss_core::OBJECTIVES_OPEN_AFTER_HORN);
+    match unit.objective_ready {
+        Some(ready) if ready.radiant || ready.dire => ObjectiveState::Ready,
+        Some(_) => ObjectiveState::Closed,
+        None if frame.game_tick() < opens => ObjectiveState::Closed,
+        // What was ready as it went out of sight may still be.
+        None if last == Some(ObjectiveState::Ready) => ObjectiveState::Ready,
+        None => ObjectiveState::Unseen,
+    }
 }
 
 /// Every particle system the attack animations of a model start.

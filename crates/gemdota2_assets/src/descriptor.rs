@@ -250,6 +250,39 @@ pub struct AppearanceBinding {
 }
 wire!(AppearanceBinding { name, appearance });
 
+/// What an objective of the map is to those who may take it, as far as it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectiveState {
+    /// The viewer is not told.
+    Unseen,
+    /// It is nobody's to take: before the horn, or spent.
+    Closed,
+    /// It waits to be taken.
+    Ready,
+    /// A side has it.
+    Held,
+    HeldAtNight,
+}
+
+impl ObjectiveState {
+    pub const ALL: [Self; 5] = [
+        Self::Unseen,
+        Self::Closed,
+        Self::Ready,
+        Self::Held,
+        Self::HeldAtNight,
+    ];
+}
+
+/// An activity of a model and the modifier that picks among the sequences of that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectivePose {
+    /// None for what plays nothing and stands as it was modelled.
+    pub activity: Option<String>,
+    pub modifier: Option<String>,
+}
+wire!(ObjectivePose { activity, modifier });
+
 /// Cooked per-template combat presentation metadata from Dota NPC KV scripts and `.vmdl_c`
 /// rigs (`HealthBarOffset`, `RingRadius`, `attach_attack1`, `attach_hitloc`, hitbox bounds,
 /// `ProjectileCollisionSize` and `ProjectileModel`), zero per-hero hardcoding.
@@ -273,6 +306,8 @@ pub struct UnitCombatMeta {
     pub projectile_collision_size: Option<i16>,
     /// `.vpcf` systems its class starts with every windup, whatever its animation starts.
     pub windup_particles: Vec<String>,
+    /// How its class rests in each of [`ObjectiveState::ALL`]. Empty for what is no objective.
+    pub objective_poses: Vec<ObjectivePose>,
     /// Compiled auto-attack projectile `.vpcf_c` path (`ProjectileModel` KV).
     pub projectile_path: Option<String>,
     /// Cooked auto-attack projectile `ParticleSet` link.
@@ -288,6 +323,7 @@ wire!(UnitCombatMeta {
     bounds_radius,
     projectile_collision_size,
     windup_particles,
+    objective_poses,
     projectile_path,
     projectile_set
 });
