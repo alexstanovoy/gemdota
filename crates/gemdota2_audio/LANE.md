@@ -1,4 +1,41 @@
-# Audio · build 6997
+# Audio
+
+Counts of installed content are for Dota 7.42a, build 7029. A figure from another build says so.
+
+## In a match
+
+`gemdota2_engine::api::Soundtrack` is the one consumer. Live, recorded and local matches feed it
+the same ticks, and Native and Web pull the same samples from it.
+
+- **Cook.** `gemdota2_cooker::audio` writes one bank with the catalogue, every binding, the
+  ambience of each map and the phoneme table. Each hero and the announcer has a voice bank of its
+  own. It names its clips, so one request brings both, and it joins the catalogue when it arrives.
+  Clips lie in themed bundles that no screen waits for. A hero's bundle holds only what nothing
+  else starts, for a match must not fetch a hero to hear an item. What a unit in sight can start is
+  asked for before its first cue. A pack of up to 16 heroes carries every line. A larger one takes
+  the shortest line of every situation first and stops at a budget, since all the stock voices are
+  about 450 MiB.
+- **One cause, one sound.** A `Key` is the occurrence of a fact and its role. A change told by no
+  fact has a number of its own. A role that a unit's animation starts itself is left out of the
+  bank, and a marker does not repeat what a fact has just started. The cry of a neutral creep is
+  only in its death animation. The fact starts it, for the body may be gone before that plays.
+- **Who hears it.** `project_tick` grants an emitter to every unit in the viewer's own view, and
+  nothing else can sound. What was seen to fall can be heard there for ten more seconds, so the
+  last blow and the last words are whole. A frame only moves those emitters. Purse, bag and
+  refusals go to the player alone. The far end of an enemy's teleport is heard only where the
+  viewer has eyes on it.
+- **Voices.** The stock rules pick each line. A hero answers one order at a time: a line, one
+  second, then the three-second pause stock shows between answers. The announcer queues its news
+  and drops what is six seconds old. A pause one of its lines asks for holds back that line alone.
+- **Score.** The stock director event gets the state of the match through its own controls. The
+  client's own trigger for battle music is closed code. Here four heroes trading blows near the
+  player within four seconds start it, once a minute at most.
+- **Faces.** The line that sounds moves the vertices of its speaker through the flex rules of the
+  model, in the world and on the portrait.
+
+Known gaps: `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
+`ui_startup` music and gank music are not played. The client has no order to use or sell an item
+yet, so the refusals of those orders are bound and never heard.
 
 ## Integration
 
@@ -47,6 +84,8 @@
 per live simulator ID with declared behavior, each resolved role and origin,
 explicit silence, missing and ambiguous event references.
 
+Measured on build 6997:
+
 | Simulator space | Keys with a direct role / live keys |
 |---|---:|
 | Hero | 127 / 127 |
@@ -63,10 +102,10 @@ Among heroes, table programs resolve 125 attacks, 98 pre-attacks, 65 projectile
 impacts and 42 deaths before selected animation markers. Empty attack markers
 still require the appropriate disclosed attack variant.
 
-- Stock scripts contain 127 enabled heroes, 1,310 distinct hero abilities, 675
-  shared definitions, 566 items and 356 units. Only 543 hero abilities and
-  two items declare AbilitySound. 34 abilities reference 20 names absent
-  from all 946 resources (105,628 distinct names). Three nested manifest
+- Stock scripts contain 128 enabled heroes, 1,323 distinct hero abilities, 675
+  shared definitions, 566 items and 359 units. Only 545 hero abilities and
+  two items declare AbilitySound. 20 referenced names are absent
+  from all 955 resources (111,202 distinct names). Three nested manifest
   references are unavailable (Dark Carnival act 2, test, staging). The cook
   covers 26 named local actions, 6 ping kinds and 9 rune activations. The
   independent marker scan linked 334 distinct names. Counts by definition
@@ -78,9 +117,9 @@ still require the appropriate disclosed attack variant.
   match, tick, multiplicity and emitter class/role or world origin. This is
   observational evidence. Only projected audiences grant playback. The audit rejected an
   aggregate-only Centaur movement match.
-- 1,884 layouts and 1,917 styles reference 173 resolved UI events. The 127
-  models carry 6,614 PlaySound, 30 position, 74 stop, 188 attack, 5 backstab
-  and 448 speech markers. Both soundscape scripts yield 100 definitions and
+- 1,908 layouts and 1,944 styles reference 173 resolved UI events. The 128
+  models carry 6,633 PlaySound, 30 position, 74 stop, 189 attack, 5 backstab
+  and 449 speech markers. Both soundscape scripts yield 100 definitions and
   487 entries. The phoneme table contains 31 keys and 48 rows.
 
 ## Simulator gaps
@@ -116,11 +155,11 @@ ambient placement, streak windows and score policy remain client evidence work.
   media. For streams call `Media::prepare` in blocks of up to 512 frames.
   Restore paired engine/mixer checkpoints after failure. On epoch change
   discard queued PCM, rebind books, reanchor and attach a fresh reader.
-- `Media::mobile` defaults to 16 MiB decoded PCM plus 16 MiB encoded payload.
-  `with_budgets` overrides these. Transport, decoder scratch, metadata, lip
-  curves and output rings are additional. `load` pages MP3s over 256 KiB
-  decoded. `stream` forces paging. Up to eight streams have eight 4,096-frame
-  pages each, 256 KiB maximum per stereo window. Evict unpinned clips only.
+- `Media::with_budgets` bounds decoded PCM and encoded payload. Transport, decoder
+  scratch, metadata, lip curves and output rings are additional. `decode` keeps an MP3
+  of up to 512 KiB decoded whole and pages a longer one. `stream` forces paging. Up to
+  32 streams have eight 4,096-frame pages each, 256 KiB maximum per stereo window. Evict
+  unpinned clips only.
 - Native hosts call `NativeDevice::open` or `NativeDevice::open_on`, prime and `play`. On loss call
   `recover` outside the callback and prime the new generation. CPAL negotiated
   stereo at 48 kHz and reopened with a process-local ALSA null configuration.
