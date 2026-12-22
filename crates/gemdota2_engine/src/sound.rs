@@ -22,7 +22,7 @@ use alloc::{
 };
 use core::num::NonZeroU32;
 use desk::Desk;
-use dotaoss_proto::{AbilityId, EntityId, SlotId};
+use dotaoss_proto::{EntityId, SlotId};
 use gemdota2_audio::{
     self as audio, AudioEngine, AudioTime, Catalog, Command, Cue, Epoch, Error, MapAmbience, Media,
     Perspective, Rate, Request, Sample, Seed, Time,
@@ -137,18 +137,8 @@ impl Soundtrack {
 
     /// Join the simulator's registries to everything the cook bound, once at load.
     pub fn bind(&mut self, bindings: &audio::Bindings) -> Result<(), Error> {
-        self.desk = Some(Desk::whole(bindings, &self.catalog)?);
+        self.desk = Some(Desk::new(bindings, &self.catalog)?);
         self.expect_always();
-        Ok(())
-    }
-
-    /// Join only the casts of the given abilities.
-    pub fn bind_casts(
-        &mut self,
-        bindings: &audio::Bindings,
-        abilities: &[AbilityId],
-    ) -> Result<(), Error> {
-        self.desk = Some(Desk::casts(bindings, &self.catalog, abilities)?);
         Ok(())
     }
 

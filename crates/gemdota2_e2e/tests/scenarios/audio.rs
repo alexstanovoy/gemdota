@@ -2,8 +2,9 @@ use dotaoss_proto::{
     AbilityId, AbilitySlot, AbilityView, Cheat, EventKind, Fixed, HeroId, SlotId, Team, Vec2,
 };
 use gemdota2_audio::{
-    Action, Audience, Book, Cast, Catalog, Clip, Cooker, Epoch, Key, MapAmbience, Media,
-    Perspective, Point, Routing, Sample, Seed, Source, Trigger, VoiceBank, Zone,
+    Action, Audience, Bindings, Book, Cast, Catalog, Clip, Cooker, Epoch, Key, MapAmbience, Media,
+    Perspective, Phonemes, Point, Routing, Sample, Seed, SoundBank, Source, Trigger, VoiceBank,
+    Zone,
 };
 use gemdota2_engine::api::{Action as Order, Clock, Input, Marker, Soundtrack, Speed, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
@@ -413,7 +414,8 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
         rate,
         0,
     );
-    audio.bind_casts(&bindings, &[AbilityId::RUPTURE]).unwrap();
+    let bindings = stored(catalog.clone(), bindings).bindings;
+    audio.bind(&bindings).unwrap();
     let id = |idx| EntityId::new(idx, 0);
     let target = Soundtrack::emitter(id(3), 0);
     let mut view = View::default();
@@ -467,13 +469,24 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
     );
 }
 
+/// A bank of just these, as a pack holds it. It keeps only the bindings whose events were compiled.
+fn stored(catalog: Arc<Catalog>, bindings: Bindings) -> SoundBank {
+    let bank = SoundBank {
+        catalog,
+        bindings,
+        bound_abilities: Vec::new(),
+        ambience: Default::default(),
+        phonemes: Phonemes::default(),
+    };
+    SoundBank::decode(&bank.encode().unwrap()).unwrap()
+}
+
 /// A bank of nothing but these roles, with its clips and the stock names of its sounds. `hero` is
 /// whose script to read besides those of all units.
 fn struck_bank<const N: usize>(
     hero: &str,
     roles: [(Trigger, &str); N],
-) -> (gemdota2_audio::SoundBank, Media, [String; N]) {
-    use gemdota2_audio::{Bindings, Phonemes, SoundBank};
+) -> (SoundBank, Media, [String; N]) {
     let install = gemdota2_testkit::Install::open();
     let mut read = |path: &str| install.read(path);
     let mut bindings = Bindings::read(&mut read).unwrap();
@@ -489,15 +502,7 @@ fn struck_bank<const N: usize>(
     });
     let roots = struck.iter().map(String::as_str);
     let catalog = Catalog::compile(&cook.graph, Routing::default(), roots).unwrap();
-    // A bank keeps only the bindings whose events were compiled.
-    let bank = SoundBank {
-        catalog: Arc::new(catalog),
-        bindings,
-        bound_abilities: Vec::new(),
-        ambience: Default::default(),
-        phonemes: Phonemes::default(),
-    };
-    let bank = SoundBank::decode(&bank.encode().unwrap()).unwrap();
+    let bank = stored(Arc::new(catalog), bindings);
     let mut media = Media::new(16 << 20);
     for clip in bank.catalog.clips() {
         let decoded = Clip::decode(&read(bank.catalog.path(clip)).unwrap()).unwrap();
@@ -917,7 +922,6 @@ pub(super) fn local_call(
     gemdota2_audio::Follow,
     String,
 ) {
-    use dotaoss_proto::AbilityId;
     use gemdota2_audio::{Emitter, View};
     use gemdota2_testkit::Install;
     let install = Install::open();
@@ -944,9 +948,8 @@ pub(super) fn local_call(
     );
     let mut bindings = gemdota2_audio::Bindings::read(&mut |p| install.read(p)).unwrap();
     bindings.resolve(&cooker);
-    track
-        .bind_casts(&bindings, &[AbilityId::BERSERKERS_CALL])
-        .unwrap();
+    let bindings = stored(catalog.clone(), bindings).bindings;
+    track.bind(&bindings).unwrap();
     let follow = Soundtrack::emitter(id, 0);
     let mut grant = View::default();
     grant.emitters.insert(
@@ -1094,7 +1097,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
-    use dotaoss_proto::{AbilityId, AbilitySlot, HeroId, SlotId, Target};
+    use dotaoss_proto::{AbilitySlot, HeroId, SlotId, Target};
     use gemdota2_audio::{Bindings, SAMPLE_RATE};
     use gemdota2_engine::api::{
         Action as Intent, Clock, Control, Duration, Input, Perspective as EnginePerspective, Tick,
@@ -1284,12 +1287,8 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         TickRate::new(30).unwrap(),
         0,
     );
-    track_b
-        .bind_casts(
-            &bindings,
-            &[AbilityId::DRAGON_SLAVE, AbilityId::BERSERKERS_CALL],
-        )
-        .expect("bind Lina + Axe casts");
+    let bindings = stored(track_b.catalog().clone(), bindings).bindings;
+    track_b.bind(&bindings).expect("bind Lina + Axe casts");
     let routing_arc = track_b.routing().clone();
     presenter_b.mount_audio(routing_arc, Media::new(16 << 20), track_b);
     let mut reader_b = presenter_b

@@ -123,7 +123,6 @@ pub struct CompiledAudio {
     /// The soundscapes of every cooked map, by map number.
     pub ambience: Arc<BTreeMap<u16, MapAmbience>>,
     pub phonemes: Arc<Phonemes>,
-    pub bound_abilities: Vec<AbilityId>,
     pub errors: HydrationErrors,
 }
 
@@ -2485,14 +2484,12 @@ fn compile_audio_from_pack(
             return Some((None, local_errors));
         }
     };
-    let bound_abilities = bank.bound_abilities.into_iter().map(AbilityId).collect();
     Some((
         Some(Arc::new(CompiledAudio {
             catalog: bank.catalog,
             bindings: Arc::new(bank.bindings),
             ambience: Arc::new(bank.ambience),
             phonemes: Arc::new(bank.phonemes),
-            bound_abilities,
             errors: local_errors,
         })),
         local_errors,

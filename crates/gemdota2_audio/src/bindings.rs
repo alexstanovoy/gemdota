@@ -867,26 +867,14 @@ impl Bindings {
             .flatten()
             .map(|binding| binding.event.as_str())
     }
+    /// Require all layers of each role and never silently omit an unavailable child.
     pub fn bind(&self, bank: &Catalog) -> Result<Hooks, Error> {
-        self.bind_selected(bank, |_, _| true)
-    }
-
-    /// A match may load only a selected graph. Require all layers of each
-    /// selected role and never silently omit an unavailable child.
-    pub fn bind_selected(
-        &self,
-        bank: &Catalog,
-        mut include: impl FnMut(Trigger, &str) -> bool,
-    ) -> Result<Hooks, Error> {
         let mut hooks = Hooks {
             outcomes: self.outcomes.clone(),
             ..Hooks::default()
         };
         for (&trigger, table) in &self.rows {
             for (name, rows) in table {
-                if !include(trigger, name) {
-                    continue;
-                }
                 let id = HookId(hooks.plans.len());
                 let ids = rows
                     .iter()
