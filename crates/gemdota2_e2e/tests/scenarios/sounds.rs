@@ -15,8 +15,10 @@ use super::{
 use dotaoss_proto::{AbilitySlot, Cheat, EntityId, EventKind, HeroId, Target};
 use duel::{DIRE, DRAFT, Listening, RADIANT, beside, chapter, duel, live, watching};
 use ear::{Ear, names, times};
-use gemdota2_assets::{BucketId, BucketRole, Cache, Epoch, Link, SoundBank};
-use gemdota2_audio::{AudioGains, SAMPLE_RATE, Source};
+use gemdota2_assets::{
+    BucketId, BucketRole, Cache, Epoch, JobOutcome, Link, LoadJob, Loader, Priority, SoundBank,
+};
+use gemdota2_audio::{ANNOUNCER, AudioGains, SAMPLE_RATE, Source};
 use gemdota2_client::{Client, audio::Sounded};
 use gemdota2_engine::api::{Action, Clock, Gesture, Perspective};
 use gemdota2_feed::Match;
@@ -247,43 +249,101 @@ fn the_menu_after_a_match_asks_for_no_sound_of_the_match() {
     );
 }
 
-#[test]
-fn what_other_heroes_may_say_waits_for_all_else_a_match_still_fetches() {
-    let mut stage = places::Stage::open();
-    let ear = &mut stage.ear;
+/// The kinds of bundles a host fetches for a match that holds none, in the order its loader hands
+/// them out.
+fn fetched(ear: &mut Ear) -> Vec<&'static str> {
     let at = ear.now();
     let cache = Cache::new(playable_showcase_pack_dir(native_harness()));
     let pack = cache.open_current().expect("the playable pack");
     let everything = (0..pack.bucket_count()).map(|index| BucketId(index as u16));
     ear.client.evict_buckets(at, everything.collect());
-    let lina = Link::<SoundBank>::voice("npc_dota_hero_lina").expect("a speaker");
-    let lina = pack.key(lina).expect("the voice of Lina");
-    let rules = pack.request(lina, Epoch::new(1)).expect("its bundle");
-    let whole = pack
-        .closure(lina, Epoch::new(1))
-        .expect("all of its bundles");
-    let (_, asked) = ear.client.desired_shard_requests_prioritized();
-    let kinds = asked.iter().map(|request| {
-        let bucket = &pack.buckets()[request.ordinal()];
-        let hers = whole.iter().any(|w| w.ordinal() == request.ordinal());
-        if hers && request.ordinal() != rules.ordinal() && bucket.name.contains("voice") {
+    let voice = |speaker: &str| -> (usize, Vec<usize>) {
+        let bank = Link::<SoundBank>::voice(speaker).expect("a speaker");
+        let bank = pack.key(bank).expect("a voice of the pack");
+        let rules = pack.request(bank, Epoch::new(1)).expect("its bundle");
+        let whole = pack.closure(bank, Epoch::new(1));
+        let whole = whole.expect("all of its bundles");
+        let mut lines: Vec<usize> = whole.iter().map(|w| w.ordinal()).collect();
+        lines.retain(|&bundle| bundle != rules.ordinal());
+        (rules.ordinal(), lines)
+    };
+    let [announcer, own, enemy] =
+        [ANNOUNCER, "npc_dota_hero_nevermore", "npc_dota_hero_lina"].map(voice);
+    let kind = |job: &LoadJob| {
+        let bundle = job.request.ordinal();
+        let held = &pack.buckets()[bundle];
+        // A few of a hero's lines are heard in a draft as well, and are in the bundle of that.
+        let voice = held.name.contains("voice");
+        if job.priority == Priority::Blocking {
+            "what the screen waits for"
+        } else if [announcer.0, own.0, enemy.0].contains(&bundle) {
+            "the rules of a voice"
+        } else if voice && own.1.contains(&bundle) {
+            "the lines of the player's hero"
+        } else if voice && enemy.1.contains(&bundle) {
             "the lines of the enemy"
-        } else if bucket.role == BucketRole::Audio {
+        } else if held.role == BucketRole::Audio {
             "sounds that may come soon"
         } else {
             "the rest of the background"
         }
-    });
-    let mut order: Vec<&str> = kinds.collect();
+    };
+    let (screen, background) = ear.client.desired_shard_requests_prioritized();
+    let epoch = background[0].epoch();
+    let mut loader = Loader::new(pack.graph(), epoch, pack.bucket_count(), 4);
+    loader.sync_wants(0, &screen, &background);
+    let (mut order, mut jobs) = (Vec::new(), Vec::new());
+    while loader.poll_jobs(&mut jobs) > 0 {
+        for job in jobs.drain(..) {
+            order.push(kind(&job));
+            loader.complete(job.id, 0, JobOutcome::Ready);
+        }
+    }
+    let asked = screen.len() + background.len();
+    let once = Expected::contract("the loader hands out each bundle once", asked);
+    expect(order.len(), once);
     order.dedup();
+    order
+}
+
+#[test]
+fn what_other_heroes_may_say_waits_for_all_else_a_match_still_fetches() {
+    let mut stage = places::Stage::open();
     expect(
-        order,
+        fetched(&mut stage.ear),
         Expected::contract(
-            "the order in which a host fetches what no screen waits for",
+            "the order in which the loader of a host hands out what a match lacks",
             vec![
+                "what the screen waits for",
+                "the rules of a voice",
                 "sounds that may come soon",
+                "the lines of the player's hero",
                 "the rest of the background",
                 "the lines of the enemy",
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_line_a_hero_is_about_to_say_is_fetched_ahead_of_everything_a_screen_can_do_without() {
+    let mut stage = places::Stage::open();
+    let at = beside(&stage.hero, 300, 0);
+    let before = fetched(&mut stage.ear)[..2].to_vec();
+    stage.ear.order(Action::Move(at));
+    stage.ear.frame();
+    let after = fetched(&mut stage.ear)[..3].to_vec();
+    expect(
+        [before, after],
+        Expected::contract(
+            "an order brings the bundle with the line the hero has chosen ahead of the rules",
+            [
+                vec!["what the screen waits for", "the rules of a voice"],
+                vec![
+                    "what the screen waits for",
+                    "the lines of the player's hero",
+                    "the rules of a voice",
+                ],
             ],
         ),
     );

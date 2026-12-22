@@ -3,7 +3,7 @@
 //! Partitioned Pack v13 stores carry cooked closed [`ScreenPlan`]s and direct lookup tables
 //! (`maps`, `heroes`, `units`, `scenes`, `ui_particles`) in their manifest, eliminating
 //! ad-hoc shard hunting, icon over-blocking, and second-wave shard requests.
-use crate::hydrate;
+use crate::{audio::Turn, hydrate};
 use dotaoss_proto::{HeroId, MapId};
 use gemdota2_assets::{
     Asset, AssetKey, Assets, BootDescriptor, BucketId, Epoch as AssetEpoch, Link, MissingReason,
@@ -170,9 +170,8 @@ pub(crate) struct PlanInputs<'a> {
     pub active_heroes: &'a BTreeSet<HeroId>,
     pub needed_templates: &'a BTreeSet<String>,
     pub audio_needed_clips: &'a [&'a str],
-    /// Bundles of sounds that may be heard soon, and of lines that may be some time.
-    pub sounds_soon: &'a BTreeSet<BucketId>,
-    pub sounds_later: &'a BTreeSet<BucketId>,
+    /// Bundles of sounds that may be heard in this match, and when each is fetched.
+    pub sounds: &'a BTreeMap<BucketId, Turn>,
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
     pub menu_idle_tier: u8,
@@ -325,20 +324,16 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
 
     // Audio voice/event clips stream as Prefetch so a menu/selection voice line NEVER drags
     // an entire hero bucket (up to 96 MiB) into a blocking screen barrier.
-    let mut last: BTreeSet<usize> = BTreeSet::new();
+    let mut awaited: BTreeMap<usize, Request> = BTreeMap::new();
     if !(inputs.preparing_match && !in_match) {
         for link in crate::audio::sound_links(inputs.audio_needed_clips) {
-            push_link(pack, epoch, link, &mut prefetch_map);
+            push_link(pack, epoch, link, &mut awaited);
         }
+        prefetch_map.extend(&awaited);
         // The library names each bundle it wants. Rules alone must not bring all their lines.
         let bundle = |&id: &BucketId| pack.request_for_bucket(id, epoch);
-        for request in inputs.sounds_soon.iter().filter_map(bundle) {
-            prefetch_map.entry(request.ordinal()).or_insert(request);
-        }
-        for request in inputs.sounds_later.iter().filter_map(bundle) {
-            if prefetch_map.insert(request.ordinal(), request).is_none() {
-                last.insert(request.ordinal());
-            }
+        for request in inputs.sounds.keys().filter_map(bundle) {
+            prefetch_map.insert(request.ordinal(), request);
         }
     }
 
@@ -418,19 +413,19 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     };
     let mut blocking: Vec<Request> = blocking_map.into_values().collect();
     blocking.sort_by_key(|r| (bucket_stage(r.ordinal()), r.ordinal()));
-    // Sounds are small and their first cue is near. The rest of the background can wait for them,
-    // but not for all that other heroes may say.
+    // What a queued cue starts with comes before all that may be needed at some time.
     let mut prefetch: Vec<Request> = prefetch_map.into_values().collect();
     let turn = |r: &Request| {
-        let bucket = pack.buckets().get(r.ordinal());
-        let sound = bucket.is_some_and(|b| b.role == gemdota2_assets::BucketRole::Audio);
-        if last.contains(&r.ordinal()) {
-            2
-        } else {
-            u8::from(!sound)
-        }
+        inputs
+            .sounds
+            .get(&r.bucket())
+            .copied()
+            .unwrap_or(Turn::Rest)
     };
-    prefetch.sort_by_key(|r| (turn(r), r.ordinal()));
+    prefetch.sort_by_key(|r| {
+        let awaited = awaited.contains_key(&r.ordinal());
+        (!awaited, turn(r), r.ordinal())
+    });
     CachedShardPlan { blocking, prefetch }
 }
 

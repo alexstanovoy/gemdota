@@ -14,11 +14,12 @@ the same ticks, and Native and Web pull the same samples from it.
   else starts, for a match must not fetch a hero to hear an item. Every hero carries all it can say
   in a match. That is 3.5 MiB for the median hero, 40 MiB for the largest and 690 MiB for the full
   roster, which is why the ceiling of a pack leaves sounds out.
-- **Fetch.** What a unit in sight can start is asked for before its first cue. So are the
-  announcer, the hero of the player here and the rules every speaker chooses its lines by. The
-  lines of the other heroes come after all other background work, as many whole voices as fit in
-  128 MiB unpacked. A line of one that does not fit is asked for when it is chosen, and misses as
-  much of its start as its bundle is late.
+- **Fetch.** No screen waits for a sound. In the background, what a queued cue starts with comes
+  first, then the rules every speaker chooses its lines by, then all that the units in sight, the
+  announcer and the hero of the player here can start. Everything that is not a sound follows. The
+  lines of the other heroes come last, as many whole voices as fit in 128 MiB unpacked. A line of
+  one that does not fit is asked for when it is chosen, and misses as much of its start as its
+  bundle is late.
 - **One cause, one sound.** A `Key` is the occurrence of a fact and its role. A change told by no
   fact has a number of its own. A role that a unit's animation starts itself is left out of the
   bank, and a marker does not repeat what a fact has just started. The cry of a neutral creep is

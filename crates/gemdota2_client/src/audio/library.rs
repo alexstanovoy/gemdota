@@ -17,17 +17,30 @@ pub(crate) fn media() -> Media {
     Media::with_budgets(PCM_BYTES, ENCODED_BYTES)
 }
 
+/// When a bundle is fetched among all that no screen waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Turn {
+    /// The rules of a speaker. It cannot choose a line before they are here.
+    Rules,
+    /// Sounds are small, and their first cue is near.
+    Soon,
+    /// All that is not a sound.
+    Rest,
+    /// What other heroes may say.
+    Later,
+}
+
 #[derive(Default)]
 pub(crate) struct Library {
     /// Speakers the match calls for, and whether the player here hears one all the time.
     speakers: BTreeMap<String, bool>,
     /// Those this pack has no usable bank of.
     mute: BTreeSet<String>,
-    /// Bundles worth having soon, resolved from the clips and speakers seen so far.
-    soon: BTreeSet<BucketId>,
-    /// What else the speakers may say. It can wait for all other work.
-    later: BTreeSet<BucketId>,
+    /// The clips a cue may start with soon, and the bundles they are in.
     clips: BTreeSet<ClipId>,
+    cues: BTreeSet<BucketId>,
+    /// Every bundle worth having, for the clips and speakers seen so far.
+    wanted: BTreeMap<BucketId, Turn>,
     /// The state of the forecast and of the cast when both were last resolved.
     expected: Option<(u64, usize, usize)>,
     revision: u64,
@@ -37,17 +50,13 @@ pub(crate) struct Library {
 }
 
 impl Library {
-    /// A number that changes whenever [`Self::soon`] or [`Self::later`] does.
+    /// A number that changes whenever [`Self::wanted`] does.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    pub fn soon(&self) -> &BTreeSet<BucketId> {
-        &self.soon
-    }
-
-    pub fn later(&self) -> &BTreeSet<BucketId> {
-        &self.later
+    pub fn wanted(&self) -> &BTreeMap<BucketId, Turn> {
+        &self.wanted
     }
 
     pub fn failed(&self, clip: ClipId) -> bool {
@@ -61,9 +70,9 @@ impl Library {
     /// The match is over, and its units and speakers are wanted no more.
     pub fn forget(&mut self) {
         self.speakers.clear();
-        self.soon.clear();
-        self.later.clear();
         self.clips.clear();
+        self.cues.clear();
+        self.wanted.clear();
         self.expected = None;
         self.revision += 1;
     }
@@ -88,42 +97,47 @@ impl Library {
         if self.expected.replace(expected) == Some(expected) {
             return;
         }
-        let before = (self.soon.len(), self.later.len());
         let catalog = track.catalog();
         for clip in track.expected_clips() {
             if self.clips.insert(clip) {
                 let link = hydrate::sound_link(catalog.path(clip)).ok();
                 let key = link.and_then(|link| pack.key(link));
                 let held = key.and_then(|key| pack.request(key, Epoch::new(1)));
-                self.soon.extend(held.map(|request| request.bucket()));
+                self.cues.extend(held.map(|request| request.bucket()));
             }
         }
-        self.gather_voices(pack, VOICE_BYTES);
-        self.revision += u64::from((self.soon.len(), self.later.len()) != before);
+        let wanted = self.gather(pack, VOICE_BYTES);
+        self.revision += u64::from(wanted != self.wanted);
+        self.wanted = wanted;
     }
 
-    /// The rules of every speaker come soon, and so does all the announcer and the player's own
-    /// hero may say. The lines of the others come later, as many whole voices as there is `room`
-    /// for.
-    fn gather_voices(&mut self, pack: &Pack, mut room: u64) {
-        self.later.clear();
+    /// The bundles of the cues, and those of the speakers. All that the announcer and the player's
+    /// own hero may say comes soon. The lines of the others come later, as many whole voices as
+    /// there is `room` for.
+    fn gather(&self, pack: &Pack, mut room: u64) -> BTreeMap<BucketId, Turn> {
+        let mut wanted = BTreeMap::from_iter(self.cues.iter().map(|&id| (id, Turn::Soon)));
+        let mut want = |bundle, turn: Turn| {
+            let known = wanted.entry(bundle).or_insert(turn);
+            *known = turn.min(*known);
+        };
         for (speaker, &often) in &self.speakers {
             let Some((rules, lines)) = voice_buckets(pack, speaker) else {
                 continue;
             };
-            self.soon.insert(rules);
-            if often {
-                self.soon.extend(lines);
-                continue;
-            }
-            let sizes = lines.iter().filter_map(|&id| pack.bucket(id));
-            let size = sizes.map(|bucket| u64::from(bucket.raw_len)).sum();
-            if let Some(left) = room.checked_sub(size) {
+            want(rules, Turn::Rules);
+            let mut turn = Turn::Soon;
+            if !often {
+                let sizes = lines.iter().filter_map(|&id| pack.bucket(id));
+                let size = sizes.map(|bucket| u64::from(bucket.raw_len)).sum();
+                let Some(left) = room.checked_sub(size) else {
+                    continue;
+                };
                 room = left;
-                self.later.extend(lines);
+                turn = Turn::Later;
             }
+            lines.into_iter().for_each(|line| want(line, turn));
         }
-        self.later.retain(|bucket| !self.soon.contains(bucket));
+        wanted
     }
 
     /// Join the next voice whose bank has arrived. One at a time, since each rebuilds the
@@ -273,34 +287,43 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_of_as_many_other_heroes_as_fit_come_ahead_and_the_rules_of_all() {
+    fn rules_come_first_and_the_lines_of_as_many_other_heroes_as_fit_come_last() {
         let pack = pack(&["announcer", "axe", "bane", "lina"]);
-        let bundles = |speaker: u16, wanted: [bool; 3]| {
-            let bundles = (0..3).filter(move |&bundle| wanted[usize::from(bundle)]);
-            bundles.map(move |bundle| BucketId(speaker * 3 + bundle))
+        // Each speaker has two bundles of lines before the one of its rules.
+        let voice = |speaker: u16, lines: Option<Turn>| {
+            let lines = lines.into_iter().flat_map(|turn| [(0, turn), (1, turn)]);
+            let bundles = lines.chain([(2, Turn::Rules)]);
+            bundles.map(move |(bundle, turn)| (BucketId(speaker * 3 + bundle), turn))
         };
-        let (rules, lines) = ([false, false, true], [true, true, false]);
-        let gathered = |voices: u64| {
+        let bundle = u64::from(pack.buckets()[0].raw_len);
+        for (room, bane, lina) in [
+            (0, None, None),
+            (1, Some(Turn::Later), None),
+            (2, Some(Turn::Later), Some(Turn::Later)),
+        ] {
             let mut library = Library::default();
             library.cast(Some("axe"), ["axe", "bane", "lina"].into_iter());
-            let bundle = u64::from(pack.buckets()[0].raw_len);
-            library.gather_voices(&pack, voices * 2 * bundle);
-            library
-        };
-        let soon = BTreeSet::from_iter(
-            bundles(0, [true; 3])
-                .chain(bundles(1, [true; 3]))
-                .chain(bundles(2, rules))
-                .chain(bundles(3, rules)),
-        );
-        for (room, later) in [
-            (0, BTreeSet::new()),
-            (1, bundles(2, lines).collect()),
-            (2, bundles(2, lines).chain(bundles(3, lines)).collect()),
-        ] {
-            let library = gathered(room);
-            assert_eq!(library.soon(), &soon, "room for {room} voices");
-            assert_eq!(library.later(), &later, "room for {room} voices");
+            let often = Some(Turn::Soon);
+            let voices = [(0, often), (1, often), (2, bane), (3, lina)];
+            let voices = voices
+                .into_iter()
+                .flat_map(|(speaker, lines)| voice(speaker, lines));
+            assert_eq!(
+                library.gather(&pack, room * 2 * bundle),
+                BTreeMap::from_iter(voices),
+                "room for {room} voices"
+            );
         }
+    }
+
+    #[test]
+    fn a_bundle_wanted_twice_comes_at_the_earlier_turn() {
+        let pack = pack(&["announcer", "axe", "bane"]);
+        let mut library = Library::default();
+        library.cast(Some("axe"), ["axe", "bane"].into_iter());
+        let of_bane = BucketId(6);
+        assert_eq!(library.gather(&pack, u64::MAX)[&of_bane], Turn::Later);
+        library.cues.insert(of_bane);
+        assert_eq!(library.gather(&pack, u64::MAX)[&of_bane], Turn::Soon);
     }
 }
