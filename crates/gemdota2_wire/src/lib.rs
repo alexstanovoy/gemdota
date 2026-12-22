@@ -277,6 +277,20 @@ impl<T: Wire> Wire for Arc<[T]> {
     }
 }
 
+/// Sharing is invisible on the wire: an `Arc<T>` has the shape and the bytes of its `T`.
+impl<T: Shape> Shape for Arc<T> {
+    const SHAPE: [u8; 32] = T::SHAPE;
+}
+
+impl<T: Wire> Wire for Arc<T> {
+    fn write(&self, out: &mut Vec<u8>) {
+        T::write(self, out);
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        T::read(input).map(Self::new)
+    }
+}
+
 impl<K: Shape, V: Shape> Shape for BTreeMap<K, V> {
     const SHAPE: [u8; 32] = shape_combine("BTreeMap", &[K::SHAPE, V::SHAPE]);
 }

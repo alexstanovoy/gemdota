@@ -26,3 +26,6 @@ TLK_DOTA_SPAWN	500	0	0	0	1	-
 TLK_DOTA_TAUNT	0	10000	0	0	0	-
 TLK_DOTA_THANKS	0	30000	0	0	0	-
 TLK_DOTA_VICTORY	0	0	0	1	1	-
+# These two have no measurement. They share the pause of an order, so a repeated press cannot keep a hero talking.
+TLK_DOTA_COOLDOWN	0	3000	0	0	0	TLK_DOTA_MOVE
+TLK_DOTA_NO_MANA	0	3000	0	0	0	TLK_DOTA_MOVE

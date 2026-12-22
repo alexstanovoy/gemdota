@@ -546,6 +546,13 @@ fn g45_real_install_pack_budgets() {
         "G45 ui_extras budget exceeded: stored={}",
         stored(BucketRole::UiExtras)
     );
+    // Sounds stream in behind every screen, so this row bounds the download and not a transition.
+    assert!(
+        stored(BucketRole::Audio) <= 90 * MIB && raw(BucketRole::Audio) <= 100 * MIB,
+        "G45 audio budget exceeded: stored={} raw={}",
+        stored(BucketRole::Audio),
+        raw(BucketRole::Audio)
+    );
     assert!(
         audit.hero_p50_stored <= 6 * MIB,
         "G45 hero p50 stored exceeded: {}",

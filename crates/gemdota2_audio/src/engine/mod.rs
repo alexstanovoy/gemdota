@@ -19,7 +19,7 @@ pub use announcer::{
     Announcement, Building, Credit, KillCredit, KillSummary, Lane, Participant, Side,
 };
 mod ambient;
-pub use ambient::{Ambience, Scape};
+pub use ambient::{Ambience, MapAmbience, Scape, Zone};
 mod lines;
 mod speech;
 pub use lines::{Talker, VoiceEvent};
@@ -424,6 +424,55 @@ impl AudioEngine {
         }
         self.clock.set_rate(self.now, rate);
         self.emit(Key::default(), Time::Ui(self.now), Action::Rate(rate))
+    }
+
+    /// Restate the game time of the committed boundary, after a server pause or a correction of
+    /// the playout. A cue still to come keeps its own game time. What already sounds, blocks or
+    /// cools down keeps its distance from now, so no fade restarts and no speaker is released.
+    pub fn align(&mut self, game: AudioTime) {
+        let delta = game.0 - self.clock.game_at(self.now).0;
+        if delta == 0 {
+            return;
+        }
+        let shift = |time: &mut Time| {
+            if let Time::Game(at) = time {
+                at.0 += delta;
+            }
+        };
+        for live in &mut self.active {
+            shift(&mut live.job.request.at);
+            if let Some(deadline) = &mut live.deadline {
+                shift(deadline);
+            }
+        }
+        // A layer waiting on a sounding parent was timed by the clock being corrected.
+        for pending in self.pending.iter_mut().filter(|p| p.job.parent.is_some()) {
+            shift(&mut pending.job.request.at);
+        }
+        for repeat in &mut self.repeats {
+            shift(&mut repeat.expires);
+        }
+        for history in self.dialogue.speakers.values_mut() {
+            let times = history.mute.iter_mut();
+            times
+                .chain(history.cooldown.values_mut())
+                .chain(history.concepts.values_mut())
+                .for_each(shift);
+        }
+        for reply in &mut self.dialogue.replies {
+            shift(&mut reply.at);
+        }
+        self.clock = Clock::new(self.now, game, self.clock.rate);
+    }
+
+    /// Adopt a catalogue that only appends to the current one, such as after a speaker's bank
+    /// arrives. Every index already in use keeps its meaning.
+    pub fn extend_catalog(&mut self, catalog: Arc<Catalog>) -> Result<(), Error> {
+        if !catalog.extends(&self.catalog) {
+            return Err(Error::UnknownAsset);
+        }
+        self.catalog = catalog;
+        Ok(())
     }
 
     /// A request is eligible only in this feed, for this listener and at the supplied

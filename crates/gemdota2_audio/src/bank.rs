@@ -14,8 +14,8 @@ use gemdota2_wire::{
 };
 
 use crate::{
-    AudioError, Binding, Bindings, Catalog, ClipId, EventId, Evidence, Inventory, Origin,
-    OutcomeId, Routing, Track, Trigger,
+    AudioError, Binding, Bindings, Catalog, ClipId, EventId, Evidence, Inventory, MapAmbience,
+    Origin, OutcomeId, Phonemes, Point, Routing, Track, Trigger,
     mix::{
         GROUPS, Group, Layer, Mix, Trigger as MixTrigger,
         graph::{Dynamics, MixCommand, MixGraph, MixValue},
@@ -25,7 +25,7 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"GD2SND\0\0";
 /// Binary wire version for pre-cooked `SoundBank` blobs.
-pub const SOUND_BANK_VERSION: u16 = 2;
+pub const SOUND_BANK_VERSION: u16 = 3;
 /// Structural wire shape digest covering every persisted field of a `SoundBank` payload.
 pub const SOUND_BANK_SHAPE: [u8; 32] = shape_struct_typed(
     "gemdota2_audio::SoundBank",
@@ -41,6 +41,8 @@ pub const SOUND_BANK_SHAPE: [u8; 32] = shape_struct_typed(
             BTreeMap::<Trigger, BTreeMap<String, Vec<Binding>>>::SHAPE,
         ),
         ("bound_abilities", Vec::<u16>::SHAPE),
+        ("ambience", BTreeMap::<u16, MapAmbience>::SHAPE),
+        ("phonemes", Phonemes::SHAPE),
     ],
 );
 
@@ -48,12 +50,17 @@ const MAX_DECODE_BUDGET: usize = 64 << 20;
 const MAX_ITEMS: usize = 131_072;
 const MAX_PORT_DEPTH: u8 = 8;
 
-/// Pre-cooked audio runtime tables (`Routing` + `Catalog` + `Bindings` + bound ability IDs).
+/// Pre-cooked audio runtime tables (`Routing` + `Catalog` + `Bindings` + bound ability IDs +
+/// the ambience of each map + the phoneme table).
 #[derive(Debug)]
 pub struct SoundBank {
     pub catalog: Arc<Catalog>,
     pub bindings: Bindings,
     pub bound_abilities: Vec<u16>,
+    /// By map number.
+    pub ambience: BTreeMap<u16, MapAmbience>,
+    /// What the face of a hero does with each sound of its speech.
+    pub phonemes: Phonemes,
 }
 
 impl SoundBank {
@@ -96,6 +103,9 @@ impl SoundBank {
         self.bindings.outcomes.write(&mut out);
         pruned_rows.write(&mut out);
         self.bound_abilities.write(&mut out);
+        validate_ambience(&self.ambience, &self.catalog)?;
+        self.ambience.write(&mut out);
+        self.phonemes.write(&mut out);
         Ok(out)
     }
 
@@ -121,9 +131,10 @@ impl SoundBank {
         let routing =
             Arc::new(<Routing as Wire>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?);
         let paths = Vec::<String>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
-        let stacks = BTreeMap::<Text, Vec<Operator>>::read(&mut r)
+        let stacks = BTreeMap::<Text, Arc<Vec<Operator>>>::read(&mut r)
             .map_err(|e| AudioError::Wire(e.to_string()))?;
-        let events = Vec::<Event>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
+        let events =
+            Vec::<Arc<Event>>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
         let inventory = Inventory::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
         let outcomes = BTreeMap::<String, OutcomeId>::read(&mut r)
             .map_err(|e| AudioError::Wire(e.to_string()))?;
@@ -131,6 +142,10 @@ impl SoundBank {
             .map_err(|e| AudioError::Wire(e.to_string()))?;
         let bound_abilities =
             Vec::<u16>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
+        let ambience = BTreeMap::<u16, MapAmbience>::read(&mut r)
+            .map_err(|e| AudioError::Wire(e.to_string()))?;
+        let phonemes =
+            <Phonemes as Wire>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
         r.end().map_err(|e| AudioError::Wire(e.to_string()))?;
 
         let names = events
@@ -163,11 +178,14 @@ impl SoundBank {
         if bound_abilities.len() > MAX_ITEMS {
             return Err(AudioError::LimitExceeded("bound abilities exceed limit"));
         }
+        validate_ambience(&ambience, &catalog)?;
 
         Ok(Self {
             catalog: Arc::new(catalog),
             bindings,
             bound_abilities,
+            ambience,
+            phonemes,
         })
     }
 }
@@ -223,6 +241,32 @@ wire!(Binding {
     event,
     evidence
 });
+
+impl Shape for EventId {
+    const SHAPE: [u8; 32] = shape_struct_typed("EventId", &[("0", u32::SHAPE)]);
+}
+
+impl Wire for EventId {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> WireResult<Self> {
+        Ok(Self(u32::read(input)?))
+    }
+}
+
+impl Shape for Point {
+    const SHAPE: [u8; 32] = shape_struct_typed("Point", &[("0", <[i32; 3]>::SHAPE)]);
+}
+
+impl Wire for Point {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> WireResult<Self> {
+        Ok(Self(Wire::read(input)?))
+    }
+}
 
 impl Shape for ClipId {
     const SHAPE: [u8; 32] = shape_struct_typed("ClipId", &[("0", u32::SHAPE)]);
@@ -770,6 +814,9 @@ trigger_wire!(
     Day = 59u8,
     Night = 60u8,
     Marker = 61u8,
+    Music = 62u8,
+    World = 63u8,
+    Animated = 64u8,
 );
 
 fn check_finite(v: f32) -> Result<(), AudioError> {
@@ -948,7 +995,7 @@ fn validate_catalog(c: &Catalog) -> Result<(), AudioError> {
                 "sound stack exceeds operator limit",
             ));
         }
-        for op in ops {
+        for op in ops.iter() {
             if op.fields.len() > 4096 || op.args.len() > 4096 {
                 return Err(AudioError::LimitExceeded("operator fields exceed limit"));
             }
@@ -978,6 +1025,26 @@ fn validate_catalog(c: &Catalog) -> Result<(), AudioError> {
                 if clip.index() >= clips {
                     return Err(AudioError::InvalidFormat("track clip ID out of range"));
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_ambience(
+    maps: &BTreeMap<u16, MapAmbience>,
+    catalog: &Catalog,
+) -> Result<(), AudioError> {
+    if maps.len() > 64 {
+        return Err(AudioError::LimitExceeded("map ambience exceeds limit"));
+    }
+    for map in maps.values() {
+        if map.zones.len() > heatel::sound::soundscapes::MAX_PLACED {
+            return Err(AudioError::LimitExceeded("ambient zones exceed limit"));
+        }
+        for id in map.events() {
+            if id.index() >= catalog.event_count() {
+                return Err(AudioError::InvalidFormat("ambient event out of range"));
             }
         }
     }
@@ -1075,13 +1142,13 @@ mod tests {
         let mut stacks = BTreeMap::new();
         stacks.insert(
             Arc::from("test_stack"),
-            vec![Operator {
+            Arc::new(vec![Operator {
                 name: Arc::from("public"),
                 class: Arc::from("public"),
                 fields: BTreeMap::from([(Arc::from("volume"), Port::Number(UNIT))]),
                 args: BTreeMap::from([(Arc::from("clip"), Port::Sample(ClipId(0), 1))]),
                 referenced: true,
-            }],
+            }]),
         );
         let mut tracks = BTreeMap::new();
         tracks.insert(
@@ -1092,7 +1159,7 @@ mod tests {
                 index: 0,
             },
         );
-        let events = vec![Event {
+        let events = vec![Arc::new(Event {
             name: Arc::from("Hero.Cast"),
             stack: Arc::from("test_stack"),
             params: BTreeMap::from([(
@@ -1103,7 +1170,7 @@ mod tests {
                 ])),
             )]),
             tracks,
-        }];
+        })];
         let names = BTreeMap::from([("hero.cast".into(), EventId(0))]);
         let catalog = Arc::new(Catalog {
             events,
@@ -1129,6 +1196,8 @@ mod tests {
             catalog,
             bindings,
             bound_abilities: vec![1, 42],
+            ambience: BTreeMap::from([(1, MapAmbience::sample(EventId(0)))]),
+            phonemes: Phonemes::sample(),
         }
     }
 
@@ -1140,6 +1209,8 @@ mod tests {
         assert_eq!(decoded.catalog, bank.catalog);
         assert_eq!(decoded.bindings.rows, bank.bindings.rows);
         assert_eq!(decoded.bound_abilities, bank.bound_abilities);
+        assert_eq!(decoded.ambience, bank.ambience);
+        assert_eq!(decoded.phonemes, bank.phonemes);
 
         let mut bad_ver = bytes.clone();
         bad_ver[8..10].copy_from_slice(&99u16.to_le_bytes());
@@ -1184,6 +1255,14 @@ mod tests {
         100_000u32.write(&mut hostile);
         let err = SoundBank::decode(&hostile).expect_err("must reject oversized count");
         assert!(err.to_string().contains("collection length"), "{err}");
+    }
+
+    #[test]
+    fn sound_bank_rejects_an_ambient_layer_outside_the_catalogue() {
+        let mut bank = sample_bank();
+        bank.ambience.insert(0, MapAmbience::sample(EventId(7)));
+        let err = bank.encode().expect_err("must reject an unknown event");
+        assert_eq!(err, AudioError::InvalidFormat("ambient event out of range"));
     }
 
     #[test]

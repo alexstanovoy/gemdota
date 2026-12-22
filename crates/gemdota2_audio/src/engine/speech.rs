@@ -85,6 +85,13 @@ impl AudioEngine {
         })
     }
 
+    /// Whether a line of this speaker is sounding or about to.
+    pub fn speaking(&self, speaker: Speaker) -> bool {
+        let jobs = self.active.iter().map(|live| &live.job);
+        jobs.chain(self.pending.iter().map(|p| &p.job))
+            .any(|job| job.speech.is_some_and(|s| s.speaker == speaker))
+    }
+
     pub fn register_book(&mut self, book: Arc<Book>) -> Result<BookId, Error> {
         if self.dialogue.books.len() >= 512 {
             return Err(Error::WorkLimit);
@@ -129,6 +136,8 @@ impl AudioEngine {
                 "TLK_DOTA_MOVE",
                 "TLK_DOTA_ATTACK",
                 "TLK_DOTA_CAST_ORDER",
+                "TLK_DOTA_COOLDOWN",
+                "TLK_DOTA_NO_MANA",
                 "TLK_DOTA_PURCHASE",
             ]
             .iter()
@@ -378,7 +387,10 @@ impl AudioEngine {
         if line.cooldown > 0 {
             history.cooldown.insert(s.rule, mute.offset(line.cooldown));
         }
-        if policy.cooldown > 0 || line.cooldown > 0 {
+        // The announcer tells all its news under one concept. A pause one line asks for, noted for
+        // its rule above, holds back no other news.
+        let shared = s.speaker != Speaker::Announcer;
+        if shared && (policy.cooldown > 0 || line.cooldown > 0) {
             let cooldown = if line.cooldown > 0 {
                 line.cooldown
             } else {

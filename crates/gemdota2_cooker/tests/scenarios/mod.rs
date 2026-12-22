@@ -1,5 +1,6 @@
 //! Immutable install inputs are shared. Each scenario owns its engine state.
 mod appearance;
+mod audio;
 mod authored;
 mod cache;
 mod deformations;

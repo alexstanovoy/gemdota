@@ -1,6 +1,6 @@
 //! Fast scoped pack cooking for `.drp` replays and general `(map, heroes)` packs.
 use super::{
-    Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
+    Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan, audio,
     closure::{
         HUD_BUFF_ICON_PATHS, ROOT_BOOT, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK,
         ROOT_SETTINGS, ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
@@ -17,8 +17,8 @@ use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
     IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
-    ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, SoundBank,
-    SourceSound, Texture, Tier, UnitCombatMeta,
+    ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, Texture,
+    Tier, UnitCombatMeta,
     texture::{Class, Role},
 };
 use heatel::{
@@ -390,6 +390,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         MapChoice::Demo => dotaoss_core::DEMO_ID.0,
     };
     let mut maps: Vec<MapAssets> = Vec::new();
+    let mut sound_maps: Vec<(u16, MapChoice)> = Vec::new();
     let record_map_roots = |roots: &mut PartitionRoots, choice: MapChoice, m: &MapAssets| {
         let target = match choice {
             MapChoice::Dota => &mut roots.map_dota,
@@ -417,6 +418,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             &mut digest_files,
         )? {
             record_map_roots(&mut roots, options.map, &primary);
+            sound_maps.push((primary.map_id, options.map));
             maps.push(primary);
         }
         // Embed secondary Hero Demo map assets inside `dota` packs so Main Menu -> Demo Hero
@@ -439,6 +441,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 &mut digest_files,
             )? {
                 record_map_roots(&mut roots, MapChoice::Demo, &demo);
+                sound_maps.push((demo.map_id, MapChoice::Demo));
                 maps.push(demo);
             }
         }
@@ -675,6 +678,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         default_keymap = cook_keymap(&key_bytes)?;
     }
 
+    let mut panorama = None;
     if options.include_hud {
         let demo_root = game_root.join("dota_addons/hero_demo");
         let demo_dir_mounted = options.map == MapChoice::Demo
@@ -779,8 +783,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 });
             }
         }
-        hud_layouts = closure.layouts;
-        hud_layout_manifest = closure.manifest;
+        hud_layouts.clone_from(&closure.layouts);
+        hud_layout_manifest.clone_from(&closure.manifest);
+        panorama = Some(closure);
 
         // Cook ALL loose fonts in dota/panorama/fonts (*.otf / *.ttf, ~1.8 MiB total,
         // including RadianceM for monospaceNumbersFont), placing radiance-regular.otf first.
@@ -1128,6 +1133,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
+    let cooked_models: BTreeMap<String, String> = catalog
+        .iter()
+        .filter(|template| cooked_appearances.contains(&template.name))
+        .filter_map(|template| Some((template.name.clone(), template.model.clone()?)))
+        .collect();
     let mut model_geom_cache: BTreeMap<String, ModelCombatGeom> = BTreeMap::new();
     let mut unit_combat_meta: Vec<UnitCombatMeta> = Vec::new();
     for template in catalog.iter() {
@@ -1202,37 +1212,34 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     unit_combat_meta.dedup_by(|a, b| a.name == b.name);
 
     if options.include_audio
-        && let Some(cooked_audio) = cook_sound_bank(
+        && let Some(cooked) = audio::cook(
             &install,
-            SoundCookInput {
+            audio::Input {
                 hero_scripts: &cook_hero_scripts,
-                selected_heroes: &selected_heroes,
+                heroes: &selected_heroes,
                 hero_abilities: &hero_abilities,
                 abilities: &abilities,
                 ability_ids: &ability_ids,
+                models: &cooked_models,
+                maps: &sound_maps,
+                panorama: panorama.as_ref(),
             },
             &mut plan,
-            &mut sound_count,
         )?
     {
-        sound_bank = Some(cooked_audio.bank);
-        roots.boot.insert(cooked_audio.bank.id());
-        for (hero_name, clip_links) in cooked_audio.hero_clips {
-            if let Some(&hero_id) = hero_name_to_id.get(&hero_name)
-                && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
-            {
-                for link in clip_links {
-                    hero_entry.roots.insert(link.id());
-                }
-            } else {
-                for link in clip_links {
-                    roots.match_core.insert(link.id());
-                }
+        sound_bank = Some(cooked.bank);
+        sound_count = cooked.sounds;
+        roots.boot.insert(cooked.bank.id());
+        for (hero, clips) in cooked.hero_clips {
+            let owner = hero_name_to_id
+                .get(&hero)
+                .and_then(|id| roots.heroes.get_mut(id));
+            match owner {
+                Some(entry) => entry.roots.extend(clips),
+                None => roots.match_core.extend(clips),
             }
         }
-        for link in cooked_audio.shared_clips {
-            roots.match_core.insert(link.id());
-        }
+        roots.audio = cooked.themes;
     }
 
     let boot_descriptor = BootDescriptor {
@@ -1450,203 +1457,6 @@ fn schedule_minimap(
         }
     }
     Ok(None)
-}
-
-struct SoundCookInput<'a> {
-    hero_scripts: &'a [NamedPath],
-    selected_heroes: &'a [String],
-    hero_abilities: &'a BTreeMap<String, BTreeSet<String>>,
-    abilities: &'a BTreeSet<String>,
-    ability_ids: &'a BTreeMap<&'static str, AbilityId>,
-}
-
-struct CookedSoundBank {
-    bank: Link<SoundBank>,
-    hero_clips: BTreeMap<String, Vec<Link<SourceSound>>>,
-    shared_clips: Vec<Link<SourceSound>>,
-}
-
-fn cook_sound_bank(
-    install: &Install,
-    input: SoundCookInput<'_>,
-    plan: &mut Plan,
-    sound_count: &mut usize,
-) -> Result<Option<CookedSoundBank>> {
-    let SoundCookInput {
-        hero_scripts,
-        selected_heroes,
-        hero_abilities,
-        abilities,
-        ability_ids,
-    } = input;
-    let mixers_path = "scripts/soundmixers.txt";
-    let manifest_root = "soundevents/soundevents_manifest.vrman_c";
-    if !install.contains(mixers_path) || !install.contains(manifest_root) {
-        return Ok(None);
-    }
-    let mixers_bytes = install.read(mixers_path)?;
-    let vmix_path = "sounds/graphs/__main__.vmix_c";
-    let vmix_bytes = install
-        .contains(vmix_path)
-        .then(|| install.read(vmix_path))
-        .transpose()?;
-    let routing = gemdota2_audio::Routing::read(&mixers_bytes, vmix_bytes.as_deref())
-        .map_err(|_| Error::Invalid("sound routing"))?;
-
-    let mut read = |path: &str| -> std::result::Result<Vec<u8>, String> {
-        if install.contains(path) {
-            install.read(path).map_err(|e| e.to_string())
-        } else {
-            let comp = compiled(path);
-            install.read(&comp).map_err(|e| e.to_string())
-        }
-    };
-    let mut cooker = gemdota2_audio::Cooker::default();
-    cooker
-        .load(&mut read, manifest_root)
-        .map_err(|_| Error::Invalid("sound manifest"))?;
-    for hero in hero_scripts {
-        cooker
-            .npc(&mut read, &hero.path, &hero.name)
-            .map_err(|_| Error::Invalid("hero sound script"))?;
-    }
-
-    let mut bindings =
-        gemdota2_audio::Bindings::read(&mut read).map_err(|_| Error::Invalid("sound bindings"))?;
-    bindings.resolve(&cooker);
-
-    let known_events: BTreeSet<String> = cooker.graph.event_names().map(str::to_owned).collect();
-    let mut bound_ability_set = BTreeSet::new();
-    let mut event_names = BTreeSet::new();
-    for ab_key in abilities {
-        let Some(&ab_id) = ability_ids.get(ab_key.as_str()) else {
-            continue;
-        };
-        let mut found = false;
-        for name in bindings.events(gemdota2_audio::Trigger::AbilityCast, ab_key) {
-            if known_events.contains(name) {
-                event_names.insert(name.to_owned());
-                found = true;
-            }
-        }
-        if found {
-            bound_ability_set.insert(ab_id.0);
-        }
-    }
-    for hero_key in selected_heroes {
-        for trigger in [
-            gemdota2_audio::Trigger::PreAttack,
-            gemdota2_audio::Trigger::AttackLaunched,
-            gemdota2_audio::Trigger::ProjectileImpact,
-            gemdota2_audio::Trigger::Death,
-        ] {
-            for name in bindings.events(trigger, hero_key) {
-                if known_events.contains(name) {
-                    event_names.insert(name.to_owned());
-                }
-            }
-        }
-    }
-    let bound_abilities: Vec<u16> = bound_ability_set.into_iter().collect();
-    if event_names.is_empty() {
-        return Ok(None);
-    }
-
-    let roots: Vec<&str> = event_names.iter().map(String::as_str).collect();
-    let catalog = gemdota2_audio::Catalog::compile(&cooker.graph, routing, roots)
-        .map_err(|_| Error::Invalid("sound catalog"))?;
-    let catalog = std::sync::Arc::new(catalog);
-
-    let mut scheduled_clips: BTreeMap<String, Link<SourceSound>> = BTreeMap::new();
-    let mut clip_id_to_link: BTreeMap<gemdota2_audio::ClipId, Link<SourceSound>> = BTreeMap::new();
-    for clip_id in catalog.clips() {
-        let clip_path = catalog.path(clip_id);
-        let target = compiled(clip_path);
-        if let Some(&existing) = scheduled_clips.get(&target) {
-            clip_id_to_link.insert(clip_id, existing);
-        } else if install.contains_resource(clip_path) {
-            let link = plan.source_sound(clip_path)?;
-            scheduled_clips.insert(target, link);
-            clip_id_to_link.insert(clip_id, link);
-            *sound_count += 1;
-        }
-    }
-
-    // Attribute each sound clip to its owning hero(es) (if no non-hero subject uses it);
-    // `partition.rs` then deduplicates small 2–5 hero clips and promotes >=6 hero clips
-    // into `match_core`, matching textures and particles uniformly.
-    let mut clip_heroes: BTreeMap<Link<SourceSound>, BTreeSet<String>> = BTreeMap::new();
-    let mut non_hero_links: BTreeSet<Link<SourceSound>> = BTreeSet::new();
-    let owned_abilities: BTreeSet<&str> = hero_abilities
-        .values()
-        .flat_map(|set| set.iter().map(String::as_str))
-        .collect();
-    let collect_subject_clips = |subject: &str, out: &mut BTreeSet<gemdota2_audio::ClipId>| {
-        for ev_name in bindings.events_for_subject(subject) {
-            if let Some(ev_id) = catalog.event(ev_name) {
-                catalog.reachable_clips(ev_id, out);
-            }
-        }
-    };
-    for hero_key in selected_heroes {
-        let mut ids = BTreeSet::new();
-        collect_subject_clips(hero_key, &mut ids);
-        if let Some(ab_set) = hero_abilities.get(hero_key) {
-            for ab_key in ab_set {
-                collect_subject_clips(ab_key, &mut ids);
-            }
-        }
-        for cid in ids {
-            if let Some(&link) = clip_id_to_link.get(&cid) {
-                clip_heroes
-                    .entry(link)
-                    .or_default()
-                    .insert(hero_key.clone());
-            }
-        }
-    }
-    for ab_key in abilities {
-        if owned_abilities.contains(ab_key.as_str()) {
-            continue;
-        }
-        let mut ids = BTreeSet::new();
-        collect_subject_clips(ab_key, &mut ids);
-        for cid in ids {
-            if let Some(&link) = clip_id_to_link.get(&cid) {
-                non_hero_links.insert(link);
-            }
-        }
-    }
-
-    let mut hero_clips: BTreeMap<String, Vec<Link<SourceSound>>> = BTreeMap::new();
-    let mut shared_clips: Vec<Link<SourceSound>> = Vec::new();
-    for &link in scheduled_clips.values() {
-        if !non_hero_links.contains(&link)
-            && let Some(owners) = clip_heroes.get(&link)
-            && !owners.is_empty()
-        {
-            for hero in owners {
-                hero_clips.entry(hero.clone()).or_default().push(link);
-            }
-        } else {
-            shared_clips.push(link);
-        }
-    }
-
-    let encoded = gemdota2_audio::SoundBank {
-        catalog,
-        bindings,
-        bound_abilities,
-    }
-    .encode()
-    .map_err(|_| Error::Invalid("sound bank encoding"))?;
-    let bank = plan.sound_bank(encoded)?;
-    *sound_count += 1;
-    Ok(Some(CookedSoundBank {
-        bank,
-        hero_clips,
-        shared_clips,
-    }))
 }
 
 /// Inspect compiled `.vpcf_c` external references once to distinguish multi-layer

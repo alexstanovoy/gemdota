@@ -125,7 +125,7 @@ fn mobile_worker_automatically_pages_a_long_track_into_the_device_ring() {
     let event = bank.event(name).unwrap();
     let id = bank.files(event).next().unwrap();
     let mut media = Media::mobile();
-    media.load(id, &src.read(bank.path(id)).unwrap()).unwrap();
+    media.decode(id, &src.read(bank.path(id)).unwrap()).unwrap();
     assert!(media.get(id).unwrap().streamed());
     let mut e = AudioEngine::new(
         bank.clone(),

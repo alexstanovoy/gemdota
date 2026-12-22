@@ -4,6 +4,7 @@ use super::*;
 #[cfg(feature = "cook")]
 use crate::Cooker;
 use crate::{Point, draw::select};
+use gemdota2_wire::{Reader, Shape, Wire, shape_combine, wire};
 use heatel::sound::soundscapes;
 #[cfg(feature = "cook")]
 use heatel::{
@@ -12,15 +13,99 @@ use heatel::{
     sound::soundscapes::{Soundscape, SoundscapeEntry, Soundscapes},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layer<T> {
     event: T,
     origin: Option<Point>,
     period: Option<[u64; 2]>,
 }
 pub struct Scape(Vec<Layer<String>>);
-#[derive(Clone)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ambience(Arc<[Layer<EventId>]>);
+
+/// What a map sounds like on its own: one program by day, one by night, and those its placed
+/// emitters add while the listener is inside their radius.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MapAmbience {
+    pub day: Ambience,
+    pub night: Ambience,
+    pub zones: Vec<Zone>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Zone {
+    pub origin: Point,
+    /// Thousandths of a map unit, as [`Point`].
+    pub radius: u64,
+    pub program: Ambience,
+}
+wire!(Layer<EventId> {
+    event,
+    origin,
+    period
+});
+wire!(MapAmbience { day, night, zones });
+wire!(Zone {
+    origin,
+    radius,
+    program
+});
+impl Shape for Ambience {
+    const SHAPE: [u8; 32] = shape_combine("Ambience", &[Layer::<EventId>::SHAPE]);
+}
+impl Wire for Ambience {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> gemdota2_wire::Result<Self> {
+        Wire::read(input).map(Self)
+    }
+}
+impl Ambience {
+    pub fn events(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.0.iter().map(|layer| layer.event)
+    }
+}
+impl MapAmbience {
+    pub fn events(&self) -> impl Iterator<Item = EventId> + '_ {
+        [&self.day, &self.night]
+            .into_iter()
+            .chain(self.zones.iter().map(|zone| &zone.program))
+            .flat_map(Ambience::events)
+    }
+    #[cfg(test)]
+    pub(crate) fn sample(event: EventId) -> Self {
+        let layer = |origin, period| Layer {
+            event,
+            origin,
+            period,
+        };
+        let day = Ambience(Arc::from([layer(None, None)]));
+        let night = Ambience(Arc::from([layer(
+            Some(Point([1000, -2000, 3])),
+            Some([48_000, 96_000]),
+        )]));
+        Self {
+            zones: vec![Zone {
+                origin: Point([5000, 0, 0]),
+                radius: 750_000,
+                program: day.clone(),
+            }],
+            day,
+            night,
+        }
+    }
+}
+impl Zone {
+    /// Whether the listener stands inside, measured on the ground as the map's trigger is.
+    #[must_use]
+    pub fn holds(&self, listener: Point) -> bool {
+        let square = |axis: usize| {
+            let d = i64::from(self.origin.0[axis]) - i64::from(listener.0[axis]);
+            u128::from(d.unsigned_abs()).pow(2)
+        };
+        square(0) + square(1) <= u128::from(self.radius).pow(2)
+    }
+}
 
 impl Scape {
     pub fn events(&self) -> impl Iterator<Item = &str> {

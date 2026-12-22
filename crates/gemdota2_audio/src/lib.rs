@@ -36,11 +36,14 @@ pub use space::{Audience, Cue, Emitter, Listener, Perspective, Request, View};
 mod engine;
 pub use engine::{
     Ambience, Announcement, AudioEngine, Building, Counts, Credit, Decision, Error, Face,
-    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side, Talker, VoiceEvent,
+    KillCredit, KillSummary, Lane, MapAmbience, Participant, Receipt, Scape, Side, Talker,
+    VoiceEvent, Zone,
 };
 
 mod dialogue;
-pub use dialogue::{Book, Choice, Query, Reply, Speaker};
+pub use dialogue::{Book, CONCEPTS, Candidate, Cast, Choice, Query, Reply, Speaker};
+mod voice;
+pub use voice::{VOICE_BANK_SHAPE, VOICE_BANK_VERSION, VoiceBank};
 
 mod face;
 pub use face::{Channel, Flex, Phonemes};
@@ -48,7 +51,7 @@ pub use face::{Channel, Flex, Phonemes};
 mod bindings;
 pub use bindings::{
     Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Origin, Origins,
-    OutcomeId, RegistryHooks, Trigger,
+    OutcomeId, RegistryHooks, Trigger, marker_name,
 };
 
 mod bank;

@@ -26,7 +26,7 @@ use crate::{
 pub const MANIFEST_MAGIC: &[u8; 8] = b"GD2MANI\0";
 const LEGACY_PACK_MAGIC: &[u8; 8] = b"GD2PACK\0";
 pub const FORMAT_VERSION: u16 = 13;
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 18;
 
 pub const MAX_MANIFEST: usize = 4 << 20;
 pub const MAX_MANIFEST_RAW: usize = 16 << 20;
@@ -121,6 +121,8 @@ tags! {
         Scene = 15,
         UiParticle = 16,
         UiExtras = 17,
+        // Sounds fetched when first needed. No screen ever waits for one.
+        Audio = 18,
     }
 }
 

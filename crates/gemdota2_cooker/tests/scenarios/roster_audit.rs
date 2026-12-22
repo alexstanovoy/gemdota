@@ -1,8 +1,9 @@
 use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
-    AssetState, Assets, BootDescriptor, Cache, EncodedBundle, Epoch, MatchDescriptor, Pack, Tier,
-    texture::Class,
+    AssetState, Assets, BootDescriptor, BucketRole, Cache, EncodedBundle, Epoch, Link,
+    MatchDescriptor, Pack, SoundBank, SourceSound, Tier, texture::Class,
 };
+use gemdota2_audio::{ClipId, Trigger};
 use gemdota2_cooker::{
     CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits,
     cook_cache_key_hex, cook_pack, model,
@@ -474,6 +475,44 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         })
         .map(|h| h.key)
         .collect();
+    let mute: Vec<&str> = std::iter::once("announcer")
+        .chain(dotaoss_core::HEROES.iter().map(|h| h.key))
+        .filter(|speaker| {
+            let voice = Link::<SoundBank>::voice(speaker).expect("voice link");
+            pack.key(voice).is_none()
+        })
+        .collect();
+    assert_eq!(
+        mute,
+        Vec::<&str>::new(),
+        "expected a voice bank for the announcer and all 128 heroes"
+    );
+    let lies_with_a_hero = |clip: ClipId| {
+        let link = Link::<SourceSound>::sound(bank.catalog.path(clip)).expect("sound link");
+        let held = pack
+            .key(link)
+            .and_then(|key| pack.request(key, Epoch::new(1)));
+        held.is_some_and(|held| pack.buckets()[held.ordinal()].role == BucketRole::Hero)
+    };
+    let misplaced: Vec<&str> = dotaoss_core::NEUTRAL_ABILITIES
+        .iter()
+        .map(|creep| creep.def.key)
+        .filter(|key| {
+            let mut clips = BTreeSet::new();
+            for role in Trigger::ABILITY {
+                let events = bank.bindings.events(role, key);
+                for event in events.filter_map(|name| bank.catalog.event(name)) {
+                    bank.catalog.reachable_clips(event, &mut clips);
+                }
+            }
+            clips.into_iter().any(lies_with_a_hero)
+        })
+        .collect();
+    assert_eq!(
+        misplaced,
+        Vec::<&str>::new(),
+        "a creep casts these with no hero around, so no hero may hold their sounds"
+    );
     assert_eq!(
         bank.bound_abilities.len(),
         567,

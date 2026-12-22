@@ -464,6 +464,41 @@ fn an_attacked_structure_is_announced_to_its_own_side_and_named_by_team_to_spect
 
 #[test]
 #[ignore = "requires original build 7029 archives"]
+fn the_pause_an_attacked_tower_asks_for_holds_back_no_other_news() {
+    let (mut e, bank, _, book) = fixture(
+        "scripts/talker/response_rules_announcer.vrr",
+        "soundevents/voscripts/game_sounds_vo_announcer.vsndevts",
+    );
+    let mut media = Media::new(4 << 20);
+    for clip in bank.clips() {
+        media
+            .insert(clip, Clip::pcm(SAMPLE_RATE, 1, vec![0.25; 480]).unwrap())
+            .unwrap();
+    }
+    let attacked = attacked(Side::Radiant, Building::Tower, Some(Lane::Mid));
+    let fallen = Announcement::Structure {
+        team: Side::Radiant,
+        building: Building::Tower,
+        lane: Some(Lane::Mid),
+        denied: Some(false),
+        destroyed: true,
+    };
+    let mut said = |second: u64, news| {
+        e.advance(Sample(second * 48_000), &media).unwrap();
+        let request = request(second * 1_000_000, second);
+        let line = e.announce(request, book, Some(Side::Radiant), news);
+        line.unwrap().is_some()
+    };
+    // Stock asks for seven seconds between two warnings about one tower.
+    let told = [(1, attacked), (4, attacked), (5, fallen), (12, attacked)];
+    assert_eq!(
+        told.map(|(second, news)| said(second, news)),
+        [true, false, true, true]
+    );
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
 fn an_attacked_ancient_glyph_scan_and_draft_clock_select_their_stock_lines() {
     let fort = attacked(Side::Dire, Building::Fort, None);
     assert_eq!(
@@ -495,5 +530,37 @@ fn an_attacked_ancient_glyph_scan_and_draft_clock_select_their_stock_lines() {
     assert_eq!(
         announced(Some(Side::Radiant), Announcement::PickTime(7)),
         None
+    );
+    let opening = |mode| announced(Some(Side::Dire), Announcement::GameMode(mode));
+    assert_eq!(
+        opening(1).as_deref(),
+        Some("announcer_announcer_type_all_pick")
+    );
+    assert_eq!(
+        opening(2).as_deref(),
+        Some("announcer_announcer_type_capt_mode")
+    );
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn a_captains_draft_calls_each_turn_by_whose_it_is_and_the_reserve_to_everyone() {
+    let turn = |viewer, ban| {
+        let team = Side::Radiant;
+        announced(viewer, Announcement::DraftTurn { team, ban })
+    };
+    for (viewer, ban, line) in [
+        (Some(Side::Radiant), true, "announcer_announcer_ban_yr"),
+        (Some(Side::Dire), true, "announcer_announcer_ban_enm"),
+        (None, true, "announcer_announcer_ban_rad"),
+        (Some(Side::Radiant), false, "announcer_announcer_pick_yr"),
+        (Some(Side::Dire), false, "announcer_announcer_pick_enm"),
+        (None, false, "announcer_announcer_pick_rad"),
+    ] {
+        assert_eq!(turn(viewer, ban).as_deref(), Some(line), "{viewer:?}");
+    }
+    assert_eq!(
+        announced(Some(Side::Dire), Announcement::ReserveTime).as_deref(),
+        Some("announcer_announcer_time_reserve")
     );
 }

@@ -20,8 +20,17 @@ pub enum VoiceEvent<'a> {
     Respawn,
     MoveOrder,
     AttackOrder,
-    CastOrder { ability: &'a str, item: bool },
-    AbilityCast { ability: &'a str, level: Option<u8> },
+    CastOrder {
+        ability: &'a str,
+        item: bool,
+    },
+    /// A cast refused because it is still cooling down, or for want of mana.
+    NotReady,
+    NoMana,
+    AbilityCast {
+        ability: &'a str,
+        level: Option<u8>,
+    },
     ItemUsed(&'a str),
     Purchase(&'a str),
     RuneActivated(&'a str),
@@ -65,6 +74,8 @@ impl AudioEngine {
             Respawn => "TLK_DOTA_RESPAWN",
             MoveOrder => "TLK_DOTA_MOVE",
             AttackOrder => "TLK_DOTA_ATTACK",
+            NotReady => "TLK_DOTA_COOLDOWN",
+            NoMana => "TLK_DOTA_NO_MANA",
             CastOrder { ability, item } => {
                 criteria.extend([
                     ("abilityname", ability),
@@ -131,6 +142,8 @@ impl AudioEngine {
             criteria.push(("classname", &*class));
         }
         criteria.extend_from_slice(talker.facts);
+        // The first statement of a fact wins, so a caller that knows better overrides this one.
+        criteria.push((crate::dialogue::UNEQUIPPED, ""));
         self.respond_ranked(
             request,
             Query {

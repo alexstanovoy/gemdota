@@ -33,27 +33,33 @@ pub struct Flex {
     pub weight_millionths: i64,
 }
 
-#[derive(Default)]
-pub struct Phonemes(BTreeMap<u32, Vec<(u32, i64)>>);
+/// How each sound of speech sets the controls of a face, both by the token of their name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Phonemes {
+    settings: BTreeMap<u32, Vec<(u32, i64)>>,
+}
+gemdota2_wire::wire!(Phonemes { settings });
+
 impl Phonemes {
+    #[cfg(test)]
+    pub(crate) fn sample() -> Self {
+        Self {
+            settings: BTreeMap::from([(97, vec![(token("jaw_open"), UNIT / 2)])]),
+        }
+    }
+
+    /// Read the phoneme table every hero shares.
     pub fn read(bytes: &[u8]) -> Result<Self, crate::AudioError> {
         let table =
             PhonemeTable::parse(bytes).map_err(|e| crate::AudioError::Resource(e.to_string()))?;
         let keys = table.keys.iter().map(|k| token(k));
-        Ok(Self(
-            table
-                .phonemes
-                .into_iter()
-                .map(|p| {
-                    let values = keys
-                        .clone()
-                        .zip(p.settings.into_iter().map(fixed))
-                        .filter(|x| x.1 != 0)
-                        .collect();
-                    (p.code, values)
-                })
-                .collect(),
-        ))
+        let rows = table.phonemes.into_iter().map(|p| {
+            let values = keys.clone().zip(p.settings.into_iter().map(fixed));
+            (p.code, values.filter(|x| x.1 != 0).collect())
+        });
+        Ok(Self {
+            settings: rows.collect(),
+        })
     }
 }
 
@@ -172,7 +178,7 @@ impl Phonemes {
             if overlap <= 0 {
                 continue;
             }
-            let Some(row) = self.0.get(&p.code) else {
+            let Some(row) = self.settings.get(&p.code) else {
                 continue;
             };
             let weight = mul(emphasis, div(overlap, width));

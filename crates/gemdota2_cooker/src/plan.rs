@@ -166,9 +166,32 @@ impl Plan {
                 link,
                 SoundBank {
                     bytes: bytes.into(),
+                    clips: Vec::new(),
                 },
             )
         })
+    }
+    /// Store one speaker's cooked voice bank under the name its class alone gives. Whoever asks
+    /// for it gets its clips as well.
+    pub fn voice_bank(
+        &mut self,
+        speaker: &str,
+        bytes: Vec<u8>,
+        clips: Vec<Link<SourceSound>>,
+    ) -> Result<Link<SoundBank>> {
+        let link = Link::<SoundBank>::voice(speaker)?;
+        let bank = SoundBank {
+            bytes: bytes.into(),
+            clips,
+        };
+        self.exact(
+            &format!("voice/{}.gd2vox", speaker.to_ascii_lowercase()),
+            &[],
+            |key| {
+                debug_assert_eq!(key, link);
+                Task::SoundBank(key, bank)
+            },
+        )
     }
     pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
         self.schedule(path, &[class as u8], |key| Task::Tree(key, class))

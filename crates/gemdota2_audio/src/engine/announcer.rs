@@ -166,10 +166,39 @@ pub enum Announcement {
     /// The draft opens under this `DOTA_GAMEMODE` number.
     GameMode(u8),
     SelectHero,
+    /// A side's turn to ban a hero or to pick one.
+    DraftTurn {
+        team: Side,
+        ban: bool,
+    },
+    /// The side to choose ran out of its turn and spends its reserve.
+    ReserveTime,
     /// Whole seconds left to pick.
     PickTime(u16),
 }
 impl Announcement {
+    /// The line a draft asks for by name. The rules of a match infer theirs from an event.
+    fn line(self, viewer: Option<Side>) -> Option<String> {
+        let name = match self {
+            // The captains' modes open only with the line that stands for the start of a draft.
+            Self::GameMode(_) => "type_capt_mode".to_owned(),
+            Self::SelectHero => "now_select".to_owned(),
+            Self::ReserveTime => "time_reserve".to_owned(),
+            Self::PickTime(seconds) => format!("count_pick_{seconds}"),
+            Self::DraftTurn { team, ban } => {
+                let act = if ban { "ban" } else { "pick" };
+                let whose = match team {
+                    _ if viewer == Some(team) => "yr",
+                    Side::Radiant => "rad",
+                    Side::Dire => "dire",
+                };
+                format!("{act}_{whose}")
+            }
+            _ => return None,
+        };
+        Some(format!("announcer_announcer_{name}"))
+    }
+
     fn facts(self, viewer: Option<Side>) -> Vec<(&'static str, String)> {
         let mut out = vec![
             (
@@ -178,6 +207,7 @@ impl Announcement {
             ),
             ("spectator", u8::from(viewer.is_none()).to_string()),
         ];
+        out.extend(self.line(viewer).map(|line| ("line", line)));
         let event = match self {
             Self::Pregame => "pre_game".into(),
             Self::GameStart => "game_start".into(),
@@ -208,12 +238,7 @@ impl Announcement {
                 out.push(("announce_gamemode", mode.to_string()));
                 return out;
             }
-            Self::SelectHero => {
-                out.push(("line", "announcer_announcer_now_select".into()));
-                return out;
-            }
-            Self::PickTime(seconds) => {
-                out.push(("line", format!("announcer_announcer_count_pick_{seconds}")));
+            Self::SelectHero | Self::DraftTurn { .. } | Self::ReserveTime | Self::PickTime(_) => {
                 return out;
             }
             Self::Glyph(team) => format!("glyph_used_{}", team.label()),

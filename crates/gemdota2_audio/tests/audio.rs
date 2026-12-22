@@ -46,3 +46,6 @@ mod stream;
 #[cfg(feature = "cook")]
 #[path = "audio/voice.rs"]
 mod voice;
+#[cfg(feature = "cook")]
+#[path = "audio/voice_bank.rs"]
+mod voice_bank;

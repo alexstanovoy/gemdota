@@ -212,7 +212,7 @@ pub fn is_cooked_audio(bytes: &[u8]) -> bool {
     bytes.starts_with(COOKED_PREFIX)
 }
 
-/// Preflight decoded f32 PCM byte footprint for `Media::load` budget checks without decoding.
+/// Preflight decoded f32 PCM byte footprint for `Media::decode` budget checks without decoding.
 pub(crate) fn header_pcm_bytes(bytes: &[u8]) -> Result<u64, AudioError> {
     let hdr = parse_header(bytes)?;
     Ok(u64::from(hdr.frames) * u64::from(hdr.channels) * size_of::<f32>() as u64)

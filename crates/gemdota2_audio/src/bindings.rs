@@ -62,6 +62,9 @@ pub enum Trigger {
     ProjectileImpact,
     Death,
     Idle,
+    /// Whatever the animations of a unit start by themselves. No fact raises it. It tells which
+    /// sounds to have at hand while the unit is in sight.
+    Animated,
     Pick,
     Ban,
     HeroSelected,
@@ -77,8 +80,73 @@ pub enum Trigger {
     Day,
     Night,
     Marker,
+    /// A state of the score, such as the menu, the draft or the in-game director.
+    Music,
+    /// A public or disclosed occurrence of the map, named by the simulator's fact.
+    World,
 }
 impl Trigger {
+    /// Roles raised from what a unit does, by its template.
+    pub const UNIT: [Self; 6] = [
+        Self::PreAttack,
+        Self::AttackLaunched,
+        Self::ProjectileImpact,
+        Self::Death,
+        Self::Idle,
+        Self::Animated,
+    ];
+    /// Roles raised from a fact that names an ability.
+    pub const ABILITY: [Self; 13] = [
+        Self::AbilityCast,
+        Self::CastStart,
+        Self::ChannelStart,
+        Self::Damaged,
+        Self::Healed,
+        Self::PointStrike,
+        Self::Contact,
+        Self::Spawned,
+        Self::EffectStart,
+        Self::ZoneStart,
+        Self::AbilityKill,
+        Self::AbilityNoKill,
+        Self::AbilityProc,
+    ];
+    /// Roles raised from a fact that names an item.
+    pub const ITEM: [Self; 12] = [
+        Self::ItemUsed,
+        Self::ItemConsumed,
+        Self::ItemOutcome,
+        Self::ItemAlly,
+        Self::ItemEnemy,
+        Self::ItemProc,
+        Self::Damaged,
+        Self::Healed,
+        Self::PointStrike,
+        Self::EffectStart,
+        Self::ChannelOrigin,
+        Self::ChannelDestination,
+    ];
+    /// Roles of the match itself and of the player's own purse, bag and hero.
+    pub const MATCH: [Self; 17] = [
+        Self::HeardPing,
+        Self::GoldAward,
+        Self::Deny,
+        Self::LevelUp,
+        Self::MeleePlayerImpact,
+        Self::RangedPlayerImpact,
+        Self::ItemPickup,
+        Self::ItemDrop,
+        Self::WorldDrop,
+        Self::RuneActivated,
+        Self::BossRoared,
+        Self::TreeCut,
+        Self::TreePlanted,
+        Self::TreeGrew,
+        Self::Day,
+        Self::Night,
+        Self::World,
+    ];
+
     fn private(self) -> bool {
         matches!(
             self,
@@ -91,6 +159,7 @@ impl Trigger {
                 | Self::LevelUp
                 | Self::MeleePlayerImpact
                 | Self::RangedPlayerImpact
+                | Self::Music
         )
     }
 }
@@ -392,6 +461,7 @@ impl Bindings {
                 "tree_cut" => TreeCut,
                 "tree_grow" => TreeGrew,
                 "proc" => ItemProc,
+                "ability_proc" => AbilityProc,
                 "cast" => AbilityCast,
                 "phase" => CastStart,
                 "strike" => Strike,
@@ -422,6 +492,9 @@ impl Bindings {
                 "ranged" => RangedPlayerImpact,
                 "day" => Day,
                 "night" => Night,
+                "death" => Death,
+                "music" => Music,
+                "world" => World,
                 "unresolved" => {
                     self.ambiguous.push(Missing {
                         trigger: ItemUsed,
@@ -640,6 +713,20 @@ impl Bindings {
         Ok(())
     }
 
+    /// Load the soundevent script of every unit, without the voices, which are far larger.
+    /// A script missing from the mounts is recorded, as in [`Self::load`].
+    pub fn load_units<E: std::fmt::Display>(
+        &self,
+        cook: &mut Cooker,
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
+    ) {
+        for path in &self.files {
+            if let Err(error) = cook.load(read, path) {
+                cook.unavailable.push((path.clone(), error.to_string()));
+            }
+        }
+    }
+
     /// Add actual marker and Panorama event fields while their source resources
     /// are being cooked. A chosen sequence's markers own the role exclusively.
     pub fn animation(&mut self, marker: &heatel::anim::AnimEvent) {
@@ -652,6 +739,34 @@ impl Bindings {
     }
     pub fn panorama(&mut self, event: &str) {
         self.add(Trigger::Panorama, event, event, Evidence::Interface);
+    }
+    /// Leave one role of a unit to its animation, when that starts any of the same sounds at a
+    /// frame of its own. Bound twice, a blow would sound twice.
+    pub fn yield_to_animation(&mut self, role: Trigger, unit: &str, markers: &BTreeSet<String>) {
+        let animated = |binding: &Binding| {
+            let named = |marker: &String| marker.eq_ignore_ascii_case(&binding.event);
+            markers.iter().any(named)
+        };
+        if let Some(units) = self.rows.get_mut(&role)
+            && units
+                .get(unit)
+                .is_some_and(|rows| rows.iter().any(animated))
+        {
+            units.remove(unit);
+        }
+    }
+    /// Let `role` of a unit start what only its animations name. A fact is told even where no
+    /// animation plays. Call it once the markers are resolved.
+    pub fn borrow_from_animation(&mut self, role: Trigger, unit: &str, markers: &BTreeSet<String>) {
+        if self.events(role, unit).next().is_some() {
+            return;
+        }
+        let named = markers.iter();
+        let named = named.flat_map(|name| self.events(Trigger::Marker, name));
+        let named: Vec<String> = named.map(str::to_owned).collect();
+        for event in named {
+            self.add(role, unit, &event, Evidence::Marker);
+        }
     }
     pub fn resolve(&mut self, cook: &Cooker) {
         let names: BTreeMap<_, _> = cook
@@ -715,6 +830,15 @@ impl Bindings {
             .filter_map(move |table| table.get(subject))
             .flatten()
             .map(|b| b.event.as_str())
+    }
+    /// Every subject bound under one trigger.
+    pub fn subjects(&self, trigger: Trigger) -> impl Iterator<Item = &str> {
+        let table = self.rows.get(&trigger);
+        table.into_iter().flatten().map(|(key, _)| key.as_str())
+    }
+    /// The role raised by one public result, by its label.
+    pub fn result(&self, label: &str) -> Option<Trigger> {
+        self.outcomes.get(label).copied().map(Trigger::Result)
     }
     /// Distinguish unbound definitions from missing simulation edges. Never
     /// manufacture an event from the spelling of a skill or item.
@@ -797,6 +921,21 @@ impl Hooks {
         self.keys.get(&trigger)?.get(subject).copied()
     }
 
+    /// The hook of every subject bound under one trigger.
+    pub fn role(&self, trigger: Trigger) -> impl Iterator<Item = HookId> + '_ {
+        self.keys
+            .get(&trigger)
+            .into_iter()
+            .flatten()
+            .map(|(_, id)| *id)
+    }
+
+    /// The soundevents one hook starts, in layer order.
+    pub fn events(&self, hook: HookId) -> impl Iterator<Item = EventId> + '_ {
+        let plan = self.plans.get(hook.0);
+        plan.into_iter().flat_map(|(_, events)| events).map(|e| e.0)
+    }
+
     pub fn fire(
         &self,
         engine: &mut AudioEngine,
@@ -829,7 +968,7 @@ impl Hooks {
     ) -> Result<(), Error> {
         let (trigger, events) = self.plans.get(hook.0).ok_or(Error::UnknownAsset)?;
         if trigger.private()
-            && (!matches!(request.audience, Audience::Player(_))
+            && (!matches!(request.audience, Audience::Player(_) | Audience::Local)
                 || request.source != Some(Source::Listener))
         {
             return Ok(());
@@ -861,7 +1000,8 @@ impl Hooks {
     }
 }
 
-fn marker_name(marker: &heatel::anim::AnimEvent) -> Option<&str> {
+/// The soundevent an animation marker starts or stops, as authored.
+pub fn marker_name(marker: &heatel::anim::AnimEvent) -> Option<&str> {
     use heatel::anim::EventData;
     match &marker.data {
         EventData::PlaySound { sound, .. } => Some(sound),

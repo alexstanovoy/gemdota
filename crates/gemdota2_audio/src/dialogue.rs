@@ -12,6 +12,88 @@ use std::{
     sync::Arc,
 };
 
+mod wire;
+
+/// Every concept a client raises, in the order a tight cook favours their lines.
+pub const CONCEPTS: [&str; 20] = [
+    "TLK_DOTA_CUSTOM",
+    "TLK_DOTA_MOVE",
+    "TLK_DOTA_ATTACK",
+    "TLK_DOTA_SPAWN",
+    "TLK_DOTA_DEATH",
+    "TLK_DOTA_KILL",
+    "TLK_DOTA_CAST_EXECUTE",
+    "TLK_DOTA_LAST_HIT",
+    "TLK_DOTA_RESPAWN",
+    "TLK_DOTA_LEVELUP",
+    "TLK_DOTA_CAST_ORDER",
+    "TLK_DOTA_COOLDOWN",
+    "TLK_DOTA_NO_MANA",
+    "TLK_DOTA_PURCHASE",
+    "TLK_DOTA_DENY",
+    "TLK_DOTA_PAIN",
+    "TLK_DOTA_POWERUP",
+    "TLK_DOTA_BOTTLING",
+    "TLK_DOTA_VICTORY",
+    "TLK_DOTA_DEFEAT",
+];
+
+/// Every other fact a client states. A rule that asks for anything else can never match.
+const FACTS: [&str; 26] = [
+    "randomnum",
+    "abilityname",
+    "abilitylevel",
+    "isitem",
+    "itemname",
+    "poweruptype",
+    "healthfrac",
+    "gametime",
+    "firstblood",
+    "announce_event",
+    "announce_gamemode",
+    "line",
+    "game_start_time",
+    "winning_team",
+    "team_attacked",
+    "player_team",
+    "spectator",
+    "victim_team",
+    "streak",
+    "multiplekillcount",
+    "victim_kill_streak",
+    "team_kill_streak",
+    "lane",
+    "deny",
+    "concept",
+    "classname",
+];
+
+/// Stock states this fact for a worn cosmetic that changes the voice. Its default rules test
+/// that it is not some cosmetic's, so an actor wearing none states it empty.
+pub(crate) const UNEQUIPPED: &str = "customresponse";
+
+/// Who a cooked book speaks for, and about whom.
+#[derive(Clone, Copy, Debug)]
+pub struct Cast<'a> {
+    pub classname: &'a str,
+    /// Unit classes that can be the target of a line in this cook.
+    pub targets: &'a BTreeSet<String>,
+}
+
+/// One line that some disclosed occurrence can reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub rule: RuleId,
+    pub response: u16,
+    /// Its concept's place in [`CONCEPTS`].
+    pub concept: usize,
+    /// How many facts its rule needs beyond the concept, the speaker and a chance.
+    pub specifics: usize,
+    /// Whether its rule also needs luck.
+    pub chance: bool,
+    pub events: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Speaker {
     Unit(Subject),
@@ -37,20 +119,20 @@ pub struct Choice {
     pub delay: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Criterion {
     key: String,
     expression: String,
     weight: i64,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Rule {
     name: String,
     requirements: Vec<String>,
     pub lines: Vec<Line>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Followup {
     pub target: String,
     pub concept: String,
@@ -66,7 +148,7 @@ pub struct Reply {
     pub contexts: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Line {
     pub sounds: Vec<(String, u64)>,
     pub expression: Option<Scene>,
@@ -78,7 +160,7 @@ pub(crate) struct Line {
     pub followup: Option<Followup>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq)]
 pub struct Book {
     pub sources: Vec<String>,
     pub scripts: Vec<String>,
@@ -184,7 +266,8 @@ impl Book {
                 let name = response.value.unwrap_or_default();
                 match response.kind {
                     ResponseKind::Speak if !name.is_empty() => line.sounds.push((name, 0)),
-                    ResponseKind::Scene => {
+                    // A few stock scripts name no scene. Such a line says nothing.
+                    ResponseKind::Scene if !name.is_empty() => {
                         let scene_path = asset(&name)?;
                         let scene_bytes =
                             read(&scene_path).map_err(|e| crate::AudioError::Scoped {
@@ -228,6 +311,117 @@ impl Book {
             .flat_map(|l| &l.sounds)
             .map(|s| s.0.as_str())
     }
+    /// Every line a disclosed occurrence can reach for `cast`. Equipment-only and event-only
+    /// rules drop out here: their facts are never stated.
+    pub fn candidates(&self, cast: Cast<'_>) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for (index, rule) in self.rules.iter().enumerate() {
+            let Some((concept, specifics)) = self.reach(rule, cast) else {
+                continue;
+            };
+            let chance = rule.requirements.iter().any(|name| {
+                let criterion = self.criteria.get(name);
+                criterion.is_some_and(|c| c.key == "randomnum")
+            });
+            for (response, line) in rule.lines.iter().enumerate() {
+                let events: Vec<String> = match &line.reference {
+                    None => line.sounds.iter().map(|s| s.0.clone()).collect(),
+                    Some(name) => self.refs.get(name).map_or_else(Vec::new, |id| {
+                        let lines = &self.rules[id.index()].lines;
+                        lines
+                            .iter()
+                            .flat_map(|line| &line.sounds)
+                            .map(|s| s.0.clone())
+                            .collect()
+                    }),
+                };
+                if !events.is_empty() {
+                    out.push(Candidate {
+                        rule: RuleId(index as u32),
+                        response: response as u16,
+                        concept,
+                        specifics,
+                        chance,
+                        events,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn reach(&self, rule: &Rule, cast: Cast<'_>) -> Option<(usize, usize)> {
+        let (mut concept, mut specifics) = (None, 0);
+        for name in &rule.requirements {
+            let c = self.criteria.get(name)?;
+            let known = match c.key.as_str() {
+                "concept" => {
+                    concept = CONCEPTS.iter().position(|v| matches(&c.expression, v));
+                    concept.is_some()
+                }
+                "classname" => matches(&c.expression, cast.classname),
+                "targetclassname" => cast.targets.iter().any(|v| matches(&c.expression, v)),
+                UNEQUIPPED => matches(&c.expression, ""),
+                key => FACTS.contains(&key),
+            };
+            if !known {
+                return None;
+            }
+            let given = matches!(
+                c.key.as_str(),
+                "concept" | "classname" | "randomnum" | UNEQUIPPED
+            );
+            specifics += usize::from(!given);
+        }
+        concept.map(|concept| (concept, specifics))
+    }
+
+    /// Keep only `lines`, with the groups they defer to and the criteria they test.
+    #[must_use]
+    pub fn retain(mut self, lines: &BTreeSet<(RuleId, u16)>) -> Self {
+        let mut kept: Vec<BTreeSet<u16>> = vec![BTreeSet::new(); self.rules.len()];
+        for &(rule, response) in lines {
+            let Some(line) = self
+                .rules
+                .get(rule.index())
+                .and_then(|r| r.lines.get(usize::from(response)))
+            else {
+                continue;
+            };
+            kept[rule.index()].insert(response);
+            if let Some(target) = line.reference.as_ref().and_then(|name| self.refs.get(name)) {
+                let whole = 0..self.rules[target.index()].lines.len() as u16;
+                kept[target.index()].extend(whole);
+            }
+        }
+        let mut moved = BTreeMap::new();
+        let mut rules = Vec::new();
+        for (index, (mut rule, kept)) in self.rules.into_iter().zip(kept).enumerate() {
+            if kept.is_empty() {
+                continue;
+            }
+            let mut response = 0..;
+            rule.lines
+                .retain(|_| response.next().is_some_and(|n| kept.contains(&n)));
+            moved.insert(RuleId(index as u32), RuleId(rules.len() as u32));
+            rules.push(rule);
+        }
+        let named: BTreeSet<String> = rules
+            .iter()
+            .flat_map(|rule| &rule.lines)
+            .filter_map(|line| line.reference.clone())
+            .collect();
+        self.refs.retain(|name, id| {
+            let target = moved.get(id).copied().filter(|_| named.contains(name));
+            *id = target.unwrap_or(*id);
+            target.is_some()
+        });
+        let tested: BTreeSet<&String> = rules.iter().flat_map(|r| &r.requirements).collect();
+        self.criteria.retain(|name, _| tested.contains(name));
+        self.rules = rules;
+        self
+    }
+
     pub(crate) fn line(&self, speech: Speech) -> &Line {
         &self.rules[speech.rule.index()].lines[speech.response as usize]
     }

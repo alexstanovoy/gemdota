@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 const PAGE: u32 = 4096;
 const PAGES: usize = 8;
-const MAX_STREAMS: usize = 8;
+const MAX_STREAMS: usize = 32;
+/// A shorter MP3 decodes whole, within a few milliseconds.
+const WHOLE_PCM_BYTES: u64 = 512 << 10;
 pub(crate) struct Stream {
     input: nanomp3::Reader<Cursor<Vec<u8>>, f32>,
     pub(crate) encoded: usize,
@@ -125,7 +127,7 @@ impl Media {
     }
     /// Select bounded pages for long MP3s and preflight short PCM before decode.
     /// Invoked on the worker, independently of display and device callbacks.
-    pub fn load(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), crate::AudioError> {
+    pub fn decode(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), crate::AudioError> {
         use crate::AudioError;
         if bytes.len() > crate::clip::MAX_ENCODED_BYTES {
             return Err(AudioError::LimitExceeded("encoded clip too large"));
@@ -147,7 +149,7 @@ impl Media {
             .saturating_mul(size_of::<f32>() as u64);
         if sound.format() == SoundFormat::Mp3
             && self.encoded_limit != 0
-            && (bytes_needed > 256 << 10 || bytes_needed == 0)
+            && (bytes_needed > WHOLE_PCM_BYTES || bytes_needed == 0)
         {
             return self.stream(id, bytes);
         }

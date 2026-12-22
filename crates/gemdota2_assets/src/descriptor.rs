@@ -127,6 +127,14 @@ impl Link<SourceSound> {
     }
 }
 
+impl Link<SoundBank> {
+    /// The voice bank of one speaker, by its unit class. Absent from a pack that has none.
+    pub fn voice(speaker: &str) -> Result<Self> {
+        let path = format!("voice/{}.gd2vox", speaker.to_ascii_lowercase());
+        Ok(logical_link(&path, &[])?.1)
+    }
+}
+
 impl Link<SourceParticle> {
     pub fn source_particle(path: &str) -> Result<Self> {
         Ok(logical_link(&compiled_path(path), &[])?.1)

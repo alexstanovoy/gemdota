@@ -136,11 +136,40 @@ pub(crate) struct Event {
     pub tracks: BTreeMap<Text, Track>,
 }
 
+impl Event {
+    /// The same event over another clip table.
+    fn with_clips(&self, clips: &[ClipId]) -> Result<Self, crate::AudioError> {
+        let mut tracks = BTreeMap::new();
+        for (key, track) in &self.tracks {
+            let files = track
+                .files
+                .iter()
+                .map(|&(clip, weight)| Some((*clips.get(clip.index())?, weight)))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(crate::AudioError::InvalidFormat("voice clip out of range"))?;
+            tracks.insert(
+                key.clone(),
+                Track {
+                    files,
+                    selection: track.selection.clone(),
+                    index: track.index,
+                },
+            );
+        }
+        Ok(Self {
+            name: self.name.clone(),
+            stack: self.stack.clone(),
+            params: self.params.clone(),
+            tracks,
+        })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Catalog {
-    pub(crate) events: Vec<Event>,
+    pub(crate) events: Vec<Arc<Event>>,
     pub(crate) names: BTreeMap<String, EventId>,
-    pub(crate) stacks: BTreeMap<Text, Vec<Operator>>,
+    pub(crate) stacks: BTreeMap<Text, Arc<Vec<Operator>>>,
     pub(crate) paths: Vec<String>,
     pub(crate) routing: Arc<Routing>,
 }
@@ -256,14 +285,81 @@ impl Catalog {
             }
             bank.names
                 .insert(name.to_ascii_lowercase(), EventId(bank.events.len() as u32));
-            bank.events.push(Event {
+            bank.events.push(Arc::new(Event {
                 name: name.into(),
                 stack: stack.into(),
                 params,
                 tracks,
-            });
+            }));
         }
         Ok(bank)
+    }
+    /// Compile `stacks` with no event of their own, for voices that arrive later.
+    #[cfg(feature = "cook")]
+    pub fn require_stacks<'a>(
+        &mut self,
+        graph: &SoundEventGraph,
+        stacks: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), crate::AudioError> {
+        for stack in stacks {
+            self.program(graph, stack, &mut Vec::new())?;
+        }
+        Ok(())
+    }
+    pub fn stack_names(&self) -> impl Iterator<Item = &str> {
+        self.stacks.keys().map(|name| &**name)
+    }
+
+    /// This catalogue with one speaker's events appended. Every event and clip already here
+    /// keeps its index, so an engine in the middle of playback can adopt the result.
+    pub fn with_voice(&self, voice: &crate::VoiceBank) -> Result<Self, crate::AudioError> {
+        let mut next = Self {
+            events: self.events.clone(),
+            names: self.names.clone(),
+            stacks: self.stacks.clone(),
+            paths: self.paths.clone(),
+            routing: Arc::clone(&self.routing),
+        };
+        // The catalogue has many clips and shares few with one speaker. Index only those.
+        let own: BTreeSet<&str> = voice.paths.iter().map(String::as_str).collect();
+        let mut known: BTreeMap<&str, ClipId> = self
+            .clips()
+            .map(|id| (self.path(id), id))
+            .filter(|(path, _)| own.contains(path))
+            .collect();
+        let mut clips = Vec::with_capacity(voice.paths.len());
+        for path in &voice.paths {
+            clips.push(*known.entry(path).or_insert_with(|| {
+                next.paths.push(path.clone());
+                ClipId(next.paths.len() as u32 - 1)
+            }));
+        }
+        for event in &voice.events {
+            if !next.stacks.contains_key(&event.stack) {
+                return Err(crate::AudioError::Validation(format!(
+                    "voice event {} needs the absent stack {}",
+                    event.name, event.stack
+                )));
+            }
+            let key = event.name.to_ascii_lowercase();
+            if next.names.contains_key(&key) {
+                continue;
+            }
+            next.names.insert(key, EventId(next.events.len() as u32));
+            next.events.push(Arc::new(event.with_clips(&clips)?));
+        }
+        Ok(next)
+    }
+
+    /// Whether every event and clip index of `earlier` means the same thing here.
+    pub(crate) fn extends(&self, earlier: &Self) -> bool {
+        self.paths.starts_with(&earlier.paths)
+            && self.events.len() >= earlier.events.len()
+            && self
+                .events
+                .iter()
+                .zip(&earlier.events)
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
     }
     pub fn routing(&self) -> &Arc<Routing> {
         &self.routing
@@ -305,7 +401,7 @@ impl Catalog {
         self.stacks.len()
     }
     pub fn operator_count(&self) -> usize {
-        self.stacks.values().map(Vec::len).sum()
+        self.stacks.values().map(|ops| ops.len()).sum()
     }
 
     #[cfg(feature = "cook")]
@@ -404,7 +500,7 @@ impl Catalog {
             op.referenced = used;
         }
         chain.pop();
-        self.stacks.insert(stack.into(), program);
+        self.stacks.insert(stack.into(), Arc::new(program));
         Ok(())
     }
 
@@ -422,7 +518,7 @@ impl Catalog {
             }
             let ops = &self.stacks[name];
             let public = ops.iter().find(|o| &*o.name == "public");
-            for op in ops {
+            for op in ops.iter() {
                 if let Some(import) = op.fields.get("import_stack").and_then(Port::text) {
                     pending.push(import);
                     // Imported operators can take event names as public arguments.

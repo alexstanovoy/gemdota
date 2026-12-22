@@ -201,7 +201,9 @@ macro_rules! assets {
                     Self::SourcePanorama(v) => v.bytes.len() as u64 + 16,
                     Self::SourceSnapshot(v) => v.bytes.len() as u64 + 16,
                     Self::SourceMap(v) => v.bytes.len() as u64 + 16,
-                    Self::SoundBank(v) => v.bytes.len() as u64 + 16,
+                    Self::SoundBank(v) => {
+                        (v.bytes.len() + size_of_val(v.clips.as_slice())) as u64 + 16
+                    }
                     Self::Texture(v) => v.gpu_bytes() as u64 + 64,
                     Self::WorldChunk(v) => {
                         (v.vertices.byte_len() + v.indices.byte_len()) as u64 + 128
@@ -385,9 +387,25 @@ sources!(
     SourceSound,
     SourcePanorama,
     SourceSnapshot,
-    SourceMap,
-    SoundBank
+    SourceMap
 );
+
+/// The cooked sounds of a match, or the voice of one speaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundBank {
+    pub bytes: BulkBytes,
+    /// Clips to fetch along with the bank, for a reader that cannot know them before it.
+    pub clips: Vec<Link<SourceSound>>,
+}
+bundle_wire!(SoundBank { @bulk bytes, clips });
+impl SoundBank {
+    fn validate(&self, _: Tier) -> Result<Vec<Id>> {
+        if self.bytes.is_empty() {
+            return Err(Error::Invalid("SoundBank"));
+        }
+        Ok(self.clips.iter().map(|clip| clip.id()).collect())
+    }
+}
 
 impl SourceModel {
     /// Whether this source model's CPU bytes have been released after rig/graph hydration.

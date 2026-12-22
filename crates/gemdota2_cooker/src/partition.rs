@@ -19,6 +19,10 @@ pub const SUB_BUNDLE_RAW_TARGET: u64 = 36 << 20;
 /// into each hero bucket instead of promoted into `match_core`.
 pub const HERO_DUP_MAX_BYTES: u64 = 1 << 20;
 
+/// Raw size of one on-demand audio bundle. A cue waits for the bundle its clip is in, so this
+/// stays small. A longer clip has a bundle to itself.
+pub const AUDIO_BUNDLE_RAW_TARGET: u64 = 1 << 20;
+
 /// Per-hero root ownership input collected during `cook_pack`.
 #[derive(Clone, Debug, Default)]
 pub struct HeroPartitionInput {
@@ -63,6 +67,9 @@ pub struct PartitionRoots {
     pub scenes: BTreeMap<String, ScenePartitionInput>,
     /// UI particle compiled path -> `(dashboard_reachable, set_id)`.
     pub ui_particles: BTreeMap<String, (bool, Id)>,
+    /// Theme -> its on-demand sounds. Themes never share a bundle, so the clip of one cue brings
+    /// others like it and nothing else.
+    pub audio: BTreeMap<String, BTreeSet<Id>>,
 }
 
 /// Per-bucket byte and count accounting emitted for `inspect` and Gate `G45`.
@@ -913,6 +920,19 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         scene_buckets_by_name.insert(name.clone(), bids);
     }
 
+    // 10b. On-demand audio by theme. No screen plan or lookup row names these buckets.
+    for (theme, sounds) in &roots.audio {
+        let entries = graph.closure_excluding(sounds.iter().copied(), &claimed);
+        claimed.extend(entries.iter().copied());
+        emit_group(
+            BucketRole::Audio,
+            &format!("audio_{}", sanitize_bucket_name(theme)),
+            entries,
+            BTreeSet::new(),
+            Some(AUDIO_BUNDLE_RAW_TARGET),
+        );
+    }
+
     // 11. Zero-orphan assertion: every present entry in `writer` MUST be claimed.
     let orphans: Vec<Id> = graph
         .refs
@@ -1350,6 +1370,7 @@ pub fn audit_partition(
                 | BucketRole::UnitsExtras
                 | BucketRole::Hero
                 | BucketRole::UiExtras
+                | BucketRole::Audio
         )
     };
     for plan in pack.plans() {
@@ -1382,6 +1403,7 @@ pub fn audit_partition(
                     if matches!(
                         pack.buckets()[bid.index()].role,
                         BucketRole::UiExtras
+                            | BucketRole::Audio
                             | BucketRole::Settings
                             | BucketRole::MapCommon
                             | BucketRole::MapDemo
@@ -1437,7 +1459,11 @@ pub fn audit_partition(
     audit.unreachable_buckets = (0..pack.bucket_count())
         .filter(|&ord| {
             let bid = BucketId(ord as u16);
-            pack.buckets()[ord].role != BucketRole::UiExtras && !reachable.contains(&bid)
+            let on_demand = matches!(
+                pack.buckets()[ord].role,
+                BucketRole::UiExtras | BucketRole::Audio
+            );
+            !on_demand && !reachable.contains(&bid)
         })
         .count();
 

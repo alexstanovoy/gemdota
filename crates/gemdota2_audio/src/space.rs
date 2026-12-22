@@ -17,11 +17,14 @@ pub enum Audience {
     EnemiesOf(u16),
     Spectators,
     Public,
+    /// The person at this client, for a press, a menu or the score. It never carries a fact
+    /// from the match, so every perspective hears it.
+    Local,
 }
 impl Audience {
     pub(crate) fn includes(self, perspective: Perspective) -> bool {
         match (self, perspective) {
-            (Self::Public, _) | (Self::Spectators, Perspective::Spectator) => true,
+            (Self::Public | Self::Local, _) | (Self::Spectators, Perspective::Spectator) => true,
             (Self::Player(player), Perspective::Player { seat, .. }) => player == seat,
             (Self::Team(side), Perspective::Player { team, .. }) => side == team,
             (Self::EnemiesOf(side), Perspective::Player { team, .. }) => side != team,

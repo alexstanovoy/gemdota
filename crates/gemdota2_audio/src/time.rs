@@ -24,6 +24,11 @@ impl AudioTime {
     pub fn micros(us: i64) -> Self {
         Self(i128::from(us) * i128::from(SAMPLE_RATE))
     }
+    /// Whole microseconds, rounded down.
+    pub fn as_micros(self) -> i64 {
+        let us = self.0.div_euclid(i128::from(SAMPLE_RATE));
+        us.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -104,6 +104,14 @@ struct WorldExtras<'a> {
     heightfield: Option<HeightField>,
 }
 
+/// The entities a map places, with every key this cooker reads by name.
+pub(super) fn entity_lumps(
+    install: &Install,
+    path: &str,
+) -> Result<Vec<heatel::world::EntityLump>> {
+    install.entities_with_keys(path, &world_entity_keys())
+}
+
 fn world_entity_keys() -> EntityKeyTable {
     let mut names = Vec::with_capacity(DOTA_ENTITY_KEYS.len() + EXTRA_ENTITY_KEYS.len());
     names.extend_from_slice(DOTA_ENTITY_KEYS);

@@ -42,7 +42,7 @@ pub fn start_probe(
         .next()
         .ok_or_else(|| JsError::new("missing track"))?;
     let mut media = Media::mobile();
-    media.load(clip, music).map_err(|e| JsError::new(&e))?;
+    media.decode(clip, music).map_err(|e| JsError::new(&e))?;
     let mut engine = AudioEngine::new(
         bank.clone(),
         Epoch::default(),
