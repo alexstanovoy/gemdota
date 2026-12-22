@@ -1621,12 +1621,14 @@ impl Client {
                 }
             }
         }
-        if self.hud.is_mounted()
+        // Art that may land after the HUD: the active map's minimap and the Hero Demo icons.
+        let late_minimap = if self.hud.is_mounted()
             && let Some(desc) = desc
             && let Some(target_map) =
                 hydrate_map.or(Some(dotaoss_proto::MapId(desc.primary_map_id)))
             && self.loaded_hud_map_id != Some(target_map)
-            && let Some((minimap, map_bounds)) = hydrate::resolve_map_minimap(
+        {
+            hydrate::resolve_map_minimap(
                 pack,
                 assets,
                 desc,
@@ -1634,7 +1636,26 @@ impl Client {
                 Some(target_map),
                 &mut self.hydrated.hud_texture_links,
             )
+            .map(|(minimap, map_bounds)| (target_map, minimap, map_bounds))
+        } else {
+            None
+        };
+        let late_hero_demo = if self
+            .hud
+            .match_hud()
+            .is_some_and(|match_hud| !match_hud.has_hero_demo_addon())
+            && let Some(addon) = match_desc.and_then(|match_core| match_core.hero_demo.as_ref())
         {
+            hydrate::resolve_hero_demo_art(
+                pack,
+                assets,
+                addon,
+                &mut self.hydrated.hud_texture_links,
+            )
+        } else {
+            None
+        };
+        if late_minimap.is_some() || late_hero_demo.is_some() {
             let (texture_regions, regions) = hydrate::register_overlay_textures(
                 &mut self.overlay_pages,
                 pack,
@@ -1642,19 +1663,30 @@ impl Client {
                 &self.hydrated.hud_texture_links,
                 &self.hydrated.hud_image_links,
             );
-            if let Some(img) = minimap.as_ref()
-                && let gemdota2_ui::ImageSource::Texture(tid) = img.source()
-                && let Some(idx) = (tid.get() as usize).checked_sub(1)
-                && let Some(Some(reg)) = texture_regions.get(idx)
-            {
-                let page = reg.page as usize;
-                if let Err(pos) = self.hydrated.hud_initial_overlay_pages.binary_search(&page) {
-                    self.hydrated.hud_initial_overlay_pages.insert(pos, page);
+            let late_images = late_minimap
+                .iter()
+                .filter_map(|(_, minimap, _)| minimap.as_ref())
+                .chain(late_hero_demo.iter().flat_map(|art| art.images()));
+            for image in late_images {
+                if let gemdota2_ui::ImageSource::Texture(tid) = image.source()
+                    && let Some(idx) = (tid.get() as usize).checked_sub(1)
+                    && let Some(Some(reg)) = texture_regions.get(idx)
+                {
+                    let page = reg.page as usize;
+                    if let Err(pos) = self.hydrated.hud_initial_overlay_pages.binary_search(&page) {
+                        self.hydrated.hud_initial_overlay_pages.insert(pos, page);
+                    }
                 }
             }
             self.hydrated.bump_hud_links_rev();
             if let Some((match_hud, surface)) = &mut self.hud.hud {
-                match_hud.set_minimap(minimap, map_bounds);
+                if let Some((target_map, minimap, map_bounds)) = late_minimap {
+                    match_hud.set_minimap(minimap, map_bounds);
+                    self.loaded_hud_map_id = Some(target_map);
+                }
+                if let Some(art) = late_hero_demo {
+                    match_hud.set_hero_demo_addon(art);
+                }
                 surface.texture_links = self.hydrated.hud_texture_links.clone();
                 surface.texture_regions = texture_regions;
                 surface.regions = regions;
@@ -1662,7 +1694,6 @@ impl Client {
             if self.hud.invalidate().is_err() {
                 self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
             }
-            self.loaded_hud_map_id = Some(target_map);
             hud_mounted = true;
         }
         if need_world_overlay

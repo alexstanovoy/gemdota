@@ -1211,48 +1211,6 @@ pub fn build_hud_with_shared(
         record_ui_image(opt);
     }
     match_hud.set_buff_icons(buff_icons);
-    if let Some(addon) = &match_desc.hero_demo {
-        let mut emoticons = Vec::with_capacity(addon.emoticons.len());
-        for emo in &addon.emoticons {
-            if let Some(img) = register_texture(emo.texture).ok()? {
-                // Emoticon textures are horizontal animated strips (`w > h`); crop frame 0 square.
-                let icon = match (img.source(), img.dimensions()) {
-                    (gemdota2_ui::ImageSource::Texture(tid), Some([w, h])) if w > h && h > 0 => {
-                        let u1 = (((u64::from(h) << 16) + u64::from(w) / 2) / u64::from(w))
-                            .clamp(1, 65536) as u32;
-                        UiImage::loaded_region(*tid, [h, h], [0, 0, u1, 65536]).unwrap_or(img)
-                    }
-                    _ => img,
-                };
-                record_ui_image(Some(&icon));
-                emoticons.push((emo.alias.clone(), icon));
-            }
-        }
-        let mut unit_icons = BTreeMap::new();
-        for group in addon
-            .lane_creep_tiers
-            .iter()
-            .chain(addon.neutral_camps.iter())
-        {
-            for sp in group {
-                if unit_icons.contains_key(&sp.icon_unit) {
-                    continue;
-                }
-                if let Some(link) = sp.icon
-                    && let Some(img) = register_texture(link).ok()?
-                {
-                    record_ui_image(Some(&img));
-                    unit_icons.insert(sp.icon_unit.clone(), img);
-                }
-            }
-        }
-        match_hud.set_hero_demo_addon(gemdota2_engine::api::HeroDemoArt {
-            addon: addon.clone(),
-            emoticons,
-            unit_icons,
-            resolve: resolve_hero_demo_addon_event,
-        });
-    }
 
     let stock_paths = match_hud.stock_image_paths();
     for raw in &stock_paths {
@@ -1336,38 +1294,95 @@ pub fn resolve_map_minimap(
     {
         return None;
     }
-    let minimap = if let Some(link) = map_assets
+    let minimap = match map_assets
         .as_ref()
         .and_then(|m| m.minimap)
         .or_else(|| match_desc.and_then(|m| m.minimap))
     {
-        if let Some(key) = pack.key(link) {
-            match assets.get(key) {
-                AssetState::Ready(tex) => {
-                    let display = tex
-                        .display()
-                        .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-                    let idx = match texture_links.iter().position(|&existing| existing == link) {
-                        Some(pos) => pos,
-                        None => {
-                            texture_links.push(link);
-                            texture_links.len() - 1
-                        }
-                    };
-                    TextureId::new((idx + 1) as u32).and_then(|id| UiImage::loaded(id, display))
-                }
-                AssetState::Pending => return None,
-                AssetState::Missing(_) => None,
-            }
-        } else {
-            None
-        }
-    } else {
-        None
+        Some(link) => late_hud_image(pack, assets, texture_links, link)?,
+        None => None,
     };
     let map_bounds =
         ready_map_frame(pack, assets, Some(boot), active_map).map(|f| f.minimap_bounds);
     Some((minimap, map_bounds))
+}
+
+/// Resolve the Hero Demo panel's icons for an already-mounted `MatchHud`. Their buckets decode
+/// last, so a HUD build that waited for them would be thrown away and repeated for every shard
+/// that lands before them. Returns `None` while any of them is still `Pending`.
+pub fn resolve_hero_demo_art(
+    pack: &Pack,
+    assets: &Assets,
+    addon: &gemdota2_assets::HeroDemoAddon,
+    texture_links: &mut Vec<Link<Texture>>,
+) -> Option<gemdota2_engine::api::HeroDemoArt> {
+    let mut emoticons = Vec::with_capacity(addon.emoticons.len());
+    for emoticon in &addon.emoticons {
+        if let Some(strip) = late_hud_image(pack, assets, texture_links, emoticon.texture)? {
+            emoticons.push((emoticon.alias.clone(), first_emoticon_frame(strip)));
+        }
+    }
+    let mut unit_icons = BTreeMap::new();
+    for spawner in addon
+        .lane_creep_tiers
+        .iter()
+        .chain(&addon.neutral_camps)
+        .flatten()
+    {
+        if !unit_icons.contains_key(&spawner.icon_unit)
+            && let Some(link) = spawner.icon
+            && let Some(icon) = late_hud_image(pack, assets, texture_links, link)?
+        {
+            unit_icons.insert(spawner.icon_unit.clone(), icon);
+        }
+    }
+    Some(gemdota2_engine::api::HeroDemoArt {
+        addon: addon.clone(),
+        emoticons,
+        unit_icons,
+        resolve: resolve_hero_demo_addon_event,
+    })
+}
+
+/// Emoticon textures are horizontal animated strips (`w > h`); crop frame 0 square.
+fn first_emoticon_frame(strip: UiImage) -> UiImage {
+    match (strip.source(), strip.dimensions()) {
+        (gemdota2_ui::ImageSource::Texture(id), Some([w, h])) if w > h && h > 0 => {
+            let u1 =
+                (((u64::from(h) << 16) + u64::from(w) / 2) / u64::from(w)).clamp(1, 65536) as u32;
+            UiImage::loaded_region(*id, [h, h], [0, 0, u1, 65536]).unwrap_or(strip)
+        }
+        _ => strip,
+    }
+}
+
+/// Resolve one image for an already-mounted `MatchHud`, reusing its texture slot or appending one.
+/// Returns `None` while the texture is still `Pending`.
+fn late_hud_image(
+    pack: &Pack,
+    assets: &Assets,
+    texture_links: &mut Vec<Link<Texture>>,
+    link: Link<Texture>,
+) -> Option<Option<UiImage>> {
+    let Some(key) = pack.key(link) else {
+        return Some(None);
+    };
+    let texture = match assets.get(key) {
+        AssetState::Ready(texture) => texture,
+        AssetState::Pending => return None,
+        AssetState::Missing(_) => return Some(None),
+    };
+    let display = texture
+        .display()
+        .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+    let slot = match texture_links.iter().position(|&existing| existing == link) {
+        Some(slot) => slot,
+        None => {
+            texture_links.push(link);
+            texture_links.len() - 1
+        }
+    };
+    Some(TextureId::new((slot + 1) as u32).and_then(|id| UiImage::loaded(id, display)))
 }
 
 /// Mounted Panorama `Dashboard` plus its resolved hero portraits and stock image links.

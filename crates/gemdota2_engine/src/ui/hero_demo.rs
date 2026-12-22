@@ -59,6 +59,13 @@ pub struct HeroDemoArt {
     pub resolve: HeroDemoResolverFn,
 }
 
+impl HeroDemoArt {
+    pub fn images(&self) -> impl Iterator<Item = &Image> {
+        let emoticons = self.emoticons.iter().map(|(_, icon)| icon);
+        emoticons.chain(self.unit_icons.values())
+    }
+}
+
 #[derive(Clone, Debug)]
 enum ParsedControl {
     ToggleMinimized,
@@ -707,6 +714,12 @@ impl MatchHud {
     /// Supply cooked Hero Demo addon metadata, emoticons, and unit spawner icons.
     pub fn set_hero_demo_addon(&mut self, art: HeroDemoArt) {
         self.hero_demo.set_art(art);
+    }
+
+    /// Whether [`Self::set_hero_demo_addon`] has supplied the panel's controls and icons.
+    #[must_use]
+    pub fn has_hero_demo_addon(&self) -> bool {
+        self.hero_demo.art.is_some()
     }
 
     #[must_use]

@@ -5,7 +5,7 @@
 //!    and single-hero ability_particles / observed projectiles in 1-hero Demo)
 use super::pack_cache::pump_client_needed;
 use dotaoss_proto::{HeroId, Role};
-use gemdota2_assets::{Cache, SourcePanorama, SourceSound};
+use gemdota2_assets::{AssetState, Cache, Screen, SourcePanorama, SourceSound};
 use gemdota2_client::{Client, HostEvent, Modifiers, ScreenReadiness, TransitionState};
 use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, Input, Instant, Perspective, Phase, Tick,
@@ -14,7 +14,7 @@ use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
 use gemdota2_testkit::{Expected, Manual, Server, expect};
-use gemdota2_ui::Pointer;
+use gemdota2_ui::{Image, ImageSource, Pointer};
 use std::{collections::BTreeSet, sync::Arc};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -479,6 +479,107 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         Expected::contract(
             "Menu requests 0 SourceSound shards, excludes ti2026_effigy_preview/spectate_background_default, defers vgui/* fallback fonts, and 1-hero Demo compiles only that hero's ability particles + selection particles",
             (true, 0usize, true, true, true, true, true),
+        ),
+    );
+}
+
+/// The Hero Demo icons decode last. A match HUD that waits for them is built and thrown away again
+/// for every shard that lands before them.
+#[test]
+fn match_hud_mounts_before_hero_demo_icons_load_and_shows_them_on_arrival() {
+    let native = super::deterministic_capture::native_harness();
+    let cache = Cache::new(super::deterministic_capture::playable_showcase_pack_dir(
+        native,
+    ));
+    let pack = Arc::new(cache.open_current().expect("open playable pack"));
+    let mut client = Client::new(Match::network(), at(0), VIEWPORT);
+    let epoch = client
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount pack");
+    pump_client_needed(&mut client, &cache, &pack, at(1_000_000));
+    client
+        .launch_demo(at(2_000_000), HeroId::SHADOW_FIEND)
+        .expect("launch SF demo");
+
+    // Publish the match shards one by one in the loader's own order.
+    let mut mountable_after = None;
+    let mut mounted_after = None;
+    let mut icons_pending_at_mount = false;
+    for published in 1..=pack.requests(epoch).len() {
+        let Some(&next) = client.desired_shard_requests_prioritized().0.first() else {
+            break;
+        };
+        let completion = cache.load(&pack, next).expect("load match shard");
+        client
+            .on_pack_ready(at(3_000_000), completion)
+            .expect("publish match shard");
+        client.hydrate_pack(at(3_000_000));
+        let assets = client.session().app().assets().expect("assets");
+        let descriptor = assets.match_descriptor(&pack);
+        let hud_buckets_ready = pack
+            .plan_buckets(Screen::HudIcons)
+            .iter()
+            .all(|&bucket| assets.is_bucket_ready(bucket));
+        if hud_buckets_ready && descriptor.is_some() {
+            mountable_after.get_or_insert(published);
+        }
+        if client.has_hud_mounted() && mounted_after.is_none() {
+            mounted_after = Some(published);
+            icons_pending_at_mount = descriptor
+                .and_then(|match_core| match_core.hero_demo.as_ref())
+                .expect("Hero Demo addon")
+                .emoticons
+                .iter()
+                .filter_map(|emoticon| pack.key(emoticon.texture))
+                .any(|key| matches!(assets.get(key), AssetState::Pending));
+        }
+    }
+    for frame in 1..=4 {
+        let now = at(3_000_000 + frame * 16_000_000);
+        client.advance_frame(now).expect("advance demo");
+        let _ = client.prepare_frame(now).expect("prepare demo");
+    }
+
+    let cooked: BTreeSet<_> = client
+        .session()
+        .app()
+        .match_descriptor()
+        .and_then(|match_core| match_core.hero_demo.as_ref())
+        .expect("Hero Demo addon")
+        .emoticons
+        .iter()
+        .map(|emoticon| emoticon.texture)
+        .collect();
+    let ui = client.hud_ui().expect("match HUD");
+    let panel = ui
+        .resolve(ui.root(), "HudHeroDemoRoot")
+        .expect("Hero Demo panel");
+    let emoticons_shown: Vec<bool> = ui
+        .descendants(panel)
+        .expect("Hero Demo panels")
+        .iter()
+        .filter(|panel| panel.kind == "DOTAEmoticon")
+        .map(|panel| match panel.image.as_ref().map(Image::source) {
+            Some(ImageSource::Texture(id)) => client
+                .hud_texture_links()
+                .get(id.get() as usize - 1)
+                .is_some_and(|link| cooked.contains(link)),
+            _ => false,
+        })
+        .collect();
+    eprintln!(
+        "HERO_DEMO_ICONS mountable_after={mountable_after:?} mounted_after={mounted_after:?} icons_pending_at_mount={icons_pending_at_mount} emoticons_shown={emoticons_shown:?}"
+    );
+    expect(
+        (
+            mountable_after.is_some() && mounted_after == mountable_after,
+            icons_pending_at_mount,
+            client.phase(),
+            !emoticons_shown.is_empty() && emoticons_shown.iter().all(|&shown| shown),
+        ),
+        Expected::contract(
+            "the match HUD mounts with the first shard that allows it, while the Hero Demo icons still load, and every emoticon in the panel gets its icon afterwards",
+            (true, true, Phase::Playing, true),
         ),
     );
 }
