@@ -3,7 +3,9 @@
 //! - All 6 Shadow Fiend abilities (and 7+ ability heroes via 8-slot MatchHud capacity) hydrate cleanly
 //! - Right-click ground move order executes through the exact same `Client -> Match -> Session -> ClientApp` pipeline
 //! - `WebClient::open_menu` + `launch_demo` works identically on the same single path
-use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, MapId, SlotId, Vec2};
+use dotaoss_proto::{
+    AbilitySlot, Cheat, EntityId, Fixed, HeroId, MapId, SlotId, Team, UnitKind, Vec2,
+};
 use gemdota2_client::{Client, HostEvent, Modifiers, resolve_hero_name};
 use gemdota2_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota2_engine::api::{Action, AllyClick, Clock, Gesture, Input, MatchHud, Phase};
@@ -1307,6 +1309,18 @@ fn panel_center_px(ui: &Ui, pid: gemdota2_ui::PanelId) -> [u32; 2] {
     ]
 }
 
+fn heroes_in_match(client: &Client, clock: &mut Clock<Manual>) -> Vec<(EntityId, Team)> {
+    let t = clock.now().expect("t");
+    let snapshot = client.session().snapshot(t);
+    let frame = snapshot.frame.as_ref().expect("live frame");
+    frame
+        .units()
+        .map(|unit| unit.observation())
+        .filter(|unit| unit.kind == UnitKind::Hero)
+        .map(|unit| (unit.id, unit.team))
+        .collect()
+}
+
 #[test]
 fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state() {
     let dota_dir =
@@ -1463,9 +1477,17 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         step(client, clock, 6);
     };
 
-    // 3b. Unsupported backend controls (+DUMMY without template row, Madstone) stay hidden, and
-    // REMOVE starts disabled when only the player's own hero is selected.
-    let (dummy_hidden, madstone_hidden, remove_initially_disabled) = {
+    let remove_enabled = |client: &Client| {
+        let ui = client.hud_ui().expect("hud");
+        let remove =
+            gemdota2_testkit::find_panel_by_onactivate(ui, demo_root_id, "RemoveSelectedHeroes")
+                .expect("RemoveSelectedHeroes");
+        !ui.panel(remove).expect("remove").state.disabled
+    };
+
+    // 3b. Unsupported backend controls (+DUMMY without template row, Madstone) stay hidden. REMOVE
+    // is always enabled, as in stock: pressing it skips the player's own hero.
+    let (dummy_hidden, madstone_hidden) = {
         let ui = client.hud_ui().expect("hud");
         let dummy = ui
             .resolve(demo_root_id, "SpawnDummyButton")
@@ -1476,20 +1498,28 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             "GiveMadstoneButtonPressed",
         )
         .expect("GiveMadstoneButtonPressed");
-        let remove =
-            gemdota2_testkit::find_panel_by_onactivate(ui, demo_root_id, "RemoveSelectedHeroes")
-                .expect("RemoveSelectedHeroes");
         (
             !ui.panel(dummy).expect("dummy").geometry.visible,
             !ui.panel(madstone).expect("madstone").geometry.visible,
-            ui.panel(remove).expect("remove").state.disabled,
         )
     };
     expect(
-        (dummy_hidden, madstone_hidden, remove_initially_disabled),
+        (dummy_hidden, madstone_hidden, remove_enabled(&client)),
         Expected::contract(
-            "unsupported +DUMMY & Madstone stay hidden and REMOVE is disabled when only own hero is selected",
+            "unsupported +DUMMY & Madstone stay hidden and REMOVE is enabled when only own hero is selected",
             (true, true, true),
+        ),
+    );
+    let only_own_hero = heroes_in_match(&client, &mut clock);
+    let [(own_hero, Team::Radiant)] = only_own_hero[..] else {
+        panic!("Hero Demo must start with only the player's Radiant hero: {only_own_hero:?}");
+    };
+    click_demo_act(&mut client, &mut clock, "RemoveSelectedHeroes");
+    expect(
+        heroes_in_match(&client, &mut clock),
+        Expected::contract(
+            "REMOVE with only the player's own hero selected removes nothing",
+            only_own_hero.clone(),
         ),
     );
 
@@ -1588,9 +1618,8 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
                 ),
             )
             .expect("cast Shadowraze");
-        step(&mut client, &mut clock, 20);
     }
-    let cd_before_refresh = {
+    let raze_cooldown = |client: &Client, clock: &mut Clock<Manual>| {
         let t = clock.now().expect("t");
         client
             .session()
@@ -1604,21 +1633,16 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .cooldown_left
             .count()
     };
+    // The cooldown starts after the 0.55 s cast point and shows up after the playout delay.
+    for _ in 0..45 {
+        if raze_cooldown(&client, &mut clock) > 0 {
+            break;
+        }
+        step(&mut client, &mut clock, 1);
+    }
+    let cd_before_refresh = raze_cooldown(&client, &mut clock);
     click_demo_act(&mut client, &mut clock, "RefreshSpellsButtonPressed");
-    let cd_after_refresh = {
-        let t = clock.now().expect("t");
-        client
-            .session()
-            .snapshot(t)
-            .frame
-            .as_ref()
-            .and_then(|f| f.hero(SlotId(0)))
-            .expect("hero")
-            .observation()
-            .abilities[0]
-            .cooldown_left
-            .count()
-    };
+    let cd_after_refresh = raze_cooldown(&client, &mut clock);
     expect(
         (cd_before_refresh > 0, cd_after_refresh == 0),
         Expected::contract(
@@ -1655,7 +1679,8 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         ),
     );
 
-    // 7. Spawn Enemy hero, verify REMOVE enables only once spawned enemy is selected, then remove it.
+    // 7. +ENEMY and +ALLY spawn heroes that the player controls. REMOVE then takes away the
+    // selected ones and spares the player's own hero.
     let units_before_spawns = {
         let t = clock.now().expect("t");
         client
@@ -1688,7 +1713,14 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         ),
         Expected::contract("Spawn Enemy creates a live enemy hero unit", (true, true)),
     );
-    if let Some(enemy_id) = spawned_enemy_id {
+    let enemy_hero = spawned_enemy_id.expect("spawned enemy hero");
+    click_demo_id(&mut client, &mut clock, "SpawnAllyButton");
+    let ally_hero = heroes_in_match(&client, &mut clock)
+        .into_iter()
+        .find(|&(id, team)| id != own_hero && team == Team::Radiant)
+        .map(|(id, _)| id)
+        .expect("spawned allied hero");
+    let select = |client: &mut Client, clock: &mut Clock<Manual>, ids: Vec<EntityId>| {
         clock.port_mut().nanos += 16_000_000;
         let t = clock.now().expect("t");
         let stamp = client
@@ -1699,49 +1731,33 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
             .expect("f")
             .presented();
         client
-            .input(t, Input::Select(stamp, enemy_id))
-            .expect("select enemy");
-        step(&mut client, &mut clock, 3);
-        let remove_enabled_on_enemy = {
-            let ui = client.hud_ui().expect("hud");
-            let remove = gemdota2_testkit::find_panel_by_onactivate(
-                ui,
-                demo_root_id,
-                "RemoveSelectedHeroes",
-            )
-            .expect("RemoveSelectedHeroes");
-            !ui.panel(remove).expect("remove").state.disabled
-        };
-        click_demo_act(&mut client, &mut clock, "RemoveSelectedHeroes");
-        let enemy_gone = {
-            let t = clock.now().expect("t");
-            client
-                .session()
-                .snapshot(t)
-                .frame
-                .as_ref()
-                .expect("f")
-                .unit(enemy_id)
-                .is_none()
-        };
-        let remove_disabled_again = {
-            let ui = client.hud_ui().expect("hud");
-            let remove = gemdota2_testkit::find_panel_by_onactivate(
-                ui,
-                demo_root_id,
-                "RemoveSelectedHeroes",
-            )
-            .expect("RemoveSelectedHeroes");
-            ui.panel(remove).expect("remove").state.disabled
-        };
-        expect(
-            (remove_enabled_on_enemy, enemy_gone, remove_disabled_again),
-            Expected::contract(
-                "REMOVE enables on selected spawned enemy, removes it, and disables again on own hero",
-                (true, true, true),
+            .input(t, Input::SelectGroup(stamp, ids))
+            .expect("select heroes");
+        step(client, clock, 3);
+    };
+    select(&mut client, &mut clock, vec![own_hero, enemy_hero]);
+    let enabled_on_group = remove_enabled(&client);
+    click_demo_act(&mut client, &mut clock, "RemoveSelectedHeroes");
+    let left_after_group = heroes_in_match(&client, &mut clock);
+    select(&mut client, &mut clock, vec![ally_hero]);
+    click_demo_act(&mut client, &mut clock, "RemoveSelectedHeroes");
+    expect(
+        (
+            enabled_on_group,
+            left_after_group,
+            heroes_in_match(&client, &mut clock),
+            remove_enabled(&client),
+        ),
+        Expected::contract(
+            "REMOVE takes the selected enemy but not the own hero selected with it, then the selected ally, and stays enabled",
+            (
+                true,
+                vec![(own_hero, Team::Radiant), (ally_hero, Team::Radiant)],
+                only_own_hero,
+                true,
             ),
-        );
-    }
+        ),
+    );
 
     // 7b. Open stock HeroPickerCard picker, filter via #HeroSearchTextEntry ("axe"), and pick Axe.
     click_demo_id(&mut client, &mut clock, "SpawnHeroButton");

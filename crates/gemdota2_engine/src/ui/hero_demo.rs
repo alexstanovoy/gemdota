@@ -94,7 +94,6 @@ pub(super) struct HeroDemoState {
     demo_ctx: Option<DemoContext>,
     paused: bool,
     can_pause: bool,
-    can_remove_selected: bool,
     revision: u64,
 }
 
@@ -232,19 +231,6 @@ impl HeroDemoState {
             PauseRight::Request | PauseRight::Local
         );
 
-        let new_can_remove = seat.is_some_and(|slot| {
-            snap.selected_units.iter().any(|&id| {
-                Some(id) != own_hero_id
-                    && frame
-                        .unit(id)
-                        .is_some_and(|u| frame.unit_controllable_by(u.observation(), slot))
-            })
-        });
-        if new_can_remove != self.can_remove_selected {
-            self.can_remove_selected = new_can_remove;
-            self.bump_revision();
-        }
-
         let rev = self.revision;
         let act = |key: u32| ActionId::new(key, rev);
 
@@ -365,7 +351,6 @@ impl HeroDemoState {
         let enabled = match resolved.host_command {
             Some(DemoHostCommand::Pause) => self.can_pause,
             Some(DemoHostCommand::Disconnect) => true,
-            None if arg_kind == HeroDemoArgKind::SelectedNonOwnEntity => self.can_remove_selected,
             None => !resolved.cheats.is_empty(),
         };
         let selected = resolved
@@ -413,7 +398,7 @@ impl HeroDemoState {
                     HeroDemoArgKind::None,
                     Some(&sp.spawn_unit),
                 );
-                if res.cheats.is_empty() {
+                if !res.supported {
                     continue;
                 }
                 let idx = self.active_lane_units.len();
@@ -439,7 +424,7 @@ impl HeroDemoState {
                     HeroDemoArgKind::None,
                     Some(&sp.spawn_unit),
                 );
-                if res.cheats.is_empty() {
+                if !res.supported {
                     continue;
                 }
                 let idx = self.active_neutral_units[camp_idx].len();
