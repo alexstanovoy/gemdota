@@ -35,6 +35,7 @@ use gemdota2_particles::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    iter,
     sync::Arc,
 };
 
@@ -481,9 +482,13 @@ impl EffectStage {
                 .entry(path.clone())
                 .or_insert_with(|| effect_parts(def, pack, assets, true));
         }
-        let models = self
-            .scoped_parts(scope)
-            .flat_map(|parts| parts.models.iter());
+        // An effect stays compiled while what it draws with may be given up and loaded again.
+        let parts: Vec<_> = self.scoped_parts(scope).collect();
+        let sprites = parts.iter().flat_map(|parts| parts.sprites.iter());
+        let textures = sprites.flat_map(|sprite| iter::once(sprite.texture).chain(sprite.layer));
+        let textures = textures.filter(|&link| hydrate::is_loaded(pack, assets, link));
+        hydrated.particle_textures.extend(textures);
+        let models = parts.iter().flat_map(|parts| parts.models.iter());
         let models = models.map(|&(_, model)| model);
         let models = models.filter(|model| hydrate::is_loaded(pack, assets, model.link));
         hydrated.particle_models = models.collect();

@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf, sync::OnceLock};
 const TICK_RATE: f32 = 30.0;
 
 /// One pack for every stage: the staged heroes and both sides' mid towers.
-fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
+pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
         let replay =
@@ -35,7 +35,7 @@ fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     })
 }
 
-fn stage(id: &str) -> &'static AttackStage {
+pub(super) fn stage(id: &str) -> &'static AttackStage {
     let stage = ATTACK_STAGES.iter().find(|stage| stage.id == id);
     stage.expect("a known stage")
 }
