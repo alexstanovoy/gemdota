@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 const PCM_BYTES: usize = 64 << 20;
 const ENCODED_BYTES: usize = 40 << 20;
 /// What a match keeps at hand of the voices of other heroes, as unpacked bundles. Most take about
-/// 4 MiB and the largest 61. Of one that does not fit, a bundle comes with the first line in it.
+/// 4 MiB and the largest 62. Of one that does not fit, a bundle comes with the first line in it.
 const VOICE_BYTES: u64 = 128 << 20;
 
 pub(crate) fn media() -> Media {

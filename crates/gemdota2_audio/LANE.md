@@ -11,10 +11,14 @@ the same ticks, and Native and Web pull the same samples from it.
   ambience of each map and the phoneme table. Each hero and the announcer has a voice bank of its
   own. It names its clips, so one request brings both, and it joins the catalogue when it arrives.
   Clips lie in themed bundles that no screen waits for. A hero's bundle holds only what nothing
-  else starts, for a match must not fetch a hero to hear an item. What a unit in sight can start is
-  asked for before its first cue. A pack of up to 16 heroes carries every line. A larger one takes
-  the shortest line of every situation first and stops at a budget, since all the stock voices are
-  about 450 MiB.
+  else starts, for a match must not fetch a hero to hear an item. Every hero carries all it can say
+  in a match. That is 3.5 MiB for the median hero, 40 MiB for the largest and 690 MiB for the full
+  roster, which is why the ceiling of a pack leaves sounds out.
+- **Fetch.** What a unit in sight can start is asked for before its first cue. So are the
+  announcer, the hero of the player here and the rules every speaker chooses its lines by. The
+  lines of the other heroes come after all other background work, as many whole voices as fit in
+  128 MiB unpacked. A line of one that does not fit is asked for when it is chosen, and misses as
+  much of its start as its bundle is late.
 - **One cause, one sound.** A `Key` is the occurrence of a fact and its role. A change told by no
   fact has a number of its own. A role that a unit's animation starts itself is left out of the
   bank, and a marker does not repeat what a fact has just started. The cry of a neutral creep is
@@ -37,9 +41,10 @@ the same ticks, and Native and Web pull the same samples from it.
 
 Known gaps: `calc_distant_dsp` has no filter, so a few far sounds play without their muffling.
 `ui_startup` music and gank music are not played. The client has no order to use or sell an item
-yet, so the refusals of those orders are bound and never heard. The interface raises the sounds
-that stylesheets name, and not those in an action of a layout. No layout of a pack has such an
-action.
+yet, so the refusals of those orders are bound and never heard. Nobody tells a client that a
+purchase was an expensive one or that a death ends in a reincarnation, and the lines for those stay
+unsaid. The interface raises the sounds that stylesheets name, and not those in an action of a
+layout. No layout of a pack has such an action.
 
 ## Integration
 

@@ -3,7 +3,7 @@ use gemdota2_assets::{
     AssetState, Assets, BootDescriptor, BucketRole, Cache, EncodedBundle, Epoch, Link,
     MatchDescriptor, Pack, SoundBank, SourceSound, Tier, texture::Class,
 };
-use gemdota2_audio::{ClipId, Trigger};
+use gemdota2_audio::{CONCEPTS, Cast, ClipId, Trigger, VoiceBank};
 use gemdota2_cooker::{
     CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits,
     cook_cache_key_hex, cook_pack, model,
@@ -438,23 +438,28 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
 
     // Verify SoundBank decodes cleanly with exact Dota 7029 hero attack/death/cast counts.
     let mut assets = Assets::new(&pack, Epoch::new(1));
+    let mut read_bank = |link: Link<SoundBank>| -> Vec<u8> {
+        let key = pack.key(link).expect("bank key");
+        let req = pack.request(key, assets.epoch()).expect("bank req");
+        if assets.is_request_pending(req) {
+            let completion = match (&cache, &mem_bundles) {
+                (Some(c), _) => c.load(&pack, req).expect("load cached SoundBank bundle"),
+                (_, Some(bundles)) => pack
+                    .decode(req, &bundles[req.ordinal()].bytes)
+                    .expect("decode SoundBank bundle"),
+                _ => unreachable!(),
+            };
+            assets
+                .publish(completion)
+                .expect("publish SoundBank bundle");
+        }
+        let AssetState::Ready(bank) = assets.get(key) else {
+            panic!("SoundBank not ready");
+        };
+        bank.bytes.to_vec()
+    };
     let bank_link = boot_desc.sound_bank.expect("cooked SoundBank must exist");
-    let bank_key = pack.key(bank_link).expect("bank key");
-    let req = pack.request(bank_key, assets.epoch()).expect("bank req");
-    let completion = match (&cache, &mem_bundles) {
-        (Some(c), _) => c.load(&pack, req).expect("load cached SoundBank bundle"),
-        (_, Some(bundles)) => pack
-            .decode(req, &bundles[req.ordinal()].bytes)
-            .expect("decode SoundBank bundle"),
-        _ => unreachable!(),
-    };
-    assets
-        .publish(completion)
-        .expect("publish SoundBank bundle");
-    let AssetState::Ready(bank_blob) = assets.get(bank_key) else {
-        panic!("SoundBank not ready");
-    };
-    let bank = gemdota2_audio::SoundBank::decode(&bank_blob.bytes).expect("decode SoundBank");
+    let bank = gemdota2_audio::SoundBank::decode(&read_bank(bank_link)).expect("decode SoundBank");
     let missing_attack: Vec<&str> = dotaoss_core::HEROES
         .iter()
         .filter(|h| {
@@ -486,6 +491,50 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         mute,
         Vec::<&str>::new(),
         "expected a voice bank for the announcer and all 128 heroes"
+    );
+    let heroes = || dotaoss_core::HEROES.iter().map(|hero| hero.key);
+    let targets: BTreeSet<String> = heroes().map(str::to_owned).collect();
+    let mut lines = 0;
+    let mut speakers: BTreeMap<&str, usize> = BTreeMap::new();
+    for hero in heroes() {
+        let voice = Link::<SoundBank>::voice(hero).expect("voice link");
+        let voice = VoiceBank::decode(&read_bank(voice)).expect("decode voice bank");
+        let said = voice.books[0].candidates(Cast {
+            classname: hero,
+            targets: &targets,
+        });
+        lines += said.len();
+        let concepts: BTreeSet<usize> = said.iter().map(|line| line.concept).collect();
+        for concept in concepts {
+            *speakers.entry(CONCEPTS[concept]).or_default() += 1;
+        }
+    }
+    let occasions = BTreeMap::from([
+        ("TLK_DOTA_ATTACK", 127),
+        ("TLK_DOTA_BOTTLING", 125),
+        ("TLK_DOTA_CAST_EXECUTE", 105),
+        ("TLK_DOTA_CAST_ORDER", 118),
+        ("TLK_DOTA_COOLDOWN", 127),
+        ("TLK_DOTA_CUSTOM", 125),
+        ("TLK_DOTA_DEATH", 126),
+        ("TLK_DOTA_DEFEAT", 126),
+        ("TLK_DOTA_DENY", 128),
+        ("TLK_DOTA_KILL", 127),
+        ("TLK_DOTA_LAST_HIT", 127),
+        ("TLK_DOTA_LEVELUP", 127),
+        ("TLK_DOTA_MOVE", 128),
+        ("TLK_DOTA_NO_MANA", 127),
+        ("TLK_DOTA_PAIN", 126),
+        ("TLK_DOTA_POWERUP", 127),
+        ("TLK_DOTA_PURCHASE", 123),
+        ("TLK_DOTA_RESPAWN", 125),
+        ("TLK_DOTA_SPAWN", 127),
+        ("TLK_DOTA_VICTORY", 126),
+    ]);
+    assert_eq!(
+        (lines, speakers),
+        (35_270, occasions),
+        "expected every line of Dota 7029 that a client can call for, and how many heroes have one for each occasion"
     );
     let lies_with_a_hero = |clip: ClipId| {
         let link = Link::<SourceSound>::sound(bank.catalog.path(clip)).expect("sound link");

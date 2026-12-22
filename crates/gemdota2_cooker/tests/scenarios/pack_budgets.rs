@@ -1,6 +1,7 @@
 //! Gate `G45` (`pack_budgets`): synthetic partition invariant test + real Dota 7.42a
-//! 128-hero + `dota` + `demo` Pack v13 bucket byte budget enforcement.
-use std::collections::BTreeSet;
+//! 128-hero + `dota` + `demo` Pack v13 bucket byte budget enforcement. Sounds are fetched when
+//! first needed, so they are accounted for and have no ceiling.
+use std::collections::{BTreeMap, BTreeSet};
 
 use gemdota2_assets::{
     BootDescriptor, BucketRole, Cache, Codec, Epoch, Identity, Link, MatchDescriptor, Material,
@@ -312,6 +313,45 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     );
 }
 
+/// Tell what the on-demand sounds of a pack take, by theme and for each speaker.
+fn account_for_sounds(pack: &Pack) {
+    let mut themes: BTreeMap<&str, [u64; 3]> = BTreeMap::new();
+    let mut voices: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let sounds = pack.buckets().iter();
+    for bucket in sounds.filter(|bucket| bucket.role == BucketRole::Audio) {
+        let name = bucket.name.trim_start_matches("audio_");
+        // The bundles of one theme are numbered.
+        let numbered = name.rsplit_once('_');
+        let numbered = numbered.filter(|(_, number)| number.parse::<u16>().is_ok());
+        let theme = numbered.map_or(name, |(theme, _)| theme);
+        let (stored, raw) = (u64::from(bucket.stored_len), u64::from(bucket.raw_len));
+        let speaker = theme.strip_prefix("voice_");
+        if let Some(speaker) = speaker {
+            let size = voices.entry(speaker).or_default();
+            *size = (size.0 + stored, size.1 + raw);
+        }
+        let row = themes.entry(speaker.map_or(theme, |_| "voices"));
+        let row = row.or_default();
+        *row = [row[0] + 1, row[1] + stored, row[2] + raw];
+    }
+    let mib = |bytes: u64| bytes as f64 / MIB as f64;
+    for (theme, [bundles, stored, raw]) in themes {
+        let (stored, raw) = (mib(stored), mib(raw));
+        println!(
+            "    sounds of {theme}: bundles={bundles}, stored={stored:.2} MiB, raw={raw:.2} MiB"
+        );
+    }
+    let mut voices: Vec<(&str, (u64, u64))> = voices.into_iter().collect();
+    voices.sort_unstable_by_key(|&(_, size)| size);
+    let last = voices.len().saturating_sub(1);
+    for (rank, place) in [("least", 0), ("p50", voices.len() / 2), ("most", last)] {
+        if let Some((speaker, (stored, raw))) = voices.get(place) {
+            let (stored, raw) = (mib(*stored), mib(*raw));
+            println!("    voice, {rank}: {speaker}, stored={stored:.2} MiB, raw={raw:.2} MiB");
+        }
+    }
+}
+
 #[test]
 fn g45_real_install_pack_budgets() {
     let mut opts = CookOptions::for_map(super::dota_dir(), MapChoice::Dota, HeroSelection::All);
@@ -450,13 +490,28 @@ fn g45_real_install_pack_budgets() {
         "G45: all lookup roots covered"
     );
 
-    // Tight size budgets (locking in QOA audio, stripped SourceModel,
-    // collapsed constant textures, and compact binary CookedLocale).
+    // No screen waits for a sound, by its own plan or through a bundle it asks for. That is why
+    // sounds stay out of the ceiling below.
+    let planned = pack.plans().iter().flat_map(|plan| &plan.buckets);
+    let core = pack.buckets().iter();
+    let core = core.filter(|bucket| bucket.role != BucketRole::Audio);
+    let awaited = planned.chain(core.flat_map(|bucket| &bucket.deps));
+    let awaited = awaited.filter(|id| pack.buckets()[id.index()].role == BucketRole::Audio);
+    assert_eq!(awaited.count(), 0, "G45: 0 sounds a screen waits for");
+    account_for_sounds(&pack);
+
+    // Tight size budgets (locking in stripped SourceModel, collapsed constant textures, and
+    // compact binary CookedLocale).
+    let core_stored = pack.stored_bytes() - stored(BucketRole::Audio);
+    let core_raw = pack.raw_bytes() - raw(BucketRole::Audio);
+    println!(
+        "  core without sounds: stored={:.2} MiB, raw={:.2} MiB",
+        core_stored as f64 / MIB as f64,
+        core_raw as f64 / MIB as f64,
+    );
     assert!(
-        pack.stored_bytes() <= 1450 * MIB && pack.raw_bytes() <= 3050 * MIB,
-        "G45 total pack diet budget exceeded: stored={} raw={}",
-        pack.stored_bytes(),
-        pack.raw_bytes()
+        core_stored <= 1450 * MIB && core_raw <= 3050 * MIB,
+        "G45 core pack diet budget exceeded: stored={core_stored} raw={core_raw}"
     );
     assert!(
         stored(BucketRole::Boot) <= 7 * MIB && raw(BucketRole::Boot) <= 21 * MIB,
@@ -545,13 +600,6 @@ fn g45_real_install_pack_budgets() {
         stored(BucketRole::UiExtras) <= 32 * MIB,
         "G45 ui_extras budget exceeded: stored={}",
         stored(BucketRole::UiExtras)
-    );
-    // Sounds stream in behind every screen, so this row bounds the download and not a transition.
-    assert!(
-        stored(BucketRole::Audio) <= 90 * MIB && raw(BucketRole::Audio) <= 100 * MIB,
-        "G45 audio budget exceeded: stored={} raw={}",
-        stored(BucketRole::Audio),
-        raw(BucketRole::Audio)
     );
     assert!(
         audit.hero_p50_stored <= 6 * MIB,

@@ -14,7 +14,7 @@ use std::{
 
 mod wire;
 
-/// Every concept a client raises, in the order a tight cook favours their lines.
+/// Every concept a client raises.
 pub const CONCEPTS: [&str; 20] = [
     "TLK_DOTA_CUSTOM",
     "TLK_DOTA_MOVE",
@@ -88,10 +88,6 @@ pub struct Candidate {
     pub response: u16,
     /// Its concept's place in [`CONCEPTS`].
     pub concept: usize,
-    /// How many facts its rule needs beyond the concept, the speaker and a chance.
-    pub specifics: usize,
-    /// Whether its rule also needs luck.
-    pub chance: bool,
     pub events: Vec<String>,
 }
 
@@ -317,13 +313,9 @@ impl Book {
     pub fn candidates(&self, cast: Cast<'_>) -> Vec<Candidate> {
         let mut out = Vec::new();
         for (index, rule) in self.rules.iter().enumerate() {
-            let Some((concept, specifics)) = self.reach(rule, cast) else {
+            let Some(concept) = self.reach(rule, cast) else {
                 continue;
             };
-            let chance = rule.requirements.iter().any(|name| {
-                let criterion = self.criteria.get(name);
-                criterion.is_some_and(|c| c.key == "randomnum")
-            });
             for (response, line) in rule.lines.iter().enumerate() {
                 let events: Vec<String> = match &line.reference {
                     None => line.sounds.iter().map(|s| s.0.clone()).collect(),
@@ -341,8 +333,6 @@ impl Book {
                         rule: RuleId(index as u32),
                         response: response as u16,
                         concept,
-                        specifics,
-                        chance,
                         events,
                     });
                 }
@@ -351,8 +341,9 @@ impl Book {
         out
     }
 
-    fn reach(&self, rule: &Rule, cast: Cast<'_>) -> Option<(usize, usize)> {
-        let (mut concept, mut specifics) = (None, 0);
+    /// The concept `rule` answers, unless it asks for something a client never states.
+    fn reach(&self, rule: &Rule, cast: Cast<'_>) -> Option<usize> {
+        let mut concept = None;
         for name in &rule.requirements {
             let c = self.criteria.get(name)?;
             let known = match c.key.as_str() {
@@ -368,13 +359,8 @@ impl Book {
             if !known {
                 return None;
             }
-            let given = matches!(
-                c.key.as_str(),
-                "concept" | "classname" | "randomnum" | UNEQUIPPED
-            );
-            specifics += usize::from(!given);
         }
-        concept.map(|concept| (concept, specifics))
+        concept
     }
 
     /// Keep only `lines`, with the groups they defer to and the criteria they test.

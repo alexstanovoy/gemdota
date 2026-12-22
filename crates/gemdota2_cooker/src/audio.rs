@@ -31,9 +31,6 @@ const MANIFEST: &str = "soundevents/soundevents_manifest.vrman_c";
 const SOUNDSCAPES: &str = "scripts/soundscapes_manifest.txt";
 const PHONEMES: &str = "expressions/heroes/phonemes.txt";
 
-/// Up to this many heroes a pack carries everything they can say, and their selection stingers.
-const FULL_ROSTER: usize = 16;
-
 const ATTACK: &str = "ACT_DOTA_ATTACK";
 const DIE: &str = "ACT_DOTA_DIE";
 /// A cry comes within this many tenths of a second of the fall. The body hits the ground later, if
@@ -268,10 +265,6 @@ impl<'a> Studio<'a> {
             };
             add(theme, self.events(&Trigger::ABILITY, ability));
         }
-        let mut draft = vec![Trigger::Pick, Trigger::Ban];
-        if self.input.heroes.len() <= FULL_ROSTER {
-            draft.push(Trigger::HeroSelected);
-        }
         for template in self.input.models.keys() {
             let hero = self.input.heroes.contains(template);
             add(
@@ -280,7 +273,7 @@ impl<'a> Studio<'a> {
             );
         }
         for hero in self.input.heroes {
-            for &role in &draft {
+            for role in [Trigger::Pick, Trigger::Ban, Trigger::HeroSelected] {
                 add(Theme::Draft, self.bindings.events(role, hero).collect());
             }
         }
