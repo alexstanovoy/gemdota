@@ -89,6 +89,9 @@ pub enum Trigger {
     World,
 }
 impl Trigger {
+    /// How a blow that set off an item reached its target, by hand or by a shot. Some items sound
+    /// different for each.
+    pub const BLOW_RESULTS: [&'static str; 2] = ["melee", "ranged"];
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,

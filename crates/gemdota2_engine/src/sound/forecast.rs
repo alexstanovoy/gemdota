@@ -6,9 +6,6 @@ use alloc::{collections::BTreeSet, vec::Vec};
 use dotaoss_proto::{AbilityId, ItemId, WorldView};
 use gemdota2_audio::{ClipId, HookId, Trigger};
 
-/// How a blow that set off an item reached its target.
-const BLOW_RESULTS: [&str; 2] = ["melee", "ranged"];
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Subject {
     Interface,
@@ -109,7 +106,7 @@ impl Soundtrack {
                 .filter_map(|role| desk.ability(id, role))
                 .collect(),
             Subject::Item(id) => {
-                let reach = BLOW_RESULTS.map(|label| desk.hooks.result(label));
+                let reach = Trigger::BLOW_RESULTS.map(|label| desk.hooks.result(label));
                 let roles = Trigger::ITEM.into_iter().chain(reach.into_iter().flatten());
                 roles.filter_map(|role| desk.item(id, role)).collect()
             }

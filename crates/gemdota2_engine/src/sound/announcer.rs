@@ -255,7 +255,7 @@ impl Soundtrack {
     }
 
     /// Whether the announcer can say something now. Its own voice may still be on its way.
-    pub(super) fn announcer_free(&self) -> bool {
+    fn announcer_free(&self) -> bool {
         !self.voices.books(ANNOUNCER).is_empty() && !self.engine.speaking(Speaker::Announcer)
     }
 
@@ -263,35 +263,43 @@ impl Soundtrack {
         let patience = i64::from(self.hz.get()) * PATIENCE_SECONDS;
         let waiting = &mut self.announcer.waiting;
         waiting.retain(|(since, ..)| game_tick - since <= patience);
-        while self.announcer_free() {
-            let Some((since, occurrence, news)) = self.announcer.waiting.pop_front() else {
-                return Ok(());
-            };
+        self.say_all(|track| {
+            let (since, occurrence, news) = track.announcer.waiting.pop_front()?;
             // A line that waited starts whole. One on time keeps the game time of its fact.
             let at = if since == game_tick {
-                self.game(game_tick)
+                track.game(game_tick)
             } else {
-                self.now()
+                track.now()
             };
-            self.deliver(occurrence, at, news)?;
+            Some((occurrence, at, news))
+        })
+    }
+
+    /// Say one thing after another for as long as the announcer is free, each from the first of
+    /// its books that has a line. The stock rules may have none.
+    pub(super) fn say_all(
+        &mut self,
+        mut next: impl FnMut(&mut Self) -> Option<(u64, Time, Announcement)>,
+    ) -> Result<(), Error> {
+        while self.announcer_free() {
+            let Some((occurrence, at, news)) = next(self) else {
+                return Ok(());
+            };
+            let viewer = self.viewer();
+            let request = self.public(occurrence, at);
+            for &book in self.voices.books(ANNOUNCER) {
+                if self.engine.announce(request, book, viewer, news)?.is_some() {
+                    break;
+                }
+            }
         }
         Ok(())
     }
 
-    pub(super) fn deliver(
-        &mut self,
-        occurrence: u64,
-        at: Time,
-        news: Announcement,
-    ) -> Result<(), Error> {
-        let viewer = self.viewer();
-        let request = self.public(occurrence, at);
-        for &book in self.voices.books(ANNOUNCER) {
-            if self.engine.announce(request, book, viewer, news)?.is_some() {
-                break;
-            }
-        }
-        Ok(())
+    /// Something to say now that no fact of the match tells.
+    pub(super) fn said_now(&mut self, news: Announcement) -> (u64, Time, Announcement) {
+        self.presses += 1;
+        (self.presses, self.now(), news)
     }
 }
 

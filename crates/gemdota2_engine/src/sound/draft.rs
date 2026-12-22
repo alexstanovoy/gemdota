@@ -123,7 +123,10 @@ impl Soundtrack {
             self.draft.calls.clear();
         }
         self.draft.calls.extend(news);
-        self.say_draft()?;
+        self.say_all(|track| {
+            let news = track.draft.calls.pop_front()?;
+            Some(track.said_now(news))
+        })?;
         if !opened {
             return Ok(());
         }
@@ -153,18 +156,5 @@ impl Soundtrack {
         let hooks = self.desk.as_ref().map(|desk| &desk.hooks);
         let hook = hooks.and_then(|hooks| hooks.lookup(role, def.key));
         self.here(hook).map(drop)
-    }
-
-    /// Say the next thing once the announcer is free. The stock rules may have no line for it.
-    fn say_draft(&mut self) -> Result<(), Error> {
-        while self.announcer_free() {
-            let Some(news) = self.draft.calls.pop_front() else {
-                return Ok(());
-            };
-            self.presses += 1;
-            let (occurrence, at) = (self.presses, self.now());
-            self.deliver(occurrence, at, news)?;
-        }
-        Ok(())
     }
 }

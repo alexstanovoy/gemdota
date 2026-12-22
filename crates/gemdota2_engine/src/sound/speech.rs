@@ -2,11 +2,11 @@
 //! their cooldowns: a busy speaker finishes first, and an order inside the pause stays silent.
 use super::{
     Part, Soundtrack, change,
-    scene::{Digest, rewarded},
+    scene::{Digest, rewarded, rune},
 };
 use crate::api::{Fact, TickContext};
 use alloc::{collections::BTreeMap, string::String, string::ToString, sync::Arc, vec::Vec};
-use dotaoss_proto::{EntityId, EventKind, RuneKind, WorldView};
+use dotaoss_proto::{EntityId, EventKind, WorldView};
 use gemdota2_audio::{
     Audience, AudioEngine, Book, BookId, Error, Key, Request, Source, Talker, VoiceBank, VoiceEvent,
 };
@@ -251,15 +251,11 @@ impl Soundtrack {
                 };
                 self.voice(stage, moment, *caster, *target, V::ItemUsed(def.key))
             }
-            EventKind::RuneActivated { unit, kind, .. } => self.voice(
-                stage,
-                moment,
-                *unit,
-                None,
-                V::RuneActivated(power_up(*kind)),
-            ),
+            EventKind::RuneActivated { unit, kind, .. } => {
+                self.voice(stage, moment, *unit, None, V::RuneActivated(rune(*kind).1))
+            }
             EventKind::RuneBottled { unit, kind } => {
-                self.voice(stage, moment, *unit, None, V::RuneBottled(power_up(*kind)))
+                self.voice(stage, moment, *unit, None, V::RuneBottled(rune(*kind).1))
             }
             EventKind::Damaged { target, amount, .. }
                 if *amount > 0 && !stage.digest.fallen.contains(target) =>
@@ -359,19 +355,4 @@ fn seconds(fact: &Fact<'_>) -> i64 {
 fn fraction(part: i32, whole: i32) -> String {
     let thousandths = i64::from(part.max(0)) * 1000 / i64::from(whole.max(1));
     alloc::format!("{}.{:03}", thousandths / 1000, thousandths % 1000)
-}
-
-/// The value the stock rules know a rune by.
-fn power_up(kind: RuneKind) -> &'static str {
-    match kind {
-        RuneKind::Water => "DOTA_RUNE_WATER",
-        RuneKind::Bounty => "DOTA_RUNE_BOUNTY",
-        RuneKind::Haste => "DOTA_RUNE_HASTE",
-        RuneKind::AmplifyDamage => "DOTA_RUNE_DOUBLEDAMAGE",
-        RuneKind::Arcane => "DOTA_RUNE_ARCANE",
-        RuneKind::Regeneration => "DOTA_RUNE_REGENERATION",
-        RuneKind::Illusion => "DOTA_RUNE_ILLUSION",
-        RuneKind::Invisibility => "DOTA_RUNE_INVISIBILITY",
-        RuneKind::Shield => "DOTA_RUNE_SHIELD",
-    }
 }

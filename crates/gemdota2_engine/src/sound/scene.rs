@@ -7,7 +7,7 @@ use alloc::{
 };
 use dotaoss_proto::{
     ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, Inflictor, ItemId,
-    PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    PlayerView, RuneKind, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio as audio;
 
@@ -345,6 +345,21 @@ pub(super) fn rewarded(awards: Option<&[GoldAward]>, bounty: Option<u16>) -> boo
     };
     let mut paid = awards.iter().filter(|award| award.gross > 0);
     paid.any(|award| award.kind == GoldAwardKind::KillBounty)
+}
+
+/// What the cook binds the sound of a rune under, and the value the stock rules know it by.
+pub(super) fn rune(kind: RuneKind) -> (&'static str, &'static str) {
+    match kind {
+        RuneKind::Water => ("water", "DOTA_RUNE_WATER"),
+        RuneKind::Bounty => ("bounty", "DOTA_RUNE_BOUNTY"),
+        RuneKind::Haste => ("haste", "DOTA_RUNE_HASTE"),
+        RuneKind::AmplifyDamage => ("amplify_damage", "DOTA_RUNE_DOUBLEDAMAGE"),
+        RuneKind::Arcane => ("arcane", "DOTA_RUNE_ARCANE"),
+        RuneKind::Regeneration => ("regeneration", "DOTA_RUNE_REGENERATION"),
+        RuneKind::Illusion => ("illusion", "DOTA_RUNE_ILLUSION"),
+        RuneKind::Invisibility => ("invisibility", "DOTA_RUNE_INVISIBILITY"),
+        RuneKind::Shield => ("shield", "DOTA_RUNE_SHIELD"),
+    }
 }
 
 /// Whether carrying the item gives a chance of a critical strike.

@@ -35,9 +35,6 @@ const MAX_PANORAMA_BYTES: usize = 64 << 20;
 /// Up to this many heroes a pack carries everything they can say, and their selection stingers.
 const FULL_ROSTER: usize = 16;
 
-/// How a blow that set off an item reached its target. Some items sound different for each.
-const BLOW_RESULTS: [&str; 2] = ["melee", "ranged"];
-
 const ATTACK: &str = "ACT_DOTA_ATTACK";
 const DIE: &str = "ACT_DOTA_DIE";
 /// A cry comes within this many tenths of a second of the fall. The body hits the ground later, if
@@ -288,7 +285,7 @@ impl<'a> Studio<'a> {
                 add(Theme::Draft, self.bindings.events(role, hero).collect());
             }
         }
-        let reach = BLOW_RESULTS.map(|label| self.bindings.result(label));
+        let reach = Trigger::BLOW_RESULTS.map(|label| self.bindings.result(label));
         let struck: Vec<Trigger> = reach.into_iter().flatten().collect();
         for item in &dotaoss_core::ITEMS {
             add(Theme::Items, self.events(&Trigger::ITEM, item.key));

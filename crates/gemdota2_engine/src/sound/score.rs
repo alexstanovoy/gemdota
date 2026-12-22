@@ -331,13 +331,10 @@ impl Soundtrack {
         {
             self.conclude(winner, side, hero)?;
         }
-        if self.announcer_free()
-            && let Some(verdict) = self.score.verdict.take()
-        {
-            self.presses += 1;
-            self.deliver(self.presses, self.now(), verdict)?;
-        }
-        Ok(())
+        self.say_all(|track| {
+            let verdict = track.score.verdict.take()?;
+            Some(track.said_now(verdict))
+        })
     }
 
     fn conclude(&mut self, winner: Team, side: Side, hero: Option<EntityId>) -> Result<(), Error> {

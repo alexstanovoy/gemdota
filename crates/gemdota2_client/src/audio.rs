@@ -316,8 +316,8 @@ impl AudioStage {
             (seen.id, seen.pos)
         });
         track.project_frame(units, self.listener, |pos| Some(terrain.height_at(pos)))?;
-        let placed = track.set_place(frame.map_id(), self.listener.position);
-        self.count(placed);
+        let here = self.listener.position;
+        self.sound(|track| track.set_place(frame.map_id(), here));
         Ok(())
     }
 
@@ -342,9 +342,8 @@ impl AudioStage {
             return;
         }
         (_, _, self.audience) = audio_identity(ctx.perspective(), self.seat, ctx.match_id());
-        if track.commits(ctx, self.audience, 0, height).is_err() {
-            self.commit_errors = self.commit_errors.saturating_add(1);
-        }
+        let audience = self.audience;
+        self.sound(|track| track.commits(ctx, audience, 0, height));
         let name = |player: &PlayerView| dotaoss_core::hero_def(player.hero).map(|hero| hero.key);
         let own = self.seat.and_then(|seat| view.player(seat));
         let others = view.players.iter().filter_map(name);
@@ -353,21 +352,14 @@ impl AudioStage {
 
     /// A staged actor's sequence passed a marker, which may be the sound of a step or a shot.
     pub(crate) fn reach(&mut self, reached: &ReachedMarker<'_>) {
-        let Some(track) = &mut self.soundtrack else {
-            return;
-        };
         let ReachedMarker {
             entity,
             at,
             ordinal,
             marker,
         } = *reached;
-        if track
-            .marker(entity, 0, at, ordinal, self.audience, marker)
-            .is_err()
-        {
-            self.commit_errors = self.commit_errors.saturating_add(1);
-        }
+        let audience = self.audience;
+        self.sound(|track| track.marker(entity, 0, at, ordinal, audience, marker));
     }
 
     /// Hear the game time that is on screen, once everything up to it has been mixed.

@@ -6,7 +6,7 @@ use crate::{Client, ClientError};
 use dotaoss_proto::{Audience, Body, EntityId, PingKind, RejectReason, Speaker, Target, Team};
 use gemdota2_engine::api::{
     Action, AppError, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase,
-    SoundStage, VoiceOrder,
+    SoundStage, Soundtrack, VoiceOrder,
 };
 use gemdota2_feed::{Fault, MatchError};
 use gemdota2_ui::Cue;
@@ -42,26 +42,24 @@ struct Busy {
 }
 
 impl AudioStage {
-    /// A sound that fails is counted and never costs the frame it belongs to.
-    pub(super) fn count<T>(&mut self, result: Result<T, gemdota2_audio::Error>) {
-        if result.is_err() {
-            self.commit_errors = self.commit_errors.saturating_add(1);
-        }
+    /// Have the soundtrack sound something. A failure is counted and never costs the frame it
+    /// belongs to.
+    pub(super) fn sound<T>(
+        &mut self,
+        start: impl FnOnce(&mut Soundtrack) -> Result<T, gemdota2_audio::Error>,
+    ) {
+        let track = self.soundtrack.as_mut();
+        let failed = track.is_some_and(|track| start(track).is_err());
+        self.commit_errors = self.commit_errors.saturating_add(u64::from(failed));
     }
 
     /// An action of the interface, by its stock name.
     pub(crate) fn press(&mut self, action: &str) {
-        if let Some(track) = &mut self.soundtrack {
-            let result = track.press(action);
-            self.count(result);
-        }
+        self.sound(|track| track.press(action));
     }
 
     pub(crate) fn ping(&mut self, team: Team, kind: PingKind) {
-        if let Some(track) = &mut self.soundtrack {
-            let result = track.ping(team, kind);
-            self.count(result);
-        }
+        self.sound(|track| track.ping(team, kind));
     }
 
     fn cue(&mut self, cue: &Cue) {
@@ -69,12 +67,7 @@ impl AudioStage {
             Cue::Hover => self.press("hover"),
             Cue::Press => self.press("click"),
             Cue::Release => self.press("release"),
-            Cue::Style(name) => {
-                if let Some(track) = &mut self.soundtrack {
-                    let result = track.panel(name);
-                    self.count(result);
-                }
-            }
+            Cue::Style(name) => self.sound(|track| track.panel(name)),
         }
     }
 
@@ -89,10 +82,7 @@ impl AudioStage {
                 (unit, VoiceOrder::Cast { ability, item })
             }
         };
-        if let Some(track) = &mut self.soundtrack {
-            let result = track.acknowledge(unit, order);
-            self.count(result);
-        }
+        self.sound(|track| track.acknowledge(unit, order));
     }
 
     fn follow_input(&mut self, busy: Busy) {
@@ -115,14 +105,7 @@ impl AudioStage {
             return;
         }
         if let Some((_, reason)) = refused {
-            self.refuse(reason, hero);
-        }
-    }
-
-    fn refuse(&mut self, reason: RejectReason, hero: Option<EntityId>) {
-        if let Some(track) = &mut self.soundtrack {
-            let result = track.refuse(reason, hero);
-            self.count(result);
+            self.sound(|track| track.refuse(reason, hero));
         }
     }
 
@@ -230,7 +213,7 @@ impl Client {
         match error {
             MatchError::App(AppError::Session(Fault::Illegal(reason))) => {
                 let hero = own_hero(&self.session.snapshot(at));
-                self.audio.refuse(*reason, hero);
+                self.audio.sound(|track| track.refuse(*reason, hero));
             }
             // The order named something the player cannot act on or no longer sees.
             MatchError::App(AppError::Input(_)) => self.audio.press("cancel"),
@@ -280,18 +263,20 @@ impl Client {
         let frame = snap.frame.as_ref();
         let hero = own_hero(&snap);
         audio.follow_refusals(app.rejection(), hero);
-        if let Some(track) = &mut audio.soundtrack {
-            track.select(snap.selected_unit);
-            let mut told = track.set_stage(stage);
-            if stage == SoundStage::Draft {
-                audio.library.cast(None, std::iter::empty());
-                told = told.and_then(|()| track.follow_draft(snap.lobby, inspected));
-            }
-            if let Phase::Ended(Outcome::Finished(winner)) = snap.phase {
-                told = told.and_then(|()| track.finish(winner, hero));
-            }
-            audio.count(told);
+        if stage == SoundStage::Draft {
+            audio.library.cast(None, std::iter::empty());
         }
+        audio.sound(|track| {
+            track.select(snap.selected_unit);
+            track.set_stage(stage)?;
+            if stage == SoundStage::Draft {
+                track.follow_draft(snap.lobby, inspected)?;
+            }
+            match snap.phase {
+                Phase::Ended(Outcome::Finished(winner)) => track.finish(winner, hero),
+                _ => Ok(()),
+            }
+        });
         if let Some(frame) = frame {
             audio.project_frame(frame, &self.terrain)?;
         }

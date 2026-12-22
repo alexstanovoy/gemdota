@@ -3,13 +3,14 @@
 use super::{
     Part, Soundtrack, change,
     desk::Desk,
-    scene::{Digest, Loop, Missile, Scene, name, rewarded},
+    projection::point,
+    scene::{Digest, Loop, Missile, Scene, name, rewarded, rune},
 };
 use crate::api::{Fact, TickContext};
 use alloc::{collections::BTreeMap, vec::Vec};
 use dotaoss_proto::{
-    EntityId, EventKind, Fixed, FlightEnd, GoldAward, Inflictor, ItemId, ObjectiveKind, RuneKind,
-    SlotId, Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    EntityId, EventKind, Fixed, FlightEnd, GoldAward, Inflictor, ItemId, ObjectiveKind, SlotId,
+    Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
     Audience, AudioEngine, End, Error, HookId, Key, Origins, Point, Request, Source, Trigger,
@@ -112,10 +113,7 @@ impl Tick<'_> {
     }
 
     fn point(&mut self, at: Vec2) -> Option<Point> {
-        let z = (self.elevation)(at)?;
-        Some(Point(
-            [at.x, at.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32),
-        ))
+        point(at, self.elevation)
     }
 
     fn spot(&mut self, at: Vec2) -> Origins {
@@ -162,8 +160,15 @@ impl Tick<'_> {
     }
 
     /// A cue about the player's own purse, bag or hero. A spectator has none.
-    fn own(&mut self, trigger: Trigger, occurrence: u64, part: Part) -> Result<(), Error> {
-        let (Some(seat), Some(hook)) = (self.seat, self.desk.hooks.lookup(trigger, "")) else {
+    fn own(
+        &mut self,
+        trigger: Trigger,
+        subject: &str,
+        occurrence: u64,
+        part: Part,
+    ) -> Result<(), Error> {
+        let hook = self.desk.hooks.lookup(trigger, subject);
+        let (Some(seat), Some(hook)) = (self.seat, hook) else {
             return Ok(());
         };
         let request = Request {
@@ -246,9 +251,9 @@ impl Tick<'_> {
                 let deny = *denied && own.is_some() && own == self.hero();
                 self.death(id, *unit)?;
                 if coins {
-                    self.own(Trigger::GoldAward, id, Part::Purse)?;
+                    self.own(Trigger::GoldAward, "", id, Part::Purse)?;
                 } else if deny {
-                    self.own(Trigger::Deny, id, Part::Purse)?;
+                    self.own(Trigger::Deny, "", id, Part::Purse)?;
                 }
                 Ok(())
             }
@@ -294,10 +299,8 @@ impl Tick<'_> {
                 let struck = self.desk.item(*item, Trigger::ItemProc);
                 self.fire(struck, id, Part::Outcome, origins)?;
                 let shot = target.is_some_and(|target| self.digest.shot.contains(&target));
-                let reach = self
-                    .desk
-                    .hooks
-                    .result(if shot { "ranged" } else { "melee" });
+                let reach = Trigger::BLOW_RESULTS[usize::from(shot)];
+                let reach = self.desk.hooks.result(reach);
                 let by_reach = reach.and_then(|role| self.desk.item(*item, role));
                 self.fire(by_reach, id, Part::Side, origins)
             }
@@ -327,16 +330,16 @@ impl Tick<'_> {
             // Several levels gained at once are one moment to hear.
             EventKind::LevelUp { unit, .. } if Some(*unit) == self.hero() => {
                 let gained = self.moment(Change::LevelUp as u32);
-                self.own(Trigger::LevelUp, gained, Part::Purse)
+                self.own(Trigger::LevelUp, "", gained, Part::Purse)
             }
             EventKind::ItemBought { slot, .. } if Some(*slot) == self.seat => {
-                self.press(id, "purchase")
+                self.own(Trigger::Interface, "purchase", id, Part::Purse)
             }
             EventKind::RuneActivated { unit, kind, .. } => {
                 let hook = self
                     .desk
                     .hooks
-                    .lookup(Trigger::RuneActivated, rune_key(*kind));
+                    .lookup(Trigger::RuneActivated, rune(*kind).0);
                 let origins = self.at_unit(*unit);
                 self.fire(hook, id, Part::World, origins)
             }
@@ -491,11 +494,13 @@ impl Tick<'_> {
             if Some(target) != self.hero() {
                 return Ok(());
             }
-            return if self.digest.shot.contains(&target) {
-                self.own(Trigger::RangedPlayerImpact, id, Part::Harm)
+            let shot = self.digest.shot.contains(&target);
+            let struck = if shot {
+                Trigger::RangedPlayerImpact
             } else {
-                self.own(Trigger::MeleePlayerImpact, id, Part::Harm)
+                Trigger::MeleePlayerImpact
             };
+            return self.own(struck, "", id, Part::Harm);
         };
         let origins = self.between(source, Some(target));
         let hook = self.desk.inflictor(inflictor, Trigger::Damaged);
@@ -837,26 +842,11 @@ impl Tick<'_> {
                 .iter()
                 .any(|(id, count)| self.scene.bag.get(id).copied().unwrap_or(0) < *count);
             if composite && spent {
-                return self.press(self.moment(Change::Combine as u32), "combine");
+                let made = self.moment(Change::Combine as u32);
+                return self.own(Trigger::Interface, "combine", made, Part::Purse);
             }
         }
         Ok(())
-    }
-
-    fn press(&mut self, occurrence: u64, action: &str) -> Result<(), Error> {
-        let (Some(seat), Some(hook)) = (
-            self.seat,
-            self.desk.hooks.lookup(Trigger::Interface, action),
-        ) else {
-            return Ok(());
-        };
-        let request = Request {
-            key: key(occurrence, Part::Purse),
-            audience: Audience::Player(u16::from(seat.0)),
-            source: Some(Source::Listener),
-            ..self.base
-        };
-        self.desk.hooks.fire(self.engine, hook, request)
     }
 }
 
@@ -878,20 +868,5 @@ fn night(view: &WorldView, game_tick: i64) -> bool {
             let schedule = dotaoss_core::rules::Schedule::of(pregame.max(0) as u32);
             dotaoss_core::time_of_day(view.day_tick().index(), schedule).night
         }
-    }
-}
-
-/// The key a rune's activation is bound under.
-fn rune_key(kind: RuneKind) -> &'static str {
-    match kind {
-        RuneKind::Water => "water",
-        RuneKind::Bounty => "bounty",
-        RuneKind::Haste => "haste",
-        RuneKind::AmplifyDamage => "amplify_damage",
-        RuneKind::Arcane => "arcane",
-        RuneKind::Regeneration => "regeneration",
-        RuneKind::Illusion => "illusion",
-        RuneKind::Invisibility => "invisibility",
-        RuneKind::Shield => "shield",
     }
 }

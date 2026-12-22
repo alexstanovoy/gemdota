@@ -65,7 +65,8 @@ impl Grants {
     }
 }
 
-fn point(at: Vec2, elevation: &mut dyn FnMut(Vec2) -> Option<Fixed>) -> Option<Point> {
+/// A place in the thousandths of a map unit that the audio crate measures the world in.
+pub(super) fn point(at: Vec2, elevation: &mut dyn FnMut(Vec2) -> Option<Fixed>) -> Option<Point> {
     let z = elevation(at)?;
     Some(Point(
         [at.x, at.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32),
