@@ -28,6 +28,7 @@ pub mod partition;
 mod plan;
 mod scoped;
 mod sound;
+mod standing;
 mod textures;
 mod vertex;
 mod world;
@@ -63,6 +64,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("installed resource: {0}")]
     Source(#[from] heatel::Error),
+    #[error("animations: {0}")]
+    Animation(#[from] gemdota2_anim::DecodeError),
     #[error("import of {path} failed: {source}")]
     Import { path: String, source: Box<Error> },
     #[error("unclassified Panorama tag {tag:?} in {origin}")]

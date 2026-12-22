@@ -1,6 +1,6 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Install, install::compiled, textures::texture_with_svg_size};
 use crate::{COOK_FINGERPRINT, Error, Result};
@@ -22,6 +22,8 @@ pub struct Plan {
     boot_descriptor: Option<BootDescriptor>,
     match_descriptor: Option<MatchDescriptor>,
     overviews: BTreeMap<String, Vec<u8>>,
+    /// The units a world leaves out because they are drawn as units, by the world's path.
+    units: BTreeMap<String, BTreeSet<String>>,
     svg_sizes: BTreeMap<Id, [u32; 2]>,
 }
 
@@ -70,6 +72,7 @@ impl Plan {
             boot_descriptor: None,
             match_descriptor: None,
             overviews: BTreeMap::new(),
+            units: BTreeMap::new(),
             svg_sizes: BTreeMap::new(),
         }
     }
@@ -92,6 +95,15 @@ impl Plan {
 
     pub(super) fn overview_for(&self, world_path: &str) -> Option<&[u8]> {
         self.overviews.get(&compiled(world_path)).map(Vec::as_slice)
+    }
+
+    /// Leave the units of these names out of a world.
+    pub(super) fn leave_out(&mut self, world_path: &str, units: BTreeSet<String>) {
+        self.units.insert(compiled(world_path), units);
+    }
+
+    pub(super) fn units_on(&self, world_path: &str) -> Option<&BTreeSet<String>> {
+        self.units.get(&compiled(world_path))
     }
 
     pub(super) fn pending_path(&self, id: Id) -> Option<&str> {

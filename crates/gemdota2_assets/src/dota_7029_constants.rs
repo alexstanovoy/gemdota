@@ -192,14 +192,24 @@ pub const HIT_ATTACHMENT: &str = "attach_hitloc";
 /// homing on it is done at its hull. [source: vpk:scripts/npc/npc_units.txt]
 pub const TOWER_PROJECTILE_COLLISION_SIZE: f32 = 50.0;
 
-/// Particle a tower starts on its attack attachment with every windup, whatever its animation
-/// says. [source: vpk:particles/base_attacks/ranged_tower_anticipation_good.vpcf_c]
+/// Particle a Radiant tower starts on its attack attachment with every windup, whatever its
+/// animation says. [source: binary:particles/base_attacks/ranged_tower_anticipation_good.vpcf]
 pub const TOWER_ANTICIPATION_PARTICLE: &str =
     "particles/base_attacks/ranged_tower_anticipation_good.vpcf";
 
-/// What a Dire tower starts instead. [source: vpk:particles/base_attacks/ranged_tower_anticipation_bad.vpcf_c]
+/// What a Dire tower starts instead. [source: binary:particles/base_attacks/ranged_tower_anticipation_bad.vpcf]
 pub const TOWER_ANTICIPATION_DIRE_PARTICLE: &str =
     "particles/base_attacks/ranged_tower_anticipation_bad.vpcf";
+
+/// What units start with every windup because of their class: the class, less the prefix all of
+/// them share, and the particles of its Radiant and its Dire units. [source: binary:npc_dota_tower]
+pub const CLASS_WINDUP_PARTICLES: &[(&str, [&str; 2])] = &[(
+    "tower",
+    [
+        TOWER_ANTICIPATION_PARTICLE,
+        TOWER_ANTICIPATION_DIRE_PARTICLE,
+    ],
+)];
 
 // --- Rendering & Lighting ConVars (`libclient.so`, build 7029) ---
 

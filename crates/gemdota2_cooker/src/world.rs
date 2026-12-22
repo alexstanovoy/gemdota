@@ -9,6 +9,7 @@ use super::{
     hud::{MapOverview, parse_overview},
     install::compiled,
     math::{fadd, fmul, fneg, linear_rgb, normalize_255},
+    standing::{UNIT_NAME_KEY, stands_for},
     textures::{cube_from_faces, decode_vtex_mip0},
 };
 use crate::Result;
@@ -93,6 +94,7 @@ const EXTRA_ENTITY_KEYS: &[&str] = &[
     "filename",
     "skyname",
     "angles",
+    UNIT_NAME_KEY,
 ];
 
 #[derive(Default)]
@@ -104,7 +106,7 @@ struct WorldExtras<'a> {
     heightfield: Option<HeightField>,
 }
 
-fn world_entity_keys() -> EntityKeyTable {
+pub(super) fn world_entity_keys() -> EntityKeyTable {
     let mut names = Vec::with_capacity(DOTA_ENTITY_KEYS.len() + EXTRA_ENTITY_KEYS.len());
     names.extend_from_slice(DOTA_ENTITY_KEYS);
     names.extend_from_slice(EXTRA_ENTITY_KEYS);
@@ -115,11 +117,15 @@ impl Plan {
     /// Import a map world with its full pre-linearized lighting zones, tonemap exposure,
     /// bloom scale, color-correction 3D LUT, cloud shadows, height fog, deferred point lights,
     /// FoW blockers, tree positions, cooked `MapFrame`, cooked fixed-point `HeightField`,
-    /// and entity bodygroup selectors.
+    /// and entity bodygroup selectors. Units drawn as units are left out.
     pub fn place_world(&mut self, install: &Install, path: &str) -> Result<World> {
-        let data = install.world(path)?;
+        let mut data = install.world(path)?;
         let keys = world_entity_keys();
         let lumps = install.entities_with_keys(path, &keys)?;
+        if let Some(units) = self.units_on(path) {
+            let placements = &mut data.geometry.placements;
+            placements.retain(|placed| !stands_for(&lumps, placed.source, units));
+        }
         let env = DotaEnvironment::from_lumps(&lumps)?;
         let (lighting, dropped_unknown_lut_ops) = self.cook_lighting(install, &env, &lumps)?;
         let overview = read_map_overview(install, path, self.overview_for(path));
@@ -558,7 +564,7 @@ fn entity_bool(entity: &Kv3Value, key: &str) -> Option<bool> {
     }
 }
 
-fn entity_vec3(entity: &Kv3Value, key: &str) -> Option<[f64; 3]> {
+pub(super) fn entity_vec3(entity: &Kv3Value, key: &str) -> Option<[f64; 3]> {
     match entity.get(key)?.unflagged() {
         Kv3Value::String(text) => {
             let mut parts = text.split_ascii_whitespace();

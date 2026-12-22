@@ -25,6 +25,7 @@ use gemdota2_assets::{
 use gemdota2_draw::Bone;
 use gemdota2_draw::{
     ActorDraw, DrawKey, DrawPass, Instance, ResidencyKey, Transform as DrawTransform,
+    overlay::srgb_to_linear,
 };
 use gemdota2_engine::api::{
     ClientApp, PickMesh, Picker, TerrainGrid, TickContext, UnitSample, WorldFrame, ability_key,
@@ -1919,11 +1920,16 @@ impl Cast {
             let mut transform = DrawTransform::IDENTITY;
             transform.origin[2] = z.raw;
             transform.scale = rig.scale;
+            let [red, green, blue] = unit.placed().map_or([1.0; 3], |placed| {
+                placed
+                    .colour
+                    .map(|part| srgb_to_linear(f32::from(part) / 255.0))
+            });
             let instance = Instance {
                 from: transform,
                 to: transform,
                 radius: 256,
-                tint: [1.0; 4],
+                tint: [red, green, blue, 1.0],
             };
             let _ = push_staged_actor_draws(
                 &mut actors,

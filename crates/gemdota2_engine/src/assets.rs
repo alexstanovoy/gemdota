@@ -1,8 +1,8 @@
 use alloc::{collections::BTreeMap, sync::Arc};
-use dotaoss_proto::UnitTemplateId;
+use dotaoss_proto::{MapId, UnitTemplateId};
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, BootDescriptor, BucketId, Completion, Epoch, Error,
-    MatchDescriptor, Model, Pack, Request, SourceModel, TemplateId,
+    MatchDescriptor, Model, Pack, PlacedUnit, Request, SourceModel, TemplateId,
 };
 
 pub enum AssetEvent {
@@ -88,6 +88,15 @@ impl Resources {
     pub fn boot_descriptor(&self) -> Option<&BootDescriptor> {
         let mounted = self.mount.as_ref()?;
         mounted.assets.boot_descriptor(&mounted.pack)
+    }
+
+    /// The units a map places itself.
+    pub fn placed_units(&self, map: MapId) -> &[PlacedUnit] {
+        let maps = self.boot_descriptor().map(|boot| &boot.maps);
+        maps.into_iter()
+            .flatten()
+            .find(|assets| assets.map_id == map.0)
+            .map_or(&[], |assets| &assets.placed_units)
     }
 
     pub fn match_descriptor(&self) -> Option<&MatchDescriptor> {

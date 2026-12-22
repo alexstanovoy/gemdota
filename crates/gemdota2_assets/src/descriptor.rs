@@ -244,7 +244,7 @@ wire!(AppearanceBinding { name, appearance });
 
 /// Cooked per-template combat presentation metadata from Dota NPC KV scripts and `.vmdl_c`
 /// rigs (`HealthBarOffset`, `RingRadius`, `attach_attack1`, `attach_hitloc`, hitbox bounds,
-/// and `ProjectileModel`), zero per-hero hardcoding.
+/// `ProjectileCollisionSize` and `ProjectileModel`), zero per-hero hardcoding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitCombatMeta {
     pub name: String,
@@ -260,6 +260,11 @@ pub struct UnitCombatMeta {
     pub bounds_height: Option<i16>,
     /// Scaled `.vmdl_c` hitbox horizontal radius in world units.
     pub bounds_radius: Option<i16>,
+    /// How near its hit point, over the ground, a missile homing on it is done
+    /// (`ProjectileCollisionSize` KV; `None` if absent, when its hull says).
+    pub projectile_collision_size: Option<i16>,
+    /// `.vpcf` systems its class starts with every windup, whatever its animation starts.
+    pub windup_particles: Vec<String>,
     /// Compiled auto-attack projectile `.vpcf_c` path (`ProjectileModel` KV).
     pub projectile_path: Option<String>,
     /// Cooked auto-attack projectile `ParticleSet` link.
@@ -273,6 +278,8 @@ wire!(UnitCombatMeta {
     hitloc_z,
     bounds_height,
     bounds_radius,
+    projectile_collision_size,
+    windup_particles,
     projectile_path,
     projectile_set
 });
@@ -330,6 +337,25 @@ pub struct NamedParticle {
 }
 wire!(NamedParticle { path, set });
 
+/// A unit the map itself places, such as a tower, and what it says of its looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedUnit {
+    /// Dota's name of the unit.
+    pub name: String,
+    /// Where it stands, in whole simulation units.
+    pub at: [i32; 2],
+    /// Which way it faces, in 65536ths of a turn.
+    pub facing: u16,
+    /// What its own colours are multiplied by (`rendercolor`, sRGB).
+    pub colour: [u8; 3],
+}
+wire!(PlacedUnit {
+    name,
+    at,
+    facing,
+    colour
+});
+
 /// Cooked per-map world, water flow, spatial bounds, and minimap assets keyed by `MapId::0`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapAssets {
@@ -338,13 +364,17 @@ pub struct MapAssets {
     pub water_flow: Option<Link<Texture>>,
     pub map_frame: Option<MapFrame>,
     pub minimap: Option<Link<Texture>>,
+    /// The units standing on it from the start that are drawn as units, by their place: the world
+    /// has no copy of them.
+    pub placed_units: Vec<PlacedUnit>,
 }
 wire!(MapAssets {
     map_id,
     world,
     water_flow,
     map_frame,
-    minimap
+    minimap,
+    placed_units
 });
 
 /// Logical pack scene-bucket key hosting on-demand hero loadout pedestal models discovered
@@ -496,6 +526,12 @@ impl BootDescriptor {
             }
             if let Some(frame) = &entry.map_frame {
                 frame.validate()?;
+            }
+            if entry.placed_units.len() > MAX_TABLE {
+                return Err(Error::Limit("placed units"));
+            }
+            if !entry.placed_units.is_sorted_by_key(|unit| unit.at) {
+                return Err(Error::Invalid("placed unit order"));
             }
         }
         if !self
