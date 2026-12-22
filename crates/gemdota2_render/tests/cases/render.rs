@@ -5467,6 +5467,92 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
 }
 
 #[test]
+fn a_model_hidden_from_the_mirror_stands_above_water_that_does_not_show_it() {
+    use glam::Vec3;
+
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([32, 32], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let green = Material {
+        tint: [0.0, 1.0, 0.0, 1.0],
+        double_sided: true,
+        ..unlit(0)
+    };
+    let mirror = water_material(
+        1,
+        Water {
+            reflectance: 1.0,
+            reflection: [0.0, 0.0, 0.0, 0.2],
+            refraction: [0.0; 4],
+            fog: [0.0, 0.0, 0.0, 35.0],
+            ..base_water()
+        },
+    );
+    let water = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
+    let water = quad_part(1, &water);
+    let wall = flat_quad(-160.0, 160.0, 0.0, 120.0, 0.0).map(|vertex| {
+        let [x, height, depth] = vertex.position;
+        Vertex {
+            position: [x, depth, height],
+            ..vertex
+        }
+    });
+    let wall = quad_part(0, &wall);
+    let (pages, materials) = ([white(), flat_normal_page()], [green, mirror]);
+    let models = [static_model(&water)];
+    let scene = simple_scene(&pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let key = ResidencyKey::from_tagged(b"test.mdl", b"wall");
+    let (wall, _) = renderer.admit_model(key, &static_model(&wall)).unwrap();
+    renderer.prepare().unwrap();
+    let wall = InstanceId {
+        model: wall,
+        ..id(0, 1)
+    };
+    let wide = Instance {
+        radius: 500,
+        ..instance(0)
+    };
+    let held = [
+        Delta::Spawn(id(0, 1), wide, &[Bone::IDENTITY]),
+        Delta::Spawn(wall, wide, &[Bone::IDENTITY]),
+        fog(&[255]),
+    ];
+    apply(&mut renderer, 0, &held).unwrap();
+
+    let lens =
+        glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 10.0, 2000.0);
+    let eye = Vec3::new(0.0, -300.0, 240.0);
+    let mut view = camera();
+    view.view_projection =
+        (lens * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Z)).to_cols_array_2d();
+    view.eye = [0, -300 * UNIT, 240 * UNIT];
+    view.environment = Some(Environment::default());
+    // The wall stands across the middle, its image on the water starts right below.
+    let green_above_and_on_the_water = |renderer: &mut Renderer| {
+        renderer.draw(view, &target).unwrap();
+        let shown = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let (pixels, _) = shown.color.as_chunks::<4>();
+        let green = |half: &[[u8; 4]]| {
+            let green =
+                |&&[red, green, blue, _]: &&[u8; 4]| green > red.max(blue).saturating_add(40);
+            half.iter().filter(green).count()
+        };
+        let (above, on_the_water) = pixels.split_at(pixels.len() / 2);
+        (green(above), green(on_the_water))
+    };
+    let (above, on_the_water) = green_above_and_on_the_water(&mut renderer);
+    assert!(above > 0);
+    assert!(on_the_water > 0);
+
+    renderer.hide_from_mirror(key);
+    renderer.prepare().unwrap();
+
+    assert_eq!(green_above_and_on_the_water(&mut renderer), (above, 0));
+}
+
+#[test]
 fn water_fresnel_force_fog_unshadowed_glint_and_distortion_signs_match_7029() {
     use glam::Vec3;
 

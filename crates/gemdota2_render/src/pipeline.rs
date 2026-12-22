@@ -402,11 +402,10 @@ impl SurfacePass {
         self.reflect_per_draw = entries
             .iter()
             .map(|entry| {
-                let material = materials[entry.bucket.material as usize];
-                let shadow = entry.bucket.plane_base != 0;
-                if shadow || material.surface == Surface::Water || material.blend != Blend::Opaque {
+                if !entry.mirrored {
                     return None;
                 }
+                let material = materials[entry.bucket.material as usize];
                 let key = geometry_pipeline_key(material, false, entry.vertex_family, true);
                 if let Some(index) = reflect_keys.iter().position(|&other| key == other) {
                     return Some(index);

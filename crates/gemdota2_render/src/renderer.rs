@@ -928,6 +928,11 @@ impl Renderer {
         }
     }
 
+    /// Leave a model out of the image the water mirrors, from the next [`Self::prepare`] on.
+    pub fn hide_from_mirror(&mut self, key: ResidencyKey) {
+        self.resident.hide_from_mirror(key);
+    }
+
     pub(crate) fn admit_world_group(
         &mut self,
         group_key: ResidencyKey,

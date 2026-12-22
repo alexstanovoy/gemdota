@@ -67,6 +67,8 @@ pub(crate) struct DrawEntry {
     pub key: ResidentDrawKey,
     pub vertex_family: VertexFamily,
     pub main_world: bool,
+    /// Whether the image the water mirrors shows it.
+    pub mirrored: bool,
     pub chunk_index: u16,
     pub bucket: GpuBucket,
     pub draw: GpuDraw,
@@ -1222,6 +1224,15 @@ impl Resident {
         Ok((id, Some(pool)))
     }
 
+    pub(crate) fn hide_from_mirror(&mut self, key: ResidencyKey) {
+        for entry in &mut self.entries {
+            if entry.key.model_key == key {
+                entry.mirrored = false;
+            }
+        }
+        self.draws_dirty = true;
+    }
+
     /// Admit one static world chunk or hardware-instanced `StaticPropGroup` directly into
     /// `Static` (32 B) or `Terrain` (40 B) `<= 64 MiB` arenas without touching `Projection`.
     /// Main-world geometry (`main_world == true`) uses dedicated arenas so releasing the main
@@ -1445,6 +1456,7 @@ impl Resident {
                     },
                     vertex_family: family,
                     main_world,
+                    mirrored: false,
                     chunk_index,
                     bucket: GpuBucket {
                         plane_base: 6,
@@ -1472,6 +1484,7 @@ impl Resident {
                 },
                 vertex_family: family,
                 main_world,
+                mirrored: stage == Stage::Opaque,
                 chunk_index,
                 bucket: GpuBucket {
                     plane_base: 0,

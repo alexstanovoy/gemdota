@@ -3757,6 +3757,8 @@ impl GpuScene {
                 Ok(false)
             }
             ModelAdmission::Resident(resident) => {
+                // Build 7029's water mirrors nothing that particles draw.
+                self.renderer.hide_from_mirror(spec.key);
                 let pool = ParticleModelPool {
                     model: resident,
                     bones: model.bones.len(),
