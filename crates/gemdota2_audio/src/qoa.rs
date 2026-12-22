@@ -142,6 +142,16 @@ fn qoa_payload_bytes(frames: u32, channels: u16) -> Option<usize> {
     Some(total)
 }
 
+/// Bytes a cooked clip takes, told without encoding a sample of it.
+fn cooked_len(frames: u32, channels: u16, lipsync_len: usize) -> Result<usize, AudioError> {
+    let qoa_bytes = qoa_payload_bytes(frames, channels)
+        .ok_or(AudioError::InvalidFormat("invalid QOA frame geometry"))?;
+    HEADER_BYTES
+        .checked_add(lipsync_len)
+        .and_then(|n| n.checked_add(qoa_bytes))
+        .ok_or(AudioError::InvalidFormat("cooked audio size overflow"))
+}
+
 fn parse_header(bytes: &[u8]) -> Result<Header, AudioError> {
     if bytes.len() < HEADER_BYTES {
         return Err(AudioError::InvalidFormat("truncated cooked audio header"));
@@ -186,13 +196,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, AudioError> {
     if flags & FLAG_HAS_LIPSYNC == 0 && lipsync_len != 0 {
         return Err(AudioError::InvalidFormat("unexpected lipsync length"));
     }
-    let qoa_bytes = qoa_payload_bytes(frames, channels)
-        .ok_or(AudioError::InvalidFormat("invalid QOA frame geometry"))?;
-    let expected = HEADER_BYTES
-        .checked_add(lipsync_len as usize)
-        .and_then(|n| n.checked_add(qoa_bytes))
-        .ok_or(AudioError::InvalidFormat("cooked audio size overflow"))?;
-    if bytes.len() != expected {
+    if bytes.len() != cooked_len(frames, channels, lipsync_len as usize)? {
         return Err(AudioError::InvalidFormat("cooked audio length mismatch"));
     }
     Ok(Header {
@@ -586,11 +590,11 @@ pub fn transcode_vsnd_wav(vsnd_bytes: &[u8]) -> Result<Option<Vec<u8>>, AudioErr
     } else {
         Vec::new()
     };
-    let qoa = encode_qoa_pcm16(&pcm16, channels)?;
-    let total_len = HEADER_BYTES + lips_bytes.len() + qoa.len();
+    let total_len = cooked_len(frames, channels, lips_bytes.len())?;
     if total_len >= vsnd_bytes.len() {
         return Ok(None);
     }
+    let qoa = encode_qoa_pcm16(&pcm16, channels)?;
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(COOKED_MAGIC);
     out.extend_from_slice(&rate.to_le_bytes());
@@ -602,6 +606,7 @@ pub fn transcode_vsnd_wav(vsnd_bytes: &[u8]) -> Result<Option<Vec<u8>>, AudioErr
     out.extend_from_slice(&(lips_bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(&lips_bytes);
     out.extend_from_slice(&qoa);
+    debug_assert_eq!(out.len(), total_len);
     Ok(Some(out))
 }
 
@@ -709,6 +714,30 @@ mod tests {
         }
         let snr_db = 10.0 * libm::log10(sig_pow / err_pow.max(1e-12));
         assert!(snr_db >= 32.0, "QOA SNR too low: {snr_db:.2} dB");
+    }
+
+    #[test]
+    fn the_size_of_a_cooked_clip_is_known_before_it_is_encoded() {
+        let lips = Lipsync {
+            phonemes: vec![Phoneme {
+                start: 0.,
+                end: 0.1,
+                code: 97,
+            }],
+            ..Lipsync::default()
+        };
+        let spoken = encode_lipsync(&lips).unwrap().len();
+        // Around the end of a slice, of a frame and of a second frame.
+        for frames in [1, 19, 20, 21, 5119, 5120, 5121, 10_240, 12_000] {
+            for channels in [1, 2] {
+                for (lips, lipsync_len) in [(None, 0), (Some(&lips), spoken)] {
+                    let pcm16 = vec![1000; frames as usize * usize::from(channels)];
+                    let clip = pack_test_container(48_000, channels, &pcm16, None, lips);
+                    let told = cooked_len(frames, channels, lipsync_len);
+                    assert_eq!(told, Ok(clip.len()), "{frames} frames of {channels}");
+                }
+            }
+        }
     }
 
     #[test]
