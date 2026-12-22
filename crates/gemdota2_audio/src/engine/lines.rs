@@ -177,8 +177,9 @@ impl AudioEngine {
     /// how soon that was, whether or not it had a word to say then.
     fn nag(&mut self, book: BookId, speaker: Subject) -> String {
         let speaker = (book, Speaker::Unit(speaker));
-        let history = self.dialogue.speakers.entry(speaker).or_default();
-        let before = history.nagged.replace(self.now);
+        let known = self.remembers(speaker);
+        let history = known.then(|| self.dialogue.speakers.entry(speaker).or_default());
+        let before = history.and_then(|history| history.nagged.replace(self.now));
         let rate = u64::from(SAMPLE_RATE);
         // The first time comes after any length of peace.
         before.map_or_else(

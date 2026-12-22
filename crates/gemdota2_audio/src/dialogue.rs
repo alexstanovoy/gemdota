@@ -620,6 +620,8 @@ impl Policy {
 pub(crate) struct Memory {
     pub books: Vec<Arc<Book>>,
     pub speakers: BTreeMap<(BookId, Speaker), History>,
+    /// When a full set of speakers was last searched for any that can be forgotten.
+    pub swept: Option<Sample>,
     pub replies: Vec<Reply>,
 }
 #[derive(Clone, Default)]
@@ -630,4 +632,12 @@ pub(crate) struct History {
     pub concepts: BTreeMap<String, Time>,
     /// When it was last asked for what it could not do.
     pub nagged: Option<Sample>,
+}
+impl History {
+    /// Whether this still changes what its speaker says, given which pauses are not over yet.
+    pub fn matters(&self, future: impl Fn(Time) -> bool) -> bool {
+        let pauses = self.cooldown.values().chain(self.concepts.values());
+        let mut pauses = pauses.chain(&self.mute).copied();
+        !self.once.is_empty() || self.nagged.is_some() || pauses.any(future)
+    }
 }

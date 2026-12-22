@@ -7,6 +7,9 @@ use crate::{
 };
 use heatel::{face::Scene, sound::Lipsync};
 
+/// How many speakers the engine remembers at once.
+const MAX_SPEAKERS: usize = 1024;
+
 impl Speaker {
     pub(super) fn permitted(self, view: &View) -> bool {
         match self {
@@ -204,11 +207,15 @@ impl AudioEngine {
             .get(query.book.index())
             .cloned()
             .ok_or(Error::UnknownAsset)?;
+        let speaker = (query.book, query.speaker);
+        if !self.remembers(speaker) {
+            return Ok(None);
+        }
         let default_history = History::default();
         let history = self
             .dialogue
             .speakers
-            .get(&(query.book, query.speaker))
+            .get(&speaker)
             .unwrap_or(&default_history);
         let concept = policy.shared.unwrap_or(query.concept).to_ascii_lowercase();
         if (!policy.exempt && !interrupt && history.mute.is_some_and(|t| self.future(t)))
@@ -227,14 +234,6 @@ impl AudioEngine {
         choice.delay = policy.delay.saturating_add(line.delay);
         if self.pending.len() + line.sounds.len() > MAX_PENDING {
             return Err(Error::PendingFull);
-        }
-        if !self
-            .dialogue
-            .speakers
-            .contains_key(&(query.book, query.speaker))
-            && self.dialogue.speakers.len() >= 1024
-        {
-            return Err(Error::WorkLimit);
         }
         let mut jobs = Vec::new();
         for (index, (name, offset)) in line.sounds.iter().enumerate() {
@@ -266,6 +265,24 @@ impl AudioEngine {
             self.enqueue(job)?;
         }
         Ok(Some(choice))
+    }
+
+    /// Whether there is room for the history of this speaker. A long match shows more bodies than
+    /// that, since every image of a hero is one, so those that are free to speak again are
+    /// forgotten once it is full.
+    pub(super) fn remembers(&mut self, speaker: (BookId, Speaker)) -> bool {
+        let speakers = &self.dialogue.speakers;
+        if speakers.len() < MAX_SPEAKERS || speakers.contains_key(&speaker) {
+            return true;
+        }
+        // No pause has passed since the last look at the same sample.
+        if self.dialogue.swept.replace(self.now) == Some(self.now) {
+            return false;
+        }
+        let mut speakers = std::mem::take(&mut self.dialogue.speakers);
+        speakers.retain(|_, history| history.matters(|at| self.future(at)));
+        self.dialogue.speakers = speakers;
+        self.dialogue.speakers.len() < MAX_SPEAKERS
     }
 
     fn future(&self, at: Time) -> bool {

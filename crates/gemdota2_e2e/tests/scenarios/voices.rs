@@ -438,3 +438,91 @@ fn every_hero_in_sight_says_a_word_as_the_match_begins() {
         ),
     );
 }
+
+/// How many bodies the enemy has shown, and how many of them were heard to cry out.
+#[derive(Default)]
+struct Crowd {
+    shown: u32,
+    ticks_lost: u32,
+}
+
+impl Crowd {
+    /// So many more images of Lina take the place of the last ones and are struck at once.
+    fn struck(&mut self, stage: &mut Stage, images: u32) {
+        let lina = stage.view.units[1].clone();
+        stage.view.units.truncate(2);
+        let mut blows = Vec::new();
+        for _ in 0..images {
+            self.shown += 1;
+            let target = EntityId::side(1000 + self.shown);
+            stage.view.units.push(UnitView {
+                id: target,
+                ..lina.clone()
+            });
+            blows.push(EventKind::Damaged {
+                source: Some(id(PLAYER)),
+                target,
+                amount: 10,
+                kind: DamageKind::Physical,
+                inflictor: None,
+                removal: false,
+                critical: false,
+            });
+        }
+        self.ticks_lost += u32::from(stage.tell(blows).is_err());
+        stage.tell([]).unwrap();
+    }
+}
+
+#[test]
+fn a_match_with_more_bodies_than_the_engine_remembers_goes_on_speaking() {
+    let mut stage = Stage::with(&[AXE, LINA], 60);
+    let mut crowd = Crowd::default();
+    stage.said.clear();
+    // Each batch is struck a quarter of a second after the one before.
+    for _ in 0..60 {
+        crowd.struck(&mut stage, 20);
+        for _ in 0..6 {
+            stage.tell([]).unwrap();
+        }
+    }
+    let cries = stage.said().len();
+    expect(
+        (crowd.shown, crowd.ticks_lost, cries),
+        Expected::contract(
+            "every image cries out, for those struck long ago are forgotten",
+            (1200, 0, 1200),
+        ),
+    );
+}
+
+#[test]
+fn more_bodies_at_once_than_the_engine_remembers_cost_no_other_sound() {
+    let mut stage = Stage::with(&[AXE, LINA], 60);
+    let mut crowd = Crowd::default();
+    stage.said.clear();
+    for _ in 0..26 {
+        crowd.struck(&mut stage, 40);
+    }
+    let cries = stage.said().len();
+    // Everyone remembered has just cried out, so for the next one there is no room yet.
+    crowd.struck(&mut stage, 1);
+    let one_too_many = stage.said();
+    stage.seconds(5);
+    let last = stage.view.units.last().expect("the last image").id;
+    let grown = [id(PLAYER), last].map(|unit| EventKind::LevelUp { unit, level: 6 });
+    stage.tell(grown).unwrap();
+    stage.seconds(3);
+    expect(
+        (crowd.ticks_lost, cries, one_too_many, stage.said()),
+        Expected::contract(
+            "no tick is cut short, and once the cries are over everybody can speak again",
+            (
+                0,
+                1040,
+                Vec::new(),
+                owned(&["axe_axe_level", "lina_lina_level"]),
+            ),
+        ),
+    );
+}
