@@ -4,6 +4,7 @@
 //! No rendered image or hash is ever treated as a blessed golden baseline; captures
 //! verify structural invariants, bitwise same-backend repeat determinism, and
 //! Native-vs-Web parity while exporting inspectable PNG/JSON artifacts for review.
+pub mod attacks;
 pub mod cases;
 mod cdp;
 pub mod compare;
@@ -16,10 +17,10 @@ pub use compare::{
 };
 pub use gemdota2_present::capture::{
     AbilitySnapshot, BuffSnapshot, CameraSnapshot, CameraTarget, CaptureBatching, CaptureMeta,
-    CapturePerspective, CaptureScene, CaptureSpec, EnvironmentSnapshot, FrameCapture,
-    FrameStatsSnapshot, GpuSnapshot, ImageMeta, ItemSnapshot, KeyStep, PanelSnapshot,
-    PointerGesture, PointerStep, TooltipSnapshot, UiSnapshot, UnitSnapshot, ViewSnapshot,
-    WorldPlateSnapshot, WorldSnapshot,
+    CapturePerspective, CaptureScene, CaptureSpec, EffectDraw, EffectPrimitive, EffectSnapshot,
+    EnvironmentSnapshot, FrameCapture, FrameStatsSnapshot, GpuSnapshot, ImageMeta, ItemSnapshot,
+    KeyStep, PanelSnapshot, PointerGesture, PointerStep, TooltipSnapshot, UiSnapshot, UnitSnapshot,
+    ViewSnapshot, WorldPlateSnapshot, WorldSnapshot,
 };
 pub use native::NativeHarness;
 pub use web::{

@@ -5,6 +5,8 @@ mod scenarios {
     #[cfg(feature = "cook")]
     mod appearance;
     mod assets;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod attack_projectiles;
     mod audio;
     mod buyback;
     mod camera;
