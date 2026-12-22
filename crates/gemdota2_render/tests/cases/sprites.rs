@@ -106,11 +106,16 @@ fn assert_extent(picture: &Picture, expected: [f32; 4]) {
 
 #[track_caller]
 fn assert_color(actual: [u8; 3], expected: [u8; 3]) {
+    assert_near(actual, expected, ());
+}
+
+#[track_caller]
+fn assert_near(actual: [u8; 3], expected: [u8; 3], of: impl std::fmt::Debug) {
     let near = actual
         .iter()
         .zip(expected)
         .all(|(&a, b)| a.abs_diff(b) <= 2);
-    assert!(near, "drew {actual:?}, expected {expected:?}");
+    assert!(near, "drew {actual:?}, expected {expected:?} of {of:?}");
 }
 
 fn particle([x, y]: [f32; 2], radius: f32) -> Particle {
@@ -446,6 +451,98 @@ fn a_second_texture_plays_its_own_frames() {
     assert_color(picture.at([0.5, 0.0]), [0, 0, 255]);
 }
 
+/// A card of one texel, over another where `over` tells how.
+fn paint_texel(texel: [u8; 4], channels: u8, over: Option<([u8; 4], u8)>) -> [u8; 3] {
+    let mut draw = SpriteDraw::default();
+    draw.look.base.channels = channels;
+    draw.look.layer = over.map(|(_, blend)| TextureLayer {
+        page: PageId::new(0),
+        mix: TextureMix::default(),
+        blend,
+    });
+    let second = Strip::plain(over.map_or(WHITE, |(texel, _)| texel));
+    let elsewhere = [particle([9.0; 2], 0.1)];
+    paint(&[
+        (&second, &elsewhere, SpriteDraw::default()),
+        (
+            &Strip::plain(WHITE),
+            &[shaded(GROUND, 1.0)],
+            SpriteDraw::default(),
+        ),
+        (&Strip::plain(texel), &[particle([0.0; 2], 1.0)], draw),
+    ])
+    .at([0.0; 2])
+}
+
+/// A plain card that makes the same picture.
+fn paint_plain([r, g, b, alpha]: [f32; 4]) -> [u8; 3] {
+    let cards = [shaded(GROUND, 1.0), shaded([r, g, b], alpha)];
+    paint(&[(&Strip::plain(WHITE), &cards, SpriteDraw::default())]).at([0.0; 2])
+}
+
+const GROUND: [f32; 3] = [0.1, 0.3, 0.2];
+
+fn shaded(color: [f32; 3], alpha: f32) -> Particle {
+    Particle {
+        color,
+        alpha,
+        ..particle([0.0; 2], 1.0)
+    }
+}
+
+#[test]
+fn a_texture_gives_a_card_what_stock_names_its_channels_for() {
+    use heatel::particle::TextureChannels as C;
+    let texel = [255, 188, 0, 128];
+    let [r, g, b, a] = [1.0, 0.503, 0.0, 0.502];
+    let light = 0.299 * r + 0.587 * g + 0.114 * b;
+    let masked = |share: f32| [r, g, b].map(|v| 1.0 + (v - 1.0) * share);
+    for (channels, [red, green, blue], alpha) in [
+        (C::Rgb, [r, g, b], 1.0),
+        (C::Rgba, [r, g, b], a),
+        (C::A, [1.0; 3], a),
+        (C::RgbA, [r, g, b], a),
+        (C::RgbAlphaMask, masked(a), 1.0),
+        (C::RgbRgbMask, masked(light), 1.0),
+        (C::RgbaRgbAlpha, [r, g, b], light),
+        (C::ARgbAlpha, [1.0; 3], light),
+        (C::RgbARgbAlpha, [1.0; 3], light),
+        (C::R, [r; 3], 1.0),
+        (C::G, [g; 3], 1.0),
+        (C::B, [b; 3], 1.0),
+        (C::RAlpha, [r; 3], r),
+        (C::GAlpha, [g; 3], g),
+        (C::BAlpha, [b; 3], b),
+    ] {
+        let drawn = paint_texel(texel, channels as u8, None);
+        assert_near(drawn, paint_plain([red, green, blue, alpha]), channels);
+    }
+}
+
+#[test]
+fn a_second_texture_goes_over_the_first_as_stock_names_its_blend() {
+    use heatel::particle::LayerBlend as B;
+    let (first, second) = ([255, 188, 0, 255], [188, 188, 255, 128]);
+    let (under, over) = ([1.0, 0.503, 0.0, 1.0], [0.503, 0.503, 1.0, 0.502]);
+    let each = |mix: fn(f32, f32) -> f32| -> [f32; 4] {
+        std::array::from_fn(|channel| mix(under[channel], over[channel]).clamp(0.0, 1.0))
+    };
+    let light = 0.2125 * over[0] + 0.7154 * over[1] + 0.0721 * over[2];
+    let [r, g, b, _] = under.map(|v| v * light);
+    for (blend, made) in [
+        (B::Multiply, each(|under, over| under * over)),
+        (B::Mod2x, each(|under, over| under * over * 2.0)),
+        (B::Replace, over),
+        (B::Add, each(|under, over| under + over)),
+        (B::Subtract, each(|under, over| under - over)),
+        (B::Average, each(|under, over| (under + over) * 0.5)),
+        (B::Luminance, [r, g, b, over[3]]),
+    ] {
+        let drawn = paint_texel(first, 1, Some((second, blend as u8)));
+        assert_near(drawn, paint_plain(made), blend);
+    }
+}
+
 /// A white glow over the whole view, drawn over everything, that is measured by a square about a
 /// point of the view.
 fn glow(center: [f32; 3], change: impl FnOnce(&mut VisibilityProxy)) -> SpriteDraw {
@@ -673,6 +770,22 @@ fn a_modulating_particle_scales_what_is_behind_by_twice_its_texture() {
     assert_color(over(255, 1.0), twice);
     assert_color(over(0, 1.0), [0; 3]);
     assert_color(over(255, 0.0), once);
+}
+
+/// Compression lifts middle grey a little. However many such cards lie over each other, what is
+/// behind them shows as it is.
+#[test]
+fn compressed_middle_grey_leaves_what_is_behind_alone() {
+    let (white, grey) = (Strip::plain(WHITE), Strip::plain([129, 130, 129, 255]));
+    let ground = [shaded(GROUND, 1.0)];
+    let modulating = SpriteDraw {
+        blend: Blend::Mod2x,
+        ..SpriteDraw::default()
+    };
+    let behind = (&white, ground.as_slice(), SpriteDraw::default());
+    let bare = paint(&[behind]);
+    let covered = paint(&[behind, (&grey, &[particle([0.0; 2], 1.0); 16], modulating)]);
+    assert_color(covered.at([0.0; 2]), bare.at([0.0; 2]));
 }
 
 /// A trail drawn as long as its particle's speed for its trail length, however long that is.

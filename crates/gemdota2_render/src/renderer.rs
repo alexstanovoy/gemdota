@@ -2318,6 +2318,9 @@ impl Renderer {
                 self.resident.opaque_end..self.resident.transparent_start,
             );
         }
+        let gauged = self.particles.as_ref().is_some_and(|particles| {
+            particles.gauge(&self.render_device.particle_pipelines(), &mut encoder)
+        });
         if !self.resident.buckets.is_empty() {
             if frame.ambient_unscaled[3] > 0.0 {
                 main += self.bloom(&mut encoder);
@@ -2425,6 +2428,7 @@ impl Renderer {
                 + u32::from(reflect_compute)
                 + u32::from(animated)
                 + u32::from(motion)
+                + u32::from(gauged)
                 + offscreen_dispatches,
         })
     }

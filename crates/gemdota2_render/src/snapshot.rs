@@ -107,9 +107,10 @@ impl Renderer {
         let (slots, tail) = tail.split_at(b.slots.size() as usize);
         let (bones, particle_data) = tail.split_at(b.bones.size() as usize);
         let (particle_data, particle_rows) = particle_data.split_at(particle_bytes as usize);
-        let particles = words::<GpuSprite>(particle_data)
-            .into_iter()
-            .map(|p| (p.identity, p.center_radius))
+        let particles = words::<GpuParticle>(particle_rows)
+            .iter()
+            .zip(words::<GpuSprite>(particle_data))
+            .map(|(row, sampled)| (row.identity, sampled.center_radius))
             .collect();
         if slots[..size_of_val(self.state.slots.as_slice())]
             != *bytemuck::cast_slice::<_, u8>(&self.state.slots)

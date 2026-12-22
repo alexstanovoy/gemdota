@@ -1682,7 +1682,7 @@ fn particle_pipelines_compiled_once() {
         };
         renderer.set_particles(epoch, &rows, &draws).unwrap();
         renderer.draw(camera(), &target).unwrap();
-        assert_eq!(renderer.particle_pipeline_compiles(), 3);
+        assert_eq!(renderer.particle_pipeline_compiles(), 4);
     }
     let before_resize = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert!(
@@ -1693,7 +1693,7 @@ fn particle_pipelines_compiled_once() {
     // Non-destructive resize preserves compiled particle pipelines, world/overlay pages, and renders cleanly.
     renderer.resize([32, 32]).unwrap();
     assert_eq!(renderer.size(), [32, 32]);
-    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    assert_eq!(renderer.particle_pipeline_compiles(), 4);
     assert_eq!(renderer.world_page_count(), 1);
     assert_eq!(renderer.overlay_page_count(), 1);
     let resized_cfg = gpu::config([32, 32], Batching::Direct);
@@ -1715,7 +1715,7 @@ fn particle_pipelines_compiled_once() {
         )
         .unwrap();
     renderer.draw(camera(), &resized_target).unwrap();
-    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    assert_eq!(renderer.particle_pipeline_compiles(), 4);
     let after_resize = pollster::block_on(renderer.snapshot(&resized_output)).unwrap();
     assert_eq!(after_resize.color.len(), 32 * 32 * 4);
     assert!(

@@ -144,6 +144,7 @@ ALLOWED_SHADERS = {
     "crates/gemdota2_render/src/shaders/bloom.wgsl": "shaders/vfx/bloom_dota_vulkan_50_ps.vcs (quarter-res HDR bloom downsample and separable Gaussian blur)",
     "crates/gemdota2_render/src/shaders/blur.wgsl": "shaders/vfx/blur_vulkan_50_ps.vcs (Panorama UI gaussian_blur offscreen panel backdrop blur pass)",
     "crates/gemdota2_render/src/shaders/cull.wgsl": "Render pipeline stage: GPU frustum/distance visibility cull compute",
+    "crates/gemdota2_render/src/shaders/gauge.wgsl": "Render pipeline stage: GPU particle rope length and proxy visibility compute, once a draw",
     "crates/gemdota2_render/src/shaders/motion.wgsl": "Render pipeline stage: GPU particle bracket motion sample compute",
     "crates/gemdota2_render/src/shaders/overlay.wgsl": "shaders/vfx/panorama_vulkan_50_ps.vcs + shaders/vfx/panorama_fancyquad_vulkan_50_ps.vcs (Panorama UI quad/glyph compositor)",
     "crates/gemdota2_render/src/shaders/portraitbg.wgsl": "Render pipeline stage: DOTAScenePanel portrait 4-corner gradient/texture backdrop pass",

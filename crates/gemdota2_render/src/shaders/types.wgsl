@@ -170,6 +170,11 @@ fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
     return interpolate_position(slot.start_pos.xyz, slot.end_pos.xyz, alpha);
 }
 
+fn unit(v: vec3f, fallback: vec3f) -> vec3f {
+    let size = length(v);
+    return select(fallback, v / max(size, 1e-6), size > 1e-6);
+}
+
 fn interpolate_position(a:vec3i,b:vec3i,alpha:u32) -> vec3i {
     // The engine uses an arithmetic right shift even on a negative
     // difference. Reverse the bracket for descending axes to floor exactly.
@@ -237,9 +242,11 @@ struct GpuParticle {
     angles: vec4f,
     sequence_lifetime: vec4u,
 }
+// A particle at the instant it is drawn.
 struct GpuSprite {
     center_radius: vec4i,
-    identity: vec4u,
+    // How far it is along its rope, then nothing.
+    along: vec4f,
 }
 
 // One renderer's parameters. Lengths are in world units, times in seconds.
@@ -270,11 +277,31 @@ struct GpuSpriteStyle {
     tail: vec4f,
     // The point whose sight scales the draw, and the radius of the square about it, 0 for none.
     proxy: vec4f,
-    // The shares in sight the scales run between, and how much further forward the square is.
+    // The shares in sight the scales run between, and how much further forward the square is. Then
+    // how far between the scales the draw is, which the GPU fills in.
     sight_range: vec4f,
     // Alpha and radius at the first share, then at the second.
     sight_scales: vec4f,
 }
+
+// `GpuSpriteStyle::flags`: the shapes, a card being 0, then the switches.
+const SHAPE_TRAIL = 1u;
+const SHAPE_ROPE = 2u;
+const SPRITE_IGNORE_FOW = 1u;
+const SPRITE_MOD2X = 2u;
+const SPRITE_SATURATE = 4u;
+const SPRITE_GAMMA = 8u;
+const SPRITE_IGNORE_DEPTH = 16u;
+const SPRITE_CLOSED = 32u;
+const SPRITE_PER_STEP = 64u;
+const SPRITE_FRAMES_A_SECOND = 128u;
+const SPRITE_BLEND_FRAMES = 256u;
+const SPRITE_LIMITS = 512u;
+const SPRITE_LAYER = 1024u;
+
+// `GpuSpriteStyle::sheet`: the last of stock's numbers for channel mixes, and for layer blends.
+const LAST_TEXTURE_CHANNELS = 14u;
+const LAST_LAYER_BLEND = 6u;
 
 // The Q0.16 share of the last step at which particle rows are drawn.
 struct GpuMotion {

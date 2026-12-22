@@ -19,21 +19,6 @@ const WORLD_Z = 2u;
 const PARTICLE_NORMAL = 3u;
 const SCREEN_TO_NORMAL = 4u;
 
-const SHAPE_TRAIL = 1u;
-const SHAPE_ROPE = 2u;
-
-const SPRITE_IGNORE_FOW = 1u;
-const SPRITE_MOD2X = 2u;
-const SPRITE_SATURATE = 4u;
-const SPRITE_GAMMA = 8u;
-const SPRITE_IGNORE_DEPTH = 16u;
-const SPRITE_CLOSED = 32u;
-const SPRITE_PER_STEP = 64u;
-const SPRITE_FRAMES_A_SECOND = 128u;
-const SPRITE_BLEND_FRAMES = 256u;
-const SPRITE_LIMITS = 512u;
-const SPRITE_LAYER = 1024u;
-
 fn has(switch_bit: u32) -> bool {
     return (style.flags.y & switch_bit) != 0u;
 }
@@ -76,11 +61,6 @@ var<private> dimming: vec2f = vec2f(1.0);
 
 fn eye() -> vec3f {
     return vec3f(frame.eye.xyz) / 65536.0;
-}
-
-fn unit(v: vec3f, fallback: vec3f) -> vec3f {
-    let size = length(v);
-    return select(fallback, v / max(size, 1e-6), size > 1e-6);
 }
 
 fn place_of(i: u32) -> vec4f {
@@ -259,10 +239,7 @@ fn rope(i: u32, piece: u32, corner: vec2f) -> Corner {
     let pieces = max(style.flags.x >> 16u, 1u);
     let t = (f32(piece) + corner.y * 0.5 + 0.5) / f32(pieces);
     let place = spline(a, b, c, d, t);
-    var passed = 0.0;
-    for (var n = 0; n < k; n++) {
-        passed += distance(place_of(knot(n)).xyz, place_of(knot(n + 1)).xyz);
-    }
+    let passed = sampled[from_row].along.x;
     let orientation = style.flags.x & 255u;
     var facing = eye() - place.xyz;
     if orientation == PARTICLE_NORMAL {
@@ -292,37 +269,6 @@ fn clip_of(world: vec3f) -> vec4f {
     return vec4f(clip.xy, max(clip.w * biased.z / biased.w, min(0.001, clip.z)), clip.w);
 }
 
-// Cells a side of the grid a proxy is looked for in, and the fewest pixels from its middle to a side.
-const PROXY_CELLS = 6u;
-const PROXY_LEAST_PIXELS = 1.77;
-
-// The share of the draw's proxy that nothing stands before: a square facing the camera, a radius
-// in front of its point. What is off the screen is out of sight.
-fn share_in_sight() -> f32 {
-    let toward_eye = unit(eye() - style.proxy.xyz, vec3f(0.0));
-    let middle = frame.camera * vec4f(style.proxy.xyz + toward_eye * (style.proxy.w + style.sight_range.z), 1.0);
-    if middle.w <= 0.0 {
-        return 0.0;
-    }
-    let camera = transpose(frame.camera);
-    let half_side = style.proxy.w * sqrt(0.5);
-    let screen = vec2f(textureDimensions(scene_depth));
-    let to_pixels = vec2f(0.5, -0.5) * screen / middle.w;
-    let across = (frame.camera * vec4f(unit(camera[0].xyz, vec3f(0.0)) * half_side, 0.0)).xy * to_pixels;
-    let up = (frame.camera * vec4f(unit(camera[1].xyz, vec3f(0.0)) * half_side, 0.0)).xy * to_pixels;
-    let enlarged = max(1.0, PROXY_LEAST_PIXELS / max(length(across), 1e-6));
-    var seen = 0u;
-    for (var n = 0u; n < PROXY_CELLS * PROXY_CELLS; n++) {
-        let cell = (vec2f(vec2u(n % PROXY_CELLS, n / PROXY_CELLS)) + 0.5) * 2.0 / f32(PROXY_CELLS) - 1.0;
-        let pixel = middle.xy * to_pixels + 0.5 * screen + (across * cell.x + up * cell.y) * enlarged;
-        if all(pixel >= vec2f(0.0)) && all(pixel < screen) {
-            let nearest = textureLoad(scene_depth, vec2u(pixel), 0);
-            seen += select(0u, 1u, middle.z <= nearest * middle.w);
-        }
-    }
-    return f32(seen) / f32(PROXY_CELLS * PROXY_CELLS);
-}
-
 @vertex fn billboard(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SpriteOut {
     let corner = array(vec2f(-1, 1), vec2f(-1, -1), vec2f(1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, 1))[v % 6u];
     let shape = (style.flags.x >> 8u) & 255u;
@@ -332,9 +278,7 @@ fn share_in_sight() -> f32 {
         layer_cells = cells_of(i, true);
     }
     if style.proxy.w > 0.0 {
-        let range = style.sight_range.xy;
-        let share = saturate((share_in_sight() - range.x) / max(range.y - range.x, 1e-6));
-        dimming = mix(style.sight_scales.xy, style.sight_scales.zw, share);
+        dimming = mix(style.sight_scales.xy, style.sight_scales.zw, style.sight_range.w);
     }
     var at: Corner;
     if shape == SHAPE_TRAIL {
@@ -385,37 +329,63 @@ fn texel(
     return select(color, vec4f(linear_to_srgb_rgb(color.rgb), color.a), has(SPRITE_MOD2X));
 }
 
-// The stock sprite card's channel mixes, in its order. `none` is what a channel the texture does
-// not give leaves the layers under it with.
+// The stock sprite card's channel mixes, by the numbers its assets are compiled with.
+const CHANNELS_RGB = 0u;
+const CHANNELS_RGBA = 1u;
+const CHANNELS_A = 2u;
+const CHANNELS_RGB_A = 3u;
+const CHANNELS_RGB_ALPHA_MASK = 4u;
+const CHANNELS_RGB_RGB_MASK = 5u;
+const CHANNELS_RGBA_RGB_ALPHA = 6u;
+const CHANNELS_A_RGB_ALPHA = 7u;
+const CHANNELS_RGB_A_RGB_ALPHA = 8u;
+const CHANNELS_R = 9u;
+const CHANNELS_G = 10u;
+const CHANNELS_B = 11u;
+const CHANNELS_R_ALPHA = 12u;
+const CHANNELS_G_ALPHA = 13u;
+const CHANNELS_B_ALPHA = 14u;
+const_assert CHANNELS_B_ALPHA == LAST_TEXTURE_CHANNELS;
+
+// `none` is what a channel the texture does not give leaves the layers under it with.
 fn channels(kind: u32, c: vec4f, none: f32) -> vec4f {
     let luminance = dot(c.rgb, vec3f(0.299, 0.587, 0.114));
     switch kind {
-        case 0u: { return vec4f(c.rgb, none); }
-        case 2u: { return vec4f(vec3f(none), c.a); }
-        case 4u: { return vec4f(mix(vec3f(1.0), c.rgb, c.a), 1.0); }
-        case 5u: { return vec4f(mix(vec3f(1.0), c.rgb, luminance), 1.0); }
-        case 6u: { return vec4f(c.rgb, luminance); }
-        case 7u: { return vec4f(vec3f(none), luminance); }
-        case 8u: { return vec4f(vec3f(1.0), luminance); }
-        case 9u: { return vec4f(c.rrr, none); }
-        case 10u: { return vec4f(c.ggg, none); }
-        case 11u: { return vec4f(c.bbb, none); }
-        case 12u: { return c.rrrr; }
-        case 13u: { return c.gggg; }
-        case 14u: { return c.bbbb; }
+        case CHANNELS_RGB: { return vec4f(c.rgb, none); }
+        case CHANNELS_A: { return vec4f(vec3f(none), c.a); }
+        case CHANNELS_RGB_ALPHA_MASK: { return vec4f(mix(vec3f(1.0), c.rgb, c.a), 1.0); }
+        case CHANNELS_RGB_RGB_MASK: { return vec4f(mix(vec3f(1.0), c.rgb, luminance), 1.0); }
+        case CHANNELS_RGBA_RGB_ALPHA: { return vec4f(c.rgb, luminance); }
+        case CHANNELS_A_RGB_ALPHA: { return vec4f(vec3f(none), luminance); }
+        case CHANNELS_RGB_A_RGB_ALPHA: { return vec4f(vec3f(1.0), luminance); }
+        case CHANNELS_R: { return vec4f(c.rrr, none); }
+        case CHANNELS_G: { return vec4f(c.ggg, none); }
+        case CHANNELS_B: { return vec4f(c.bbb, none); }
+        case CHANNELS_R_ALPHA: { return c.rrrr; }
+        case CHANNELS_G_ALPHA: { return c.gggg; }
+        case CHANNELS_B_ALPHA: { return c.bbbb; }
         default: { return c; }
     }
 }
 
-// The stock sprite card's layer blends, in its order.
+// The stock sprite card's layer blends, numbered likewise.
+const LAYER_MULTIPLY = 0u;
+const LAYER_MOD2X = 1u;
+const LAYER_REPLACE = 2u;
+const LAYER_ADD = 3u;
+const LAYER_SUBTRACT = 4u;
+const LAYER_AVERAGE = 5u;
+const LAYER_LUMINANCE = 6u;
+const_assert LAYER_LUMINANCE == LAST_LAYER_BLEND;
+
 fn layered(kind: u32, under: vec4f, over: vec4f) -> vec4f {
     switch kind {
-        case 1u: { return under * over * 2.0; }
-        case 2u: { return over; }
-        case 3u: { return under + over; }
-        case 4u: { return under - over; }
-        case 5u: { return (under + over) * 0.5; }
-        case 6u: { return vec4f(under.rgb * dot(over.rgb, vec3f(0.2125, 0.7154, 0.0721)), over.a); }
+        case LAYER_MOD2X: { return under * over * 2.0; }
+        case LAYER_REPLACE: { return over; }
+        case LAYER_ADD: { return under + over; }
+        case LAYER_SUBTRACT: { return under - over; }
+        case LAYER_AVERAGE: { return (under + over) * 0.5; }
+        case LAYER_LUMINANCE: { return vec4f(under.rgb * dot(over.rgb, vec3f(0.2125, 0.7154, 0.0721)), over.a); }
         default: { return under * over; }
     }
 }
@@ -437,7 +407,11 @@ fn fog_share(world: vec3f) -> f32 {
 
 fn painted(i: SpriteOut) -> vec4f {
     let mix_code = style.sheet.z;
-    let under = texel(image, style.base_uv, i.uv, i.cell, i.next_cell, i.frame_blend);
+    var under = texel(image, style.base_uv, i.uv, i.cell, i.next_cell, i.frame_blend);
+    if has(SPRITE_MOD2X) {
+        // Compression lifts the grey that leaves what is behind alone. Stock takes that back.
+        under -= vec4f(1.5, 2.5, 1.5, 0.0) / 256.0;
+    }
     let over = texel(
         layer_image,
         style.layer_uv,
@@ -449,7 +423,7 @@ fn painted(i: SpriteOut) -> vec4f {
     var surface = saturate(channels(mix_code & 255u, under, 1.0));
     if has(SPRITE_LAYER) {
         let blend = (mix_code >> 16u) & 255u;
-        let part = channels((mix_code >> 8u) & 255u, over, select(1.0, 0.0, blend == 4u));
+        let part = channels((mix_code >> 8u) & 255u, over, select(1.0, 0.0, blend == LAYER_SUBTRACT));
         surface = saturate(layered(blend, surface, part));
     }
     var color = surface.rgb * i.tint.rgb * style.scales.x;

@@ -41,6 +41,8 @@ const _: () = {
             == std::mem::offset_of!(GpuParticle, normal_alpha2) + 12
     );
     assert!(std::mem::offset_of!(Particle, rotation) == std::mem::offset_of!(GpuParticle, angles));
+    assert!(LAST_TEXTURE_CHANNELS == gemdota2_draw::LAST_TEXTURE_CHANNELS as u32);
+    assert!(LAST_LAYER_BLEND == gemdota2_draw::LAST_LAYER_BLEND as u32);
 };
 
 /// One authorized and gated renderer run. The count must agree with
@@ -474,23 +476,6 @@ fn model_of(sample: &Sample, key: ParticleKey) -> Option<LiveModel> {
     })
 }
 
-/// Switches in `GpuSpriteStyle::flags`, matching `sprite.wgsl`.
-mod switch {
-    pub const IGNORE_FOW: u32 = 1;
-    pub const MOD2X: u32 = 2;
-    pub const SATURATE: u32 = 4;
-    pub const GAMMA: u32 = 8;
-    pub const IGNORE_DEPTH: u32 = 16;
-    pub const CLOSED: u32 = 32;
-    pub const PER_STEP: u32 = 64;
-    pub const FRAMES_A_SECOND: u32 = 128;
-    pub const BLEND_FRAMES: u32 = 256;
-    pub const LIMITS: u32 = 512;
-    pub const LAYER: u32 = 1024;
-}
-
-const SHAPE_TRAIL: u32 = 1;
-const SHAPE_ROPE: u32 = 2;
 /// The end of a `Q0.16` bracket.
 pub(crate) const WHOLE: u32 = 65536;
 
@@ -536,18 +521,18 @@ fn sprite_style(
     let look = &draw.look;
     let mut switches = 0;
     let mut set = |on: bool, bit: u32| switches |= if on { bit } else { 0 };
-    set(draw.ignore_fow, switch::IGNORE_FOW);
-    set(draw.blend == Blend::Mod2x, switch::MOD2X);
-    set(look.saturate, switch::SATURATE);
-    set(look.gamma_colors, switch::GAMMA);
-    set(look.ignore_depth, switch::IGNORE_DEPTH);
-    set(look.playback.blend_frames, switch::BLEND_FRAMES);
-    set(look.size_limits.is_some(), switch::LIMITS);
-    set(look.layer.is_some(), switch::LAYER);
+    set(draw.ignore_fow, SPRITE_IGNORE_FOW);
+    set(draw.blend == Blend::Mod2x, SPRITE_MOD2X);
+    set(look.saturate, SPRITE_SATURATE);
+    set(look.gamma_colors, SPRITE_GAMMA);
+    set(look.ignore_depth, SPRITE_IGNORE_DEPTH);
+    set(look.playback.blend_frames, SPRITE_BLEND_FRAMES);
+    set(look.size_limits.is_some(), SPRITE_LIMITS);
+    set(look.layer.is_some(), SPRITE_LAYER);
     let rate = match look.playback.rate {
         SheetRate::Sequences(rate) => rate,
         SheetRate::Frames(rate) => {
-            set(true, switch::FRAMES_A_SECOND);
+            set(true, SPRITE_FRAMES_A_SECOND);
             rate
         }
     };
@@ -555,7 +540,7 @@ fn sprite_style(
     let shape = match look.shape {
         SpriteShape::Card => 0,
         SpriteShape::Trail(trail) => {
-            set(trail.per_step, switch::PER_STEP);
+            set(trail.per_step, SPRITE_PER_STEP);
             line = [trail.least, trail.most, trail.length_scale, trail.fade_in];
             ends = [
                 trail.radius_to_length,
@@ -568,7 +553,7 @@ fn sprite_style(
             SHAPE_TRAIL << 8
         }
         SpriteShape::Rope(rope) => {
-            set(rope.closed, switch::CLOSED);
+            set(rope.closed, SPRITE_CLOSED);
             line[0] = rope.texture_length.recip();
             line[1] = rope.texture_offset + rope.texture_scroll * draw.clock.age;
             (SHAPE_ROPE << 8) | (u32::from(rope.pieces) << 16)
@@ -628,13 +613,19 @@ struct RowBuffers {
     sampled: wgpu::Buffer,
     motion: wgpu::Buffer,
     motion_bind: wgpu::BindGroup,
-    draw_bind: wgpu::BindGroup,
-    /// The scene depth `draw_bind` reads.
+    views: ViewBinds,
+}
+
+/// What reads the scene the rows are drawn into.
+struct ViewBinds {
+    gauge: wgpu::BindGroup,
+    draw: wgpu::BindGroup,
     depth: Option<wgpu::TextureView>,
 }
 
 struct SpriteSlot {
     style: wgpu::Buffer,
+    gauge_bind: wgpu::BindGroup,
     written: Option<GpuSpriteStyle>,
     /// The two pages, and the sequences of their sheets, the bind group was made for.
     bound: Option<([PageId; 2], [u32; 2], wgpu::BindGroup)>,
@@ -735,7 +726,7 @@ impl SpritePool {
             self.buffers = Some(RowBuffers::new(pipelines, scene, capacity));
         }
         while self.slots.len() < draws.len() {
-            self.slots.push(SpriteSlot::new(scene.device));
+            self.slots.push(SpriteSlot::new(pipelines, scene.device));
         }
         let mut uploaded = 0;
         let mut first = 0;
@@ -750,15 +741,13 @@ impl SpritePool {
 
     fn sees(&self, depth: &wgpu::TextureView) -> bool {
         let buffers = self.buffers.as_ref();
-        buffers.is_none_or(|buffers| buffers.depth.as_ref() == Some(depth))
+        buffers.is_none_or(|buffers| buffers.views.depth.as_ref() == Some(depth))
     }
 
     /// Reads another depth from now on.
     fn look_at(&mut self, pipelines: &ParticlePipelines, scene: &SpriteScene<'_>) {
         if let Some(buffers) = &mut self.buffers {
-            buffers.draw_bind =
-                RowBuffers::draw_bind(pipelines, scene, &buffers.rows, &buffers.sampled);
-            buffers.depth = scene.depth.cloned();
+            buffers.views = ViewBinds::new(pipelines, scene, &buffers.rows, &buffers.sampled);
         }
     }
 
@@ -800,6 +789,39 @@ impl SpritePool {
         true
     }
 
+    /// Works out what the vertices of a draw share, from the sampled rows and the finished depth.
+    pub(crate) fn gauge(
+        &self,
+        pipelines: &ParticlePipelines,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        let shares = |draw: &SpriteDraw| {
+            draw.look.visibility.is_some() || matches!(draw.look.shape, SpriteShape::Rope(_))
+        };
+        let Some(buffers) = &self.buffers else {
+            return false;
+        };
+        if !self.draws.iter().any(shares) {
+            return false;
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("particle gauge"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipelines.gauge);
+        pass.set_bind_group(0, &buffers.views.gauge, &[]);
+        for (_, slot) in self
+            .draws
+            .iter()
+            .zip(&self.slots)
+            .filter(|(d, _)| shares(d))
+        {
+            pass.set_bind_group(1, &slot.gauge_bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        true
+    }
+
     pub(crate) fn draw(
         &self,
         pipelines: &ParticlePipelines,
@@ -826,7 +848,7 @@ impl SpritePool {
         let Some(buffers) = &self.buffers else {
             return 0;
         };
-        pass.set_bind_group(0, &buffers.draw_bind, &[]);
+        pass.set_bind_group(0, &buffers.views.draw, &[]);
         let mut first = 0;
         let mut calls = 0;
         for (draw, slot) in self.draws.iter().zip(&self.slots) {
@@ -878,46 +900,59 @@ impl RowBuffers {
             sampled: &sampled,
         }
         .bind(scene.device, &pipelines.motion_layout);
-        let draw_bind = Self::draw_bind(pipelines, scene, &rows, &sampled);
+        let views = ViewBinds::new(pipelines, scene, &rows, &sampled);
         Self {
             capacity,
             rows,
             sampled,
             motion,
             motion_bind,
-            draw_bind,
-            depth: scene.depth.cloned(),
+            views,
         }
     }
+}
 
-    fn draw_bind(
+impl ViewBinds {
+    fn new(
         pipelines: &ParticlePipelines,
         scene: &SpriteScene<'_>,
         rows: &wgpu::Buffer,
         sampled: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        Sprite0 {
+    ) -> Self {
+        let scene_depth = scene.depth.unwrap_or(&pipelines.no_depth);
+        let gauge = Gauge0 {
+            frame: scene.frame,
+            sampled,
+            scene_depth,
+        };
+        let draw = Sprite0 {
             frame: scene.frame,
             rows,
             sampled,
             clamp_sampler: &pipelines.clamp_sampler,
             sight: scene.fog,
             repeat_sampler: &pipelines.repeat_sampler,
-            scene_depth: scene.depth.unwrap_or(&pipelines.no_depth),
+            scene_depth,
+        };
+        Self {
+            gauge: gauge.bind(scene.device, &pipelines.gauge_layouts[0]),
+            draw: draw.bind(scene.device, &pipelines.scene_layout),
+            depth: scene.depth.cloned(),
         }
-        .bind(scene.device, &pipelines.scene_layout)
     }
 }
 
 impl SpriteSlot {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(pipelines: &ParticlePipelines, device: &wgpu::Device) -> Self {
+        let style = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprite style"),
+            size: size_of::<GpuSpriteStyle>() as u64,
+            usage: U::UNIFORM | U::STORAGE | U::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
-            style: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sprite style"),
-                size: size_of::<GpuSpriteStyle>() as u64,
-                usage: U::UNIFORM | U::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            gauge_bind: Gauge1 { style: &style }.bind(device, &pipelines.gauge_layouts[1]),
+            style,
             written: None,
             bound: None,
         }
@@ -969,6 +1004,8 @@ impl SpriteSlot {
 pub(crate) struct ParticlePipelines {
     motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::ComputePipeline,
+    gauge_layouts: [wgpu::BindGroupLayout; 2],
+    gauge: wgpu::ComputePipeline,
     scene_layout: wgpu::BindGroupLayout,
     sheet_layout: wgpu::BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
@@ -985,19 +1022,30 @@ pub(crate) struct ParticlePipelines {
 
 impl ParticlePipelines {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let compute = |label, layouts: &[Option<&wgpu::BindGroupLayout>], source, entry_point| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline::layout(device, layouts)),
+                module: &pipeline::shader(device, label, source),
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         let motion_layout = Motion0::layout(device);
-        let motion = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("particle motion"),
-            layout: Some(&pipeline::layout(device, &[Some(&motion_layout)])),
-            module: &pipeline::shader(
-                device,
-                "particle motion",
-                include_str!(concat!(env!("OUT_DIR"), "/motion.wgsl")),
-            ),
-            entry_point: Some("motion"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let motion = compute(
+            "particle motion",
+            &[Some(&motion_layout)],
+            include_str!(concat!(env!("OUT_DIR"), "/motion.wgsl")),
+            "motion",
+        );
+        let gauge_layouts = [Gauge0::layout(device), Gauge1::layout(device)];
+        let gauge = compute(
+            "particle gauge",
+            &gauge_layouts.each_ref().map(Some),
+            include_str!(concat!(env!("OUT_DIR"), "/gauge.wgsl")),
+            "gauge",
+        );
         let scene_layout = Sprite0::layout(device);
         let sheet_layout = Sprite1::layout(device);
         let layout = pipeline::layout(device, &[Some(&scene_layout), Some(&sheet_layout)]);
@@ -1064,6 +1112,8 @@ impl ParticlePipelines {
         Self {
             motion_layout,
             motion,
+            gauge_layouts,
+            gauge,
             clamp_sampler: pipeline::sampler(device, false, false),
             repeat_sampler: pipeline::sampler(device, true, false),
             no_depth: texture::texture(
@@ -1080,7 +1130,7 @@ impl ParticlePipelines {
             mod2x,
             module,
             layout,
-            compiles: 3,
+            compiles: 4,
         }
     }
 
@@ -1218,7 +1268,11 @@ fn validate_sprite_groups(
 
 fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
     let finite = |values: &[f32]| values.iter().all(|v| v.is_finite());
-    let mix = |mix: &TextureMix| finite(&mix.scale) && finite(&mix.offset);
+    let mix = |mix: &TextureMix| {
+        mix.channels <= gemdota2_draw::LAST_TEXTURE_CHANNELS
+            && finite(&mix.scale)
+            && finite(&mix.offset)
+    };
     let shape = match look.shape {
         SpriteShape::Card => true,
         SpriteShape::Trail(t) => {
@@ -1257,9 +1311,11 @@ fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
                 && ranges.into_iter().all(finite)
         })
         && mix(&look.base)
-        && look
-            .layer
-            .is_none_or(|l| mix(&l.mix) && (l.page.get() as usize) < page_count)
+        && look.layer.is_none_or(|l| {
+            mix(&l.mix)
+                && l.blend <= gemdota2_draw::LAST_LAYER_BLEND
+                && (l.page.get() as usize) < page_count
+        })
 }
 
 fn validate(rows: &[Particle]) -> Result<(), Error> {
@@ -1430,6 +1486,10 @@ impl Particles {
         let fraction = if self.live { WHOLE } else { fraction };
         self.pool
             .dispatch(pipelines, queue, encoder, fraction, timestamp_writes)
+    }
+
+    pub fn gauge(&self, pipelines: &ParticlePipelines, encoder: &mut wgpu::CommandEncoder) -> bool {
+        self.pool.gauge(pipelines, encoder)
     }
 
     pub fn draw(&self, pipelines: &ParticlePipelines, pass: &mut wgpu::RenderPass<'_>) -> u32 {

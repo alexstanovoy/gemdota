@@ -1031,9 +1031,8 @@ impl Offscreen {
             } else {
                 pool.clear_active();
             }
-            if pool.dispatch(ctx.pipelines, ctx.queue, encoder, WHOLE, None) {
-                dispatches += 1;
-            }
+            let moved = pool.dispatch(ctx.pipelines, ctx.queue, encoder, WHOLE, None);
+            dispatches += u32::from(moved) + u32::from(pool.gauge(ctx.pipelines, encoder));
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-particle-scene"),
