@@ -1044,7 +1044,7 @@ fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
     };
 
     // 1. Verify tools/serve_web.py serves /audio/device.js and /audio/worklet.js with
-    //    application/javascript MIME and rejects path traversal and probe/ files with 404.
+    //    text/javascript MIME and rejects path traversal and probe/ files with 404.
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)

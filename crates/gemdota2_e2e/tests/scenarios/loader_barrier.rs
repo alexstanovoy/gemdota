@@ -2113,7 +2113,7 @@ fn r3_2_post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error(
 fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors() {
     let native = super::deterministic_capture::native_harness();
     let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    // Each of the 4 fault cases acquires one browser permit around its own Chromium launch.
+    // Each fault case acquires one browser permit around its own Chromium launch.
     let report = gemdota2_testkit::capture::run_end_user_web_boot_checks_with_gate(
         pack_dir,
         super::web_permit,
@@ -2135,6 +2135,23 @@ fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_v
         Expected::contract(
             "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (>=13 hits, then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, stable across >=500ms wall-clock pause), cross-origin ?pack=, and still boots cleanly to Main Menu when /audio/device.js returns HTTP 404",
             (true, true, true, true, true, true, true, true, true),
+        ),
+    );
+    expect(
+        (
+            report.audio_404_requested_by_click,
+            report.audio_404_notice.as_deref(),
+            report.audio_404_menu_still_navigates,
+            report.audio_404_page_errors,
+        ),
+        Expected::contract(
+            "when /audio/device.js returns HTTP 404, the first click requests it and shows a sound notice, and the menu keeps responding",
+            (
+                true,
+                Some("Sound is unavailable. Reload the page to try again."),
+                true,
+                Vec::<String>::new(),
+            ),
         ),
     );
 }

@@ -847,26 +847,6 @@ fn serve_get(
         )?;
         return Ok(keep_alive);
     }
-    if path == "/audio/device.js" {
-        send_bytes(
-            stream,
-            "application/javascript; charset=utf-8",
-            AUDIO_DEVICE_JS.as_bytes(),
-            head_only,
-            keep_alive,
-        )?;
-        return Ok(keep_alive);
-    }
-    if path == "/audio/worklet.js" {
-        send_bytes(
-            stream,
-            "application/javascript; charset=utf-8",
-            AUDIO_WORKLET_JS.as_bytes(),
-            head_only,
-            keep_alive,
-        )?;
-        return Ok(keep_alive);
-    }
     if path == "/next-batch" {
         let next_payload = {
             let Ok(mut pending) = state.batch.lock() else {
@@ -1317,6 +1297,14 @@ pub struct EndUserWebBootReport {
     pub cross_origin_notice: Option<String>,
     /// Case 5: Missing `/audio/device.js` (HTTP 404) stays non-fatal and Main Menu still boots cleanly.
     pub audio_device_404_booted_cleanly: bool,
+    /// Case 5: The first click, and nothing before it, requests the missing script.
+    pub audio_404_requested_by_click: bool,
+    /// Case 5: Sound notice on screen after that click.
+    pub audio_404_notice: Option<String>,
+    /// Case 5: With the notice up, a click on HEROES still changes the menu page.
+    pub audio_404_menu_still_navigates: bool,
+    /// Case 5: Uncaught page errors.
+    pub audio_404_page_errors: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -1865,6 +1853,7 @@ struct EndUserServerState {
     mode: EndUserFaultMode,
     menu_503_hits: AtomicU64,
     worker_404_hits: AtomicU64,
+    audio_404_hits: AtomicU64,
     events: Mutex<Vec<(bool, String)>>,
     cv: Condvar,
 }
@@ -1976,7 +1965,10 @@ fn handle_end_user_conn(
                     head_only,
                     keep_alive,
                 )?;
-            } else if matches!(state.mode, EndUserFaultMode::IndexHtmlCanvas) {
+            } else if matches!(
+                state.mode,
+                EndUserFaultMode::IndexHtmlCanvas | EndUserFaultMode::AudioDeviceJs404
+            ) {
                 let with_spy =
                     INDEX_HTML.replace("<head>", &format!("<head>\n{E2E_CANVAS_READBACK_SCRIPT}"));
                 let observed = with_spy.replace("</body>", E2E_NOTICE_OBSERVER_SCRIPT);
@@ -2015,6 +2007,7 @@ fn handle_end_user_conn(
             )?;
         } else if path == "/audio/device.js" {
             if matches!(state.mode, EndUserFaultMode::AudioDeviceJs404) {
+                state.audio_404_hits.fetch_add(1, Ordering::Relaxed);
                 send_simple(
                     &mut stream,
                     404,
@@ -2191,6 +2184,7 @@ impl EndUserServer {
             mode,
             menu_503_hits: AtomicU64::new(0),
             worker_404_hits: AtomicU64::new(0),
+            audio_404_hits: AtomicU64::new(0),
             events: Mutex::new(Vec::new()),
             cv: Condvar::new(),
         });
@@ -2471,18 +2465,9 @@ where
             });
             let h_audio_404 = scope.spawn(|| {
                 let _slot = gate();
-                // Case 5: Missing `/audio/device.js` (HTTP 404) stays non-fatal (lazy-loaded on
-                // user gesture) and Main Menu still boots cleanly and hides `#notice`.
-                run_one_end_user_case(
-                    &ctx,
-                    EndUserFaultMode::AudioDeviceJs404,
-                    "?pack=/pack",
-                    Duration::from_secs(30),
-                    |evs, _, _| {
-                        let shown = evs.iter().position(|(vis, _)| *vis);
-                        shown.is_some_and(|idx| evs[idx + 1..].iter().any(|(vis, _)| !*vis))
-                    },
-                )
+                // Case 5: Missing `/audio/device.js` (HTTP 404) only costs the sound: Main Menu
+                // boots, a click reports the loss on screen, and the menu keeps working.
+                run_missing_audio_case(&ctx)
             });
             Ok::<_, CaptureError>((
                 join_case(h_404, "404")?,
@@ -2547,7 +2532,99 @@ where
         broken_worker_hits_stable_after_pause,
         cross_origin_notice,
         audio_device_404_booted_cleanly,
+        audio_404_requested_by_click: case_audio_404.requested_by_click,
+        audio_404_notice: case_audio_404.notice,
+        audio_404_menu_still_navigates: case_audio_404.menu_still_navigates,
+        audio_404_page_errors: case_audio_404.page_errors,
     })
+}
+
+struct MissingAudioCase {
+    events: Vec<(bool, String)>,
+    requested_by_click: bool,
+    notice: Option<String>,
+    menu_still_navigates: bool,
+    page_errors: Vec<String>,
+}
+
+/// Boot the real `index.html` without `/audio/device.js`, then play on with trusted clicks.
+fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, CaptureError> {
+    let server = EndUserServer::spawn(
+        ctx.pack_dir,
+        ctx.pkg_dir,
+        ctx.menu_blob_rel,
+        ctx.replay_bytes,
+        EndUserFaultMode::AudioDeviceJs404,
+    )?;
+    let profile = TempProfile::create("audio-404")?;
+    let page = format!("127.0.0.1:{}/index.html", server.port);
+    let mut child = ChildGuard::spawn_with_args(
+        ctx.chromium,
+        profile.path(),
+        &format!("http://{page}?pack=/pack"),
+        &[
+            "--mute-audio",
+            "--remote-debugging-port=0",
+            "--remote-allow-origins=*",
+            "--window-size=1280,720",
+        ],
+    )?;
+    let requests = || server.state.audio_404_hits.load(Ordering::Relaxed);
+
+    let outcome = (|| -> Result<MissingAudioCase, CaptureError> {
+        let mut cdp = CdpClient::connect_page(profile.path(), &page)?;
+        cdp_wait_for(
+            &mut cdp,
+            "document.body.dataset.screenReady === '1' \
+             && !document.getElementById('notice').classList.contains('visible') || null",
+            Duration::from_secs(45),
+        )?
+        .ok_or_else(|| CaptureError::Web("Main Menu did not open without audio".into()))?;
+        let home = cdp_capture_world_grid(&mut cdp)?;
+        let requests_before_click = requests();
+
+        // The menu lays out in a 1080-high design box. HOME is the open page, so clicking it only
+        // serves as the gesture that unlocks sound.
+        let height = cdp
+            .eval_json("document.querySelector('canvas').getBoundingClientRect().height")?
+            .as_f64()
+            .ok_or_else(|| CaptureError::Web("canvas has no height".into()))?;
+        let click = |cdp: &mut CdpClient, x: f64, y: f64| -> Result<(), CaptureError> {
+            let [x, y] = [x, y].map(|v| v * height / 1080.0);
+            cdp.dispatch_mouse("mousePressed", x, y, "left", 1, 1)?;
+            cdp.dispatch_mouse("mouseReleased", x, y, "left", 0, 1)
+        };
+        click(&mut cdp, 288.0, 37.0)?;
+        let notice = cdp_wait_for(
+            &mut cdp,
+            "(() => { const t = document.getElementById('toast'); const s = getComputedStyle(t); \
+             return s.display !== 'none' && s.visibility === 'visible' && s.opacity > 0.5 \
+             ? t.textContent : null; })()",
+            Duration::from_secs(9),
+        )?
+        .and_then(|text| text.as_str().map(str::to_owned));
+        let requested_by_click = requests_before_click == 0 && requests() > 0;
+
+        click(&mut cdp, 470.0, 30.0)?;
+        let (_, heroes_diff) = cdp_poll_world_diff_above(&mut cdp, &home, 10.0, 120)?;
+        let page_errors = cdp.eval_json("window.__gemdotaCanvasSpy.pageErrors")?;
+        let events = server
+            .state
+            .events
+            .lock()
+            .map_err(|_| CaptureError::Web("audio 404 event mutex poisoned".into()))?
+            .clone();
+        Ok(MissingAudioCase {
+            events,
+            requested_by_click,
+            notice,
+            menu_still_navigates: heroes_diff >= 10.0,
+            page_errors: serde_json::from_value(page_errors)?,
+        })
+    })();
+
+    let stderr = child.stop_and_read_stderr();
+    outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
 }
 
 /// Run real headless Chromium WebGPU multi-transition residency lifecycle E2E check:
@@ -2609,6 +2686,23 @@ pub fn run_end_user_web_late_spawn_check(
     })?;
     serde_json::from_str::<EndUserWebLateSpawnReport>(raw_json)
         .map_err(|e| CaptureError::Web(format!("parse late-spawn report ({raw_json}): {e}")))
+}
+
+/// Poll `expr` until it is neither `null` nor `undefined`, for at most `limit`.
+fn cdp_wait_for(
+    cdp: &mut CdpClient,
+    expr: &str,
+    limit: Duration,
+) -> Result<Option<serde_json::Value>, CaptureError> {
+    const PAUSE: Duration = Duration::from_millis(50);
+    for _ in 0..limit.as_millis() / PAUSE.as_millis() {
+        let value = cdp.eval_json(expr)?;
+        if !value.is_null() {
+            return Ok(Some(value));
+        }
+        thread::sleep(PAUSE);
+    }
+    Ok(None)
 }
 
 /// Wait until the page `#pump` counter advances by at least `min_delta` ticks, bounded by

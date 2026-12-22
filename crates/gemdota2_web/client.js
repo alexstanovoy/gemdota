@@ -569,6 +569,7 @@ export function bindWebClient({
     canvas,
     socket = null,
     packLoader = null,
+    onAudioUnavailable = () => {},
 }) {
     const controller = new AbortController();
     const { signal } = controller;
@@ -582,12 +583,19 @@ export function bindWebClient({
         return toMicros(lastMs);
     };
 
-    // Lazy-load `./audio/device.js` on the first user gesture so missing/blocked audio scripts
-    // degrade non-fatally ("audio unavailable") and never prevent Main Menu boot.
+    // Lazy-load `./audio/device.js` on the first user gesture, so that missing or blocked audio
+    // scripts never prevent Main Menu boot. The game goes on without sound and says so once.
     let audioTarget = null;
     let audio = null;
     let audioInitPromise = null;
     let audioUnavailable = false;
+    let audioFailureReported = false;
+    const reportAudioFailure = error => {
+        console.warn("Web audio unavailable:", error);
+        if (audioFailureReported) return;
+        audioFailureReported = true;
+        onAudioUnavailable();
+    };
     const ensureAudioFromGesture = event => {
         if (
             closed
@@ -627,15 +635,13 @@ export function bindWebClient({
                     };
                 });
                 audio = audioDevice(audioTarget, status => {
-                    if (status.type === "failure") {
-                        console.warn("Web audio output error:", status.error);
-                    }
+                    if (status.type === "failure") reportAudioFailure(status.error);
                 });
                 audio.enable();
             })
             .catch(err => {
                 audioUnavailable = true;
-                console.warn("Web audio unavailable:", err);
+                reportAudioFailure(err);
             })
             .finally(() => {
                 audioInitPromise = null;

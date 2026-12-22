@@ -27,12 +27,10 @@ export function audioDevice(worker, status = () => {}) {
         flush();
         status({type: "failure", error: String(error), generation});
     }
-    let starved = 0;
     function receive({data}) {
         if (data.generation !== generation) return;
         if (data.type === "failure") { failed(data.error); return; }
         if (data.type === "metrics") {
-            if (typeof data.starved === "number") starved = data.starved;
             const stamp = context.getOutputTimestamp?.();
             if (stamp) {
                 data.outputTime = stamp.contextTime;
@@ -89,7 +87,6 @@ export function audioDevice(worker, status = () => {}) {
     return {
         enable: () => void enable(),
         reanchor,
-        underruns: () => starved,
         metrics: () => node?.port.postMessage({type: "metrics"}),
         async close() {
             if (closed) return;
