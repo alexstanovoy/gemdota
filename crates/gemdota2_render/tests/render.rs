@@ -52,6 +52,9 @@ pub use stock_support::install as install_support;
 
 #[path = "cases/bracket.rs"]
 mod bracket;
+#[cfg(all(feature = "snapshot", not(target_arch = "wasm32")))]
+#[path = "cases/face.rs"]
+mod face;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "cases/install.rs"]
 mod install;

@@ -84,6 +84,7 @@ fn mesh(model: &heatel::Model) -> (Vec<Vertex>, Vec<u32>) {
                     blend: [1., 0., 0., 0.],
                     softness: [0.5; 4],
                     paint: [1.; 4],
+                    face: 0,
                 });
             }
             for part in mesh.primitives.iter().filter(|p| p.vertices == index) {

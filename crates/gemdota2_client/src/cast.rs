@@ -1232,6 +1232,7 @@ fn push_staged_actor_draws(
         instance,
         bone_count: base_bones,
         anim_digest: base_digest,
+        face: Vec::new(),
     });
     for (idx, wearable) in rig.wearables.iter().enumerate() {
         let w_count = per_model_counts
@@ -1263,6 +1264,7 @@ fn push_staged_actor_draws(
             instance,
             bone_count: w_bones,
             anim_digest: w_digest,
+            face: Vec::new(),
         });
     }
     true

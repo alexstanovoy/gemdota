@@ -6,7 +6,7 @@ fn device_and_queue() -> (crate::GpuPermit, wgpu::Device, wgpu::Queue) {
     crate::shared_device()
 }
 
-const UNIT: i32 = 65536;
+pub(crate) const UNIT: i32 = 65536;
 const IDENTITY: [[f32; 4]; 4] = [
     [1., 0., 0., 0.],
     [0., 1., 0., 0.],
@@ -14,7 +14,7 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0., 0., 0., 1.],
 ];
 
-fn camera() -> View {
+pub(crate) fn camera() -> View {
     View {
         environment: None,
         view_projection: IDENTITY,
@@ -59,6 +59,7 @@ fn vertex([x, y]: [i32; 2]) -> Vertex {
         blend: [1., 0., 0., 0.],
         softness: [0.5; 4],
         paint: [1.; 4],
+        face: 0,
     }
 }
 
@@ -3687,6 +3688,7 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
         blend: [1., 0., 0., 0.],
         softness: [0.5; 4],
         paint: [1.; 4],
+        face: 0,
     };
     let vertices = [
         floor_v(-4, -4),
@@ -4150,6 +4152,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
         blend: [1., 0., 0., 0.],
         softness: [0.5; 4],
         paint: [1.; 4],
+        face: 0,
     };
     let vertices = [v(-1, -1), v(1, -1), v(1, 1), v(-1, 1)];
     let part = Part {
@@ -4303,6 +4306,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
         blend: [1., 0., 0., 0.],
         softness: [0.5; 4],
         paint: [1.; 4],
+        face: 0,
     };
     let vertices = [v(-1, -1), v(1, -1), v(1, 1), v(-1, 1)];
     let part = Part {
@@ -4460,6 +4464,7 @@ fn flat_quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [Vertex; 4] {
         blend: [1.0, 0.0, 0.0, 0.0],
         softness: [0.5; 4],
         paint: [1.0; 4],
+        face: 0,
     };
     [mk(x0, y0), mk(x1, y0), mk(x1, y1), mk(x0, y1)]
 }
@@ -4569,6 +4574,7 @@ fn uv_vertex(x: i32, y: i32, uv: [f32; 2]) -> Vertex {
         blend: [0.0, 0.0, 0.0, 0.0],
         softness: [0.5; 4],
         paint: [1.0; 4],
+        face: 0,
     }
 }
 
@@ -5232,6 +5238,7 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
             blend: [1.0, 0.0, 0.0, 0.0],
             softness: [0.5; 4],
             paint: [1.0; 4],
+            face: 0,
         }
     };
     let canopy_verts = [

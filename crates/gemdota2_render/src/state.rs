@@ -1,5 +1,8 @@
 use crate::{
-    Bone, Delta, Epoch, Error, Instance, InstanceId, cull::with_w, geometry::Pool, gpu::*,
+    Bone, Delta, Epoch, Error, FaceOffset, Instance, InstanceId,
+    cull::with_w,
+    geometry::{FACE_REACH, Pool},
+    gpu::*,
     texture::Patch,
 };
 
@@ -23,6 +26,8 @@ pub(crate) struct State {
     is_static: Vec<bool>,
     dirty_slots: Vec<bool>,
     dirty_palettes: Vec<bool>,
+    /// Palette rows of the faces that moved since the last flush.
+    moved_faces: Vec<std::ops::Range<usize>>,
     pub dirty: bool,
     pub fog: wgpu::Texture,
     pub underlay: Option<crate::overlay::Paint>,
@@ -53,6 +58,7 @@ impl State {
             is_static: vec![false; size],
             dirty_slots: vec![false; size],
             dirty_palettes: vec![false; size],
+            moved_faces: Vec::new(),
             dirty: false,
             fog,
             underlay: None,
@@ -72,7 +78,7 @@ impl State {
             self.dirty_slots.resize(new_slots, false);
             self.dirty_palettes.resize(new_slots, false);
         }
-        let new_bones = (pool.palette + pool.bones * pool.count) as usize;
+        let new_bones = (pool.palette + pool.rows() * pool.count) as usize;
         if new_bones > self.bones.len() {
             self.bones.resize(new_bones, GpuBone::default());
         }
@@ -175,7 +181,7 @@ impl State {
         if !life.live || life.generation != Some(id.generation) {
             return Err(Error::Instance(id));
         }
-        Ok((pool.palette + id.slot * pool.bones, pool.bones))
+        Ok((pool.palette + id.slot * pool.rows(), pool.bones))
     }
 
     #[cfg(feature = "snapshot")]
@@ -211,6 +217,7 @@ impl State {
         }
         self.bones.fill(GpuBone::default());
         self.dirty_palettes.fill(true);
+        self.moved_faces.clear();
         self.dirty = true;
         let w = self.fog.width();
         let h = self.fog.height();
@@ -251,6 +258,7 @@ impl State {
         self.bones.fill(GpuBone::default());
         self.dirty_slots.fill(false);
         self.dirty_palettes.fill(false);
+        self.moved_faces.clear();
         self.dirty = false;
         self.queued_bytes = 0;
         rd.zero_r8_texture(&self.fog);
@@ -449,6 +457,8 @@ impl State {
             Delta::Spawn(id, instance, palette) => {
                 self.set_slot(id, instance);
                 self.set_palette(id, palette);
+                // The slot may have belonged to someone who was speaking.
+                self.move_face(id, &[]);
             }
             Delta::Style(id, s) => {
                 let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
@@ -498,7 +508,7 @@ impl State {
         let index = (pool.first + id.slot) as usize;
         let slot = record_instance(
             instance,
-            pool.palette + pool.bones * id.slot,
+            pool.palette + pool.rows() * id.slot,
             self.slots[index],
         );
         if self.slots[index] != slot {
@@ -510,7 +520,7 @@ impl State {
 
     fn set_palette(&mut self, id: InstanceId, palette: &[Bone]) {
         let pool = self.pools[id.model.get() as usize];
-        let start = (pool.palette + pool.bones * id.slot) as usize;
+        let start = (pool.palette + pool.rows() * id.slot) as usize;
         let mut changed = false;
         for (row, &Bone([x, y, z])) in self.bones[start..].iter_mut().zip(palette) {
             let new = GpuBone { x, y, z };
@@ -560,11 +570,63 @@ impl State {
                 &self.bones,
                 &mut self.dirty_palettes[range],
                 pool.palette as usize,
-                pool.bones as usize,
+                pool.rows() as usize,
             );
+        }
+        for rows in self.moved_faces.drain(..) {
+            let offset = (rows.start * size_of::<GpuBone>()) as u64;
+            let moved = bytemuck::cast_slice(&self.bones[rows]);
+            queue.write_buffer(bones, offset, moved);
+            bytes += moved.len() as u64;
         }
         bytes
     }
+
+    /// Give the face of a live instance these offsets, by the numbers its vertices carry. What
+    /// the slice leaves out returns to rest.
+    pub fn set_face(&mut self, id: InstanceId, face: &[FaceOffset]) -> Result<(), Error> {
+        self.palette_range(id)?;
+        let pool = self.pools[id.model.get() as usize];
+        let far = |offset: &FaceOffset| {
+            offset
+                .position
+                .iter()
+                .any(|v| v.unsigned_abs() > FACE_REACH)
+        };
+        if face.len() > pool.faces as usize * 2 || face.iter().any(far) {
+            return Err(Error::Invalid("face offsets"));
+        }
+        self.move_face(id, face);
+        Ok(())
+    }
+
+    fn move_face(&mut self, id: InstanceId, face: &[FaceOffset]) {
+        let pool = self.pools[id.model.get() as usize];
+        let start = (pool.palette + pool.rows() * id.slot + pool.bones) as usize;
+        let rows = start..start + pool.faces as usize;
+        let mut changed = false;
+        let mut offsets = face.iter().map(half_row);
+        for row in &mut self.bones[rows.clone()] {
+            let [a, b] = [(); 2].map(|()| offsets.next().unwrap_or_default());
+            let new = GpuBone {
+                x: [a[0], a[1], a[2], a[3]],
+                y: [a[4], a[5], b[0], b[1]],
+                z: [b[2], b[3], b[4], b[5]],
+            };
+            changed |= *row != new;
+            *row = new;
+        }
+        if changed {
+            self.moved_faces.push(rows);
+            self.dirty = true;
+        }
+    }
+}
+
+fn half_row(offset: &FaceOffset) -> [i32; 6] {
+    let [x, y, z] = offset.position;
+    let [nx, ny, nz] = offset.normal;
+    [x, y, z, nx, ny, nz]
 }
 
 fn validate_paint_delta(

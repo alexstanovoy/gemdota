@@ -12,6 +12,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let v = vertices[request.y + id.x];
     if id.x == 0u { points[0] = vec4i(origin(slot, frame.fraction), facing(slot, frame.fraction)); }
     var p = v.position.xyz;
+    if v.position.w != 0 {
+        p += face_offset(v.position.w, slot.palette).position;
+    }
     if any(v.weights != vec4u(0)) {
         p = deform(p, v.joints, v.weights, slot.palette, true).exact;
     }

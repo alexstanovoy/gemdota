@@ -185,6 +185,7 @@ fn setup(device: &wgpu::Device, queue: &wgpu::Queue, config: Config) -> Result<R
         blend: [1., 0., 0., 0.],
         softness: [0.5; 4],
         paint: [1.; 4],
+        face: 0,
     });
     let page = Page {
         size: [1, 1],

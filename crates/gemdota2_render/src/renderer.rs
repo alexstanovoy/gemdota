@@ -1,8 +1,9 @@
 use crate::{
-    Batch, Batching, Config, CubePageId, Epoch, Error, FrameStats, MAX_VISIBLE_POINT_LIGHTS,
-    Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page, PageId, PointLightDraw,
-    ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
+    Batch, Batching, Config, CubePageId, Epoch, Error, FaceOffset, FrameStats, InstanceId,
+    MAX_VISIBLE_POINT_LIGHTS, Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page,
+    PageId, PointLightDraw, ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
     device::{Limits, RenderDevice},
+    geometry::face_rows,
     gpu::*,
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
@@ -823,11 +824,12 @@ impl Renderer {
             let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
             acc.saturating_add(v).saturating_add(i)
         });
+        let rows = u64::from(model.bones) + u64::from(face_rows(model.faces()));
         let table_bytes = u64::from(model.capacity)
             .saturating_mul(size_of::<GpuSlot>() as u64)
             .saturating_add(
                 u64::from(model.capacity)
-                    .saturating_mul(u64::from(model.bones))
+                    .saturating_mul(rows)
                     .saturating_mul(size_of::<GpuBone>() as u64),
             );
         let added_bytes = geom_bytes.saturating_add(table_bytes);
@@ -1027,22 +1029,33 @@ impl Renderer {
         self.resident.draws_dirty
     }
 
-    /// Sync `self.buffers.slots` on GPU with any newly admitted CPU static slots without
-    /// flushing incomplete geometry arenas or rebuilding draw buckets (keeps `snapshot()`
-    /// instance-table readback 100% coherent during held-Dashboard transition wait frames).
+    /// Sync `self.buffers.slots` on GPU with any newly admitted CPU static slots, and make room
+    /// for the palettes of newly admitted models, without flushing incomplete geometry arenas or
+    /// rebuilding draw buckets (keeps `snapshot()` readback of both tables 100% coherent during
+    /// held-Dashboard transition wait frames).
     pub fn sync_slots(&mut self) -> Result<(), Error> {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let slots_grew =
             self.buffers
                 .grow_slots(&self.device, self.resident.slots_count, &limits)?;
-        if slots_grew {
-            if !self.state.slots.is_empty() {
-                self.queue.write_buffer(
-                    &self.buffers.slots,
-                    0,
-                    bytemuck::cast_slice(&self.state.slots),
-                );
-            }
+        let bones_grew =
+            self.buffers
+                .grow_bones(&self.device, self.resident.bones_count, &limits)?;
+        if slots_grew && !self.state.slots.is_empty() {
+            self.queue.write_buffer(
+                &self.buffers.slots,
+                0,
+                bytemuck::cast_slice(&self.state.slots),
+            );
+        }
+        if bones_grew && !self.state.bones.is_empty() {
+            self.queue.write_buffer(
+                &self.buffers.bones,
+                0,
+                bytemuck::cast_slice(&self.state.bones),
+            );
+        }
+        if slots_grew || bones_grew {
             self.surface.rebind_scene(
                 &self.device,
                 crate::pipeline::SceneBuffers {
@@ -1063,6 +1076,11 @@ impl Renderer {
                     &self.surface,
                 );
             }
+        }
+        if bones_grew && let Some(animation) = &mut self.animation {
+            animation.rebind_bones(&self.device, &self.render_device, &self.buffers.bones);
+        }
+        if slots_grew {
             self.visibility = Visibility::new(
                 &self.render_device,
                 self.config.batching,
@@ -1784,6 +1802,11 @@ impl Renderer {
             self.clear_animation();
         }
         Ok(())
+    }
+
+    /// Move the face of a live instance until the next call for it. See [`FaceOffset`].
+    pub fn set_face(&mut self, id: InstanceId, face: &[FaceOffset]) -> Result<(), Error> {
+        self.state.set_face(id, face)
     }
 
     /// Recreate only viewport-dependent `ViewState` render targets and bind groups while

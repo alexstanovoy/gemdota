@@ -2,8 +2,8 @@
 //! (`blake3` over canonical little-endian serialization, rejecting NaN and
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
-    Blend, ClipRegion, DrawError, Environment, GameTime, Gradient, Instance, OverlayPageId,
-    ParticleRow, PointLightDraw, Quad, SpriteOrientation, View,
+    Blend, ClipRegion, DrawError, Environment, FaceOffset, GameTime, Gradient, Instance,
+    OverlayPageId, ParticleRow, PointLightDraw, Quad, SpriteOrientation, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture, World};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -91,6 +91,8 @@ pub struct ActorDraw {
     pub bone_count: u16,
     /// Canonical BLAKE3 digest of this actor's deterministic GPU animation program state.
     pub anim_digest: ResidencyKey,
+    /// Where speech holds the vertices of its face. Empty at rest.
+    pub face: Vec<FaceOffset>,
 }
 
 /// One GPU-independent particle sprite draw span keyed by pack texture `Link<Texture>`.
@@ -490,7 +492,21 @@ impl CanonicalHasher {
         self.f32_slice("actor.instance.tint", &actor.instance.tint)?;
         self.u16(actor.bone_count);
         self.residency_key(actor.anim_digest);
+        self.face(&actor.face);
         Ok(())
+    }
+
+    /// A face at rest adds nothing.
+    fn face(&mut self, face: &[FaceOffset]) {
+        if face.is_empty() {
+            return;
+        }
+        self.u64(face.len() as u64);
+        for offset in face {
+            for value in offset.position.into_iter().chain(offset.normal) {
+                self.i32(value);
+            }
+        }
     }
 
     fn particle_row(&mut self, row: &ParticleRow) -> Result<(), DrawError> {
@@ -991,6 +1007,7 @@ mod tests {
                 },
                 bone_count: 1,
                 anim_digest: ResidencyKey::from_bytes(b"axe.idle"),
+                face: Vec::new(),
             }],
             fog_size: [2, 2],
             fog_visibility: vec![255, 128, 64, 0],
@@ -1038,6 +1055,10 @@ mod tests {
         let mut perturbed = base.clone();
         perturbed.view.exposure = 1.0001;
         assert_ne!(perturbed.digest().unwrap(), d1);
+
+        let mut speaking = base.clone();
+        speaking.actors[0].face = vec![FaceOffset::default()];
+        assert_ne!(speaking.digest().unwrap(), d1);
 
         let mut fog_changed = base.clone();
         fog_changed.fog_visibility[3] = 1;

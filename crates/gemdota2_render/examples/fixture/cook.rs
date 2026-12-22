@@ -284,6 +284,7 @@ fn append(
                     blend: weights.map_or([0.; 4], |a| a[index]),
                     softness: softness.map_or([0.5; 4], |a| a[index]),
                     paint: color,
+                    face: 0,
                 });
             }
             shape.indices.push(remap[index]);

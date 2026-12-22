@@ -112,6 +112,29 @@ bundle_wire!(Mesh {
     face
 });
 
+impl Mesh {
+    /// Every vertex the face of this mesh can move, in order. They are numbered across its
+    /// joined vertex buffers.
+    #[must_use]
+    pub fn face_vertices(&self) -> Vec<u32> {
+        let targets = self.face.iter().flat_map(|face| &face.targets);
+        let mut moved: Vec<u32> = targets
+            .flat_map(|target| &target.deltas)
+            .map(|delta| delta.vertex)
+            .collect();
+        moved.sort_unstable();
+        moved.dedup();
+        moved
+    }
+
+    /// The number the first vertex of a primitive's buffer has across the joined buffers.
+    #[must_use]
+    pub fn first_vertex(&self, primitive: &Primitive) -> u32 {
+        let before = self.buffers.iter().take(usize::from(primitive.vertices));
+        before.map(|buffer| buffer.positions.len() as u32).sum()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Hitbox {
     pub set: String,
@@ -276,6 +299,22 @@ impl Model {
         self.meshes.iter().filter(move |mesh| {
             mesh.lod_mask & (1u64 << level.0) != 0
                 && (mesh.group_mask == 0 || mesh.group_mask & mask != 0)
+        })
+    }
+    /// The meshes a level shows, each with the vertices its face can move and the number the first
+    /// of them has among those of the whole level. Whoever moves a face and whoever draws it
+    /// number its vertices alike by this.
+    pub fn visible_faces(
+        &self,
+        level: Lod,
+        mask: u64,
+    ) -> impl Iterator<Item = (&Mesh, Vec<u32>, u32)> {
+        let mut next = 0;
+        self.visible(level, mask).map(move |mesh| {
+            let moved = mesh.face_vertices();
+            let first = next;
+            next += moved.len() as u32;
+            (mesh, moved, first)
         })
     }
     pub fn triangles(&self, level: Lod, mask: u64) -> usize {

@@ -695,6 +695,18 @@ pub struct Vertex {
     pub blend: [f32; 4],
     pub softness: [f32; 4],
     pub paint: [f32; 4],
+    /// One more than the number of this vertex in the [`FaceOffset`]s of its instance. Zero for
+    /// a vertex no face moves.
+    #[cfg_attr(feature = "fixture", serde(default))]
+    pub face: u32,
+}
+
+/// How far an expression moves one vertex of a face from rest, before its bones do. Model space,
+/// both in Q16.16.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaceOffset {
+    pub position: [i32; 3],
+    pub normal: [i32; 3],
 }
 
 /// Indexed triangles. Parts sharing a model use the same instances and poses.
@@ -714,6 +726,15 @@ pub struct Model<'a> {
     pub capacity: u32,
     pub bones: u32,
     pub parts: &'a [Part<'a>],
+}
+
+impl Model<'_> {
+    /// How many [`FaceOffset`]s each instance has.
+    #[must_use]
+    pub fn faces(&self) -> u32 {
+        let vertices = self.parts.iter().flat_map(|part| part.vertices);
+        vertices.map(|vertex| vertex.face).max().unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

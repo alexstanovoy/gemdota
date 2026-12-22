@@ -4,6 +4,7 @@ use crate::{
     Epoch, Error, Image, MaterialId, Model, ModelId, Part, ResidencyKey, Scene, StaticWorldHandle,
     Vertex, VertexFamily,
     device::Limits,
+    geometry::face_rows,
     gpu::{GpuBone, GpuMaterial, GpuSlot, GpuVertex},
     material::{
         ResidentLookup, Surfaces, cube_texture_page, pack_cube_residency_key,
@@ -26,6 +27,7 @@ struct Indexed<'a> {
 struct Pool<'a> {
     capacity: u32,
     bones: u32,
+    faces: u32,
     parts: Vec<Indexed<'a>>,
 }
 
@@ -539,7 +541,8 @@ impl<'a> Upload<'a> {
         resident: Option<ResidentLookup<'_>>,
     ) -> Result<Pool<'a>, Error> {
         let mut parts = Vec::new();
-        for mesh in model.visible(lod, mask) {
+        let mut faces = 0;
+        for (mesh, moved, before) in model.visible_faces(lod, mask) {
             for primitive in &mesh.primitives {
                 let link = model
                     .material(primitive, skin)
@@ -557,13 +560,21 @@ impl<'a> Upload<'a> {
                         .checked_mul(size_of::<Vertex>())
                         .ok_or(Error::Limit("vertex bytes"))?,
                 )?;
-                let vertices = vertices(data)?;
+                let mut vertices = vertices(data)?;
+                if !moved.is_empty() {
+                    let first = mesh.first_vertex(primitive);
+                    for (vertex, number) in vertices.iter_mut().zip(first..) {
+                        let place = moved.binary_search(&number);
+                        vertex.face = place.map_or(0, |place| before + place as u32 + 1);
+                    }
+                }
                 parts.push(Indexed {
                     vertices: Cow::Owned(vertices),
                     indices: Cow::Borrowed(&primitive.indices),
                     material,
                 });
             }
+            faces = before + moved.len() as u32;
         }
         if parts.is_empty() {
             return Err(Error::Invalid("no visible model parts"));
@@ -571,6 +582,7 @@ impl<'a> Upload<'a> {
         Ok(Pool {
             capacity,
             bones: model.bones.len() as u32,
+            faces,
             parts,
         })
     }
@@ -672,7 +684,7 @@ impl<'a> Upload<'a> {
                     .saturating_mul(size_of::<GpuSlot>() as u64)
                     .saturating_add(
                         u64::from(pool.capacity)
-                            .saturating_mul(u64::from(pool.bones))
+                            .saturating_mul(u64::from(pool.bones + face_rows(pool.faces)))
                             .saturating_mul(size_of::<GpuBone>() as u64),
                     );
                 needed_payload = needed_payload
@@ -1203,6 +1215,7 @@ fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
             blend: blend.map_or([0.; 4], |a| a.values[i]),
             softness: softness.map_or([0.5; 4], |a| a.values[i]),
             paint: color,
+            face: 0,
         });
     }
     Ok(output)

@@ -48,12 +48,18 @@ struct Interpolants {
 fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
     let slot = slots[v.instance.x];
     let rotation = slot_rotation(slot, frame.fraction);
-    let position = vec3f(v.position.xyz) / 65536.0;
-    var local = position;
+    var rest = v.position.xyz;
     var normal = v.normal.xyz;
     var tangent = v.tangent.xyz;
+    if v.position.w != 0 {
+        let face = face_offset(v.position.w, slot.palette);
+        rest += face.position;
+        normal += face.normal;
+    }
+    let position = vec3f(rest) / 65536.0;
+    var local = position;
     if any(v.weights != vec4u(0u)) {
-        let pose = deform(v.position.xyz, v.joints, v.weights, slot.palette, fixed_skin);
+        let pose = deform(rest, v.joints, v.weights, slot.palette, fixed_skin);
         local = select(vec4f(position, 1.0) * pose.matrix, vec3f(pose.exact) / 65536.0, fixed_skin);
         normal = vec4f(normal, 0.0) * pose.matrix;
         tangent = vec4f(tangent, 0.0) * pose.matrix;

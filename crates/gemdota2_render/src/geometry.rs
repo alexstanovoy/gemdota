@@ -35,12 +35,29 @@ pub(crate) struct Pool {
     pub count: u32,
     pub palette: u32,
     pub bones: u32,
+    /// Palette rows after the bones that hold the offsets of a face.
+    pub faces: u32,
     pub extent: [u32; 3],
     #[cfg(feature = "snapshot")]
     pub vertex_chunk: u16,
     #[cfg(feature = "snapshot")]
     pub vertices: [u32; 2],
 }
+
+impl Pool {
+    /// Palette rows of one instance.
+    pub fn rows(&self) -> u32 {
+        self.bones + self.faces
+    }
+}
+
+/// Palette rows that hold the offsets of `vertices` vertices, two to a row.
+pub(crate) fn face_rows(vertices: u32) -> u32 {
+    vertices.div_ceil(2)
+}
+
+/// No expression moves a vertex further than this, in Q16.16 world units.
+pub(crate) const FACE_REACH: u32 = 32 << 16;
 
 pub(crate) fn bounded<T>(size: u64, limit: u64, field: &'static str) -> Result<u32, Error> {
     if size > limit / size_of::<T>() as u64 || size > u64::from(u32::MAX) {
@@ -72,13 +89,19 @@ pub(crate) fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, 
     {
         return Err(Error::Invalid("non-finite vertex"));
     }
+    // Counted from the start of the palette, in halves of a row.
+    let face = match vertex.face {
+        0 => 0,
+        face => pool.bones * 2 + face,
+    };
     if weight != 0 {
+        let reach = if face == 0 { 0 } else { FACE_REACH };
         for (extent, position) in pool.extent.iter_mut().zip(vertex.position) {
-            *extent = (*extent).max(position.unsigned_abs());
+            *extent = (*extent).max(position.unsigned_abs().saturating_add(reach));
         }
     }
     Ok(GpuVertex {
-        position: with_w(vertex.position, 0),
+        position: with_w(vertex.position, face as i32),
         normal: with_w(vertex.normal, 0.),
         tangent: vertex.tangent,
         uv: vertex.uv,

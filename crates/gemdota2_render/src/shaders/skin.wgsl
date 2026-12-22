@@ -12,6 +12,22 @@ fn fixed_point(b: GpuBone, p: vec3i) -> vec3i {
          + vec3i(b.x.w, b.y.w, b.z.w);
 }
 
+struct Face {
+    position: vec3i,
+    normal: vec3f,
+}
+
+// How far an expression moves a vertex from rest. The offsets of an instance follow the bones of
+// its palette, two to a row. `at` is one more than the number of the half row.
+fn face_offset(at: i32, palette: u32) -> Face {
+    let half = u32(at - 1);
+    let row = bones[palette + half / 2u];
+    if (half & 1u) == 0u {
+        return Face(row.x.xyz, vec3f(vec3i(row.x.w, row.y.xy)) / 65536.0);
+    }
+    return Face(vec3i(row.y.zw, row.z.x), vec3f(row.z.yzw) / 65536.0);
+}
+
 struct Skin {
     matrix: mat3x4f,
     exact: vec3i,

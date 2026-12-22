@@ -13,8 +13,8 @@ use crate::{
     ModelId, Page, PageId, ResidencyKey, Surface, VertexFamily,
     device::{Limits, RenderDevice},
     geometry::{
-        MAX_DRAWS, PageMeta, Pool, Stage, bounded, pack_material_meta, pack_static_vertex,
-        pack_terrain_vertex, pack_vertex,
+        MAX_DRAWS, PageMeta, Pool, Stage, bounded, face_rows, pack_material_meta,
+        pack_static_vertex, pack_terrain_vertex, pack_vertex,
     },
     gpu::*,
     pipeline::{AtmospherePass, BloomPass, Composite, SkyPass, SurfacePass, Targets},
@@ -981,8 +981,14 @@ impl Resident {
             storage,
             "instance table",
         )?;
+        let faces = model.faces();
+        if faces > 1 << 16 {
+            return Err(Error::Limit("face vertices"));
+        }
+        let faces = face_rows(faces);
+        let rows = u64::from(model.bones) + u64::from(faces);
         let next_bones = bounded::<GpuBone>(
-            u64::from(self.bones_count) + u64::from(model.bones) * u64::from(model.capacity),
+            u64::from(self.bones_count) + rows * u64::from(model.capacity),
             storage,
             "bone table",
         )?;
@@ -1037,6 +1043,7 @@ impl Resident {
             count: model.capacity,
             palette: self.bones_count,
             bones: model.bones,
+            faces,
             extent: [0; 3],
             #[cfg(feature = "snapshot")]
             vertex_chunk: 0,

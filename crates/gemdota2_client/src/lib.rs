@@ -5878,6 +5878,7 @@ fn stage_isolated_portrait_actors(
         instance,
         bone_count,
         anim_digest: base_digest,
+        face: Vec::new(),
     });
     let mut merge_iter = wearable_merges.into_iter();
     for equip in &appearance.equipment {
@@ -5904,6 +5905,7 @@ fn stage_isolated_portrait_actors(
                 instance,
                 bone_count: w_bones,
                 anim_digest: w_digest,
+                face: Vec::new(),
             });
         }
     }
@@ -5952,6 +5954,7 @@ fn append_portrait_background_model(
         },
         bone_count,
         anim_digest: ResidencyKey::from_link(model_link),
+        face: Vec::new(),
     });
 }
 
