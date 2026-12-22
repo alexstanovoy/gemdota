@@ -8,7 +8,7 @@ use crate::{
     PageFormat, PresentError, Presenter,
 };
 use dotaoss_proto::{
-    Audience, Body, CaptainsModePhase, CaptainsModeState, Heard, Line, LobbySlot, PickPhase,
+    Audience, Body, CaptainsModePhase, CaptainsModeState, Fixed, Heard, Line, LobbySlot, PickPhase,
     PlayerId, Role, SeatKey, ServerMsg, SlotId, Speaker, Team, TickMode, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{Link, Model, Texture, World};
@@ -673,6 +673,11 @@ pub struct UnitSnapshot {
     pub buffs: Vec<BuffSnapshot>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawn: bool,
+    /// The height it stands at, in Q16.16 world units.
+    pub ground_q16: i32,
+    /// The sequence its body plays, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<String>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -2020,10 +2025,14 @@ async fn execute_capture_from_prepared(
     let world = match presenter.world_view(at) {
         Some(view) => snapshot_world(
             &view,
-            |key| {
-                presenter
-                    .drawn_instance_slot(key)
-                    .is_some_and(|slot| drawn_visible_slots.contains(&slot))
+            |unit| {
+                let sample = match_snap.frame.as_ref()?.unit(unit.id)?;
+                let slot = presenter.drawn_instance_slot(sample.key());
+                Some(Standing {
+                    drawn: slot.is_some_and(|slot| drawn_visible_slots.contains(&slot)),
+                    ground: sample.ground(terrain),
+                    sequence: presenter.client().cast().sequence(unit.id),
+                })
             },
             auto_attack_projectile_sources,
             active_corpses,
@@ -2287,9 +2296,17 @@ fn hash_depth(depth: &[u32]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-fn snapshot_world(
+/// How a unit is drawn on the captured frame.
+#[derive(Clone, Copy, Default)]
+struct Standing<'a> {
+    drawn: bool,
+    ground: Fixed,
+    sequence: Option<&'a str>,
+}
+
+fn snapshot_world<'a>(
     view: &WorldView,
-    is_drawn: impl Fn(gemdota2_engine::api::InstanceKey) -> bool,
+    standing: impl Fn(&UnitView) -> Option<Standing<'a>>,
     auto_attack_projectile_sources: Vec<String>,
     active_corpses: usize,
     corpse_ground_q16: Vec<[i32; 3]>,
@@ -2358,6 +2375,11 @@ fn snapshot_world(
                     ticks_left: e.ticks_left.map(dotaoss_proto::Ticks::count),
                 })
                 .collect();
+            let Standing {
+                drawn,
+                ground,
+                sequence,
+            } = standing(u).unwrap_or_default();
             UnitSnapshot {
                 id: u.id.index(),
                 generation: u.id.generation(),
@@ -2374,10 +2396,9 @@ fn snapshot_world(
                 abilities,
                 items,
                 buffs,
-                drawn: is_drawn(gemdota2_engine::api::InstanceKey {
-                    slot: u.id.index(),
-                    generation: u.id.generation(),
-                }),
+                drawn,
+                ground_q16: ground.raw,
+                sequence: sequence.map(str::to_owned),
             }
         })
         .collect();

@@ -2,7 +2,7 @@
 //! drawn from stock build 7029 assets on native Vulkan and in headless Chromium WebGPU.
 use super::deterministic_capture::{capture_out_dir, native_harness};
 use dotaoss_proto::Team;
-use gemdota2_cooker::{HeroSelection, inspect_replay, options_from_replay};
+use gemdota2_cooker::{HeroSelection, ReplaySummary, inspect_replay, options_from_replay};
 use gemdota2_testkit::{
     Expected,
     capture::{
@@ -12,7 +12,7 @@ use gemdota2_testkit::{
             ATTACK_STAGES, AttackMoment, AttackStage, Fighter, Interruption, MEASURED_STAGES,
             staged_heroes,
         },
-        compare_captures, save_comparison_artifacts,
+        buildings, compare_captures, save_comparison_artifacts,
     },
     expect,
 };
@@ -25,22 +25,29 @@ fn stages() -> impl Iterator<Item = &'static AttackStage> {
     ATTACK_STAGES.iter().chain(&MEASURED_STAGES)
 }
 
-/// One pack for every stage: the staged heroes, and the towers and creeps they fight.
+/// One pack for every stage, those of buildings as well, since each pack of a map stays in memory
+/// until all tests are done: the staged heroes, and all that is in sight on the stages.
 pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
-        let replay =
-            env::temp_dir().join(format!("gemdota2_attack_pack_{}.drp", std::process::id()));
         // Every tower is in sight on each stage, creeps only where they are fought.
-        fs::write(&replay, stage("on_creep").recording().replay).expect("write the stage replay");
-        let summary = inspect_replay(&replay).expect("inspect the stage replay");
-        super::remove_if_exists(&replay);
-        let mut options = options_from_replay(gemdota2_testkit::resolve_dota_dir(), &summary);
+        let attack = summary("attack", &stage("on_creep").recording().replay);
+        let mut options = options_from_replay(gemdota2_testkit::resolve_dota_dir(), &attack);
+        let buildings = summary("buildings", buildings::replay());
+        options.extra_templates.extend(buildings.templates);
         options.heroes = HeroSelection::List(staged_heroes());
         options.include_audio = false;
         options.tier = native.asset_tier();
         super::pack_cache::ensure_dual_pack(&options)
     })
+}
+
+fn summary(name: &str, replay: &[u8]) -> ReplaySummary {
+    let path = env::temp_dir().join(format!("gemdota2_{name}_pack_{}.drp", std::process::id()));
+    fs::write(&path, replay).expect("write the stage replay");
+    let summary = inspect_replay(&path).expect("inspect the stage replay");
+    super::remove_if_exists(&path);
+    summary
 }
 
 pub(super) fn stage(id: &str) -> &'static AttackStage {

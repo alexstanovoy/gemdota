@@ -646,22 +646,22 @@ fn watch_attack(radiant: &mut Client, dire: &mut Client, attacker: EntityId) -> 
     panic!("the staged attack never landed (windup {windup:?}, launch {launch:?})");
 }
 
-fn settle(radiant: &mut Client, dire: &mut Client) {
+pub(super) fn settle(radiant: &mut Client, dire: &mut Client) {
     for _ in 0..SETTLE_TICKS {
         Client::step(radiant, dire);
     }
 }
 
-fn setup(client: &mut Client, cheat: Cheat) {
+pub(super) fn setup(client: &mut Client, cheat: Cheat) {
     order(client, Action::Setup(cheat));
 }
 
-fn order(client: &mut Client, action: Action) {
+pub(super) fn order(client: &mut Client, action: Action) {
     let stamp = client.frame().presented();
     client.act(Input::Play(stamp, action));
 }
 
-fn teleport([x, y]: [i32; 2]) -> Cheat {
+pub(super) fn teleport([x, y]: [i32; 2]) -> Cheat {
     Cheat::Teleport {
         at: Vec2::from_ints(x, y),
     }

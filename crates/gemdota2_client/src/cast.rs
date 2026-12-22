@@ -1907,6 +1907,15 @@ impl Cast {
         self.anims.get(&unit)?.swing()
     }
 
+    /// The sequence the body of a unit plays below its gestures.
+    #[must_use]
+    pub fn sequence(&self, unit: EntityId) -> Option<&str> {
+        let anim = self.anims.get(&unit)?;
+        let playing = anim.animator.current(Slot::Base)?.sequence;
+        let rig = self.rigs.get(&anim.template)?;
+        Some(&rig.graph.sequence(playing)?.name)
+    }
+
     /// The attachment a unit's last swing throws from.
     #[must_use]
     pub fn attack_attachment(&self, unit: EntityId) -> &'static str {

@@ -5,6 +5,7 @@
 //! verify structural invariants, bitwise same-backend repeat determinism, and
 //! Native-vs-Web parity while exporting inspectable PNG/JSON artifacts for review.
 pub mod attacks;
+pub mod buildings;
 pub mod cases;
 mod cdp;
 pub mod compare;

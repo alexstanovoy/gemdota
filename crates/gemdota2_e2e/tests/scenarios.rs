@@ -8,6 +8,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod attack_projectiles;
     mod audio;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod buildings;
     mod buyback;
     mod camera;
     mod clock;
