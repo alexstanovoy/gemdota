@@ -2120,14 +2120,14 @@ impl Presenter {
         self.client
             .live_effects()
             .filter(|effect| effect.start.at.micros() <= now)
-            .map(|effect| snapshot_effect(effect, scene, &self.client))
+            .map(|effect| snapshot_effect(effect, scene))
             .collect()
     }
 }
 
-fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene, client: &Client) -> EffectSnapshot {
+fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {
     let mut systems = Vec::new();
-    name_systems(&effect.definition, &mut systems);
+    name_systems(&effect.tree.definition, &mut systems);
     let name = |system: u32| systems.get(system as usize).cloned().unwrap_or_default();
     let id = effect.start.id;
     let sprites = scene.live_particles.sprites().iter();
@@ -2148,26 +2148,23 @@ fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene, client: &Client) -> Ef
             (sprite.system, draw)
         })
         .collect();
-    let models: Vec<_> = scene
-        .drawn_particle_models(client)
-        .filter(|(drawn, _, key)| drawn.key.effect == id && scene.particle_models.contains_key(key))
-        .map(|(drawn, ..)| drawn)
+    let models = scene.drawn_models.iter();
+    let models = models.filter(|drawn| scene.particle_models.contains_key(&drawn.key));
+    let models: Vec<_> = models
+        .map(|drawn| drawn.live.key)
+        .filter(|key| key.effect == id)
         .collect();
-    draws.extend(
-        models
-            .chunk_by(|a, b| a.key.system == b.key.system)
-            .map(|models| {
-                let system = models[0].key.system;
-                let draw = EffectDraw {
-                    system: name(system),
-                    primitive: EffectPrimitive::Models,
-                    blend: None,
-                    bloom_only: false,
-                    count: models.len() as u32,
-                };
-                (system, draw)
-            }),
-    );
+    draws.extend(models.chunk_by(|a, b| a.system == b.system).map(|models| {
+        let system = models[0].system;
+        let draw = EffectDraw {
+            system: name(system),
+            primitive: EffectPrimitive::Models,
+            blend: None,
+            bloom_only: false,
+            count: models.len() as u32,
+        };
+        (system, draw)
+    }));
     draws.sort_by_key(|(system, _)| *system);
     EffectSnapshot {
         root: name(0),

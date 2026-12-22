@@ -10,7 +10,7 @@ use crate::{
     geometry::{Ground, Projection},
     math::{
         SplitMix64, atan2, fraction, length_squared, lerp, lerp_vec, nonnegative, normalize,
-        particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about,
+        particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about, turn_by,
         value_noise,
     },
     pool::{Particle, ParticlePool},
@@ -386,9 +386,7 @@ impl PreEmission {
                 } else {
                     *first
                 };
-                let turn = Quat::from_rotation_z(angles.y)
-                    * Quat::from_rotation_y(angles.x)
-                    * Quat::from_rotation_x(angles.z);
+                let turn = turn_by(angles.to_array());
                 let target = head.map_or(turn, |head| points[head].orientation * turn);
                 let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
                 let share = if *once {

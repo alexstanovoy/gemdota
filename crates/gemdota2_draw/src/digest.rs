@@ -98,7 +98,9 @@ pub struct ActorDraw {
 pub struct ParticleDraw {
     pub texture: Link<Texture>,
     pub texture_key: ResidencyKey,
-    /// The page is the presenter's to resolve.
+    /// The texture of its layer.
+    pub layer: Option<Link<Texture>>,
+    /// The pages are the presenter's to resolve.
     pub draw: SpriteDraw,
 }
 
@@ -677,11 +679,16 @@ impl CanonicalHasher {
         for ParticleDraw {
             texture,
             texture_key,
+            layer,
             draw,
         } in &particles.draws
         {
             self.fixed_bytes(&texture.digest());
             self.residency_key(*texture_key);
+            self.bool(layer.is_some());
+            if let Some(layer) = layer {
+                self.fixed_bytes(&layer.digest());
+            }
             self.sprite_draw(draw)?;
         }
         self.residency_key(particles.live_effects_digest);
@@ -690,64 +697,15 @@ impl CanonicalHasher {
 
     fn sprite_draw(&mut self, draw: &SpriteDraw) -> Result<(), DrawError> {
         let look = &draw.look;
-        self.u32(draw.count);
-        self.u8(draw.blend as u8);
-        self.u8(draw.orientation as u8);
-        self.f32_slice("particle.draw.uv", &draw.uv)?;
-        self.f32("particle.draw.overbright", draw.overbright)?;
-        self.f32("particle.draw.radius_scale", draw.radius_scale)?;
-        self.f32("particle.draw.alpha_scale", draw.alpha_scale)?;
-        self.f32_slice("particle.draw.color_scale", &look.color_scale)?;
-        self.f32("particle.draw.add_self", look.add_self)?;
-        self.f32("particle.draw.depth_bias", look.depth_bias)?;
         let (SheetRate::Sequences(rate) | SheetRate::Frames(rate)) = look.playback.rate;
-        self.f32("particle.draw.sheet_rate", rate)?;
-        self.u8(look.base.channels);
-        self.f32_slice("particle.draw.uv_scale", &look.base.scale)?;
-        self.f32_slice("particle.draw.uv_offset", &look.base.offset)?;
-        self.f32_slice(
-            "particle.draw.size_limits",
-            &look.size_limits.unwrap_or_default(),
-        )?;
-        for switch in [
-            draw.ignore_fow,
-            look.saturate,
-            look.gamma_colors,
-            look.ignore_depth,
-            look.bloom_only,
-            look.playback.blend_frames,
-            matches!(look.playback.rate, SheetRate::Frames(_)),
-            look.size_limits.is_some(),
-            look.visibility.is_some(),
-        ] {
-            self.u8(u8::from(switch));
-        }
-        self.sprite_shape(&look.shape)?;
-        self.f32_slice("particle.draw.clock", &[draw.clock.age, draw.clock.step])?;
-        self.u8(u8::from(look.layer.is_some()));
-        if let Some(layer) = &look.layer {
-            self.u8(layer.blend);
-            self.u8(layer.mix.channels);
-            self.f32_slice("particle.draw.layer_scale", &layer.mix.scale)?;
-            self.f32_slice("particle.draw.layer_offset", &layer.mix.offset)?;
-        }
-        if let Some(proxy) = &look.visibility {
-            self.f32_slice("particle.draw.proxy", &proxy.center)?;
-            self.f32_slice("particle.draw.proxy", &[proxy.radius, proxy.bias])?;
-            for range in [&proxy.share, &proxy.alpha, &proxy.size] {
-                self.f32_slice("particle.draw.proxy", range)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn sprite_shape(&mut self, shape: &SpriteShape) -> Result<(), DrawError> {
-        match shape {
-            SpriteShape::Card => self.u8(0),
+        let (blend, over) = look
+            .layer
+            .map_or_else(Default::default, |layer| (layer.blend, layer.mix));
+        let (shape, pieces, on, figure) = match look.shape {
+            SpriteShape::Card => (0, 0, false, Vec::new()),
             SpriteShape::Trail(trail) => {
-                self.u8(1);
-                self.u8(u8::from(trail.per_step));
-                let numbers = [
+                let [r, g, b] = trail.tail_color;
+                let figure = vec![
                     trail.least,
                     trail.most,
                     trail.length_scale,
@@ -756,24 +714,66 @@ impl CanonicalHasher {
                     trail.forward_shift,
                     trail.head_radius,
                     trail.tail_radius,
+                    r,
+                    g,
+                    b,
                     trail.tail_alpha,
                 ];
-                self.f32_slice("particle.draw.trail", &numbers)?;
-                self.f32_slice("particle.draw.tail_color", &trail.tail_color)?;
+                (1, 0, trail.per_step, figure)
             }
             SpriteShape::Rope(rope) => {
-                self.u8(2);
-                self.u8(u8::from(rope.closed));
-                self.u8(rope.pieces);
-                let numbers = [
+                let figure = vec![
                     rope.texture_length,
                     rope.texture_offset,
                     rope.texture_scroll,
                 ];
-                self.f32_slice("particle.draw.rope", &numbers)?;
+                (2, rope.pieces, rope.closed, figure)
             }
-        }
-        Ok(())
+        };
+        let proxy = look.visibility.map(|proxy| {
+            let ranges = [proxy.share, proxy.alpha, proxy.size].concat();
+            [&proxy.center[..], &[proxy.radius, proxy.bias], &ranges].concat()
+        });
+        self.u32(draw.count);
+        let codes = [
+            draw.blend as u8,
+            draw.orientation as u8,
+            look.base.channels,
+            blend,
+            over.channels,
+            shape,
+            pieces,
+        ];
+        let switches = [
+            draw.ignore_fow,
+            look.saturate,
+            look.gamma_colors,
+            look.ignore_depth,
+            look.bloom_only,
+            look.playback.blend_frames,
+            matches!(look.playback.rate, SheetRate::Frames(_)),
+            look.size_limits.is_some(),
+            look.layer.is_some(),
+            look.visibility.is_some(),
+            on,
+        ];
+        self.fixed_bytes(&codes);
+        self.fixed_bytes(&switches.map(u8::from));
+        let numbers: [&[f32]; 12] = [
+            &draw.uv,
+            &[draw.overbright, draw.radius_scale, draw.alpha_scale],
+            &look.color_scale,
+            &[look.add_self, look.depth_bias, rate],
+            &look.base.scale,
+            &look.base.offset,
+            &over.scale,
+            &over.offset,
+            &look.size_limits.unwrap_or_default(),
+            &[draw.clock.age, draw.clock.step],
+            &figure,
+            proxy.as_deref().unwrap_or_default(),
+        ];
+        self.f32_slice("particle.draw", &numbers.concat())
     }
 
     fn particles_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {

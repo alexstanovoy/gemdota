@@ -3,7 +3,7 @@
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
 use crate::{
     cast::{ActorPoses, WindupCue},
-    hydrate::{self, Hydrated, ParticleModel, WindupEffect},
+    hydrate::{self, Hydrated, ParticleTree, WindupEffect},
     world_overlay,
 };
 use dotaoss_proto::{
@@ -20,22 +20,20 @@ use gemdota2_assets::{
     },
 };
 use gemdota2_draw::{
-    MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteDraw,
-    SpriteShape,
+    MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
 };
 use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame};
 use gemdota2_particles::{
     Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpMask, CpuParticleSim,
     EffectId as FxEffectId, Force as FxForce, Initializer as FxInit, Operator as FxOp, PreEmission,
     Quat, Start as FxStart, Vec3 as FxVec3,
-    bridge::{AssetId, SystemDefinition, Update as FxUpdate},
+    bridge::{SystemDefinition, Update as FxUpdate},
     emit::Mode as EmitMode,
     geometry::{Terrain as FxTerrain, Trace as FxTrace},
     gpu::{Particle, State as FxGpuState},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    iter,
     sync::Arc,
 };
 
@@ -50,28 +48,6 @@ const MAX_ACTIVE_CAST_EFFECTS: usize = 48;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
 const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
-
-/// One renderer of an effect's tree and the textures it draws with.
-#[derive(Clone, Copy, Debug)]
-pub struct SystemSprite {
-    /// The system's place in the tree's preorder.
-    pub system: u32,
-    /// The renderer's place in its system's declaration.
-    pub renderer: u32,
-    pub texture: Link<Texture>,
-    pub layer: Option<Link<Texture>>,
-    /// The pages are the presenter's to resolve, the count and clock the evaluator's.
-    pub draw: SpriteDraw,
-}
-
-/// What a compiled particle tree draws.
-#[derive(Clone, Debug, Default)]
-pub struct EffectParts {
-    /// In order of system, then renderer.
-    pub sprites: Arc<[SystemSprite]>,
-    /// The models its particles draw, by their slot in the tree's asset table.
-    pub models: Arc<[(AssetId, ParticleModel)]>,
-}
 
 #[derive(Clone, Debug)]
 enum EffectBinding {
@@ -127,11 +103,10 @@ pub struct LiveEffect {
     pub ability: Option<AbilityId>,
     pub template: Option<&'static str>,
     pub start: FxStart,
-    pub definition: Arc<SystemDefinition>,
+    pub tree: ParticleTree,
     /// The points it started with, if they had moved on by the first frame it was seen on.
     pub launch: Option<Box<ControlPoints>>,
     pub points: ControlPoints,
-    pub parts: EffectParts,
     binding: EffectBinding,
     last_sync_micros: Option<i64>,
     pending_actions: Vec<FxAction>,
@@ -276,13 +251,10 @@ impl FxTerrain for TerrainGridTrace {
 #[derive(Default)]
 pub struct EffectStage {
     stream: EffectStream,
-    compiled: BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    ability_parts: BTreeMap<AbilityId, EffectParts>,
-    unit_projectiles: BTreeMap<String, Arc<SystemDefinition>>,
-    unit_projectile_parts: BTreeMap<String, EffectParts>,
-    windups: BTreeMap<String, (WindupEffect, EffectParts)>,
-    selection_defs: BTreeMap<String, Arc<SystemDefinition>>,
-    selection_parts: BTreeMap<String, EffectParts>,
+    compiled: BTreeMap<AbilityId, ParticleTree>,
+    unit_projectiles: BTreeMap<String, ParticleTree>,
+    windups: BTreeMap<String, WindupEffect>,
+    selection_defs: BTreeMap<String, ParticleTree>,
     terrain_handle: Option<Arc<dyn FxTerrain>>,
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
@@ -309,12 +281,9 @@ impl EffectStage {
     pub fn reset_compiled(&mut self) {
         self.stream.clear();
         self.compiled.clear();
-        self.ability_parts.clear();
         self.unit_projectiles.clear();
-        self.unit_projectile_parts.clear();
         self.windups.clear();
         self.selection_defs.clear();
-        self.selection_parts.clear();
         self.pending_selection_flashes.clear();
         self.active.clear();
         self.last_sync = None;
@@ -440,11 +409,6 @@ impl EffectStage {
             &mut self.compiled,
             hydrated,
         );
-        for (&ab_id, def) in &self.compiled {
-            self.ability_parts
-                .entry(ab_id)
-                .or_insert_with(|| effect_parts(def, pack, assets, false));
-        }
         let proj_pending = hydrate::compile_unit_projectiles_scoped(
             pack,
             assets,
@@ -453,11 +417,6 @@ impl EffectStage {
             &mut self.unit_projectiles,
             hydrated,
         );
-        for (name, def) in &self.unit_projectiles {
-            self.unit_projectile_parts
-                .entry(name.clone())
-                .or_insert_with(|| effect_parts(def, pack, assets, false));
-        }
         let mut windup_pending = false;
         for &system in scope.windups.into_iter().flatten() {
             if self.windups.contains_key(system) {
@@ -465,10 +424,8 @@ impl EffectStage {
             }
             let (effect, pending) = hydrate::compile_windup_effect(pack, assets, system, hydrated);
             windup_pending |= pending;
-            if let Some(effect) = effect {
-                let parts = effect_parts(&effect.definition, pack, assets, false);
-                self.windups.insert(system.to_owned(), (effect, parts));
-            }
+            self.windups
+                .extend(effect.map(|effect| (system.to_owned(), effect)));
         }
         let sel_pending = hydrate::compile_selection_particles(
             pack,
@@ -477,42 +434,35 @@ impl EffectStage {
             &mut self.selection_defs,
             hydrated,
         );
-        for (path, def) in &self.selection_defs {
-            self.selection_parts
-                .entry(path.clone())
-                .or_insert_with(|| effect_parts(def, pack, assets, true));
-        }
         // An effect stays compiled while what it draws with may be given up and loaded again.
-        let parts: Vec<_> = self.scoped_parts(scope).collect();
-        let sprites = parts.iter().flat_map(|parts| parts.sprites.iter());
-        let textures = sprites.flat_map(|sprite| iter::once(sprite.texture).chain(sprite.layer));
+        let trees: Vec<_> = self.trees_in(scope).collect();
+        let textures = trees.iter().flat_map(|tree| tree.textures());
         let textures = textures.filter(|&link| hydrate::is_loaded(pack, assets, link));
         hydrated.particle_textures.extend(textures);
-        let models = parts.iter().flat_map(|parts| parts.models.iter());
+        let models = trees.iter().flat_map(|tree| tree.models.iter());
         let models = models.map(|&(_, model)| model);
         let models = models.filter(|model| hydrate::is_loaded(pack, assets, model.link));
         hydrated.particle_models = models.collect();
         saw_pending || proj_pending || windup_pending || sel_pending
     }
 
-    /// What the effects in `scope` draw, of all that were compiled for this and earlier matches.
-    fn scoped_parts<'a>(
+    /// The effects in `scope`, of all that were compiled for this and earlier matches.
+    fn trees_in<'a>(
         &'a self,
         scope: EffectHydrationScope<'a>,
-    ) -> impl Iterator<Item = &'a EffectParts> {
-        let abilities = self
-            .ability_parts
-            .iter()
-            .filter(move |(id, _)| scope.abilities.is_none_or(|some| some.contains(id)))
-            .map(|(_, parts)| parts);
+    ) -> impl Iterator<Item = &'a ParticleTree> {
+        let abilities = self.compiled.iter();
+        let abilities =
+            abilities.filter(move |(id, _)| scope.abilities.is_none_or(|some| some.contains(id)));
         let projectiles = self
-            .unit_projectile_parts
+            .unit_projectiles
             .iter()
-            .filter(move |(name, _)| scope.units.is_none_or(|some| some.contains(name.as_str())))
-            .map(|(_, parts)| parts);
+            .filter(move |(name, _)| scope.units.is_none_or(|some| some.contains(name.as_str())));
         let windups = scope.windups.into_iter().flatten();
-        let windups = windups.filter_map(|&system| Some(&self.windups.get(system)?.1));
-        let selections = self.selection_parts.values();
+        let windups = windups.filter_map(|&system| Some(&self.windups.get(system)?.tree));
+        let abilities = abilities.map(|(_, tree)| tree);
+        let projectiles = projectiles.map(|(_, tree)| tree);
+        let selections = self.selection_defs.values();
         abilities
             .chain(projectiles)
             .chain(windups)
@@ -564,10 +514,10 @@ impl EffectStage {
             let Some(caster_unit) = view.unit(cast.caster()) else {
                 continue;
             };
-            let Some(definition) = self.compiled.get(&cast.ability()).cloned() else {
+            let Some(tree) = self.compiled.get(&cast.ability()).cloned() else {
                 continue;
             };
-            let continuous = has_continuous_emitter(&definition);
+            let continuous = has_continuous_emitter(&tree.definition);
             let duration_micros = if continuous {
                 ability_fx_duration_secs(cast.ability(), cast.level())
                     .map(|secs| libm::roundf(secs * 1_000_000.0) as i64)
@@ -595,7 +545,7 @@ impl EffectStage {
                 .point()
                 .map(|pt| FxVec3::from_array(world_pos(pt, terrain)));
             let radius = ability_fx_radius(cast.ability(), cast.level());
-            let spatial_cps = spatial_cp_mask(&definition);
+            let spatial_cps = spatial_cp_mask(&tree.definition);
 
             let mut points = ControlPoints::default();
             apply_cast_cps(
@@ -612,19 +562,13 @@ impl EffectStage {
             );
 
             let end_at = duration_micros.map(|d| start.at.micros().saturating_add(d));
-            let parts = self
-                .ability_parts
-                .get(&cast.ability())
-                .cloned()
-                .unwrap_or_default();
             self.push_live_effect(LiveEffect {
                 ability: Some(cast.ability()),
                 template: None,
                 start,
-                definition,
+                tree,
                 launch: None,
                 points,
-                parts,
                 binding: EffectBinding::Cast {
                     caster: cast.caster(),
                     target: cast.target(),
@@ -760,14 +704,8 @@ impl EffectStage {
                     apply_sel_cps(&mut existing.points);
                     continue;
                 }
-                if let Some(definition) = self.selection_defs.get(SELECTION_SELECTED_RING_PARTICLE)
-                {
-                    let definition = Arc::clone(definition);
-                    let parts = self
-                        .selection_parts
-                        .get(SELECTION_SELECTED_RING_PARTICLE)
-                        .cloned()
-                        .unwrap_or_default();
+                let ring = self.selection_defs.get(SELECTION_SELECTED_RING_PARTICLE);
+                if let Some(tree) = ring.cloned() {
                     self.next_selection_id = self.next_selection_id.saturating_add(1);
                     let raw_id = (1_u64 << 61) | self.next_selection_id;
                     if let Some(id) = FxEffectId::new(raw_id) {
@@ -783,10 +721,9 @@ impl EffectStage {
                             ability: None,
                             template: Some(SELECTION_SELECTED_RING_PARTICLE),
                             start,
-                            definition,
+                            tree,
                             launch: None,
                             points,
-                            parts,
                             binding: EffectBinding::Selection {
                                 unit_id: uid,
                                 ending_sent: false,
@@ -800,13 +737,8 @@ impl EffectStage {
 
             // One-shot click flash (`select_unit.vpcf`) on explicit selection clicks only.
             if !pending_flashes.is_empty()
-                && let Some(flash_def) = self.selection_defs.get(SELECTION_UNIT_PARTICLE).cloned()
+                && let Some(flash) = self.selection_defs.get(SELECTION_UNIT_PARTICLE).cloned()
             {
-                let flash_parts = self
-                    .selection_parts
-                    .get(SELECTION_UNIT_PARTICLE)
-                    .cloned()
-                    .unwrap_or_default();
                 for uid in pending_flashes {
                     let Some(unit) = frame.unit(uid) else {
                         continue;
@@ -867,10 +799,9 @@ impl EffectStage {
                             ability: None,
                             template: Some(SELECTION_UNIT_PARTICLE),
                             start,
-                            definition: Arc::clone(&flash_def),
+                            tree: flash.clone(),
                             launch: None,
                             points,
-                            parts: flash_parts.clone(),
                             binding: EffectBinding::SelectionFlash { unit_id: uid },
                             last_sync_micros: Some(game_micros),
                             pending_actions: Vec::new(),
@@ -892,7 +823,7 @@ impl EffectStage {
                 return true;
             }
             let prev = item.last_sync_micros.unwrap_or(item.start.at.micros());
-            let max_step = min_step_limit(&item.definition).max(1);
+            let max_step = min_step_limit(&item.tree.definition).max(1);
             if game_micros.abs_diff(prev) / max_step > 4000 {
                 dropped.push(item.start.id);
                 return false;
@@ -1322,85 +1253,6 @@ fn min_step_limit(def: &SystemDefinition) -> u64 {
     })
 }
 
-/// Every draw and model of a compiled tree. `ignore_fow` keeps it visible on unseen ground.
-fn effect_parts(
-    def: &SystemDefinition,
-    pack: &Pack,
-    assets: &Assets,
-    ignore_fow: bool,
-) -> EffectParts {
-    let mut parts = PartCollector {
-        pack,
-        assets,
-        ignore_fow,
-        systems: 0,
-        sprites: Vec::new(),
-        models: Vec::new(),
-    };
-    parts.visit(def);
-    EffectParts {
-        sprites: parts.sprites.into(),
-        models: parts.models.into(),
-    }
-}
-
-struct PartCollector<'a> {
-    pack: &'a Pack,
-    assets: &'a Assets,
-    ignore_fow: bool,
-    /// Systems visited so far, which numbers the tree in preorder.
-    systems: u32,
-    sprites: Vec<SystemSprite>,
-    models: Vec<(AssetId, ParticleModel)>,
-}
-
-impl PartCollector<'_> {
-    fn visit(&mut self, def: &SystemDefinition) {
-        let system = self.systems;
-        self.systems += 1;
-        for stage in &def.renderers {
-            for model in hydrate::renderer_models(&stage.function) {
-                if !self.models.contains(&model) {
-                    self.models.push(model);
-                }
-            }
-            let Some((texture, layer, mut draw)) = self.sprite(&stage.function) else {
-                continue;
-            };
-            draw.ignore_fow = self.ignore_fow;
-            self.sprites.push(SystemSprite {
-                system,
-                renderer: stage.ordinal as u32,
-                texture,
-                layer,
-                draw,
-            });
-        }
-        for child in &def.children {
-            self.visit(&child.definition);
-        }
-    }
-
-    fn sprite(
-        &self,
-        renderer: &gemdota2_particles::Renderer,
-    ) -> Option<(Link<Texture>, Option<Link<Texture>>, SpriteDraw)> {
-        if let Some(sprite) = hydrate::renderer_sprite(renderer) {
-            let layer = match sprite.layer {
-                Some(path) => Some(hydrate::particle_texture(path)?),
-                None => None,
-            };
-            return Some((
-                hydrate::particle_texture(sprite.texture)?,
-                layer,
-                sprite.draw,
-            ));
-        }
-        let (texture, draw) = hydrate::projected_renderer_sprite(renderer, self.pack, self.assets)?;
-        Some((texture, None, draw))
-    }
-}
-
 fn hash_f32(h: &mut blake3::Hasher, v: f32) {
     let bits = if v == 0.0 {
         0.0_f32.to_bits()
@@ -1494,15 +1346,14 @@ pub(crate) fn render_sim_into(
             return;
         };
         // A panel's particles are drawn on their own, so only plain cards have a place in it.
-        if sprite.draw.look.shape != SpriteShape::Card || sprite.layer.is_some() {
+        if sprite.draw.look.shape != SpriteShape::Card {
             return;
         }
-        let Some(link) = hydrate::particle_texture(sprite.texture) else {
+        let tracked =
+            |path| hydrate::particle_texture(path).filter(|link| tracked_textures.contains(link));
+        let Some(link) = tracked(sprite.texture) else {
             return;
         };
-        if !tracked_textures.contains(&link) {
-            return;
-        }
         sink.state.capture(batch.system);
         let captured =
             &sink.state.particles[..batch.particles.len().min(sink.state.particles.len())];
@@ -1530,6 +1381,7 @@ pub(crate) fn render_sim_into(
             row.alpha2 = 1.0;
             row.rotation = sample.roll;
             row.sequence = sample.sequence;
+            row.second_sequence = sample.second_sequence;
             if row
                 .position
                 .iter()
@@ -1550,6 +1402,7 @@ pub(crate) fn render_sim_into(
             sink.draws.push(ParticleDraw {
                 texture: link,
                 texture_key: ResidencyKey::from_link(link),
+                layer: sprite.layer.and_then(tracked),
                 draw,
             });
         }

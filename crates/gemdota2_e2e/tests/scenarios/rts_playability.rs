@@ -973,7 +973,8 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 variation: 1,
                 held: true,
             };
-            let mut sim = CpuParticleSim::new(std::sync::Arc::clone(ring_def), start, &pts);
+            let mut sim =
+                CpuParticleSim::new(std::sync::Arc::clone(&ring_def.definition), start, &pts);
             for step_us in [100_000_i64, 1_000_000, 5_000_000] {
                 sim.advance(GameTime::from_micros(step_us), &pts)
                     .expect("advance selected_ring");
@@ -1030,7 +1031,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
             },
         );
         let mut flash = CpuParticleSim::new(
-            std::sync::Arc::clone(flash_def),
+            std::sync::Arc::clone(&flash_def.definition),
             Start {
                 at: GameTime::from_micros(0),
                 id: EffectId::new(2).unwrap(),

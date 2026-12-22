@@ -1,8 +1,8 @@
 //! Effects of the missiles in flight.
 
 use super::{
-    ControlPoint, ControlPoints, CpIndex, EffectBinding, EffectParts, EffectStage, FxEffectId,
-    FxStart, FxVec3, LiveEffect, Quat, SystemDefinition, facing_quat,
+    ControlPoint, ControlPoints, CpIndex, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
+    LiveEffect, ParticleTree, Quat, SystemDefinition, facing_quat,
     flight::{Flight, HAND, LANDING, Sighting},
     projectile_template_key,
     windup::Surroundings,
@@ -20,18 +20,7 @@ use gemdota2_assets::{
 };
 use gemdota2_engine::api::{GameTime, UnitSample};
 use glam::Vec2;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
-
-/// The effect a missile is drawn with.
-struct MissileSystem {
-    ability: Option<AbilityId>,
-    template: Option<&'static str>,
-    definition: Arc<SystemDefinition>,
-    parts: EffectParts,
-}
+use std::collections::{BTreeMap, BTreeSet};
 
 impl EffectStage {
     /// Start an effect for each missile that has come into view and move the rest along. Returns
@@ -67,13 +56,22 @@ impl EffectStage {
     }
 
     fn start_missile(&mut self, seen: &Missile<'_>, since: Option<i64>) {
-        let Some(system) = self.missile_system(seen) else {
+        let missile = seen.missile;
+        let ability = missile.inflictor.and_then(|by| match by {
+            Inflictor::Ability(ability) => Some(ability),
+            _ => None,
+        });
+        let template = if missile.inflictor.is_none() {
+            projectile_template_key(missile, seen.figures.around.frame)
+        } else {
+            None
+        };
+        let Some(tree) = self.missile_tree(ability, template) else {
             return;
         };
-        let missile = seen.missile;
         let (homing, launch, points, at) = if missile.homing {
             // Until it has moved there is no telling how fast it goes.
-            let Some(homing) = seen.thrown(since, &system.definition) else {
+            let Some(homing) = seen.thrown(since, &tree.definition) else {
                 return;
             };
             let mut launch = Box::new(homing.flight.launched());
@@ -96,18 +94,17 @@ impl EffectStage {
         };
         let variation = (u64::from(missile.id.generation()) << 32) | u64::from(missile.id.index());
         self.push_live_effect(LiveEffect {
-            ability: system.ability,
-            template: system.template,
+            ability,
+            template,
             start: FxStart {
                 at: GameTime::from_micros(at),
                 id,
                 variation,
                 held: true,
             },
-            definition: system.definition,
+            tree,
             launch,
             points,
-            parts: system.parts,
             binding: EffectBinding::Projectile {
                 projectile_id: missile.id,
                 homing,
@@ -118,33 +115,17 @@ impl EffectStage {
         });
     }
 
-    fn missile_system(&self, seen: &Missile<'_>) -> Option<MissileSystem> {
-        match seen.missile.inflictor {
-            Some(Inflictor::Ability(ability)) => Some(MissileSystem {
-                ability: Some(ability),
-                template: None,
-                definition: Arc::clone(self.compiled.get(&ability)?),
-                parts: self
-                    .ability_parts
-                    .get(&ability)
-                    .cloned()
-                    .unwrap_or_default(),
-            }),
-            Some(_) => None,
-            None => {
-                let template = projectile_template_key(seen.missile, seen.figures.around.frame)?;
-                Some(MissileSystem {
-                    ability: None,
-                    template: Some(template),
-                    definition: Arc::clone(self.unit_projectiles.get(template)?),
-                    parts: self
-                        .unit_projectile_parts
-                        .get(template)
-                        .cloned()
-                        .unwrap_or_default(),
-                })
-            }
-        }
+    /// What draws the missile of an ability, or else that of an attack by a unit of `template`.
+    fn missile_tree(
+        &self,
+        ability: Option<AbilityId>,
+        template: Option<&str>,
+    ) -> Option<ParticleTree> {
+        let tree = match ability {
+            Some(ability) => self.compiled.get(&ability),
+            None => self.unit_projectiles.get(template?),
+        };
+        tree.cloned()
     }
 }
 

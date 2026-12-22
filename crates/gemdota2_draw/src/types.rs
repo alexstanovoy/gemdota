@@ -1145,11 +1145,16 @@ impl Default for SheetRate {
     }
 }
 
+/// The last of the numbers stock gives the ways a texture's channels become a card's.
+pub const LAST_TEXTURE_CHANNELS: u8 = 14;
+/// The last of the numbers stock gives the ways a second texture goes over the first.
+pub const LAST_LAYER_BLEND: u8 = 6;
+
 /// How a texture gives a card its colour and alpha.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextureMix {
-    /// The channel mix's place in the stock sprite-card list. 1 takes colour and alpha as they are.
+    /// Stock's number for the channels used. 1 takes colour and alpha as they are.
     pub channels: u8,
     /// Scale about the texture's centre and offset, across then along it.
     pub scale: [f32; 2],
@@ -1172,7 +1177,7 @@ impl Default for TextureMix {
 pub struct TextureLayer {
     pub page: PageId,
     pub mix: TextureMix,
-    /// The layer blend's place in the stock sprite-card list. 0 multiplies.
+    /// Stock's number for the blend. 0 multiplies.
     pub blend: u8,
 }
 

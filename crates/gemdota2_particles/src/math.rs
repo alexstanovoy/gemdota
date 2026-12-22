@@ -191,10 +191,29 @@ pub(crate) fn rotate(orientation: Quat, vector: Vec3) -> Vec3 {
 }
 
 /// The turn of `angle` radians about a unit `axis`.
-pub(crate) fn turn_about(axis: Vec3, angle: f32) -> Quat {
+#[must_use]
+pub fn turn_about(axis: Vec3, angle: f32) -> Quat {
     let cycles = f64::from(angle) * 0.5 / std::f64::consts::TAU;
     let (sine, cosine) = (sine_cycles(cycles), sine_cycles(cycles + 0.25));
     Quat::from_xyzw(axis.x * sine, axis.y * sine, axis.z * sine, cosine)
+}
+
+/// The turn of source angles in radians: a roll about X, then a pitch about Y, then a yaw about Z.
+#[must_use]
+pub fn turn_by([pitch, yaw, roll]: [f32; 3]) -> Quat {
+    turn_about(Vec3::Z, yaw) * turn_about(Vec3::Y, pitch) * turn_about(Vec3::X, roll)
+}
+
+/// The turn that points X along `direction` and keeps Y level.
+#[must_use]
+pub fn turn_toward(direction: Vec3) -> Quat {
+    let level = libm::hypotf(direction.x, direction.y);
+    let yaw = if level > 1e-6 {
+        atan2(direction.y, direction.x)
+    } else {
+        0.0
+    };
+    turn_by([atan2(-direction.z, level), yaw, 0.0])
 }
 
 pub(crate) fn sine_cycles(cycles: f64) -> f32 {

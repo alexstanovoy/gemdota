@@ -55,11 +55,11 @@ impl EffectStage {
     /// Start what the windups on screen have cued.
     pub(super) fn start_windups(&mut self, cues: &[WindupCue], around: Surroundings<'_>) {
         for cue in cues {
-            let Some((effect, parts)) = self.windups.get(&cue.system) else {
+            let Some(effect) = self.windups.get(&cue.system) else {
                 continue;
             };
             let windup = Windup::new(cue, effect);
-            let (definition, parts) = (Arc::clone(&effect.definition), parts.clone());
+            let tree = effect.tree.clone();
             let mut points = ControlPoints::default();
             windup.attach(&mut points, around);
             // Its configuration names every point it is given.
@@ -79,10 +79,9 @@ impl EffectStage {
                     variation: (u64::from(cue.unit.index()) << 32) ^ cue.swing.generation(),
                     held: true,
                 },
-                definition,
+                tree,
                 launch: None,
                 points,
-                parts,
                 binding: EffectBinding::Windup(windup),
                 last_sync_micros: None,
                 pending_actions: Vec::new(),

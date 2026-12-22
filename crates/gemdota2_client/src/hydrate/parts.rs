@@ -1,0 +1,204 @@
+//! What the systems of a compiled particle tree draw, and with what.
+
+use super::{
+    ParticleModel, particle_texture, projected_renderer_sprite, renderer_models, renderer_sprite,
+};
+use gemdota2_assets::{Assets, Link, Pack, Texture};
+use gemdota2_draw::SpriteDraw;
+use gemdota2_particles::{
+    Renderer,
+    bridge::{AssetId, SystemDefinition},
+};
+use std::{iter, sync::Arc};
+
+/// A compiled particle tree and everything it draws.
+#[derive(Clone, Debug)]
+pub struct ParticleTree {
+    pub definition: Arc<SystemDefinition>,
+    /// In order of system, then renderer.
+    pub sprites: Arc<[SystemSprite]>,
+    /// The models its particles draw, by their slot in the tree's asset table.
+    pub models: Arc<[(AssetId, ParticleModel)]>,
+}
+
+/// One renderer of a tree and the textures it draws with.
+#[derive(Clone, Copy, Debug)]
+pub struct SystemSprite {
+    /// The system's place in the tree's preorder.
+    pub system: u32,
+    /// The renderer's place in its system's declaration.
+    pub renderer: u32,
+    pub texture: Link<Texture>,
+    pub layer: Option<Link<Texture>>,
+    /// The pages are the presenter's to resolve, the count and clock the evaluator's.
+    pub draw: SpriteDraw,
+}
+
+impl ParticleTree {
+    pub(super) fn new(definition: Arc<SystemDefinition>, pack: &Pack, assets: &Assets) -> Self {
+        let mut parts = Parts {
+            pack,
+            assets,
+            systems: 0,
+            sprites: Vec::new(),
+            models: Vec::new(),
+        };
+        parts.visit(&definition);
+        Self {
+            definition,
+            sprites: parts.sprites.into(),
+            models: parts.models.into(),
+        }
+    }
+
+    /// Every texture it draws with.
+    pub fn textures(&self) -> impl Iterator<Item = Link<Texture>> {
+        let sprites = self.sprites.iter();
+        sprites.flat_map(|sprite| iter::once(sprite.texture).chain(sprite.layer))
+    }
+}
+
+struct Parts<'a> {
+    pack: &'a Pack,
+    assets: &'a Assets,
+    /// Systems visited so far, which numbers the tree in preorder.
+    systems: u32,
+    sprites: Vec<SystemSprite>,
+    models: Vec<(AssetId, ParticleModel)>,
+}
+
+impl Parts<'_> {
+    fn visit(&mut self, definition: &SystemDefinition) {
+        let system = self.systems;
+        self.systems += 1;
+        for stage in &definition.renderers {
+            for model in renderer_models(&stage.function) {
+                if !self.models.contains(&model) {
+                    self.models.push(model);
+                }
+            }
+            if let Some((texture, layer, draw)) = self.sprite(&stage.function) {
+                self.sprites.push(SystemSprite {
+                    system,
+                    renderer: stage.ordinal as u32,
+                    texture,
+                    layer,
+                    draw,
+                });
+            }
+        }
+        for child in &definition.children {
+            self.visit(&child.definition);
+        }
+    }
+
+    fn sprite(
+        &self,
+        renderer: &Renderer,
+    ) -> Option<(Link<Texture>, Option<Link<Texture>>, SpriteDraw)> {
+        if let Some(sprite) = renderer_sprite(renderer) {
+            let layer = match sprite.layer {
+                Some(path) => Some(particle_texture(path)?),
+                None => None,
+            };
+            return Some((particle_texture(sprite.texture)?, layer, sprite.draw));
+        }
+        let (texture, draw) = projected_renderer_sprite(renderer, self.pack, self.assets)?;
+        Some((texture, None, draw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effects::{ParticleRenderSink, render_sim_into};
+    use gemdota2_particles::{
+        ControlPoints, CpuParticleSim, EffectId, GameTime, Start,
+        bridge::{self, AssetKind, Decoded, Resources},
+    };
+    use heatel::kv3::{Document, Object, Value};
+    use std::collections::BTreeSet;
+
+    const BEAM: &str = "materials/particle/beam.vtex";
+    const NOISE: &str = "materials/particle/noise.vtex";
+
+    /// A system of one particle, whose card adds a noise to a beam.
+    struct NoisyBeam;
+
+    impl Resources for NoisyBeam {
+        fn system(&self, _: &str) -> Result<Decoded, String> {
+            let emitter = Object::from([
+                ("_class", Value::from("C_OP_InstantaneousEmitter")),
+                ("m_nParticlesToEmit", Value::Int(1)),
+            ]);
+            let blend = Value::from("SPRITECARD_TEXTURE_BLEND_ADD");
+            let textures = Value::Array(vec![
+                Object::from([("m_hTexture", Value::from(BEAM))]).into(),
+                Object::from([
+                    ("m_hTexture", Value::from(NOISE)),
+                    ("m_nTextureBlendMode", blend),
+                ])
+                .into(),
+            ]);
+            let renderer = Object::from([
+                ("_class", Value::from("C_OP_RenderSprites")),
+                ("m_vecTexturesInput", textures),
+            ]);
+            let root = Object::from([
+                ("m_flConstantLifespan", Value::Float(10.0)),
+                ("m_nBehaviorVersion", Value::Int(12)),
+                ("m_Emitters", Value::Array(vec![emitter.into()])),
+                ("m_Renderers", Value::Array(vec![renderer.into()])),
+            ]);
+            let document = Document {
+                format: [0; 16],
+                root: root.into(),
+            };
+            Decoded::from_document(document).map_err(|error| error.to_string())
+        }
+
+        fn resolve(&self, _: AssetKind, path: &str) -> Option<AssetId> {
+            AssetId::new(path.len() as u32)
+        }
+    }
+
+    /// The textures of the cards a panel draws of it when its pack has those of `loaded`.
+    fn panel_cards(loaded: &[&str]) -> Vec<(Link<Texture>, Option<Link<Texture>>)> {
+        let definition = bridge::compile("beam.vpcf", &NoisyBeam).unwrap().definition;
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(1).unwrap(),
+            variation: 0,
+            held: true,
+        };
+        let points = ControlPoints::default();
+        let mut sim = CpuParticleSim::new(definition, start, &points);
+        sim.advance(GameTime::from_micros(100_000), &points)
+            .unwrap();
+        let loaded: BTreeSet<_> = loaded
+            .iter()
+            .filter_map(|path| particle_texture(path))
+            .collect();
+        let mut draws = Vec::new();
+        render_sim_into(
+            &sim,
+            &loaded,
+            &mut ParticleRenderSink {
+                state: &mut Default::default(),
+                birth_index: &mut Vec::new(),
+                rows: &mut Vec::new(),
+                draws: &mut draws,
+                draws_dropped: &mut 0,
+            },
+        );
+        let cards = draws.iter().map(|draw| (draw.texture, draw.layer));
+        cards.collect()
+    }
+
+    #[test]
+    fn a_panel_draws_a_card_that_has_a_second_texture() {
+        let [beam, noise] = [BEAM, NOISE].map(|path| particle_texture(path).unwrap());
+        assert_eq!(panel_cards(&[BEAM, NOISE]), [(beam, Some(noise))]);
+        assert_eq!(panel_cards(&[BEAM]), [(beam, None)]);
+    }
+}

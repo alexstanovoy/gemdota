@@ -27,7 +27,8 @@ use gemdota2_engine::api::{
 };
 use gemdota2_particles::{
     CpIndex, Hitbox, Hitboxes, ModelParts, Pick, Quat, Vec3,
-    bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition},
+    bridge::{self, AssetId, AssetKind, Decoded, Resources},
+    turn_by,
 };
 use gemdota2_ui::{
     DocumentId, Fonts, Image as UiImage, LayoutIndex, Locale, Stock, TextureId, Ui, UiTime,
@@ -42,6 +43,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
+
+mod parts;
+pub use parts::{ParticleTree, SystemSprite};
 
 /// Assertable hydration/parse failure counters surfaced through `MountStats`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -573,7 +577,7 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 layer: layer.map(|layer| TextureLayer {
                     page: PageId::new(0),
                     mix: texture_mix(layer.channels, layer.transform),
-                    blend: layer_blend(layer.blend),
+                    blend: layer.blend as u8,
                 }),
             },
             ..SpriteDraw::default()
@@ -624,44 +628,19 @@ fn sprite_blend(blend: source::Blend) -> Blend {
     }
 }
 
+/// The stock enumerations are declared in the order of their numbers.
+const _: () = {
+    assert!(source::TextureChannels::BAlpha as u8 == gemdota2_draw::LAST_TEXTURE_CHANNELS);
+    assert!(source::LayerBlend::Luminance as u8 == gemdota2_draw::LAST_LAYER_BLEND);
+};
+
 /// `transform` is the V scale and offset, then the U's.
 fn texture_mix(channels: source::TextureChannels, transform: [f32; 4]) -> TextureMix {
-    use source::TextureChannels as C;
     let [scale_v, offset_v, scale_u, offset_u] = transform;
     TextureMix {
-        channels: match channels {
-            C::Rgb => 0,
-            C::Rgba => 1,
-            C::A => 2,
-            C::RgbA => 3,
-            C::RgbAlphaMask => 4,
-            C::RgbRgbMask => 5,
-            C::RgbaRgbAlpha => 6,
-            C::ARgbAlpha => 7,
-            C::RgbARgbAlpha => 8,
-            C::R => 9,
-            C::G => 10,
-            C::B => 11,
-            C::RAlpha => 12,
-            C::GAlpha => 13,
-            C::BAlpha => 14,
-            _ => 1,
-        },
+        channels: channels as u8,
         scale: [scale_u, scale_v],
         offset: [offset_u, offset_v],
-    }
-}
-
-fn layer_blend(blend: source::LayerBlend) -> u8 {
-    use source::LayerBlend as B;
-    match blend {
-        B::Mod2x => 1,
-        B::Replace => 2,
-        B::Add => 3,
-        B::Subtract => 4,
-        B::Average => 5,
-        B::Luminance => 6,
-        _ => 0,
     }
 }
 
@@ -2936,21 +2915,21 @@ pub fn compile_ability_particles(
     pack: &Pack,
     assets: &Assets,
     desc: &MatchDescriptor,
-    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
+    compiled: &mut BTreeMap<AbilityId, ParticleTree>,
     hydrated: &mut Hydrated,
 ) -> bool {
     compile_ability_particles_scoped(pack, assets, desc, None, compiled, hydrated)
 }
 
-/// Compile a single cooked `ParticleSet` into an immutable `SystemDefinition` and register
-/// every ready sprite texture it references. Returns `(definition, saw_pending)`.
+/// Compile a single cooked `ParticleSet` into an immutable `ParticleTree` and register
+/// every ready sprite texture it references. Returns `(tree, saw_pending)`.
 pub fn compile_particle_set(
     pack: &Pack,
     assets: &Assets,
     path: &str,
     set_link: Link<gemdota2_assets::ParticleSet>,
     hydrated: &mut Hydrated,
-) -> (Option<Arc<SystemDefinition>>, bool) {
+) -> (Option<ParticleTree>, bool) {
     let Some(set_key) = pack.key(set_link) else {
         return (None, false);
     };
@@ -3017,7 +2996,8 @@ pub fn compile_particle_set(
             hydrated.particle_textures.insert(link);
         }
     }
-    (Some(program.definition), false)
+    let tree = ParticleTree::new(program.definition, pack, assets);
+    (Some(tree), false)
 }
 
 /// Compile cooked ability `ParticleSet`s strictly for `allowed_abilities` (or all abilities
@@ -3027,7 +3007,7 @@ pub fn compile_ability_particles_scoped(
     assets: &Assets,
     desc: &MatchDescriptor,
     allowed_abilities: Option<&BTreeSet<AbilityId>>,
-    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
+    compiled: &mut BTreeMap<AbilityId, ParticleTree>,
     hydrated: &mut Hydrated,
 ) -> bool {
     if allowed_abilities.is_some_and(BTreeSet::is_empty) {
@@ -3050,15 +3030,10 @@ pub fn compile_ability_particles_scoped(
         if compiled.contains_key(&ab_id) {
             continue;
         }
-        let (def, pending) =
+        let (tree, pending) =
             compile_particle_set(pack, assets, &binding.path, binding.set, hydrated);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(ab_id, def);
-        }
+        any_pending |= pending;
+        compiled.extend(tree.map(|tree| (ab_id, tree)));
     }
     any_pending
 }
@@ -3070,7 +3045,7 @@ pub fn compile_unit_projectiles_scoped(
     assets: &Assets,
     desc: &MatchDescriptor,
     allowed_units: Option<&BTreeSet<&str>>,
-    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
+    compiled: &mut BTreeMap<String, ParticleTree>,
     hydrated: &mut Hydrated,
 ) -> bool {
     if allowed_units.is_some_and(BTreeSet::is_empty) {
@@ -3087,14 +3062,9 @@ pub fn compile_unit_projectiles_scoped(
         if compiled.contains_key(&meta.name) {
             continue;
         }
-        let (def, pending) = compile_particle_set(pack, assets, path, set, hydrated);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(meta.name.clone(), def);
-        }
+        let (tree, pending) = compile_particle_set(pack, assets, path, set, hydrated);
+        any_pending |= pending;
+        compiled.extend(tree.map(|tree| (meta.name.clone(), tree)));
     }
     any_pending
 }
@@ -3157,7 +3127,7 @@ impl Anchor {
 /// A compiled particle system a windup may start.
 #[derive(Clone, Debug)]
 pub struct WindupEffect {
-    pub definition: Arc<SystemDefinition>,
+    pub tree: ParticleTree,
     /// Its control point configurations, which an animation picks from by name.
     pub configs: BTreeMap<String, Arc<[Anchor]>>,
 }
@@ -3176,19 +3146,15 @@ pub fn compile_windup_effect(
     ) else {
         return (None, false);
     };
-    let (definition, pending) = compile_particle_set(pack, assets, system, set, hydrated);
-    let Some(definition) = definition else {
+    let (tree, pending) = compile_particle_set(pack, assets, system, set, hydrated);
+    let Some(tree) = tree else {
         return (None, pending);
     };
     let configs = match pack.key(root).map(|key| assets.get(key)) {
         Some(AssetState::Ready(source)) => anchor_configs(&source.bytes),
         _ => BTreeMap::new(),
     };
-    let effect = WindupEffect {
-        definition,
-        configs,
-    };
-    (Some(effect), false)
+    (Some(WindupEffect { tree, configs }), false)
 }
 
 fn anchor_configs(resource: &[u8]) -> BTreeMap<String, Arc<[Anchor]>> {
@@ -3208,14 +3174,9 @@ fn anchor(driver: &source::ControlPointDriver) -> Option<Anchor> {
     let point = CpIndex::new(usize::from(driver.control_point))?;
     let [attach_type, attachment] =
         [&driver.attach_type, &driver.attachment].map(|text| text.as_deref());
-    let [pitch, yaw, roll] = driver.angles.map(|v| v.to_radians() * 0.5);
-    let about = |axis: Vec3, half: f32| {
-        let v = axis * libm::sinf(half);
-        Quat::from_xyzw(v.x, v.y, v.z, libm::cosf(half))
-    };
     Some(Anchor {
         offset: Vec3::from_array(driver.offset),
-        turn: about(Vec3::Z, yaw) * about(Vec3::Y, pitch) * about(Vec3::X, roll),
+        turn: turn_by(driver.angles.map(f32::to_radians)),
         ..Anchor::attached(point, attach_type, attachment)
     })
 }
@@ -3226,7 +3187,7 @@ pub fn compile_selection_particles(
     pack: &Pack,
     assets: &Assets,
     desc: &MatchDescriptor,
-    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
+    compiled: &mut BTreeMap<String, ParticleTree>,
     hydrated: &mut Hydrated,
 ) -> bool {
     let mut any_pending = false;
@@ -3239,14 +3200,9 @@ pub fn compile_selection_particles(
         if compiled.contains_key(&key) {
             continue;
         }
-        let (def, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, hydrated);
-        if pending {
-            any_pending = true;
-            continue;
-        }
-        if let Some(def) = def {
-            compiled.insert(key, def);
-        }
+        let (tree, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, hydrated);
+        any_pending |= pending;
+        compiled.extend(tree.map(|tree| (key, tree)));
     }
     any_pending
 }

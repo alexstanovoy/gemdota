@@ -6010,10 +6010,11 @@ fn compile_ui_particle_def(
     if let Some(cached) = state.defs.get(&set) {
         return cached.clone();
     }
-    let (def, pending) = hydrate::compile_particle_set(pack, assets, path, set, state.hydrated);
+    let (tree, pending) = hydrate::compile_particle_set(pack, assets, path, set, state.hydrated);
     if pending {
         return None;
     }
+    let def = tree.map(|tree| tree.definition);
     state.defs.insert(set, def.clone());
     def
 }
