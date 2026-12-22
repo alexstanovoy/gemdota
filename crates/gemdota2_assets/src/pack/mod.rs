@@ -38,7 +38,8 @@ pub const MAX_BUCKETS: usize = 16_384;
 pub const MAX_FRAMES_PER_BUNDLE: usize = 8_192;
 pub const MAX_FRAME_EXPANSION_RATIO: u64 = 1024;
 pub const MAX_ZSTD_WINDOW: u64 = 8 << 20;
-pub const MAX_TOTAL_RAW: u64 = 4 << 30;
+/// The full roster takes about half of this, a quarter of it in sounds.
+pub const MAX_TOTAL_RAW: u64 = 8 << 30;
 
 /// Pack container + wire payload ABI checked immediately at manifest open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
