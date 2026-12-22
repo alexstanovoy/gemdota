@@ -1,7 +1,7 @@
 //! Cook stock `dota_addons/hero_demo/` VScripts, Panorama JS, and emoticon definitions into
 //! compact typed [`HeroDemoAddon`] metadata for `dotaoss_client::hero_demo`, with zero
 //! hard-coded button-to-cheat mappings or unit lists.
-use crate::{Install, Plan, Result};
+use crate::{Error, Install, Plan, Result};
 use gemdota2_assets::{
     HeroDemoAddon, HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction,
     HeroDemoUnitSpawner, Id, Link, Texture,
@@ -32,10 +32,10 @@ pub(crate) fn cook_hero_demo_addon(
         return Ok(None);
     }
 
-    let addon_lua = String::from_utf8_lossy(&install.read(ADDON_GAME_MODE_LUA)?).into_owned();
-    let events_lua = String::from_utf8_lossy(&install.read(EVENTS_LUA)?).into_owned();
+    let addon_lua = read_script(install, ADDON_GAME_MODE_LUA)?;
+    let events_lua = read_script(install, EVENTS_LUA)?;
     let vjs_bytes = install.read(HUD_HERO_DEMO_VJS)?;
-    let js_src = extract_vjs_source(&vjs_bytes);
+    let js_src = extract_vjs_source(&vjs_bytes).map_err(|e| script_error(HUD_HERO_DEMO_VJS, e))?;
 
     let listeners = parse_lua_listeners(&addon_lua);
     let handler_bodies = parse_lua_handlers(&events_lua);
@@ -52,17 +52,11 @@ pub(crate) fn cook_hero_demo_addon(
             if is_ident_like(s) {
                 let rel = format!("scripts/vscripts/{s}.lua");
                 if install.contains(&rel) {
-                    let extra = modifier_consts.entry(rel.clone()).or_insert_with(|| {
-                        install
-                            .read(&rel)
-                            .map(|b| {
-                                let src = String::from_utf8_lossy(&b);
-                                let cleaned = strip_lua_comments(&src);
-                                extract_constants(&cleaned)
-                            })
-                            .unwrap_or_default()
-                    });
-                    for c in extra {
+                    if !modifier_consts.contains_key(&rel) {
+                        let source = strip_lua_comments(&read_script(install, &rel)?);
+                        modifier_consts.insert(rel.clone(), extract_constants(&source));
+                    }
+                    for c in &modifier_consts[&rel] {
                         if !constants.contains(c) {
                             constants.push(c.clone());
                         }
@@ -215,16 +209,33 @@ fn collect_emoticon_keys(panel: &XmlPanel, out: &mut BTreeSet<String>) {
     }
 }
 
-fn extract_vjs_source(bytes: &[u8]) -> &str {
-    // Compiled Source 2 `.vjs_c` carries UTF-8 JS source inside its DATA block.
+fn script_error(path: &str, source: Error) -> Error {
+    Error::Import {
+        path: path.to_owned(),
+        source: Box::new(source),
+    }
+}
+
+fn script_text(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| Error::Invalid("UTF-8 script text"))
+}
+
+fn read_script(install: &Install, path: &str) -> Result<String> {
+    let bytes = install.read(path)?;
+    let text = script_text(&bytes).map_err(|e| script_error(path, e))?;
+    Ok(text.to_owned())
+}
+
+/// Compiled Source 2 `.vjs_c` carries UTF-8 JS source inside its DATA block.
+fn extract_vjs_source(bytes: &[u8]) -> Result<&str> {
     let needle = b"function ";
     let start = bytes
         .windows(needle.len())
         .position(|w| w == needle)
-        .unwrap_or(0);
+        .ok_or(Error::Invalid("JS source block"))?;
     let tail = &bytes[start..];
     let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-    std::str::from_utf8(&tail[..end]).unwrap_or("")
+    script_text(&tail[..end])
 }
 
 fn strip_lua_comments(src: &str) -> String {
@@ -626,11 +637,58 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    fn dota_dir() -> PathBuf {
+        PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR"))
+    }
+
     #[test]
-    fn cooks_real_stock_hero_demo_addon_when_dota_dir_present() {
-        let Some(dota_dir) = std::env::var_os("DOTA_DIR").map(PathBuf::from) else {
-            return;
-        };
+    fn unreadable_scripts_fail_the_cook_and_name_the_file() {
+        const MODIFIER_LUA: &str = "scripts/vscripts/lm_shield.lua";
+        const BAD_TEXT: &[u8] = b"function \xff\0";
+        let scripts: [(&str, &[u8]); 4] = [
+            (
+                ADDON_GAME_MODE_LUA,
+                b"RegisterListener( \"Shield\", function(...) return self:OnShield( ... ) end )",
+            ),
+            (
+                EVENTS_LUA,
+                b"function CHeroDemo:OnShield( data )\n\thHero:AddNewModifier( hHero, nil, \"lm_shield\", nil )\nend\n",
+            ),
+            (HUD_HERO_DEMO_VJS, b"DATA\0function Shield() {}\0"),
+            (MODIFIER_LUA, b"return { MODIFIER_PROPERTY_SHIELD }"),
+        ];
+        let root =
+            std::env::temp_dir().join(format!("gemdota2_hero_demo_scripts_{}", std::process::id()));
+        let mut broken = vec![(HUD_HERO_DEMO_VJS, &b"DATA"[..], "invalid JS source block")];
+        broken.extend(scripts.map(|(path, _)| (path, BAD_TEXT, "invalid UTF-8 script text")));
+
+        for (broken_path, broken_bytes, reason) in broken {
+            for (path, bytes) in scripts {
+                let file = root.join(path);
+                std::fs::create_dir_all(file.parent().expect("script directory")).expect("mkdir");
+                let bytes = if path == broken_path {
+                    broken_bytes
+                } else {
+                    bytes
+                };
+                std::fs::write(file, bytes).expect("write script");
+            }
+            let mut install = Install::open(dota_dir()).expect("open install");
+            install.push_fallback_dir(&root).expect("mount scripts");
+            let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
+            let error = cook_hero_demo_addon(&install, &mut plan, &mut BTreeSet::new())
+                .expect_err("a broken script must not cook into an empty panel");
+            assert_eq!(
+                error.to_string(),
+                format!("import of {broken_path} failed: {reason}")
+            );
+        }
+        std::fs::remove_dir_all(&root).expect("remove scripts");
+    }
+
+    #[test]
+    fn cooks_real_stock_hero_demo_addon() {
+        let dota_dir = dota_dir();
         let mut install = Install::open(&dota_dir).expect("open install");
         let demo_root = dota_dir
             .parent()
