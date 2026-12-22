@@ -3,6 +3,7 @@ use crate::{
     Action, Clip, ClipId, Command, Cursor, Epoch, EventId, Gain, GroupId, Header, Key, Rate,
     Routing, Start, Time, VoiceId,
 };
+use std::{cell::RefCell, rc::Rc};
 
 fn setup() -> (DeviceSupervisor, Media, Command) {
     let mut media = Media::new(256);
@@ -370,4 +371,71 @@ fn a_copy_of_the_ring_is_what_a_reader_would_play_and_stays_the_same_until_the_n
     assert!(left[723] < 0.01);
     sink.close();
     assert_eq!(sink.copy(&mut copies[0]), 0);
+}
+
+/// The largest step from one frame to the next.
+fn step(heard: &[f32]) -> f32 {
+    let steps = heard.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+    steps.fold(0., f32::max)
+}
+
+#[test]
+fn a_callback_while_a_late_block_is_mixed_does_not_cut_the_turn_short() {
+    let (mut device, mut media, start) = long_loop();
+    let sink = device.attach(SAMPLE_RATE, 2).unwrap();
+    device
+        .produce_streaming(&mut media, &[start], Sample(300))
+        .unwrap();
+    device.forecast(&mut media).unwrap();
+    // The device takes periods of 256 frames: two before the late block, and one while it is mixed.
+    let sink = Rc::new(RefCell::new(sink));
+    let heard = Rc::new(RefCell::new(hear(&mut sink.borrow_mut(), 512)));
+    device.interrupt = Some(Box::new({
+        let (sink, heard) = (Rc::clone(&sink), Rc::clone(&heard));
+        let mut periods = 0..1;
+        move || {
+            for _ in periods.by_ref() {
+                let period = hear(&mut sink.borrow_mut(), 256);
+                heard.borrow_mut().extend(period);
+            }
+        }
+    }));
+    // It should have been silent since sample 400.
+    for until in [800, 1024] {
+        let commands = [stop(400)];
+        let due = if until == 800 { &commands[..] } else { &[] };
+        device
+            .produce_streaming(&mut media, due, Sample(until))
+            .unwrap();
+    }
+    device.forecast(&mut media).unwrap();
+    let mut heard = heard.borrow_mut();
+    heard.extend(hear(&mut sink.borrow_mut(), 400));
+    assert_eq!(heard[FADE as usize..768], of_loop(240, 528));
+    assert!(step(&heard) < 0.01, "a step of {}", step(&heard));
+}
+
+#[test]
+fn sound_fades_out_when_a_new_mixer_takes_over() {
+    // The new one comes at once, or only after a while.
+    for wait in [0, 100, 480] {
+        let (mut device, mut media, start) = long_loop();
+        let mut sink = device.attach(SAMPLE_RATE, 2).unwrap();
+        device
+            .produce_streaming(&mut media, &[start], Sample(300))
+            .unwrap();
+        device.forecast(&mut media).unwrap();
+        let mut heard = hear(&mut sink, 500);
+        let epoch = Epoch::default();
+        let next = Mixer::new(Arc::new(Routing::default()), epoch, Sample(5000));
+        device.reanchor(next);
+        heard.extend(hear(&mut sink, wait));
+        device
+            .produce_streaming(&mut media, &[], Sample(5400))
+            .unwrap();
+        device.forecast(&mut media).unwrap();
+        heard.extend(hear(&mut sink, 1000 - wait));
+        assert!(step(&heard) < 0.01, "a step of {}", step(&heard));
+        assert_eq!(heard[500 + FADE as usize..], [0.; 760]);
+    }
 }

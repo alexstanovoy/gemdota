@@ -96,6 +96,9 @@ pub struct DeviceSupervisor {
     turn: Range<u64>,
     output: Option<Arc<Ring>>,
     scratch: Box<[[f32; 2]]>,
+    /// Runs while a block is being mixed, as the callback of a device may.
+    #[cfg(test)]
+    interrupt: Option<Box<dyn FnMut()>>,
 }
 
 impl DeviceSupervisor {
@@ -117,6 +120,8 @@ impl DeviceSupervisor {
             turn: 0..0,
             output: None,
             scratch: vec![[0.; 2]; BLOCK].into_boxed_slice(),
+            #[cfg(test)]
+            interrupt: None,
         })
     }
     pub fn mixer(&self) -> &Mixer {
@@ -179,20 +184,25 @@ impl DeviceSupervisor {
     }
     /// Seek, perspective switch, focus recovery or an output gap. Swaps the
     /// mixer checkpoint at the desired audible cut. The device stays attached, and
-    /// goes on with the new mixer from the frame it has reached.
+    /// goes on with the new mixer from the frame it has reached, or once a forecast has faded out.
     pub fn reanchor(&mut self, mixer: Mixer) {
         self.mixer = mixer;
         self.forecast = None;
         self.skipped = 0;
         self.anchor_sample = self.mixer.next_sample().0;
         let output = self.output.as_ref().filter(|r| r.active.load(Acquire));
-        let reached = output.map_or(0, |ring| {
+        let start = output.map_or(0, |ring| {
             let played = ring.played.load(Acquire);
-            ring.written.store(played, Release);
-            played
+            let fading = u64::from(ring.soft.load(Relaxed)) * u64::from(FADE);
+            let end = ring.written.load(Relaxed).min(played + fading).max(played);
+            for at in played..end {
+                ring.write(at, &[ring.read(at).map(|v| v * fade(end - at))]);
+            }
+            ring.written.store(end, Release);
+            end
         });
-        self.anchor_ring = reached;
-        self.ring_head = reached;
+        self.anchor_ring = start;
+        self.ring_head = start;
         self.turn = 0..0;
     }
 
@@ -312,20 +322,25 @@ impl DeviceSupervisor {
         frames: usize,
         passed: Produced,
     ) -> Result<Produced, PullError> {
-        let output = self.output.as_ref().filter(|r| r.active.load(Acquire));
-        let read = output.map(|r| r.played.load(Acquire));
         if frames == 0 {
             return Ok(passed);
         }
         let consumed = self
             .mixer
             .pull(media, commands, &mut self.scratch[..frames])?;
+        #[cfg(test)]
+        if let Some(interrupt) = &mut self.interrupt {
+            interrupt();
+        }
         if consumed > 0 {
             self.forecast = None;
         }
+        // The device goes on while a block is mixed, so where it is counts only now.
+        let output = self.output.as_ref().filter(|r| r.active.load(Acquire));
         let ring_at = self.ring_head;
-        let skipped = read.map_or(frames, |n| {
-            n.saturating_sub(ring_at).min(frames as u64) as usize
+        let skipped = output.map_or(frames, |ring| {
+            let played = ring.played.load(Acquire);
+            played.saturating_sub(ring_at).min(frames as u64) as usize
         });
         if let Some(ring) = output {
             let at = ring_at + skipped as u64;
