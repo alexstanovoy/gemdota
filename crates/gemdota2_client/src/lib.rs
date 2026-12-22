@@ -8,6 +8,7 @@ include!("../../../tools/product_guard.rs");
 pub mod audio;
 pub mod cast;
 pub mod effects;
+mod face;
 pub mod fog;
 pub mod hud;
 pub mod hydrate;
@@ -261,6 +262,7 @@ pub struct Client {
     shard_plan_cache: RefCell<Option<(plan::ShardPlanKey, plan::CachedShardPlan)>>,
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
     portrait_animators: BTreeMap<u32, PortraitAnim>,
+    faces: face::Faces,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
     ui_particle_sims: BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
     viewport: [u32; 2],
@@ -340,6 +342,7 @@ impl Client {
             shard_plan_cache: RefCell::new(None),
             portrait_graphs: BTreeMap::new(),
             portrait_animators: BTreeMap::new(),
+            faces: face::Faces::default(),
             ui_particle_defs: BTreeMap::new(),
             ui_particle_sims: BTreeMap::new(),
             viewport: clamped,
@@ -545,6 +548,7 @@ impl Client {
             self.clear_requested_templates();
             self.portrait_graphs.clear();
             self.portrait_animators.clear();
+            self.faces = face::Faces::default();
             self.ui_particle_defs.clear();
             self.ui_particle_sims.clear();
             self.cast.reset();
@@ -2831,6 +2835,7 @@ impl Client {
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
         self.cast.reset_match_entities();
+        self.faces = face::Faces::default();
         self.clear_requested_templates();
         self.invalidate_shard_plan_cache();
         self.bump_scene_revision();
@@ -4597,12 +4602,14 @@ impl Client {
                 .or(snap.authority.seat)
                 .or_else(|| frame.players().first().map(|p| p.slot))
         });
-        let inspected_match_unit_name: Option<String> = snap.frame.as_ref().and_then(|frame| {
+        let inspected_match_unit = snap.frame.as_ref().and_then(|frame| {
             let unit = snap
                 .selected_unit
                 .and_then(|id| frame.units().find(|u| u.observation().id == id))
                 .or_else(|| inspected_seat.and_then(|seat| frame.hero(seat)))?;
-            let obs = unit.observation();
+            Some(unit.observation())
+        });
+        let inspected_match_unit_name: Option<String> = inspected_match_unit.and_then(|obs| {
             obs.template
                 .and_then(|t| t.key())
                 .or_else(|| obs.hero.and_then(dotaoss_core::hero_def).map(|d| d.key))
@@ -5299,7 +5306,7 @@ impl Client {
                 .map(ResidencyKey::from_link)
         };
 
-        let actors = match &snap.frame {
+        let mut actors = match &snap.frame {
             Some(frame) if !suppress_world => {
                 let audio = &mut self.audio;
                 self.cast
@@ -5307,6 +5314,26 @@ impl Client {
             }
             _ => Vec::new(),
         };
+        if let (Some(track), Some(pack), Some(assets)) =
+            (&self.audio.soundtrack, app.pack(), app.assets())
+        {
+            let mut speech = face::Speech {
+                track,
+                pack,
+                assets,
+                errors: &mut self.hydrated.errors,
+            };
+            for actor in &mut actors {
+                let InstanceKey { slot, generation } = actor.draw_key.instance_key;
+                let speaker = EntityId::new(slot, generation);
+                self.faces.speak(&mut speech, speaker, actor);
+            }
+            let panels = overlay.offscreen.scene_panels.iter_mut();
+            let portraits = panels.flat_map(|panel| &mut panel.actors);
+            if let Some(shown) = inspected_match_unit {
+                portraits.for_each(|actor| self.faces.speak(&mut speech, shown.id, actor));
+            }
+        }
         if target_surface == ActiveSurface::Hud
             && self.pointer_in_world
             && self.marquee.is_none()

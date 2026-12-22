@@ -3,8 +3,11 @@
 //!
 //! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
+mod face;
+
 use crate::overlay_pages::OverlayPageRegistry;
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
+pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor, Model, Pack,

@@ -28,8 +28,8 @@ use gemdota2_client::{
     overlay_pages::OverlayPageSource,
 };
 use gemdota2_draw::{
-    Bone, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE, OffscreenPasses, OverlayPageId,
-    ResidencyKey, SpriteDraw,
+    ActorDraw, Bone, DrawKey, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE, OffscreenPasses,
+    OverlayPageId, ResidencyKey, SpriteDraw,
 };
 use gemdota2_engine::api::{
     AllyClick, CameraRig, Duration, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
@@ -177,6 +177,8 @@ pub(crate) struct GpuScene {
     failed_particles: BTreeSet<Link<Texture>>,
     live_particles: LiveParticleEngine,
     had_live_particles: bool,
+    /// The instances whose faces are moved by what they say.
+    speaking: Vec<InstanceId>,
     last_anim_program_key: Option<ResidencyKey>,
     last_failed_anim_key: Option<ResidencyKey>,
     has_overlay: bool,
@@ -1251,6 +1253,12 @@ impl Presenter {
         self.actors_capped
     }
 
+    /// How many drawn bodies, wearables and portraits have their faces moved by a line.
+    #[must_use]
+    pub fn speaking(&self) -> usize {
+        self.scene.as_ref().map_or(0, |scene| scene.speaking.len())
+    }
+
     #[must_use]
     pub fn particle_pipeline_compiles(&self) -> u64 {
         self.scene
@@ -1755,7 +1763,7 @@ impl Presenter {
             Vec::with_capacity(prepared.draw.actors.len() + offscreen_actor_count);
         let mut used_per_model: BTreeMap<ModelId, usize> = BTreeMap::new();
         let push_actor = |bodies: &mut Vec<Body<'_>>,
-                          actor: &gemdota2_draw::ActorDraw,
+                          actor: &ActorDraw,
                           model: ModelId,
                           offscreen_flag: bool,
                           projection: &Projection| {
@@ -1983,6 +1991,12 @@ impl Presenter {
                 }
             }
         }
+
+        let portraits = offscreen
+            .scene_panels
+            .iter()
+            .flat_map(|panel| &panel.actors);
+        scene.move_faces(prepared.draw.actors.iter().chain(portraits))?;
 
         let (plan, offscreen_backgrounds, offscreen_particles) =
             build_offscreen_plan(self.client.boot_shader_loading_active(), offscreen, scene);
@@ -2748,6 +2762,7 @@ impl GpuScene {
             failed_particles: BTreeSet::new(),
             live_particles: LiveParticleEngine::default(),
             had_live_particles: false,
+            speaking: Vec::new(),
             last_anim_program_key: None,
             last_failed_anim_key: None,
             has_overlay: false,
@@ -2842,6 +2857,36 @@ impl GpuScene {
             }
             Err(err) => Err(err.into()),
         }
+    }
+
+    /// Move the face of every actor that speaks, and rest those that have stopped.
+    fn move_faces<'a>(
+        &mut self,
+        actors: impl Iterator<Item = &'a ActorDraw>,
+    ) -> Result<(), PresentError> {
+        let before = std::mem::take(&mut self.speaking);
+        for actor in actors.filter(|actor| !actor.face.is_empty()) {
+            let DrawKey {
+                instance_key, part, ..
+            } = actor.draw_key;
+            let instance =
+                self.projection
+                    .instance_id_for_part(actor.offscreen, instance_key, part);
+            if let Some(id) = instance {
+                self.renderer.set_face(id, &actor.face)?;
+                self.speaking.push(id);
+            }
+        }
+        for id in before {
+            if !self.speaking.contains(&id) {
+                match self.renderer.set_face(id, &[]) {
+                    // Whoever left takes its face along.
+                    Ok(()) | Err(gemdota2_render::Error::Instance(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Release all resident and partially-uploaded main-world static groups and environment
