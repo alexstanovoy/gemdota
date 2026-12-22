@@ -32,7 +32,7 @@ use gemdota2_draw::{
     ResidencyKey, SpriteDraw,
 };
 use gemdota2_engine::api::{
-    AllyClick, CameraRig, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
+    AllyClick, CameraRig, Duration, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
     MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack, TerrainGrid,
 };
 use gemdota2_feed::{Match, MatchError};
@@ -60,8 +60,11 @@ const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 /// Shared static identity bone palette passed only when spawning a new animated body.
 static IDENTITY_PALETTE: [Bone; MAX_ANIM_BONES] = [Bone::IDENTITY; MAX_ANIM_BONES];
 
-/// Default number of boot shader pipeline steps compiled per interactive loading frame.
+/// Boot shader steps compiled per host tick until the loading screen shows, and in its first full
+/// frame. Later frames compile more or fewer, depending on how long the last one took.
 pub const DEFAULT_SHADER_PRECOMPILE_BATCH: usize = 4;
+/// Longest frame that still lets the loading screen move, at 20 frames per second.
+const SMOOTH_LOADING_FRAME: Duration = Duration::from_nanos(50_000_000);
 
 /// Extra slots reserved per GPU actor model pool so isolated offscreen portraits
 /// never contend with live match hero clones or illusions.
@@ -224,6 +227,7 @@ pub struct Presenter {
     match_steady_frames: u32,
     incremental_shader_precompile: bool,
     shader_precompile_batch: usize,
+    shader_precompiled_at: Option<Instant>,
     shader_precompile_auto: bool,
     post_boot_compile_keys: Vec<String>,
     #[cfg(feature = "snapshot")]
@@ -259,6 +263,7 @@ impl Presenter {
             match_steady_frames: 0,
             incremental_shader_precompile: false,
             shader_precompile_batch: DEFAULT_SHADER_PRECOMPILE_BATCH,
+            shader_precompiled_at: None,
             shader_precompile_auto: true,
             post_boot_compile_keys: Vec::new(),
             #[cfg(feature = "snapshot")]
@@ -331,6 +336,8 @@ impl Presenter {
         });
         self.scene = None;
         self.match_steady_frames = 0;
+        self.shader_precompile_batch = DEFAULT_SHADER_PRECOMPILE_BATCH;
+        self.shader_precompiled_at = None;
         self.shader_precompile_auto = true;
         self.client.set_gpu_upload_barrier(true);
         self.client
@@ -360,11 +367,6 @@ impl Presenter {
     #[must_use]
     pub fn post_boot_compile_keys(&self) -> &[String] {
         &self.post_boot_compile_keys
-    }
-
-    /// Configure how many shader/pipeline steps compile per interactive loading frame.
-    pub fn set_shader_precompile_batch(&mut self, batch: usize) {
-        self.shader_precompile_batch = batch.max(1);
     }
 
     /// Compile up to `max_steps` boot shader/pipeline steps immediately and sync progress to UI.
@@ -400,7 +402,7 @@ impl Presenter {
         self.client.set_shader_warm_progress(compiled, total);
     }
 
-    fn step_boot_shader_precompile(&mut self) {
+    fn step_boot_shader_precompile(&mut self, at: Instant) {
         if !self.shader_precompile_auto
             || self.client.shaders_ready()
             || self.client.boot_error().is_some()
@@ -412,10 +414,16 @@ impl Presenter {
         };
         let cur = gpu.render_device.precompile_progress();
         // On frame 1 (0 compiled), compile only Overlay + Composite (2 steps) so the loading
-        // screen paints immediately without stalling, then step `shader_precompile_batch` per frame.
+        // screen paints immediately without stalling.
         let slice = if cur.compiled == 0 {
             2
         } else {
+            if let Some(last) = self.shader_precompiled_at {
+                let frame = at.since(last).unwrap_or(SMOOTH_LOADING_FRAME);
+                self.shader_precompile_batch =
+                    next_shader_batch(self.shader_precompile_batch, frame);
+            }
+            self.shader_precompiled_at = Some(at);
             self.shader_precompile_batch
         };
         let next = gpu.render_device.precompile_step(gpu.format, slice);
@@ -1302,7 +1310,7 @@ impl Presenter {
         at: Instant,
         output: &wgpu::TextureView,
     ) -> Result<Option<FrameStats>, PresentError> {
-        self.step_boot_shader_precompile();
+        self.step_boot_shader_precompile(at);
         self.client.advance_frame(at)?;
         if self.gpu.is_none() {
             if self.client.sync_scene_state(at)?.is_some() {
@@ -1324,7 +1332,7 @@ impl Presenter {
         at: Instant,
         surface: &gpu::SurfaceState<'_>,
     ) -> Result<bool, PresentError> {
-        self.step_boot_shader_precompile();
+        self.step_boot_shader_precompile(at);
         self.client.advance_frame(at)?;
         if self.gpu.is_none() {
             if self.client.sync_scene_state(at)?.is_some() {
@@ -3673,6 +3681,16 @@ fn animation_program_key(
         }
     }
     ResidencyKey(*h.finalize().as_bytes())
+}
+
+/// Shader steps for the next loading frame, given how long the frame that compiled `batch` took.
+/// A display shows whole frames only, so many small slices mostly wait for the next refresh.
+fn next_shader_batch(batch: usize, frame: Duration) -> usize {
+    if frame <= SMOOTH_LOADING_FRAME {
+        batch.saturating_mul(2)
+    } else {
+        (batch / 2).max(DEFAULT_SHADER_PRECOMPILE_BATCH)
+    }
 }
 
 fn build_offscreen_plan(

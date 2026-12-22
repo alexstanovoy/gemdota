@@ -3289,6 +3289,68 @@ fn sequential_frog_tiers_shared_cubemap_after_blob_release_render_cleanly() {
     );
 }
 
+/// Every loading frame costs a whole display refresh, so short frames must take on more shaders.
+/// A slow shader compiler must still not freeze the loading screen.
+#[test]
+fn boot_compiles_more_shaders_per_frame_while_frames_are_short_and_fewer_after_a_long_one() {
+    let _gpu = super::gpu_permit();
+    let native = super::deterministic_capture::native_harness();
+    let cache = Cache::new(super::deterministic_capture::playable_showcase_pack_dir(
+        native,
+    ));
+    let pack = Arc::new(cache.open_current().expect("open playable pack"));
+    let target = create_target(native.device());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // `frame_millis` tells how long the frame before the given one took.
+    let shaders_per_frame = |frame_millis: fn(usize) -> u64| {
+        let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+        presenter.set_incremental_shader_precompile(true);
+        presenter
+            .attach_gpu(
+                native.device().clone(),
+                native.queue().clone(),
+                FORMAT,
+                VIEWPORT,
+                Batching::Indirect,
+            )
+            .expect("attach fresh RenderDevice");
+        presenter
+            .mount_pack(at(0), Arc::clone(&pack))
+            .expect("mount playable pack");
+        pump_client_needed(presenter.client_mut(), &cache, &pack, at(1_000_000));
+        let mut now = 1_000_000;
+        let mut compiled = 0;
+        let mut shaders_per_frame = Vec::new();
+        while !presenter.shaders_ready() && shaders_per_frame.len() < 64 {
+            now += frame_millis(shaders_per_frame.len() + 1) * 1_000_000;
+            let _ = presenter
+                .present(at(now), &view)
+                .expect("boot loading frame");
+            let progress = presenter.shader_warm_progress().expect("GPU attached");
+            shaders_per_frame.push(progress.compiled - compiled);
+            compiled = progress.compiled;
+        }
+        shaders_per_frame
+    };
+
+    expect(
+        (
+            shaders_per_frame(|_| 16),
+            shaders_per_frame(|frame| if frame == 4 { 120 } else { 16 }),
+            shaders_per_frame(|_| 120),
+        ),
+        Expected::contract(
+            "slices double at 16 ms per frame, halve after one 120 ms frame, and stay at four when every frame takes 120 ms",
+            (
+                vec![2, 4, 8, 16, 26],
+                vec![2, 4, 8, 4, 8, 16, 14],
+                vec![2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2],
+            ),
+        ),
+    );
+}
+
 #[test]
 fn boot_shader_precompile_blocks_menu_shows_progress_and_eliminates_match_compile_stalls() {
     let _gpu = super::gpu_permit();
