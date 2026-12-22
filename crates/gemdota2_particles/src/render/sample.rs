@@ -6,10 +6,11 @@ use super::{AssetId, Batch, CpMask, ModelParts, Pick, cp, source};
 use crate::{
     Quat, ScalarInput, Vec3, VectorInput,
     bridge::stages::{scalar_input, vector_input},
-    math::{SplitMix64, particle_random},
+    math::{SplitMix64, particle_random, turn_by},
     ops::OperatorContext,
     scalar::ScalarContext,
 };
+use glam::Mat3;
 use source::Renderer as R;
 
 #[derive(Debug)]
@@ -391,10 +392,9 @@ impl Batch<'_> {
                     color = Vec3::ONE;
                 }
                 let rotation_degrees = model.rotation.eval(&at, &mut rng);
-                let [pitch, yaw, spin] = rotation_degrees.to_array().map(f32::to_radians);
                 let rotation = facing(settings, pool.normal[i])
-                    * turn(pool.pitch[i], pool.yaw[i], roll)
-                    * turn(pitch, yaw, spin);
+                    * turn_by([pool.pitch[i], pool.yaw[i], roll])
+                    * turn_by(rotation_degrees.to_array().map(f32::to_radians));
                 let extras = &self.renderer.extras;
                 let number = |pick: Pick| pick.number(at.current, pool.second_sequence[i]);
                 Primitive::Model {
@@ -452,31 +452,24 @@ impl Model {
     }
 }
 
-/// The turn that points a model's X axis (or its Z) along its particle's normal.
+/// The turn that points a model's X axis (or its Z) along its particle's normal, rolled about it as
+/// build 7029 does.
 fn facing(settings: &source::Models, normal: Vec3) -> Quat {
-    let normal = normal.try_normalize().unwrap_or(Vec3::Z);
-    if settings.ignore_normal {
+    let Some(normal) = normal.try_normalize().filter(|_| !settings.ignore_normal) else {
         return Quat::IDENTITY;
-    }
-    if settings.orient_z {
-        return Quat::from_rotation_arc(Vec3::Z, normal);
-    }
-    let level = libm::hypotf(normal.x, normal.y);
-    let yaw = if level > 1e-6 {
-        libm::atan2f(normal.y, normal.x)
+    };
+    let Vec3 { x, y, z } = normal;
+    let aside = Vec3::new(z + y * y * (1. - z), 0., -x);
+    let aside = aside
+        .reject_from_normalized(normal)
+        .try_normalize()
+        .unwrap_or_else(|| normal.any_orthonormal_vector());
+    let across = normal.cross(aside);
+    Quat::from_mat3(&if settings.orient_z {
+        Mat3::from_cols(across, -aside, normal)
     } else {
-        0.
-    };
-    turn(libm::atan2f(-normal.z, level), yaw, 0.)
-}
-
-/// Source angles in radians: a roll about X, then a pitch about Y, then a yaw about Z.
-fn turn(pitch: f32, yaw: f32, roll: f32) -> Quat {
-    let about = |axis: Vec3, angle: f32| {
-        let v = axis * libm::sinf(angle * 0.5);
-        Quat::from_xyzw(v.x, v.y, v.z, libm::cosf(angle * 0.5))
-    };
-    about(Vec3::Z, yaw) * about(Vec3::Y, pitch) * about(Vec3::X, roll)
+        Mat3::from_cols(normal, aside, across)
+    })
 }
 
 fn blend(mode: source::ColorBlend, color: Vec3, scale: Vec3) -> Option<Vec3> {

@@ -422,6 +422,38 @@ fn model_of(system: &Authored) -> (ModelParts<u32>, Option<Playing>) {
     (parts, playing)
 }
 
+/// A model points its X axis along its particle's normal, or its Z when told to. How build 7029
+/// rolls it about that hangs on where the normal points: Huskar's spear flies along X with its blade
+/// upright, which lies flat in the model.
+#[test]
+fn a_model_rolls_about_its_normal_as_build_7029_has_it() {
+    let axes = |normal: [f32; 3], renderer: Keys<'_>| {
+        let normal = normal.map(|v| Value::Float(v.into()));
+        let constant = [("m_ConstantNormal", Value::Array(normal.into()))];
+        let samples = drawn(&modelled(&constant, renderer).run(&ControlPoints::default()));
+        let Primitive::Model { rotation, .. } = samples[0].primitive else {
+            panic!("{samples:?}");
+        };
+        [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| rotation * axis)
+    };
+    let assert_axes = |drawn: [Vec3; 3], wanted: [[f32; 3]; 3]| {
+        for (axis, wanted) in drawn.into_iter().zip(wanted.map(Vec3::from_array)) {
+            assert!(axis.abs_diff_eq(wanted, 1e-3), "{drawn:?} {wanted:?}");
+        }
+    };
+    let ahead = axes([1., 0., 0.], &[]);
+    assert_axes(ahead, [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]]);
+    let left = axes([0., 1., 0.], &[]);
+    assert_axes(left, [[0., 1., 0.], [1., 0., 0.], [0., 0., -1.]]);
+    let slanted = axes([0.6, 0.8, 0.], &[]);
+    let [side, up] = [[0.519, -0.389, -0.761], [-0.609, 0.456, -0.649]];
+    assert_axes(slanted, [[0.6, 0.8, 0.], side, up]);
+    let on_end = axes([0., 0., 1.], &[("m_bOrientZ", Value::Bool(true))]);
+    assert_axes(on_end, [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
+    let as_it_is = axes([1., 0., 0.], &[("m_bIgnoreNormal", Value::Bool(true))]);
+    assert_axes(as_it_is, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+}
+
 /// Huskar's spear is the second choice of its body group, the first is empty. Nothing in his
 /// missile names either.
 #[test]
