@@ -61,11 +61,12 @@ pub use offscreen::{
     OffscreenPortraitBg, OffscreenScenePanel,
 };
 pub use particles::{
-    LiveDispatchOutcome, LiveEffectInput, LiveParticleEngine, LiveSystemSprite, ParticleAction,
-    ParticleControlPoints, ParticleEffectId, ParticleStart, ParticleSystemDefinition,
+    LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
+    ParticleAction, ParticleControlPoints, ParticleEffectId, ParticleStart,
+    ParticleSystemDefinition,
 };
 pub use projection::{Body, Projection};
-pub use renderer::Renderer;
+pub use renderer::{Renderer, SheetFrame, SheetSequence};
 pub use resident::{ResidencyBudget, StaticWorldHandle};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;

@@ -68,5 +68,8 @@ mod projection;
 #[path = "cases/render.rs"]
 mod render;
 #[cfg(all(feature = "snapshot", not(target_arch = "wasm32")))]
+#[path = "cases/sprites.rs"]
+mod sprites;
+#[cfg(all(feature = "snapshot", not(target_arch = "wasm32")))]
 #[path = "cases/stock.rs"]
 mod stock;

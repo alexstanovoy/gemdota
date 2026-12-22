@@ -59,8 +59,10 @@ impl Renderer {
         let b = &self.buffers;
         let size =
             image_bytes * 2 + b.draws.size() + b.visible.size() + b.slots.size() + b.bones.size();
-        let particle_bytes = self.particles.as_ref().map_or(0, |p| p.sampled.size());
-        let rows = self.particles.as_ref().map_or(0, |p| p.input.size());
+        let particles = self.particles.as_ref().and_then(|p| p.readback());
+        let drawn = particles.map_or(0, |(_, _, count)| count);
+        let particle_bytes = drawn * size_of::<GpuSprite>() as u64;
+        let rows = drawn * size_of::<GpuParticle>() as u64;
         let staging = self.staging(size + particle_bytes + rows)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (offset, texture) in [
@@ -85,9 +87,9 @@ impl Renderer {
             encoder.copy_buffer_to_buffer(source, 0, &staging, offset, source.size());
             offset += source.size();
         }
-        if let Some(p) = &self.particles {
-            encoder.copy_buffer_to_buffer(&p.sampled, 0, &staging, offset, particle_bytes);
-            encoder.copy_buffer_to_buffer(&p.input, 0, &staging, offset + particle_bytes, rows);
+        if let Some((input, sampled, _)) = particles.filter(|_| drawn > 0) {
+            encoder.copy_buffer_to_buffer(sampled, 0, &staging, offset, particle_bytes);
+            encoder.copy_buffer_to_buffer(input, 0, &staging, offset + particle_bytes, rows);
         }
         let bytes = self.map(encoder, staging).await?;
         let images = bytes[..(image_bytes * 2) as usize].chunks_exact(image_bytes as usize);

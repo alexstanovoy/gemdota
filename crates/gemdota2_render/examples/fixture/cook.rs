@@ -636,9 +636,11 @@ fn effects(install: &Install, plan: &mut Plan) -> Vec<Run> {
             }
             if !rows.is_empty() {
                 let blend = match sprite.look.blend {
-                    heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => {
-                        Blend::Additive
-                    }
+                    heatel::particle::Blend::Add => Blend::Additive,
+                    heatel::particle::Blend::BlendAdd => Blend::BlendAdd,
+                    heatel::particle::Blend::HalfBlendAdd => Blend::HalfBlendAdd,
+                    heatel::particle::Blend::NegHalfBlendAdd => Blend::NegHalfBlendAdd,
+                    heatel::particle::Blend::Mod2x => Blend::Mod2x,
                     _ => Blend::Alpha,
                 };
                 let orientation = gemdota2_particles::sprite_orientation(sprite.look.orientation);

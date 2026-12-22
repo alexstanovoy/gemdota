@@ -29,7 +29,7 @@ pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
 use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_anim::{
-    Age, AnimIntent, Animator, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
+    Age, AnimIntent, Animator, BoneMatrices, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
     MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId, Perspective as AnimPerspective,
     Phase as AnimPhase, Rate as AnimRate, Selection, SequenceGraph, SequenceId, Slot as AnimSlot,
     Timing as AnimTiming,
@@ -42,10 +42,8 @@ use gemdota2_assets::{
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
 };
-#[cfg(any(test, feature = "snapshot"))]
-use gemdota2_draw::Bone;
 use gemdota2_draw::{
-    ActorDraw, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, Instance, OverlayFrame,
+    ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, Instance, OverlayFrame,
     OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground, ResidencyKey,
     Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
@@ -58,10 +56,11 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
 use gemdota2_particles::{
-    ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Quat as FxQuat,
+    ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Playing, Quat as FxQuat,
     Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition, gpu::State as FxGpuState,
 };
 use gemdota2_ui::{Pointer, Viewport};
+use glam::Mat4;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -1267,6 +1266,7 @@ impl Client {
         let fx_rev = {
             let mut h = blake3::Hasher::new();
             h.update(&self.requested_templates_rev.to_le_bytes());
+            h.update(&self.cast.rigs_built().to_le_bytes());
             for &hero in &active_heroes {
                 h.update(&hero.0.to_le_bytes());
             }
@@ -2035,9 +2035,11 @@ impl Client {
         let mut particles_changed = false;
         if need_fx && let Some(match_desc) = match_desc {
             let before_tex = self.hydrated.particle_textures.len();
+            let before_models = self.hydrated.particle_models.clone();
             let needed_templates_owned = self.needed_template_names();
             let needed_templates: BTreeSet<&str> =
                 needed_templates_owned.iter().map(String::as_str).collect();
+            let windups: BTreeSet<&str> = self.cast.attack_particles().collect();
             let saw_pending = self.effects.hydrate_scoped(
                 pack,
                 assets,
@@ -2045,8 +2047,9 @@ impl Client {
                 effects::EffectHydrationScope {
                     abilities: Some(&active_abilities),
                     units: Some(&needed_templates),
+                    windups: Some(&windups),
                 },
-                &mut self.hydrated.particle_textures,
+                &mut self.hydrated,
             );
             if !saw_pending {
                 self.hydrated.compiled_fx_rev = fx_rev;
@@ -2054,7 +2057,8 @@ impl Client {
                     self.hydrated.particles_hydrated = true;
                 }
             }
-            particles_changed = self.hydrated.particle_textures.len() != before_tex;
+            particles_changed = self.hydrated.particle_textures.len() != before_tex
+                || self.hydrated.particle_models != before_models;
         }
 
         // 4. Audio: decode `CompiledAudio` (`Catalog` + `Bindings`) as soon as `SoundBank` is
@@ -2400,6 +2404,38 @@ impl Client {
     #[must_use]
     pub fn particle_texture_links(&self) -> &BTreeSet<Link<Texture>> {
         &self.hydrated.particle_textures
+    }
+
+    /// Every loaded model the match's compiled effects may draw.
+    #[must_use]
+    pub fn particle_models(&self) -> &BTreeSet<hydrate::ParticleModel> {
+        &self.hydrated.particle_models
+    }
+
+    /// A model, once it is loaded.
+    #[must_use]
+    pub fn model(&self, link: Link<Model>) -> Option<&Model> {
+        let app = self.session.app();
+        match app.assets()?.get(app.pack()?.key(link)?) {
+            AssetState::Ready(model) => Some(model),
+            _ => None,
+        }
+    }
+
+    /// The skin matrices of a model a particle draws, at the moment of its animation the particle
+    /// shows. None for a model that is never animated.
+    #[must_use]
+    pub fn particle_pose(&self, model: &Model, playing: Option<Playing>) -> Option<Vec<Bone>> {
+        let graphs = &self.hydrated.sequence_graphs;
+        let graph = graphs.get(&model.source?)?.as_ref()?;
+        let posed = playing.and_then(|playing| {
+            let (sequence, _) = graph.sequences().nth(playing.sequence as usize)?;
+            let elapsed = Age::from_micros((f64::from(playing.seconds) * 1e6) as u64)?;
+            graph.pose(sequence, elapsed, playing.looping)
+        });
+        let bones = posed.unwrap_or_else(|| BoneMatrices::new(graph));
+        let palette = bones.palette().iter().map(Mat4::to_cols_array_2d);
+        palette.map(|bone| Bone::from_columns(bone).ok()).collect()
     }
 
     #[must_use]
@@ -5196,7 +5232,7 @@ impl Client {
                     let mut fx_state = UiParticleEvalState {
                         defs: &mut self.ui_particle_defs,
                         sims: &mut self.ui_particle_sims,
-                        textures: &mut self.hydrated.particle_textures,
+                        hydrated: &mut self.hydrated,
                         active_keys: &mut active_ui_fx,
                         draws_dropped: &mut ui_particle_draws_dropped,
                     };
@@ -5310,6 +5346,8 @@ impl Client {
         } else {
             (false, OverlayFrame::default())
         };
+        let cues = self.cast.take_windup_cues();
+        let poses = cast::ActorPoses::new(&self.cast, GameTime::from_micros(game_micros));
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
             frame: if suppress_world {
                 None
@@ -5318,9 +5356,6 @@ impl Client {
             },
             terrain: &self.terrain,
             game_micros,
-            pack: app.pack(),
-            assets: app.assets(),
-            tracked_textures: &self.hydrated.particle_textures,
             selection: effects::SelectionRingInputs {
                 seat: snap.authority.seat,
                 viewer_team,
@@ -5329,6 +5364,8 @@ impl Client {
                 hovered_unit: self.hovered_unit,
                 combat_meta: &self.unit_combat_meta,
             },
+            poses: &poses,
+            cues,
         });
 
         let fog_size = self.fog.dimensions();
@@ -5958,7 +5995,7 @@ fn append_portrait_background_model(
 struct UiParticleEvalState<'a> {
     defs: &'a mut BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
     sims: &'a mut BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
-    textures: &'a mut BTreeSet<Link<Texture>>,
+    hydrated: &'a mut hydrate::Hydrated,
     active_keys: &'a mut BTreeSet<(u32, Link<ParticleSet>, u32)>,
     draws_dropped: &'a mut u64,
 }
@@ -5973,7 +6010,7 @@ fn compile_ui_particle_def(
     if let Some(cached) = state.defs.get(&set) {
         return cached.clone();
     }
-    let (def, pending) = hydrate::compile_particle_set(pack, assets, path, set, state.textures);
+    let (def, pending) = hydrate::compile_particle_set(pack, assets, path, set, state.hydrated);
     if pending {
         return None;
     }
@@ -6090,9 +6127,7 @@ fn evaluate_ui_particle_scene<'a>(
         }
         effects::render_sim_into(
             sim,
-            pack,
-            assets,
-            state.textures,
+            &state.hydrated.particle_textures,
             &mut effects::ParticleRenderSink {
                 state: &mut gpu_state,
                 birth_index: &mut birth_index,

@@ -258,9 +258,9 @@ span order and alternating buffers. The test also rejects a stale draw.
 Clippy and the wasm32 library check passed. The two timed runs above used
 the same frozen, already emitted particle rows and live GPU sampling. Their
 cost excludes the newly added evaluator dispatch and gather. The fixture
-uses the first sprite sheet frame and simplified additive/alpha blending.
-It still needs animated sheets, non-sprite draws, equipment, environmental
-lighting and actual match visibility for visual parity.
+uses the first sprite sheet frame. It still needs animated sheets, non-sprite
+draws, equipment, environmental lighting and actual match visibility for
+visual parity.
 
 
 ## Fixed world comparisons, build 6997

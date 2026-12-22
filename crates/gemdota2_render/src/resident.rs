@@ -888,26 +888,27 @@ impl Resident {
         Ok(id)
     }
 
-    pub(crate) fn set_page_sheet_rects(
+    /// Keep `rows` as the sheet of `sequences` sequences on `page`.
+    pub(crate) fn set_page_sheet(
         &mut self,
         device: &Device,
         page: PageId,
-        rects: &[[f32; 4]],
+        rows: &[[f32; 4]],
+        sequences: u32,
     ) -> u64 {
         let Some(slot) = self.page_sheets.get_mut(page.get() as usize) else {
             return 0;
         };
-        if slot.is_some() || rects.is_empty() {
+        if slot.is_some() || rows.is_empty() {
             return 0;
         }
-        let bytes = bytemuck::cast_slice(rects);
+        let bytes = bytemuck::cast_slice(rows);
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("sprite-sheet-rects"),
+            label: Some("sprite sheet"),
             contents: bytes,
             usage: U::STORAGE,
         });
-        let count = u32::try_from(rects.len()).unwrap_or(u32::MAX);
-        *slot = Some((buf, count));
+        *slot = Some((buf, sequences));
         let added = bytes.len() as u64;
         self.page_bytes = self.page_bytes.saturating_add(added);
         added

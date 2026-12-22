@@ -733,13 +733,13 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
         .match_descriptor()
         .expect("mounted 128-hero match descriptor");
     let mut all_ability_particles = std::collections::BTreeMap::new();
-    let mut all_particle_textures = std::collections::BTreeSet::new();
+    let mut hydrated = gemdota2_client::hydrate::Hydrated::default();
     let particles_pending = gemdota2_client::hydrate::compile_ability_particles(
         pack,
         assets,
         match_desc,
         &mut all_ability_particles,
-        &mut all_particle_textures,
+        &mut hydrated,
     );
     let particle_defs_ok = mount_stats.particle_defs == 0
         && !particles_pending

@@ -3911,8 +3911,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             held: false,
         },
         definition: Arc::clone(&def),
+        launch: None,
         points: &points,
-        sprites: &[None],
+        sprites: &[],
     };
 
     // Two distinct LiveParticleEngines sharing one RenderDevice compile evaluate.wgsl ONCE.
@@ -3931,8 +3932,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             held: false,
         },
         definition: Arc::clone(&def),
+        launch: None,
         points: &points,
-        sprites: &[None],
+        sprites: &[],
     };
     let mut engine_b = LiveParticleEngine::default();
     engine_b
@@ -3960,8 +3962,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             held: false,
         },
         definition: def,
+        launch: None,
         points: &points,
-        sprites: &[None],
+        sprites: &[],
     };
     assert_eq!(
         tight_engine
@@ -4448,7 +4451,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
     );
 }
 
-fn flat_quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [Vertex; 4] {
+pub(crate) fn flat_quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [Vertex; 4] {
     let q = |v: f32| (v * UNIT as f32).round() as i32;
     let mk = |x: f32, y: f32| Vertex {
         position: [q(x), q(y), q(z)],
@@ -4481,7 +4484,7 @@ fn flat_normal_page() -> Page<'static> {
     pixel_page(PageFormat::Rgba8Unorm, &[128, 128, 255, 128])
 }
 
-fn quad_part<'a>(material: u32, vertices: &'a [Vertex]) -> [Part<'a>; 1] {
+pub(crate) fn quad_part<'a>(material: u32, vertices: &'a [Vertex]) -> [Part<'a>; 1] {
     [Part {
         material: MaterialId::new(material),
         vertices,
@@ -5247,7 +5250,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
                 overbright: 1.0,
                 radius_scale: 1.0,
                 alpha_scale: 1.0,
-                ignore_fow: false,
+                ..SpriteDraw::default()
             }],
         )
         .unwrap();
@@ -5267,7 +5270,7 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
                 overbright: 4.0,
                 radius_scale: 2.0,
                 alpha_scale: 2.0,
-                ignore_fow: false,
+                ..SpriteDraw::default()
             }],
         )
         .unwrap();

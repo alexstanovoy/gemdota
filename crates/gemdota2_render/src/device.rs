@@ -226,13 +226,14 @@ enum PrecompileOp {
     Bloom,
     Geometry(pipeline::GeometryPipelineKey),
     Particles,
+    BloomEffects,
     Cull,
     Animation,
     WearableMerge,
     ParticleEval,
 }
 
-const PRECOMPILE_OP_COUNT: usize = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT + 5;
+const PRECOMPILE_OP_COUNT: usize = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT + 6;
 
 const fn build_precompile_ops() -> [PrecompileOp; PRECOMPILE_OP_COUNT] {
     let mut out = [PrecompileOp::Overlay; PRECOMPILE_OP_COUNT];
@@ -250,10 +251,11 @@ const fn build_precompile_ops() -> [PrecompileOp; PRECOMPILE_OP_COUNT] {
     }
     let tail = 7 + pipeline::REACHABLE_GEOMETRY_KEY_COUNT;
     out[tail] = PrecompileOp::Particles;
-    out[tail + 1] = PrecompileOp::Cull;
-    out[tail + 2] = PrecompileOp::Animation;
-    out[tail + 3] = PrecompileOp::WearableMerge;
-    out[tail + 4] = PrecompileOp::ParticleEval;
+    out[tail + 1] = PrecompileOp::BloomEffects;
+    out[tail + 2] = PrecompileOp::Cull;
+    out[tail + 3] = PrecompileOp::Animation;
+    out[tail + 4] = PrecompileOp::WearableMerge;
+    out[tail + 5] = PrecompileOp::ParticleEval;
     out
 }
 
@@ -276,6 +278,7 @@ struct DeviceCaches {
         wgpu::RenderPipeline,
         wgpu::RenderPipeline,
     )>,
+    bloom_effects_pipeline: Option<wgpu::RenderPipeline>,
     blur_pipeline: Option<wgpu::RenderPipeline>,
     portrait_bg_pipeline: Option<wgpu::RenderPipeline>,
     particle_pipelines: Option<DeviceShared<ParticlePipelines>>,
@@ -697,6 +700,9 @@ impl RenderDevice {
                 PrecompileOp::Particles => {
                     let _ = self.particle_pipelines();
                 }
+                PrecompileOp::BloomEffects => {
+                    let _ = self.bloom_effects_pipeline();
+                }
                 PrecompileOp::Cull => {
                     let _ = self.cull_pipeline();
                 }
@@ -1026,6 +1032,18 @@ impl RenderDevice {
                     ),
                 )
             },
+        )
+    }
+
+    /// Draws the particles that only feed the bloom.
+    pub(crate) fn bloom_effects_pipeline(&self) -> wgpu::RenderPipeline {
+        let particles = self.particle_pipelines();
+        self.cached_slot_counted(
+            "bloom_effects",
+            |c| c.bloom_effects_pipeline.clone(),
+            |c, p| c.bloom_effects_pipeline = Some(p),
+            1,
+            || particles.for_bloom(&self.device),
         )
     }
 

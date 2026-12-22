@@ -90,6 +90,71 @@ fn upload<T: bytemuck::Pod + Default>(device: &Device, name: &str, data: &[T], u
     })
 }
 
+/// One sequence of a sprite sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetSequence {
+    /// It holds its last frame rather than starting over.
+    pub clamp: bool,
+    pub frames: Vec<SheetFrame>,
+}
+
+/// One frame of a sprite sheet, as texture coordinates `[u0, v0, u1, v1]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetFrame {
+    /// The cell a whole card stands for, which may reach over the edge of the texture.
+    pub cell: [f32; 4],
+    /// What is left of the cell without its empty borders. The rest of it is not drawn: another
+    /// frame may lie there, or nothing.
+    pub crop: [f32; 4],
+}
+
+impl SheetFrame {
+    /// A frame that fills its cell.
+    #[must_use]
+    pub const fn whole(cell: [f32; 4]) -> Self {
+        Self { cell, crop: cell }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.cell.iter().all(|v| v.is_finite()) && self.crop.iter().all(|v| (0.0..=1.0).contains(v))
+    }
+
+    /// The crop as shares of the cell.
+    fn share(&self) -> [f32; 4] {
+        std::array::from_fn(|side| {
+            let axis = side % 2;
+            let size = self.cell[axis + 2] - self.cell[axis];
+            if size > 0.0 {
+                ((self.crop[side] - self.cell[axis]) / size).clamp(0.0, 1.0)
+            } else {
+                (side / 2) as f32
+            }
+        })
+    }
+}
+
+/// A row a sequence (its first frame's row, frames, clamped), then two a frame: its cell and the
+/// share of it that is drawn.
+fn sheet_rows(sequences: &[SheetSequence]) -> Vec<[f32; 4]> {
+    let mut first = sequences.len();
+    let mut rows: Vec<[f32; 4]> = sequences
+        .iter()
+        .map(|s| {
+            let row = [
+                first as f32,
+                s.frames.len() as f32,
+                f32::from(u8::from(s.clamp)),
+                0.0,
+            ];
+            first += 2 * s.frames.len();
+            row
+        })
+        .collect();
+    let frames = sequences.iter().flat_map(|s| &s.frames);
+    rows.extend(frames.flat_map(|frame| [frame.cell, frame.share()]));
+    rows
+}
+
 pub(crate) fn readback() -> U {
     if cfg!(feature = "snapshot") {
         U::COPY_SRC
@@ -730,15 +795,31 @@ impl Renderer {
         Ok(id)
     }
 
-    /// Attach cooked sprite-sheet sequence UV rects (`[u0, v0, u1, v1]` per sequence) to an
-    /// admitted particle texture `PageId` so `sprite.wgsl` resolves per-particle sequences
-    /// identically for world GPU particles and UI `<DOTAParticleScenePanel>` sprites.
+    /// Attach a sheet of one-frame sequences (`[u0, v0, u1, v1]` each) to an admitted page.
     pub fn set_page_sheet_rects(&mut self, page: PageId, rects: &[[f32; 4]]) -> Result<(), Error> {
+        let sequences: Vec<_> = rects
+            .iter()
+            .map(|&rect| SheetSequence {
+                clamp: true,
+                frames: vec![SheetFrame::whole(rect)],
+            })
+            .collect();
+        self.set_page_sheet(page, &sequences)
+    }
+
+    /// Attach a cooked sprite sheet to an admitted particle texture page, so `sprite.wgsl` picks
+    /// each particle's sequence and frame the same way for world particles and
+    /// `<DOTAParticleScenePanel>` sprites.
+    pub fn set_page_sheet(
+        &mut self,
+        page: PageId,
+        sequences: &[SheetSequence],
+    ) -> Result<(), Error> {
         let idx = page.get() as usize;
         if idx >= self.resident.page_views.len() {
             return Err(Error::Invalid("sprite sheet page"));
         }
-        if rects.is_empty()
+        if sequences.is_empty()
             || self
                 .resident
                 .page_sheets
@@ -747,19 +828,19 @@ impl Renderer {
         {
             return Ok(());
         }
-        if !rects
-            .iter()
-            .all(|r| r.iter().all(|x| (0.0..=1.0).contains(x)))
-        {
+        let valid =
+            |s: &SheetSequence| !s.frames.is_empty() && s.frames.iter().all(SheetFrame::is_valid);
+        if !sequences.iter().all(valid) {
             return Err(Error::Invalid("sprite sheet uv"));
         }
-        let bytes = size_of_val(rects) as u64;
+        let rows = sheet_rows(sequences);
+        let bytes = size_of_val(rows.as_slice()) as u64;
         if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
         let added = self
             .resident
-            .set_page_sheet_rects(&self.device, page, rects);
+            .set_page_sheet(&self.device, page, &rows, sequences.len() as u32);
         self.resident_bytes = self.resident_bytes.saturating_add(added);
         Ok(())
     }
@@ -2199,11 +2280,14 @@ impl Renderer {
             let pipelines = self.render_device.particle_pipelines();
             p.dispatch(
                 &pipelines,
+                &self.queue,
                 &mut encoder,
                 changed,
+                frame.fraction,
                 self.timer.as_ref().map(|t| t.compute(2)),
             )
         });
+        self.show_depth_to_particles();
         let shadows = self.geometry(&mut encoder, GeometryPass::Shadow, 0..self.resident.shadows);
         let mut main = self.geometry(
             &mut encoder,
@@ -2386,7 +2470,9 @@ impl Renderer {
                 } else {
                     &self.view_state.targets.depth
                 },
-                depth_ops: Some(wgpu::Operations {
+                // Nothing transparent hides anything, and particles look for themselves in the
+                // depth they are drawn against.
+                depth_ops: (stage != GeometryPass::Transparent).then_some(wgpu::Operations {
                     load: if resume {
                         wgpu::LoadOp::Load
                     } else {
@@ -2525,6 +2611,7 @@ impl Renderer {
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);
         };
+        let effects = self.bloom_effects(encoder);
         let b = &self.view_state.bloom;
         let (extract, blur_h, blur_v) = self.render_device.bloom_pipelines();
         run(
@@ -2548,7 +2635,23 @@ impl Renderer {
             &blur_v,
             &b.bind_blur_v,
         );
-        3
+        3 + effects
+    }
+
+    /// Gathers the particles that only feed the bloom in the half of its pair that the blur
+    /// leaves idle until later.
+    fn bloom_effects(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bloom-effects"),
+            color_attachments: &[Some(color_attachment(&self.view_state.targets.bloom_b))],
+            ..Default::default()
+        });
+        match &self.particles {
+            Some(particles) if particles.feeds_bloom() => {
+                particles.feed_bloom(&self.render_device.bloom_effects_pipeline(), &mut pass)
+            }
+            _ => 0,
+        }
     }
 
     fn composite(&self, encoder: &mut wgpu::CommandEncoder, output: &TextureView) -> u32 {

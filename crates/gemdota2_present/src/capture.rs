@@ -10,13 +10,17 @@ use dotaoss_proto::{
     PlayerId, Role, SeatKey, ServerMsg, SlotId, Speaker, Team, TickMode, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{Link, Model, Texture, World};
-use gemdota2_client::hydrate::HydrationCache;
+use gemdota2_client::{
+    effects::LiveEffect,
+    hydrate::{HydrationCache, ParticleModel},
+};
 use gemdota2_engine::api::{
     AllyClick, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant, Perspective,
     Tick,
 };
 use gemdota2_render::{
     Batching, Bone, Environment, FrameStats, RenderDevice, View,
+    particles::{ParticleSystemDefinition, SpriteShape},
     snapshot::{Draw, Snapshot},
 };
 use gemdota2_ui::{
@@ -244,6 +248,12 @@ impl CaptureBatching {
 pub enum CaptureScene {
     #[default]
     Match,
+    /// A match with every tick since `play_from_tick` drawn, as a player's client does. What
+    /// outlives its cause, such as the burst of a missile that has hit, only shows here.
+    Playback {
+        /// Some streaks are as long as their particle flies in a frame.
+        frames_per_tick: u8,
+    },
     Dashboard {
         #[serde(default)]
         open_play: bool,
@@ -287,7 +297,10 @@ pub enum CaptureScene {
 impl CaptureScene {
     #[must_use]
     pub const fn is_match(&self) -> bool {
-        matches!(self, Self::Match | Self::Settings { over_hud: true, .. })
+        matches!(
+            self,
+            Self::Match | Self::Playback { .. } | Self::Settings { over_hud: true, .. }
+        )
     }
 
     #[must_use]
@@ -833,6 +846,39 @@ pub struct GpuSnapshot {
     pub particles_blake3: String,
 }
 
+/// An effect in the world on the captured frame, in the order effects started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EffectSnapshot {
+    /// The system its tree grows from.
+    pub root: String,
+    pub started_micros: i64,
+    /// Its control points 0 to 3 and 9. Those of a missile are where it was launched, where it is
+    /// to land, its speed along X, the missile itself and the hand it left.
+    pub points: [[f32; 3]; 5],
+    /// What its renderers draw, in the order of its tree.
+    pub draws: Vec<EffectDraw>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EffectDraw {
+    pub system: String,
+    pub primitive: EffectPrimitive,
+    /// None for a model, which its materials blend.
+    pub blend: Option<String>,
+    /// It feeds the bloom and is not drawn itself.
+    pub bloom_only: bool,
+    /// Its particles. Those that show no part of their model are left out.
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum EffectPrimitive {
+    Sprites,
+    Trails,
+    Ropes,
+    Models,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageMeta {
     pub width: u32,
@@ -851,6 +897,8 @@ pub struct FrameCapture {
     pub world: WorldSnapshot,
     pub ui: UiSnapshot,
     pub gpu: GpuSnapshot,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectSnapshot>,
     pub image: ImageMeta,
     #[serde(skip)]
     pub rgba8: Vec<u8>,
@@ -902,6 +950,7 @@ pub(crate) struct SceneSignature {
     water_flow: Option<Link<Texture>>,
     actor_rigs: Vec<ActorRigKey>,
     particle_textures: Vec<Link<Texture>>,
+    particle_models: Vec<ParticleModel>,
 }
 
 const fn phase_tag(phase: gemdota2_engine::api::Phase) -> u8 {
@@ -955,6 +1004,7 @@ impl SceneSignature {
             })
             .collect();
         let particle_textures = client.particle_texture_links().iter().copied().collect();
+        let particle_models = client.particle_models().iter().copied().collect();
         Self {
             phase_tag: phase_tag(client.phase()),
             pack_graph,
@@ -968,6 +1018,7 @@ impl SceneSignature {
             water_flow,
             actor_rigs,
             particle_textures,
+            particle_models,
         }
     }
 }
@@ -1282,7 +1333,9 @@ fn prepare_capture_scene_cpu(
 ) -> Result<Instant, PresentError> {
     let auth = presenter.match_snapshot(base).authority;
     let at = match &spec.scene {
-        CaptureScene::Match | CaptureScene::Settings { over_hud: true, .. }
+        CaptureScene::Match
+        | CaptureScene::Playback { .. }
+        | CaptureScene::Settings { over_hud: true, .. }
             if auth.seek.is_some() =>
         {
             presenter.hydrate_pack(base);
@@ -1299,44 +1352,14 @@ fn prepare_capture_scene_cpu(
                 .filter(|&start| start < spec.tick)
                 .unwrap_or(spec.tick);
             presenter.input(t, Input::Transport(Control::Seek(Tick::new(seek_tick))))?;
-            if seek_tick < spec.tick {
-                let rate_hz = presenter
-                    .match_snapshot(t)
-                    .frame
-                    .map(|f| f.rate().per_second())
-                    .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
-                let tick_span_ns = 1_000_000_000_u64.div_ceil(u64::from(rate_hz.max(1)));
-                let max_steps = spec.tick.saturating_sub(seek_tick).saturating_add(8);
-                for _ in 0..max_steps {
-                    let cur = presenter
-                        .match_snapshot(t)
-                        .frame
-                        .map(|f| f.header().tick)
-                        .unwrap_or(seek_tick);
-                    if cur >= spec.tick {
-                        break;
-                    }
-                    t = advance_ns(t, tick_span_ns)?;
-                    presenter.step_headless(t)?;
-                }
-            }
-            if spec.fraction_q16 > 0 {
-                let rate_hz = presenter
-                    .match_snapshot(t)
-                    .frame
-                    .map(|f| f.rate().per_second())
-                    .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
-                let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
-                let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
-                    .div_ceil(65536 * u128::from(rate_hz.max(1)))
-                    .min(tick_span_ns.saturating_sub(1)) as u64;
-                t = advance_ns(t, advance)?;
-            }
-            presenter.input(t, Input::Transport(Control::Pause))?;
-            let settled = if base.nanos() == 0 {
-                advance_ns(t, 1_000_000)?
-            } else {
+            let settled = if matches!(spec.scene, CaptureScene::Playback { .. }) {
+                // Played once there is something to draw on.
                 t
+            } else {
+                t = play_forward(presenter, t, spec, |presenter, at| {
+                    presenter.step_headless(at)
+                })?;
+                pause_playback(presenter, t, base.nanos() == 0)?
             };
             if let CaptureScene::Settings {
                 section,
@@ -1360,7 +1383,7 @@ fn prepare_capture_scene_cpu(
             }
             settled
         }
-        CaptureScene::Match => {
+        CaptureScene::Match | CaptureScene::Playback { .. } => {
             presenter.hydrate_pack(base);
             base
         }
@@ -1676,21 +1699,85 @@ fn prepare_capture_scene_cpu(
     };
 
     if spec.scene.has_world() {
-        match spec.camera {
-            CameraTarget::FocusSeat(seat) => {
-                presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
-                presenter.center_on_hero(at);
-            }
-            CameraTarget::FocusPoint([x, y]) => {
-                presenter.focus_point(at, Vec2::from_ints(x, y));
-            }
-            CameraTarget::KeepInitial => {}
-        }
+        aim_camera(presenter, at, spec.camera)?;
         if spec.zoom_steps != 0 {
             presenter.on_wheel(at, spec.zoom_steps);
         }
     }
     Ok(at)
+}
+
+fn aim_camera(
+    presenter: &mut Presenter,
+    at: Instant,
+    camera: CameraTarget,
+) -> Result<(), PresentError> {
+    match camera {
+        CameraTarget::FocusSeat(seat) => {
+            presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
+            presenter.center_on_hero(at);
+        }
+        CameraTarget::FocusPoint([x, y]) => {
+            presenter.focus_point(at, Vec2::from_ints(x, y));
+        }
+        CameraTarget::KeepInitial => {}
+    }
+    Ok(())
+}
+
+/// Plays on from the tick it is at to the moment `spec` asks for, taking `step` for each frame.
+fn play_forward(
+    presenter: &mut Presenter,
+    mut at: Instant,
+    spec: &CaptureSpec,
+    mut step: impl FnMut(&mut Presenter, Instant) -> Result<(), PresentError>,
+) -> Result<Instant, PresentError> {
+    let position = |presenter: &Presenter, at| {
+        let frame = presenter.match_snapshot(at).frame;
+        frame.map(|f| (f.header().tick, f.rate().per_second().max(1)))
+    };
+    let missing = || PresentError::Capture("missing frame after seek".into());
+    let start = spec.play_from_tick.filter(|&start| start < spec.tick);
+    if let Some(start) = start {
+        let (_, rate_hz) = position(presenter, at).ok_or_else(missing)?;
+        let tick_span_ns = 1_000_000_000_u64.div_ceil(u64::from(rate_hz));
+        let frames = match spec.scene {
+            CaptureScene::Playback { frames_per_tick } => u64::from(frames_per_tick.max(1)),
+            _ => 1,
+        };
+        let max_steps = spec.tick.saturating_sub(start).saturating_add(8);
+        for step_index in 0..u64::from(max_steps) * frames {
+            let current = position(presenter, at).map_or(start, |(tick, _)| tick);
+            if current >= spec.tick {
+                break;
+            }
+            let [begin, end] = [0, 1].map(|n| tick_span_ns * (step_index % frames + n) / frames);
+            at = advance_ns(at, end - begin)?;
+            step(presenter, at)?;
+        }
+    }
+    if spec.fraction_q16 > 0 {
+        let (_, rate_hz) = position(presenter, at).ok_or_else(missing)?;
+        let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz);
+        let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
+            .div_ceil(65536 * u128::from(rate_hz))
+            .min(tick_span_ns.saturating_sub(1)) as u64;
+        at = advance_ns(at, advance)?;
+    }
+    Ok(at)
+}
+
+fn pause_playback(
+    presenter: &mut Presenter,
+    at: Instant,
+    settle: bool,
+) -> Result<Instant, PresentError> {
+    presenter.input(at, Input::Transport(Control::Pause))?;
+    if settle {
+        advance_ns(at, 1_000_000)
+    } else {
+        Ok(at)
+    }
 }
 
 async fn execute_capture_from_prepared(
@@ -1720,10 +1807,20 @@ async fn execute_capture_from_prepared(
         }
     };
 
+    let seekable = presenter.match_snapshot(at).authority.seek.is_some();
+    if matches!(spec.scene, CaptureScene::Playback { .. }) && seekable {
+        present_once(presenter, at, target_view)?;
+        at = play_forward(presenter, at, spec, |presenter, at| {
+            present_once(presenter, at, target_view).map(drop)
+        })?;
+        at = pause_playback(presenter, at, true)?;
+        aim_camera(presenter, at, spec.camera)?;
+    }
+
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
     if !matches!(
         spec.scene,
-        CaptureScene::Match | CaptureScene::HeroDemo { .. }
+        CaptureScene::Match | CaptureScene::Playback { .. } | CaptureScene::HeroDemo { .. }
     ) {
         let initial = present_once(presenter, at, target_view)?;
         if initial.is_none() {
@@ -1999,6 +2096,7 @@ async fn execute_capture_from_prepared(
         world,
         ui: ui_snapshot,
         gpu,
+        effects: presenter.effect_snapshots(),
         image: ImageMeta {
             width: viewport[0],
             height: viewport[1],
@@ -2007,6 +2105,84 @@ async fn execute_capture_from_prepared(
         },
         rgba8,
     })
+}
+
+impl Presenter {
+    /// Every effect that has started by the last frame, and what it drew there.
+    fn effect_snapshots(&self) -> Vec<EffectSnapshot> {
+        let Some(scene) = &self.scene else {
+            return Vec::new();
+        };
+        let now = self
+            .last_capture
+            .as_ref()
+            .map_or(0, |last| last.game_micros);
+        self.client
+            .live_effects()
+            .filter(|effect| effect.start.at.micros() <= now)
+            .map(|effect| snapshot_effect(effect, scene, &self.client))
+            .collect()
+    }
+}
+
+fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene, client: &Client) -> EffectSnapshot {
+    let mut systems = Vec::new();
+    name_systems(&effect.definition, &mut systems);
+    let name = |system: u32| systems.get(system as usize).cloned().unwrap_or_default();
+    let id = effect.start.id;
+    let sprites = scene.live_particles.sprites().iter();
+    let sprites = sprites.filter(|sprite| sprite.effect == id);
+    let mut draws: Vec<(u32, EffectDraw)> = sprites
+        .map(|sprite| {
+            let draw = EffectDraw {
+                system: name(sprite.system),
+                primitive: match sprite.draw.look.shape {
+                    SpriteShape::Card => EffectPrimitive::Sprites,
+                    SpriteShape::Trail(_) => EffectPrimitive::Trails,
+                    SpriteShape::Rope(_) => EffectPrimitive::Ropes,
+                },
+                blend: Some(format!("{:?}", sprite.draw.blend)),
+                bloom_only: sprite.draw.look.bloom_only,
+                count: sprite.draw.count,
+            };
+            (sprite.system, draw)
+        })
+        .collect();
+    let models: Vec<_> = scene
+        .drawn_particle_models(client)
+        .filter(|(drawn, _, key)| drawn.key.effect == id && scene.particle_models.contains_key(key))
+        .map(|(drawn, ..)| drawn)
+        .collect();
+    draws.extend(
+        models
+            .chunk_by(|a, b| a.key.system == b.key.system)
+            .map(|models| {
+                let system = models[0].key.system;
+                let draw = EffectDraw {
+                    system: name(system),
+                    primitive: EffectPrimitive::Models,
+                    blend: None,
+                    bloom_only: false,
+                    count: models.len() as u32,
+                };
+                (system, draw)
+            }),
+    );
+    draws.sort_by_key(|(system, _)| *system);
+    EffectSnapshot {
+        root: name(0),
+        started_micros: effect.start.at.micros(),
+        points: effect.missile_points(),
+        draws: draws.into_iter().map(|(_, draw)| draw).collect(),
+    }
+}
+
+/// The paths of a tree's systems, each before its children.
+fn name_systems(system: &ParticleSystemDefinition, names: &mut Vec<String>) {
+    names.push(system.path.to_string());
+    for child in &system.children {
+        name_systems(&child.definition, names);
+    }
 }
 
 fn resolve_panel_point(

@@ -472,23 +472,27 @@ pub(crate) fn mask(write: bool) -> wgpu::ColorTargetState {
     }
 }
 
+/// The target of a surface, whose shader writes its colour without its alpha. Only sprites, which
+/// premultiply, tell the other blends apart.
 pub(crate) fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTargetState {
     let blend = match blend {
         Blend::Opaque => None,
-        Blend::Alpha => Some(wgpu::BlendState::ALPHA_BLENDING),
-        Blend::Additive => Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            // Additive light adds radiance without darkening transparent offscreen coverage.
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        }),
+        Blend::Alpha | Blend::Mod2x => Some(wgpu::BlendState::ALPHA_BLENDING),
+        Blend::Additive | Blend::BlendAdd | Blend::HalfBlendAdd | Blend::NegHalfBlendAdd => {
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                // Additive light adds radiance without darkening transparent offscreen coverage.
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            })
+        }
     };
     wgpu::ColorTargetState {
         format,
@@ -966,18 +970,20 @@ impl BloomPass {
         frame: &wgpu::Buffer,
         targets: &Targets,
     ) -> (BindGroup, BindGroup, BindGroup) {
-        let make = |source| {
+        let make = |source, effects| {
             Bloom0 {
                 frame,
                 source,
                 clamp_sampler,
+                effects,
             }
             .bind(device, layout)
         };
         (
-            make(&targets.bloom_src),
-            make(&targets.bloom_a),
-            make(&targets.bloom_b),
+            make(&targets.bloom_src, &targets.bloom_b),
+            // Neither blur reads the effects, yet no pass may be given its own target.
+            make(&targets.bloom_a, &targets.bloom_a),
+            make(&targets.bloom_b, &targets.bloom_b),
         )
     }
 

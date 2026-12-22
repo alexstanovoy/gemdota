@@ -1,20 +1,26 @@
 //! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed GPU `Animator`s.
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph & script decoding strictly to `hydrate`).
-use crate::hydrate::{self, Hydrated};
+use crate::hydrate::{self, Anchor, AnchorPlace, Hydrated};
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, EntityId, EventKind, Fixed, SlotId, StatusFlags, UnitActionPhase,
-    UnitTemplateId, Vec2,
+    AbilityId, ActivityFlags, EntityId, EventKind, Fixed, SlotId, StatusFlags, Team,
+    UnitActionPhase, UnitKind, UnitTemplateId, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
 use gemdota2_anim::{
     AbilityAnimation, ActionTime, ActiveAction, ActivityId, Age, AnimIntent, Animator,
-    AttackBinding, AttackDistance, AttackSpeed, CastBindings, CastFact, CastStage,
-    DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots, InstanceId, MatchId, ModifierId,
-    OccurrenceId, Perspective, Phase, PoseSampler, Rate, Selection, SequenceGraph, Slot, Span,
-    Stop, Swing, Timing,
+    AttackBinding, AttackDistance, AttackSpeed, BoneMatrices, CastBindings, CastFact, CastStage,
+    CuePlacement, CuePoint, DrawKey as AnimDrawKey, Edge, GameTime, GestureSlot, GestureSlots,
+    Handle, InstanceId, MatchId, ModifierId, OccurrenceId, ParticleCue, Perspective, Phase,
+    PoseSampler, Rate, Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
 };
-use gemdota2_assets::{Appearance, AssetKey, AssetState, Assets, Link, Model, Pack};
+use gemdota2_assets::{
+    Appearance, AssetKey, AssetState, Assets, Link, Model, Pack,
+    dota_7029_constants::{
+        ATTACK_ACTIVITY, ATTACK_ATTACHMENT, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
+        TOWER_ANTICIPATION_DIRE_PARTICLE, TOWER_ANTICIPATION_PARTICLE,
+    },
+};
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_draw::Bone;
 use gemdota2_draw::{
@@ -25,7 +31,10 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
+use gemdota2_particles::{BonePose, CpIndex, Hitboxes};
+use glam::{Mat4, Quat, Vec3};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -176,7 +185,11 @@ pub struct ActorRig {
     pub activities: StandardActivities,
     pub cast_bindings: CastBindings<'static>,
     pub attack_binding: Option<AttackBinding<'static>>,
+    /// Every particle system a windup of this unit may start.
+    pub attack_particles: BTreeSet<String>,
     pub pick_mesh: Option<PickMesh>,
+    /// What particles cover its body by, scaled as it is drawn.
+    pub hitboxes: Option<Arc<Hitboxes>>,
     pub wearables: Vec<WearableSpec>,
     pub portrait: Option<PortraitSpec>,
 }
@@ -199,6 +212,79 @@ enum ActionKind {
     Channel { ability: AbilityId },
 }
 
+/// A particle system the windup of an attack starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindupCue {
+    pub unit: EntityId,
+    /// The swing whose windup it is.
+    pub swing: Handle,
+    pub at: GameTime,
+    pub system: String,
+    pub placement: WindupPlacement,
+    /// It ends when the swing's animation does, `at_once` without fading out.
+    pub ends_with_sequence: bool,
+    pub at_once: bool,
+}
+
+/// Where the control points of a cued particle system go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WindupPlacement {
+    /// As the system's own configuration of this name says.
+    Config(String),
+    Anchors(Arc<[Anchor]>),
+}
+
+impl WindupPlacement {
+    fn of(placement: CuePlacement<'_>) -> Self {
+        let (origin, second) = match placement {
+            CuePlacement::Config(name) => return Self::Config(name.to_owned()),
+            CuePlacement::Points(origin, second) => (origin, second),
+        };
+        let points = [Some(origin), second].into_iter().enumerate();
+        let anchors = points.filter_map(|(index, point)| {
+            let CuePoint {
+                attach_type,
+                attachment,
+            } = point?;
+            let index = CpIndex::new(index)?;
+            Some(Anchor::attached(index, attach_type, attachment))
+        });
+        Self::Anchors(anchors.collect())
+    }
+}
+
+impl WindupCue {
+    fn of(unit: EntityId, swing: Handle, at: GameTime, cue: ParticleCue<'_>) -> Self {
+        Self {
+            unit,
+            swing,
+            at,
+            system: cue.system.to_owned(),
+            placement: WindupPlacement::of(cue.placement),
+            ends_with_sequence: cue.ends_with_sequence,
+            at_once: cue.at_once,
+        }
+    }
+}
+
+/// How far a unit is through its present swing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwingState {
+    pub swing: Handle,
+    /// It has let go of its blow or its missile.
+    pub released: bool,
+}
+
+/// The particle system a unit's class starts with every windup, whatever its animations say. Only
+/// towers have one.
+const fn class_windup_particle(kind: UnitKind, team: Team) -> Option<&'static str> {
+    match (kind, team) {
+        (UnitKind::Tower, Team::Dire) => Some(TOWER_ANTICIPATION_DIRE_PARTICLE),
+        (UnitKind::Tower, _) => Some(TOWER_ANTICIPATION_PARTICLE),
+        _ => None,
+    }
+}
+
 /// Per-entity persistent GPU `Animator` driver over a shared `ActorRig`.
 /// Keyed by `EntityId` so creeps, illusions, and same-hero units never clobber each other.
 pub struct ActorAnim {
@@ -213,6 +299,10 @@ pub struct ActorAnim {
     occurrence_seq: u64,
     last_time: GameTime,
     staged_wearables: Vec<(u32, usize)>,
+    /// What this frame's windup started, until the effects take it.
+    cues: Vec<WindupCue>,
+    /// The attachment the last swing throws from.
+    attack_attachment: &'static str,
 }
 
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
@@ -239,6 +329,8 @@ impl ActorAnim {
             occurrence_seq: 0,
             last_time: GameTime(i64::MIN),
             staged_wearables: Vec::new(),
+            cues: Vec::new(),
+            attack_attachment: ATTACK_ATTACHMENT,
         }
     }
 
@@ -271,11 +363,13 @@ impl ActorAnim {
         }
     }
 
-    fn drain_markers(&mut self, at: GameTime, rig: &ActorRig) {
+    /// Fire every marker due before `at` and keep what those of the present swing start.
+    fn drain_markers(&mut self, entity: EntityId, at: GameTime, rig: &ActorRig) {
         if at < self.animator.latest_time() {
             self.reset(rig);
             return;
         }
+        let swing = self.swing().map(|state| state.swing);
         for _ in 0..256 {
             let Some(due) = self.animator.next_marker() else {
                 return;
@@ -284,12 +378,58 @@ impl ActorAnim {
                 return;
             }
             // Marker fires advance `latest_time()` without changing the compiled GPU program.
-            if self.animator.fire(due).is_none() {
+            let Some(marker) = self.animator.fire(due) else {
                 self.reset(rig);
                 return;
+            };
+            if swing == Some(due.handle)
+                && due.edge == Edge::Start
+                && let Some(cue) = marker.particle()
+            {
+                self.cues
+                    .push(WindupCue::of(entity, due.handle, due.at, cue));
             }
         }
         self.reset(rig);
+    }
+
+    fn swing(&self) -> Option<SwingState> {
+        match self.action {
+            Some((ActionKind::Attack { recovery, .. }, active)) => Some(SwingState {
+                swing: active.handle,
+                released: recovery,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Cue what a swing already `since` its start has started: its class's own effect, and that
+    /// of the markers it is past.
+    fn cue_swing(&mut self, obs: &dotaoss_proto::UnitView, swing: ActiveAction, since: GameTime) {
+        self.attack_attachment = if swing.is_alternate() {
+            SECOND_ATTACK_ATTACHMENT
+        } else {
+            ATTACK_ATTACHMENT
+        };
+        if let Some(system) = class_windup_particle(obs.kind, obs.team) {
+            self.cues.push(WindupCue {
+                unit: obs.id,
+                swing: swing.handle,
+                at: since,
+                system: system.to_owned(),
+                placement: WindupPlacement::Anchors(Arc::from([Anchor {
+                    place: AnchorPlace::Attachment(ATTACK_ATTACHMENT.to_owned()),
+                    upright: true,
+                    ..Anchor::ORIGIN
+                }])),
+                ends_with_sequence: false,
+                at_once: false,
+            });
+        }
+        let missed = self.animator.skipped(swing.handle);
+        self.cues.extend(missed.filter_map(|(at, marker)| {
+            Some(WindupCue::of(obs.id, swing.handle, at, marker.particle()?))
+        }));
     }
 
     fn stop_active_action(&mut self, at: GameTime, pose_errors: &mut u64) {
@@ -656,6 +796,8 @@ impl ActorAnim {
                         },
                         active,
                     ));
+                    let since = GameTime(at.0.saturating_sub_unsigned(elapsed_game_us));
+                    self.cue_swing(obs, active, since);
                     return true;
                 }
             }
@@ -799,7 +941,7 @@ impl ActorAnim {
         let obs = unit.observation();
         let at = frame.game_time();
         self.instance_key = unit.key();
-        self.drain_markers(at, rig);
+        self.drain_markers(obs.id, at, rig);
         self.last_time = at;
         self.ensure_constant_layer(obs.id, rig, at);
 
@@ -1279,12 +1421,19 @@ pub struct Cast {
     last_observed_time: Option<GameTime>,
     attempted_templates: BTreeSet<UnitTemplateId>,
     last_residency_version: u64,
+    rigs_built: u64,
     actors_capped: u64,
     pose_errors: u64,
     pick_errors: u64,
 }
 
 impl Cast {
+    /// How many rigs have been built so far.
+    #[must_use]
+    pub fn rigs_built(&self) -> u64 {
+        self.rigs_built
+    }
+
     pub fn reset(&mut self) {
         self.rigs.clear();
         self.anims.clear();
@@ -1486,6 +1635,35 @@ impl Cast {
         Some(solved.iter().copied().map(Bone).collect())
     }
 
+    /// What the windups on screen have started since the last call, in the order of their units.
+    pub fn take_windup_cues(&mut self) -> Vec<WindupCue> {
+        self.anims
+            .values_mut()
+            .flat_map(|anim| anim.cues.drain(..))
+            .collect()
+    }
+
+    /// The swing a unit on screen is in.
+    #[must_use]
+    pub fn swing(&self, unit: EntityId) -> Option<SwingState> {
+        self.anims.get(&unit)?.swing()
+    }
+
+    /// The attachment a unit's last swing throws from.
+    #[must_use]
+    pub fn attack_attachment(&self, unit: EntityId) -> &'static str {
+        self.anims
+            .get(&unit)
+            .map_or(ATTACK_ATTACHMENT, |anim| anim.attack_attachment)
+    }
+
+    /// Every particle system the windups of the resident rigs may start.
+    pub fn attack_particles(&self) -> impl Iterator<Item = &str> {
+        self.rigs
+            .values()
+            .flat_map(|rig| rig.attack_particles.iter().map(String::as_str))
+    }
+
     /// Iterate all currently staged live and dying actors with their `Animator<'static>` and
     /// staged wearable merge bindings for `Renderer::set_animation_with_wearables`.
     pub fn animated_actors(&self) -> impl Iterator<Item = LiveAnimatedActor<'_>> {
@@ -1559,6 +1737,7 @@ impl Cast {
         ) else {
             return false;
         };
+        self.rigs_built += 1;
         if self.rigs.insert(template, rig).is_some() {
             self.anims.retain(|_, anim| anim.template != template);
             for corpse in self.corpses.values_mut() {
@@ -1821,7 +2000,7 @@ impl Cast {
             let Some(anim) = corpse.anim.as_mut() else {
                 continue;
             };
-            anim.drain_markers(at, rig);
+            anim.drain_markers(entity_id, at, rig);
             anim.last_time = at;
 
             let sink_units = if elapsed_us > hold_end_us {
@@ -1929,6 +2108,120 @@ impl Cast {
     }
 }
 
+/// Where an attachment of a posed model is in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachmentPose {
+    pub position: Vec3,
+    pub rotation: Quat,
+}
+
+/// A posed body in the world, for particles to cover.
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub hitboxes: Arc<Hitboxes>,
+    /// The joints from the model's root, scaled as it is drawn.
+    pub joints: Arc<[BonePose]>,
+    pub root: AttachmentPose,
+}
+
+/// The skeletons of one frame's units, each posed when it is first asked for.
+pub struct ActorPoses<'a> {
+    cast: &'a Cast,
+    at: GameTime,
+    posed: RefCell<BTreeMap<EntityId, Option<BoneMatrices>>>,
+}
+
+impl<'a> ActorPoses<'a> {
+    #[must_use]
+    pub fn new(cast: &'a Cast, at: GameTime) -> Self {
+        Self {
+            cast,
+            at,
+            posed: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn cast(&self) -> &'a Cast {
+        self.cast
+    }
+
+    /// The named attachment of `unit` as it is drawn, standing on `ground`. None when it has no
+    /// rig or its model has no such attachment.
+    #[must_use]
+    pub fn attachment(
+        &self,
+        unit: &UnitSample<'_>,
+        ground: Fixed,
+        name: &str,
+    ) -> Option<AttachmentPose> {
+        self.posed(unit, |rig, bones| {
+            let attachment = rig.graph.attachment(name)?;
+            let AttachmentPose { position, rotation } = root_of(unit, ground);
+            let model_to_world =
+                Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), rotation, position);
+            let (_, rotation, position) = bones
+                .attachment_world(&rig.graph, attachment, model_to_world)?
+                .to_scale_rotation_translation();
+            Some(AttachmentPose { position, rotation })
+        })
+    }
+
+    /// The body of `unit` as it is drawn, standing on `ground`. None when it has no rig or its
+    /// model no hitboxes.
+    #[must_use]
+    pub fn body(&self, unit: &UnitSample<'_>, ground: Fixed) -> Option<Body> {
+        self.posed(unit, |rig, bones| {
+            let joints = bones.model().iter().map(|joint| {
+                let (_, orientation, translation) = joint.to_scale_rotation_translation();
+                BonePose {
+                    translation: translation * rig.scale,
+                    orientation,
+                }
+            });
+            Some(Body {
+                hitboxes: Arc::clone(rig.hitboxes.as_ref()?),
+                joints: joints.collect(),
+                root: root_of(unit, ground),
+            })
+        })
+    }
+
+    fn posed<T>(
+        &self,
+        unit: &UnitSample<'_>,
+        look: impl FnOnce(&ActorRig, &BoneMatrices) -> Option<T>,
+    ) -> Option<T> {
+        let id = unit.observation().id;
+        let anim = self.cast.anims.get(&id)?;
+        let rig = self.cast.rigs.get(&anim.template)?;
+        let mut posed = self.posed.borrow_mut();
+        let bones = posed
+            .entry(id)
+            .or_insert_with(|| pose_bones(rig, anim, self.at));
+        look(rig, bones.as_ref()?)
+    }
+}
+
+/// Where a unit standing on `ground` is drawn.
+pub(crate) fn root_of(unit: &UnitSample<'_>, ground: Fixed) -> AttachmentPose {
+    let place = unit.transform();
+    let [x, y] = place.xy.map(|v| v as f32 / 65536.0);
+    let half_turn = f32::from(place.facing) * core::f32::consts::PI / 65536.0;
+    AttachmentPose {
+        position: Vec3::new(x, y, ground.raw as f32 / 65536.0),
+        rotation: Quat::from_xyzw(0.0, 0.0, libm::sinf(half_turn), libm::cosf(half_turn)),
+    }
+}
+
+fn pose_bones(rig: &ActorRig, anim: &ActorAnim, at: GameTime) -> Option<BoneMatrices> {
+    let mut sampler = PoseSampler::new(&rig.graph);
+    sampler.sample(anim.animator.state(at)?).ok()?;
+    let mut bones = BoneMatrices::new(&rig.graph);
+    bones.solve(&rig.graph, sampler.local()).ok()?;
+    Some(bones)
+}
+
 struct RigBuildContext<'a> {
     pack: &'a Pack,
     assets: &'a Assets,
@@ -1994,7 +2287,7 @@ fn build_cooked_bindings(
         .iter()
         .map(|t| (t.threshold_q16, t.modifier.as_str()))
         .collect();
-    let attack_binding = graph.activity("ACT_DOTA_ATTACK").and_then(|attack_act| {
+    let attack_binding = graph.activity(ATTACK_ACTIVITY).and_then(|attack_act| {
         AttackBinding::from_cooked(
             Arc::clone(graph),
             attack_act,
@@ -2003,8 +2296,34 @@ fn build_cooked_bindings(
             &speed_tiers,
         )
         .ok()
+        .map(|binding| binding.with_alternate(graph.activity(SECOND_ATTACK_ACTIVITY)))
     });
     (cast_bindings, attack_binding)
+}
+
+/// Every particle system the attacks of a unit may start.
+fn attack_particles(graph: &SequenceGraph, template: UnitTemplateId) -> BTreeSet<String> {
+    let animated = [ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY]
+        .into_iter()
+        .filter_map(|name| graph.activity(name))
+        .flat_map(|activity| graph.activity_particles(activity));
+    let sides = [Team::Radiant, Team::Dire];
+    let classed = sides
+        .into_iter()
+        .filter(|_| is_tower(template))
+        .filter_map(|side| class_windup_particle(UnitKind::Tower, side));
+    animated.chain(classed).map(str::to_owned).collect()
+}
+
+fn is_tower(template: UnitTemplateId) -> bool {
+    let key = template.key();
+    let places = [Team::Radiant, Team::Dire]
+        .into_iter()
+        .flat_map(|side| (0..3).flat_map(move |lane| (1..=4).map(move |tier| (side, lane, tier))));
+    key.is_some()
+        && places
+            .into_iter()
+            .any(|(side, lane, tier)| dotaoss_core::tower_key(side, lane, tier) == key)
 }
 
 fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option<ActorRig> {
@@ -2022,8 +2341,11 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let source = model.source?;
     let graph = hydrate::sequence_graph(hydrated, pack, assets, source)?;
     let (cast_bindings, attack_binding) = build_cooked_bindings(&graph, &appearance.anim);
+    let attack_particles = attack_particles(&graph, template);
     let lod = model.levels().next()?;
     let pick_mesh = hydrate::pick_mesh(hydrated, pack, template, appearance, model, &graph, lod);
+    let scale = appearance.scale.q16() as f32 / 65536.0;
+    let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
 
     let mut wearables = Vec::new();
     if appearance.hero.is_some() {
@@ -2068,7 +2390,6 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     });
 
     let activities = StandardActivities::resolve(&graph);
-    let scale = appearance.scale.q16() as f32 / 65536.0;
     let bounds_height = model_top_height(model, lod, scale);
 
     Some(ActorRig {
@@ -2083,7 +2404,9 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         activities,
         cast_bindings,
         attack_binding,
+        attack_particles,
         pick_mesh,
+        hitboxes,
         wearables,
         portrait,
     })
