@@ -271,6 +271,10 @@ pub fn rasterize_sight_block(
             };
             let base = row * side;
             for col in col0..=col1 {
+                // Nothing lights a cell further than fully, so spare it the line of sight.
+                if out[base + col] == u8::MAX {
+                    continue;
+                }
                 let wx = min_x + (col as f32 + 0.5) * cell_x;
                 let dx = wx - sx;
                 let d2 = dx * dx + dy2;
@@ -322,6 +326,47 @@ mod tests {
         let row =
             (((wy - bounds[1]) / bounds[3]) * size as f32).clamp(0.0, (size - 1) as f32) as usize;
         buf[row * size as usize + col]
+    }
+
+    #[test]
+    fn units_standing_together_light_every_cell_as_well_as_the_best_of_them_alone() {
+        let mut eval = SightEvaluator::new();
+        let (terrain, pits, forest) = eval.sync(MapId::DOTA, &[], &[]);
+        let light = |sources: &[SightCircle]| {
+            let mut lit = vec![0_u8; (FOG_GRID_SIZE * FOG_GRID_SIZE) as usize];
+            rasterize_sight_block(
+                FOG_GRID_SIZE,
+                DOTA_BOUNDS,
+                sources,
+                terrain,
+                pits,
+                forest,
+                &mut lit,
+            );
+            lit
+        };
+        let unit = |x, y, radius, flying| SightCircle {
+            pos: Vec2::from_ints(x, y),
+            radius: Fixed::from_int(radius),
+            flying,
+            cone: None,
+        };
+        let units = [
+            unit(9216, 9216, 1800, false),
+            unit(9500, 9100, 800, false),
+            unit(9000, 9400, 1800, true),
+            unit(10400, 9216, 1400, false),
+        ];
+        let mut best = light(&units[..1]);
+        for alone in &units[1..] {
+            for (best, lit) in best.iter_mut().zip(light(std::slice::from_ref(alone))) {
+                *best = lit.max(*best);
+            }
+        }
+        assert!(best.iter().any(|lit| (1..u8::MAX).contains(lit)));
+        assert!(light(&units) == best, "a unit changed what another lights");
+        let reversed: Vec<_> = units.iter().rev().copied().collect();
+        assert!(light(&reversed) == best, "the order of the units matters");
     }
 
     #[test]
