@@ -15,6 +15,8 @@ mod layout;
 mod motion_and_blur;
 #[path = "ui/raster.rs"]
 mod raster;
+#[path = "ui/sound.rs"]
+mod sound;
 #[path = "ui/stock.rs"]
 mod stock;
 #[path = "ui/text.rs"]

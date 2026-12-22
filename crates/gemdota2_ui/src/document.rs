@@ -245,6 +245,7 @@ impl Ui {
             synth_label: None,
             placeholder: None,
             synth_scrollbar: false,
+            reuse: None,
         });
         let state = State {
             disabled: !flag("enabled", true),

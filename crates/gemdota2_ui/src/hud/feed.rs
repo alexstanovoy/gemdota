@@ -1,7 +1,11 @@
 use crate::{
     Document, Error, Image, LocKey, PanelId, Stock, Ui, UiText, UiTime,
+    sound::Reuse,
     stock::{element, root, widget},
 };
+
+/// A kill first listed later than this is history, as after a jump in a replay.
+const NEWS_MICROS: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -22,6 +26,8 @@ pub struct Participant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kill {
     pub at: UiTime,
+    /// A player's hero fell. The stock feed rings for nothing else.
+    pub hero: bool,
     pub killer: Option<Participant>,
     pub victim: Participant,
     pub bounty: Option<u32>,
@@ -38,9 +44,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         .ok_or(Error::InvalidBinding("invalid ToastManager capacity"))?;
     for i in 0..count {
         let mut toast = widget("DOTACombatEventRow", format!("Kill{i}"));
-        toast
-            .classes
-            .extend(["ToastPanel", "event_dota_player_kill"].map(String::from));
+        toast.classes.push("ToastPanel".into());
         manager.children.push(toast);
     }
     doc.register(events)?;
@@ -121,25 +125,32 @@ impl Feed {
             .take_while(|e| at.as_micros() - e.at.as_micros() < self.duration)
             .count();
         let start = kills.len() - events;
-        for (n, row) in self.rows.iter_mut().enumerate() {
+        for n in 0..self.rows.len() {
             let kill = kills.get(start + n);
-            if row.event.as_ref() == kill {
+            if self.rows[n].event.as_ref() == kill {
                 if kill.is_none() {
                     break;
                 }
                 continue;
             }
-            ui.set_visible(row.panel, kill.is_some())?;
+            let panel = self.rows[n].panel;
+            ui.set_visible(panel, kill.is_some())?;
             if let Some(k) = kill {
-                Self::fill(ui, row.panel, k)?;
+                Self::fill(ui, panel, k)?;
+                // Older kills leave from the top, so the rest move up.
+                let listed = self.rows[n..].iter().any(|row| row.event.as_ref() == kill);
+                let age = at.as_micros() - k.at.as_micros();
+                let news = !listed && age <= NEWS_MICROS;
+                ui.reuse(panel, if news { Reuse::New } else { Reuse::Moved })?;
             }
-            row.event = kill.cloned();
+            self.rows[n].event = kill.cloned();
         }
         Ok(())
     }
 
     fn fill(ui: &mut Ui, host: PanelId, kill: &Kill) -> Result<(), Error> {
         ui.trigger_class(host, "ToastVisible")?;
+        ui.toggle(host, "event_dota_player_kill", kill.hero)?;
         ui.toggle(host, "AllyEvent", kill.side == Side::Ally)?;
         ui.toggle(host, "EnemyEvent", kill.side == Side::Enemy)?;
         for (team_id, name, icon, who) in [

@@ -720,8 +720,10 @@ impl MatchHud {
             } else {
                 None
             };
+            let hero = matches!(rec.victim.kind, crate::api::KillPartyKind::Hero { .. });
             self.kills.push(hud::Kill {
                 at: ui_time(rec.at),
+                hero,
                 killer,
                 victim,
                 bounty: rec.bounty,

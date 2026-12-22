@@ -21,6 +21,8 @@ pub mod native;
 mod raster;
 pub use motion::UiTime;
 pub use raster::{GlyphMask, RasterKey};
+mod sound;
+pub use sound::Cue;
 mod stock;
 pub use stock::{LayoutIndex, Stock, StockCache};
 mod style;
@@ -222,6 +224,7 @@ struct Node {
     synth_label: Option<usize>,
     placeholder: Option<usize>,
     synth_scrollbar: bool,
+    reuse: Option<sound::Reuse>,
 }
 
 impl Node {
@@ -267,6 +270,8 @@ pub struct Ui {
     order_dirty: bool,
     tooltip_anchor: Option<(PanelId, PanelId, PanelId, hud::Edge)>,
     dropdowns: Vec<document::DropDownState>,
+    cues: Vec<Cue>,
+    touched: sound::Touched,
     revision: u64,
     order_revision: u64,
 }
@@ -329,6 +334,8 @@ impl Ui {
             order_dirty: true,
             tooltip_anchor: None,
             dropdowns: Vec::new(),
+            cues: Vec::new(),
+            touched: sound::Touched::default(),
             revision: 0,
             order_revision: 0,
         };
@@ -559,9 +566,13 @@ impl Ui {
         self.resolve_dirty(&mut work);
         let mut activate = None;
         if event.is_some() || !self.changed.is_empty() {
+            let cues = self.cues.len();
             activate = self.route(event);
             if !self.dirty.is_empty() || !self.dirty_text.is_empty() {
                 self.resolve_dirty(&mut work);
+            }
+            if let Some(event) = event {
+                self.hear_pointer(event, activate, cues);
             }
         }
         self.changed.sort_unstable();
@@ -632,6 +643,7 @@ impl Ui {
                         continue;
                     };
                     self.nodes[i].style_resolved = true;
+                    self.hear_style(i, &style, was_resolved);
                     if !self.nodes[i].visible {
                         style.layout.visibility = Visibility::Collapse;
                     }

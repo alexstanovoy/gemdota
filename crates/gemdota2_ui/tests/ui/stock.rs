@@ -335,6 +335,7 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
     let mut hud = Hud::mount(mount(5), 4).unwrap();
     let feed = [
         Kill {
+            hero: true,
             at: at(420_000),
             killer: Some(participant("<p>")),
             victim: participant("B"),
@@ -343,6 +344,7 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
             streak: None,
         },
         Kill {
+            hero: true,
             at: at(920_000),
             killer: None,
             victim: participant("C"),
@@ -371,6 +373,149 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
     hud.bind(at(10_920_000), &facts).unwrap();
     assert_eq!(hud.next_kill_expiry(), None);
     assert!(!hud.ui.panel(row).unwrap().geometry.visible);
+}
+
+#[test]
+fn each_kill_is_heard_once_as_it_arrives_whatever_row_shows_it() {
+    use gemdota2_ui::{
+        Cue, PlayerText, UiText,
+        hud::{Kill, Participant, Side},
+    };
+    let second = |n: u64| UiTime::from_micros(n * 1_000_000);
+    let kill = |at, side| Kill {
+        hero: true,
+        at: second(at),
+        killer: None,
+        victim: Participant {
+            team_prefix: None,
+            name: UiText::Player(PlayerText::new("B").unwrap()),
+            icon: None,
+        },
+        bounty: None,
+        side,
+        streak: None,
+    };
+    // The first leaves its row to the second. The fourth finds the feed empty again.
+    let kills = [
+        kill(1, Side::Enemy),
+        kill(3, Side::Ally),
+        kill(5, Side::Ally),
+        kill(40, Side::Enemy),
+    ];
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    let mut heard = Vec::new();
+    for now in 0..60 {
+        let told = kills.iter().take_while(|kill| kill.at <= second(now));
+        let facts = HudFacts {
+            kills: &kills[..told.count()],
+            ..HudFacts::default()
+        };
+        hud.bind(second(now), &facts).unwrap();
+        heard.extend(hud.ui.drain_cues().filter_map(|cue| match cue {
+            Cue::Style(name) => Some((now, name.trim_matches('"').to_owned())),
+            _ => None,
+        }));
+    }
+    let (kill, death) = ("notification.teammate.kill", "notification.teammate.death");
+    let expected = [(1, death), (3, kill), (5, kill), (40, death)];
+    assert_eq!(heard, expected.map(|(at, name)| (at, name.to_owned())));
+}
+
+#[test]
+fn a_tower_falls_in_the_feed_without_the_chime_of_a_kill() {
+    use gemdota2_ui::{
+        PlayerText, UiText,
+        hud::{Kill, Participant, Side},
+    };
+    let at = UiTime::from_micros(1_000_000);
+    let kill = Kill {
+        hero: false,
+        at,
+        killer: None,
+        victim: Participant {
+            team_prefix: None,
+            name: UiText::Player(PlayerText::new("Tower").unwrap()),
+            icon: None,
+        },
+        bounty: Some(175),
+        side: Side::Ally,
+        streak: None,
+    };
+    let facts = HudFacts {
+        kills: std::slice::from_ref(&kill),
+        ..HudFacts::default()
+    };
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    hud.bind(UiTime::ZERO, &HudFacts::default()).unwrap();
+    hud.bind(at, &facts).unwrap();
+    // The row fades in.
+    hud.bind(UiTime::from_micros(1_500_000), &facts).unwrap();
+    let row = hud.ui.resolve(hud.ui.root(), "Kill0").unwrap();
+    assert!(hud.ui.panel(row).unwrap().geometry.visible);
+    assert_eq!(hud.ui.drain_cues().count(), 0);
+}
+
+#[test]
+fn the_shop_is_heard_opening_and_closing_but_not_when_it_was_never_open() {
+    use gemdota2_ui::{Cue, hud::ShopView};
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    let mut step = |tenth: u64, open| {
+        let shop = ShopView {
+            open,
+            ..ShopView::default()
+        };
+        let facts = HudFacts {
+            shop,
+            ..HudFacts::default()
+        };
+        let at = UiTime::from_micros(tenth * 100_000);
+        hud.bind(at, &facts).unwrap();
+        hud.ui.present(at).unwrap();
+        let cues = hud.ui.drain_cues().filter_map(|cue| match cue {
+            Cue::Style(name) => Some(name.trim_matches('"').to_owned()),
+            _ => None,
+        });
+        cues.collect::<Vec<_>>()
+    };
+    assert_eq!(step(0, false), [""; 0], "mounted closed");
+    assert_eq!(step(1, false), [""; 0]);
+    assert_eq!(step(2, true), ["Shop.PanelUp"]);
+    assert_eq!(step(9, true), [""; 0]);
+    assert_eq!(step(10, false), ["Shop.PanelDown"]);
+    assert_eq!(step(20, false), [""; 0]);
+    assert_eq!(step(21, true), ["Shop.PanelUp"]);
+}
+
+#[test]
+fn a_kill_from_before_the_viewer_came_is_listed_in_silence() {
+    use gemdota2_ui::{
+        PlayerText, UiText,
+        hud::{Kill, Participant, Side},
+    };
+    let kill = Kill {
+        hero: true,
+        at: UiTime::from_micros(1_000_000),
+        killer: None,
+        victim: Participant {
+            team_prefix: None,
+            name: UiText::Player(PlayerText::new("B").unwrap()),
+            icon: None,
+        },
+        bounty: None,
+        side: Side::Enemy,
+        streak: None,
+    };
+    let facts = HudFacts {
+        kills: std::slice::from_ref(&kill),
+        ..HudFacts::default()
+    };
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    for micros in [6_000_000, 6_500_000] {
+        hud.bind(UiTime::from_micros(micros), &facts).unwrap();
+    }
+    let row = hud.ui.resolve(hud.ui.root(), "Kill0").unwrap();
+    assert!(hud.ui.panel(row).unwrap().geometry.visible);
+    assert_eq!(hud.ui.drain_cues().count(), 0);
 }
 
 #[test]

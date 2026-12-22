@@ -626,6 +626,8 @@ impl Style {
                 | "transition-duration"
                 | "transition-delay"
                 | "transition-timing-function"
+                | "sound"
+                | "sound-out"
         ) {
             return true;
         }
@@ -645,6 +647,12 @@ impl Style {
     /// expanded in the typed fields above.
     pub fn property(&self, name: &str) -> Option<&str> {
         self.properties.get(name).map(AsRef::as_ref)
+    }
+    /// A soundevent these rules name, without its quotes. An empty name is a rule for silence.
+    pub(crate) fn sound(&self, property: &str) -> Option<&Arc<str>> {
+        let value = self.properties.get(property)?;
+        let named = value.contains(|c: char| c.is_ascii_alphanumeric());
+        named.then_some(value)
     }
     pub(crate) fn apply(&mut self, name: &Arc<str>, value: &Arc<str>) {
         self.properties.insert(name.clone(), value.clone());

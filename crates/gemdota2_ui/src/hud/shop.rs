@@ -638,6 +638,8 @@ impl Shop {
         self.bind_quickbuy(ui, &view.quickbuy)?;
         if self.open != Some(view.open) {
             ui.toggle(self.host, "ShopOpen", view.open)?;
+            // The stock stylesheet hears a shop close by this class.
+            ui.toggle(self.host, "ShopClosing", self.open == Some(true))?;
             if view.open {
                 ui.set_visible(self.grid, true)?;
             }
