@@ -171,17 +171,17 @@ impl Life {
 
 impl Anchor {
     fn on(&self, unit: &UnitSample<'_>, around: Surroundings<'_>) -> ControlPoint {
-        let ground = around.terrain.height_at(unit.observation().pos);
+        let terrain = around.terrain;
         let place = match &self.place {
             AnchorPlace::World => AttachmentPose {
                 position: FxVec3::ZERO,
                 rotation: Quat::IDENTITY,
             },
-            AnchorPlace::Origin => root_of(unit, ground),
+            AnchorPlace::Origin => root_of(unit, terrain),
             AnchorPlace::Attachment(name) => around
                 .poses
-                .attachment(unit, ground, name)
-                .unwrap_or_else(|| root_of(unit, ground)),
+                .attachment(unit, terrain, name)
+                .unwrap_or_else(|| root_of(unit, terrain)),
         };
         let rotation = if self.upright {
             Quat::IDENTITY

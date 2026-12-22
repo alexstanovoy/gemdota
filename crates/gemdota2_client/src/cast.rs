@@ -1915,7 +1915,7 @@ impl Cast {
             actor_key: hero.key(),
             model_key: ResidencyKey::from_link(rig.model),
             bracket: hero.bracket(),
-            z_q16: terrain.height_at(obs.pos).raw,
+            z_q16: hero.ground(terrain).raw,
             scale: rig.scale,
             spec: rig.portrait,
         })
@@ -2135,7 +2135,7 @@ impl Cast {
             let windups = class_windups(template, combat_meta);
             anim.drive(rig, windups, &unit, frame, &mut self.pose_errors, reached);
 
-            let z: Fixed = terrain.height_at(obs.pos);
+            let z = unit.ground(terrain);
             let mut transform = DrawTransform::IDENTITY;
             transform.origin[2] = z.raw;
             transform.scale = rig.scale;
@@ -2286,7 +2286,7 @@ impl Cast {
             if obs.hp <= 0 {
                 continue;
             }
-            let z: Fixed = terrain.height_at(obs.pos);
+            let z = unit.ground(terrain);
             let mut picked_with_mesh = false;
             if let Some(template) = obs.template
                 && let Some(rig) = rigs.get_mut(&template)
@@ -2372,16 +2372,16 @@ impl<'a> ActorPoses<'a> {
         self.cast
     }
 
-    /// The named attachment of `unit` as it is drawn, standing on `ground`. None when it has no
-    /// rig or its model has no such attachment.
+    /// The named attachment of `unit` as it is drawn. None when it has no rig or its model has no
+    /// such attachment.
     #[must_use]
     pub fn attachment(
         &self,
         unit: &UnitSample<'_>,
-        ground: Fixed,
+        terrain: &TerrainGrid,
         name: &str,
     ) -> Option<AttachmentPose> {
-        let root = root_of(unit, ground);
+        let root = root_of(unit, terrain);
         self.posed(unit, false, |rig, bones| {
             attachment_of(rig, bones, root, name)
         })
@@ -2393,19 +2393,18 @@ impl<'a> ActorPoses<'a> {
     pub fn throwing_attachment(
         &self,
         unit: &UnitSample<'_>,
-        ground: Fixed,
+        terrain: &TerrainGrid,
         name: &str,
     ) -> Option<AttachmentPose> {
-        let root = root_of(unit, ground);
+        let root = root_of(unit, terrain);
         self.posed(unit, true, |rig, bones| {
             attachment_of(rig, bones, root, name)
         })
     }
 
-    /// The body of `unit` as it is drawn, standing on `ground`. None when it has no rig or its
-    /// model no hitboxes.
+    /// The body of `unit` as it is drawn. None when it has no rig or its model no hitboxes.
     #[must_use]
-    pub fn body(&self, unit: &UnitSample<'_>, ground: Fixed) -> Option<Body> {
+    pub fn body(&self, unit: &UnitSample<'_>, terrain: &TerrainGrid) -> Option<Body> {
         self.posed(unit, false, |rig, bones| {
             let joints = bones.model().iter().map(|joint| {
                 let (_, orientation, translation) = joint.to_scale_rotation_translation();
@@ -2417,7 +2416,7 @@ impl<'a> ActorPoses<'a> {
             Some(Body {
                 hitboxes: Arc::clone(rig.hitboxes.as_ref()?),
                 joints: joints.collect(),
-                root: root_of(unit, ground),
+                root: root_of(unit, terrain),
             })
         })
     }
@@ -2441,14 +2440,14 @@ impl<'a> ActorPoses<'a> {
     }
 }
 
-/// Where a unit standing on `ground` is drawn.
-pub(crate) fn root_of(unit: &UnitSample<'_>, ground: Fixed) -> AttachmentPose {
-    let place = unit.transform();
-    let [x, y] = place.xy.map(|v| v as f32 / 65536.0);
+/// Where a unit is drawn.
+pub(crate) fn root_of(unit: &UnitSample<'_>, terrain: &TerrainGrid) -> AttachmentPose {
+    let Vec2 { x, y } = unit.position();
+    let position = [x, y, unit.ground(terrain)].map(|v| v.raw as f32 / 65536.0);
     AttachmentPose {
-        position: Vec3::new(x, y, ground.raw as f32 / 65536.0),
+        position: position.into(),
         rotation: facing_quat(Angle {
-            brads: place.facing,
+            brads: unit.transform().facing,
         }),
     }
 }

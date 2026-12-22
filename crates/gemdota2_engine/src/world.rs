@@ -7,15 +7,15 @@ pub use cast::{CastCommit, Windup};
 mod occurrence;
 mod scene;
 use crate::api::{
-    Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, Tick, TickRate,
-    Timeline, TimingError,
+    Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
+    TickRate, Timeline, TimingError,
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     vec::Vec,
 };
-use dotaoss_proto::{EntityId, EventKind, Team, UnitView, WorldView};
+use dotaoss_proto::{EntityId, EventKind, Fixed, Team, UnitView, Vec2, WorldView};
 use gemdota2_assets::PlacedUnit;
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 pub use occurrence::{ActiveEffect, EffectStream, Occurrence, ability_key};
@@ -92,9 +92,18 @@ pub struct TickContext<'a> {
     tick: Tick,
     view: Option<&'a WorldView>,
     events: &'a [EventKind],
+    placed: &'a [PlacedUnit],
 }
 
 impl<'a> TickContext<'a> {
+    /// Have the units its map has `placed` stand as the map has them.
+    pub(crate) fn placed_by_map(self, placed: &'a [PlacedUnit]) -> Self {
+        Self { placed, ..self }
+    }
+    /// How high `unit` stands on this tick, as [`UnitSample::ground`] has it on a frame.
+    pub fn ground(&self, unit: &UnitView, terrain: &TerrainGrid) -> Fixed {
+        standing_height(placed_as(self.placed, unit), unit.pos, terrain)
+    }
     pub fn rate(&self) -> TickRate {
         self.rate
     }
@@ -281,6 +290,10 @@ impl World {
 
     pub fn epoch(&self) -> u64 {
         self.scope.epoch
+    }
+
+    pub fn map_id(&self) -> dotaoss_proto::MapId {
+        self.map
     }
 
     pub(crate) fn playback_status(&self) -> Option<PlaybackStatus> {
@@ -476,6 +489,7 @@ impl World {
                 tick: skipped.tick,
                 view: None,
                 events: &skipped.events,
+                placed: &[],
             });
         }
         self.bosses.record(view.game_tick().index(), events);
@@ -487,6 +501,7 @@ impl World {
             tick,
             view: Some(&view),
             events,
+            placed: &[],
         });
 
         // Revoke immediately. A reappearing handle cannot resurrect a hidden sample.
@@ -824,6 +839,24 @@ impl<'a> UnitSample<'a> {
     pub fn transform(&self) -> Transform {
         self.start.interpolate(self.finish, self.fraction)
     }
+    /// Where it is drawn, seen from above.
+    pub fn position(&self) -> Vec2 {
+        let [x, y] = self.transform().xy.map(|raw| Fixed { raw });
+        Vec2 { x, y }
+    }
+    /// How high it stands where it is drawn. Whatever is drawn on, of or at a unit takes its
+    /// height from here, so that all of it stays together.
+    pub fn ground(&self, terrain: &TerrainGrid) -> Fixed {
+        standing_height(self.placed, self.position(), terrain)
+    }
+}
+
+/// How high a unit at `position` stands: where its map has `placed` it, or on the ground.
+fn standing_height(placed: Option<&PlacedUnit>, position: Vec2, terrain: &TerrainGrid) -> Fixed {
+    placed.map_or_else(
+        || terrain.height_at(position),
+        |placed| Fixed { raw: placed.z },
+    )
 }
 
 use crate::input::{Action, InputError, Presented, RoutedOrder};
@@ -1206,6 +1239,7 @@ mod tests {
         let placed = [(90, 0), (100, 1), (100, 2), (110, 3)].map(|(x, facing)| PlacedUnit {
             name: if facing == 2 { middle } else { top }.into(),
             at: [x, 200],
+            z: 0,
             facing,
             colour: [255; 3],
         });
@@ -1233,6 +1267,46 @@ mod tests {
         assert_eq!(facing(top, 100, 200), Some(1));
         assert_eq!(facing(middle, 110, 200), None, "another unit's place");
         assert_eq!(facing(middle, 102, 200), None, "elsewhere");
+    }
+
+    #[test]
+    fn a_unit_stands_as_high_as_its_map_has_it_and_any_other_on_the_ground_where_it_is_drawn() {
+        use dotaoss_proto::UnitKind;
+        // It rises by one a unit to the east.
+        let heights = [0, 64 << 16].repeat(2);
+        let (origin, cell) = (Vec2::from_ints(0, 0), Fixed::from_int(64));
+        let slope = TerrainGrid::from_heights(origin, cell, [2, 2], heights).unwrap();
+        let mut unit = test_unit(
+            EntityId::new(1, 1),
+            UnitKind::Tower,
+            Team::Radiant,
+            None,
+            SlotId(0),
+            Vec::new(),
+            Vec::new(),
+        );
+        unit.pos = Vec2::from_ints(10, 0);
+        let placed = PlacedUnit {
+            name: "tower".into(),
+            at: [10, 0],
+            z: 40 << 16,
+            facing: 0,
+            colour: [255; 3],
+        };
+        let start = scene::transform(&unit);
+        let half_way = |placed| UnitSample {
+            unit: &unit,
+            start,
+            finish: Transform {
+                xy: [20 << 16, 0],
+                ..start
+            },
+            fraction: 1 << 15,
+            placed,
+        };
+        assert_eq!(half_way(None).position(), Vec2::from_ints(15, 0));
+        assert_eq!(half_way(None).ground(&slope), Fixed::from_int(15));
+        assert_eq!(half_way(Some(&placed)).ground(&slope), Fixed::from_int(40));
     }
 
     #[test]

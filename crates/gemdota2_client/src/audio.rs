@@ -12,7 +12,7 @@ use gemdota2_audio::{
 };
 use gemdota2_engine::api::{
     GameTime, Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, TickRate,
-    WorldFrame,
+    WorldFrame, WorldPoint,
 };
 use library::Library;
 pub(crate) use library::{Turn, media, sound_links};
@@ -323,9 +323,9 @@ impl AudioStage {
         };
         let units = frame.units().map(|unit| {
             let seen = unit.observation();
-            (seen.id, seen.pos)
+            (seen.id, WorldPoint::at(seen.pos, unit.ground(terrain)))
         });
-        track.project_frame(units, self.listener, |pos| Some(terrain.height_at(pos)))?;
+        track.project_frame(units, self.listener)?;
         let here = self.listener.position;
         self.sound(|track| track.set_place(frame.map_id(), here));
         Ok(())

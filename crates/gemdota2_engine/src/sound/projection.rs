@@ -4,7 +4,7 @@ use super::{
     Soundtrack,
     scene::{Digest, name},
 };
-use crate::api::TickContext;
+use crate::api::{TickContext, WorldPoint};
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::{EntityId, Fixed, SlotId, UnitView, Vec2};
 use gemdota2_audio::{Emitter, Error, Listener, Point, View};
@@ -65,12 +65,13 @@ impl Grants {
     }
 }
 
-/// A place in the thousandths of a map unit that the audio crate measures the world in.
 pub(super) fn point(at: Vec2, elevation: &mut dyn FnMut(Vec2) -> Option<Fixed>) -> Option<Point> {
-    let z = elevation(at)?;
-    Some(Point(
-        [at.x, at.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32),
-    ))
+    Some(thousandths(WorldPoint::at(at, elevation(at)?)))
+}
+
+/// A place in the thousandths of a map unit that the audio crate measures the world in.
+fn thousandths(at: WorldPoint) -> Point {
+    Point(at.raw().map(|v| ((v * 1000) >> 16) as i32))
 }
 
 impl Soundtrack {
@@ -131,15 +132,12 @@ impl Soundtrack {
     /// draw yet keeps its place, and one no longer granted stays silent.
     pub fn project_frame(
         &mut self,
-        shown: impl Iterator<Item = (EntityId, Vec2)>,
+        shown: impl Iterator<Item = (EntityId, WorldPoint)>,
         listener: Listener,
-        mut elevation: impl FnMut(Vec2) -> Option<Fixed>,
     ) -> Result<(), Error> {
         for (id, at) in shown {
-            if let Some(emitter) = self.grants.emitters.get_mut(&id)
-                && let Some(point) = point(at, &mut elevation)
-            {
-                emitter.point = point;
+            if let Some(emitter) = self.grants.emitters.get_mut(&id) {
+                emitter.point = thousandths(at);
             }
         }
         let view = self.grants.view(listener);

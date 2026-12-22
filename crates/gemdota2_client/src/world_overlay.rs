@@ -5,13 +5,13 @@
 //! Mounted on its OWN dedicated Panorama underlay surface (`WorldOverlayStage`) composited
 //! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame.
 use crate::{ClientError, hud};
-use dotaoss_proto::{EntityId, Fixed, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView, Vec2};
+use dotaoss_proto::{EntityId, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView};
 use gemdota2_assets::{
     Link, Texture, UnitCombatMeta,
     dota_7029_constants::{HEALTH_MAJOR_VERTICAL_MARKER, HEALTH_PER_VERTICAL_MARKER},
 };
 use gemdota2_draw::{OverlayFrame, ResidencyKey};
-use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, UnitSample, WorldFrame};
+use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, WorldFrame};
 use gemdota2_ui::{
     HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime, Viewport,
     hud::{MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView, WorldPlate},
@@ -174,16 +174,6 @@ impl WorldOverlayStage {
     }
 }
 
-/// Interpolated Q16.16 ground XY for `unit` at the current presentation fraction.
-#[must_use]
-pub fn interpolated_unit_xy(unit: &UnitSample<'_>) -> Vec2 {
-    let t = unit.transform();
-    Vec2 {
-        x: Fixed { raw: t.xy[0] },
-        y: Fixed { raw: t.xy[1] },
-    }
-}
-
 /// Resolved world-space Z height above ground for a unit's overhead bar from cooked Dota KV
 /// (`HealthBarOffset`) or cooked `.vmdl_c` hitbox height (zero hardcoded fallback constants).
 #[must_use]
@@ -242,8 +232,8 @@ pub fn collect_marquee_units(
         if !frame.unit_controllable_by(obs, seat) {
             continue;
         }
-        let xy = interpolated_unit_xy(&unit);
-        let z = terrain.height_at(xy);
+        let xy = unit.position();
+        let z = unit.ground(terrain);
         let torso_z = obs
             .template
             .and_then(|t| t.key())
@@ -440,8 +430,8 @@ pub fn build_world_plates(
         {
             continue;
         }
-        let xy = interpolated_unit_xy(&unit);
-        let ground_z = terrain.height_at(xy);
+        let xy = unit.position();
+        let ground_z = unit.ground(terrain);
         let z_off = health_bar_z_offset(obs, combat_meta);
         let anchor = [
             i64::from(xy.x.raw),

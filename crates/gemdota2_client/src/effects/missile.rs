@@ -154,9 +154,8 @@ impl Figures<'_> {
         };
         let AttachmentPose { position, rotation } = self.hit(&unit);
         points.set_transform(LANDING, position, rotation);
-        let ground = self.around.terrain.height_at(unit.observation().pos);
         if homing.covers_target
-            && let Some(body) = self.around.poses.body(&unit, ground)
+            && let Some(body) = self.around.poses.body(&unit, self.around.terrain)
         {
             let covered = ControlPoint {
                 hitboxes: Some(body.hitboxes),
@@ -171,9 +170,8 @@ impl Figures<'_> {
     /// Where a unit holds what it throws: an attachment, or straight above it when its model
     /// does not have that.
     fn hand(&self, unit: &UnitSample<'_>, attachment: &str) -> AttachmentPose {
-        let ground = self.around.terrain.height_at(unit.observation().pos);
-        let poses = self.around.poses;
-        let posed = poses.throwing_attachment(unit, ground, attachment);
+        let Surroundings { terrain, poses, .. } = self.around;
+        let posed = poses.throwing_attachment(unit, terrain, attachment);
         posed.unwrap_or_else(|| self.above(unit, |meta| meta.attack_attach_z))
     }
 
@@ -184,8 +182,8 @@ impl Figures<'_> {
     }
 
     fn attachment(&self, unit: &UnitSample<'_>, name: &str) -> Option<AttachmentPose> {
-        let ground = self.around.terrain.height_at(unit.observation().pos);
-        self.around.poses.attachment(unit, ground, name)
+        let Surroundings { terrain, poses, .. } = self.around;
+        poses.attachment(unit, terrain, name)
     }
 
     fn above(
@@ -193,8 +191,7 @@ impl Figures<'_> {
         unit: &UnitSample<'_>,
         of: impl Fn(&UnitCombatMeta) -> Option<i16>,
     ) -> AttachmentPose {
-        let ground = self.around.terrain.height_at(unit.observation().pos);
-        let root = root_of(unit, ground);
+        let root = root_of(unit, self.around.terrain);
         AttachmentPose {
             position: root.position + FxVec3::Z * height(self.meta_of(unit), of),
             ..root

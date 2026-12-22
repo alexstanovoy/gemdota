@@ -37,7 +37,7 @@ pub(super) fn standing_units(
             let model = entity
                 .text("model")
                 .filter(|path| path.ends_with(".vmdl"))?;
-            let [x, y, _] = entity_vec3(entity, "origin")?;
+            let [x, y, z] = entity_vec3(entity, "origin")?;
             let [_, yaw, _] = entity_vec3(entity, "angles").unwrap_or_default();
             let whole = |number: f64| fixed(number as f32, 0).ok();
             let colour = entity_vec3(entity, "rendercolor").unwrap_or([255.0; 3]);
@@ -49,6 +49,7 @@ pub(super) fn standing_units(
                         whole(x)?.checked_add(sim_offset[0])?,
                         whole(y)?.checked_add(sim_offset[1])?,
                     ],
+                    z: fixed(z as f32, 16).ok()?,
                     facing: brads(yaw as f32).ok()?,
                     colour: colour
                         .map(|part| whole(part).map_or(255, |part| part.clamp(0, 255) as u8)),
@@ -91,8 +92,12 @@ pub(super) fn stands_for(
 mod tests {
     use super::{super::world::entity_lumps, *};
     use crate::Install;
-    use dotaoss_core::{DOTA_ID, barracks_key, map_of, tower_key};
-    use dotaoss_proto::Team;
+    use dotaoss_core::{
+        DEMO_ID, DIRE_ANCIENT, DOTA_ID, FILLER, LOTUS_POOL, MapDef, OUTPOST, RADIANT_ANCIENT,
+        SHRINE, TWIN_GATE, WATCHER, barracks_key, map_of, template_key, tower_key,
+    };
+    use dotaoss_proto::{Team, Vec2};
+    use std::path::PathBuf;
 
     const TOWER: &str = "tower";
 
@@ -123,6 +128,7 @@ mod tests {
             placed: PlacedUnit {
                 name: TOWER.to_owned(),
                 at: [7982, 7984],
+                z: 128 << 16,
                 facing: 8192,
                 colour: [206, 204, 192],
             },
@@ -130,44 +136,127 @@ mod tests {
         assert_eq!(standing(entity(&[])), [expected]);
     }
 
-    #[test]
-    fn the_map_of_build_7029_shows_every_tower_and_barracks_of_a_match_once_where_that_has_it() {
-        let map = map_of(DOTA_ID);
-        let mut buildings = Vec::new();
-        for (team, towers, barracks) in [
-            (Team::Radiant, map.radiant_towers, map.barracks[0]),
-            (Team::Dire, map.dire_towers, map.barracks[1]),
-        ] {
-            let towers = towers.iter();
-            buildings.extend(towers.map(|&(lane, tier, at)| (tower_key(team, lane, tier), at)));
-            let barracks = barracks.iter();
-            buildings
-                .extend(barracks.map(|&(lane, ranged, at)| (barracks_key(team, lane, ranged), at)));
-        }
-        let names: BTreeSet<_> = buildings
-            .iter()
-            .map(|(name, _)| name.unwrap().to_owned())
-            .collect();
+    /// How high units stand while build 7029 runs, and where in the coordinates of its maps:
+    /// GetAbsOrigin of every building of a match and of the two towers of the hero demo.
+    const HEIGHTS: &str = "
+        17.094 -7808,1056
+        20.975 7918,-1524
+        37.803 8167,-1142
+        38.956 -8088,768
+        98 -7548,4209
+        101 7504,-4405
+        128 -6501,-872 -6336,1856 -5275,6036 -3008,-2744 -1234,-1232 -671,7130 -360,-6256
+        128 -128,6016 768,-7648 832,848 2704,2272 4860,-6379 6269,-2240 6400,384
+        128 -1472,-1344 1024,320
+        137.675 6528,-6592
+        151.25 -6464,6656
+        240 -6590,-4207 -5920,-5352 -5838,-4292 -5312,-4800 -4782,-5268 -4752,-6080
+        248 5528,5000
+        248.049 -2829,8463
+        250.847 2802,-8449
+        256 -6844,-3759 -6592,-3408 -6336,-3758 -5712,-4864 -5392,-5192 -5060,-4199 -4672,-4552
+        256 -4640,-4144 -4280,-6360 -4279,-5853 -4265,-5162 -4096,-448 -3952,-6112 -3484,34
+        256 -1527,3926 1032,-4260 2718,-657 3392,-448 3552,5776 3894,6025 3898,5496 4272,3759
+        256 4336,4183 4702,3824 4944,4776 5280,4432 6064,3376 6336,3032 6592,3392
+        256.038 4411,5753 4481,4989 5521,3949 6326,3798
+        264.294 4894,4370
+        270.518 3784,4718
+        271.131 5286,3374
+        280 -5598,-3711";
 
-        let install = Install::open(std::env::var_os("DOTA_DIR").unwrap());
-        let install = install.unwrap().overlay("maps/dota.vpk").unwrap();
-        let path = "maps/dota/world.vwrld_c";
-        let lumps = entity_lumps(&install, path).unwrap();
-        let units = standing_units(&lumps, &names, [9216, 9216]);
-        for (name, at) in &buildings {
-            let [x, y] = [at.x, at.y].map(|part| part.raw >> 16);
-            let here = units.iter().filter(|unit| {
-                let near = unit.placed.at[0].abs_diff(x) <= 1 && unit.placed.at[1].abs_diff(y) <= 1;
-                near && Some(unit.placed.name.as_str()) == *name && unit.model.is_some()
-            });
-            assert_eq!(here.count(), 1, "{name:?} at {x} {y}");
+    /// How high [`HEIGHTS`] has what stands at a place of the simulation.
+    fn height_at(place: [i32; 2]) -> Option<f64> {
+        let near = |spot: &str| {
+            let (x, y) = spot.split_once(',').unwrap();
+            let spot = [x, y].map(|part| part.parse::<i32>().unwrap() + 9216);
+            spot[0].abs_diff(place[0]) <= 1 && spot[1].abs_diff(place[1]) <= 1
+        };
+        HEIGHTS.trim().lines().find_map(|line| {
+            let (height, spots) = line.trim().split_once(' ').unwrap();
+            spots.split(' ').any(near).then(|| height.parse().unwrap())
+        })
+    }
+
+    /// Every building a match on `map` simulates, but for the fountains, which its map does not
+    /// place as units.
+    fn simulated(map: &MapDef) -> Vec<(&'static str, Vec2)> {
+        let sides = [
+            (Team::Radiant, map.radiant_towers, RADIANT_ANCIENT),
+            (Team::Dire, map.dire_towers, DIRE_ANCIENT),
+        ];
+        let mut units = Vec::new();
+        for (side, (team, towers, ancient)) in sides.into_iter().enumerate() {
+            let towers = towers.iter();
+            units.extend(towers.map(|&(lane, tier, at)| (tower_key(team, lane, tier), at)));
+            let barracks = map.barracks[side].iter();
+            units
+                .extend(barracks.map(|&(lane, ranged, at)| (barracks_key(team, lane, ranged), at)));
+            units.extend(map.ancients[side].map(|at| (template_key(&ancient, team), at)));
+            let fillers = map.fillers[side].iter();
+            units.extend(fillers.map(|&at| (template_key(&FILLER, team), at)));
         }
-        assert_eq!(units.len(), buildings.len());
-        let shown = install.world(path).unwrap().geometry.placements;
-        let shown = shown
-            .iter()
-            .filter(|placed| stands_for(&lumps, placed.source, &names));
-        assert_eq!(shown.count(), buildings.len());
+        let gates = map.twin_gates.iter().map(|gate| gate.at);
+        let outposts = map.outposts.iter().map(|outpost| outpost.at);
+        for (def, places) in [
+            (OUTPOST, outposts.collect()),
+            (WATCHER, map.watchers.to_vec()),
+            (SHRINE, map.shrines.to_vec()),
+            (LOTUS_POOL, map.lotus_pools.to_vec()),
+            (TWIN_GATE, gates.collect()),
+        ] {
+            let key = template_key(&def, Team::Neutral);
+            units.extend(places.into_iter().map(|at| (key, at)));
+        }
+        let named = units.into_iter();
+        named.map(|(name, at)| (name.unwrap(), at)).collect()
+    }
+
+    #[test]
+    fn the_maps_of_build_7029_show_every_building_of_a_match_once_where_and_as_high_as_it_is() {
+        let dota = PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+        let demo = "../dota_addons/hero_demo";
+        let [match_map, demo_map] = [
+            ("maps/dota.vpk", "maps/dota/world.vwrld_c"),
+            (
+                "maps/hero_demo_main.vpk",
+                "maps/hero_demo_main/world.vwrld_c",
+            ),
+        ];
+        for (id, root, (archive, path), count, left_to_the_map) in [
+            (DOTA_ID, "", match_map, 68, 2),
+            (DEMO_ID, demo, demo_map, 2, 0),
+        ] {
+            let buildings = simulated(map_of(id));
+            assert_eq!(buildings.len(), count, "{path}");
+            let names: BTreeSet<_> = buildings.iter().map(|&(name, _)| name.to_owned()).collect();
+
+            let install = Install::open(&dota).unwrap();
+            let install = install.overlay_at(dota.join(root), archive).unwrap();
+            let lumps = entity_lumps(&install, path).unwrap();
+            let units = standing_units(&lumps, &names, [9216, 9216]);
+            for &(name, at) in &buildings {
+                let [x, y] = [at.x, at.y].map(|part| part.raw >> 16);
+                let mut here = units.iter().filter(|unit| {
+                    let [there_x, there_y] = unit.placed.at;
+                    let near = there_x.abs_diff(x) <= 1 && there_y.abs_diff(y) <= 1;
+                    near && unit.placed.name == name
+                });
+                let unit = here.next();
+                let unit = unit.unwrap_or_else(|| panic!("{name} at {x} {y} of {path}"));
+                assert_eq!(here.count(), 0, "{name} at {x} {y} stands there twice");
+                let height = height_at([x, y]).unwrap_or_else(|| panic!("{name} at {x} {y}"));
+                let off = (f64::from(unit.placed.z) / 65536.0 - height).abs();
+                assert!(off < 0.001, "{name} at {x} {y} is {off} off {height}");
+            }
+            assert_eq!(units.len(), buildings.len(), "{path}");
+            let undrawn = units.iter().filter(|unit| unit.model.is_none());
+            assert_eq!(undrawn.count(), left_to_the_map, "{path}");
+            let shown = install.world(path).unwrap().geometry.placements;
+            let shown = shown
+                .iter()
+                .filter(|placed| stands_for(&lumps, placed.source, &names));
+            assert_eq!(shown.count(), buildings.len(), "{path}");
+        }
     }
 
     #[test]

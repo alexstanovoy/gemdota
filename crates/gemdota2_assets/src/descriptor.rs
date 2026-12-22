@@ -352,6 +352,8 @@ pub struct PlacedUnit {
     pub name: String,
     /// Where it stands, in whole simulation units.
     pub at: [i32; 2],
+    /// How high it stands, which need not be on the ground, in 65536ths of a unit.
+    pub z: i32,
     /// Which way it faces, in 65536ths of a turn.
     pub facing: u16,
     /// What its own colours are multiplied by (`rendercolor`, sRGB).
@@ -360,6 +362,7 @@ pub struct PlacedUnit {
 wire!(PlacedUnit {
     name,
     at,
+    z,
     facing,
     colour
 });

@@ -2,7 +2,7 @@
 //! Pure CPU: zero `wgpu`, zero direct `heatel` (drives real `dotaoss` spell, buff, and
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
 use crate::{
-    cast::{ActorPoses, WindupCue},
+    cast::{ActorPoses, AttachmentPose, WindupCue, root_of},
     hydrate::{self, Hydrated, ParticleTree, WindupEffect},
     world_overlay,
 };
@@ -22,7 +22,9 @@ use gemdota2_assets::{
 use gemdota2_draw::{
     MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
 };
-use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame};
+use gemdota2_engine::api::{
+    EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint,
+};
 use gemdota2_particles::{
     Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpMask, CpuParticleSim,
     EffectId as FxEffectId, Force as FxForce, Initializer as FxInit, Operator as FxOp, PreEmission,
@@ -537,17 +539,15 @@ impl EffectStage {
                 continue;
             };
 
-            let caster_pos = FxVec3::from_array(world_pos(caster_unit.pos, terrain));
-            let caster_quat = facing_quat(caster_unit.facing);
-            let target_pose = cast.target().and_then(|tid| view.unit(tid)).map(|u| {
-                (
-                    FxVec3::from_array(world_pos(u.pos, terrain)),
-                    facing_quat(u.facing),
-                )
-            });
+            let pose = |unit: &UnitView| {
+                let at = WorldPoint::at(unit.pos, ctx.ground(unit, terrain));
+                (world_pos(at), facing_quat(unit.facing))
+            };
+            let (caster_pos, caster_quat) = pose(caster_unit);
+            let target_pose = cast.target().and_then(|tid| view.unit(tid)).map(pose);
             let point_pos = cast
                 .point()
-                .map(|pt| FxVec3::from_array(world_pos(pt, terrain)));
+                .map(|pt| world_pos(WorldPoint::at(pt, terrain.height_at(pt))));
             let radius = ability_fx_radius(cast.ability(), cast.level());
             let spatial_cps = spatial_cp_mask(&tree.definition);
 
@@ -647,12 +647,8 @@ impl EffectStage {
                     continue;
                 }
                 live_selections.insert(uid);
-                let xy = world_overlay::interpolated_unit_xy(&unit);
                 let ring_radius = world_overlay::unit_ring_radius(obs, combat_meta);
-                let pos = world_pos(xy, terrain);
-                let yaw_quat = facing_quat(Angle {
-                    brads: unit.transform().facing,
-                });
+                let AttachmentPose { position, rotation } = root_of(&unit, terrain);
                 let is_primary = selection.primary_unit.map_or(
                     selection.selected_units.first().copied() == Some(uid),
                     |p| p == uid,
@@ -672,13 +668,12 @@ impl EffectStage {
                     SELECTION_RING_CP2_NON_HERO_FLAG
                 };
                 let apply_sel_cps = |points: &mut ControlPoints| {
-                    let origin = FxVec3::from_array(pos);
-                    points.set_transform(CpIndex::ORIGIN, origin, yaw_quat);
+                    points.set_transform(CpIndex::ORIGIN, position, rotation);
                     if let Some(cp4) = CpIndex::new(4) {
-                        points.set_transform(cp4, origin, yaw_quat);
+                        points.set_transform(cp4, position, rotation);
                     }
                     if let Some(cp5) = CpIndex::new(5) {
-                        points.set_transform(cp5, origin, yaw_quat);
+                        points.set_transform(cp5, position, rotation);
                     }
                     if let Some(cp1) = CpIndex::new(1) {
                         points.set(
@@ -754,12 +749,8 @@ impl EffectStage {
                     if obs.hp <= 0 {
                         continue;
                     }
-                    let xy = world_overlay::interpolated_unit_xy(&unit);
                     let ring_radius = world_overlay::unit_ring_radius(obs, combat_meta);
-                    let pos = FxVec3::from_array(world_pos(xy, terrain));
-                    let yaw_quat = facing_quat(Angle {
-                        brads: unit.transform().facing,
-                    });
+                    let AttachmentPose { position, rotation } = root_of(&unit, terrain);
                     let friendly =
                         is_unit_friendly(frame, obs, selection.seat, selection.viewer_team);
                     let flash_rgb = if friendly {
@@ -779,7 +770,7 @@ impl EffectStage {
                             held: false,
                         };
                         let mut points = ControlPoints::default();
-                        points.set_transform(CpIndex::ORIGIN, pos, yaw_quat);
+                        points.set_transform(CpIndex::ORIGIN, position, rotation);
                         if let Some(cp1) = CpIndex::new(1) {
                             points.set(
                                 cp1,
@@ -851,20 +842,17 @@ impl EffectStage {
                     if let Some(frame) = frame {
                         if let Some(c_unit) = frame.unit(*caster) {
                             let obs = c_unit.observation();
-                            let c_xy = world_overlay::interpolated_unit_xy(&c_unit);
-                            let c_pos = FxVec3::from_array(world_pos(c_xy, terrain));
-                            let c_quat = facing_quat(Angle {
-                                brads: c_unit.transform().facing,
-                            });
+                            let AttachmentPose { position, rotation } = root_of(&c_unit, terrain);
                             if point.is_none() {
                                 if target.is_some() {
-                                    item.points.set_transform(CpIndex::ORIGIN, c_pos, c_quat);
+                                    let origin = CpIndex::ORIGIN;
+                                    item.points.set_transform(origin, position, rotation);
                                 } else {
                                     apply_cast_cps(
                                         &mut item.points,
                                         CastCpArgs {
-                                            caster_pos: c_pos,
-                                            caster_quat: c_quat,
+                                            caster_pos: position,
+                                            caster_quat: rotation,
                                             target_pose: None,
                                             point_pos: None,
                                             spatial_cps: *spatial_cps,
@@ -896,14 +884,8 @@ impl EffectStage {
                             && let Some(t_unit) = frame.unit(tid)
                             && let Some(cp1) = CpIndex::new(1)
                         {
-                            let t_xy = world_overlay::interpolated_unit_xy(&t_unit);
-                            item.points.set_transform(
-                                cp1,
-                                FxVec3::from_array(world_pos(t_xy, terrain)),
-                                facing_quat(Angle {
-                                    brads: t_unit.transform().facing,
-                                }),
-                            );
+                            let AttachmentPose { position, rotation } = root_of(&t_unit, terrain);
+                            item.points.set_transform(cp1, position, rotation);
                         }
                     } else if !*ending_sent && end_at.is_some_and(|end| game_micros >= end) {
                         item.pending_actions.push(FxAction::EndCap);
@@ -951,14 +933,9 @@ impl EffectStage {
                     if let Some(frame) = frame
                         && let Some(unit) = frame.unit(*unit_id)
                     {
-                        let xy = world_overlay::interpolated_unit_xy(&unit);
-                        item.points.set_transform(
-                            CpIndex::ORIGIN,
-                            FxVec3::from_array(world_pos(xy, terrain)),
-                            facing_quat(Angle {
-                                brads: unit.transform().facing,
-                            }),
-                        );
+                        let AttachmentPose { position, rotation } = root_of(&unit, terrain);
+                        let origin = CpIndex::ORIGIN;
+                        item.points.set_transform(origin, position, rotation);
                     }
                 }
             }
@@ -1045,13 +1022,8 @@ fn projectile_template_key(proj: &ProjectileView, frame: &WorldFrame<'_>) -> Opt
     }
 }
 
-fn world_pos(xy: Vec2, terrain: &TerrainGrid) -> [f32; 3] {
-    let z = terrain.height_at(xy);
-    [
-        xy.x.raw as f32 / 65536.0,
-        xy.y.raw as f32 / 65536.0,
-        z.raw as f32 / 65536.0,
-    ]
+fn world_pos(at: WorldPoint) -> FxVec3 {
+    at.raw().map(|v| v as f32 / 65536.0).into()
 }
 
 pub(crate) fn facing_quat(angle: Angle) -> Quat {

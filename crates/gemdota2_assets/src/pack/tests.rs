@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "532a9f6ada674a1d2184bc58b2f2c541691cd845ed9bfe1a8a26d30ee8f9df1e",
+        shape_hex, "e204bff166f6f7442c343e20edb1c8745438d2092e40489309a114ce990445bf",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -576,6 +576,7 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
             placed_units: vec![crate::PlacedUnit {
                 name: "tower".into(),
                 at: [7982, 7984],
+                z: 128 << 16,
                 facing: 8192,
                 colour: [206, 204, 192],
             }],

@@ -832,6 +832,7 @@ impl<S: SessionPort> ClientApp<S> {
                 let allowed = self.session.authority().perspectives;
                 let lobby = self.session.lobby();
                 let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
+                let placed = self.resources.placed_units(world.map_id());
                 let prev_epoch = world.epoch();
                 let known_heroes = &mut self.known_heroes;
                 let multikills = &mut self.multikills;
@@ -852,7 +853,7 @@ impl<S: SessionPort> ClientApp<S> {
                                 &mut new_kills,
                             );
                         }
-                        on_tick(ctx);
+                        on_tick(ctx.placed_by_map(placed));
                     })
                     .map_err(AppError::World)?;
                 let new_epoch = world.epoch();
