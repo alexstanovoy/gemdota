@@ -102,27 +102,23 @@ impl Face<'_> {
         if let Some((start, end)) = scene.looping {
             let (start, end) = (fixed(start), fixed(end));
             if time >= end && end > start {
-                time = start + (time - end) % (end - start);
+                time = start + time.saturating_sub(end) % end.saturating_sub(start);
             }
         }
         for event in &scene.events {
             if !(fixed(event.start)..=fixed(event.end)).contains(&time) {
                 continue;
             }
-            let at = time - fixed(event.start);
+            let at = time.saturating_sub(fixed(event.start));
             let weight = bracket(&event.ramp, at, |k| fixed(k.x)).map_or(UNIT, |(a, b, t)| {
                 let (a, b) = (event.ramp[a], event.ramp[b]);
-                let span = fixed(b.x) - fixed(a.x);
+                let span = fixed(b.x).saturating_sub(fixed(a.x));
                 let u = UNIT - t;
-                let slopes = mul(
-                    span,
-                    mul(
-                        mul(u, t),
-                        mul(u, fixed(a.slope_out)) - mul(t, fixed(b.slope_in)),
-                    ),
-                );
+                let (leaving, arriving) = (mul(u, fixed(a.slope_out)), mul(t, fixed(b.slope_in)));
+                let slopes = mul(span, mul(mul(u, t), leaving.saturating_sub(arriving)));
                 let smooth = mul(mul(t, t), 3 * UNIT - 2 * t);
-                (blend(fixed(a.y), fixed(b.y), smooth) + slopes).clamp(0, UNIT)
+                let weight = blend(fixed(a.y), fixed(b.y), smooth);
+                weight.saturating_add(slopes).clamp(0, UNIT)
             });
             for track in &event.tracks {
                 if let Some(v) = sample(&track.samples, at) {
@@ -158,14 +154,14 @@ impl Phonemes {
             if time >= fixed(p.end) {
                 continue;
             }
-            let duration = fixed(p.end) - fixed(p.start);
+            let duration = fixed(p.end).saturating_sub(fixed(p.start));
             let span = lips.phonemes.get(index + 1).map_or(duration, |next| {
                 let end = if fixed(p.end) == fixed(next.start) {
                     fixed(next.end)
                 } else {
                     fixed(next.start)
                 };
-                duration.min(end - time)
+                duration.min(end.saturating_sub(time))
             });
             width = width.max(span);
             break;
@@ -174,7 +170,8 @@ impl Phonemes {
             if fixed(p.start) >= time.saturating_add(width) {
                 break;
             }
-            let overlap = fixed(p.end).min(time.saturating_add(width)) - fixed(p.start).max(time);
+            let end = fixed(p.end).min(time.saturating_add(width));
+            let overlap = end.saturating_sub(fixed(p.start).max(time));
             if overlap <= 0 {
                 continue;
             }
@@ -226,10 +223,11 @@ fn morph_controls(m: &MorphCurves, at: i64, emit: &mut impl FnMut(Flex)) {
         .iter()
         .position(|&key| key == MORPH_ENVELOPE)
         .map_or(UNIT, value);
+    let (since, left) = (at.saturating_sub(start), last.saturating_sub(at));
     let weight = [
-        ease(first - start, at - start),
-        ease(fixed(m.ease_in), at - start),
-        ease(fixed(m.ease_out), last - at),
+        ease(first.saturating_sub(start), since),
+        ease(fixed(m.ease_in), since),
+        ease(fixed(m.ease_out), left),
     ]
     .into_iter()
     .fold(envelope, mul);
@@ -241,6 +239,80 @@ fn morph_controls(m: &MorphCurves, at: i64, emit: &mut impl FnMut(Flex)) {
                 value_millionths: value(i),
                 weight_millionths: weight,
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClipId, Cursor, VoiceId};
+    use heatel::{
+        face::{FlexEvent, FlexTrack, RampKey, Scene},
+        sound::Phoneme,
+    };
+
+    /// A line whose every number is as far out as a number goes.
+    fn extreme(far: f32) -> (Scene, Lipsync) {
+        let key = |x: f32| RampKey {
+            x,
+            y: -x,
+            slope_in: x,
+            slope_out: -x,
+        };
+        let scene = Scene {
+            looping: Some((-far, far)),
+            events: vec![FlexEvent {
+                start: -far,
+                end: far,
+                ramp: vec![key(-far), key(far)],
+                tracks: vec![FlexTrack {
+                    name: "smile".into(),
+                    min: far,
+                    max: -far,
+                    samples: vec![(-far, far), (far, -far)],
+                }],
+            }],
+        };
+        let phoneme = |start, end| Phoneme {
+            start,
+            end,
+            code: 97,
+        };
+        let lips = Lipsync {
+            phonemes: vec![phoneme(-far, far), phoneme(far, -far), phoneme(-far, 0.)],
+            emphasis: vec![(-far, far), (far, -far)],
+            morph: Some(MorphCurves {
+                names: vec![MORPH_ENVELOPE, 7],
+                times: vec![-far, 0., far],
+                values: vec![vec![far, -far]; 3],
+                ease_in: -far,
+                ease_out: far,
+            }),
+        };
+        (scene, lips)
+    }
+
+    #[test]
+    fn a_line_with_numbers_beyond_any_clock_moves_a_face_within_its_reach() {
+        let table = Phonemes::sample();
+        for far in [1e9, f32::MAX] {
+            let (scene, lips) = extreme(far);
+            for micros in [0, 1, 1_000_000, u64::MAX] {
+                let face = Face {
+                    voice: VoiceId(0),
+                    clip: ClipId(0),
+                    cursor: Cursor::at(0),
+                    micros,
+                    scene_micros: micros,
+                    lips: Some(&lips),
+                    expression: Some(&scene),
+                };
+                face.sample(&table, |flex| {
+                    let weight = flex.weight_millionths;
+                    assert!((0..=UNIT).contains(&weight), "{far} at {micros}: {flex:?}");
+                });
+            }
         }
     }
 }

@@ -107,6 +107,24 @@ fn write_scene(scene: &Scene, out: &mut Vec<u8>) {
     }
 }
 
+/// Every number a scene steers a face by.
+fn numbers(scene: &Scene) -> impl Iterator<Item = f32> + '_ {
+    let looping = scene.looping.into_iter().flat_map(|(from, to)| [from, to]);
+    let events = scene.events.iter().flat_map(|event| {
+        let keys = event.ramp.iter();
+        let keys = keys.flat_map(|key| [key.x, key.y, key.slope_in, key.slope_out]);
+        let tracks = event.tracks.iter().flat_map(|track| {
+            let samples = track.samples.iter().flat_map(|&(at, value)| [at, value]);
+            [track.min, track.max].into_iter().chain(samples)
+        });
+        [event.start, event.end]
+            .into_iter()
+            .chain(keys)
+            .chain(tracks)
+    });
+    looping.chain(events)
+}
+
 fn read_scene(input: &mut Reader<'_>) -> Result<Scene> {
     let looping = Wire::read(input)?;
     let count = read_index(input)?;
@@ -144,7 +162,11 @@ fn read_scene(input: &mut Reader<'_>) -> Result<Scene> {
             tracks,
         });
     }
-    Ok(Scene { looping, events })
+    let scene = Scene { looping, events };
+    if !numbers(&scene).all(f32::is_finite) {
+        return Err(WireError::Invalid("number in a scene"));
+    }
+    Ok(scene)
 }
 
 impl Shape for Book {
@@ -192,5 +214,67 @@ impl Wire for Book {
             }
         }
         Ok(book)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scene that has one of everything.
+    fn scene() -> Scene {
+        let key = |x| RampKey {
+            x,
+            y: 1.,
+            slope_in: 0.,
+            slope_out: 0.,
+        };
+        Scene {
+            looping: Some((0., 2.)),
+            events: vec![FlexEvent {
+                start: 0.,
+                end: 2.,
+                ramp: vec![key(0.), key(2.)],
+                tracks: vec![FlexTrack {
+                    name: "smile".into(),
+                    min: 0.,
+                    max: 1.,
+                    samples: vec![(0., 0.), (2., 1.)],
+                }],
+            }],
+        }
+    }
+
+    fn read(scene: &Scene) -> Result<Scene> {
+        let mut bytes = Vec::new();
+        write_scene(scene, &mut bytes);
+        read_scene(&mut Reader::new(&bytes, 1 << 20))
+    }
+
+    #[test]
+    fn a_scene_is_refused_wherever_it_holds_no_number() {
+        assert_eq!(read(&scene()), Ok(scene()));
+        let places: [fn(&mut Scene) -> &mut f32; 12] = [
+            |s| &mut s.looping.as_mut().unwrap().0,
+            |s| &mut s.looping.as_mut().unwrap().1,
+            |s| &mut s.events[0].start,
+            |s| &mut s.events[0].end,
+            |s| &mut s.events[0].ramp[1].x,
+            |s| &mut s.events[0].ramp[1].y,
+            |s| &mut s.events[0].ramp[1].slope_in,
+            |s| &mut s.events[0].ramp[1].slope_out,
+            |s| &mut s.events[0].tracks[0].min,
+            |s| &mut s.events[0].tracks[0].max,
+            |s| &mut s.events[0].tracks[0].samples[1].0,
+            |s| &mut s.events[0].tracks[0].samples[1].1,
+        ];
+        for (index, place) in places.into_iter().enumerate() {
+            for number in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut scene = scene();
+                *place(&mut scene) = number;
+                let refused = Err(WireError::Invalid("number in a scene"));
+                assert_eq!(read(&scene), refused, "{number} in place {index}");
+            }
+        }
     }
 }
