@@ -49,6 +49,12 @@ impl Ear {
         nanos: u64,
     ) -> Result<(), PresentError> {
         presenter.step_headless(at)?;
+        self.hear(presenter, nanos);
+        Ok(())
+    }
+
+    /// Play for the `nanos` the timeline was just stepped by.
+    pub fn hear(&mut self, presenter: &mut Presenter, nanos: u64) {
         let frames = nanos * u64::from(SAMPLE_RATE) / 1_000_000_000;
         self.block.resize(frames as usize * 2, 0.);
         self.device.fill(&mut self.block);
@@ -62,7 +68,6 @@ impl Ear {
         let sounded = presenter.client_mut().take_sounded();
         let started = sounded.into_iter().map(|sound| (sound.at.0, sound.event));
         self.sound.started.extend(started);
-        Ok(())
     }
 
     pub fn finish(self) -> SoundSnapshot {

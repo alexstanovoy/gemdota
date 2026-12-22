@@ -898,6 +898,41 @@ fn a_windup_cut_short_takes_its_effect_with_it() {
     );
 }
 
+#[test]
+fn a_capture_of_an_attack_hears_what_it_shows() {
+    let native = native_harness();
+    let stage = stage("shadow_fiend");
+    let recording = stage.recording();
+    let pack = super::deterministic_capture::playable_showcase_pack_dir(native);
+    let heard = [AttackMoment::Flight, AttackMoment::Impact].map(|moment| {
+        let spec = stage.spec_at(&recording, recording.tick_of(moment), pack);
+        let frames = {
+            let _gpu = super::gpu_permit();
+            native.capture_batch(&[spec]).expect("capture the attack")
+        };
+        let sound = &frames[0].sound;
+        let started = |event| {
+            sound
+                .started
+                .iter()
+                .filter(|(_, name)| name == event)
+                .count()
+        };
+        let shown = missiles(stage.id, &frames[0]).len();
+        let [launched, landed] =
+            ["Hero_Nevermore.Attack", "Hero_Nevermore.ProjectileImpact"].map(started);
+        (shown, launched, landed, sound.peak_millionths > 0)
+    });
+    expect(
+        heard,
+        Expected::contract(
+            "build 7029 plays SoundAttackProjectile of a hero as its missile leaves and its impact \
+             as that lands",
+            [(1, 1, 0, true), (1, 1, 1, true)],
+        ),
+    );
+}
+
 /// Where the pictures of build 7029 are, if they are at hand.
 fn game_pictures() -> Option<PathBuf> {
     env::var_os("GEMDOTA_ATTACK_PICTURES").map(PathBuf::from)

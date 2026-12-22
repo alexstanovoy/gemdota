@@ -1821,7 +1821,7 @@ async fn execute_capture_from_prepared(
     let Played {
         mut at,
         first_cut,
-        sound,
+        mut sound,
     } = played;
     let format = target.format;
     let viewport = target.viewport;
@@ -1844,10 +1844,14 @@ async fn execute_capture_from_prepared(
 
     let seekable = presenter.match_snapshot(at).authority.seek.is_some();
     if matches!(spec.scene, CaptureScene::Playback { .. }) && seekable {
+        let mut ear = Ear::attach(presenter)?;
         present_once(presenter, at, target_view)?;
-        at = play_forward(presenter, at, spec, |presenter, at, _| {
-            present_once(presenter, at, target_view).map(drop)
+        at = play_forward(presenter, at, spec, |presenter, at, nanos| {
+            present_once(presenter, at, target_view)?;
+            ear.hear(presenter, nanos);
+            Ok(())
         })?;
+        sound = ear.finish();
         at = pause_playback(presenter, at, true)?;
         aim_camera(presenter, at, spec.camera)?;
     }
