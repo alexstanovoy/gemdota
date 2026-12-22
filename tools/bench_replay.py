@@ -28,6 +28,7 @@ import shutil
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.parse
@@ -288,15 +289,39 @@ def summarize(raw: dict) -> dict:
     return out
 
 
+def frame_name(backend: str, index: int) -> str:
+    return f"{backend}-{index}.png"
+
+
+def load_references(args) -> dict[str, bytes]:
+    """The frames that an earlier run saved, for this run to be compared with. Read before anything
+    is drawn, so a directory that does not fit costs no run and may be the one to save into."""
+    if not args.compare_frames:
+        return {}
+    backends = ("native", "web") if args.backend == "both" else (args.backend,)
+    references = {}
+    for name in (frame_name(backend, index) for backend in backends for index in range(len(args.keyframes))):
+        path = args.compare_frames / name
+        try:
+            pixels, size = decode_png(path.read_bytes())
+        except FileNotFoundError:
+            raise SystemExit(f"no frame to compare with: {path} (save it with --save-frames and as many frames)")
+        except (KeyError, ValueError, struct.error, zlib.error) as error:
+            raise SystemExit(f"cannot compare with {path}: {error!r}")
+        if size != args.size:
+            raise SystemExit(f"cannot compare with {path}: it is {size[0]}x{size[1]}, not {args.resolution}")
+        references[name] = pixels
+    return references
+
+
 def store_frame(args, backend: str, index: int, pixels: bytes) -> dict:
     """Keep one frame as PNG and describe it."""
-    name = f"{backend}-{index}.png"
+    name = frame_name(backend, index)
     if args.save_frames:
         (args.save_frames / name).write_bytes(encode_png(pixels, args.size))
     frame = {"name": name, "sha256": hashlib.sha256(pixels).hexdigest()}
     if args.compare_frames:
-        before, _ = decode_png((args.compare_frames / name).read_bytes())
-        frame |= compare_pixels(before, pixels)
+        frame |= compare_pixels(args.references[name], pixels)
     return frame
 
 
@@ -398,6 +423,8 @@ def run_web(args, pack_dir: Path) -> dict:
         shutil.rmtree(profile, ignore_errors=True)
     raw.pop("blob_network_fetches")
     result = summarize(raw)
+    if len(keyframes) != len(args.keyframes):
+        raise SystemExit(f"Chromium delivered {len(keyframes)} of {len(args.keyframes)} frames")
     result["keyframes"] = [store_frame(args, "web", index, keyframes[index]) for index in sorted(keyframes)]
     return result
 
@@ -436,7 +463,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--web-pkg", help="built gemdota2_web wasm-bindgen package")
     ap.add_argument("--native-bin", type=Path, help="run this replay_frame_time binary instead of building it")
     ap.add_argument("--save-frames", type=Path, help="keep evenly spaced frames here")
-    ap.add_argument("--compare-frames", type=Path, help="compare those frames with the ones an earlier run saved here")
+    ap.add_argument("--compare-frames", type=Path, help="compare those frames with the ones an earlier run saved here, and fail if any differs")
     ap.add_argument("--frame-count", type=int, default=5, help="how many frames to keep or compare")
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--json", action="store_true")
@@ -456,8 +483,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def main() -> int:
-    args = parse_args()
+def changed_frames(report: dict) -> list[str]:
+    """The compared frames that are not what they were."""
+    frames = [frame for backend in ("native", "web") for frame in report.get(backend, {}).get("keyframes", [])]
+    return [frame["name"] for frame in frames if frame.get("changed_pixels")]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    args.references = load_references(args)
     pack_dir = discover_pack_dir(args.pack_dir)
     report = {
         "replay": args.replay.name,
@@ -470,15 +504,18 @@ def main() -> int:
         report["native"] = run_native(args, pack_dir)
     if args.backend != "native":
         report["web"] = run_web(args, pack_dir)
+    changed = changed_frames(report)
+    if changed:
+        print(f"frames changed: {', '.join(changed)}", file=sys.stderr)
     if args.json:
         print(json.dumps(report, indent=2))
-        return 0
+        return 1 if changed else 0
     print(f"{args.replay.name}: slot {args.follow_slot}, {args.start_sec}..{args.start_sec + args.duration_sec} s, "
           f"{args.resolution}, {args.fps} simulated frames per second")
     for backend in ("native", "web"):
         if backend in report:
             print(describe(backend, report[backend]))
-    return 0
+    return 1 if changed else 0
 
 
 if __name__ == "__main__":
