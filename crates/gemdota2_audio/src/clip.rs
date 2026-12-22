@@ -80,24 +80,19 @@ impl Clip {
             .map_err(AudioError::InvalidFormat)?
             .metadata(bytes, &sound, &mut budget)
     }
-    pub(crate) fn stream_header(
-        bytes: &[u8],
-        sound: &Sound<'_>,
-        frames: u32,
-        budget: &mut Budget,
-    ) -> Result<Self, AudioError> {
+    /// A clip whose samples stay compressed. It may be as loud as any.
+    pub(crate) fn streaming(rate: u32, channels: u16, frames: u32) -> Self {
         Self {
             data: Arc::default(),
             frames,
-            rate: sound.sample_rate(),
-            channels: sound.channels(),
+            rate,
+            channels,
             looping: None,
             peak: 1_000_000,
             lips: None,
         }
-        .metadata(bytes, sound, budget)
     }
-    fn metadata(
+    pub(crate) fn metadata(
         self,
         bytes: &[u8],
         sound: &Sound<'_>,

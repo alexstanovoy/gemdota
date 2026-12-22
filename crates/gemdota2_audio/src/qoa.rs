@@ -124,6 +124,11 @@ struct Header {
     lipsync_len: u32,
 }
 
+/// Bytes of a QOA frame that holds as many samples as one can.
+const fn full_frame_bytes(channels: usize) -> usize {
+    channels * (QOA_LMS_BYTES_PER_CH + QOA_SLICES_PER_FRAME * 8)
+}
+
 fn qoa_payload_bytes(frames: u32, channels: u16) -> Option<usize> {
     if frames == 0 || !matches!(channels, 1 | 2) {
         return None;
@@ -132,8 +137,7 @@ fn qoa_payload_bytes(frames: u32, channels: u16) -> Option<usize> {
     let total_frames = usize::try_from(frames).ok()?;
     let full = total_frames / QOA_FRAME_LEN;
     let rem = total_frames % QOA_FRAME_LEN;
-    let full_frame_bytes = ch.checked_mul(QOA_LMS_BYTES_PER_CH + QOA_SLICES_PER_FRAME * 8)?;
-    let mut total = full.checked_mul(full_frame_bytes)?;
+    let mut total = full.checked_mul(full_frame_bytes(ch))?;
     if rem > 0 {
         let slices = rem.div_ceil(QOA_SLICE_LEN);
         let tail_bytes = ch.checked_mul(QOA_LMS_BYTES_PER_CH + slices * 8)?;
@@ -321,50 +325,68 @@ pub fn decode_qoa_f32(payload: &[u8], frames: u32, channels: u16) -> Result<Vec<
         .filter(|&n| n <= MAX_PCM_BYTES / size_of::<f32>())
         .ok_or(AudioError::LimitExceeded("decoded clip too large"))?;
     let mut pcm = vec![0.0f32; total_samples];
-    let mut pos = 0usize;
-    let mut frame_start = 0usize;
-    let mut lms = [Lms::new(); 2];
+    let frames = pcm.chunks_mut(QOA_FRAME_LEN * ch);
+    for (pcm, payload) in frames.zip(payload.chunks(full_frame_bytes(ch))) {
+        decode_frame(payload, ch, pcm);
+    }
+    Ok(pcm)
+}
 
-    while frame_start < total_frames {
-        let frame_len = (total_frames - frame_start).min(QOA_FRAME_LEN);
-        for state in &mut lms[..ch] {
-            for h in &mut state.history {
-                *h = i32::from(i16::from_le_bytes(
-                    payload[pos..pos + 2].try_into().expect("2 bytes"),
-                ));
-                pos += 2;
-            }
-            for w in &mut state.weights {
-                *w = i32::from(i16::from_le_bytes(
-                    payload[pos..pos + 2].try_into().expect("2 bytes"),
-                ));
-                pos += 2;
+/// Decode one QOA frame, which needs nothing of those before it. `payload` holds as many samples
+/// as `pcm` has room for.
+fn decode_frame(payload: &[u8], channels: usize, pcm: &mut [f32]) {
+    let mut lms = [Lms::new(); 2];
+    let mut pos = 0;
+    let mut word = || {
+        let bytes = payload[pos..pos + 8].try_into().expect("8 bytes");
+        pos += 8;
+        u64::from_le_bytes(bytes)
+    };
+    for state in &mut lms[..channels] {
+        for table in [&mut state.history, &mut state.weights] {
+            let packed = word();
+            for (at, value) in table.iter_mut().enumerate() {
+                *value = i32::from((packed >> (16 * at)) as i16);
             }
         }
-        let mut slice_start = 0usize;
-        while slice_start < frame_len {
-            let slice_len = (frame_len - slice_start).min(QOA_SLICE_LEN);
-            for c in 0..ch {
-                let word = u64::from_le_bytes(payload[pos..pos + 8].try_into().expect("8 bytes"));
-                pos += 8;
-                let sfi = ((word >> 60) & 0xf) as usize;
-                let deq_row = &DEQUANT_TAB[sfi];
-                let state = &mut lms[c];
-                for si in 0..slice_len {
-                    let q = ((word >> (57 - si * 3)) & 0x7) as usize;
-                    let predicted = state.predict();
-                    let dequantized = deq_row[q];
-                    let reconstructed = clamp_i16(predicted + dequantized);
-                    state.update(reconstructed, dequantized);
-                    pcm[(frame_start + slice_start + si) * ch + c] = reconstructed as f32 / 32768.0;
-                }
+    }
+    for slices in pcm.chunks_mut(QOA_SLICE_LEN * channels) {
+        for (channel, state) in lms[..channels].iter_mut().enumerate() {
+            let slice = word();
+            let dequant = &DEQUANT_TAB[(slice >> 60) as usize];
+            let samples = slices[channel..].iter_mut().step_by(channels);
+            for (at, sample) in samples.enumerate() {
+                let dequantized = dequant[(slice >> (57 - at * 3)) as usize & 0x7];
+                let reconstructed = clamp_i16(state.predict() + dequantized);
+                state.update(reconstructed, dequantized);
+                *sample = reconstructed as f32 / 32768.0;
             }
-            slice_start += QOA_SLICE_LEN;
         }
-        frame_start += frame_len;
     }
     debug_assert_eq!(pos, payload.len());
-    Ok(pcm)
+}
+
+/// The samples of a long cooked clip, still compressed.
+pub(crate) struct Frames {
+    payload: Box<[u8]>,
+    channels: usize,
+}
+
+impl Frames {
+    /// Samples of each channel in one frame but the last.
+    pub const LEN: u32 = QOA_FRAME_LEN as u32;
+
+    pub fn bytes(&self) -> usize {
+        self.payload.len()
+    }
+
+    /// Decode the frame of this number into room for exactly what it holds.
+    pub fn read(&self, frame: u32, pcm: &mut [f32]) {
+        let size = full_frame_bytes(self.channels);
+        let start = frame as usize * size;
+        let end = self.payload.len().min(start + size);
+        decode_frame(&self.payload[start..end], self.channels, pcm);
+    }
 }
 
 fn encode_lipsync(lips: &Lipsync) -> Result<Vec<u8>, AudioError> {
@@ -509,23 +531,36 @@ fn decode_lipsync(bytes: &[u8]) -> Result<Lipsync, AudioError> {
 /// Decode a `GD2AUD\0\x01` QOA container directly into a playable [`Clip`].
 pub(crate) fn decode_cooked(bytes: &[u8]) -> Result<Clip, AudioError> {
     let hdr = parse_header(bytes)?;
-    let lips_end = HEADER_BYTES + hdr.lipsync_len as usize;
-    let lips = if hdr.flags & FLAG_HAS_LIPSYNC != 0 {
-        let parsed = decode_lipsync(&bytes[HEADER_BYTES..lips_end])?;
-        (!parsed.is_empty()).then(|| Arc::new(parsed))
-    } else {
-        None
+    let payload = &bytes[HEADER_BYTES + hdr.lipsync_len as usize..];
+    let pcm = decode_qoa_f32(payload, hdr.frames, hdr.channels)?;
+    let clip = Clip::pcm(hdr.sample_rate, hdr.channels, pcm).map_err(AudioError::InvalidFormat)?;
+    with_metadata(clip, hdr, bytes)
+}
+
+/// The same clip without its samples, and those as they are stored.
+pub(crate) fn stream_cooked(bytes: &[u8]) -> Result<(Clip, Frames), AudioError> {
+    let hdr = parse_header(bytes)?;
+    let frames = Frames {
+        payload: bytes[HEADER_BYTES + hdr.lipsync_len as usize..].into(),
+        channels: usize::from(hdr.channels),
     };
-    let pcm = decode_qoa_f32(&bytes[lips_end..], hdr.frames, hdr.channels)?;
-    let mut clip =
-        Clip::pcm(hdr.sample_rate, hdr.channels, pcm).map_err(AudioError::InvalidFormat)?;
+    let clip = Clip::streaming(hdr.sample_rate, hdr.channels, hdr.frames);
+    Ok((with_metadata(clip, hdr, bytes)?, frames))
+}
+
+/// Give a clip the loop and the lip movements of the container it came in.
+fn with_metadata(mut clip: Clip, hdr: Header, bytes: &[u8]) -> Result<Clip, AudioError> {
     if hdr.flags & FLAG_HAS_LOOP != 0 {
         clip = clip
             .with_loop(hdr.loop_start..hdr.loop_end)
             .map_err(AudioError::InvalidFormat)?;
     }
-    if let Some(lips) = lips {
-        clip = clip.with_lips(lips);
+    if hdr.flags & FLAG_HAS_LIPSYNC != 0 {
+        let lips = &bytes[HEADER_BYTES..HEADER_BYTES + hdr.lipsync_len as usize];
+        let lips = decode_lipsync(lips)?;
+        if !lips.is_empty() {
+            clip = clip.with_lips(Arc::new(lips));
+        }
     }
     Ok(clip)
 }

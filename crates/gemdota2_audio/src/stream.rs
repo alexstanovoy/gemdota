@@ -1,7 +1,9 @@
-//! Compressed backing and a bounded, tagged PCM window for long MP3 clips.
+//! Compressed backing and a bounded, tagged PCM window for long clips.
 //! Only the producer touches decoders. The mixer sees already prepared samples.
 use crate::{
-    Action, Clip, ClipId, Command, Cursor as Phase, Media, Mixer, Rate, Sample, Start, Time,
+    Action, AudioError, Clip, ClipId, Command, Cursor as Phase, Media, Mixer, Rate, Sample, Start,
+    Time,
+    qoa::{self, Frames},
 };
 use heatel::{
     Budget,
@@ -10,20 +12,74 @@ use heatel::{
 use std::io::Cursor;
 use std::sync::Arc;
 
-const PAGE: u32 = 4096;
+/// Samples of each channel in one page of an MP3.
+const MP3_PAGE: u32 = 4096;
 const PAGES: usize = 8;
 const MAX_STREAMS: usize = 32;
 /// A shorter MP3 decodes whole, within a few milliseconds.
-const WHOLE_PCM_BYTES: u64 = 512 << 10;
+const WHOLE_MP3_BYTES: u64 = 512 << 10;
+/// Cooked samples decode several times as fast. A longer clip would by itself take more than a
+/// frame has for all of them.
+const WHOLE_COOKED_BYTES: u64 = 2 << 20;
+
+/// The compressed samples of a clip.
+enum Source {
+    /// Decodes in order, so it knows which sample comes next.
+    Mp3 {
+        reader: Box<nanomp3::Reader<Cursor<Vec<u8>>, f32>>,
+        next: u32,
+    },
+    Cooked(Frames),
+}
+
+impl Source {
+    /// Samples of each channel in a page.
+    fn page(&self) -> u32 {
+        match self {
+            Self::Mp3 { .. } => MP3_PAGE,
+            Self::Cooked(_) => Frames::LEN,
+        }
+    }
+
+    /// Fill `buffer` with the page of this number.
+    fn read(&mut self, page: u32, buffer: &mut [f32], channels: usize) -> Result<(), &'static str> {
+        let (reader, next) = match self {
+            Self::Mp3 { reader, next } => (reader, next),
+            Self::Cooked(frames) => {
+                frames.read(page, buffer);
+                return Ok(());
+            }
+        };
+        let start = page * MP3_PAGE;
+        // Nobody knows where a read that fails leaves the decoder.
+        if std::mem::replace(next, u32::MAX) != start {
+            reader
+                .seek(u64::from(start))
+                .map_err(|_| "MP3 seek failed")?;
+        }
+        let mut n = 0;
+        while n < buffer.len() {
+            let len = reader
+                .read(&mut buffer[n..])
+                .map_err(|_| "MP3 page decode failed")?;
+            if len == 0 {
+                return Err("truncated MP3 page");
+            }
+            n += len;
+        }
+        *next = start + (n / channels) as u32;
+        Ok(())
+    }
+}
+
 pub(crate) struct Stream {
-    input: nanomp3::Reader<Cursor<Vec<u8>>, f32>,
+    source: Source,
     pub(crate) encoded: usize,
     pub(crate) pcm: Box<[f32]>,
     tags: [Option<u32>; PAGES],
     protected: [bool; PAGES],
     channels: usize,
     frames: u32,
-    next: u32,
     slot: usize,
 }
 impl std::fmt::Debug for Stream {
@@ -37,7 +93,8 @@ impl std::fmt::Debug for Stream {
 }
 impl Stream {
     fn ensure(&mut self, frame: u32) -> Result<bool, &'static str> {
-        let page = frame / PAGE;
+        let size = self.source.page();
+        let page = frame / size;
         if frame >= self.frames {
             return Ok(false);
         }
@@ -49,40 +106,24 @@ impl Stream {
             .map(|n| (self.slot + n) % PAGES)
             .find(|&i| !self.protected[i])
             .ok_or("stream span exceeds page budget")?;
-        let start = page * PAGE;
-        let length = PAGE.min(self.frames - start);
-        if self.next != start {
-            self.input
-                .seek(u64::from(start))
-                .map_err(|_| "MP3 seek failed")?;
-        }
+        let length = size.min(self.frames - page * size);
         self.tags[slot] = None;
-        let first = slot * PAGE as usize * self.channels;
+        let first = slot * size as usize * self.channels;
         let buffer = &mut self.pcm[first..first + length as usize * self.channels];
-        let mut n = 0;
-        while n < buffer.len() {
-            let len = self
-                .input
-                .read(&mut buffer[n..])
-                .map_err(|_| "MP3 page decode failed")?;
-            if len == 0 {
-                return Err("truncated MP3 page");
-            }
-            n += len;
-        }
+        self.source.read(page, buffer, self.channels)?;
         if buffer.iter().any(|v| !v.is_finite()) {
             return Err("non-finite stream sample");
         }
-        self.next = start + length;
         self.tags[slot] = Some(page);
         self.slot = (slot + 1) % PAGES;
         self.protected[slot] = true;
         Ok(true)
     }
     pub(crate) fn frame(&self, frame: u32) -> Option<[f32; 2]> {
-        let page = frame / PAGE;
+        let size = self.source.page();
+        let page = frame / size;
         let index = self.tags.iter().position(|tag| *tag == Some(page))?;
-        let i = (index * PAGE as usize + (frame % PAGE) as usize) * self.channels;
+        let i = (index * size as usize + (frame % size) as usize) * self.channels;
         Some([self.pcm[i], self.pcm[i + self.channels - 1]])
     }
     fn prepare(
@@ -93,6 +134,7 @@ impl Stream {
         frames: usize,
     ) -> Result<usize, &'static str> {
         let step = start.step(speed);
+        let size = self.source.page();
         let mut reads = 0;
         for _ in 0..frames {
             let frame = cursor.frame();
@@ -104,7 +146,7 @@ impl Stream {
                 _ => (frame + 1).min(self.frames - 1),
             };
             reads += usize::from(self.ensure(frame)?);
-            if next / PAGE != frame / PAGE {
+            if next / size != frame / size {
                 reads += usize::from(self.ensure(next)?);
             }
             if reads > PAGES {
@@ -125,43 +167,36 @@ impl Media {
     pub fn encoded_bytes(&self) -> usize {
         self.encoded
     }
-    /// Select bounded pages for long MP3s and preflight short PCM before decode.
+    /// Select bounded pages for long clips and preflight short PCM before decode.
     /// Invoked on the worker, independently of display and device callbacks.
-    pub fn decode(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), crate::AudioError> {
-        use crate::AudioError;
+    pub fn decode(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), AudioError> {
         if bytes.len() > crate::clip::MAX_ENCODED_BYTES {
             return Err(AudioError::LimitExceeded("encoded clip too large"));
         }
-        if crate::qoa::is_cooked_audio(bytes) {
-            let bytes_needed = crate::qoa::header_pcm_bytes(bytes)?;
-            if bytes_needed > (self.limit - self.used) as u64 {
-                return Err(AudioError::BudgetExceeded("resident PCM budget exhausted"));
-            }
-            return self
-                .insert(id, Clip::decode(bytes)?)
-                .map_err(AudioError::InvalidFormat);
-        }
-        let sound = Sound::parse(bytes, &mut Budget::new(16 << 20))
-            .map_err(|e| AudioError::Resource(e.to_string()))?;
-        let bytes_needed = sound
-            .samples()
-            .saturating_mul(u64::from(sound.channels()))
-            .saturating_mul(size_of::<f32>() as u64);
-        if sound.format() == SoundFormat::Mp3
-            && self.encoded_limit != 0
-            && (bytes_needed > WHOLE_PCM_BYTES || bytes_needed == 0)
-        {
+        let (needed, long) = if qoa::is_cooked_audio(bytes) {
+            let needed = qoa::header_pcm_bytes(bytes)?;
+            (needed, needed > WHOLE_COOKED_BYTES)
+        } else {
+            let sound = Sound::parse(bytes, &mut Budget::new(16 << 20))
+                .map_err(|e| AudioError::Resource(e.to_string()))?;
+            let needed = sound
+                .samples()
+                .saturating_mul(u64::from(sound.channels()))
+                .saturating_mul(size_of::<f32>() as u64);
+            let mp3 = sound.format() == SoundFormat::Mp3;
+            (needed, mp3 && (needed > WHOLE_MP3_BYTES || needed == 0))
+        };
+        if long && self.encoded_limit != 0 {
             return self.stream(id, bytes);
         }
-        if bytes_needed > (self.limit - self.used) as u64 {
+        if needed > (self.limit - self.used) as u64 {
             return Err(AudioError::BudgetExceeded("resident PCM budget exhausted"));
         }
         self.insert(id, Clip::decode(bytes)?)
             .map_err(AudioError::InvalidFormat)
     }
-    /// Register one original VSND without materializing its full decoded body.
-    pub fn stream(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), crate::AudioError> {
-        use crate::AudioError;
+    /// Register one clip without materializing its full decoded body.
+    pub fn stream(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), AudioError> {
         if self.clips.contains_key(&id) {
             return Err(AudioError::DuplicateClip);
         }
@@ -175,44 +210,26 @@ impl Media {
         {
             return Err(AudioError::BudgetExceeded("stream exceeds encoded budget"));
         }
-        let mut budget = Budget::new(16 << 20);
-        let sound =
-            Sound::parse(bytes, &mut budget).map_err(|e| AudioError::Resource(e.to_string()))?;
-        if sound.format() != SoundFormat::Mp3 {
-            return Err(AudioError::UnsupportedFormat(
-                "streaming requires an MP3 VSND",
-            ));
-        }
-        let channels = usize::from(sound.channels());
-        let samples = PAGE as usize * PAGES * channels;
+        let (clip, source, encoded) = if qoa::is_cooked_audio(bytes) {
+            let (clip, frames) = qoa::stream_cooked(bytes)?;
+            let encoded = frames.bytes();
+            (clip, Source::Cooked(frames), encoded)
+        } else {
+            open_mp3(bytes)?
+        };
+        let channels = usize::from(clip.channels());
+        let samples = source.page() as usize * PAGES * channels;
         if samples * size_of::<f32>() > self.limit - self.used {
             return Err(AudioError::BudgetExceeded("stream exceeds PCM budget"));
         }
-        let file = sound.file().into_owned();
-        let encoded = file.len();
-        let input = nanomp3::Reader::<_, f32>::new(Cursor::new(file))
-            .map_err(|_| AudioError::InvalidFormat("invalid MP3 stream"))?;
-        let frames = input
-            .total_samples()
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| *n > 0)
-            .ok_or(AudioError::InvalidFormat("invalid MP3 duration"))?;
-        if !matches!(channels, 1 | 2)
-            || input.channels().map(|v| v as usize) != Some(channels)
-            || input.sample_rate() != sound.sample_rate()
-        {
-            return Err(AudioError::InvalidFormat("MP3 format differs from VSND"));
-        }
-        let clip = Clip::stream_header(bytes, &sound, frames, &mut budget)?;
         let mut stream = Stream {
-            input,
+            source,
             encoded,
             pcm: vec![0.; samples].into_boxed_slice(),
             tags: [None; PAGES],
             protected: [false; PAGES],
             channels,
-            frames,
-            next: 0,
+            frames: clip.frames(),
             slot: 0,
         };
         stream.ensure(0).map_err(AudioError::InvalidFormat)?;
@@ -295,4 +312,35 @@ impl Media {
         }
         Ok(reads)
     }
+}
+
+/// An original MP3 VSND as a clip without samples, what decodes them, and the size of its file.
+fn open_mp3(bytes: &[u8]) -> Result<(Clip, Source, usize), AudioError> {
+    let mut budget = Budget::new(16 << 20);
+    let sound =
+        Sound::parse(bytes, &mut budget).map_err(|e| AudioError::Resource(e.to_string()))?;
+    if sound.format() != SoundFormat::Mp3 {
+        return Err(AudioError::UnsupportedFormat(
+            "streaming requires an MP3 VSND",
+        ));
+    }
+    let file = sound.file().into_owned();
+    let encoded = file.len();
+    let reader = nanomp3::Reader::<_, f32>::new(Cursor::new(file))
+        .map_err(|_| AudioError::InvalidFormat("invalid MP3 stream"))?;
+    let frames = reader
+        .total_samples()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or(AudioError::InvalidFormat("invalid MP3 duration"))?;
+    let (rate, channels) = (sound.sample_rate(), sound.channels());
+    if !matches!(channels, 1 | 2)
+        || reader.channels().map(|v| v as u16) != Some(channels)
+        || reader.sample_rate() != rate
+    {
+        return Err(AudioError::InvalidFormat("MP3 format differs from VSND"));
+    }
+    let clip = Clip::streaming(rate, channels, frames).metadata(bytes, &sound, &mut budget)?;
+    let (reader, next) = (Box::new(reader), 0);
+    Ok((clip, Source::Mp3 { reader, next }, encoded))
 }

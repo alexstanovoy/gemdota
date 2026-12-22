@@ -1,10 +1,29 @@
 use crate::support::Install;
-use gemdota2_audio::*;
+use gemdota2_audio::{
+    qoa::{is_cooked_audio, transcode_vsnd_wav},
+    *,
+};
 use std::sync::Arc;
 
+/// How a track of the install is stored in a pack.
+fn packed(vsnd: Vec<u8>) -> Vec<u8> {
+    transcode_vsnd_wav(&vsnd).unwrap().unwrap_or(vsnd)
+}
+
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires original build 7029 archives"]
 fn long_stock_music_stream_matches_whole_decode_across_seeks_wrap_and_a_tiny_pcm_budget() {
+    // One is an MP3, and the other was samples and is cooked.
+    for (name, cooked, window, share) in [
+        ("valve_dota_001.music.killed", false, 256 << 10, 100),
+        ("valve_dota_001.music.ui_hero_select", true, 320 << 10, 60),
+    ] {
+        a_stream_matches_the_whole_track(name, cooked, window, share);
+    }
+}
+
+/// `window` is the room for samples in bytes, and the whole track takes over `share` times as much.
+fn a_stream_matches_the_whole_track(name: &str, cooked: bool, window: usize, share: usize) {
     let src = Install::open();
     let mut cook = Cooker::default();
     cook.load(
@@ -12,21 +31,27 @@ fn long_stock_music_stream_matches_whole_decode_across_seeks_wrap_and_a_tiny_pcm
         "soundevents/soundevents_manifest.vrman",
     )
     .unwrap();
-    let name = "valve_dota_001.music.killed";
     let bank = Arc::new(Catalog::compile(&cook.graph, Routing::default(), [name]).unwrap());
     let event = bank.event(name).unwrap();
     let id = bank.files(event).next().unwrap();
-    let bytes = src.read(bank.path(id)).unwrap();
+    let bytes = packed(src.read(bank.path(id)).unwrap());
+    assert_eq!(is_cooked_audio(&bytes), cooked);
     let clip = Clip::decode(&bytes).unwrap();
     let full_frames = clip.frames();
     let mut resident = Media::new(64 << 20);
     resident.insert(id, clip).unwrap();
-    let mut small = Media::with_budgets(256 << 10, 8 << 20);
-    small.stream(id, &bytes).unwrap();
-    assert_eq!(small.get(id).unwrap().frames(), full_frames);
-    assert!(small.pcm_bytes() <= 256 << 10);
+    let mut small = Media::with_budgets(window, 8 << 20);
+    small.decode(id, &bytes).unwrap();
+    let streamed = small.get(id).unwrap();
+    assert!(streamed.streamed());
+    let whole = resident.get(id).unwrap();
+    assert_eq!(streamed.frames(), full_frames);
+    assert_eq!(streamed.rate(), whole.rate());
+    assert_eq!(streamed.channels(), whole.channels());
+    assert_eq!(streamed.loop_range(), whole.loop_range());
+    assert!(small.pcm_bytes() <= window);
     assert!(small.encoded_bytes() <= bytes.len());
-    assert!(small.pcm_bytes() * 100 < resident.pcm_bytes());
+    assert!(small.pcm_bytes() * share < resident.pcm_bytes());
     let mut e = AudioEngine::new(
         bank.clone(),
         Epoch::default(),
@@ -87,7 +112,7 @@ fn long_stock_music_stream_matches_whole_decode_across_seeks_wrap_and_a_tiny_pcm
             .enumerate()
             .find(|(_, (a, b))| a.map(f32::to_bits) != b.map(f32::to_bits))
         {
-            panic!("source offset {offset} frame {n}: {a:?} {b:?}");
+            panic!("{name}: source offset {offset} frame {n}: {a:?} {b:?}");
         }
     }
     assert!(!small.evict(id));
@@ -174,4 +199,33 @@ fn mobile_worker_automatically_pages_a_long_track_into_the_device_ring() {
     assert_eq!(supervisor.mixer().meters().stream_starved, 0);
     assert_eq!(supervisor.metrics().starved, 0);
     assert_eq!(supervisor.metrics().played, Sample(8192));
+}
+
+#[test]
+#[ignore = "requires original build 7029 archives"]
+fn a_cooked_sound_of_a_few_seconds_decodes_whole_and_a_long_one_as_it_plays() {
+    let src = Install::open();
+    let mut cook = Cooker::default();
+    cook.load(
+        &mut |p| src.read(p),
+        "soundevents/soundevents_manifest.vrman",
+    )
+    .unwrap();
+    let names = ["General.Coins", "valve_dota_001.music.ui_hero_select"];
+    let bank = Catalog::compile(&cook.graph, Routing::default(), names).unwrap();
+    let mut media = Media::with_budgets(64 << 20, 40 << 20);
+    let streamed = names.map(|name| {
+        let id = bank.files(bank.event(name).unwrap()).next().unwrap();
+        let bytes = packed(src.read(bank.path(id)).unwrap());
+        assert!(is_cooked_audio(&bytes), "{name}");
+        media.decode(id, &bytes).unwrap();
+        media.get(id).unwrap().streamed()
+    });
+    assert_eq!(streamed, [false, true]);
+    // Without room for compressed tracks everything is decoded whole.
+    let mut whole = Media::new(64 << 20);
+    let track = bank.files(bank.event(names[1]).unwrap()).next().unwrap();
+    let bytes = packed(src.read(bank.path(track)).unwrap());
+    whole.decode(track, &bytes).unwrap();
+    assert!(!whole.get(track).unwrap().streamed());
 }
