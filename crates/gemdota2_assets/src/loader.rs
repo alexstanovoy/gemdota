@@ -103,6 +103,7 @@ pub struct Loader {
     next_job_id: u64,
     last_now_ns: u64,
     buckets: Vec<BucketState>,
+    /// The place of each wanted bucket in the lists of the last [`Self::sync_wants`].
     ranks: Vec<u32>,
     in_flight: BTreeMap<JobId, (usize, Request)>,
     pending_cancels: Vec<JobId>,
@@ -295,11 +296,12 @@ impl Loader {
     /// - re-queues transiently exhausted `Blocking` buckets once host time passes their
     ///   exponential `retry_at_ns` backoff (`1 s -> 30 s` cap),
     /// - resets backoff once a failed bucket leaves `Blocking`, and
-    /// - enqueues/promotes active `blocking` and `prefetch` requests.
+    /// - enqueues/promotes active `blocking` and `prefetch` requests, to go out in the order they
+    ///   are listed.
     pub fn sync_wants(&mut self, now_ns: u64, blocking: &[Request], prefetch: &[Request]) {
         self.last_now_ns = self.last_now_ns.max(now_ns);
         self.ranks.fill(u32::MAX);
-        for (idx, req) in blocking.iter().enumerate() {
+        for (idx, req) in blocking.iter().chain(prefetch).enumerate() {
             if self.matches(*req)
                 && let Some(slot) = self.ranks.get_mut(req.ordinal())
             {
@@ -363,8 +365,8 @@ impl Loader {
         self.want(prefetch.iter().copied(), Priority::Prefetch);
     }
 
-    /// Preempt lower-priority in-flight jobs (`Speculative`, then `Prefetch`) so queued
-    /// `Blocking` work never stalls behind warm-up fetches.
+    /// Preempt lower-priority in-flight jobs (`Speculative`, then `Prefetch`, the last listed
+    /// first) so queued `Blocking` work never stalls behind warm-up fetches.
     fn preempt_for_blocking(&mut self) {
         let mut waiting_blocking = self
             .buckets
@@ -396,7 +398,7 @@ impl Loader {
                     }
                     _ => None,
                 })
-                .max_by_key(|&(priority, ord, _, _, _, _)| (priority, ord));
+                .max_by_key(|&(priority, ord, ..)| (priority, self.ranks[ord], ord));
             let Some((priority, ord, job, request, retries, backoff_step)) = victim else {
                 break;
             };
@@ -691,6 +693,32 @@ mod tests {
         assert_eq!(loader.poll_jobs(&mut next), 1);
         assert_eq!(next[0].request, reqs[3]);
         assert_eq!(next[0].priority, Priority::Blocking);
+    }
+
+    #[test]
+    fn background_work_goes_out_as_it_is_listed_and_the_last_listed_yields_to_a_screen() {
+        let pack = make_pack(512, 5);
+        let epoch = Epoch::new(3);
+        let reqs: Vec<Request> = pack.requests(epoch).collect();
+        let background = [4, 1, 3, 0].map(|at: usize| reqs[at]);
+        let mut loader = Loader::new(pack.graph(), epoch, reqs.len(), 3);
+        let mut jobs = Vec::new();
+        let sent = |jobs: &[LoadJob]| -> Vec<usize> {
+            let requests = jobs.iter().map(|job| job.request.ordinal());
+            requests.collect()
+        };
+        loader.sync_wants(0, &[], &background);
+        loader.poll_jobs(&mut jobs);
+        assert_eq!(sent(&jobs), [4, 1, 3]);
+
+        loader.sync_wants(0, &[reqs[2]], &background);
+        loader.poll_jobs(&mut jobs);
+        assert_eq!(loader.take_cancelled(), [jobs[2].id]);
+        for job in jobs.clone() {
+            loader.complete(job.id, 0, JobOutcome::Ready);
+        }
+        loader.poll_jobs(&mut jobs);
+        assert_eq!(sent(&jobs[3..]), [2, 3, 0]);
     }
 
     #[test]
