@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gemdota2_assets::{
-    BootDescriptor, BucketRole, Cache, Codec, Epoch, Identity, Link, MatchDescriptor, Material,
-    Pack, Screen, SourcePanorama, SourceSound, TemplateId, Texture, TextureParts, Tier, Writer,
+    BootDescriptor, BucketId, BucketRole, Cache, Codec, Epoch, Identity, Link, MatchDescriptor,
+    Material, Pack, Screen, SourcePanorama, SourceSound, TemplateId, Texture, TextureParts, Tier,
+    Writer,
     material::{Parameter, Value},
     texture::{Format, Packing},
 };
@@ -313,6 +314,37 @@ fn g45_synthetic_partition_invariants_zero_orphans_no_bleed_and_dedup() {
     );
 }
 
+/// A screen waits for the bundles of its plan, for those of what it looks up, and for all that
+/// these need.
+fn no_screen_waits_for_a_sound(pack: &Pack) {
+    let plans = pack.plans().iter().map(|plan| &plan.buckets[..]);
+    let maps = pack.maps().iter().map(|map| &map.buckets[..]);
+    let heroes = pack.heroes().iter().map(|hero| &hero.buckets[..]);
+    let units = pack.units().iter().map(|unit| &unit.buckets[..]);
+    let scenes = pack.scenes().iter().map(|scene| &scene.buckets[..]);
+    let particles = pack.ui_particles().iter();
+    let particles = particles.map(|particle| std::slice::from_ref(&particle.bucket));
+    let core = pack.buckets().iter();
+    let core = core.filter(|bucket| bucket.role != BucketRole::Audio);
+    let needs = core.map(|bucket| &bucket.deps[..]);
+    let ways: [(&str, Vec<&[BucketId]>); 7] = [
+        ("its plan", plans.collect()),
+        ("a map", maps.collect()),
+        ("a hero", heroes.collect()),
+        ("a unit", units.collect()),
+        ("a scene", scenes.collect()),
+        ("a particle of the interface", particles.collect()),
+        ("what another bundle needs", needs.collect()),
+    ];
+    for (way, bundles) in ways {
+        let awaited: Vec<&BucketId> = bundles.into_iter().flatten().collect();
+        assert!(!awaited.is_empty(), "G45: a screen waits for {way}");
+        let is_sound = |id: &&BucketId| pack.buckets()[id.index()].role == BucketRole::Audio;
+        let sounds = awaited.into_iter().filter(is_sound).count();
+        assert_eq!(sounds, 0, "G45: 0 sounds a screen waits for with {way}");
+    }
+}
+
 /// Tell what the on-demand sounds of a pack take, by theme and for each speaker.
 fn account_for_sounds(pack: &Pack) {
     let mut themes: BTreeMap<&str, [u64; 3]> = BTreeMap::new();
@@ -490,14 +522,8 @@ fn g45_real_install_pack_budgets() {
         "G45: all lookup roots covered"
     );
 
-    // No screen waits for a sound, by its own plan or through a bundle it asks for. That is why
-    // sounds stay out of the ceiling below.
-    let planned = pack.plans().iter().flat_map(|plan| &plan.buckets);
-    let core = pack.buckets().iter();
-    let core = core.filter(|bucket| bucket.role != BucketRole::Audio);
-    let awaited = planned.chain(core.flat_map(|bucket| &bucket.deps));
-    let awaited = awaited.filter(|id| pack.buckets()[id.index()].role == BucketRole::Audio);
-    assert_eq!(awaited.count(), 0, "G45: 0 sounds a screen waits for");
+    // That is why sounds stay out of the ceiling below.
+    no_screen_waits_for_a_sound(&pack);
     account_for_sounds(&pack);
 
     // Tight size budgets (locking in stripped SourceModel, collapsed constant textures, and
