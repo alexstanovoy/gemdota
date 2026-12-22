@@ -5216,10 +5216,16 @@ fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
 
 #[test]
 fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint_leak() {
+    for batching in [Batching::Direct, Batching::Indirect] {
+        check_planar_water_reflection(batching);
+    }
+}
+
+fn check_planar_water_reflection(batching: Batching) {
     use glam::Vec3;
 
     let (_gpu, device, queue) = device_and_queue();
-    let mut config = gpu::config([32, 32], Batching::Direct);
+    let mut config = gpu::config([32, 32], batching);
     config.max_bytes = 512 << 20;
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
