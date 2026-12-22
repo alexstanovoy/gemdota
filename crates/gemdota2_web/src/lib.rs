@@ -22,7 +22,7 @@ use gemdota2_present::api::{
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
-    Batching, TransitionState,
+    Batching, DEFAULT_SHADER_PRECOMPILE_BATCH, TransitionState,
     gpu::{self, SurfaceState},
 };
 use std::{collections::BTreeSet, fmt::Write as _, sync::Arc, time::Duration};
@@ -798,7 +798,9 @@ impl WebClient {
                 !self.presenter.shaders_ready() && self.presenter.active_ui().is_some();
             if !self.presenter.is_screen_ready() && !compiling_with_ui {
                 if !self.presenter.shaders_ready() && self.presenter.boot_error().is_none() {
-                    let _ = self.presenter.precompile_shaders_step(4);
+                    let _ = self
+                        .presenter
+                        .precompile_shaders_step(DEFAULT_SHADER_PRECOMPILE_BATCH);
                 }
                 return Ok(false);
             }

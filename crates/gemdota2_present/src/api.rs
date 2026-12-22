@@ -3,10 +3,10 @@
 //! `engine`, `feed`, `render`, `ui`, `audio`, `anim`, or `particles`.
 
 pub use crate::{
-    AudioGains, Client, ClientError, DashboardView, DrawFrame, FrameDigest, HostCommand, HostEvent,
-    LocalRecording, MenuCapabilities, Modifiers, MountStats, OwnedPage, PRODUCT_SAFE, PageFormat,
-    PresentError, PresentModeSetting, Presenter, ScreenReadiness, TransitionState, TransportStatus,
-    feed_all_shards,
+    AudioGains, Client, ClientError, DEFAULT_SHADER_PRECOMPILE_BATCH, DashboardView, DrawFrame,
+    FrameDigest, HostCommand, HostEvent, LocalRecording, MenuCapabilities, Modifiers, MountStats,
+    OwnedPage, PRODUCT_SAFE, PageFormat, PresentError, PresentModeSetting, Presenter,
+    ScreenReadiness, TransitionState, TransportStatus, feed_all_shards,
     gpu::{self, GpuContext, GpuError, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu,
 };

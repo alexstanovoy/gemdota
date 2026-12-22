@@ -525,19 +525,22 @@ impl MenuStage {
         self.dashboard.is_some()
     }
 
+    /// Show shader compilation progress, or drop the loading screen once nothing is left to compile.
     pub fn set_shader_loading(&mut self, progress: Option<(u32, u32)>) -> bool {
-        if self.shader_loading != progress {
-            self.shader_loading = progress;
-            if let Some((compiled, total)) = progress
-                && let Some((screen, surface)) = &mut self.boot_loading
-                && screen.sync(compiled, total).is_ok()
-            {
-                return surface.invalidate(screen.ui()).is_ok();
-            }
-            true
-        } else {
-            false
+        if self.shader_loading == progress {
+            return false;
         }
+        self.shader_loading = progress;
+        let Some((compiled, total)) = progress else {
+            self.boot_loading = None;
+            return true;
+        };
+        if let Some((screen, surface)) = &mut self.boot_loading
+            && screen.sync(compiled, total).is_ok()
+        {
+            return surface.invalidate(screen.ui()).is_ok();
+        }
+        true
     }
 
     #[must_use]

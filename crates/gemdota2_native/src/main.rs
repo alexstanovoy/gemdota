@@ -9,9 +9,9 @@ use gemdota2_native::{
     },
 };
 use gemdota2_present::api::{
-    AllyClick, Batching, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
-    Instant as EngineInstant, LocalRecording, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE,
-    Perspective, Pointer, Presenter, Role, TransitionState,
+    AllyClick, Batching, Clock, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeroId, HostCommand,
+    HostEvent, HostTime, Input, Instant as EngineInstant, LocalRecording, Match, MenuCapabilities,
+    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, TransitionState,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
@@ -910,7 +910,9 @@ impl ApplicationHandler for WindowHost {
                     && self.presenter.boot_error().is_none()
                     && self.pending_pack_open.is_none()
                 {
-                    let _ = self.presenter.precompile_shaders_step(4);
+                    let _ = self
+                        .presenter
+                        .precompile_shaders_step(DEFAULT_SHADER_PRECOMPILE_BATCH);
                 }
                 let can_present = self.has_presented_ready
                     || (self.pending_pack_open.is_none()

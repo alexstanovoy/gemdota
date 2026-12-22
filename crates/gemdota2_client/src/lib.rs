@@ -391,6 +391,10 @@ impl Client {
         let menu_changed = self.menu.set_shader_loading(overlay);
         if overlay.is_some() && !self.menu.has_boot_loading() {
             self.hydrated.boot_loading_attempt_version = None;
+            if self.shaders_ready() {
+                // A newly attached GPU starts over after the previous one dropped the screen.
+                self.hydrated.boot_loading_hydrated = false;
+            }
         }
         if self.shader_warm_progress != next || menu_changed {
             self.shader_warm_progress = next;
@@ -2446,6 +2450,12 @@ impl Client {
             ActiveSurface::Hud => self.hud.glyph_atlas_side().unwrap_or(fallback),
             ActiveSurface::None => fallback,
         }
+    }
+
+    /// Boot shader loading screen, mounted only while shaders compile.
+    #[must_use]
+    pub fn boot_loading_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.menu.boot_loading_ui()
     }
 
     #[must_use]

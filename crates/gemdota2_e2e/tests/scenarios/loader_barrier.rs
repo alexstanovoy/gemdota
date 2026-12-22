@@ -3304,6 +3304,7 @@ fn boot_shader_precompile_blocks_menu_shows_progress_and_eliminates_match_compil
             .and_then(|ov| ui.panel(ov).ok())
             .is_none_or(|p| !p.geometry.visible)
     };
+    let screen_dropped_after_compile = presenter.client().boot_loading_ui().is_none();
     let strictly_monotonic = progress_steps.windows(2).all(|w| w[1] > w[0]);
 
     // Main Menu MUST now be interactive: clicking TopBarHeroes navigates to Heroes grid.
@@ -3392,6 +3393,23 @@ fn boot_shader_precompile_blocks_menu_shows_progress_and_eliminates_match_compil
         .pipeline_compiles()
         .saturating_sub(compiles_before_all_pick);
     let post_boot_keys = presenter.post_boot_compile_keys().to_vec();
+
+    // A replacement GPU compiles everything again, so the dropped screen must come back.
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach a replacement RenderDevice");
+    t_ns += 16_000_000;
+    let _ = presenter
+        .present(at(t_ns), &view)
+        .expect("first frame on the replacement GPU");
+    let screen_returns_for_new_gpu =
+        !presenter.shaders_ready() && presenter.client().boot_loading_ui().is_some();
 
     // Replay deep link on a fresh GPU MUST ALSO show in-canvas #BootLoadingOverlay while
     // compiling shaders and then transition cleanly to Playing with 0 post-boot compiles.
@@ -3525,16 +3543,17 @@ fn boot_shader_precompile_blocks_menu_shows_progress_and_eliminates_match_compil
         (
             final_progress.compiled == total && final_progress.total == total,
             ready_after_compile,
-            overlay_hidden_after_compile,
+            overlay_hidden_after_compile && screen_dropped_after_compile,
             unlocked_navigated_heroes,
             shop_opened,
             demo_additional_compiles,
             all_pick_phase,
             all_pick_additional_compiles,
             post_boot_keys,
+            screen_returns_for_new_gpu,
         ),
         Expected::contract(
-            "once 100% shaders compile, #BootLoadingOverlay hides, Main Menu unlocks, and Demo + All Pick incur 0 post-boot pipeline compiles",
+            "once 100% shaders compile, #BootLoadingOverlay is dropped, Main Menu unlocks, and Demo + All Pick incur 0 post-boot pipeline compiles; a new GPU brings it back",
             (
                 true,
                 true,
@@ -3545,6 +3564,7 @@ fn boot_shader_precompile_blocks_menu_shows_progress_and_eliminates_match_compil
                 Phase::Playing,
                 0_u64,
                 Vec::<String>::new(),
+                true,
             ),
         ),
     );

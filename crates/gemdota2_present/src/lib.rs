@@ -61,7 +61,7 @@ const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 static IDENTITY_PALETTE: [Bone; MAX_ANIM_BONES] = [Bone::IDENTITY; MAX_ANIM_BONES];
 
 /// Default number of boot shader pipeline steps compiled per interactive loading frame.
-const DEFAULT_SHADER_PRECOMPILE_BATCH: usize = 4;
+pub const DEFAULT_SHADER_PRECOMPILE_BATCH: usize = 4;
 
 /// Extra slots reserved per GPU actor model pool so isolated offscreen portraits
 /// never contend with live match hero clones or illusions.
