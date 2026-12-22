@@ -6558,6 +6558,66 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
     );
 }
 
+/// A `hero` surface of one colour under a green detail texture, lit head-on by `sun`.
+fn detailed_surface(base: [u8; 3], mode: f32, strength: f32, sun: f32) -> [u8; 3] {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let [red, green, blue] = base;
+    let base = [red, green, blue, 255];
+    let pages = [
+        Page {
+            data: &base,
+            ..pixel_page(PageFormat::Rgba8UnormSrgb, &[])
+        },
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[0, 188, 0, 255]),
+    ];
+    let materials = [Material {
+        surface: Surface::Hero,
+        specular_scale: 0.0,
+        detail: Some(Image {
+            page: PageId::new(1),
+            layer: 0,
+        }),
+        detail_params: [strength, 1.0, 1.0, 1.0],
+        detail_offset_rot_mode: [0.0, 0.0, 0.0, mode],
+        ..unlit(0)
+    }];
+    let quad = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.5);
+    let part = quad_part(0, &quad);
+    let models = [static_model(&part)];
+    let scene = simple_scene(&pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let spawn = Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]);
+    apply(&mut renderer, 0, &[spawn, fog(&[255])]).unwrap();
+    let view = View {
+        sun: [sun; 3],
+        ..camera()
+    };
+    renderer.draw(view, &target).unwrap();
+    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let center = 4 * (4 * 8 + 4);
+    [0, 1, 2].map(|channel| picture.color[center + channel])
+}
+
+/// Build 7029 names `hero.vfx`'s detail modes None, Add, Add Self Illum and Mod2X.
+#[test]
+fn hero_detail_adds_glows_or_doubles_as_its_mode_names_it() {
+    const GREY: [u8; 3] = [128; 3];
+    // Half of 188 over 128 is 182 of light added, and 92 and 128 of light doubled.
+    for (mode, painted) in [(1.0, [128, 182, 128]), (3.0, [92, 128, 92])] {
+        let detailed = detailed_surface(GREY, mode, 0.5, 1.0);
+        let plain = detailed_surface(painted, mode, 0.0, 1.0);
+        let close = detailed.iter().zip(plain).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(close, "mode {mode} shades {detailed:?}, not {plain:?}");
+    }
+    // Only the mode that glows shows without the sun.
+    assert_eq!(detailed_surface(GREY, 1.0, 0.5, 0.0), [0; 3]);
+    let [red, green, _] = detailed_surface(GREY, 2.0, 0.5, 0.0);
+    assert!(green > red + 40, "glows {red} red and {green} green");
+}
+
 #[test]
 fn specular_independence_zero_vs_one_matches_7029() {
     use glam::Vec3;
