@@ -1,6 +1,6 @@
 # HUD fact handoff
 
-Pin `9bdf4d86`. Inputs must be from the presented viewer cut. A withheld value stays absent. The engine must recheck admission against current authority before sending an action. No simulator edits in this lane.
+Pin `10ccea564`. Inputs must be from the presented viewer cut. A withheld value stays absent. The engine must recheck admission against current authority before sending an action. No simulator edits in this lane.
 
 ## Missing or insufficient at the pin
 

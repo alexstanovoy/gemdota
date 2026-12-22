@@ -4,7 +4,7 @@ Pure-`wgpu` Dota 2 client built over a `no_std` fixed-point engine (`gemdota2_en
 
 ## Run the first path
 
-Use sibling checkouts (`../dotaoss` @ `31ae68bf`, `../heatel`, `../dotadem`), a local Dota 7.42a build 7029 install (`DOTA_DIR=/path/to/game/dota`), and a Rust 2024 toolchain. Run:
+Use sibling checkouts (`../dotaoss` @ `10ccea564`, `../heatel`, `../dotadem`), a local Dota 7.42a build 7029 install (`DOTA_DIR=/path/to/game/dota`), and a Rust 2024 toolchain. Run:
 
 ```sh
 cargo test --locked --profile test-release -p gemdota2_e2e \

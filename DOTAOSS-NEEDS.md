@@ -1,6 +1,6 @@
 # Simulator handoff
 
-Pinned at `9bdf4d86`. No protocol edits in the client.
+Pinned at `10ccea564`. No protocol edits in the client.
 
 | Need | Evidence and proposed minimum |
 |---|---|
