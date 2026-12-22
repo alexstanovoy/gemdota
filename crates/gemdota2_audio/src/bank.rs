@@ -891,10 +891,15 @@ fn validate_routing(r: &Routing) -> Result<(), AudioError> {
                     AudioError::InvalidFormat("VMIX processor index out of range"),
                 )
             };
+        let check_cell = |idx: u8| -> Result<(), AudioError> {
+            (usize::from(idx) < g.heap.len())
+                .then_some(())
+                .ok_or(AudioError::InvalidFormat("VMIX heap cell out of range"))
+        };
         let check_val = |v: MixValue| -> Result<(), AudioError> {
             match v {
                 MixValue::Constant(c) => check_finite(c),
-                MixValue::Heap(_) => Ok(()),
+                MixValue::Heap(idx) => check_cell(idx),
             }
         };
         for &cmd in &g.commands {
@@ -913,7 +918,10 @@ fn validate_routing(r: &Routing) -> Result<(), AudioError> {
                     check_sub(target)?;
                     check_val(gain)?;
                 }
-                MixCommand::ControlCopy { source, .. } => check_val(source)?,
+                MixCommand::ControlCopy { source, target, .. } => {
+                    check_val(source)?;
+                    check_cell(target)?;
+                }
                 MixCommand::Sidechain { source, processor } => {
                     check_sub(source)?;
                     check_proc(processor)?;
@@ -1273,5 +1281,37 @@ mod tests {
             .bindings(Trigger::AbilityCast, "axe_berserkers_call");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].event, "Hero.Cast");
+    }
+
+    #[test]
+    fn a_graph_that_names_a_cell_beyond_its_heap_is_refused() {
+        let cell = MixValue::Heap(1);
+        let copy = |target, gain| MixCommand::Copy {
+            source: 0,
+            target,
+            gain,
+        };
+        let control = |source, target| MixCommand::ControlCopy {
+            source,
+            target,
+            only_negative: false,
+        };
+        for (command, fits) in [
+            (copy(0, MixValue::Heap(0)), true),
+            (copy(0, cell), false),
+            (control(cell, 0), false),
+            (control(MixValue::Heap(0), 1), false),
+            (control(MixValue::Heap(0), 0), true),
+        ] {
+            let mut bank = sample_bank();
+            let catalog = Arc::get_mut(&mut bank.catalog).unwrap();
+            let routing = Arc::get_mut(&mut catalog.routing).unwrap();
+            let graph = routing.graph.as_mut().unwrap();
+            assert_eq!(graph.heap.len(), 1);
+            graph.commands.insert(0, command);
+            let checked = validate_routing(routing).map_err(|e| e.to_string());
+            let refused = "VMIX heap cell out of range";
+            assert_eq!(checked, if fits { Ok(()) } else { Err(refused.into()) });
+        }
     }
 }
