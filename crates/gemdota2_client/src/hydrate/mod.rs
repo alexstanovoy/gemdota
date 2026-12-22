@@ -14,8 +14,8 @@ use gemdota2_assets::{
     world::WorldLighting,
 };
 use gemdota2_audio::{
-    Bindings, Catalog, Clip, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
-    Seed, SoundBank as AudioSoundBank,
+    Bindings, Catalog, Epoch as AudioEpoch, MapAmbience, Media, Perspective as AudioPerspective,
+    Phonemes, Routing, Seed, SoundBank as AudioSoundBank, VoiceBank,
 };
 use gemdota2_draw::Blend;
 use gemdota2_engine::api::{
@@ -117,6 +117,9 @@ pub fn is_fallback_font_path(path: &str) -> bool {
 pub struct CompiledAudio {
     pub catalog: Arc<Catalog>,
     pub bindings: Arc<Bindings>,
+    /// The soundscapes of every cooked map, by map number.
+    pub ambience: Arc<BTreeMap<u16, MapAmbience>>,
+    pub phonemes: Arc<Phonemes>,
     pub bound_abilities: Vec<AbilityId>,
     pub errors: HydrationErrors,
 }
@@ -2484,6 +2487,8 @@ fn compile_audio_from_pack(
         Some(Arc::new(CompiledAudio {
             catalog: bank.catalog,
             bindings: Arc::new(bank.bindings),
+            ambience: Arc::new(bank.ambience),
+            phonemes: Arc::new(bank.phonemes),
             bound_abilities,
             errors: local_errors,
         })),
@@ -2504,44 +2509,57 @@ pub enum AudioClipError {
     MissingLink { path: String },
     #[error("missing sound asset {path}")]
     MissingAsset { path: String },
-    #[error("decode sound clip {path}: {source}")]
-    Decode {
-        path: String,
-        #[source]
-        source: gemdota2_audio::AudioError,
-    },
 }
 
-/// Lazily decode one `.vsnd_c` clip from the mounted pack on demand when a cue needs it.
+/// The link of a clip by the path its catalogue names.
+pub(crate) fn sound_link(path: &str) -> Result<Link<SourceSound>, gemdota2_assets::Error> {
+    Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
+}
+
+/// The cooked bytes of one `.vsnd_c` clip, for a cue that needs it now.
 /// Returns `Ok(None)` ONLY when the clip shard is still `Pending`; returns `Err` when the clip
-/// is absent from the pack, marked `Missing`, or fails to decode.
-pub fn decode_audio_clip(
+/// is absent from the pack or marked `Missing`.
+pub fn audio_clip_bytes<'a>(
     pack: &Pack,
-    assets: &Assets,
+    assets: &'a Assets,
     path: &str,
-) -> Result<Option<Clip>, AudioClipError> {
-    let link = Link::<SourceSound>::sound(path)
-        .or_else(|_| Link::<SourceSound>::sound_file(path))
-        .map_err(|source| AudioClipError::InvalidPath {
-            path: path.to_owned(),
-            source,
-        })?;
+) -> Result<Option<&'a [u8]>, AudioClipError> {
+    let link = sound_link(path).map_err(|source| AudioClipError::InvalidPath {
+        path: path.to_owned(),
+        source,
+    })?;
     let key = pack.key(link).ok_or_else(|| AudioClipError::MissingLink {
         path: path.to_owned(),
     })?;
     match assets.get(key) {
-        AssetState::Ready(sound) => {
-            Clip::decode(&sound.bytes)
-                .map(Some)
-                .map_err(|source| AudioClipError::Decode {
-                    path: path.to_owned(),
-                    source,
-                })
-        }
+        AssetState::Ready(sound) => Ok(Some(&sound.bytes)),
         AssetState::Pending => Ok(None),
         AssetState::Missing(_) => Err(AudioClipError::MissingAsset {
             path: path.to_owned(),
         }),
+    }
+}
+
+/// How far one speaker's voice bank has come.
+pub enum Voice {
+    /// This pack has no bank of the speaker.
+    Absent,
+    Pending,
+    Broken,
+    Ready(VoiceBank),
+}
+
+pub fn voice_bank(pack: &Pack, assets: &Assets, speaker: &str) -> Voice {
+    let link = Link::<gemdota2_assets::SoundBank>::voice(speaker);
+    let Some(key) = link.ok().and_then(|link| pack.key(link)) else {
+        return Voice::Absent;
+    };
+    match assets.get(key) {
+        AssetState::Ready(bank) => {
+            VoiceBank::decode(&bank.bytes).map_or(Voice::Broken, Voice::Ready)
+        }
+        AssetState::Pending => Voice::Pending,
+        AssetState::Missing(_) => Voice::Broken,
     }
 }
 
@@ -2552,7 +2570,7 @@ pub fn instantiate_audio(
     init: AudioInit,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
     let shared_routing = compiled.catalog.routing().clone();
-    let media = Media::new(64 << 20);
+    let media = crate::audio::media();
     let mut soundtrack = Soundtrack::new(
         Arc::clone(&compiled.catalog),
         init.epoch,
@@ -2561,9 +2579,9 @@ pub fn instantiate_audio(
         init.rate,
         init.game_tick,
     );
-    soundtrack
-        .bind_casts(&compiled.bindings, &compiled.bound_abilities)
-        .ok()?;
+    soundtrack.bind(&compiled.bindings).ok()?;
+    soundtrack.set_ambience(Arc::clone(&compiled.ambience));
+    soundtrack.set_phonemes(Arc::clone(&compiled.phonemes));
     Some((shared_routing, media, soundtrack))
 }
 

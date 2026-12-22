@@ -401,6 +401,148 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
     );
 }
 
+/// The swing of a hero and the critical strike of one of its abilities, by their stock names, in a
+/// bank of nothing else.
+fn struck_bank(hero: &str, ability: &str) -> (gemdota2_audio::SoundBank, Media, [String; 2]) {
+    use gemdota2_audio::{Bindings, Phonemes, SoundBank, Trigger};
+    let install = gemdota2_testkit::Install::open();
+    let mut read = |path: &str| install.read(path);
+    let mut bindings = Bindings::read(&mut read).unwrap();
+    let mut cook = Cooker::default();
+    cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    let script = format!("scripts/npc/heroes/{hero}.txt");
+    cook.npc(&mut read, &script, hero).unwrap();
+    bindings.resolve(&cook);
+    let struck = [
+        (Trigger::AttackLaunched, hero),
+        (Trigger::AbilityProc, ability),
+    ];
+    let struck = struck.map(|(role, key)| {
+        let event = bindings.events(role, key).next();
+        event.expect("a bound stock event").to_owned()
+    });
+    let roots = struck.iter().map(String::as_str);
+    let catalog = Catalog::compile(&cook.graph, Routing::default(), roots).unwrap();
+    // A bank keeps only the bindings whose events were compiled.
+    let bank = SoundBank {
+        catalog: Arc::new(catalog),
+        bindings,
+        bound_abilities: Vec::new(),
+        ambience: Default::default(),
+        phonemes: Phonemes::default(),
+    };
+    let bank = SoundBank::decode(&bank.encode().unwrap()).unwrap();
+    let mut media = Media::new(16 << 20);
+    for clip in bank.catalog.clips() {
+        let decoded = Clip::decode(&read(bank.catalog.path(clip)).unwrap()).unwrap();
+        media.insert(clip, decoded).unwrap();
+    }
+    (bank, media, struck)
+}
+
+#[test]
+fn a_melee_blow_is_heard_as_it_is_struck_and_a_critical_one_once_more() {
+    use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, EventKind, Fixed, HeroId, SlotId, Vec2};
+    use gemdota2_engine::api::{Action as Order, Input};
+    use gemdota2_testkit::{Client, Server};
+    let (bank, media, struck) = struck_bank(
+        "npc_dota_hero_phantom_assassin",
+        "phantom_assassin_coup_de_grace",
+    );
+    let server = Server::solo_cheats();
+    let [mut assassin, mut victim] = server.playing([HeroId::PHANTOM_ASSASSIN, HeroId::PUDGE]);
+    let give = |client: &mut Client, order| {
+        let stamp = client.frame().presented();
+        client.act(Input::Play(stamp, order));
+    };
+    let place = Vec2::from_ints(9216, 9216);
+    for client in [&mut assassin, &mut victim] {
+        give(client, Order::Setup(Cheat::Levels { count: 24 }));
+        give(client, Order::Setup(Cheat::Teleport { at: place }));
+    }
+    for _ in 0..30 {
+        Client::step(&mut assassin, &mut victim);
+    }
+    let (own, foe, coup) = {
+        let frame = assassin.frame();
+        let [own, foe] = [0, 1].map(|slot| frame.hero(SlotId(slot)).unwrap().observation());
+        let mut abilities = own.abilities.iter();
+        let coup = abilities.position(|ability| ability.id == AbilityId::COUP_DE_GRACE);
+        (own.id, foe.id, coup.expect("her last ability"))
+    };
+    let coup = AbilitySlot(coup as u8);
+    give(&mut assassin, Order::Learn(coup));
+    Client::step(&mut assassin, &mut victim);
+    give(
+        &mut assassin,
+        Order::Attack(dotaoss_proto::Target::Unit(foe)),
+    );
+
+    let rate = assassin.app().rate().unwrap();
+    let [x, y] = [place.x, place.y].map(|v| (v.raw >> 16) * 1000);
+    let listener = gemdota2_audio::Listener::new(Point([x, y, 0]), [1, 0, 0]).unwrap();
+    let seed = Seed {
+        match_id: 1,
+        perspective: 0,
+    };
+    let (mut told, mut heard) = ([0; 2], [0; 2]);
+    let mut track = None;
+    for tick in 1..=900_u64 {
+        if tick % 60 == 0 {
+            give(&mut victim, Order::Setup(Cheat::Refresh));
+        }
+        Client::step_observing(&mut assassin, &mut victim, |context| {
+            let track = track.get_or_insert_with(|| {
+                let from = context.game_tick().unwrap();
+                let who = Perspective::Player { seat: 0, team: 0 };
+                let catalog = bank.catalog.clone();
+                let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, from);
+                track.bind(&bank.bindings).unwrap();
+                track
+            });
+            for fact in context.facts() {
+                match fact.event() {
+                    EventKind::AttackLaunched { attacker, .. } if *attacker == own => told[0] += 1,
+                    EventKind::Damaged {
+                        source: Some(source),
+                        critical: true,
+                        ..
+                    } if *source == own => told[1] += 1,
+                    _ => {}
+                }
+            }
+            let height = |_| Some(Fixed::ZERO);
+            track.project_tick(context, listener, height).unwrap();
+            let own = Audience::Player(0);
+            track.commits(context, own, 0, height).unwrap();
+        });
+        let track: &mut Soundtrack = track.as_mut().expect("a tick was observed");
+        let end = Sample(tick * 48_000 / u64::from(rate.per_second()));
+        track.commit_until(end, &media).unwrap();
+        for command in track.drain() {
+            if let Action::Start(start) = command.action {
+                // The stock swing starts a layer of its own, which has another name.
+                let name = bank.catalog.name(start.event);
+                if let Some(which) = struck.iter().position(|event| event == name) {
+                    heard[which] += 1;
+                }
+            }
+        }
+    }
+    expect(
+        (told[0] > 10, told[1] > 1),
+        Expected::self_check("she lands blows, some of them critical", (true, true)),
+    );
+    expect(
+        heard,
+        Expected::contract(
+            "one swing for each blow told, one strike for each critical",
+            told,
+        ),
+    );
+}
+
 pub(super) fn local_call(
     id: dotaoss_proto::EntityId,
     rate: TickRate,

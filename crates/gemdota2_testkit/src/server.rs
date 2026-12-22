@@ -62,6 +62,16 @@ impl Server {
         })
     }
 
+    /// A whole match for two on the main map, which only an Ancient ends.
+    pub fn match_cheats_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            cheats: true,
+            rules: RulePreset::Default,
+            replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
     pub fn solo_with_spectators() -> Self {
         Self::start(ServerOpts {
             spectators: Spectators::Open,

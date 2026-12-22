@@ -93,6 +93,9 @@ pub struct TickContext<'a> {
 }
 
 impl<'a> TickContext<'a> {
+    pub fn rate(&self) -> TickRate {
+        self.rate
+    }
     pub fn epoch(&self) -> u64 {
         self.scope.epoch
     }
@@ -144,6 +147,10 @@ pub struct Fact<'a> {
 impl<'a> Fact<'a> {
     pub fn tick(&self) -> Tick {
         self.tick
+    }
+    /// Absent for a fact of a skipped tick, whose game time was not told.
+    pub fn game_time(&self) -> Option<GameTime> {
+        self.at
     }
     pub fn ordinal(&self) -> u32 {
         self.ordinal

@@ -53,7 +53,7 @@ use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
     Hover, Input, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot,
     PaintRegion, PanoramaError, Phase, PickError, PointerError, PointerInput, SelectionScreen,
-    Soundtrack, TerrainGrid, Tick, TickContext, WorldError, WorldFrame,
+    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -273,6 +273,8 @@ pub struct Client {
     pan_keys: [bool; 4],
     ally_click: AllyClick,
     last_epoch: Option<u64>,
+    /// The last frame was advanced and has not sounded yet.
+    unsounded: bool,
     last_mounted_pack_graph: Option<[u8; 32]>,
     active_map_id: Option<dotaoss_proto::MapId>,
     loaded_hud_map_id: Option<dotaoss_proto::MapId>,
@@ -350,6 +352,7 @@ impl Client {
             pan_keys: [false; 4],
             ally_click: AllyClick::Follow,
             last_epoch: None,
+            unsounded: false,
             last_mounted_pack_graph: None,
             active_map_id: None,
             loaded_hud_map_id: None,
@@ -437,7 +440,17 @@ impl Client {
         &mut self,
         f: impl FnOnce(&mut Match, &mut dyn FnMut(TickContext<'_>)) -> R,
     ) -> R {
-        self.audio.seat = self.session.app().authority().seat;
+        let seat = self.session.app().authority().seat;
+        self.observe_session_from(seat, f)
+    }
+
+    /// The same for a call that itself takes the viewer to another seat.
+    pub(crate) fn observe_session_from<R>(
+        &mut self,
+        seat: Option<SlotId>,
+        f: impl FnOnce(&mut Match, &mut dyn FnMut(TickContext<'_>)) -> R,
+    ) -> R {
+        self.audio.seat = seat;
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let cast = &mut self.cast;
@@ -465,13 +478,13 @@ impl Client {
             // Same pack graph remounted (e.g. Menu -> Local Replay): preserve mounted UI,
             // `OverlayPageRegistry` slots, pre-warmed rigs, and `last_ready_surface` so the live
             // Dashboard stays held with zero overlay desync and zero HUD/Dashboard re-parse.
+            self.audio.clear();
             self.reset_session_state(at, false);
             self.pending_transition = None;
             self.transition_committed = false;
             self.live_match_gpu_ready = false;
             self.failed_boot_ordinals.clear();
             self.failed_load_ordinals.clear();
-            self.hydrated.audio_hydrated = false;
             self.hydrated.last_residency_version = 0;
             self.hydrated.hud_attempt_version = None;
             self.hydrated.world_bars_attempt_version = None;
@@ -507,9 +520,9 @@ impl Client {
         self.marquee = None;
         self.last_select_key_tap = None;
         self.last_at = at;
-        self.audio.clear();
         self.fog.invalidate();
         if reset_hydrated {
+            self.audio.unmount();
             self.hydrated = hydrate::Hydrated {
                 shared_cache: self.hydration_cache.clone(),
                 ..hydrate::Hydrated::default()
@@ -958,6 +971,7 @@ impl Client {
             compiled_audio_ready: self.hydrated.compiled_audio.is_some(),
             fallback_fonts_requested: self.hydrated.fallback_fonts_requested,
             audio_needed_hash: self.audio.needed_clips_fingerprint(),
+            audio_library_rev: self.audio.library.revision(),
             menu_dashboard_mounted: self.menu.has_dashboard(),
             settings_open: self.menu.settings_open() || self.settings_requested,
             menu_idle_tier: if self.menu_idle_frames >= 30 {
@@ -1013,6 +1027,7 @@ impl Client {
         mix(&mut h, key.lobby_heroes_hash);
         mix(&mut h, key.hud_links_rev);
         mix(&mut h, key.audio_needed_hash);
+        mix(&mut h, key.audio_library_rev);
         mix(
             &mut h,
             u64::from(key.has_boot_descriptor)
@@ -1057,6 +1072,7 @@ impl Client {
             active_heroes: &active_heroes,
             needed_templates: &needed_templates,
             audio_needed_clips: &audio_clips,
+            audio_buckets: self.audio.library.buckets(),
             menu_dashboard_mounted: key.menu_dashboard_mounted,
             settings_open: key.settings_open,
             menu_idle_tier: key.menu_idle_tier,
@@ -1307,9 +1323,7 @@ impl Client {
             && !self.menu.has_selection()
             && self.hydrated.selection_attempt_version != Some(version);
         let need_compiled_audio = !self.hydrated.compiled_audio_attempted;
-        let need_soundtrack = !self.hydrated.audio_hydrated
-            && self.audio.soundtrack.is_none()
-            && app.rate().is_some();
+        let need_soundtrack = !self.hydrated.audio_hydrated && self.audio.soundtrack.is_none();
         let need_fx = want_fx
             && (!self.hydrated.particles_hydrated
                 || self.hydrated.compiled_fx_rev != fx_rev
@@ -2058,15 +2072,15 @@ impl Client {
         }
 
         // 4. Audio: decode `CompiledAudio` (`Catalog` + `Bindings`) as soon as `SoundBank` is
-        //    `Ready`, and mount `Soundtrack` immediately once `app.rate()` is available without
-        //    ever waiting on `SourceSound` clips (clips decode lazily on demand).
+        //    `Ready`, and mount `Soundtrack` immediately without ever waiting on `SourceSound`
+        //    clips (clips decode lazily on demand). The menus have a score too, so it does not
+        //    wait for a match either: the first tick of one starts it over at that match's rate.
         let mut mounted_audio = None;
         if let Some(desc) = desc {
             let compiled_audio =
                 hydrate::resolve_compiled_audio(&mut self.hydrated, pack, assets, desc);
             if !self.hydrated.audio_hydrated
                 && self.audio.soundtrack.is_none()
-                && let Some(rate) = app.rate()
                 && let Some(compiled_opt) = compiled_audio
             {
                 if let Some(compiled) = compiled_opt {
@@ -2081,7 +2095,7 @@ impl Client {
                     if let Some((routing, media, mut track)) = hydrate::instantiate_audio(
                         &compiled,
                         hydrate::AudioInit {
-                            rate,
+                            rate: app.rate().unwrap_or(TickRate::DOTA),
                             epoch: audio_epoch,
                             perspective: audio_view,
                             seed,
@@ -2748,6 +2762,7 @@ impl Client {
     /// preserving mounted pack assets and hydrated menu/HUD UI.
     pub fn reset_network(&mut self, at: Instant) {
         self.session.reset_network();
+        self.audio.clear();
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
         self.cast.reset_match_entities();
@@ -2812,11 +2827,11 @@ impl Client {
         self.transition_committed = false;
         self.live_match_gpu_ready = false;
         self.active_match_plan.clear();
+        self.audio.clear();
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
         self.cast.reset_match_entities();
         self.clear_requested_templates();
-        self.hydrated.audio_hydrated = false;
         self.invalidate_shard_plan_cache();
         self.bump_scene_revision();
     }
@@ -3042,6 +3057,19 @@ impl Client {
             + self.audio.commit_errors
             + self.audio.speed_errors
             + self.audio.clip_decode_errors
+    }
+
+    /// Every sound the mixer started since the last call. The first call begins to listen.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub fn take_sounded(&mut self) -> Vec<audio::Sounded> {
+        self.audio.sounded.replace(Vec::new()).unwrap_or_default()
+    }
+
+    /// Every sound the mixer turned down or could not play in full since the last call, once
+    /// [`Self::take_sounded`] has begun to listen.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub fn take_unheard(&mut self) -> Vec<audio::Unheard> {
+        std::mem::take(&mut self.audio.unheard)
     }
 
     #[must_use]
@@ -3295,31 +3323,32 @@ impl Client {
 
     fn sync_epoch_and_audio(&mut self, at: Instant) -> Result<(), ClientError> {
         let snap = self.session.snapshot(at);
-        let perspective = snap.viewpoint.perspective;
-        let seat = snap.authority.seat;
-        let match_id = snap.match_id;
-        let frame_info = snap
-            .frame
-            .as_ref()
-            .map(|f| (f.header().epoch, f.game_tick()));
-        let playback = snap.playback;
-        self.audio.seat = seat;
-
-        if let Some((epoch, game_tick)) = frame_info {
+        self.audio.seat = snap.authority.seat;
+        if let Some(frame) = &snap.frame {
+            let epoch = frame.header().epoch;
             if self.last_epoch.is_some_and(|prev| prev != epoch) {
                 self.effects.clear_active();
                 self.fog.invalidate();
             }
             self.last_epoch = Some(epoch);
-            self.audio
-                .reproject_if_needed(epoch, perspective, seat, match_id, game_tick)?;
+            self.audio.reproject_if_needed(audio::Cut {
+                world_epoch: epoch,
+                perspective: snap.viewpoint.perspective,
+                seat: snap.authority.seat,
+                match_id: snap.match_id,
+                rate: frame.rate(),
+                game_tick: frame.game_tick(),
+            });
         }
-        if let (Some(pb), Some(track)) = (playback, &mut self.audio.soundtrack) {
-            let speed = (!pb.paused).then_some(pb.speed);
-            if self.audio.last_speed != Some(speed) {
-                track.speed(speed)?;
-                self.audio.last_speed = Some(speed);
-            }
+        // A server's pause stops the game time heard just as a local one does.
+        let paused = snap.pause.is_some() || snap.playback.is_some_and(|pb| pb.paused);
+        let speed = snap.playback.map_or(Speed::Normal, |pb| pb.speed);
+        let speed = (!paused).then_some(speed);
+        if let Some(track) = &mut self.audio.soundtrack
+            && self.audio.last_speed != Some(speed)
+        {
+            track.speed(speed)?;
+            self.audio.last_speed = Some(speed);
         }
         Ok(())
     }
@@ -3334,7 +3363,15 @@ impl Client {
             }
             _ => {}
         }
-        self.observe_session(|session, obs| session.input_with(at, input, obs))?;
+        let spoken = self.spoken(at, &input);
+        let order = matches!(input, Input::Play(..) | Input::QueueOrder(..));
+        let given = self.observe_session(|session, obs| session.input_with(at, input, obs));
+        match (&given, spoken) {
+            (Ok(()), Some(spoken)) => self.audio.answer(&spoken),
+            (Err(error), _) if order => self.deny(at, error),
+            _ => {}
+        }
+        given?;
         self.sync_epoch_and_audio(at)
     }
 
@@ -4233,6 +4270,9 @@ impl Client {
                     return Ok(hover);
                 }
                 KeyRoute::MinimapPing(_) | KeyRoute::HudStateChanged => {
+                    if matches!(route, KeyRoute::MinimapPing(_)) {
+                        self.sound_own_ping(at);
+                    }
                     if !matches!(gesture, Gesture::Move) {
                         self.flush_pending_scrub_seek(at)?;
                     }
@@ -4285,6 +4325,10 @@ impl Client {
 
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
+        // A frame that drew nothing still sounds, so music plays on behind a loading screen.
+        if std::mem::replace(&mut self.unsounded, true) {
+            self.sound_frame(at)?;
+        }
         self.flush_pending_scrub_seek(at)?;
         let observed_map = self.session.snapshot(at).frame.as_ref().map(|f| f.map_id());
         if observed_map.is_some() && observed_map != self.active_map_id {
@@ -5235,12 +5279,6 @@ impl Client {
         self.portrait_animators
             .retain(|id, _| active_portrait_panels.contains(id));
 
-        if let Some(frame) = &snap.frame {
-            self.audio.project_frame(frame, &self.terrain)?;
-            let app = self.session.app();
-            self.audio.pump(app.pack(), app.assets())?;
-        }
-
         let app = self.session.app();
         let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
         let suppress_world =
@@ -5262,7 +5300,11 @@ impl Client {
         };
 
         let actors = match &snap.frame {
-            Some(frame) if !suppress_world => self.cast.stage_actors(frame, &self.terrain),
+            Some(frame) if !suppress_world => {
+                let audio = &mut self.audio;
+                self.cast
+                    .stage_actors(frame, &self.terrain, &mut |marker| audio.reach(&marker))
+            }
             _ => Vec::new(),
         };
         if target_surface == ActiveSurface::Hud
@@ -5376,6 +5418,7 @@ impl Client {
         let digest = draw.digest()?;
         self.last_digest = Some(digest);
         self.check_missing_glyphs();
+        self.sound_frame(at)?;
 
         Ok(Some(PreparedFrame {
             draw,
@@ -5404,14 +5447,10 @@ impl Client {
     /// without building a full `DrawFrame` or requiring a GPU target.
     pub fn step_headless(&mut self, at: Instant) -> Result<(), ClientError> {
         self.advance_frame(at)?;
-        let snap = self.session.snapshot(at);
-        if let Some(frame) = &snap.frame {
+        if let Some(frame) = &self.session.snapshot(at).frame {
             self.effects.retire_before(frame.game_time());
-            self.audio.project_frame(frame, &self.terrain)?;
-            let app = self.session.app();
-            self.audio.pump(app.pack(), app.assets())?;
         }
-        Ok(())
+        self.sound_frame(at)
     }
 
     fn project_minimap_frustum(

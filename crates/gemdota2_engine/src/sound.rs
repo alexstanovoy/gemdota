@@ -1,5 +1,19 @@
 //! Sample-stamped output is pulled without a render callback. Pass an
 //! authorized binding at the logical marker, never a device play cursor.
+//!
+//! Live and Replay reach this one path. [`Soundtrack::commits`] turns the facts and the view of
+//! a tick into stock sound, speech and score, and never asks what the viewer was not told.
+mod announcer;
+mod desk;
+mod draft;
+mod facts;
+mod forecast;
+mod interface;
+mod projection;
+mod scene;
+mod score;
+mod speech;
+
 use crate::api::{Speed, TickRate};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -7,11 +21,15 @@ use alloc::{
     vec::Vec,
 };
 use core::num::NonZeroU32;
-use dotaoss_proto::{AbilityId, EntityId};
+use desk::Desk;
+use dotaoss_proto::{AbilityId, EntityId, SlotId};
 use gemdota2_audio::{
-    self as audio, AudioEngine, AudioTime, Catalog, Command, Cue, Epoch, Error, Media, Perspective,
-    Rate, Request, Sample, Seed, Time,
+    self as audio, AudioEngine, AudioTime, Catalog, Command, Cue, Epoch, Error, MapAmbience, Media,
+    Perspective, Rate, Request, Sample, Seed, Time,
 };
+use scene::Scene;
+pub use score::Stage;
+pub use speech::Order;
 
 #[derive(Clone, Copy)]
 pub struct Marker {
@@ -21,10 +39,61 @@ pub struct Marker {
     pub source: Option<audio::Source>,
 }
 
+/// Which sound of one occurrence a key names. A single fact may start several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+enum Part {
+    /// The cast itself. Zero, so a key with no role names it.
+    Cast,
+    Windup,
+    Launch,
+    Impact,
+    Harm,
+    Death,
+    Purse,
+    Use,
+    Outcome,
+    Side,
+    World,
+    Notice,
+    Loop,
+    Speech,
+    Announcer,
+    Score,
+    Ambience,
+    Interface,
+    Animation,
+}
+
+/// A cue that chooses among more clips than this, as the score does, is waited for until it names
+/// the one it wants.
+const MAX_CHOICES: usize = 16;
+
+/// The occurrence of a change no fact tells, such as an arm raised or the sun gone down. The top
+/// bit sets it apart from the number of every fact.
+fn change(tick: dotaoss_proto::Tick, index: u32) -> u64 {
+    (1 << 63) | (u64::from(tick.index()) << 32) | u64::from(index)
+}
+
+fn hertz(rate: TickRate) -> NonZeroU32 {
+    NonZeroU32::new(u32::from(rate.per_second())).expect("validated tick rate")
+}
+
 pub struct Soundtrack {
     engine: AudioEngine,
     catalog: Arc<Catalog>,
-    casts: Option<(audio::Hooks, audio::RegistryHooks<AbilityId>)>,
+    desk: Option<Desk>,
+    voices: speech::Voices,
+    ambience: Arc<BTreeMap<u16, MapAmbience>>,
+    phonemes: Arc<audio::Phonemes>,
+    /// Everything below forgets with the epoch. A new viewer inherits nothing.
+    scene: Scene,
+    grants: projection::Grants,
+    announcer: announcer::Queue,
+    score: score::Score,
+    draft: draft::Heard,
+    forecast: forecast::Forecast,
+    presses: u64,
     epoch: Epoch,
     hz: NonZeroU32,
 }
@@ -38,7 +107,7 @@ impl Soundtrack {
         rate: TickRate,
         game_tick: i64,
     ) -> Self {
-        let hz = NonZeroU32::new(u32::from(rate.per_second())).expect("validated tick rate");
+        let hz = hertz(rate);
         let engine = AudioEngine::new(
             catalog.clone(),
             epoch,
@@ -52,34 +121,40 @@ impl Soundtrack {
             epoch,
             hz,
             catalog,
-            casts: None,
+            desk: None,
+            voices: speech::Voices::default(),
+            ambience: Arc::default(),
+            phonemes: Arc::default(),
+            scene: Scene::default(),
+            grants: projection::Grants::default(),
+            announcer: announcer::Queue::default(),
+            score: score::Score::default(),
+            draft: draft::Heard::default(),
+            forecast: forecast::Forecast::default(),
+            presses: 0,
         }
     }
 
-    /// Join the simulator registry to the installed binding set once at load.
+    /// Join the simulator's registries to everything the cook bound, once at load.
+    pub fn bind(&mut self, bindings: &audio::Bindings) -> Result<(), Error> {
+        self.desk = Some(Desk::whole(bindings, &self.catalog)?);
+        self.expect_always();
+        Ok(())
+    }
+
+    /// Join only the casts of the given abilities.
     pub fn bind_casts(
         &mut self,
         bindings: &audio::Bindings,
         abilities: &[AbilityId],
     ) -> Result<(), Error> {
-        if abilities.len() > dotaoss_core::ABILITY_COUNT {
-            return Err(Error::WorkLimit);
-        }
-        let mut names = BTreeMap::new();
-        for &id in abilities {
-            let key = dotaoss_core::ability_def(id)
-                .ok_or(Error::UnknownAsset)?
-                .key;
-            if names.insert(key, id).is_some() {
-                return Err(Error::DuplicateId);
-            }
-        }
-        let hooks = bindings.bind_selected(&self.catalog, |role, key| {
-            role == audio::Trigger::AbilityCast && names.contains_key(key)
-        })?;
-        let index = hooks.registry(names.into_iter().map(|(key, id)| (id, key)))?;
-        self.casts = Some((hooks, index));
+        self.desk = Some(Desk::casts(bindings, &self.catalog, abilities)?);
         Ok(())
+    }
+
+    /// The soundscapes of every map, by map number.
+    pub fn set_ambience(&mut self, ambience: Arc<BTreeMap<u16, MapAmbience>>) {
+        self.ambience = ambience;
     }
 
     pub fn emitter(id: EntityId, attachment: u16) -> audio::Follow {
@@ -92,46 +167,42 @@ impl Soundtrack {
         }
     }
 
-    /// The listener's explicit emitter grants are checked by the audio engine
-    /// before any selection or side effect, independently of the visible unit.
-    pub fn commits(
-        &mut self,
-        context: &crate::api::TickContext<'_>,
-        audience: audio::Audience,
-        attachment: u16,
-        mut elevation: impl FnMut(dotaoss_proto::Vec2) -> Option<dotaoss_proto::Fixed>,
-    ) -> Result<(), Error> {
-        let (Some((hooks, index)), Some(game_tick)) = (&self.casts, context.game_tick()) else {
-            return Ok(());
+    /// The seat this client plays, if any. A side watched without one has no purse to hear.
+    fn seat(&self) -> Option<SlotId> {
+        let Perspective::Player { seat, .. } = self.engine.perspective() else {
+            return None;
         };
-        let follow = |id| audio::Source::Follow(Self::emitter(id, attachment));
-        for cast in context.casts() {
-            let Some(hook) = index.hook(&cast.ability(), audio::Trigger::AbilityCast) else {
-                continue;
-            };
-            let origins = audio::Origins {
-                caster: Some(follow(cast.caster())),
-                target: cast.target().map(follow),
-                point: cast.point().and_then(|p| {
-                    let z = elevation(p)?;
-                    Some(audio::Point(
-                        [p.x, p.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32),
-                    ))
-                }),
-            };
-            let request = Request {
-                epoch: self.epoch,
-                key: audio::Key {
-                    occurrence: cast.fact().occurrence().id(),
-                    ..audio::Key::default()
-                },
-                at: Time::Game(AudioTime::ticks(game_tick, 0, self.hz)),
-                audience,
-                source: origins.caster,
-            };
-            hooks.fire_at(&mut self.engine, hook, request, origins)?;
+        let seat = u8::try_from(seat).ok()?;
+        (usize::from(seat) < dotaoss_proto::MAX_SEATS).then_some(SlotId(seat))
+    }
+
+    fn game(&self, game_tick: i64) -> Time {
+        Time::Game(AudioTime::ticks(game_tick, 0, self.hz))
+    }
+
+    /// The committed boundary, for a cue that belongs to the person here and not to the match.
+    fn now(&self) -> Time {
+        Time::Ui(self.engine.sample())
+    }
+
+    /// A cue only the person at this client hears.
+    fn local(&self, occurrence: u64, part: Part) -> Request {
+        Request {
+            epoch: self.epoch,
+            key: audio::Key {
+                occurrence,
+                role: part as u16,
+                ..audio::Key::default()
+            },
+            at: self.now(),
+            audience: audio::Audience::Local,
+            source: Some(audio::Source::Listener),
         }
-        Ok(())
+    }
+
+    /// Count time in the ticks of the match about to start. Takes effect with the next reset.
+    pub fn set_tick_rate(&mut self, rate: TickRate) {
+        self.hz = hertz(rate);
     }
 
     pub fn project(&mut self, view: audio::View) -> Result<(), Error> {
@@ -143,6 +214,18 @@ impl Soundtrack {
             Rate::from_millionths(s.quarters() as u32 * 250_000)
         });
         self.engine.set_rate(rate)
+    }
+
+    /// How far the sounding game time is ahead of the one on screen, in microseconds.
+    #[must_use]
+    pub fn drift_micros(&self, shown: crate::api::GameTime) -> i64 {
+        let heard = self.engine.clock().game_at(self.engine.sample());
+        heard.as_micros().saturating_sub(shown.micros())
+    }
+
+    /// Hear the same game time as is on screen, from the next sample on.
+    pub fn align(&mut self, shown: crate::api::GameTime) {
+        self.engine.align(AudioTime::micros(shown.micros()));
     }
 
     pub fn schedule(&mut self, game_tick: i64, phase: u16, marker: Marker) -> Result<(), Error> {
@@ -161,6 +244,22 @@ impl Soundtrack {
     pub fn commit_until(&mut self, end: Sample, media: &Media) -> Result<(), Error> {
         self.engine.advance(end, media)
     }
+    /// What the face of a speaker does with each sound of a line.
+    pub fn set_phonemes(&mut self, phonemes: Arc<audio::Phonemes>) {
+        self.phonemes = phonemes;
+    }
+
+    #[must_use]
+    pub fn phonemes(&self) -> &audio::Phonemes {
+        &self.phonemes
+    }
+
+    /// Whether a line of `subject` is sounding.
+    #[must_use]
+    pub fn speaks(&self, subject: audio::Subject) -> bool {
+        self.engine.face(subject).is_some()
+    }
+
     /// Sample the logical audio checkpoint shared by world and portrait.
     /// An absent or revoked speech contributor must also clear the previous pose.
     pub fn sample_face(
@@ -225,17 +324,24 @@ impl Soundtrack {
     /// Collect clip IDs referenced by currently queued or waiting audio cues that are not yet
     /// resident in `media`, enabling lazy on-demand `.vsnd_c` decoding.
     pub fn needed_clips(&self, media: &Media) -> Vec<audio::ClipId> {
-        let mut clips = BTreeSet::new();
+        let mut clips: BTreeSet<_> = self.engine.waiting_clips().collect();
         for event in self.engine.pending_events() {
-            self.catalog.reachable_clips(event, &mut clips);
-        }
-        for clip in self.engine.waiting_clips() {
-            clips.insert(clip);
+            let mut choices = BTreeSet::new();
+            self.catalog.reachable_clips(event, &mut choices);
+            if choices.len() <= MAX_CHOICES {
+                clips.extend(choices);
+            }
         }
         clips
             .into_iter()
             .filter(|&id| media.get(id).is_none())
             .collect()
+    }
+
+    /// What the mixer decided about every cue since they were last drained.
+    #[must_use]
+    pub fn receipts(&self) -> &[audio::Receipt] {
+        self.engine.receipts()
     }
 
     /// Drain engine receipts and return any clip IDs reported as `Decision::Waiting`.
@@ -252,7 +358,7 @@ impl Soundtrack {
     }
 
     /// Re-project the soundtrack onto a fresh epoch and listener perspective
-    /// (e.g., perspective switch, seek, or reconnect), preserving bound casts.
+    /// (e.g., perspective switch, seek, or reconnect), preserving bound casts and voices.
     pub fn reset(
         &mut self,
         epoch: Epoch,
@@ -271,6 +377,14 @@ impl Soundtrack {
             reason,
         )?;
         self.epoch = epoch;
+        self.scene = Scene::default();
+        self.grants = projection::Grants::default();
+        self.announcer = announcer::Queue::default();
+        self.score = score::Score::default();
+        self.draft = draft::Heard::default();
+        self.voices.register(&mut self.engine)?;
+        self.forecast.forget();
+        self.expect_always();
         Ok(())
     }
 

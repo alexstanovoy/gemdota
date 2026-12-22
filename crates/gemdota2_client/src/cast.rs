@@ -10,9 +10,9 @@ use gemdota2_anim::gpu as anim_gpu;
 use gemdota2_anim::{
     AbilityAnimation, ActionTime, ActiveAction, ActivityId, Age, AnimIntent, Animator,
     AttackBinding, AttackDistance, AttackSpeed, CastBindings, CastFact, CastStage,
-    DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots, InstanceId, MatchId, ModifierId,
-    OccurrenceId, Perspective, Phase, PoseSampler, Rate, Selection, SequenceGraph, Slot, Span,
-    Stop, Swing, Timing,
+    DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots, InstanceId, Marker, MatchId,
+    ModifierId, OccurrenceId, Perspective, Phase, PoseSampler, Rate, Selection, SequenceGraph,
+    Slot, Span, Stop, Swing, Timing,
 };
 use gemdota2_assets::{Appearance, AssetKey, AssetState, Assets, Link, Model, Pack};
 #[cfg(any(test, feature = "snapshot"))]
@@ -224,6 +224,15 @@ pub struct LiveAnimatedActor<'a> {
     pub staged_wearables: &'a [(u32, usize)],
 }
 
+/// An authored marker a staged actor's sequence has just passed.
+pub struct ReachedMarker<'a> {
+    pub entity: EntityId,
+    pub at: GameTime,
+    /// Distinguishes markers of one actor at one instant.
+    pub ordinal: u16,
+    pub marker: &'a Marker,
+}
+
 impl ActorAnim {
     #[must_use]
     fn new(template: UnitTemplateId, instance_key: InstanceKey, rig: &ActorRig) -> Self {
@@ -271,12 +280,18 @@ impl ActorAnim {
         }
     }
 
-    fn drain_markers(&mut self, at: GameTime, rig: &ActorRig) {
+    fn drain_markers(
+        &mut self,
+        entity: EntityId,
+        at: GameTime,
+        rig: &ActorRig,
+        reached: &mut dyn FnMut(ReachedMarker<'_>),
+    ) {
         if at < self.animator.latest_time() {
             self.reset(rig);
             return;
         }
-        for _ in 0..256 {
+        for ordinal in 0..256 {
             let Some(due) = self.animator.next_marker() else {
                 return;
             };
@@ -284,10 +299,16 @@ impl ActorAnim {
                 return;
             }
             // Marker fires advance `latest_time()` without changing the compiled GPU program.
-            if self.animator.fire(due).is_none() {
+            let Some(marker) = self.animator.fire(due) else {
                 self.reset(rig);
                 return;
-            }
+            };
+            reached(ReachedMarker {
+                entity,
+                at: due.at,
+                ordinal,
+                marker,
+            });
         }
         self.reset(rig);
     }
@@ -795,11 +816,12 @@ impl ActorAnim {
         unit: &UnitSample<'_>,
         frame: &WorldFrame<'_>,
         pose_errors: &mut u64,
+        reached: &mut dyn FnMut(ReachedMarker<'_>),
     ) {
         let obs = unit.observation();
         let at = frame.game_time();
         self.instance_key = unit.key();
-        self.drain_markers(at, rig);
+        self.drain_markers(obs.id, at, rig, reached);
         self.last_time = at;
         self.ensure_constant_layer(obs.id, rig, at);
 
@@ -1697,10 +1719,12 @@ impl Cast {
     /// Update persistent `Animator`s for every visible rigged unit and retained dying corpse,
     /// emitting canonical `ActorDraw`s sorted strictly by `DrawKey` and deterministically capping
     /// instances per `(model, skin)` to its pool capacity.
+    /// Every authored marker passed on the way is `reached` once.
     pub fn stage_actors(
         &mut self,
         frame: &WorldFrame<'_>,
         terrain: &TerrainGrid,
+        reached: &mut dyn FnMut(ReachedMarker<'_>),
     ) -> Vec<ActorDraw> {
         let mut active_entities = BTreeSet::new();
         let mut actors = Vec::new();
@@ -1736,7 +1760,7 @@ impl Cast {
             if anim.template != template {
                 *anim = ActorAnim::new(template, key, rig);
             }
-            anim.drive(rig, &unit, frame, &mut self.pose_errors);
+            anim.drive(rig, &unit, frame, &mut self.pose_errors, reached);
 
             let z: Fixed = terrain.height_at(obs.pos);
             let mut transform = DrawTransform::IDENTITY;
@@ -1823,7 +1847,7 @@ impl Cast {
             let Some(anim) = corpse.anim.as_mut() else {
                 continue;
             };
-            anim.drain_markers(at, rig);
+            anim.drain_markers(entity_id, at, rig, reached);
             anim.last_time = at;
 
             let sink_units = if elapsed_us > hold_end_us {

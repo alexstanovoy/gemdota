@@ -461,6 +461,15 @@ impl HudStage {
         self.hud.as_mut().map(|(h, _)| h)
     }
 
+    /// What the mounted HUD asks to sound.
+    pub fn drain_cues(&mut self) -> Vec<gemdota2_ui::Cue> {
+        let mut cues = Vec::new();
+        if let Some(hud) = self.match_hud_mut() {
+            cues.extend(hud.ui_mut().drain_cues());
+        }
+        cues
+    }
+
     #[must_use]
     pub fn match_hud(&self) -> Option<&MatchHud> {
         self.hud.as_ref().map(|(h, _)| h)

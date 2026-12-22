@@ -45,7 +45,7 @@ pub mod api {
         HeroMeta, SelectionAction, SelectionScreen, compute_hero_inspect_stats,
     };
     pub use super::sight::{SightEvaluator, spot_visible};
-    pub use super::sound::{Marker, Soundtrack};
+    pub use super::sound::{Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, HeroBonusContext,
         HeroDemoArt, HudPress, MatchHud, MinimapSprites, Purchase, PurchaseAvailability, Quote,

@@ -1,32 +1,68 @@
 //! Soundtrack projection, perspective/epoch re-anchoring, and bounded multi-block audio mixing.
-use crate::{ClientError, hydrate};
+mod feedback;
+mod library;
+
+use crate::{ClientError, cast::ReachedMarker, hydrate};
 use dotaoss_proto::{SlotId, Team};
 use gemdota2_assets::{Assets, Pack};
 use gemdota2_audio::{
-    Audience as AudioAudience, AudioGains, ClipId, DeviceSupervisor, Emitter, End as AudioEnd,
+    Audience as AudioAudience, AudioGains, ClipId, DeviceSupervisor, End as AudioEnd,
     Epoch as AudioEpoch, Listener as AudioListener, Media, Mixer, Perspective as AudioPerspective,
-    Point, Routing, SAMPLE_RATE, Sample as AudioSample, Seed, View as AudioView,
+    Routing, SAMPLE_RATE, Sample as AudioSample, Seed,
 };
 use gemdota2_engine::api::{
-    Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, WorldFrame,
+    GameTime, Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, TickRate,
+    WorldFrame,
 };
-use std::{
-    collections::{BTreeSet, VecDeque},
-    sync::Arc,
-};
+use library::Library;
+pub(crate) use library::{media, sound_links};
+use std::sync::Arc;
 
-/// Ring capacity in 48 kHz stereo frames shared by `AudioStage` and `DeviceSupervisor`.
+/// The ring between the mixer and a device, in 48 kHz stereo frames.
 const AUDIO_RING_CAPACITY: usize = 4096;
 /// Bounded audio blocks mixed per frame (16 * 512 = 8192 frames ~ 170 ms at 48 kHz).
 const MAX_AUDIO_BLOCKS_PER_FRAME: usize = 16;
 const AUDIO_BLOCK_FRAMES: u64 = 512;
-/// Target output ring lead when an audio device is attached (4 * 512 = 2048 frames ~ 42.7 ms
-/// at 48 kHz), matching the 4-slot AudioWorklet prefetch pipeline while leaving half of the
-/// 4096-frame ring free for jitter headroom.
+/// How far the mixer stays ahead of what a device has read (2048 frames ~ 43 ms). Sound servers
+/// read a period of some 25 ms at once, and the frame that mixes the next one may be late.
 const AUDIO_OUTPUT_LEAD_FRAMES: u64 = 4 * AUDIO_BLOCK_FRAMES;
 /// Bounded per-frame lazy `.vsnd_c` decode budget to prevent frame hitching during teamfight spikes.
 const MAX_LAZY_CLIPS_PER_PUMP: usize = 8;
 const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 4 << 20;
+/// Sound this far from the frame on screen is moved back to it. A cue of an animation that comes
+/// later than the mixer has reached loses as much of its attack.
+const MAX_DRIFT_MICROS: i64 = 10_000;
+
+/// One stock sound as the mixer started it, for a test to read back.
+#[cfg(any(test, feature = "snapshot"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sounded {
+    /// The output sample of its first frame.
+    pub at: AudioSample,
+    pub key: gemdota2_audio::Key,
+    pub start: gemdota2_audio::Start,
+    pub event: String,
+    pub clip: String,
+}
+
+/// One stock sound the mixer did not play as authored, for a test to read back.
+#[cfg(any(test, feature = "snapshot"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unheard {
+    pub event: String,
+    pub why: gemdota2_audio::Decision,
+}
+
+/// Which match a soundtrack follows, and from where.
+#[derive(Clone, Copy)]
+pub(crate) struct Cut {
+    pub world_epoch: u64,
+    pub perspective: Perspective,
+    pub seat: Option<SlotId>,
+    pub match_id: u64,
+    pub rate: TickRate,
+    pub game_tick: i64,
+}
 
 pub(crate) struct AudioInstall {
     pub(crate) now: Instant,
@@ -47,6 +83,8 @@ pub struct AudioStage {
     pub(crate) epoch_gen: u64,
     pub(crate) world_epoch: Option<u64>,
     pub(crate) seat: Option<SlotId>,
+    /// Who hears what the world does, as of the latest tick.
+    audience: AudioAudience,
     pub(crate) last_speed: Option<Option<Speed>>,
     pub(crate) listener: AudioListener,
     pub(crate) gains: AudioGains,
@@ -57,9 +95,15 @@ pub struct AudioStage {
     pub(crate) commit_errors: u64,
     pub(crate) speed_errors: u64,
     pub(crate) clip_decode_errors: u64,
-    clip_lru: VecDeque<ClipId>,
-    failed_clips: BTreeSet<ClipId>,
+    pub(crate) library: Library,
+    /// The newest chat line and the last refusal that have been sounded.
+    heard: feedback::Heard,
     last_audio_at: Option<Instant>,
+    /// Every sound the mixer started since a test began to listen.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub(crate) sounded: Option<Vec<Sounded>>,
+    #[cfg(any(test, feature = "snapshot"))]
+    pub(crate) unheard: Vec<Unheard>,
 }
 
 impl AudioStage {
@@ -74,13 +118,14 @@ impl AudioStage {
             DeviceSupervisor::new(mixer, AUDIO_RING_CAPACITY).expect("valid audio ring capacity");
         Self {
             supervisor,
-            media: Media::new(16 << 20),
+            media: media(),
             soundtrack: None,
             horizon: AudioSample(0),
             committed: AudioSample(0),
             epoch_gen: 0,
             world_epoch: None,
             seat: None,
+            audience: AudioAudience::Spectators,
             last_speed: None,
             listener: AudioListener::default(),
             gains: AudioGains::UNITY,
@@ -91,9 +136,13 @@ impl AudioStage {
             commit_errors: 0,
             speed_errors: 0,
             clip_decode_errors: 0,
-            clip_lru: VecDeque::new(),
-            failed_clips: BTreeSet::new(),
+            library: Library::default(),
+            heard: feedback::Heard::default(),
             last_audio_at: Some(at),
+            #[cfg(any(test, feature = "snapshot"))]
+            sounded: None,
+            #[cfg(any(test, feature = "snapshot"))]
+            unheard: Vec::new(),
         }
     }
 
@@ -126,7 +175,7 @@ impl AudioStage {
         let mut ids: Vec<u64> = track
             .needed_clips(&self.media)
             .into_iter()
-            .filter(|id| !self.failed_clips.contains(id))
+            .filter(|&id| !self.library.failed(id))
             .map(|id| id.index() as u64)
             .collect();
         if ids.is_empty() {
@@ -153,41 +202,71 @@ impl AudioStage {
         track
             .needed_clips(&self.media)
             .into_iter()
-            .filter(|id| !self.failed_clips.contains(id))
+            .filter(|&id| !self.library.failed(id))
             .map(|id| catalog.path(id))
             .collect()
     }
 
+    /// The session is over. Everything it was playing stops, and the soundtrack waits for the
+    /// next one with its voices and decoded clips at hand.
     pub(crate) fn clear(&mut self) {
-        let at = self.horizon;
         let epoch = self.next_epoch(0);
-        let mut mixer = Mixer::new(Arc::new(Routing::default()), epoch, at);
+        self.world_epoch = None;
+        self.heard = feedback::Heard::default();
+        self.library.forget();
+        let (perspective, seed, _) = audio_identity(Perspective::Spectator, None, 0);
+        self.restart(epoch, perspective, seed, 0);
+    }
+
+    /// Drop the soundtrack with the pack it was cooked in.
+    pub(crate) fn unmount(&mut self) {
+        self.soundtrack = None;
+        self.media = media();
+        self.library = Library::default();
+        self.clear();
+    }
+
+    pub(crate) fn install(&mut self, spec: AudioInstall) {
+        self.media = spec.media;
+        self.library = Library::default();
+        self.soundtrack = Some(spec.soundtrack);
+        self.world_epoch = spec.world_epoch;
+        self.seat = spec.seat;
+        self.reanchor(spec.routing, spec.epoch);
+        self.last_audio_at = Some(spec.now);
+    }
+
+    /// Mix from here on for `epoch` alone.
+    fn reanchor(&mut self, routing: Arc<Routing>, epoch: AudioEpoch) {
+        let at = self.horizon;
+        let mut mixer = Mixer::new(routing, epoch, at);
         mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
-        self.media = Media::new(16 << 20);
-        self.clip_lru.clear();
-        self.failed_clips.clear();
-        self.soundtrack = None;
         self.committed = at;
-        self.world_epoch = None;
         self.last_speed = None;
         self.last_audio_at = None;
     }
 
-    pub(crate) fn install(&mut self, spec: AudioInstall) {
+    /// Start the soundtrack over in a fresh epoch, with nothing sounding and nothing granted.
+    fn restart(
+        &mut self,
+        epoch: AudioEpoch,
+        perspective: AudioPerspective,
+        seed: Seed,
+        game_tick: i64,
+    ) {
         let at = self.horizon;
-        let mut mixer = Mixer::new(spec.routing, spec.epoch, at);
-        mixer.set_gains(self.gains);
-        self.supervisor.reanchor(mixer);
-        self.media = spec.media;
-        self.clip_lru.clear();
-        self.failed_clips.clear();
-        self.soundtrack = Some(spec.soundtrack);
-        self.committed = at;
-        self.world_epoch = spec.world_epoch;
-        self.seat = spec.seat;
-        self.last_speed = None;
-        self.last_audio_at = Some(spec.now);
+        let mut routing = Arc::new(Routing::default());
+        if let Some(track) = &mut self.soundtrack {
+            routing = track.routing().clone();
+            if track
+                .reset(epoch, perspective, seed, at, game_tick, AudioEnd::Reset)
+                .is_err()
+            {
+                self.reproject_errors = self.reproject_errors.saturating_add(1);
+            }
+        }
+        self.reanchor(routing, epoch);
     }
 
     pub(crate) fn advance_horizon(&mut self, at: Instant) {
@@ -209,48 +288,20 @@ impl AudioStage {
         }
     }
 
-    pub(crate) fn reproject_if_needed(
-        &mut self,
-        world_epoch: u64,
-        perspective: Perspective,
-        seat: Option<SlotId>,
-        match_id: u64,
-        game_tick: i64,
-    ) -> Result<(), ClientError> {
-        let (audio_perspective, seed, _) = audio_identity(perspective, seat, match_id);
-        let needs_reset = self.soundtrack.as_ref().is_some_and(|track| {
-            self.world_epoch != Some(world_epoch) || track.perspective() != audio_perspective
-        });
-        if !needs_reset {
-            self.seat = seat;
-            return Ok(());
-        }
-        let next_epoch = self.next_epoch(world_epoch);
-        let at = self.horizon;
-        let routing = {
-            let track = self
-                .soundtrack
-                .as_mut()
-                .expect("checked soundtrack present");
-            track.reset(
-                next_epoch,
-                audio_perspective,
-                seed,
-                at,
-                game_tick,
-                AudioEnd::Reset,
-            )?;
-            track.routing().clone()
+    /// Start over when the match, its timeline or the viewer changed.
+    pub(crate) fn reproject_if_needed(&mut self, cut: Cut) {
+        self.seat = cut.seat;
+        let (perspective, seed, _) = audio_identity(cut.perspective, cut.seat, cut.match_id);
+        let Some(track) = &mut self.soundtrack else {
+            return;
         };
-        let mut mixer = Mixer::new(routing, next_epoch, at);
-        mixer.set_gains(self.gains);
-        self.supervisor.reanchor(mixer);
-        self.committed = at;
-        self.world_epoch = Some(world_epoch);
-        self.seat = seat;
-        self.last_speed = None;
-        self.last_audio_at = None;
-        Ok(())
+        if self.world_epoch == Some(cut.world_epoch) && track.perspective() == perspective {
+            return;
+        }
+        track.set_tick_rate(cut.rate);
+        let epoch = self.next_epoch(cut.world_epoch);
+        self.world_epoch = Some(cut.world_epoch);
+        self.restart(epoch, perspective, seed, cut.game_tick);
     }
 
     pub(crate) fn project_frame(
@@ -261,23 +312,13 @@ impl AudioStage {
         let Some(track) = &mut self.soundtrack else {
             return Ok(());
         };
-        let mut grant = AudioView {
-            listener: self.listener,
-            ..AudioView::default()
-        };
-        for unit in frame.units() {
-            let obs = unit.observation();
-            let z = terrain.height_at(obs.pos);
-            let pos = [obs.pos.x, obs.pos.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32);
-            grant.emitters.insert(
-                Soundtrack::emitter(obs.id, 0),
-                Emitter {
-                    point: Point(pos),
-                    ..Emitter::default()
-                },
-            );
-        }
-        track.project(grant)?;
+        let units = frame.units().map(|unit| {
+            let seen = unit.observation();
+            (seen.id, seen.pos)
+        });
+        track.project_frame(units, self.listener, |pos| Some(terrain.height_at(pos)))?;
+        let placed = track.set_place(frame.map_id(), self.listener.position);
+        self.count(placed);
         Ok(())
     }
 
@@ -285,49 +326,76 @@ impl AudioStage {
         if self.soundtrack.is_none() {
             return;
         }
-        let game_tick = ctx.game_tick().unwrap_or(0);
-        if self
-            .reproject_if_needed(
-                ctx.epoch(),
-                ctx.perspective(),
-                self.seat,
-                ctx.match_id(),
-                game_tick,
-            )
-            .is_err()
-        {
-            self.reproject_errors = self.reproject_errors.saturating_add(1);
-            return;
-        }
+        self.reproject_if_needed(Cut {
+            world_epoch: ctx.epoch(),
+            perspective: ctx.perspective(),
+            seat: self.seat,
+            match_id: ctx.match_id(),
+            rate: ctx.rate(),
+            game_tick: ctx.game_tick().unwrap_or(0),
+        });
         let (Some(view), Some(track)) = (ctx.view(), &mut self.soundtrack) else {
             return;
         };
-        let mut grant = AudioView {
-            listener: self.listener,
-            ..AudioView::default()
-        };
-        for unit in &view.units {
-            let z = terrain.height_at(unit.pos);
-            let pos = [unit.pos.x, unit.pos.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32);
-            grant.emitters.insert(
-                Soundtrack::emitter(unit.id, 0),
-                Emitter {
-                    point: Point(pos),
-                    ..Emitter::default()
-                },
-            );
-        }
-        if track.project(grant).is_err() {
+        let height = |pos| Some(terrain.height_at(pos));
+        if track.project_tick(ctx, self.listener, height).is_err() {
             self.project_errors = self.project_errors.saturating_add(1);
             return;
         }
-        let (_, _, audience) = audio_identity(ctx.perspective(), self.seat, ctx.match_id());
+        (_, _, self.audience) = audio_identity(ctx.perspective(), self.seat, ctx.match_id());
+        if track.commits(ctx, self.audience, 0, height).is_err() {
+            self.commit_errors = self.commit_errors.saturating_add(1);
+        }
+        let heroes = view.players.iter().filter_map(|player| {
+            let hero = dotaoss_core::hero_def(player.hero)?;
+            Some(hero.key)
+        });
+        self.library.cast(heroes);
+    }
+
+    /// A staged actor's sequence passed a marker, which may be the sound of a step or a shot.
+    pub(crate) fn reach(&mut self, reached: &ReachedMarker<'_>) {
+        let Some(track) = &mut self.soundtrack else {
+            return;
+        };
+        let ReachedMarker {
+            entity,
+            at,
+            ordinal,
+            marker,
+        } = *reached;
         if track
-            .commits(ctx, audience, 0, |pos| Some(terrain.height_at(pos)))
+            .marker(entity, 0, at, ordinal, self.audience, marker)
             .is_err()
         {
             self.commit_errors = self.commit_errors.saturating_add(1);
         }
+    }
+
+    /// Hear the game time that is on screen, once everything up to it has been mixed.
+    pub(crate) fn align(&mut self, shown: GameTime) {
+        if self.committed == self.horizon
+            && let Some(track) = &mut self.soundtrack
+            && track.drift_micros(shown).abs() > MAX_DRIFT_MICROS
+        {
+            track.align(shown);
+        }
+    }
+
+    /// The sample to mix up to this frame. A device buffers ahead of the wall clock, so once one
+    /// is attached it sets the pace: the mixer leads what it has read, by no more than the ring
+    /// holds.
+    fn output_target(&mut self) -> AudioSample {
+        let device = self.supervisor.metrics();
+        let blocks = MAX_AUDIO_BLOCKS_PER_FRAME as u64 * AUDIO_BLOCK_FRAMES;
+        let mut end = device.written.0.saturating_add(blocks);
+        if device.active {
+            let lead = device.played.0.saturating_add(AUDIO_OUTPUT_LEAD_FRAMES);
+            let full = device.played.0.saturating_add(AUDIO_RING_CAPACITY as u64);
+            self.horizon = AudioSample(self.horizon.0.max(lead).min(full).max(self.committed.0));
+            end = end.min(full);
+        }
+        AudioSample(self.horizon.0.min(end).max(self.committed.0))
     }
 
     pub(crate) fn pump(
@@ -335,36 +403,16 @@ impl AudioStage {
         pack: Option<&Pack>,
         assets: Option<&Assets>,
     ) -> Result<(), ClientError> {
-        if self.soundtrack.is_none() {
+        let Some(track) = &mut self.soundtrack else {
             return Ok(());
-        }
-        let metrics = self.supervisor.metrics();
-        let written = metrics.written.0;
-        let cap = written.saturating_add(MAX_AUDIO_BLOCKS_PER_FRAME as u64 * AUDIO_BLOCK_FRAMES);
-        let ring_limit = if metrics.active {
-            let lead_target = metrics.played.0.saturating_add(AUDIO_OUTPUT_LEAD_FRAMES);
-            let max_ring = metrics.played.0.saturating_add(AUDIO_RING_CAPACITY as u64);
-            // Keep audio horizon locked within the active hardware/AudioWorklet ring window
-            // (`[played + lead, played + ring_capacity]`) so `AudioEngine` never commits past
-            // what `DeviceSupervisor::produce` can actually mix into the ring.
-            self.horizon = AudioSample(
-                self.horizon
-                    .0
-                    .max(lead_target)
-                    .min(max_ring)
-                    .max(self.committed.0),
-            );
-            max_ring
-        } else {
-            cap
         };
-        let target = AudioSample(
-            self.horizon
-                .0
-                .min(cap)
-                .min(ring_limit)
-                .max(self.committed.0),
-        );
+        if let (Some(pack), Some(assets)) = (pack, assets) {
+            if self.library.join_voice(track, pack, assets).is_err() {
+                self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
+            }
+            self.library.resolve(track, pack);
+        }
+        let target = self.output_target();
         if target > self.committed {
             let mut budget = LazyDecodeBudget::default();
             if let (Some(pack), Some(assets)) = (pack, assets) {
@@ -381,6 +429,10 @@ impl AudioStage {
                     .as_mut()
                     .expect("checked soundtrack present");
                 track.commit_until(target, &self.media)?;
+                #[cfg(any(test, feature = "snapshot"))]
+                if self.sounded.is_some() {
+                    self.unheard.extend(turned_down(track));
+                }
                 track.drain_waiting_clips()
             };
             self.committed = target;
@@ -395,10 +447,14 @@ impl AudioStage {
             .as_mut()
             .expect("checked soundtrack present");
         for _ in 0..MAX_AUDIO_BLOCKS_PER_FRAME {
-            let produced = self
-                .supervisor
-                .produce(&self.media, track.commands(), target)?;
+            let produced =
+                self.supervisor
+                    .produce_streaming(&mut self.media, track.commands(), target)?;
             if produced.consumed > 0 {
+                #[cfg(any(test, feature = "snapshot"))]
+                if let Some(sounded) = &mut self.sounded {
+                    sounded.extend(started(track, produced.consumed));
+                }
                 track.drain_consumed(produced.consumed);
                 self.commands_drained = self
                     .commands_drained
@@ -422,86 +478,77 @@ impl AudioStage {
         let Some(track) = &mut self.soundtrack else {
             return;
         };
-        for &clip_id in clips {
-            if self.media.get(clip_id).is_some() {
-                touch_lru(&mut self.clip_lru, clip_id);
+        for &clip in clips {
+            if self.media.get(clip).is_some() {
+                self.library.touch(clip);
                 continue;
             }
-            if self.failed_clips.contains(&clip_id) {
-                if track.decode_failed(clip_id).is_err() {
-                    self.commit_errors = self.commit_errors.saturating_add(1);
+            let mut broken = self.library.failed(clip);
+            if !broken {
+                if budget.clips >= MAX_LAZY_CLIPS_PER_PUMP
+                    || (budget.clips > 0 && budget.bytes >= MAX_LAZY_DECODE_BYTES_PER_PUMP)
+                {
+                    break;
                 }
-                continue;
-            }
-            if budget.clips >= MAX_LAZY_CLIPS_PER_PUMP
-                || (budget.clips > 0 && budget.bytes >= MAX_LAZY_DECODE_BYTES_PER_PUMP)
-            {
-                break;
-            }
-            let path = track.catalog().path(clip_id);
-            match hydrate::decode_audio_clip(pack, assets, path) {
-                Ok(Some(clip)) => {
-                    let clip_bytes = size_of_val(clip.samples());
-                    budget.clips += 1;
-                    budget.bytes = budget.bytes.saturating_add(clip_bytes);
-                    if clip_bytes > self.media.limit_bytes() {
-                        self.failed_clips.insert(clip_id);
-                        self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
-                        if track.decode_failed(clip_id).is_err() {
-                            self.commit_errors = self.commit_errors.saturating_add(1);
-                        }
-                        continue;
+                let before = self.media.pcm_bytes();
+                match hydrate::audio_clip_bytes(pack, assets, track.catalog().path(clip)) {
+                    Ok(None) => continue,
+                    Ok(Some(bytes)) => {
+                        broken = self.library.admit(&mut self.media, clip, bytes).is_err();
                     }
-                    if self.media.available_bytes() < clip_bytes {
-                        evict_for(&mut self.media, &mut self.clip_lru, clip_bytes);
-                    }
-                    if self.media.insert(clip_id, clip).is_ok() {
-                        touch_lru(&mut self.clip_lru, clip_id);
-                    } else {
-                        self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
-                        if track.decode_failed(clip_id).is_err() {
-                            self.commit_errors = self.commit_errors.saturating_add(1);
-                        }
-                    }
+                    Err(_) => broken = true,
                 }
-                Ok(None) => {}
-                Err(_) => {
-                    self.failed_clips.insert(clip_id);
+                budget.clips += 1;
+                budget.bytes += self.media.pcm_bytes().saturating_sub(before);
+                if broken {
+                    self.library.fail(clip);
                     self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
-                    if track.decode_failed(clip_id).is_err() {
-                        self.commit_errors = self.commit_errors.saturating_add(1);
-                    }
                 }
+            }
+            if broken && track.decode_failed(clip).is_err() {
+                self.commit_errors = self.commit_errors.saturating_add(1);
             }
         }
     }
+}
+
+#[cfg(any(test, feature = "snapshot"))]
+fn started(track: &Soundtrack, consumed: usize) -> impl Iterator<Item = Sounded> {
+    let catalog = track.catalog();
+    track.commands()[..consumed].iter().filter_map(|command| {
+        let gemdota2_audio::Action::Start(start) = command.action else {
+            return None;
+        };
+        Some(Sounded {
+            at: command.header.at,
+            key: command.header.key,
+            start,
+            event: catalog.name(start.event).to_owned(),
+            clip: catalog.path(start.clip).to_owned(),
+        })
+    })
+}
+
+#[cfg(any(test, feature = "snapshot"))]
+fn turned_down(track: &Soundtrack) -> impl Iterator<Item = Unheard> {
+    use gemdota2_audio::Decision as D;
+    let catalog = track.catalog();
+    track.receipts().iter().filter_map(|receipt| {
+        let normal = matches!(
+            receipt.decision,
+            D::Start { .. } | D::Ended { .. } | D::Waiting(_) | D::Silent
+        );
+        (!normal).then(|| Unheard {
+            event: catalog.name(receipt.event).to_owned(),
+            why: receipt.decision.clone(),
+        })
+    })
 }
 
 #[derive(Default)]
 struct LazyDecodeBudget {
     clips: usize,
     bytes: usize,
-}
-
-fn touch_lru(lru: &mut VecDeque<ClipId>, id: ClipId) {
-    if let Some(pos) = lru.iter().position(|&c| c == id) {
-        lru.remove(pos);
-    }
-    lru.push_back(id);
-}
-
-fn evict_for(media: &mut Media, lru: &mut VecDeque<ClipId>, needed_bytes: usize) {
-    let mut attempts = lru.len();
-    while media.available_bytes() < needed_bytes && attempts > 0 {
-        attempts -= 1;
-        let Some(candidate) = lru.pop_front() else {
-            break;
-        };
-        if !media.evict(candidate) && media.get(candidate).is_some() {
-            // Still pinned by an active voice; keep at LRU tail so unpinned clips evict first.
-            lru.push_back(candidate);
-        }
-    }
 }
 
 #[must_use]

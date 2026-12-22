@@ -1,6 +1,8 @@
 //! Deterministic, target-independent frame capture specification, execution,
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
+mod sound;
+
 use crate::{
     Client, DashboardView, GpuScene, HostEvent, LocalRecording, MenuCapabilities, Modifiers,
     PageFormat, PresentError, Presenter,
@@ -25,6 +27,8 @@ use gemdota2_ui::{
     hud::{Edge, WorldBars},
 };
 use serde::{Deserialize, Serialize};
+use sound::Ear;
+pub use sound::SoundSnapshot;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -851,6 +855,8 @@ pub struct FrameCapture {
     pub world: WorldSnapshot,
     pub ui: UiSnapshot,
     pub gpu: GpuSnapshot,
+    #[serde(default)]
+    pub sound: SoundSnapshot,
     pub image: ImageMeta,
     #[serde(skip)]
     pub rgba8: Vec<u8>,
@@ -1105,12 +1111,18 @@ struct CaptureTarget<'a> {
     view: &'a wgpu::TextureView,
 }
 
+/// Where the timeline of a capture stands once it has played, and what that sounded like.
+struct Played {
+    at: Instant,
+    first_cut: Option<FrameHeader>,
+    sound: SoundSnapshot,
+}
+
 /// Pure-CPU prepared capture state (hydrated UI, sought timeline, synced first cut)
 /// ready for sequential GPU presentation on a `CaptureSession`.
 pub struct PreparedCaptureCpu {
     presenter: Presenter,
-    at: Instant,
-    first_cut: Option<FrameHeader>,
+    played: Played,
     spec: CaptureSpec,
 }
 
@@ -1121,13 +1133,27 @@ pub fn prepare_capture_cpu(
     base: Instant,
     spec: CaptureSpec,
 ) -> Result<PreparedCaptureCpu, PresentError> {
-    let at = prepare_capture_scene_cpu(&mut presenter, base, &spec)?;
-    let first_cut = presenter.prepare_cpu_frame(at)?;
+    let played = play_capture_cpu(&mut presenter, base, &spec)?;
     Ok(PreparedCaptureCpu {
         presenter,
+        played,
+        spec,
+    })
+}
+
+fn play_capture_cpu(
+    presenter: &mut Presenter,
+    base: Instant,
+    spec: &CaptureSpec,
+) -> Result<Played, PresentError> {
+    let mut ear = None;
+    let at = prepare_capture_scene_cpu(presenter, base, spec, &mut ear)?;
+    let first_cut = presenter.prepare_cpu_frame(at)?;
+    let sound = ear.map(Ear::finish).unwrap_or_default();
+    Ok(Played {
         at,
         first_cut,
-        spec,
+        sound,
     })
 }
 
@@ -1158,7 +1184,7 @@ pub async fn execute_prepared_capture_cached(
             prepared
                 .presenter
                 .set_shader_warm_progress_for_capture(*compiled, *total);
-            prepared.presenter.hydrate_pack(prepared.at);
+            prepared.presenter.hydrate_pack(prepared.played.at);
         }
         _ => {
             prepared.presenter.precompile_all_shaders();
@@ -1176,8 +1202,7 @@ pub async fn execute_prepared_capture_cached(
     };
     let result = execute_capture_from_prepared(
         &mut prepared.presenter,
-        prepared.at,
-        prepared.first_cut,
+        prepared.played,
         &target,
         &prepared.spec,
         backend,
@@ -1270,15 +1295,15 @@ async fn execute_capture_body(
             presenter.precompile_all_shaders();
         }
     }
-    let at = prepare_capture_scene_cpu(presenter, base, spec)?;
-    let first_cut = presenter.prepare_cpu_frame(at)?;
-    execute_capture_from_prepared(presenter, at, first_cut, target, spec, backend).await
+    let played = play_capture_cpu(presenter, base, spec)?;
+    execute_capture_from_prepared(presenter, played, target, spec, backend).await
 }
 
 fn prepare_capture_scene_cpu(
     presenter: &mut Presenter,
     base: Instant,
     spec: &CaptureSpec,
+    ear: &mut Option<Ear>,
 ) -> Result<Instant, PresentError> {
     let auth = presenter.match_snapshot(base).authority;
     let at = match &spec.scene {
@@ -1307,6 +1332,7 @@ fn prepare_capture_scene_cpu(
                     .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
                 let tick_span_ns = 1_000_000_000_u64.div_ceil(u64::from(rate_hz.max(1)));
                 let max_steps = spec.tick.saturating_sub(seek_tick).saturating_add(8);
+                let ear = ear.insert(Ear::attach(presenter)?);
                 for _ in 0..max_steps {
                     let cur = presenter
                         .match_snapshot(t)
@@ -1317,7 +1343,7 @@ fn prepare_capture_scene_cpu(
                         break;
                     }
                     t = advance_ns(t, tick_span_ns)?;
-                    presenter.step_headless(t)?;
+                    ear.step(presenter, t, tick_span_ns)?;
                 }
             }
             if spec.fraction_q16 > 0 {
@@ -1574,9 +1600,10 @@ fn prepare_capture_scene_cpu(
             presenter.launch_demo(t, dotaoss_proto::HeroId(*hero_id))?;
             presenter.hydrate_pack(t);
             let tick_span_ns = 33_333_334_u64;
+            let ear = ear.insert(Ear::attach(presenter)?);
             for _ in 0..*steps {
                 t = advance_ns(t, tick_span_ns)?;
-                presenter.step_headless(t)?;
+                ear.step(presenter, t, tick_span_ns)?;
             }
             t
         }
@@ -1695,12 +1722,16 @@ fn prepare_capture_scene_cpu(
 
 async fn execute_capture_from_prepared(
     presenter: &mut Presenter,
-    mut at: Instant,
-    first_cut: Option<FrameHeader>,
+    played: Played,
     target: &CaptureTarget<'_>,
     spec: &CaptureSpec,
     backend: &str,
 ) -> Result<FrameCapture, PresentError> {
+    let Played {
+        mut at,
+        first_cut,
+        sound,
+    } = played;
     let format = target.format;
     let viewport = target.viewport;
     let texture = target.texture;
@@ -1999,6 +2030,7 @@ async fn execute_capture_from_prepared(
         world,
         ui: ui_snapshot,
         gpu,
+        sound,
         image: ImageMeta {
             width: viewport[0],
             height: viewport[1],

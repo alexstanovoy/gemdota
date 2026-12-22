@@ -5,7 +5,7 @@
 //!    and single-hero ability_particles / observed projectiles in 1-hero Demo)
 use super::pack_cache::pump_client_needed;
 use dotaoss_proto::{HeroId, Role};
-use gemdota2_assets::{AssetState, Cache, Screen, SourcePanorama, SourceSound};
+use gemdota2_assets::{AssetState, BucketRole, Cache, Screen, SourcePanorama, SourceSound};
 use gemdota2_client::{Client, HostEvent, Modifiers, ScreenReadiness, TransitionState};
 use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, Input, Instant, Perspective, Phase, Tick,
@@ -350,12 +350,27 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         .mount_pack(at(0), Arc::clone(&pack))
         .expect("mount pack");
 
-    // Build set of SourceSound shard ordinals in the pack.
+    // Build set of SourceSound shard ordinals in the pack. The menu has music and button sounds
+    // of its own, in on-demand shards that hold nothing else.
     let sound_ordinals: BTreeSet<usize> = pack
         .keys::<SourceSound>()
         .filter_map(|k| pack.request(k, epoch))
         .map(|r| r.ordinal())
         .collect();
+    let of_the_menu = |ordinal: &usize| {
+        let bucket = &pack.buckets()[*ordinal];
+        let theme = ["audio_music", "audio_interface"];
+        bucket.role == BucketRole::Audio && theme.iter().any(|t| bucket.name.starts_with(t))
+    };
+    let combat_ordinals: BTreeSet<usize> = sound_ordinals
+        .iter()
+        .copied()
+        .filter(|ordinal| !of_the_menu(ordinal))
+        .collect();
+    let menu_waits_for_sound = pack
+        .plan_buckets(Screen::Menu)
+        .iter()
+        .any(|bucket| sound_ordinals.contains(&bucket.index()));
 
     // Collect every shard requested across all Menu boot waves.
     let mut menu_requested_ordinals = BTreeSet::new();
@@ -373,8 +388,8 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
         client.hydrate_pack(at(1_000_000));
     }
 
-    let menu_sound_shards = menu_requested_ordinals
-        .intersection(&sound_ordinals)
+    let menu_combat_shards = menu_requested_ordinals
+        .intersection(&combat_ordinals)
         .count();
 
     // Check unused scene worlds (ti2026_effigy_preview / spectate_background_default) closures were
@@ -451,10 +466,10 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
     let total_pack_ability_particles = match_desc.ability_particles.len();
     let demo_compiled_ability_particles = client.mount_stats().particle_defs;
     eprintln!(
-        "REQUEST_HYGIENE menu_shards={}/{} menu_sound_shards={} unused_scenes_ready={:?} dashboard_scenes_ready={} menu_fonts={}/{} demo_ability_fx={}/{} (sf_pack={}) selection_fx={}",
+        "REQUEST_HYGIENE menu_shards={}/{} menu_combat_sound_shards={} unused_scenes_ready={:?} dashboard_scenes_ready={} menu_fonts={}/{} demo_ability_fx={}/{} (sf_pack={}) selection_fx={}",
         menu_requested_ordinals.len(),
         pack.requests(epoch).len(),
-        menu_sound_shards,
+        menu_combat_shards,
         unused_scenes_ready,
         dashboard_scenes_ready,
         menu_loaded_fonts,
@@ -467,8 +482,9 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
 
     expect(
         (
-            !sound_ordinals.is_empty(),
-            menu_sound_shards,
+            !combat_ordinals.is_empty(),
+            menu_combat_shards,
+            menu_waits_for_sound,
             unused_scenes_ready.is_empty() && dashboard_scenes_ready,
             vgui_font_count > 0 && menu_loaded_fonts <= primary_font_count,
             total_pack_ability_particles > sf_pack_ability_particles,
@@ -477,8 +493,8 @@ fn request_hygiene_menu_zero_combat_sounds_active_scenes_only_and_demo_single_he
             client.selection_particle_def_count() >= 2,
         ),
         Expected::contract(
-            "Menu requests 0 SourceSound shards, excludes ti2026_effigy_preview/spectate_background_default, defers vgui/* fallback fonts, and 1-hero Demo compiles only that hero's ability particles + selection particles",
-            (true, 0usize, true, true, true, true, true),
+            "Menu requests 0 combat SourceSound shards and waits for none of its own, excludes ti2026_effigy_preview/spectate_background_default, defers vgui/* fallback fonts, and 1-hero Demo compiles only that hero's ability particles + selection particles",
+            (true, 0usize, false, true, true, true, true, true),
         ),
     );
 }

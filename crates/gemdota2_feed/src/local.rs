@@ -113,13 +113,16 @@ pub struct PreparedLocalMatch {
 }
 
 impl PreparedLocalMatch {
+    /// The seat the person at this client takes.
+    pub const SEAT: SlotId = SlotId(0);
+
     pub fn build(cfg: LocalConfig, at: Instant) -> Result<Self, MatchError> {
         let tick_rate = TickRate::DOTA;
         let step_period_ns = 1_000_000_000_u64 / u64::from(tick_rate.per_second());
         let (match_id, master_key, stream) = derive_local_seed(&cfg, at);
         let mut picks = Vec::with_capacity(1 + cfg.extra_picks.len());
         picks.push(Pick {
-            slot: SlotId(0),
+            slot: Self::SEAT,
             team: Team::Radiant,
             hero: cfg.hero,
         });
@@ -230,7 +233,7 @@ impl LocalSession {
             at,
             ServerMsg::Welcome {
                 player_id: PlayerId(1),
-                slot: Some(SlotId(0)),
+                slot: Some(PreparedLocalMatch::SEAT),
                 tick_rate: tick_rate.per_second(),
                 mode: TickMode::Realtime,
                 rejoin: SeatKey([0; 32]),

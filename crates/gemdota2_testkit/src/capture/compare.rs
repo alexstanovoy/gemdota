@@ -142,6 +142,18 @@ pub fn compare_captures(
     );
     check_eq(
         &mut structural_mismatches,
+        "sound.started",
+        &left.sound.started,
+        &right.sound.started,
+    );
+    check_eq(
+        &mut structural_mismatches,
+        "sound.pcm",
+        &(left.sound.frames, &left.sound.pcm_blake3),
+        &(right.sound.frames, &right.sound.pcm_blake3),
+    );
+    check_eq(
+        &mut structural_mismatches,
         "ui.quad_count",
         &left.ui.quad_count,
         &right.ui.quad_count,

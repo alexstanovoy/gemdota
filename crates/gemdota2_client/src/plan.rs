@@ -7,7 +7,7 @@ use crate::hydrate;
 use dotaoss_proto::{HeroId, MapId};
 use gemdota2_assets::{
     Asset, AssetKey, Assets, BootDescriptor, BucketId, Epoch as AssetEpoch, Link, MissingReason,
-    Pack, Request, Screen, SourceSound, TemplateId,
+    Pack, Request, Screen, TemplateId,
 };
 use gemdota2_engine::api::Phase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,7 @@ pub(crate) struct ShardPlanKey {
     pub compiled_audio_ready: bool,
     pub fallback_fonts_requested: bool,
     pub audio_needed_hash: u64,
+    pub audio_library_rev: u64,
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
     pub menu_idle_tier: u8,
@@ -169,6 +170,8 @@ pub(crate) struct PlanInputs<'a> {
     pub active_heroes: &'a BTreeSet<HeroId>,
     pub needed_templates: &'a BTreeSet<String>,
     pub audio_needed_clips: &'a [&'a str],
+    /// Voices and clips that may be heard soon.
+    pub audio_buckets: &'a BTreeSet<BucketId>,
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
     pub menu_idle_tier: u8,
@@ -322,12 +325,12 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     // Audio voice/event clips stream as Prefetch so a menu/selection voice line NEVER drags
     // an entire hero bucket (up to 96 MiB) into a blocking screen barrier.
     if !(inputs.preparing_match && !in_match) {
-        for path in inputs.audio_needed_clips {
-            if let Ok(link) =
-                Link::<SourceSound>::sound(path).or_else(|_| Link::<SourceSound>::sound_file(path))
-            {
-                push_link(pack, epoch, link, &mut prefetch_map);
-            }
+        for link in crate::audio::sound_links(inputs.audio_needed_clips) {
+            push_link(pack, epoch, link, &mut prefetch_map);
+        }
+        let sounds: Vec<BucketId> = inputs.audio_buckets.iter().copied().collect();
+        for request in pack.expand_bucket_requests(&sounds, epoch) {
+            prefetch_map.entry(request.ordinal()).or_insert(request);
         }
     }
 
@@ -407,10 +410,14 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     };
     let mut blocking: Vec<Request> = blocking_map.into_values().collect();
     blocking.sort_by_key(|r| (bucket_stage(r.ordinal()), r.ordinal()));
-    CachedShardPlan {
-        blocking,
-        prefetch: prefetch_map.into_values().collect(),
-    }
+    // Sounds are small and their first cue is near. The rest of the background can wait for them.
+    let mut prefetch: Vec<Request> = prefetch_map.into_values().collect();
+    let sound = |r: &Request| {
+        let bucket = pack.buckets().get(r.ordinal());
+        bucket.is_some_and(|b| b.role == gemdota2_assets::BucketRole::Audio)
+    };
+    prefetch.sort_by_key(|r| (!sound(r), r.ordinal()));
+    CachedShardPlan { blocking, prefetch }
 }
 
 fn push_key<T: Asset>(

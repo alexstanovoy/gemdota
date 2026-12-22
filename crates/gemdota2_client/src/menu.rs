@@ -1362,6 +1362,23 @@ impl MenuStage {
         self.selection.as_mut().map(|(s, _)| s.ui_mut())
     }
 
+    #[must_use]
+    pub fn selection(&self) -> Option<&SelectionScreen> {
+        self.selection.as_ref().map(|(s, _)| s)
+    }
+
+    /// What every mounted menu asks to sound, oldest document first.
+    pub fn drain_cues(&mut self) -> Vec<gemdota2_ui::Cue> {
+        let dashboard = self.dashboard.iter_mut().map(|(d, _)| &mut d.ui);
+        let selection = self.selection.iter_mut().map(|(s, _)| s.ui_mut());
+        let settings = self.settings.iter_mut().map(|(s, _)| &mut s.ui);
+        dashboard
+            .chain(selection)
+            .chain(settings)
+            .flat_map(Ui::drain_cues)
+            .collect()
+    }
+
     pub fn selection_mut(&mut self) -> Option<&mut SelectionScreen> {
         self.selection.as_mut().map(|(s, _)| s)
     }
