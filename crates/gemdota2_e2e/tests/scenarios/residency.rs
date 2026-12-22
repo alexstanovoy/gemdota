@@ -354,7 +354,7 @@ fn a_missile_in_flight_looks_the_same_on_a_new_device_after_the_first_is_lost() 
     let seek = Input::Transport(Control::Seek(Tick::new(flight)));
     presenter.input(at(1_000_000), seek).expect("seek");
     let now = at(200_000_000);
-    let [x, y] = recording.focus;
+    let [x, y] = recording.focus();
     let mut show_on_new_device = |label| {
         let gpu = pollster::block_on(gpu::request_headless(Some(label), true)).expect("a device");
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());

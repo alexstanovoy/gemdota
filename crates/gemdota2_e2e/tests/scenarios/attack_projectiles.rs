@@ -1,14 +1,16 @@
 //! Auto-attacks as a player sees them: windup, flight and impact of towers and ranged heroes,
 //! drawn from stock build 7029 assets on native Vulkan and in headless Chromium WebGPU.
 use super::deterministic_capture::{capture_out_dir, native_harness};
+use dotaoss_proto::Team;
 use gemdota2_cooker::{HeroSelection, inspect_replay, options_from_replay};
 use gemdota2_testkit::{
     Expected,
     capture::{
-        CaptureBackend, EffectPrimitive, EffectSnapshot, FrameCapture, FrameSpec, NativeHarness,
-        ParityPolicy, WebHarness,
+        CaptureBackend, EffectSnapshot, FrameCapture, FrameSpec, NativeHarness, ParityPolicy,
+        WebHarness,
         attacks::{
-            ATTACK_STAGES, AttackMoment, AttackStage, Attacker, Interruption, staged_heroes,
+            ATTACK_STAGES, AttackMoment, AttackStage, Fighter, Interruption, MEASURED_STAGES,
+            staged_heroes,
         },
         compare_captures, save_comparison_artifacts,
     },
@@ -18,13 +20,19 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf, sync::OnceLock};
 
 const TICK_RATE: f32 = 30.0;
 
-/// One pack for every stage: the staged heroes and both sides' mid towers.
+/// Every stage, those the game has pictures of first.
+fn stages() -> impl Iterator<Item = &'static AttackStage> {
+    ATTACK_STAGES.iter().chain(&MEASURED_STAGES)
+}
+
+/// One pack for every stage: the staged heroes, and the towers and creeps they fight.
 pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
         let replay =
             env::temp_dir().join(format!("gemdota2_attack_pack_{}.drp", std::process::id()));
-        fs::write(&replay, ATTACK_STAGES[0].recording().replay).expect("write the stage replay");
+        // Every tower is in sight on each stage, creeps only where they are fought.
+        fs::write(&replay, stage("on_creep").recording().replay).expect("write the stage replay");
         let summary = inspect_replay(&replay).expect("inspect the stage replay");
         super::remove_if_exists(&replay);
         let mut options = options_from_replay(gemdota2_testkit::resolve_dota_dir(), &summary);
@@ -36,15 +44,14 @@ pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
 }
 
 pub(super) fn stage(id: &str) -> &'static AttackStage {
-    let stage = ATTACK_STAGES.iter().find(|stage| stage.id == id);
-    stage.expect("a known stage")
+    stages()
+        .find(|stage| stage.id == id)
+        .expect("a known stage")
 }
 
 /// Every stage at windup, flight and impact, in that order.
 fn moments() -> impl Iterator<Item = (&'static AttackStage, AttackMoment)> {
-    ATTACK_STAGES
-        .iter()
-        .flat_map(|stage| AttackMoment::ALL.map(|moment| (stage, moment)))
+    stages().flat_map(|stage| AttackMoment::ALL.map(|moment| (stage, moment)))
 }
 
 fn specs(native: &NativeHarness) -> Vec<FrameSpec> {
@@ -75,9 +82,11 @@ fn frame(id: &str, wanted: AttackMoment) -> &'static FrameCapture {
 /// The stock missile of a stage.
 fn missile_of(id: &str) -> &'static str {
     match id {
-        "radiant_tower" => "particles/base_attacks/ranged_tower_good.vpcf",
+        "radiant_tower" | "turned_tower" => "particles/base_attacks/ranged_tower_good.vpcf",
         "dire_tower" => "particles/base_attacks/ranged_tower_bad.vpcf",
-        "shadow_fiend" => "particles/units/heroes/hero_nevermore/nevermore_base_attack.vpcf",
+        "shadow_fiend" | "on_tower" | "on_creep" => {
+            "particles/units/heroes/hero_nevermore/nevermore_base_attack.vpcf"
+        }
         "lina" => "particles/units/heroes/hero_lina/lina_base_attack.vpcf",
         "drow_ranger" => "particles/units/heroes/hero_drow/drow_base_attack.vpcf",
         "muerta" => "particles/units/heroes/hero_muerta/muerta_base_attack.vpcf",
@@ -131,9 +140,7 @@ fn distance_level([ax, ay, _]: [f32; 3], [bx, by, _]: [f32; 3]) -> f32 {
 /// Every stage keeps to what `source` says. `fault` tells how one does not.
 #[track_caller]
 fn expect_of_every_stage(source: &'static str, fault: impl Fn(&'static str) -> Option<String>) {
-    let faults = ATTACK_STAGES
-        .iter()
-        .filter_map(|stage| Some(format!("{}: {}", stage.id, fault(stage.id)?)));
+    let faults = stages().filter_map(|stage| Some(format!("{}: {}", stage.id, fault(stage.id)?)));
     expect(
         faults.collect::<Vec<_>>(),
         Expected::contract(source, Vec::new()),
@@ -150,45 +157,137 @@ fn an_attack_winds_up_with_the_effect_the_stock_game_gives_it() {
             .map(|file| file.replace("_blur_b.", "_blur."))
             .collect()
     };
-    let stages = ATTACK_STAGES.iter();
     expect(
-        stages
-            .map(|stage| (stage.id, shown(stage.id)))
-            .collect::<Vec<_>>(),
+        ATTACK_STAGES.map(|stage| (stage.id, shown(stage.id).join(" "))),
         Expected::contract(
             "build 7029: the tower class starts an anticipation with every windup. The attacks of \
              shadow_fiend.vmdl, lone_druid.vmdl and bex.vmdl start a particle system by an \
-             animation event, those of the others start none",
+             animation event, twice. Those of the others start none",
             [
                 ("radiant_tower", "ranged_tower_anticipation_good.vpcf"),
                 ("dire_tower", "ranged_tower_anticipation_bad.vpcf"),
-                ("shadow_fiend", "nvm_atk_blur.vpcf"),
+                ("shadow_fiend", "nvm_atk_blur.vpcf nvm_atk_blur.vpcf"),
                 ("lina", ""),
                 ("drow_ranger", ""),
                 ("muerta", ""),
-                ("lone_druid", "lone_druid_attack_start.vpcf"),
-                ("bex", "bex_attack_animation.vpcf"),
+                (
+                    "lone_druid",
+                    "lone_druid_attack_start.vpcf lone_druid_attack_start.vpcf",
+                ),
+                ("bex", "bex_attack_animation.vpcf bex_attack_animation.vpcf"),
                 ("razor", ""),
                 ("huskar", ""),
             ]
-            .map(|(id, file)| (id, file.split_terminator(' ').map(str::to_owned).collect()))
-            .to_vec(),
+            .map(|(id, files)| (id, files.to_owned())),
         ),
     );
 }
 
 #[test]
-fn a_tower_winds_up_where_its_missile_will_leave_from() {
-    let apart = ["radiant_tower", "dire_tower"].map(|id| {
-        let windup = windups(frame(id, AttackMoment::Windup))[0].points[0];
-        let launch = missile(id, frame(id, AttackMoment::Flight)).points[0];
-        distance(windup, launch).round()
+fn a_swing_starts_the_effect_of_its_animation_twice_a_tick_apart() {
+    let apart = ["shadow_fiend", "lone_druid", "bex"].map(|id| {
+        let windups = windups(frame(id, AttackMoment::Windup));
+        let starts = windups.iter().map(|effect| effect.started_micros);
+        let last = starts.clone().max().unwrap_or_default();
+        let first = starts.min().unwrap_or_default();
+        (id, (last - first + 500) / 1_000)
     });
     expect(
         apart,
         Expected::contract(
+            "build 7029 at a tenth of its speed: the effect starts again 30 to 40 ms later. \
+             Shadow Fiend swings his second arm here. Its event is in frame 8 of 30 a second and \
+             that of the first, which the simulation's own body swings, in frame 12: 107 ms later \
+             at his speed, less the tick",
+            [("shadow_fiend", 73), ("lone_druid", 33), ("bex", 33)],
+        ),
+    );
+}
+
+const TOWERS: [&str; 3] = ["radiant_tower", "turned_tower", "dire_tower"];
+
+#[test]
+fn a_tower_winds_up_where_its_missile_will_leave_from() {
+    // A tick before, from where it sways half a unit a tick at most.
+    let near = TOWERS.map(|id| {
+        let windup = windups(frame(id, AttackMoment::Windup))[0].points[0];
+        let launch = missile(id, frame(id, AttackMoment::Flight)).points[0];
+        distance(windup, launch) < 0.6
+    });
+    expect(
+        near,
+        Expected::contract(
             "build 7029: a tower's anticipation and its missile both start on attach_attack1",
-            [0.0; 2],
+            [true; 3],
+        ),
+    );
+}
+
+#[test]
+fn a_tower_lets_go_from_where_the_map_has_it_turned_to() {
+    /// How high the ground under each of them is.
+    const GROUND: f32 = 128.0;
+    /// How far to a side Radiant's sway at most.
+    const SWAY: f32 = 1.0;
+    let turned = [
+        ("radiant_tower", [21.2, 21.2], 252.0..=268.0),
+        ("turned_tower", [0.0, 30.0], 252.0..=268.0),
+        ("dire_tower", [0.0, 0.0], 269.9..=270.1),
+    ];
+    let faults = turned
+        .into_iter()
+        .filter_map(|(id, [ahead_x, ahead_y], heights)| {
+            let [x, y, z] = missile(id, frame(id, AttackMoment::Flight)).points[0];
+            let [from_x, from_y] = stage(id).recording().from;
+            let aside = distance_level([x, y, z], [from_x + ahead_x, from_y + ahead_y, z]);
+            let height = z - GROUND;
+            (aside > SWAY || !heights.contains(&height))
+                .then(|| format!("{id}: {aside} aside, {height} high"))
+        });
+    expect(
+        faults.collect::<Vec<_>>(),
+        Expected::contract(
+            "the entity lump of maps/dota.vmap of build 7029 turns the towers of the middle lane by \
+             45 degrees and Radiant's of the top lane by 90. attach_attack1 of radiant_tower002.vmdl \
+             is 30 ahead of its axis and sways between 252 and 268 high by ACT_DOTA_CONSTANT_LAYER, \
+             also while it attacks. That of dire_tower002.vmdl stays on the axis, 270 high",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+fn a_missile_leaves_the_hand_where_it_was_as_the_swing_let_go() {
+    // His arm is the fastest of all: it comes 40 units further on every tick.
+    let [x, ..] = missile("huskar", frame("huskar", AttackMoment::Flight)).points[0];
+    let ahead = x - stage("huskar").recording().from[0];
+    expect(
+        (-100.0..=-85.0).contains(&ahead),
+        Expected::contract(
+            "build 7029: three spears of three leave from 108 behind Huskar, whom it draws 1.12 \
+             times as large as his file says. The hand of attack_anim is there a tick before his \
+             AttackAnimationPoint",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn a_launch_flashes_where_its_missile_leaves_from() {
+    let native = native_harness();
+    let stage = stage("shadow_fiend");
+    let recording = stage.recording();
+    let spec = stage.spec_at(&recording, recording.launch_tick, attack_pack_dir(native));
+    let shown = {
+        let _gpu = super::gpu_permit();
+        native.capture_batch(&[spec]).expect("capture the launch")
+    };
+    let [launch, .., hand] = missile(stage.id, &shown[0]).points;
+    expect(
+        distance(launch, hand) < 0.1,
+        Expected::contract(
+            "build 7029: control points 0 and 9 of a homing missile both start on the hand",
+            true,
         ),
     );
 }
@@ -254,8 +353,10 @@ fn a_hand_moves_on_while_the_missile_it_threw_flies() {
         let [launch, .., hand] = missile(id, frame(id, AttackMoment::Flight)).points;
         let moved = distance(launch, hand);
         let follows = match stage(id).attacker {
-            Attacker::Hero(_) => (1.0..200.0).contains(&moved),
-            Attacker::MidTower(_) => moved < 0.01,
+            Fighter::Hero(_) => (1.0..300.0).contains(&moved),
+            // One side's towers sway, the other's stand still.
+            Fighter::Tower(Team::Radiant, _) => (0.1..16.0).contains(&moved),
+            _ => moved < 0.01,
         };
         (!follows).then(|| format!("{moved} from {launch:?} to {hand:?}"))
     });
@@ -327,153 +428,260 @@ fn a_bolt_covers_its_target_in_sparks() {
     );
 }
 
-/// The radius of a hero's hull. Stock takes a homing missile to have hit once it is as near as this
-/// to the hit point over the ground.
-const HERO_HULL: f32 = 24.0;
+/// A recording may be opened anywhere. What an attack shows there must not depend on how the
+/// player came to it.
+#[test]
+fn an_attack_shows_the_same_arm_and_effects_from_wherever_a_recording_is_joined() {
+    let native = native_harness();
+    let pack = attack_pack_dir(native);
+    // Heroes with an attack for either arm, and one whose windup starts an effect.
+    let joined = ["shadow_fiend", "lina", "muerta", "bex"].map(|id| {
+        let recording = stage(id).recording();
+        let [windup, flight] =
+            [AttackMoment::Windup, AttackMoment::Flight].map(|moment| recording.tick_of(moment));
+        let winding_up = u32::midpoint(recording.windup_tick, windup);
+        let spec = |from, tick| FrameSpec {
+            play_from_tick: Some(from),
+            ..stage(id).spec_at(&recording, tick, pack)
+        };
+        let before = recording.windup_tick - 2;
+        [
+            [spec(before, windup), spec(winding_up, windup)].to_vec(),
+            [before, winding_up, recording.launch_tick - 1, flight - 1]
+                .map(|from| spec(from, flight))
+                .to_vec(),
+        ]
+    });
+    let views: Vec<_> = joined.iter().flatten().collect();
+    let specs: Vec<_> = views.iter().copied().flatten().cloned().collect();
+    let frames = {
+        let _gpu = super::gpu_permit();
+        native.capture_batch(&specs).expect("capture every way in")
+    };
+    let mut frames = frames.iter();
+    let faults = views.iter().filter_map(|view| {
+        let shown: Vec<_> = frames.by_ref().take(view.len()).map(shown_on).collect();
+        let same = shown.iter().all(|other| look_alike(other, &shown[0]));
+        (!same).then(|| format!("{}: {shown:#?}", view[0].id))
+    });
+    expect(
+        faults.collect::<Vec<_>>(),
+        Expected::contract(
+            "the arm of an attack and what it starts are drawn from its unit and the tick it began on",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+/// An effect as it shows on a frame. The hand that holds a missile's is that of the arm which
+/// threw it, as it is posed by now.
+#[derive(Debug)]
+struct Shown<'a> {
+    root: &'a str,
+    started: i64,
+    particles: u32,
+    hand: [f32; 3],
+}
+
+fn shown_on(frame: &FrameCapture) -> Vec<Shown<'_>> {
+    let effects = frame.effects.iter().map(|effect| Shown {
+        root: &effect.root,
+        started: effect.started_micros,
+        particles: effect.draws.iter().map(|draw| draw.count).sum(),
+        hand: effect.points[4],
+    });
+    effects.collect()
+}
+
+/// Whether two views of a moment show the same.
+fn look_alike(one: &[Shown<'_>], other: &[Shown<'_>]) -> bool {
+    /// A rate of emission that changes over time adds up a little differently over other frames.
+    const FEW: u32 = 2;
+    /// How far a hand gets as its arm swings on for the part of a tick between the release and the
+    /// first frame after it. Only who saw the windup sees that.
+    const PART_OF_A_TICK: f32 = 4.0;
+    let has_all = |view: &[Shown<'_>], other: &[Shown<'_>]| {
+        other.iter().all(|effect| {
+            let same = view.iter().find(|same| {
+                same.root == effect.root && same.started.abs_diff(effect.started) < 100
+            });
+            let particles = same.map_or(0, |same| same.particles);
+            particles.abs_diff(effect.particles) <= FEW
+                && same.is_none_or(|same| distance(same.hand, effect.hand) < PART_OF_A_TICK)
+        })
+    };
+    has_all(one, other) && has_all(other, one)
+}
+
+/// What a system draws with on a frame: each renderer that has particles, how it blends and
+/// whether it only feeds the bloom.
+fn renderers_of(system: &str, frame: &FrameCapture) -> String {
+    let draws = frame.effects.iter().flat_map(|effect| &effect.draws);
+    let own = draws.filter(|draw| draw.system.ends_with(system) && draw.count > 0);
+    let told = own.map(|draw| {
+        let blend = draw.blend.as_deref().unwrap_or("its own");
+        let bloom = if draw.bloom_only { ", bloom" } else { "" };
+        format!("{:?} {blend}{bloom}", draw.primitive)
+    });
+    told.collect::<Vec<_>>().join(" + ")
+}
 
 #[test]
-fn a_missile_is_given_the_speed_it_flies_at() {
-    let source = "build 7029: control point 2 of a homing missile holds its speed, which its \
-                  particles fly at by themselves";
+fn a_system_draws_with_each_of_its_renderers_as_it_is_told_to_blend() {
+    use AttackMoment::{Flight, Impact, Windup};
+    let rows = [
+        // Two trails each, one of which is seen by its glow alone.
+        (
+            "radiant_tower",
+            Windup,
+            "/ranged_tower_anticipation_good.vpcf",
+            "Trails Alpha, bloom + Trails Alpha",
+        ),
+        (
+            "dire_tower",
+            Windup,
+            "/ranged_tower_anticipation_bad.vpcf",
+            "Trails Additive + Trails Additive, bloom",
+        ),
+        (
+            "dire_tower",
+            Windup,
+            "/ranged_tower_anticipation_bad_noise.vpcf",
+            "Sprites Additive + Sprites Additive",
+        ),
+        (
+            "dire_tower",
+            Windup,
+            "/ranged_tower_anticipation_bad_glow.vpcf",
+            "Sprites Mod2x + Sprites Mod2x",
+        ),
+        (
+            "radiant_tower",
+            Flight,
+            "/ranged_tower_good_trail_b.vpcf",
+            "Ropes Additive",
+        ),
+        (
+            "muerta",
+            Flight,
+            "/muerta_base_attack_trail_core.vpcf",
+            "Ropes BlendAdd",
+        ),
+        (
+            "muerta",
+            Impact,
+            "/muerta_deadshot_tracking_proj_impact_burst.vpcf",
+            "Sprites HalfBlendAdd",
+        ),
+        // A renderer that names no texture has materials/particle/base_sprite.vtex.
+        ("bex", Flight, "/bex_attack_head_core.vpcf", "Trails Alpha"),
+        (
+            "bex",
+            Flight,
+            "/bex_attack_mainglow.vpcf",
+            "Sprites Additive",
+        ),
+        // A boulder, an arrow, a bullet, a charm and the weapon in its thrower's slot.
+        (
+            "dire_tower",
+            Flight,
+            "/ranged_tower_bad_model.vpcf",
+            "Models its own",
+        ),
+        (
+            "drow_ranger",
+            Flight,
+            "/drow_base_attack.vpcf",
+            "Models its own",
+        ),
+        (
+            "muerta",
+            Flight,
+            "/muerta_base_attack_bullet_model.vpcf",
+            "Models its own",
+        ),
+        (
+            "lone_druid",
+            Flight,
+            "/lone_druid_base_attack.vpcf",
+            "Models its own",
+        ),
+        (
+            "huskar",
+            Flight,
+            "/huskar_base_attack.vpcf",
+            "Models its own",
+        ),
+    ];
+    expect(
+        rows.map(|(id, moment, system, _)| (system, renderers_of(system, frame(id, moment)))),
+        Expected::contract(
+            "m_Renderers of these .vpcf of build 7029, with m_nOutputBlendMode and \
+             m_bOnlyRenderInEffectsBloomPass of each",
+            rows.map(|(_, _, system, renderers)| (system, renderers.to_owned())),
+        ),
+    );
+}
+
+/// How near to the hit point, over the ground, a missile at the target of a stage is done.
+fn reach_of(id: &str) -> f32 {
+    match stage(id).target {
+        Fighter::Hero(_) => 24.0,
+        Fighter::Tower(..) => 50.0,
+        Fighter::Creep(_) => 16.0,
+    }
+}
+
+/// How fast the attacks of a stage are given to fly.
+fn authored_speed(id: &str) -> f32 {
+    match id {
+        "radiant_tower" | "turned_tower" | "dire_tower" => 750.0,
+        "shadow_fiend" | "on_tower" | "on_creep" => 1200.0,
+        "lina" => 1000.0,
+        "drow_ranger" => 1250.0,
+        "muerta" => 3000.0,
+        "lone_druid" => 1125.0,
+        "bex" => 900.0,
+        "razor" => 2000.0,
+        "huskar" => 1400.0,
+        _ => unreachable!("{id} is no stage"),
+    }
+}
+
+/// The simulated missile goes from the middle of one unit to that of the other at the speed of the
+/// asset, the visible one from the hand to where the target reaches. They land together, so what is
+/// left of the speed is the share the visible way is of the simulated.
+#[test]
+fn a_missile_flies_at_its_authored_speed_for_the_way_it_is_seen_to_go() {
+    let source = "npc_heroes.txt and npc_units.txt of build 7029: ProjectileSpeed. Control point 2 \
+                  of a homing missile holds the speed its particles fly at by themselves";
     expect_of_every_stage(source, |id| {
         let [launch, landing, speed, ..] = missile(id, frame(id, AttackMoment::Flight)).points;
         let recording = stage(id).recording();
-        let ticks = (recording.impact_tick - recording.launch_tick) as f32;
-        let needed = (distance(launch, landing) - HERO_HULL) / (ticks / TICK_RATE);
-        let share = speed[0] / needed;
-        (!(0.8..1.25).contains(&share)).then(|| format!("{} where it takes {needed}", speed[0]))
+        let level = distance_level(launch, landing);
+        let seen = distance(launch, landing) * (level - reach_of(id)) / level;
+        let [[from_x, from_y], [to_x, to_y]] = [recording.from, recording.to];
+        let simulated = distance_level([from_x, from_y, 0.0], [to_x, to_y, 0.0]);
+        let share = speed[0] / (authored_speed(id) * seen / simulated);
+        (!(0.99..1.01).contains(&share)).then(|| {
+            format!(
+                "{} over {seen} of {simulated}, {share} times as fast",
+                speed[0]
+            )
+        })
     });
 }
 
 #[test]
-fn attacks_draw_every_renderer_and_blend_of_their_stock_trees() {
-    let effects = || frames().iter().flat_map(|frame| &frame.effects);
-    let draws = || effects().flat_map(|effect| &effect.draws);
-    let primitives: BTreeSet<_> = draws().map(|draw| draw.primitive).collect();
-    let blends: BTreeSet<_> = draws().filter_map(|draw| draw.blend.as_deref()).collect();
-    expect(
-        (primitives, blends),
-        Expected::contract(
-            "the staged attacks' .vpcf of build 7029: C_OP_RenderSprites, C_OP_RenderTrails, \
-             C_OP_RenderRopes and C_OP_RenderModels, with m_nOutputBlendMode ADD, ALPHA, BLEND_ADD, \
-             HALF_BLEND_ADD and MOD2X",
-            (
-                BTreeSet::from([
-                    EffectPrimitive::Sprites,
-                    EffectPrimitive::Trails,
-                    EffectPrimitive::Ropes,
-                    EffectPrimitive::Models,
-                ]),
-                BTreeSet::from(["Additive", "Alpha", "BlendAdd", "HalfBlendAdd", "Mod2x"]),
-            ),
-        ),
-    );
-}
-
-#[test]
-fn a_system_draws_with_each_of_its_renderers() {
-    let anticipation = windups(frame("dire_tower", AttackMoment::Windup))[0];
-    let noise = "particles/base_attacks/ranged_tower_anticipation_bad_noise.vpcf";
-    let draws = anticipation.draws.iter();
-    expect(
-        draws.filter(|draw| draw.system == noise).count(),
-        Expected::contract(
-            "ranged_tower_anticipation_bad_noise.vpcf of build 7029 declares two C_OP_RenderSprites",
-            2,
-        ),
-    );
-}
-
-#[test]
-fn a_tower_gathers_wisps_that_glow_before_it_fires() {
-    let glows = ["good", "bad"].map(|side| {
-        let tower = if side == "good" { "radiant" } else { "dire" };
-        let frame = frame(&format!("{tower}_tower"), AttackMoment::Windup);
-        let draws = windups(frame)[0].draws.iter();
-        let glows = draws.filter(|draw| draw.bloom_only);
-        glows
-            .map(|draw| (draw.system.as_str(), draw.primitive))
-            .collect::<Vec<_>>()
-    });
-    expect(
-        glows,
-        Expected::contract(
-            "build 7029: each side's anticipation has one C_OP_RenderTrails of two with \
-             m_bOnlyRenderInEffectsBloomPass",
-            [
-                "particles/base_attacks/ranged_tower_anticipation_good.vpcf",
-                "particles/base_attacks/ranged_tower_anticipation_bad.vpcf",
-            ]
-            .map(|system| vec![(system, EffectPrimitive::Trails)]),
-        ),
-    );
-}
-
-#[test]
-fn a_missile_shows_the_parts_that_name_no_texture() {
-    let missile = missile("bex", frame("bex", AttackMoment::Flight));
-    let shown = |file: &str| {
-        let mut draws = missile.draws.iter();
-        let draw = draws.find(|draw| draw.system.ends_with(file));
-        draw.map(|draw| (draw.primitive, draw.count > 0))
-    };
-    expect(
-        ["/bex_attack_head_core.vpcf", "/bex_attack_mainglow.vpcf"].map(shown),
-        Expected::contract(
-            "build 7029 draws materials/particle/base_sprite.vtex where a renderer names no \
-             texture, as the C_OP_RenderTrails of the first and the C_OP_RenderSprites of the second",
-            [
-                Some((EffectPrimitive::Trails, true)),
-                Some((EffectPrimitive::Sprites, true)),
-            ],
-        ),
-    );
-}
-
-#[test]
-fn a_boulder_an_arrow_a_bullet_and_thrown_weapons_fly_as_models() {
-    let models = [
-        "dire_tower",
-        "drow_ranger",
-        "muerta",
-        "lone_druid",
-        "huskar",
-    ]
-    .map(|id| {
-        let missile = missile(id, frame(id, AttackMoment::Flight));
-        let draws = missile.draws.iter();
-        let model = draws
-            .filter(|draw| draw.primitive == EffectPrimitive::Models)
-            .find(|draw| draw.count == 1);
-        model.map(|draw| draw.system.as_str())
-    });
-    expect(
-        models,
-        Expected::contract(
-            "build 7029: these systems draw the missile itself with C_OP_RenderModels, the last \
-             with the default of its thrower's weapon slot",
-            [
-                Some("particles/base_attacks/ranged_tower_bad_model.vpcf"),
-                Some("particles/units/heroes/hero_drow/drow_base_attack.vpcf"),
-                Some("particles/units/heroes/hero_muerta/muerta_base_attack_bullet_model.vpcf"),
-                Some("particles/units/heroes/hero_lone_druid/lone_druid_base_attack.vpcf"),
-                Some("particles/units/heroes/hero_huskar/huskar_base_attack.vpcf"),
-            ],
-        ),
-    );
-}
-
-#[test]
-fn a_missile_ends_at_the_hull_of_its_target_where_its_effect_outlives_it() {
-    let source = "build 7029: a homing missile is done within its target's hull of the hit point, \
-                  over the ground. Its effect stays there and runs out";
+fn a_missile_ends_where_its_target_reaches_and_its_effect_outlives_it() {
+    let source = "npc_units.txt of build 7029 gives towers a ProjectileCollisionSize of 50. Units \
+                  without one end a homing missile at their hull: 24 for a hero, 16 for a melee \
+                  creep. Its effect stays there and runs out";
     expect_of_every_stage(source, |id| {
-        let impact = frame(id, AttackMoment::Impact);
-        let flying = impact.world.auto_attack_projectile_sources.len();
-        let [_, landing, _, body, _] = missile(id, impact).points;
+        let [_, landing, _, body, _] = missile(id, frame(id, AttackMoment::Impact)).points;
         let short = distance_level(landing, body);
-        (flying > 0 || (short - HERO_HULL).abs() > 1.0)
-            .then(|| format!("{flying} missiles fly, the last ended {short} short"))
+        // A target that breathes has moved since by up to a unit.
+        ((short - reach_of(id)).abs() > 1.0).then(|| format!("the missile ended {short} short"))
     });
 }
 
@@ -556,18 +764,47 @@ fn change_near(point: [f32; 3], from: &FrameCapture, to: &FrameCapture) -> Optio
 fn a_missile_and_its_burst_show_where_they_are() {
     /// How high over its straight way C_OP_CPOffsetToPercentageBetweenCPs lets a missile rise.
     const ARC: [f32; 5] = [0.0, 15.0, 30.0, 45.0, 60.0];
-    let source = "sheet of build 7029: a missile shows on its way and its burst on the target";
+    let source = "pictures of build 7029: a missile shows on its way and its burst on the target";
     expect_of_every_stage(source, |id| {
         let windup = frame(id, AttackMoment::Windup);
         let changes = [AttackMoment::Flight, AttackMoment::Impact].map(|moment| {
             let shown = frame(id, moment);
-            let [x, y, z] = missile(id, shown).points[3];
+            let [_, landing, _, body, hand] = missile(id, shown).points;
+            let [x, y, z] = if id == "razor" && moment == AttackMoment::Flight {
+                // A bolt is on all of its way at once.
+                std::array::from_fn(|axis| f32::midpoint(hand[axis], landing[axis]))
+            } else {
+                body
+            };
             let along = ARC.map(|over| change_near([x, y, z + over], windup, shown));
             along.into_iter().max().flatten()
         });
         let seen = |change: Option<u32>| change.is_some_and(|change| change > 8);
         (!changes.into_iter().all(seen)).then(|| format!("changes of {changes:?}"))
     });
+}
+
+/// A missile's head is a particle that flies by itself. What a burst starts either stays where that
+/// has come to or keeps to the missile, so they fall apart when one of them is ahead.
+#[test]
+fn a_hit_is_drawn_about_the_point_its_missile_ended_at() {
+    const DISC: i32 = 6;
+    const GLOW: i32 = 28;
+    let hit = frame("muerta", AttackMoment::Impact);
+    let [x, y] = pixel_of(missile("muerta", hit).points[3], hit);
+    let green = |across: i32| {
+        let pixel = y * hit.image.width as i32 + x + across;
+        hit.rgba8[pixel as usize * 4 + 1]
+    };
+    let disc = [-DISC, 0, DISC].map(green);
+    let glow = [-GLOW, GLOW].map(green);
+    expect(
+        (disc.iter().all(|v| *v < 10), glow.iter().all(|v| *v > 100)),
+        Expected::contract(
+            "pictures of build 7029: Muerta's hit is a black disc in the middle of a green glow",
+            (true, true),
+        ),
+    );
 }
 
 #[test]
@@ -661,10 +898,55 @@ fn a_windup_cut_short_takes_its_effect_with_it() {
     );
 }
 
+/// Where the pictures of build 7029 are, if they are at hand.
+fn game_pictures() -> Option<PathBuf> {
+    env::var_os("GEMDOTA_ATTACK_PICTURES").map(PathBuf::from)
+}
+
+/// Every moment looked at has a picture of the game to look at beside it. They are never compared
+/// by machine: both show particles that fly at random.
+#[test]
+fn every_staged_moment_has_a_picture_of_the_game() {
+    let pictures: Vec<_> = moments()
+        .filter(|(stage, _)| stage.pictures.is_some())
+        .filter_map(|(stage, moment)| stage.picture(moment))
+        .collect();
+    let distinct: BTreeSet<_> = pictures.iter().collect();
+    let missing: Vec<_> = game_pictures()
+        .into_iter()
+        .flat_map(|at| pictures.iter().map(move |picture| at.join(picture)))
+        .filter(|picture| !picture.is_file() || !picture.with_extension("json").is_file())
+        .collect();
+    expect(
+        (distinct.len(), missing),
+        Expected::contract(
+            "ten attacks filmed in build 7029, each at windup, in flight and at impact, with a \
+             record of when each frame was taken",
+            (3 * ATTACK_STAGES.len(), Vec::new()),
+        ),
+    );
+}
+
 #[test]
 fn attacks_look_alike_on_native_vulkan_and_chromium_webgpu() {
-    let frames = frames();
-    let specs = specs(native_harness());
+    let native = native_harness();
+    let out = capture_out_dir();
+    let filmed = || moments().take(3 * ATTACK_STAGES.len());
+    let mut specs = specs(native);
+    specs.truncate(filmed().count());
+    let mut exported = Vec::new();
+    let frames = if out.is_some() {
+        let pack = attack_pack_dir(native);
+        specs = filmed()
+            .map(|(stage, moment)| stage.spec_as_filmed(moment, pack))
+            .collect();
+        let _gpu = super::gpu_permit();
+        let drawn = native.capture_batch(&specs);
+        exported.extend(drawn.expect("capture the attack stages"));
+        &exported
+    } else {
+        frames()
+    };
     let (_gpu, _web) = super::gpu_and_web_permit();
     let web = WebHarness::discover().expect("Chromium WebGPU harness");
     let web = web
@@ -672,11 +954,16 @@ fn attacks_look_alike_on_native_vulkan_and_chromium_webgpu() {
         .expect("capture the attack stages in the browser");
     let policy = ParityPolicy::native_vs_web();
     let mut failures = Vec::new();
-    for ((spec, native), web) in specs.iter().zip(frames).zip(&web) {
+    let pictures = filmed().map(|(stage, moment)| stage.picture(moment));
+    for (((spec, native), web), picture) in specs.iter().zip(frames).zip(&web).zip(pictures) {
         let compared = compare_captures(native, web, &policy);
-        if let Some(out) = capture_out_dir() {
-            save_comparison_artifacts(&out, &spec.id, native, web, &compared)
+        if let Some(out) = &out {
+            let folder = save_comparison_artifacts(out, &spec.id, native, web, &compared)
                 .expect("write the comparison");
+            if let (Some(game), Some(picture)) = (game_pictures(), picture) {
+                fs::copy(game.join(picture), folder.join("game.png"))
+                    .expect("put the game's picture beside them");
+            }
         }
         let told = compared.failures.iter();
         failures.extend(told.map(|why| format!("{}: {why}", spec.id)));

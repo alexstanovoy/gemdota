@@ -1,23 +1,13 @@
 //! Thin dev-only CLI runner for deterministic frame capture & Native-vs-Web parity.
 use gemdota2_testkit::capture::{
     CameraTarget, CaptureBackend, CaptureBatching, CaptureError, CapturePerspective, FrameSpec,
-    NativeHarness, ParityPolicy, PointerStep, WebHarness, assert_repeat_deterministic,
-    attacks::ATTACK_STAGES, cases, compare_captures, save_capture_pair, save_comparison_artifacts,
+    NativeHarness, ParityPolicy, PointerStep, WebHarness, assert_repeat_deterministic, cases,
+    compare_captures, save_capture_pair, save_comparison_artifacts,
 };
-use std::{
-    env,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
-
-enum Subject {
-    Replay(PathBuf),
-    /// A staged attack, or all of them, a picture a tick.
-    Attack(String),
-}
+use std::{env, path::PathBuf, process::ExitCode};
 
 struct Cli {
-    subject: Subject,
+    replay: PathBuf,
     pack: PathBuf,
     out: PathBuf,
     case: Option<String>,
@@ -34,7 +24,7 @@ struct Cli {
 }
 
 fn usage() -> &'static str {
-    "usage: gemdota2_capture (--replay FILE.drp | --attack ID|all) --pack DIR --out DIR \
+    "usage: gemdota2_capture --replay FILE.drp --pack DIR --out DIR \
      [--case ID|all | --tick N [--fraction N] [--perspective spectator|radiant|dire] \
      [--viewport WxH] [--focus-seat N | --focus-point X,Y] [--zoom N] [--cursor X,Y]] \
      [--web] [--web-pkg DIR] [--repeat]"
@@ -43,7 +33,6 @@ fn usage() -> &'static str {
 fn parse_args() -> Result<Cli, String> {
     let mut args = env::args().skip(1);
     let mut replay = None;
-    let mut attack = None;
     let mut pack = None;
     let mut out = None;
     let mut case = None;
@@ -65,7 +54,6 @@ fn parse_args() -> Result<Cli, String> {
         };
         match arg.as_str() {
             "--replay" => replay = Some(PathBuf::from(next("--replay")?)),
-            "--attack" => attack = Some(next("--attack")?),
             "--pack" => pack = Some(PathBuf::from(next("--pack")?)),
             "--out" => out = Some(PathBuf::from(next("--out")?)),
             "--case" => case = Some(next("--case")?),
@@ -124,13 +112,8 @@ fn parse_args() -> Result<Cli, String> {
         }
     }
 
-    let subject = match (replay, attack) {
-        (Some(replay), None) => Subject::Replay(replay),
-        (None, Some(stage)) => Subject::Attack(stage),
-        _ => return Err(format!("expected --replay or --attack\n{}", usage())),
-    };
     Ok(Cli {
-        subject,
+        replay: replay.ok_or_else(|| format!("missing --replay\n{}", usage()))?,
         pack: pack.ok_or_else(|| format!("missing --pack\n{}", usage()))?,
         out: out.ok_or_else(|| format!("missing --out\n{}", usage()))?,
         case,
@@ -147,33 +130,18 @@ fn parse_args() -> Result<Cli, String> {
     })
 }
 
-fn attack_strips(wanted: &str, pack: &Path) -> Result<Vec<FrameSpec>, CaptureError> {
-    let stages = ATTACK_STAGES.iter();
-    let specs: Vec<_> = stages
-        .filter(|stage| wanted == "all" || wanted == stage.id)
-        .flat_map(|stage| stage.strip(pack))
-        .collect();
-    if specs.is_empty() {
-        return Err(CaptureError::InvalidSpec(format!(
-            "unknown attack {wanted:?}"
-        )));
-    }
-    Ok(specs)
-}
-
 fn run(cli: Cli) -> Result<(), CaptureError> {
-    let specs: Vec<FrameSpec> = match (cli.subject, cli.case.as_deref()) {
-        (Subject::Attack(wanted), _) => attack_strips(&wanted, &cli.pack)?,
-        (Subject::Replay(replay), Some("all")) => cases::all_cases()
+    let specs: Vec<FrameSpec> = match cli.case.as_deref() {
+        Some("all") => cases::all_cases()
             .iter()
-            .map(|c| c.build_spec(&replay, &cli.pack))
+            .map(|c| c.build_spec(&cli.replay, &cli.pack))
             .collect(),
-        (Subject::Replay(replay), Some(id)) => {
+        Some(id) => {
             let tc = cases::find_case(id)
                 .ok_or_else(|| CaptureError::InvalidSpec(format!("unknown case {id:?}")))?;
-            vec![tc.build_spec(&replay, &cli.pack)]
+            vec![tc.build_spec(&cli.replay, &cli.pack)]
         }
-        (Subject::Replay(replay), None) => {
+        None => {
             let mut pointer_steps = Vec::new();
             if let Some(px) = cli.cursor {
                 pointer_steps.push(PointerStep::move_pixel(px, cases::TOOLTIP_SETTLE_NS));
@@ -181,7 +149,7 @@ fn run(cli: Cli) -> Result<(), CaptureError> {
             vec![FrameSpec {
                 id: format!("custom_t{}", cli.tick),
                 scene: gemdota2_testkit::capture::CaptureScene::Match,
-                replay_path: Some(replay),
+                replay_path: Some(cli.replay),
                 replay_bytes: None,
                 pack_dir: cli.pack,
                 tick: cli.tick,
