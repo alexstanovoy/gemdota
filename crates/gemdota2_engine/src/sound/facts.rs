@@ -71,7 +71,7 @@ impl Soundtrack {
             audience,
             source: None,
         };
-        let digest = Digest::read(context.facts().map(|fact| fact.event()), &self.scene);
+        let digest = Digest::read(context, view, &self.scene);
         let seat = self.seat();
         if let Some(desk) = &self.desk {
             let mut tick = Tick {
@@ -530,7 +530,8 @@ impl Tick<'_> {
             return Ok(());
         };
         let origins = self.spot(at);
-        if seen.illusion {
+        // Only its own side is told that a body is an image, until it falls.
+        if seen.hero.is_some() && !self.digest.heroes.contains_key(&unit) {
             return self.world("IllusionFell", id, origins);
         }
         if seen.kind == UnitKind::Tormentor {

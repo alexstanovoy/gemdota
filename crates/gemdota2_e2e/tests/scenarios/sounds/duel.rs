@@ -1,8 +1,8 @@
 //! One duel on the real server, from the lobby to the result, and what each side of it hears.
 use super::ear::{Ear, Heard, times};
 use dotaoss_proto::{
-    AbilitySlot, Cheat, CreepSide, EntityId, EventKind, HeroId, ItemId, Role, ServerMsg,
-    SideRecord, SlotId, Target, Team, UnitKind, UnitView, Vec2, WorldView,
+    AbilitySlot, Cheat, CreepSide, EntityId, EventKind, HeroId, ItemId, PlayerView, Role,
+    ServerMsg, SideRecord, SlotId, Target, Team, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::Decision;
 use gemdota2_client::audio::{Sounded, Unheard};
@@ -352,6 +352,13 @@ pub fn first_seen(wanted: impl Fn(&UnitView) -> bool) -> UnitView {
     let mut units = views().flat_map(|view| view.units);
     let found = units.find(|unit| wanted(unit));
     found.expect("a unit the Radiant seat saw")
+}
+
+/// A row of the board as the Radiant seat first saw it so.
+pub fn first_row(wanted: impl Fn(&PlayerView) -> bool) -> PlayerView {
+    let mut rows = views().flat_map(|view| view.players);
+    let found = rows.find(|row| wanted(row));
+    found.expect("a row the Radiant seat saw")
 }
 
 /// The units the Radiant seat was shown, by tick.

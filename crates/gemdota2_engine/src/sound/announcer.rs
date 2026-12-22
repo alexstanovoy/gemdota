@@ -170,7 +170,7 @@ impl Soundtrack {
             } => {
                 let credited = credited_hero.as_deref().copied();
                 let id = fact.occurrence().id();
-                self.obituary(view, *unit, credited, id, game_tick)?
+                self.obituary(view, digest, *unit, credited, id, game_tick)?
             }
             EventKind::BossFell {
                 objective: ObjectiveKind::Roshan,
@@ -212,19 +212,15 @@ impl Soundtrack {
     fn obituary(
         &mut self,
         view: &WorldView,
+        digest: &Digest,
         unit: EntityId,
         credited: Option<EntityId>,
         occurrence: u64,
         game_tick: i64,
     ) -> Result<Option<Announcement>, Error> {
-        let Some(seen) = self.scene.seen(view, unit) else {
-            return Ok(None);
-        };
-        if seen.kind == UnitKind::Courier {
-            return Ok(side(seen.team).map(Announcement::CourierLost));
-        }
-        if !seen.hero || seen.illusion {
-            return Ok(None);
+        let seen = self.scene.seen(view, unit);
+        if let Some(courier) = seen.filter(|seen| seen.kind == UnitKind::Courier) {
+            return Ok(side(courier.team).map(Announcement::CourierLost));
         }
         let participant = |(slot, team): (SlotId, Team)| {
             Some(Participant {
@@ -232,13 +228,15 @@ impl Soundtrack {
                 team: side(team)?,
             })
         };
-        let seat_of = |id: EntityId| self.scene.seat_of(view, id);
-        let Some(victim) = seat_of(unit).and_then(participant) else {
+        let Some(&fallen) = digest.heroes.get(&unit) else {
+            return Ok(None);
+        };
+        let Some(victim) = participant(fallen) else {
             return Ok(None);
         };
         let killer = credited
-            .and_then(seat_of)
-            .or_else(|| self.scene.scorer(view));
+            .and_then(|id| self.scene.seat_of(view, id))
+            .or_else(|| self.scene.scorer(view, fallen.1));
         let credit = killer.and_then(participant);
         let first = credit.is_some() && !self.announcer.blood && self.scene.bloodless(view);
         self.announcer.blood |= first;

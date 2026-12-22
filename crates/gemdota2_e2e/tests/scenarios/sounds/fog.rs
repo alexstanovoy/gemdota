@@ -1,12 +1,19 @@
 //! What an enemy did where nobody of the player's side saw it is not heard, not even once it is back
-//! in sight.
-use super::{duel::beside, places::Stage};
+//! in sight. What both sides are told all the same, a fall or a return, counts like any other.
+use super::{
+    SPEECH, calls,
+    duel::{beside, first_row},
+    places::{Stage, killed},
+};
 use dotaoss_proto::{
-    ActionPhaseView, EventKind, PlayerView, SlotId, Ticks, UnitActionPhase, UnitKind, UnitView,
+    ActionPhaseView, EntityId, EventKind, HeroId, PlayerView, SlotId, Ticks, UnitActionPhase,
+    UnitKind, UnitView,
 };
 use gemdota2_testkit::{Expected, expect};
 
+const PLAYER: u8 = 0;
 const LINA: u8 = 1;
+const AXE: u8 = 2;
 /// The wire tells how long an action has run in thousandths of a tick at the normal speed.
 const BEATS_PER_TICK: u32 = 1000;
 
@@ -41,6 +48,57 @@ impl Stage {
         self.view().units.pop();
         self.row(LINA).unit = None;
         self.raised([], 30);
+    }
+
+    /// Give Lina's side another hero, which nobody of the player's side has seen.
+    fn call_up_axe(&mut self) {
+        let row = PlayerView {
+            slot: SlotId(AXE),
+            hero: HeroId::AXE,
+            ..self.row(LINA).clone()
+        };
+        self.view().players.push(row);
+        self.raised([], 1);
+    }
+
+    /// The board after the hero of `loser` fell to that of `winner`.
+    fn count(&mut self, winner: u8, loser: u8) {
+        let row = self.row(loser);
+        // A side is told more of its own fallen than of the other's.
+        let down = first_row(|down| down.team == row.team && !down.respawn_left.is_zero());
+        *row = PlayerView {
+            slot: row.slot,
+            hero: row.hero,
+            kills: row.kills,
+            deaths: row.deaths + 1,
+            ..down
+        };
+        self.row(winner).kills += 1;
+    }
+
+    /// The last unit on stage falls to the hero in plain sight.
+    fn slay(&mut self) -> [EventKind; 2] {
+        let body = self.view().units.pop().expect("a unit on stage");
+        let pose = EventKind::UnitDeathPose {
+            unit: body.id,
+            at: body.pos,
+            facing: body.facing,
+            audience: None,
+        };
+        [killed(body.id, self.hero.id), pose]
+    }
+
+    /// What the announcer called and what heroes said in the last while.
+    fn said(&self) -> (Vec<String>, Vec<String>) {
+        let called = calls(&self.ear.heard).into_iter().map(str::to_owned);
+        let spoken = self.ear.heard.iter();
+        let spoken = spoken.filter(|(_, sound)| sound.key.role == SPEECH);
+        // Which of its lines a hero takes is the rules' own business.
+        let lines = spoken.map(|(_, sound)| {
+            let line = sound.event.trim_end_matches(|c: char| c.is_ascii_digit());
+            line.trim_end_matches('_').to_owned()
+        });
+        (called.collect(), lines.collect())
     }
 }
 
@@ -113,5 +171,125 @@ fn a_hero_that_stands_where_the_fog_lifts_does_not_sound_as_if_it_ran() {
     expect(
         (first.len(), again),
         Expected::contract("as loud as when it was first seen there", (1, first)),
+    );
+}
+
+#[test]
+fn a_run_of_kills_on_a_hero_never_seen_is_called_as_it_grows() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let (mut called, mut boasts) = (Vec::new(), Vec::new());
+    for _ in 0..5 {
+        stage.count(PLAYER, LINA);
+        stage.raised([killed(EntityId::side(1000), hero)], 80);
+        let (calls, lines) = stage.said();
+        called.extend(calls);
+        boasts.extend(lines);
+        boasts.dedup();
+        stage.row(LINA).respawn_left = Ticks::ZERO;
+        stage.raised([], 10);
+    }
+    expect(
+        (called, boasts),
+        Expected::contract(
+            "first blood, then each kill by the longest run it makes, and what is said of a kill",
+            (
+                owned(&[
+                    "1stblood",
+                    "kill_double",
+                    "kill_triple",
+                    "kill_ultra",
+                    "kill_rampage",
+                ]),
+                owned(&["nevermore_nev_firstblood", "nevermore_nev_kill"]),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn each_hero_that_falls_in_the_fog_is_called_once_whatever_falls_with_it() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    stage.call_up_axe();
+    let [creep, first, second] = [1000, 1001, 1002].map(EntityId::side);
+    // Nobody is credited with a hero for the fall of a creep.
+    let mut fell = killed(creep, hero);
+    if let EventKind::Died { credited_hero, .. } = &mut fell {
+        *credited_hero = None;
+    }
+    stage.raised([fell.clone()], 80);
+    let alone = stage.said().0;
+    stage.count(PLAYER, LINA);
+    stage.count(PLAYER, AXE);
+    stage.raised([fell, killed(first, hero), killed(second, hero)], 150);
+    expect(
+        [alone, stage.said().0],
+        Expected::contract(
+            "nothing for a creep, and two heroes that fell with another one as two kills",
+            [Vec::new(), owned(&["1stblood", "kill_double"])],
+        ),
+    );
+}
+
+#[test]
+fn a_killer_in_the_fog_is_credited_even_as_the_player_kills_somebody_else() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let [lina, axe] = [1000, 1001].map(EntityId::side);
+    stage.call_up_axe();
+    let standing = stage.view().units.clone();
+    let mut called = Vec::new();
+    for _ in 0..3 {
+        // The player falls to Lina while a spell of theirs takes a third hero.
+        stage.view().units.retain(|unit| unit.id != hero);
+        stage.count(LINA, PLAYER);
+        stage.count(PLAYER, AXE);
+        stage.raised([killed(hero, lina), killed(axe, hero)], 80);
+        called.extend(stage.said().0);
+        stage.view().units = standing.clone();
+        let row = stage.row(PLAYER);
+        (row.respawn_left, row.kit) = (Ticks::ZERO, None);
+        stage.row(AXE).respawn_left = Ticks::ZERO;
+        stage.raised([], 10);
+    }
+    expect(
+        called,
+        Expected::contract(
+            "first blood, and Lina's second and third kill in a row",
+            owned(&["1stblood", "kill_double", "kill_triple"]),
+        ),
+    );
+}
+
+#[test]
+fn a_hero_that_falls_among_its_images_is_called_and_an_image_is_not() {
+    let mut stage = Stage::open();
+    // The server does not say which of them holds the seat, nor that the other is an image.
+    for index in 0..2 {
+        stage.stand(index, stage.enemy.clone(), UnitKind::Hero);
+    }
+    stage.raised([], 5);
+    let mut heard = Vec::new();
+    for real in [false, true] {
+        if real {
+            stage.count(PLAYER, LINA);
+        }
+        let mut fall = stage.slay();
+        if let EventKind::Died { credited_hero, .. } = &mut fall[0]
+            && !real
+        {
+            *credited_hero = None;
+        }
+        let raised = stage.raised(fall, 80);
+        let burst = raised.iter().any(|name| name == "General.Illusion.Destroy");
+        heard.push((burst, stage.said().0));
+    }
+    expect(
+        heard,
+        Expected::contract(
+            "an image bursts in silence, and the hero falls to first blood",
+            vec![(true, Vec::new()), (false, owned(&["1stblood"]))],
+        ),
     );
 }

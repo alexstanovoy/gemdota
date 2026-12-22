@@ -397,7 +397,7 @@ fn an_item_is_heard_once_when_it_is_put_down_and_once_when_it_is_taken() {
 }
 
 /// A public death of a hero to another.
-fn killed(unit: EntityId, by: EntityId) -> EventKind {
+pub fn killed(unit: EntityId, by: EntityId) -> EventKind {
     EventKind::Died {
         unit,
         killer: Some(by),

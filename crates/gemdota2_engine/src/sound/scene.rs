@@ -1,9 +1,13 @@
 //! What earlier ticks disclosed and later facts refer to. A unit that fell or walked into fog
 //! keeps its last seen template, never a position it moved to unseen.
-use alloc::collections::{BTreeMap, BTreeSet};
+use crate::api::TickContext;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use dotaoss_proto::{
-    ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, Inflictor, ItemId, SlotId,
-    Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
+    ActionPhaseView, EntityId, EventKind, GoldAward, GoldAwardKind, HeroId, Inflictor, ItemId,
+    PlayerView, SlotId, Team, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio as audio;
 
@@ -13,7 +17,7 @@ pub(super) struct Seen {
     pub name: Option<&'static str>,
     pub kind: UnitKind,
     pub team: Team,
-    pub hero: bool,
+    pub hero: Option<HeroId>,
     pub illusion: bool,
     pub owner: Option<SlotId>,
     pub at: Vec2,
@@ -30,7 +34,7 @@ impl Seen {
             name: name(unit),
             kind: unit.kind,
             team: unit.team,
-            hero: unit.hero.is_some(),
+            hero: unit.hero,
             illusion: unit.is_illusion,
             owner: unit.owner,
             at: unit.pos,
@@ -78,13 +82,20 @@ pub(super) enum Loop {
     Arrive(SlotId),
 }
 
+/// What the public board says of a seat.
+#[derive(Clone, Copy)]
+struct Standing {
+    kills: u16,
+    deaths: u16,
+}
+
 #[derive(Default)]
 pub(super) struct Scene {
     units: BTreeMap<EntityId, Seen>,
     /// Whose hero each body is. A side is told an enemy's only while it sees it alive.
     seats: BTreeMap<EntityId, (SlotId, Team)>,
-    /// Kills on the public board, once the first tick has shown it.
-    board: BTreeMap<SlotId, u32>,
+    /// The board as the last tick showed it, once one has.
+    board: BTreeMap<SlotId, Standing>,
     pub missiles: BTreeMap<EntityId, Missile>,
     pub loops: BTreeMap<Loop, audio::Key>,
     /// Lasting sounds started in this epoch. Each needs an occurrence of its own.
@@ -128,13 +139,45 @@ impl Scene {
             .or_else(|| self.seats.get(&id).copied())
     }
 
-    /// The one seat whose kills rose this tick, which names a killer nobody saw.
-    pub fn scorer(&self, view: &WorldView) -> Option<(SlotId, Team)> {
-        let before = |slot| self.board.get(&slot).copied();
+    /// Whose heroes fell this tick, by the body each fall was told of. Both sides are told of every
+    /// hero, yet the body of an enemy names no seat while nobody sees it or its images stand by.
+    /// Then the board tells whose it was. A fall that cost no seat a life was no hero's.
+    fn casualties(
+        &self,
+        view: &WorldView,
+        falls: &[(EntityId, bool)],
+    ) -> BTreeMap<EntityId, (SlotId, Team)> {
+        let before = |slot| self.board.get(&slot).map(|seat| seat.deaths);
+        let mut lost: Vec<&PlayerView> = view.players.iter().collect();
+        lost.retain(|p| before(p.slot).is_some_and(|deaths| deaths < p.deaths));
+        let known = |&(body, credited)| {
+            let (seat, seen) = (self.seat_of(view, body), self.seen(view, body));
+            (body, seat, seen, credited)
+        };
+        let mut falls: Vec<_> = falls.iter().map(known).collect();
+        // The surest first. What nobody saw or was credited with may be a creep as well.
+        falls.sort_by_key(|(_, seat, seen, credited)| (seat.is_none(), seen.is_none(), !credited));
+        let mut heroes = BTreeMap::new();
+        for (body, seat, seen, _) in falls {
+            let fits = |p: &&&PlayerView| {
+                seen.is_none_or(|seen| seen.hero == Some(p.hero) && !seen.illusion)
+            };
+            let seat = seat.or_else(|| lost.iter().find(fits).map(|p| (p.slot, p.team)));
+            if let Some(seat) = seat {
+                lost.retain(|p| p.slot != seat.0);
+                heroes.insert(body, seat);
+            }
+        }
+        heroes
+    }
+
+    /// The one seat against `fallen` whose kills rose this tick, which names a killer nobody saw.
+    pub fn scorer(&self, view: &WorldView, fallen: Team) -> Option<(SlotId, Team)> {
+        let before = |slot| self.board.get(&slot).map(|seat| seat.kills);
         let mut risen = view
             .players
             .iter()
-            .filter(|p| before(p.slot).is_some_and(|kills| kills < u32::from(p.kills)));
+            .filter(|p| p.team != fallen && before(p.slot).is_some_and(|kills| kills < p.kills));
         let scorer = risen.next()?;
         let alone = risen.next().is_none();
         alone.then_some((scorer.slot, scorer.team))
@@ -146,7 +189,7 @@ impl Scene {
             let kills: u32 = view.players.iter().map(|p| u32::from(p.kills)).sum();
             return kills <= 1;
         }
-        self.board.values().all(|&kills| kills == 0)
+        self.board.values().all(|seat| seat.kills == 0)
     }
 
     /// Whether a table started `event` for `unit` around `tick`, so its animation must not.
@@ -173,14 +216,18 @@ impl Scene {
         // look at a building, whose fall is public, and at a hero, whose return is.
         self.units.retain(|_, seen| {
             seen.visible = false;
-            seen.building() || seen.hero
+            seen.building() || seen.hero.is_some()
         });
         let shown = view.units.iter().map(|unit| (unit.id, Seen::of(unit)));
         self.units.extend(shown);
         let bodies = view.players.iter();
         self.seats
             .extend(bodies.filter_map(|p| Some((p.unit?, (p.slot, p.team)))));
-        let board = view.players.iter().map(|p| (p.slot, u32::from(p.kills)));
+        let standing = |p: &PlayerView| Standing {
+            kills: p.kills,
+            deaths: p.deaths,
+        };
+        let board = view.players.iter().map(|p| (p.slot, standing(p)));
         self.board = board.collect();
         self.game_tick = Some(game_tick);
         self.missiles
@@ -197,6 +244,8 @@ pub(super) struct Digest {
     /// Where a dying body was seen.
     pub poses: BTreeMap<EntityId, Vec2>,
     pub fallen: BTreeSet<EntityId>,
+    /// The seats that lost their hero, by its body.
+    pub heroes: BTreeMap<EntityId, (SlotId, Team)>,
     pub denied: BTreeSet<EntityId>,
     pub evaded: BTreeSet<(EntityId, EntityId)>,
     /// Attackers whose blow is a missile.
@@ -214,16 +263,23 @@ pub(super) struct Digest {
 }
 
 impl Digest {
-    pub fn read<'a>(events: impl Iterator<Item = &'a EventKind>, scene: &Scene) -> Self {
+    pub fn read(context: &TickContext<'_>, view: &WorldView, scene: &Scene) -> Self {
         let mut out = Self::default();
-        for event in events {
-            match event {
+        let mut falls = Vec::new();
+        for fact in context.facts() {
+            match fact.event() {
                 EventKind::UnitDeathPose { unit, at, .. } => {
                     out.poses.insert(*unit, *at);
                 }
-                EventKind::Died { unit, denied, .. } => {
+                EventKind::Died {
+                    unit,
+                    denied,
+                    credited_hero,
+                    ..
+                } => {
                     out.fallen.insert(*unit);
                     out.denied.extend(denied.then_some(*unit));
+                    falls.push((*unit, credited_hero.is_some()));
                 }
                 EventKind::Missed {
                     source: Some(source),
@@ -269,6 +325,7 @@ impl Digest {
                 _ => {}
             }
         }
+        out.heroes = scene.casualties(view, &falls);
         out
     }
 }

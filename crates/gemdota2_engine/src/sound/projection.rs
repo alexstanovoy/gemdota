@@ -81,7 +81,7 @@ impl Soundtrack {
             return Ok(());
         };
         let seat = self.seat();
-        let digest = Digest::read(context.facts().map(|fact| fact.event()), &self.scene);
+        let digest = Digest::read(context, view, &self.scene);
         let mut emitters = BTreeMap::new();
         for unit in &view.units {
             let before = self.scene.before(unit.id).map(|seen| seen.at);

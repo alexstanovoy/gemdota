@@ -203,8 +203,7 @@ impl Soundtrack {
                 bounty_gross,
                 ..
             } => {
-                let fallen = self.scene.seen(stage.view, *unit);
-                if fallen.is_some_and(|seen| seen.hero && !seen.illusion) {
+                if stage.digest.heroes.contains_key(unit) {
                     self.voice(stage, moment, *unit, None, V::Death)?;
                     if let Some(killer) = credited_hero.as_deref() {
                         self.voice(stage, moment, *killer, Some(*unit), V::Kill)?;
@@ -292,7 +291,8 @@ impl Soundtrack {
         let Some(speaker) = self.scene.seen(stage.view, unit) else {
             return Ok(());
         };
-        let Some(name) = speaker.name.filter(|_| speaker.hero && !speaker.illusion) else {
+        let real = speaker.hero.is_some() && !speaker.illusion;
+        let Some(name) = speaker.name.filter(|_| real) else {
             return Ok(());
         };
         if !self.voices.speakers.contains_key(name) {
