@@ -63,7 +63,8 @@ fn fade(frames: u64) -> f32 {
 /// An output that cannot read the ring. It keeps the sound it is given, and plays it by a clock of
 /// its own.
 pub trait Outlet {
-    /// How many frames it has played by now. Nothing once it is closed.
+    /// How many frames it has played by now. Nothing once it is closed. This has to go on while a
+    /// frame is at work, or a new sound starts late by as long as that takes.
     fn played(&mut self) -> Option<u64>;
     /// Play these stereo frames from its frame `at` on, in place of all it was given before.
     fn play(&mut self, at: u64, stereo: &[f32]);

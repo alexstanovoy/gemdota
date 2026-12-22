@@ -185,6 +185,9 @@ ambient placement, streak windows and score policy remain client evidence work.
 - `DeviceSupervisor::attach_outlet` is for an output that cannot read the ring. The mixer asks
   the `Outlet` how far it has played in `listen` and before every forecast, and gives it all
   that is to follow after every forecast. It is let go once it answers with nothing.
+  Its answer has to grow while a frame is at work. `AudioContext.currentTime` does in
+  Chromium, the only browser this was tested in. In one that moves it only between tasks, a
+  new sound would start late by as long as its frame works.
 - The client counts from what the device has played. The wall clock only bridges the time
   between its periods, and what it gains on the device is taken back once a second.
 - `Media::with_budgets` bounds decoded PCM and encoded payload. Transport, decoder
