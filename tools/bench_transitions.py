@@ -56,7 +56,7 @@ ALL_PICK_HEROES = (
 # - Native Vulkan (all 3 primary transitions strictly < 1,000 ms, plus steady-frame latency cap;
 #   `boot_to_menu` includes upfront precompilation of all render & compute shader pipelines,
 #   eliminating post-boot compiles so `menu_to_demo` and `menu_to_all_pick` carry tighter caps):
-#     boot_to_menu 550 ms, menu_to_demo 550 ms, menu_to_all_pick 800 ms, steady_max 50 ms.
+#     boot_to_menu 360 ms, menu_to_demo 550 ms, menu_to_all_pick 800 ms, steady_max 50 ms.
 # - Chromium WebGPU (warm OPFS, 0 network blob fetches; absorbs Chromium Dawn `attach_canvas`
 #   GPU-contention variance while also gating `boot_app_ms` <= 650 ms):
 #     boot_to_menu 1,250 ms (app_boot 650 ms), menu_to_demo 950 ms, menu_to_all_pick 1,600 ms.
@@ -64,12 +64,13 @@ ALL_PICK_HEROES = (
 #     settings_open_ms <= 100 ms (with first_settings_open_pending_images == 0),
 #     first_shop_open_ms <= 50 ms Native / <= 80 ms Web (with shop_open == true),
 #     pipeline_compiles_after_boot == 0, in_match_pipeline_compiles == 0, return_to_menu_ms <= 150 ms.
-# - Display-rate ceiling (both): boot compiles one shader slice per frame, so the slices alone may
-#   take at most 300 ms (18 frames) on a 60 Hz display. The measured times cannot show this.
+# - Display-rate ceiling (both): each loading-screen frame that compiles shaders takes at least one
+#   refresh of a real display. All of them together may take at most 100 ms (6 frames) at 60 Hz.
+#   The native time cannot show this.
 BUDGETS = {
     "native": {
-        "boot_to_menu_ms": 550.0,
-        "precompile_floor_60hz_ms": 300.0,
+        "boot_to_menu_ms": 360.0,
+        "precompile_floor_60hz_ms": 100.0,
         "menu_to_demo_ms": 550.0,
         "menu_to_all_pick_ms": 800.0,
         "steady_max_ms": 50.0,
@@ -79,7 +80,7 @@ BUDGETS = {
     },
     "web": {
         "boot_to_menu_ms": 1250.0,
-        "precompile_floor_60hz_ms": 300.0,
+        "precompile_floor_60hz_ms": 100.0,
         "boot_app_ms": 650.0,
         "menu_to_demo_ms": 950.0,
         "menu_to_all_pick_ms": 1600.0,
@@ -292,10 +293,38 @@ function pct(arr, p) {{
     return sorted[idx];
 }}
 
+function shadersCompiled(client) {{
+    return JSON.parse(client.pack_status()).shaders_compiled;
+}}
+
+// The real page presents on every display frame while the pack loads, and shaders already compile
+// there. Resolves to the loader and the number of frames that compiled some.
+async function loadPackLikeThePage(client, simMsRef, options) {{
+    let loading = true;
+    let slices = 0;
+    let compiled = shadersCompiled(client);
+    const frame = () => {{
+        if (!loading) return;
+        simMsRef.ms += 16;
+        client.present(toMicros(simMsRef.ms));
+        const compiledNow = shadersCompiled(client);
+        if (compiledNow > compiled) slices += 1;
+        compiled = compiledNow;
+        requestAnimationFrame(frame);
+    }};
+    requestAnimationFrame(frame);
+    try {{
+        const loader = await loadWebPack(client, "/pack", null, 4, options);
+        return {{ loader, slices }};
+    }} finally {{
+        loading = false;
+    }}
+}}
+
 // Resolves to the duration of every frame that compiled shaders.
 async function waitForReadyMenu(client, loader, simMsRef) {{
     const precompileMs = [];
-    let compiled = 0;
+    let compiled = shadersCompiled(client);
     for (let i = 0; i < 2400; i++) {{
         if (client.is_screen_ready()) return precompileMs;
         const pending = loader.pumpNeeded(true);
@@ -305,13 +334,14 @@ async function waitForReadyMenu(client, loader, simMsRef) {{
         const frameStart = performance.now();
         client.present(toMicros(simMsRef.ms));
         const frameMs = performance.now() - frameStart;
-        const compiledNow = JSON.parse(client.pack_status()).shaders_compiled;
+        const compiledNow = shadersCompiled(client);
         if (compiledNow > compiled) {{
             precompileMs.push(frameMs);
             compiled = compiledNow;
         }}
         if (!client.is_screen_ready()) {{
-            await new Promise(r => setTimeout(r, 1));
+            // The page presents once per display frame.
+            await new Promise(requestAnimationFrame);
         }}
     }}
     throw new Error(`waitForReadyMenu timed out (status=${{client.pack_status()}})`);
@@ -477,7 +507,7 @@ async function runBootToMenu() {{
     const attachMs = performance.now() - tAttach;
     client.resize(1280, 720);
     const tMount = performance.now();
-    const loader = await loadWebPack(client, "/pack", null, 4, {{
+    const {{ loader, slices }} = await loadPackLikeThePage(client, sim, {{
         transcodeLz4: true,
         wasmModule,
         prefetchedCurrent: currentPromise,
@@ -546,6 +576,7 @@ async function runBootToMenu() {{
         pipeline_compiles_at_boot: status.pipeline_compiles,
         shaders_compiled: status.shaders_compiled,
         shaders_total: status.shaders_total,
+        precompile_slices_while_loading: slices,
         precompile_frames: precompileMs.length,
         precompile_frame_p50_ms: Number(pct(precompileMs, 50).toFixed(2)),
         present_mode: status.present_mode,
@@ -562,7 +593,7 @@ async function runTransition(kind) {{
     const client = WebClient.open_menu(0n);
     await client.attach_canvas(canvas);
     client.resize(1280, 720);
-    const loader = await loadWebPack(client, "/pack", null, 4, {{ transcodeLz4: true, wasmModule }});
+    const {{ loader }} = await loadPackLikeThePage(client, sim, {{ transcodeLz4: true, wasmModule }});
     await waitForReadyMenu(client, loader, sim);
     for (let i = 0; i < 2; i++) {{
         sim.ms += 16;
@@ -1162,21 +1193,23 @@ def aggregate_samples(samples: list[dict]) -> dict:
 
 
 def aggregate_boot_samples(samples: list[dict]) -> dict:
-    """Add how long shader precompilation takes at least on a 60 Hz display.
+    """Add how long shader precompilation holds up the menu at least on a 60 Hz display.
 
-    Boot compiles one slice per frame. Both harnesses run those frames back to back instead of
-    waiting for vsync, so their measured times cannot show this floor."""
+    The loading screen compiles one slice per frame. The web harness waits for the display between
+    those frames, like the page. The native one runs them back to back, so its time omits this floor."""
     boot = aggregate_samples(samples)
     boot["precompile_floor_60hz_ms"] = round(boot["precompile_frames"] * 1000 / 60, 2)
     return boot
 
 
 def precompile_summary(boot: dict) -> str:
-    swapchain = boot["present_mode"] or "none (offscreen texture)"
+    present_mode = boot["present_mode"]
+    pacing = f"{present_mode} canvas, one frame per refresh" if present_mode else "offscreen, frames back to back"
     return (
-        f"     Shaders: {boot['shaders_compiled']}/{boot['shaders_total']} in {boot['precompile_frames']} frames "
+        f"     Shaders: {boot['shaders_compiled']}/{boot['shaders_total']}, {boot['precompile_slices_while_loading']} "
+        f"slices while files loaded, then {boot['precompile_frames']} loading-screen frames "
         f"(p50={boot['precompile_frame_p50_ms']:.2f} ms), at least {boot['precompile_floor_60hz_ms']:.2f} ms "
-        f"on a 60 Hz display; swapchain={swapchain}, frames not paced by vsync\n"
+        f"on a 60 Hz display; {pacing}\n"
     )
 
 
@@ -1343,7 +1376,7 @@ def check_budgets(report: dict) -> list[str]:
             _lookup(n, ("boot_to_menu", "shaders_total"))[0],
             "native boot shaders_compiled == shaders_total",
         )
-        _require_ge(failures, n, ("boot_to_menu", "precompile_frames"), 1, "native boot precompile_frames")
+        _require_ge(failures, n, ("boot_to_menu", "precompile_slices_while_loading"), 1, "native boot compiles while files load")
         _require_le(failures, n, ("boot_to_menu", "precompile_floor_60hz_ms"), bn["precompile_floor_60hz_ms"], "native boot precompile at 60 Hz")
         _require_le(failures, n, ("boot_to_menu", "settings_open_ms"), bn["settings_open_ms"], "native settings_open")
         _require_eq(failures, n, ("boot_to_menu", "settings_pending_images"), 0, "native first_settings_open_pending_images")
@@ -1378,7 +1411,7 @@ def check_budgets(report: dict) -> list[str]:
             _lookup(w, ("boot_to_menu", "shaders_total"))[0],
             "web boot shaders_compiled == shaders_total",
         )
-        _require_ge(failures, w, ("boot_to_menu", "precompile_frames"), 1, "web boot precompile_frames")
+        _require_ge(failures, w, ("boot_to_menu", "precompile_slices_while_loading"), 1, "web boot compiles while files load")
         _require_le(failures, w, ("boot_to_menu", "precompile_floor_60hz_ms"), bw["precompile_floor_60hz_ms"], "web boot precompile at 60 Hz")
         _require_le(failures, w, ("boot_to_menu", "settings_open_ms"), bw["settings_open_ms"], "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_open"), True, "web settings_open")

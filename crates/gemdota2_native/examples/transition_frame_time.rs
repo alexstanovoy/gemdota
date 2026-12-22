@@ -9,7 +9,8 @@
 //!   cargo run --release -p gemdota2_native --example transition_frame_time -- [PACK_DIR] [--scenario all|boot_to_menu|menu_to_demo|menu_to_all_pick] [--json]
 //!
 //! Frames go to an offscreen texture back to back, without a swapchain or vsync, so `present_mode`
-//! is `null` and `precompile_frames` tells how many display refreshes boot takes at least.
+//! is `null`. `precompile_frames` counts the loading-screen frames that compiled shaders: on a real
+//! display each of them takes a refresh. Shaders that compile while files load delay nothing.
 //!
 //! Transition budgets live exclusively in `tools/bench_transitions.py` (`--assert-budgets`);
 //! this binary strictly runs the isolated scenarios and emits metrics JSON or a text summary.
@@ -17,8 +18,8 @@
 use gemdota2_assets::Compression;
 use gemdota2_native::loader::NativePackLoader;
 use gemdota2_present::api::{
-    Batching, Clock, HeroId, HostTime, Instant as EngineInstant, Match, Phase, Presenter,
-    TransitionState, gpu, resolve_hero_name,
+    Batching, Clock, DEFAULT_SHADER_PRECOMPILE_BATCH, HeroId, HostTime, Instant as EngineInstant,
+    Match, Phase, Presenter, TransitionState, gpu, resolve_hero_name,
 };
 use std::{
     env,
@@ -86,6 +87,7 @@ struct BootMetrics {
     pipeline_compiles_at_boot: u64,
     shaders_compiled: u32,
     shaders_total: u32,
+    precompile_slices_while_loading: usize,
     precompile_frames: usize,
     precompile_frame_p50_ms: f64,
     settings_open_ms: f64,
@@ -207,6 +209,7 @@ fn boot_fresh_menu(
 
     let boot_start = Instant::now();
     let mut pop_in = 0_u32;
+    let mut precompile_slices_while_loading = 0_usize;
     let mut precompile_ms = Vec::<f64>::new();
     while !presenter.is_screen_ready() {
         pump_one(&mut presenter, &mut loader, &mut sim);
@@ -217,6 +220,11 @@ fn boot_fresh_menu(
                 .expect("boot shader loading frame");
             precompile_ms.push(frame_start.elapsed().as_secs_f64() * 1000.0);
         } else if !presenter.is_screen_ready() {
+            // Like the real host, compile shaders while the first files load.
+            if !presenter.shaders_ready() {
+                let _ = presenter.precompile_shaders_step(DEFAULT_SHADER_PRECOMPILE_BATCH);
+                precompile_slices_while_loading += 1;
+            }
             loader.wait_timeout(Duration::from_millis(2));
         }
     }
@@ -286,6 +294,7 @@ fn boot_fresh_menu(
         pipeline_compiles_at_boot: presenter.pipeline_compiles(),
         shaders_compiled,
         shaders_total,
+        precompile_slices_while_loading,
         precompile_frames: precompile_ms.len(),
         precompile_frame_p50_ms: percentile(&precompile_ms, 50),
         settings_open_ms,
@@ -483,7 +492,7 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
 
 fn boot_to_json(boot: &BootMetrics) -> String {
     format!(
-        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"pipeline_compiles_at_boot\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"precompile_frames\":{},\"precompile_frame_p50_ms\":{:.2},\"present_mode\":null,\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
+        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"pipeline_compiles_at_boot\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"precompile_slices_while_loading\":{},\"precompile_frames\":{},\"precompile_frame_p50_ms\":{:.2},\"present_mode\":null,\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
         boot.open_manifest_ms,
         boot.menu_ready_ms,
         boot.menu_frame1_ms,
@@ -494,6 +503,7 @@ fn boot_to_json(boot: &BootMetrics) -> String {
         boot.pipeline_compiles_at_boot,
         boot.shaders_compiled,
         boot.shaders_total,
+        boot.precompile_slices_while_loading,
         boot.precompile_frames,
         boot.precompile_frame_p50_ms,
         boot.settings_open_ms,
