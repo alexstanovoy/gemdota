@@ -4,6 +4,7 @@ use super::{Part, Soundtrack, scene::Digest};
 use crate::api::{Fact, TickContext};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
     vec::Vec,
 };
 use dotaoss_proto::{
@@ -366,11 +367,17 @@ impl Soundtrack {
 
     /// Lay the bed of the map by its time of day, and add the places the listener stands in.
     pub fn set_place(&mut self, map: MapId, listener: Point) -> Result<(), Error> {
-        let (Some(night), Some(place)) = (self.scene.night, self.ambience.get(&map.0).cloned())
-        else {
+        let Some(night) = self.scene.night else {
             return Ok(());
         };
         let laid = self.score.bed.map(|(map, night, _)| (map, night));
+        if laid.is_some_and(|(laid, _)| laid != map.0) {
+            self.clear_place()?;
+        }
+        let ambience = Arc::clone(&self.ambience);
+        let Some(place) = ambience.get(&map.0) else {
+            return Ok(());
+        };
         if laid != Some((map.0, night)) {
             if let Some((.., key)) = self.score.bed.take() {
                 self.engine.cancel(key, End::Cancelled)?;
@@ -392,6 +399,16 @@ impl Soundtrack {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Another map has places of its own, though they are numbered like these.
+    fn clear_place(&mut self) -> Result<(), Error> {
+        let bed = self.score.bed.take().map(|(.., key)| key);
+        let zones = core::mem::take(&mut self.score.zones).into_values();
+        for key in bed.into_iter().chain(zones) {
+            self.engine.cancel(key, End::Cancelled)?;
         }
         Ok(())
     }

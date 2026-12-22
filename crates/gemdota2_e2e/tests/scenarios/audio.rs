@@ -2,14 +2,14 @@ use dotaoss_proto::{
     AbilityId, AbilitySlot, AbilityView, Cheat, EventKind, Fixed, HeroId, SlotId, Team, Vec2,
 };
 use gemdota2_audio::{
-    Action, Audience, Book, Cast, Catalog, Clip, Cooker, Epoch, Key, Media, Perspective, Point,
-    Routing, Sample, Seed, Source, Trigger, VoiceBank,
+    Action, Audience, Book, Cast, Catalog, Clip, Cooker, Epoch, Key, MapAmbience, Media,
+    Perspective, Point, Routing, Sample, Seed, Source, Trigger, VoiceBank, Zone,
 };
 use gemdota2_engine::api::{Action as Order, Clock, Input, Marker, Soundtrack, Speed, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
 
@@ -822,6 +822,87 @@ fn a_speaker_is_known_by_its_name_and_not_by_how_many_books_it_has() {
         Expected::contract(
             "the hero greets the world and the announcer tells the result, in every epoch",
             [["announcer", "axe"], ["announcer", "axe"]].map(|all| all.map(str::to_owned).to_vec()),
+        ),
+    );
+}
+
+#[test]
+fn a_place_of_one_map_is_not_heard_on_another() {
+    use heatel::sound::soundscapes::SoundscapeEntry;
+    let install = gemdota2_testkit::Install::open();
+    let mut read = |path: &str| install.read(path);
+    let mut cook = Cooker::default();
+    cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    let scapes = Cooker::soundscapes(&mut read, "scripts/soundscapes_manifest.txt").unwrap();
+    let endless = |entry: &SoundscapeEntry| matches!(entry, SoundscapeEntry::Loop { .. });
+    let hums = scapes.iter().iter().filter(|scape| {
+        let entries = &scape.entries;
+        !entries.is_empty() && entries.iter().all(endless)
+    });
+    let hums: Vec<_> = hums.take(2).map(|s| cook.ambience(s).unwrap()).collect();
+    let events = hums.iter().flat_map(|scape| scape.events());
+    let catalog = Catalog::compile(&cook.graph, Routing::default(), events).unwrap();
+    // Each of the two maps has one place, and both are where the listener stands.
+    let maps = hums.iter().map(|scape| MapAmbience {
+        zones: vec![Zone {
+            origin: Point([0; 3]),
+            radius: 1000,
+            program: scape.bind(&catalog).unwrap(),
+        }],
+        ..MapAmbience::default()
+    });
+    let maps: BTreeMap<u16, MapAmbience> = (0..).zip(maps).collect();
+    let mut media = Media::new(16 << 20);
+    for clip in catalog.clips() {
+        let hum = Clip::pcm(48_000, 1, vec![0.25; 480]).unwrap();
+        media.insert(clip, hum.with_loop(0..480).unwrap()).unwrap();
+    }
+    let rate = TickRate::new(30).unwrap();
+    let who = Perspective::Player { seat: 0, team: 0 };
+    let seed = Seed {
+        match_id: 1,
+        perspective: 0,
+    };
+    let catalog = Arc::new(catalog);
+    let mut track = Soundtrack::new(catalog.clone(), Epoch::default(), who, seed, rate, 0);
+    track.bind(&gemdota2_audio::Bindings::default()).unwrap();
+    track.set_ambience(Arc::new(maps));
+    let at = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(rate, Team::Radiant, 1, at);
+    let view = dotaoss_proto::WorldView {
+        tick: dotaoss_proto::Tick::new(1),
+        viewer: Some(Team::Radiant),
+        ..Default::default()
+    };
+    ingest_tick(&mut world, at, view, Vec::new(), |context| {
+        let own = Audience::Player(0);
+        track.commits(&context, own, 0, |_| None).unwrap();
+    })
+    .unwrap();
+    let mut sounding = BTreeMap::new();
+    let heard = [0, 1, 2].map(|map| {
+        let here = Point([0; 3]);
+        track.set_place(dotaoss_proto::MapId(map), here).unwrap();
+        let end = Sample(4800 * (u64::from(map) + 1));
+        track.commit_until(end, &media).unwrap();
+        for command in track.drain() {
+            match command.action {
+                Action::Start(start) => {
+                    sounding.insert(start.id, catalog.name(start.event).to_owned());
+                }
+                Action::Stop { id, .. } => drop(sounding.remove(&id)),
+                _ => {}
+            }
+        }
+        BTreeSet::from_iter(sounding.values().cloned())
+    });
+    let own = |scape: &gemdota2_audio::Scape| scape.events().map(str::to_owned).collect();
+    expect(
+        heard,
+        Expected::contract(
+            "the hum of the place on each map, and none on a map that has no places",
+            [own(&hums[0]), own(&hums[1]), BTreeSet::new()],
         ),
     );
 }
