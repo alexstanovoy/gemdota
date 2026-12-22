@@ -4,11 +4,14 @@ use crate::hydrate::{self, Voice};
 use gemdota2_assets::{Assets, BucketId, Epoch, Link, Pack, SoundBank, SourceSound};
 use gemdota2_audio::{ANNOUNCER, AudioError, Clip, ClipId, Media};
 use gemdota2_engine::api::Soundtrack;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Decoded samples, and the long tracks that stay compressed and decode as they play.
 const PCM_BYTES: usize = 64 << 20;
 const ENCODED_BYTES: usize = 40 << 20;
+/// What a match keeps at hand of the voices of other heroes, as unpacked bundles. Most take about
+/// 4 MiB and the largest 61. Of one that does not fit, a bundle comes with the first line in it.
+const VOICE_BYTES: u64 = 128 << 20;
 
 pub(crate) fn media() -> Media {
     Media::with_budgets(PCM_BYTES, ENCODED_BYTES)
@@ -16,13 +19,17 @@ pub(crate) fn media() -> Media {
 
 #[derive(Default)]
 pub(crate) struct Library {
-    /// Speakers the match calls for, and those this pack has no usable bank of.
-    speakers: BTreeSet<String>,
+    /// Speakers the match calls for, and whether the player here hears one all the time.
+    speakers: BTreeMap<String, bool>,
+    /// Those this pack has no usable bank of.
     mute: BTreeSet<String>,
-    /// Buckets worth having, resolved from the clips and speakers seen so far.
-    buckets: BTreeSet<BucketId>,
+    /// Bundles worth having soon, resolved from the clips and speakers seen so far.
+    soon: BTreeSet<BucketId>,
+    /// What else the speakers may say. It can wait for all other work.
+    later: BTreeSet<BucketId>,
     clips: BTreeSet<ClipId>,
-    expected: Option<(u64, usize)>,
+    /// The state of the forecast and of the cast when both were last resolved.
+    expected: Option<(u64, usize, usize)>,
     revision: u64,
     /// Decoded clips, least recently needed first.
     recent: VecDeque<ClipId>,
@@ -30,13 +37,17 @@ pub(crate) struct Library {
 }
 
 impl Library {
-    /// A number that changes whenever [`Self::buckets`] does.
+    /// A number that changes whenever [`Self::soon`] or [`Self::later`] does.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    pub fn buckets(&self) -> &BTreeSet<BucketId> {
-        &self.buckets
+    pub fn soon(&self) -> &BTreeSet<BucketId> {
+        &self.soon
+    }
+
+    pub fn later(&self) -> &BTreeSet<BucketId> {
+        &self.later
     }
 
     pub fn failed(&self, clip: ClipId) -> bool {
@@ -50,41 +61,69 @@ impl Library {
     /// The match is over, and its units and speakers are wanted no more.
     pub fn forget(&mut self) {
         self.speakers.clear();
-        self.buckets.clear();
+        self.soon.clear();
+        self.later.clear();
         self.clips.clear();
         self.expected = None;
         self.revision += 1;
     }
 
-    /// Call for the announcer and for every hero of `heroes`.
-    pub fn cast<'a>(&mut self, heroes: impl Iterator<Item = &'a str>) {
-        for name in std::iter::once(ANNOUNCER).chain(heroes) {
-            if !self.speakers.contains(name) {
-                self.speakers.insert(name.to_owned());
+    /// Call for the announcer, the player's own hero and every hero of `others`.
+    pub fn cast<'a>(&mut self, own: Option<&'a str>, others: impl Iterator<Item = &'a str>) {
+        let often = std::iter::once(ANNOUNCER).chain(own);
+        let often = often.map(|name| (name, true));
+        for (name, often) in often.chain(others.map(|name| (name, false))) {
+            if let Some(known) = self.speakers.get_mut(name) {
+                *known |= often;
+            } else {
+                self.speakers.insert(name.to_owned(), often);
             }
         }
     }
 
     /// Resolve newly expected clips and speakers to the buckets that hold them.
     pub fn resolve(&mut self, track: &Soundtrack, pack: &Pack) {
-        let expected = (track.expected_revision(), self.speakers.len());
+        let often = self.speakers.values().filter(|&&often| often).count();
+        let expected = (track.expected_revision(), self.speakers.len(), often);
         if self.expected.replace(expected) == Some(expected) {
             return;
         }
-        let before = self.buckets.len();
+        let before = (self.soon.len(), self.later.len());
         let catalog = track.catalog();
         for clip in track.expected_clips() {
             if self.clips.insert(clip) {
                 let link = hydrate::sound_link(catalog.path(clip)).ok();
                 let key = link.and_then(|link| pack.key(link));
                 let held = key.and_then(|key| pack.request(key, Epoch::new(1)));
-                self.buckets.extend(held.map(|request| request.bucket()));
+                self.soon.extend(held.map(|request| request.bucket()));
             }
         }
-        for speaker in &self.speakers {
-            self.buckets.extend(voice_buckets(pack, speaker));
+        self.gather_voices(pack, VOICE_BYTES);
+        self.revision += u64::from((self.soon.len(), self.later.len()) != before);
+    }
+
+    /// The rules of every speaker come soon, and so does all the announcer and the player's own
+    /// hero may say. The lines of the others come later, as many whole voices as there is `room`
+    /// for.
+    fn gather_voices(&mut self, pack: &Pack, mut room: u64) {
+        self.later.clear();
+        for (speaker, &often) in &self.speakers {
+            let Some((rules, lines)) = voice_buckets(pack, speaker) else {
+                continue;
+            };
+            self.soon.insert(rules);
+            if often {
+                self.soon.extend(lines);
+                continue;
+            }
+            let sizes = lines.iter().filter_map(|&id| pack.bucket(id));
+            let size = sizes.map(|bucket| u64::from(bucket.raw_len)).sum();
+            if let Some(left) = room.checked_sub(size) {
+                room = left;
+                self.later.extend(lines);
+            }
         }
-        self.revision += u64::from(self.buckets.len() != before);
+        self.later.retain(|bucket| !self.soon.contains(bucket));
     }
 
     /// Join the next voice whose bank has arrived. One at a time, since each rebuilds the
@@ -95,7 +134,7 @@ impl Library {
         pack: &Pack,
         assets: &Assets,
     ) -> Result<(), &'static str> {
-        for speaker in &self.speakers {
+        for speaker in self.speakers.keys() {
             if track.has_voice(speaker) || self.mute.contains(speaker) {
                 continue;
             }
@@ -164,14 +203,13 @@ impl Library {
     }
 }
 
-/// The buckets of a voice bank and of every clip it names.
-fn voice_buckets(pack: &Pack, speaker: &str) -> Vec<BucketId> {
-    let link = Link::<SoundBank>::voice(speaker).ok();
-    let closure = link
-        .and_then(|link| pack.key(link))
-        .and_then(|key| pack.closure(key, Epoch::new(1)).ok());
-    let requests = closure.into_iter().flatten();
-    requests.map(|request| request.bucket()).collect()
+/// The bundle with the bank of a speaker, and those with the clips it names.
+fn voice_buckets(pack: &Pack, speaker: &str) -> Option<(BucketId, Vec<BucketId>)> {
+    let key = pack.key(Link::<SoundBank>::voice(speaker).ok()?)?;
+    let rules = pack.request(key, Epoch::new(1))?.bucket();
+    let whole = pack.closure(key, Epoch::new(1)).ok()?;
+    let lines = whole.iter().map(|request| request.bucket());
+    Some((rules, lines.filter(|&bucket| bucket != rules).collect()))
 }
 
 /// The clips a cue may start with, for the shard plan.
@@ -181,4 +219,88 @@ pub(crate) fn sound_links<'a>(
     paths
         .iter()
         .filter_map(|path| hydrate::sound_link(path).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gemdota2_assets::{
+        BucketRole, BucketSpec, Identity, PartitionLayout, Tier, Writer, pack::compress_frame_lz4,
+    };
+
+    const CLIP: usize = 1000;
+
+    /// A pack in which each speaker has a bundle of rules and two with a clip each.
+    fn pack(speakers: &[&str]) -> Pack {
+        let identity = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
+        let mut writer = Writer::new(identity, 1 << 20).unwrap();
+        let mut buckets = Vec::new();
+        for speaker in speakers {
+            let clips = [0, 1].map(|take| {
+                let path = format!("sounds/{speaker}_{take}.vsnd");
+                let clip = Link::<SourceSound>::sound(&path).unwrap();
+                let bytes = vec![take; CLIP].into();
+                writer.insert(clip, &SourceSound { bytes }).unwrap();
+                clip
+            });
+            let bank = Link::<SoundBank>::voice(speaker).unwrap();
+            let rules = SoundBank {
+                bytes: speaker.as_bytes().into(),
+                clips: clips.to_vec(),
+            };
+            writer.insert(bank, &rules).unwrap();
+            let first = buckets.len() as u16;
+            for (id, deps) in [
+                (clips[0].id(), Vec::new()),
+                (clips[1].id(), Vec::new()),
+                (bank.id(), vec![BucketId(first), BucketId(first + 1)]),
+            ] {
+                buckets.push(BucketSpec {
+                    role: BucketRole::Audio,
+                    name: format!("{speaker}_{}", buckets.len()),
+                    deps,
+                    primary: vec![id],
+                    extra: Vec::new(),
+                });
+            }
+        }
+        let layout = PartitionLayout {
+            buckets,
+            ..PartitionLayout::default()
+        };
+        let store = writer.finish_partitioned(layout, compress_frame_lz4);
+        Pack::open_manifest(&store.unwrap().manifest, None, None).unwrap()
+    }
+
+    #[test]
+    fn the_lines_of_as_many_other_heroes_as_fit_come_ahead_and_the_rules_of_all() {
+        let pack = pack(&["announcer", "axe", "bane", "lina"]);
+        let bundles = |speaker: u16, wanted: [bool; 3]| {
+            let bundles = (0..3).filter(move |&bundle| wanted[usize::from(bundle)]);
+            bundles.map(move |bundle| BucketId(speaker * 3 + bundle))
+        };
+        let (rules, lines) = ([false, false, true], [true, true, false]);
+        let gathered = |voices: u64| {
+            let mut library = Library::default();
+            library.cast(Some("axe"), ["axe", "bane", "lina"].into_iter());
+            let bundle = u64::from(pack.buckets()[0].raw_len);
+            library.gather_voices(&pack, voices * 2 * bundle);
+            library
+        };
+        let soon = BTreeSet::from_iter(
+            bundles(0, [true; 3])
+                .chain(bundles(1, [true; 3]))
+                .chain(bundles(2, rules))
+                .chain(bundles(3, rules)),
+        );
+        for (room, later) in [
+            (0, BTreeSet::new()),
+            (1, bundles(2, lines).collect()),
+            (2, bundles(2, lines).chain(bundles(3, lines)).collect()),
+        ] {
+            let library = gathered(room);
+            assert_eq!(library.soon(), &soon, "room for {room} voices");
+            assert_eq!(library.later(), &later, "room for {room} voices");
+        }
+    }
 }

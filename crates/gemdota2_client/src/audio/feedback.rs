@@ -284,7 +284,7 @@ impl Client {
             track.select(snap.selected_unit);
             let mut told = track.set_stage(stage);
             if stage == SoundStage::Draft {
-                audio.library.cast(std::iter::empty());
+                audio.library.cast(None, std::iter::empty());
                 told = told.and_then(|()| track.follow_draft(snap.lobby, inspected));
             }
             if let Phase::Ended(Outcome::Finished(winner)) = snap.phase {

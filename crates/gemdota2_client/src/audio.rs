@@ -3,7 +3,7 @@ mod feedback;
 mod library;
 
 use crate::{ClientError, cast::ReachedMarker, hydrate};
-use dotaoss_proto::{SlotId, Team};
+use dotaoss_proto::{PlayerView, SlotId, Team};
 use gemdota2_assets::{Assets, Pack};
 use gemdota2_audio::{
     Audience as AudioAudience, AudioGains, ClipId, DeviceSupervisor, End as AudioEnd,
@@ -345,11 +345,10 @@ impl AudioStage {
         if track.commits(ctx, self.audience, 0, height).is_err() {
             self.commit_errors = self.commit_errors.saturating_add(1);
         }
-        let heroes = view.players.iter().filter_map(|player| {
-            let hero = dotaoss_core::hero_def(player.hero)?;
-            Some(hero.key)
-        });
-        self.library.cast(heroes);
+        let name = |player: &PlayerView| dotaoss_core::hero_def(player.hero).map(|hero| hero.key);
+        let own = self.seat.and_then(|seat| view.player(seat));
+        let others = view.players.iter().filter_map(name);
+        self.library.cast(own.and_then(name), others);
     }
 
     /// A staged actor's sequence passed a marker, which may be the sound of a step or a shot.

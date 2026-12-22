@@ -15,7 +15,7 @@ use super::{
 use dotaoss_proto::{AbilitySlot, Cheat, EntityId, EventKind, HeroId, Target};
 use duel::{DIRE, DRAFT, Listening, RADIANT, beside, chapter, duel, live, watching};
 use ear::{Ear, names, times};
-use gemdota2_assets::{BucketId, BucketRole, Cache};
+use gemdota2_assets::{BucketId, BucketRole, Cache, Epoch, Link, SoundBank};
 use gemdota2_audio::{AudioGains, SAMPLE_RATE, Source};
 use gemdota2_client::{Client, audio::Sounded};
 use gemdota2_engine::api::{Action, Clock, Gesture, Perspective};
@@ -243,6 +243,48 @@ fn the_menu_after_a_match_asks_for_no_sound_of_the_match() {
         Expected::contract(
             "a match asks for sounds of its own besides those of the menu, and only while it lasts",
             (false, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn what_other_heroes_may_say_waits_for_all_else_a_match_still_fetches() {
+    let mut stage = places::Stage::open();
+    let ear = &mut stage.ear;
+    let at = ear.now();
+    let cache = Cache::new(playable_showcase_pack_dir(native_harness()));
+    let pack = cache.open_current().expect("the playable pack");
+    let everything = (0..pack.bucket_count()).map(|index| BucketId(index as u16));
+    ear.client.evict_buckets(at, everything.collect());
+    let lina = Link::<SoundBank>::voice("npc_dota_hero_lina").expect("a speaker");
+    let lina = pack.key(lina).expect("the voice of Lina");
+    let rules = pack.request(lina, Epoch::new(1)).expect("its bundle");
+    let whole = pack
+        .closure(lina, Epoch::new(1))
+        .expect("all of its bundles");
+    let (_, asked) = ear.client.desired_shard_requests_prioritized();
+    let kinds = asked.iter().map(|request| {
+        let bucket = &pack.buckets()[request.ordinal()];
+        let hers = whole.iter().any(|w| w.ordinal() == request.ordinal());
+        if hers && request.ordinal() != rules.ordinal() && bucket.name.contains("voice") {
+            "the lines of the enemy"
+        } else if bucket.role == BucketRole::Audio {
+            "sounds that may come soon"
+        } else {
+            "the rest of the background"
+        }
+    });
+    let mut order: Vec<&str> = kinds.collect();
+    order.dedup();
+    expect(
+        order,
+        Expected::contract(
+            "the order in which a host fetches what no screen waits for",
+            vec![
+                "sounds that may come soon",
+                "the rest of the background",
+                "the lines of the enemy",
+            ],
         ),
     );
 }
