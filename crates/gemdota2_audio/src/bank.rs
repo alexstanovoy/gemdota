@@ -817,6 +817,7 @@ trigger_wire!(
     Music = 62u8,
     World = 63u8,
     Animated = 64u8,
+    AbilityCrit = 65u8,
 );
 
 fn check_finite(v: f32) -> Result<(), AudioError> {

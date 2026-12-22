@@ -314,7 +314,7 @@ fn a_bash_and_a_pierce_need_their_own_disclosed_proc_and_class() {
         (Trigger::ItemProc, "item_basher", "DOTA_Item.SkullBasher"),
         (Trigger::AbilityProc, "roshan_bash", "Roshan.Bash"),
         (
-            Trigger::AbilityProc,
+            Trigger::AbilityCrit,
             "juggernaut_blade_dance",
             "Hero_Juggernaut.BladeDance",
         ),

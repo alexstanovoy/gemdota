@@ -291,10 +291,11 @@ cosmetic solely because a replay heard it.
 
 Additional gaps require the actual crit, bash, retaliation, pierce, armor
 reduction or slow proc with strike, inflictor, affected subject and effective
-attack class at impact. Use `AbilityProc` for the credited strike and `Healed`
-for each attributed heal. Supply the actual horn team and world location,
-and distinct roll-up and release action keys. Deduplicate any parallel
-modifier notification of the same occurrence.
+attack class at impact. Use `AbilityCrit` for the credited strike, `AbilityProc`
+for a passive that went off by itself, such as a bash, and `Healed` for each
+attributed heal. Supply the actual horn team and world location, and distinct
+roll-up and release action keys. Deduplicate any parallel modifier notification
+of the same occurrence.
 
 5. Installed loops added 2 ability IDs and 1 item ID. The traces show the
    gameplay lifetimes only. `Evidence::Installed` and the `fact:` prefix

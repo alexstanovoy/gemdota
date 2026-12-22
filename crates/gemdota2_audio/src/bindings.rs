@@ -50,7 +50,10 @@ pub enum Trigger {
     ItemEnemy,
     ItemPulse,
     ItemProc,
+    /// A passive that went off by itself. The simulator tells it like a cast.
     AbilityProc,
+    /// A passive that made a blow critical.
+    AbilityCrit,
     ChannelOrigin,
     ChannelDestination,
     ChannelStart,
@@ -96,7 +99,7 @@ impl Trigger {
         Self::Animated,
     ];
     /// Roles raised from a fact that names an ability.
-    pub const ABILITY: [Self; 13] = [
+    pub const ABILITY: [Self; 14] = [
         Self::AbilityCast,
         Self::CastStart,
         Self::ChannelStart,
@@ -110,6 +113,7 @@ impl Trigger {
         Self::AbilityKill,
         Self::AbilityNoKill,
         Self::AbilityProc,
+        Self::AbilityCrit,
     ];
     /// Roles raised from a fact that names an item.
     pub const ITEM: [Self; 12] = [
@@ -461,7 +465,7 @@ impl Bindings {
                 "tree_cut" => TreeCut,
                 "tree_grow" => TreeGrew,
                 "proc" => ItemProc,
-                "ability_proc" => AbilityProc,
+                "ability_crit" => AbilityCrit,
                 "cast" => AbilityCast,
                 "phase" => CastStart,
                 "strike" => Strike,
@@ -603,6 +607,7 @@ impl Bindings {
                 "pulse" => Trigger::Pulse,
                 "proc" => Trigger::ItemProc,
                 "ability_proc" => Trigger::AbilityProc,
+                "ability_crit" => Trigger::AbilityCrit,
                 "chain" => Trigger::ChainStart,
                 "jump" => Trigger::ChainJump,
                 "channel" => Trigger::ChannelStart,

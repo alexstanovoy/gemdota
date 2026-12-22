@@ -111,10 +111,10 @@ result:hero	centaur_return	Hero_Centaur.Retaliate.Target	target	9106083813:4396
 result:ranged	item_witch_blade	Item.WitchBlade.Target.Ranged	target	9105888027:42262
 result:melee	item_monkey_king_bar	DOTA_Item.MKB.melee	target	9106646764:63192
 result:ranged	item_monkey_king_bar	DOTA_Item.MKB.ranged	target	9106095066:57304
-ability_proc	juggernaut_blade_dance	Hero_Juggernaut.BladeDance	caster	9106172645:8898
+ability_crit	juggernaut_blade_dance	Hero_Juggernaut.BladeDance	caster	9106172645:8898
 damage	special_bonus_cleave_40	DOTA_Item.BattleFury	target	9106073603:35754
 heal	dawnbreaker_luminosity	Hero_Dawnbreaker.Luminosity.Heal	target	9106646764:16786
-ability_proc	dawnbreaker_luminosity	Hero_Dawnbreaker.Luminosity.Strike	target	9106646764:13066
+ability_crit	dawnbreaker_luminosity	Hero_Dawnbreaker.Luminosity.Strike	target	9106646764:13066
 proc	item_basher	DOTA_Item.SkullBasher	target	9106408941:50862
 damage	doom_bringer_lvl_pain	Hero_DoomBringer.LvlPain	target	9106444506:10046
 damage	ancient_apparition_chilling_touch	Hero_Ancient_Apparition.ChillingTouch.Target	target	9106408941:8242

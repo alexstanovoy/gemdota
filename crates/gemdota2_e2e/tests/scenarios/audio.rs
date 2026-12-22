@@ -1,9 +1,13 @@
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, AbilityView, Cheat, EventKind, Fixed, HeroId, SlotId, Team, Vec2,
+};
 use gemdota2_audio::{
     Action, Audience, Catalog, Clip, Cooker, Epoch, Key, Media, Perspective, Point, Routing,
-    Sample, Seed, Source,
+    Sample, Seed, Source, Trigger,
 };
-use gemdota2_engine::api::{Marker, Soundtrack, Speed, TickRate};
-use gemdota2_testkit::{Expected, expect};
+use gemdota2_engine::api::{Action as Order, Clock, Input, Marker, Soundtrack, Speed, TickRate};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
+use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::sync::{Arc, OnceLock};
 
 fn shared_axe_audio() -> &'static (gemdota2_testkit::Install, Cooker, Vec<u8>, Vec<u8>) {
@@ -460,10 +464,13 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
     );
 }
 
-/// The swing of a hero and the critical strike of one of its abilities, by their stock names, in a
-/// bank of nothing else.
-fn struck_bank(hero: &str, ability: &str) -> (gemdota2_audio::SoundBank, Media, [String; 2]) {
-    use gemdota2_audio::{Bindings, Phonemes, SoundBank, Trigger};
+/// A bank of nothing but these roles, with its clips and the stock names of its sounds. `hero` is
+/// whose script to read besides those of all units.
+fn struck_bank<const N: usize>(
+    hero: &str,
+    roles: [(Trigger, &str); N],
+) -> (gemdota2_audio::SoundBank, Media, [String; N]) {
+    use gemdota2_audio::{Bindings, Phonemes, SoundBank};
     let install = gemdota2_testkit::Install::open();
     let mut read = |path: &str| install.read(path);
     let mut bindings = Bindings::read(&mut read).unwrap();
@@ -473,11 +480,7 @@ fn struck_bank(hero: &str, ability: &str) -> (gemdota2_audio::SoundBank, Media, 
     let script = format!("scripts/npc/heroes/{hero}.txt");
     cook.npc(&mut read, &script, hero).unwrap();
     bindings.resolve(&cook);
-    let struck = [
-        (Trigger::AttackLaunched, hero),
-        (Trigger::AbilityProc, ability),
-    ];
-    let struck = struck.map(|(role, key)| {
+    let struck = roles.map(|(role, key)| {
         let event = bindings.events(role, key).next();
         event.expect("a bound stock event").to_owned()
     });
@@ -500,61 +503,69 @@ fn struck_bank(hero: &str, ability: &str) -> (gemdota2_audio::SoundBank, Media, 
     (bank, media, struck)
 }
 
-#[test]
-fn a_melee_blow_is_heard_as_it_is_struck_and_a_critical_one_once_more() {
-    use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, EventKind, Fixed, HeroId, SlotId, Vec2};
-    use gemdota2_engine::api::{Action as Order, Input};
-    use gemdota2_testkit::{Client, Server};
-    let (bank, media, struck) = struck_bank(
-        "npc_dota_hero_phantom_assassin",
-        "phantom_assassin_coup_de_grace",
-    );
+/// A hero strikes Pudge for half a minute while one of the two listens. Returns the blows and the
+/// critical strikes that the listener was told of, and those it heard.
+fn strikes(
+    (hero, name): (HeroId, &str),
+    (ability, key): (AbilityId, &str),
+    listens: usize,
+) -> [[usize; 2]; 2] {
+    let roles = [(Trigger::AttackLaunched, name), (Trigger::AbilityCrit, key)];
+    let (bank, media, struck) = struck_bank(name, roles);
     let server = Server::solo_cheats();
-    let [mut assassin, mut victim] = server.playing([HeroId::PHANTOM_ASSASSIN, HeroId::PUDGE]);
+    let mut clients = server.playing([hero, HeroId::PUDGE]);
     let give = |client: &mut Client, order| {
         let stamp = client.frame().presented();
         client.act(Input::Play(stamp, order));
     };
     let place = Vec2::from_ints(9216, 9216);
-    for client in [&mut assassin, &mut victim] {
+    for client in &mut clients {
         give(client, Order::Setup(Cheat::Levels { count: 24 }));
         give(client, Order::Setup(Cheat::Teleport { at: place }));
     }
+    let [striker, victim] = &mut clients;
     for _ in 0..30 {
-        Client::step(&mut assassin, &mut victim);
+        Client::step(striker, victim);
     }
-    let (own, foe, coup) = {
-        let frame = assassin.frame();
+    let (foe, slot) = {
+        let frame = striker.frame();
         let [own, foe] = [0, 1].map(|slot| frame.hero(SlotId(slot)).unwrap().observation());
         let mut abilities = own.abilities.iter();
-        let coup = abilities.position(|ability| ability.id == AbilityId::COUP_DE_GRACE);
-        (own.id, foe.id, coup.expect("her last ability"))
+        let slot = abilities.position(|held| held.id == ability);
+        (foe.id, slot.expect("the ability that strikes"))
     };
-    let coup = AbilitySlot(coup as u8);
-    give(&mut assassin, Order::Learn(coup));
-    Client::step(&mut assassin, &mut victim);
-    give(
-        &mut assassin,
-        Order::Attack(dotaoss_proto::Target::Unit(foe)),
-    );
+    give(striker, Order::Learn(AbilitySlot(slot as u8)));
+    Client::step(striker, victim);
+    give(striker, Order::Attack(dotaoss_proto::Target::Unit(foe)));
 
-    let rate = assassin.app().rate().unwrap();
+    let rate = striker.app().rate().unwrap();
+    // A handle means something only to the side it was given to.
+    let striker = {
+        let frame = clients[listens].frame();
+        frame.hero(SlotId(0)).unwrap().observation().id
+    };
     let [x, y] = [place.x, place.y].map(|v| (v.raw >> 16) * 1000);
     let listener = gemdota2_audio::Listener::new(Point([x, y, 0]), [1, 0, 0]).unwrap();
+    let seat = listens as u16;
     let seed = Seed {
         match_id: 1,
-        perspective: 0,
+        perspective: u64::from(seat),
     };
     let (mut told, mut heard) = ([0; 2], [0; 2]);
     let mut track = None;
     for tick in 1..=900_u64 {
+        let [striking, victim] = &mut clients;
         if tick % 60 == 0 {
-            give(&mut victim, Order::Setup(Cheat::Refresh));
+            give(victim, Order::Setup(Cheat::Refresh));
         }
-        Client::step_observing(&mut assassin, &mut victim, |context| {
+        let (listening, other) = match listens {
+            0 => (striking, victim),
+            _ => (victim, striking),
+        };
+        Client::step_observing(listening, other, |context| {
             let track = track.get_or_insert_with(|| {
                 let from = context.game_tick().unwrap();
-                let who = Perspective::Player { seat: 0, team: 0 };
+                let who = Perspective::Player { seat, team: seat };
                 let catalog = bank.catalog.clone();
                 let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, from);
                 track.bind(&bank.bindings).unwrap();
@@ -562,18 +573,20 @@ fn a_melee_blow_is_heard_as_it_is_struck_and_a_critical_one_once_more() {
             });
             for fact in context.facts() {
                 match fact.event() {
-                    EventKind::AttackLaunched { attacker, .. } if *attacker == own => told[0] += 1,
+                    EventKind::AttackLaunched { attacker, .. } if *attacker == striker => {
+                        told[0] += 1;
+                    }
                     EventKind::Damaged {
                         source: Some(source),
                         critical: true,
                         ..
-                    } if *source == own => told[1] += 1,
+                    } if *source == striker => told[1] += 1,
                     _ => {}
                 }
             }
             let height = |_| Some(Fixed::ZERO);
             track.project_tick(context, listener, height).unwrap();
-            let own = Audience::Player(0);
+            let own = Audience::Player(seat);
             track.commits(context, own, 0, height).unwrap();
         });
         let track: &mut Soundtrack = track.as_mut().expect("a tick was observed");
@@ -589,15 +602,128 @@ fn a_melee_blow_is_heard_as_it_is_struck_and_a_critical_one_once_more() {
             }
         }
     }
+    [told, heard]
+}
+
+#[test]
+fn a_melee_blow_is_heard_as_it_is_struck_and_a_critical_one_once_more() {
+    let assassin = (HeroId::PHANTOM_ASSASSIN, "npc_dota_hero_phantom_assassin");
+    let coup = (AbilityId::COUP_DE_GRACE, "phantom_assassin_coup_de_grace");
+    let dawnbreaker = (HeroId::DAWNBREAKER, "npc_dota_hero_dawnbreaker");
+    let luminosity = (AbilityId::LUMINOSITY, "dawnbreaker_luminosity");
+    // The side that is struck is not told which abilities the other has learned.
+    for [told, heard] in [
+        strikes(assassin, coup, 0),
+        strikes(assassin, coup, 1),
+        strikes(dawnbreaker, luminosity, 0),
+    ] {
+        expect(
+            (told[0] > 10, told[1] > 1),
+            Expected::self_check("blows land, some of them critical", (true, true)),
+        );
+        expect(
+            heard,
+            Expected::contract(
+                "one swing for each blow told, one strike for each critical",
+                told,
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_critical_strike_never_takes_the_sound_of_an_ability_that_cannot_have_struck() {
+    let name = "npc_dota_hero_phantom_assassin";
+    let roles = [
+        (Trigger::AbilityCrit, "phantom_assassin_coup_de_grace"),
+        (Trigger::AbilityProc, "roshan_bash"),
+    ];
+    let (bank, media, _) = struck_bank(name, roles);
+    let server = Server::demo();
+    let [mut assassin, _pudge] = server.playing([HeroId::PHANTOM_ASSASSIN, HeroId::PUDGE]);
+    let mut view = assassin.frame().snapshot().clone();
+    view.tick = dotaoss_proto::Tick::new(1);
+    let own = view
+        .player(SlotId(0))
+        .and_then(|player| player.unit)
+        .unwrap();
+    let rate = assassin.app().rate().unwrap();
+    let bash = AbilityId::from_key("roshan_bash").unwrap();
+    // What one unit that has `ability` alone sounds like in the tick of one fact about it.
+    let hears = |ability: AbilityId, level: Option<u8>, fact: EventKind| {
+        let mut view = view.clone();
+        let unit = view.units.iter_mut().find(|unit| unit.id == own).unwrap();
+        let coup = unit.abilities.iter().copied();
+        let coup = coup.filter(|held| held.id == AbilityId::COUP_DE_GRACE);
+        let held = coup.map(|held| AbilityView {
+            id: ability,
+            level,
+            ..held
+        });
+        unit.abilities = held.collect();
+        let at = [unit.pos.x, unit.pos.y].map(|v| (v.raw >> 16) * 1000);
+        let who = Perspective::Player { seat: 0, team: 0 };
+        let seed = Seed {
+            match_id: 1,
+            perspective: 0,
+        };
+        let catalog = bank.catalog.clone();
+        let mut track = Soundtrack::new(catalog, Epoch::default(), who, seed, rate, 0);
+        track.bind(&bank.bindings).unwrap();
+        let listener = gemdota2_audio::Listener::new(Point([at[0], at[1], 0]), [1, 0, 0]).unwrap();
+        let at = Clock::new(Manual::default()).now().unwrap();
+        let mut world = start_live_seat(rate, Team::Radiant, 1, at);
+        let height = |_| Some(Fixed::ZERO);
+        ingest_tick(&mut world, at, view, vec![fact], |context| {
+            track.project_tick(&context, listener, height).unwrap();
+            track
+                .commits(&context, Audience::Player(0), 0, height)
+                .unwrap();
+        })
+        .unwrap();
+        track.commit_until(Sample(4800), &media).unwrap();
+        let started = track.drain().filter_map(|command| match command.action {
+            Action::Start(start) => Some(bank.catalog.name(start.event).to_owned()),
+            _ => None,
+        });
+        started.collect::<Vec<_>>()
+    };
+    let strike = || EventKind::Damaged {
+        source: Some(own),
+        target: own,
+        amount: 100,
+        kind: dotaoss_proto::DamageKind::Physical,
+        inflictor: None,
+        removal: false,
+        critical: true,
+    };
+    let bashes = EventKind::AbilityCast {
+        caster: own,
+        ability: bash,
+        target: None,
+        point: None,
+        level: Some(1),
+        facing: None,
+        audience: None,
+    };
+    let coup = AbilityId::COUP_DE_GRACE;
     expect(
-        (told[0] > 10, told[1] > 1),
-        Expected::self_check("she lands blows, some of them critical", (true, true)),
-    );
-    expect(
-        heard,
+        [
+            hears(coup, Some(1), strike()),
+            hears(coup, None, strike()),
+            hears(coup, Some(0), strike()),
+            hears(bash, None, strike()),
+            hears(bash, None, bashes),
+        ],
         Expected::contract(
-            "one swing for each blow told, one strike for each critical",
-            told,
+            "her strike if she has or may have learned it, and Roshan's bash only when he bashes",
+            [
+                vec!["Hero_PhantomAssassin.CoupDeGrace".to_owned()],
+                vec!["Hero_PhantomAssassin.CoupDeGrace".to_owned()],
+                Vec::new(),
+                Vec::new(),
+                vec!["Roshan.Bash".to_owned()],
+            ],
         ),
     );
 }

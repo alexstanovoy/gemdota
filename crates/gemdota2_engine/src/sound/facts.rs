@@ -8,9 +8,8 @@ use super::{
 use crate::api::{Fact, TickContext};
 use alloc::{collections::BTreeMap, vec::Vec};
 use dotaoss_proto::{
-    AbilityView, EntityId, EventKind, Fixed, FlightEnd, GoldAward, Inflictor, ItemId,
-    ObjectiveKind, RuneKind, SlotId, Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView,
-    Vec2, WorldView,
+    EntityId, EventKind, Fixed, FlightEnd, GoldAward, Inflictor, ItemId, ObjectiveKind, RuneKind,
+    SlotId, Team, TimeOfDayOverride, UnitActionPhase, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota2_audio::{
     Audience, AudioEngine, End, Error, HookId, Key, Origins, Point, Request, Source, Trigger,
@@ -397,7 +396,9 @@ impl Tick<'_> {
         let target = target.as_deref().copied();
         let mut origins = self.between(Some(*caster), target);
         origins.point = point.and_then(|at| self.point(at));
+        // A passive that goes off by itself, as a bash does, is told like a cast.
         let cast = self.desk.ability(*ability, Trigger::AbilityCast);
+        let cast = cast.or_else(|| self.desk.ability(*ability, Trigger::AbilityProc));
         self.fire(cast, id, Part::Cast, origins)?;
         let Some(target) = target else {
             return Ok(());
@@ -502,7 +503,8 @@ impl Tick<'_> {
     }
 
     /// A critical strike is told without its cause. An item's is told apart, as that item's proc.
-    /// Any other comes from an ability of the attacker, which the viewer sees it has.
+    /// Any other comes from an ability of the attacker. Its own side knows which it has learned.
+    /// The other side does not, and hears the one it may have.
     fn critical(
         &mut self,
         id: u64,
@@ -515,8 +517,9 @@ impl Tick<'_> {
         if self.digest.honed.contains(&(attacker.id, target)) {
             return Ok(());
         }
-        let hook = |ability: &AbilityView| self.desk.ability(ability.id, Trigger::AbilityProc);
-        let own = attacker.abilities.iter().find_map(hook);
+        let known = attacker.abilities.iter();
+        let mut learned = known.filter(|ability| ability.level != Some(0));
+        let own = learned.find_map(|held| self.desk.ability(held.id, Trigger::AbilityCrit));
         let origins = self.between(source, Some(target));
         self.fire(own, id, Part::Outcome, origins)
     }
