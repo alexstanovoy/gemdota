@@ -248,6 +248,10 @@ impl Media {
     pub fn get(&self, id: crate::ClipId) -> Option<&Arc<Clip>> {
         self.clips.get(&id)
     }
+    /// The numbers of all clips at hand.
+    pub fn clips(&self) -> impl Iterator<Item = crate::ClipId> {
+        self.clips.keys().copied()
+    }
     pub fn insert(&mut self, id: crate::ClipId, clip: Clip) -> Result<(), &'static str> {
         if clip.streamed() {
             return Err("register streaming clips with Media::stream");
@@ -272,12 +276,49 @@ impl Media {
             return false;
         }
         if let Some(clip) = self.clips.remove(&id) {
-            if let Some(stream) = self.streams.remove(&id) {
-                self.encoded -= stream.encoded;
-                self.used -= size_of_val(&*stream.pcm);
-            }
-            self.used -= size_of_val(clip.samples());
+            self.release(id, &clip);
         }
         true
+    }
+
+    /// Drop every clip from this number on, for the numbers are about to mean other clips. Whoever
+    /// still plays one keeps it to the end.
+    pub fn truncate(&mut self, clips: usize) {
+        for (id, clip) in self.clips.split_off(&crate::ClipId(clips as u32)) {
+            self.release(id, &clip);
+        }
+    }
+
+    fn release(&mut self, id: crate::ClipId, clip: &Clip) {
+        if let Some(stream) = self.streams.remove(&id) {
+            self.encoded -= stream.encoded;
+            self.used -= size_of_val(&*stream.pcm);
+        }
+        self.used -= size_of_val(clip.samples());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClipId;
+
+    #[test]
+    fn clips_from_a_number_on_give_their_room_back_even_while_one_of_them_plays() {
+        let clip = |level| Clip::pcm(48_000, 1, vec![level; 1000]).unwrap();
+        let mut media = Media::new(16_000);
+        for number in 0..4 {
+            media.insert(ClipId(number), clip(0.1)).unwrap();
+        }
+        let playing = media.get(ClipId(2)).unwrap().clone();
+        // One that plays is never evicted for want of room.
+        assert!(!media.evict(ClipId(2)));
+        media.truncate(2);
+        let held = [0, 1, 2, 3].map(|number| media.get(ClipId(number)).is_some());
+        assert_eq!(held, [true, true, false, false]);
+        assert_eq!(media.pcm_bytes(), 8000);
+        media.insert(ClipId(2), clip(0.9)).unwrap();
+        assert_eq!(media.get(ClipId(2)).unwrap().samples()[0], 0.9);
+        assert_eq!(playing.samples()[0], 0.1);
     }
 }

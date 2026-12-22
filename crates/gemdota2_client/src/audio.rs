@@ -206,15 +206,29 @@ impl AudioStage {
         missing.map(|id| track.catalog().path(id)).collect()
     }
 
-    /// The session is over. Everything it was playing stops, and the soundtrack waits for the
-    /// next one with its voices and decoded clips at hand.
+    /// The clips at hand by what their numbers mean now, for a test to read back.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub(crate) fn decoded(&self) -> impl Iterator<Item = Option<&str>> {
+        let track = self.soundtrack.iter();
+        track.flat_map(|track| {
+            let catalog = track.catalog();
+            let known = catalog.clips().len();
+            let clips = self.media.clips();
+            clips.map(move |clip| (clip.index() < known).then(|| catalog.path(clip)))
+        })
+    }
+
+    /// The session is over. Everything it was playing stops, its voices go, and the soundtrack
+    /// waits for the next one with its other clips at hand.
     pub(crate) fn clear(&mut self) {
         let epoch = self.next_epoch(0);
         self.world_epoch = None;
         self.heard = feedback::Heard::default();
-        self.library.forget();
         let (perspective, seed, _) = audio_identity(Perspective::Spectator, None, 0);
-        self.restart(epoch, perspective, seed, 0);
+        self.restart(epoch, |track, at| track.leave(epoch, perspective, seed, at));
+        let track = self.soundtrack.as_ref();
+        let known = track.map_or(0, |track| track.catalog().clips().len());
+        self.library.forget(&mut self.media, known);
     }
 
     /// Drop the soundtrack with the pack it was cooked in.
@@ -250,18 +264,12 @@ impl AudioStage {
     fn restart(
         &mut self,
         epoch: AudioEpoch,
-        perspective: AudioPerspective,
-        seed: Seed,
-        game_tick: i64,
+        start: impl FnOnce(&mut Soundtrack, AudioSample) -> Result<(), gemdota2_audio::Error>,
     ) {
-        let at = self.horizon;
         let mut routing = Arc::new(Routing::default());
         if let Some(track) = &mut self.soundtrack {
             routing = track.routing().clone();
-            if track
-                .reset(epoch, perspective, seed, at, game_tick, AudioEnd::Reset)
-                .is_err()
-            {
+            if start(track, self.horizon).is_err() {
                 self.reproject_errors = self.reproject_errors.saturating_add(1);
             }
         }
@@ -300,7 +308,9 @@ impl AudioStage {
         track.set_tick_rate(cut.rate);
         let epoch = self.next_epoch(cut.world_epoch);
         self.world_epoch = Some(cut.world_epoch);
-        self.restart(epoch, perspective, seed, cut.game_tick);
+        self.restart(epoch, |track, at| {
+            track.reset(epoch, perspective, seed, at, cut.game_tick, AudioEnd::Reset)
+        });
     }
 
     pub(crate) fn project_frame(

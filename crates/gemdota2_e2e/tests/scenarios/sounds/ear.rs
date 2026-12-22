@@ -1,6 +1,6 @@
 //! A client with a device attached, and everything it has been heard to play.
 use dotaoss_proto::{Cheat, EventKind, HeroId, ServerMsg, SlotId, UnitView};
-use gemdota2_assets::{BucketId, BucketRole};
+use gemdota2_assets::{BucketId, BucketRole, Cache, Pack};
 use gemdota2_audio::{DeviceReader, SAMPLE_RATE};
 use gemdota2_client::{Client, ClientError, HostEvent, Modifiers, audio::Sounded};
 use gemdota2_draw::{ActorDraw, DrawFrame};
@@ -159,6 +159,25 @@ impl Ear {
         self.heard.clear();
         self.peak = 0.;
         self.client.take_unheard();
+    }
+
+    /// Load all that the client asks for, as a host does behind the screen.
+    pub fn fetch(&mut self, cache: &Cache, pack: &Pack) {
+        loop {
+            let at = self.now();
+            let (screen, background) = self.client.desired_shard_requests_prioritized();
+            if screen.is_empty() && background.is_empty() {
+                return;
+            }
+            for request in screen.into_iter().chain(background) {
+                let loaded = cache.load(pack, request).expect("load a bundle");
+                self.client
+                    .on_pack_ready(at, loaded)
+                    .expect("publish a bundle");
+            }
+            self.client.hydrate_pack(at);
+            self.frame();
+        }
     }
 
     /// The sound bundles the client asks for once it holds none.

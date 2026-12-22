@@ -526,3 +526,48 @@ fn more_bodies_at_once_than_the_engine_remembers_cost_no_other_sound() {
         ),
     );
 }
+
+#[test]
+fn a_match_takes_its_voices_with_it_and_the_next_starts_as_light() {
+    let mut stage = Stage::with(&[AXE, SNIPER], 60);
+    let shared = 1;
+    let clips = |stage: &Stage| stage.track.catalog().clips().len();
+    let both = clips(&stage);
+    let next = Epoch {
+        feed: 1,
+        ..Epoch::default()
+    };
+    let who = stage.track.perspective();
+    let seed = Seed {
+        match_id: 2,
+        perspective: 0,
+    };
+    let at = Sample(stage.heard_to);
+    stage.track.leave(next, who, seed, at).unwrap();
+    let empty = clips(&stage);
+    stage.media.truncate(empty);
+    stage.join(1);
+    let sniper = clips(&stage);
+    // The player has the other hero now.
+    stage.view.units[PLAYER].hero = stage.view.units[1].hero;
+    stage.tell([]).unwrap();
+    expect(
+        (
+            empty,
+            sniper - empty,
+            both > sniper,
+            stage.track.has_voice(AXE.0),
+            stage.answer(VoiceOrder::Move, None),
+        ),
+        Expected::contract(
+            "the clips of the pack alone, then those of the one voice that joined, which answers",
+            (
+                shared,
+                stage.voices[1].clips().len(),
+                true,
+                false,
+                owned(&["sniper_snip_move"]),
+            ),
+        ),
+    );
+}

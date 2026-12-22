@@ -37,7 +37,8 @@ the same ticks, and Native and Web pull the same samples from it.
   answers. Asked for what it cannot do, it is calm the first time and loses patience the sooner it
   is asked again. Every hero in sight says a word a second and a half after the horn, when the
   server of the stock game calls for one. The announcer queues its news and drops what is six
-  seconds old. A pause one of its lines asks for holds back that line alone.
+  seconds old. A pause one of its lines asks for holds back that line alone. A match takes its
+  voices with it, for the next has speakers of its own.
 - **Score.** The stock director event gets the state of the match through its own controls. The
   client's own trigger for battle music is closed code. Here four heroes trading blows near the
   player within four seconds start it, once a minute at most.

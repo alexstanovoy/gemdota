@@ -3077,6 +3077,12 @@ impl Client {
         self.audio.sounded.replace(Vec::new()).unwrap_or_default()
     }
 
+    /// The path of every clip that is decoded, none for one whose number means nothing any more.
+    #[cfg(any(test, feature = "snapshot"))]
+    pub fn decoded_sounds(&self) -> impl Iterator<Item = Option<&str>> {
+        self.audio.decoded()
+    }
+
     /// Every sound the mixer turned down or could not play in full since the last call, once
     /// [`Self::take_sounded`] has begun to listen.
     #[cfg(any(test, feature = "snapshot"))]

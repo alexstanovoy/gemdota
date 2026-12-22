@@ -81,6 +81,8 @@ fn hertz(rate: TickRate) -> NonZeroU32 {
 
 pub struct Soundtrack {
     engine: AudioEngine,
+    /// The catalogue of the pack, and the same with every voice that has joined.
+    bank: Arc<Catalog>,
     catalog: Arc<Catalog>,
     desk: Option<Desk>,
     voices: speech::Voices,
@@ -120,6 +122,7 @@ impl Soundtrack {
             engine,
             epoch,
             hz,
+            bank: catalog.clone(),
             catalog,
             desk: None,
             voices: speech::Voices::default(),
@@ -377,6 +380,23 @@ impl Soundtrack {
         self.forecast.forget();
         self.expect_always();
         Ok(())
+    }
+
+    /// The same once the match is over, for the next one has speakers of its own. Voices that
+    /// stayed would pile up over a session, and each that joins copies the catalogue with them.
+    /// The numbers of their clips are free for others from here on.
+    pub fn leave(
+        &mut self,
+        epoch: Epoch,
+        perspective: Perspective,
+        seed: Seed,
+        at: Sample,
+    ) -> Result<(), Error> {
+        self.voices = speech::Voices::default();
+        self.catalog = Arc::clone(&self.bank);
+        let (bank, start) = (Arc::clone(&self.bank), AudioTime::default());
+        self.engine = AudioEngine::new(bank, self.epoch, perspective, seed, at, start);
+        self.reset(epoch, perspective, seed, at, 0, audio::End::Reset)
     }
 
     pub fn commands(&self) -> &[Command] {

@@ -18,8 +18,8 @@ use ear::{Ear, names, times};
 use gemdota2_assets::{
     BucketId, BucketRole, Cache, Epoch, JobOutcome, Link, LoadJob, Loader, Priority, SoundBank,
 };
-use gemdota2_audio::{ANNOUNCER, AudioGains, SAMPLE_RATE, Source};
-use gemdota2_client::{Client, audio::Sounded};
+use gemdota2_audio::{ANNOUNCER, AudioGains, Clip, SAMPLE_RATE, Source};
+use gemdota2_client::{Client, audio::Sounded, hydrate};
 use gemdota2_engine::api::{Action, Clock, Gesture, Perspective};
 use gemdota2_feed::Match;
 use gemdota2_present::capture::SoundSnapshot;
@@ -473,6 +473,79 @@ fn a_hero_ordered_about_without_pause_answers_only_as_often_as_stock_lets_it() {
         Expected::owner(
             "sixty orders in thirty seconds get a handful of answers, never closer than stock lets them come",
             (true, true),
+        ),
+    );
+}
+
+/// How many frames lie between the first that is heard and the last.
+fn lasts(levels: &[f32]) -> usize {
+    let heard = |level: &f32| *level > AUDIBLE;
+    let first = levels.iter().position(heard).expect("a line that is heard");
+    let last = levels.iter().rposition(heard);
+    last.map_or(0, |last| last - first)
+}
+
+#[test]
+fn a_second_match_is_heard_in_the_voice_of_its_own_hero() {
+    let _gpu = super::gpu_permit();
+    let mut ear = Ear::at_menu();
+    ear.client.set_audio_gains(AudioGains {
+        game: 0,
+        music: 0,
+        ..AudioGains::UNITY
+    });
+    let cache = Cache::new(playable_showcase_pack_dir(native_harness()));
+    let pack = cache.open_current().expect("the playable pack");
+    let answers = [HeroId::SHADOW_FIEND, HeroId::LINA].map(|hero| {
+        let at = ear.now();
+        let launched = ear.client.launch_demo(at, hero);
+        launched.expect("launch the demo");
+        ear.fetch(&cache, &pack);
+        ear.seconds(1);
+        ear.fetch(&cache, &pack);
+        // The greeting is over.
+        ear.seconds(12);
+        ear.forget();
+        let home = ear.hero();
+        ear.order(Action::Move(beside(&home, 300, 0)));
+        let levels: Vec<f32> = (0..150)
+            .map(|_| {
+                ear.peak = 0.;
+                ear.frame();
+                ear.peak
+            })
+            .collect();
+        let mut spoken = ear.heard.iter();
+        let line = spoken.find(|(_, sound)| sound.key.role == SPEECH);
+        let line = line.expect("an answer to the order").1.clone();
+        // The clip of that name, at the level it was mixed.
+        let app = ear.client.session().app();
+        let (pack, assets) = app.pack().zip(app.assets()).expect("a mounted pack");
+        let stored = hydrate::audio_clip_bytes(pack, assets, &line.clip);
+        let stored = stored.expect("a clip of the pack").expect("one at hand");
+        let clip = Clip::decode(stored).expect("decode the clip");
+        let loudest = |part: &[f32]| part.iter().fold(0_f32, |peak, v| peak.max(v.abs()));
+        let gain = loudest(&levels) / loudest(clip.samples());
+        let frame = (clip.rate() / 30) as usize * usize::from(clip.channels());
+        let parts = clip.samples().chunks(frame);
+        let authored: Vec<f32> = parts.map(|part| loudest(part) * gain).collect();
+        let whole = lasts(&levels).abs_diff(lasts(&authored)) <= 3;
+        let at = ear.now();
+        ear.client.leave_to_dashboard(at);
+        let kept = ear.client.decoded_sounds();
+        let kept = kept.filter(Option::is_none).count();
+        ear.frames(5);
+        let voice = line.event.split('_').next().unwrap_or_default().to_owned();
+        (voice, whole, kept)
+    });
+    expect(
+        answers,
+        Expected::contract(
+            "each hero answers with a line of its own, which lasts as long as the clip it names, and no line stays decoded after its match",
+            [
+                ("nevermore".to_owned(), true, 0),
+                ("lina".to_owned(), true, 0),
+            ],
         ),
     );
 }
