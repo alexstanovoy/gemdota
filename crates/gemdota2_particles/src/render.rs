@@ -2,11 +2,13 @@
 //! resources resolve, including secondary layers and model overrides.
 
 mod sample;
-pub use sample::{Paint, Primitive, Sample};
+pub use sample::{Paint, Playing, Primitive, Sample};
 
 use crate::{
-    CpIndex, CpMask, ParticlePool, SystemInstance,
+    CpIndex, CpMask, ParticleDefaults, ParticlePool, ScalarField, SystemInstance, Vec3,
     bridge::{AssetId, AssetKind, Resources, stages::cp},
+    pool::Particle,
+    scalar::Attributes,
 };
 pub use gemdota2_gpu_types::effects::SpriteOrientation;
 use heatel::particle as source;
@@ -33,10 +35,149 @@ pub struct ScreenShake {
     pub radius: f32,
 }
 
+/// Renderer parameters `class` does not carry.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct RendererExtras {
+    /// A rope's last particle joins its first.
+    pub closed_loop: bool,
+    /// It feeds the effects bloom and nothing else.
+    pub bloom_only: bool,
+    /// What a trail's colour is multiplied by at its two ends.
+    pub head_color: Vec3,
+    pub tail_color: Vec3,
+    pub parts: ModelParts<Pick>,
+    /// None for models that stand still.
+    pub animation: Option<ModelAnimation>,
+    pub visibility: Option<VisibilityInputs>,
+}
+
+/// Which mesh groups of its model a particle shows. A number the model has nothing for leaves it
+/// as it usually is.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ModelParts<T> {
+    /// One of its body groups at one of the choices the group has.
+    Choice { group: T, choice: T },
+    /// The body group that has this mesh group for a choice at that choice.
+    MeshGroup(T),
+    /// The mesh groups whose bits are set, and no others.
+    Mask(T),
+}
+
+impl<T> ModelParts<T> {
+    pub fn map<U>(self, mut number: impl FnMut(T) -> U) -> ModelParts<U> {
+        match self {
+            Self::Choice { group, choice } => ModelParts::Choice {
+                group: number(group),
+                choice: number(choice),
+            },
+            Self::MeshGroup(index) => ModelParts::MeshGroup(number(index)),
+            Self::Mask(mask) => ModelParts::Mask(number(mask)),
+        }
+    }
+}
+
+impl ModelParts<Pick> {
+    /// The picks no function gives a particle of its own are the same for all: the group what
+    /// every particle starts with, the others 1. A model often comes second to an empty choice.
+    pub(crate) fn settled(self, given: impl Fn(Pick) -> bool, start: ParticleDefaults) -> Self {
+        let or = |pick, all| if given(pick) { pick } else { Pick::Always(all) };
+        match self {
+            Self::Choice { group, choice } => {
+                let newborn = Particle::new(start, Vec3::ZERO, 0);
+                let first = group.number(newborn.attributes(), newborn.second_sequence);
+                Self::Choice {
+                    group: or(group, first),
+                    choice: or(choice, 1),
+                }
+            }
+            _ => self.map(|pick| or(pick, 1)),
+        }
+    }
+}
+
+/// A number that picks what a particle's model shows.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Always(u32),
+    /// What the particle holds in an attribute.
+    Scalar(ScalarField),
+    SecondSequence,
+}
+
+impl Pick {
+    pub const SEQUENCE: Self = Self::Scalar(ScalarField::Sequence);
+
+    /// The number all particles pick by, if it is one for all.
+    #[must_use]
+    pub const fn always(self) -> Option<u32> {
+        match self {
+            Self::Always(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn number(self, attributes: Attributes, second_sequence: u32) -> u32 {
+        match self {
+            Self::Always(number) => number,
+            Self::Scalar(field) => attributes.get(field).max(0.) as u32,
+            Self::SecondSequence => second_sequence,
+        }
+    }
+}
+
+/// How a particle's model plays one of its sequences.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct ModelAnimation {
+    pub sequence: Pick,
+    /// Against the speed it is authored at.
+    pub speed: f32,
+    /// The attribute that scales the speed.
+    pub speed_scale: Option<ScalarField>,
+    /// It starts over at its end, whether or not the sequence is meant to.
+    pub looping: bool,
+}
+
+impl ModelAnimation {
+    /// The frame rate animations are authored at, which stock gives a renderer's own rate in.
+    pub const AUTHORED_FRAME_RATE: f32 = 30.0;
+}
+
+/// How the share of a square about a control point that is in sight scales a renderer's particles
+/// (`VisibilityInputs`).
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct VisibilityInputs {
+    pub point: CpIndex,
+    pub radius: f32,
+    /// World units the square is moved toward the camera.
+    pub bias: f32,
+    /// The shares in sight that give the scales their first and their second value.
+    pub share: [f32; 2],
+    pub alpha: [f32; 2],
+    pub size: [f32; 2],
+}
+
+impl Default for RendererExtras {
+    fn default() -> Self {
+        Self {
+            closed_loop: false,
+            bloom_only: false,
+            head_color: Vec3::ONE,
+            tail_color: Vec3::ONE,
+            parts: ModelParts::Choice {
+                group: Pick::Always(0),
+                choice: Pick::Always(1),
+            },
+            animation: None,
+            visibility: None,
+        }
+    }
+}
+
 #[derive(serde::Serialize, Debug)]
 pub struct Renderer {
     /// Authored orientation, blend, shading, animation and geometry parameters.
     pub class: source::Renderer,
+    pub extras: RendererExtras,
     pub screen_shake: Option<ScreenShake>,
     /// Resource slots in authored order, one for every referenced path.
     pub assets: Vec<(AssetKind, AssetId)>,
@@ -49,6 +190,30 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Whether it draws something other than its particles' own cards, which takes their state
+    /// on the host. The bloom takes nothing else than cards.
+    pub(crate) fn draws_objects(&self) -> bool {
+        !self.extras.bloom_only
+            && matches!(
+                self.class,
+                source::Renderer::Models(_) | source::Renderer::DeferredLight(_)
+            )
+    }
+
+    /// Whether its list holds the default items of an equipment slot, which stand in where a
+    /// point holds no other. A renderer that names no slot shows a unit's own model, and lists
+    /// only what an editor previews it with.
+    fn lists_defaults(&self) -> bool {
+        matches!(&self.class, source::Renderer::Models(models)
+            if models.equipment_slot.is_some() && !models.models.is_empty())
+    }
+
+    /// Whether it takes its model from a point that holds none, with nothing to stand in.
+    fn lacks_model(&self, points: &crate::ControlPoints) -> bool {
+        self.model.is_some() && !self.lists_defaults() && self.bound_model(points).is_none()
+    }
+
+    /// The model of the point it takes it from.
     fn bound_model(&self, points: &crate::ControlPoints) -> Option<AssetId> {
         let point = &points[self.model?];
         if let source::Renderer::Models(model) = &self.class
@@ -67,6 +232,7 @@ impl Renderer {
     pub(crate) fn compile(
         class: &source::Renderer,
         screen_shake: Option<ScreenShake>,
+        extras: RendererExtras,
         resources: &impl Resources,
         missing: &mut BTreeMap<String, usize>,
     ) -> Option<Self> {
@@ -98,14 +264,14 @@ impl Renderer {
                 None
             }
             R::Models(m) => {
-                if m.equipment_slot.is_some() && m.model_input.is_none() {
-                    return None;
-                }
                 model = m.model_input.map(cp);
-                if let Some(point) = model {
-                    needs = needs.with(point);
-                } else if m.models.is_empty() {
-                    return None;
+                let listed = !m.models.is_empty();
+                match model {
+                    // Its list stands in for what the point lacks, see `lists_defaults`.
+                    Some(_) if listed && m.equipment_slot.is_some() => {}
+                    Some(point) => needs = needs.with(point),
+                    None if listed => {}
+                    None => return None,
                 }
                 if let Some(point) = m.scale_control_point {
                     needs = needs.with(cp(point));
@@ -132,14 +298,7 @@ impl Renderer {
             _ => return None,
         };
         if let Some(look) = look {
-            // The build 6997 sprite-card constructor binds this stock texture
-            // for an empty texture input. An explicit unresolved path stays missing.
-            let texture = match look.texture.as_deref() {
-                Some(path) => path,
-                None if matches!(class, R::Sprites(_)) => "materials/particle/base_sprite.vtex",
-                None => return None,
-            };
-            bind(Texture, texture);
+            bind(Texture, look.texture.as_deref()?);
             for layer in &look.layers {
                 bind(Texture, &layer.texture);
             }
@@ -148,6 +307,7 @@ impl Renderer {
         resolved.then(|| Self {
             inputs,
             class: class.clone(),
+            extras,
             screen_shake,
             assets,
             needs,
@@ -172,6 +332,13 @@ impl Batch<'_> {
         let id = *self.particles.draw_key().get(particle)?;
         Some(crate::math::particle_random(self.system.seed() ^ 0x44524157, id, self.ordinal).next())
     }
+
+    /// Where the control point the renderer's visibility is measured at stands.
+    #[must_use]
+    pub fn sighted_at(&self) -> Option<Vec3> {
+        let point = self.renderer.extras.visibility?.point;
+        Some(self.system.control_points()[point].pos)
+    }
 }
 
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
@@ -192,48 +359,49 @@ impl SystemInstance {
         if !self.active() {
             return;
         }
-        let age = self.age_micros() as f32 / 1_000_000.;
-        let points = self.control_points();
-        if !self.particles().is_empty() {
-            let mut screen_rotation_degrees = None;
-            for stage in &self.definition().renderers {
-                if !stage.phase.runs(self.end_age().is_some())
-                    || (stage.once && self.age_micros() != 0)
-                {
-                    continue;
-                }
-                if !self.drawable()
-                    || !stage.gate.is_fed(points)
-                    || (stage.function.model.is_some()
-                        && stage.function.bound_model(points).is_none())
-                {
-                    counts.missing += 1;
-                    continue;
-                }
-                let strength = stage.gate.strength_at(age, points);
-                if strength <= 0. {
-                    continue;
-                }
-                if let source::Renderer::ScreenVelocityRotate { forward_degrees } =
-                    stage.function.class
-                {
-                    screen_rotation_degrees = Some(forward_degrees);
-                    continue;
-                }
-                counts.batches += 1;
-                counts.particles += self.particles().len();
-                submit(Batch {
-                    renderer: &stage.function,
-                    system: self,
-                    particles: self.particles(),
-                    strength,
-                    ordinal: stage.ordinal,
-                    screen_rotation_degrees,
-                });
-            }
-        }
+        self.submit_own(submit, counts);
         for child in self.children() {
             child.submit(submit, counts);
+        }
+    }
+
+    /// One call per renderer that draws this system alone now, in declaration order.
+    pub(crate) fn submit_own(&self, submit: &mut impl FnMut(Batch<'_>), counts: &mut DrawCounts) {
+        if !self.active() || self.particles().is_empty() {
+            return;
+        }
+        let age = self.age_micros() as f32 / 1_000_000.;
+        let points = self.control_points();
+        let mut screen_rotation_degrees = None;
+        for stage in &self.definition().renderers {
+            if !stage.phase.runs(self.end_age().is_some()) || (stage.once && self.age_micros() != 0)
+            {
+                continue;
+            }
+            let strength = stage.gate.strength_at(age, points);
+            if strength <= 0. {
+                continue;
+            }
+            if !self.drawable() || !stage.gate.is_fed(points) || stage.function.lacks_model(points)
+            {
+                counts.missing += 1;
+                continue;
+            }
+            if let source::Renderer::ScreenVelocityRotate { forward_degrees } = stage.function.class
+            {
+                screen_rotation_degrees = Some(forward_degrees);
+                continue;
+            }
+            counts.batches += 1;
+            counts.particles += self.particles().len();
+            submit(Batch {
+                renderer: &stage.function,
+                system: self,
+                particles: self.particles(),
+                strength,
+                ordinal: stage.ordinal,
+                screen_rotation_degrees,
+            });
         }
     }
 }

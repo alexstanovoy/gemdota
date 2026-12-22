@@ -37,6 +37,9 @@ pub enum Action {
     Freeze(bool),
 }
 
+/// The step build 7029 takes a system's first one to follow, in microseconds.
+const STEP_BEFORE_THE_FIRST: u64 = 50_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdvanceError {
     TimeReversed,
@@ -70,6 +73,8 @@ pub struct SystemInstance {
     points: Box<ControlPoints>,
     seed: u64,
     elapsed: u64,
+    /// How long the step before took.
+    previous_step: u64,
     pub(crate) end_time: Option<u64>,
     phase: Phase,
     held: bool,
@@ -148,6 +153,7 @@ impl CpuParticleSim {
         configure(&mut root);
         root.held = start.held;
         root.points.sample_frame(points, 1.);
+        root.points.rest();
         root.step(0, None);
         Self {
             id: start.id,
@@ -272,6 +278,7 @@ impl SystemInstance {
             points: Box::default(),
             seed,
             elapsed: 0,
+            previous_step: STEP_BEFORE_THE_FIRST,
             end_time: None,
             phase: Phase::Pending,
             held: false,
@@ -454,8 +461,11 @@ impl SystemInstance {
             self.points.set_snapshot(*cp, snapshot.clone());
         }
         let stop = self.pre_emission(first, seconds(step) as f32);
-        self.pool
-            .begin_step(seconds(step) as f32, seconds(self.elapsed));
+        self.pool.begin_step(
+            seconds(step) as f32,
+            seconds(self.elapsed),
+            self.definition.moves(),
+        );
         if self.phase == Phase::Running {
             self.emit([seconds(start), seconds(self.elapsed)], first, parent);
         } else if self.phase == Phase::EndCap
@@ -471,10 +481,13 @@ impl SystemInstance {
                 parent,
             );
         }
-        self.update(first, parent);
+        self.update(first, seconds(step) as f32, parent);
         self.pool.exhausted = self.pool.is_empty() && !self.pending_emission(false);
         self.step_children(step);
         self.points.remember_positions();
+        if step > 0 {
+            self.previous_step = step;
+        }
         if let Some((destroy, cap)) = stop {
             if destroy {
                 self.counts.culled += self.pool.len() as u64;
@@ -493,13 +506,13 @@ impl SystemInstance {
             if !stage.enabled(first, age, end.is_some()) {
                 continue;
             }
+            let strength = stage.gate.strength_at(age, &self.points);
+            if strength <= 0. {
+                continue;
+            }
             if !stage.gate.is_fed(&self.points) {
                 self.counts.skipped += 1;
                 self.fed = false;
-                continue;
-            }
-            let strength = stage.gate.strength_at(age, &self.points);
-            if strength <= 0. {
                 continue;
             }
             let mut context = PreContext {
@@ -577,6 +590,13 @@ impl SystemInstance {
             return;
         }
         let positions = self.points.frame_end();
+        // Particles that move on leave their place of birth at once. Others stay on the way they
+        // came, and keep the length of it.
+        let flown = if self.definition.moves() {
+            0.
+        } else {
+            seconds(self.previous_step) as f32
+        };
         // Merge the sorted emitter sequences. Equal times keep declaration order.
         for slot in 0..births {
             let next = self
@@ -630,13 +650,13 @@ impl SystemInstance {
                 if !stage.enabled(end == 0., birth as f32, self.phase == Phase::EndCap) {
                     continue;
                 }
-                if !stage.gate.is_fed(&self.points) {
-                    particle.missing_input = true;
-                    break;
-                }
                 let strength = stage.gate.strength_at(birth as f32, &self.points);
                 if strength <= 0. {
                     continue;
+                }
+                if !stage.gate.is_fed(&self.points) {
+                    particle.missing_input = true;
+                    break;
                 }
                 stage.function.apply(
                     &mut particle,
@@ -654,17 +674,17 @@ impl SystemInstance {
                 self.counts.invocations += 1;
             }
             particle.birth = self.end_time.map_or(0., seconds) + birth;
-            particle.record_birth(particle.step_time);
+            particle.record_birth(particle.step_time, flown);
             self.pool.push(particle);
             self.counts.emitted += 1;
         }
         self.points.place_between_steps(&positions, 1.);
     }
 
-    fn update(&mut self, first: bool, parent: Option<&ParticlePool>) {
+    fn update(&mut self, first: bool, interval: f32, parent: Option<&ParticlePool>) {
         #[cfg(feature = "compute")]
         if let Some(device) = &mut self.deferred {
-            device.begin(&self.pool);
+            device.begin(&self.pool, self.definition.moves());
         }
         let age = seconds(self.elapsed) as f32;
         let end = self.end_age();
@@ -672,13 +692,13 @@ impl SystemInstance {
             if !stage.enabled(first, age, end.is_some()) {
                 continue;
             }
+            let strength = stage.gate.strength_at(age, &self.points);
+            if strength <= 0. {
+                continue;
+            }
             if !stage.gate.is_fed(&self.points) {
                 self.counts.skipped += 1;
                 self.fed = false;
-                continue;
-            }
-            let strength = stage.gate.strength_at(age, &self.points);
-            if strength <= 0. {
                 continue;
             }
             let at = ScalarContext::of_system(&self.points, age, end.unwrap_or_default());
@@ -755,6 +775,7 @@ impl SystemInstance {
                         parent,
                         seed: self.seed,
                         system_age: age,
+                        step: interval,
                         end_cap_age: end,
                         strength,
                     };
@@ -772,12 +793,15 @@ impl SystemInstance {
                             if !force.enabled(first, age, end.is_some()) {
                                 continue;
                             }
+                            let scale = force.gate.strength_at(age, &self.points);
+                            if scale <= 0. {
+                                continue;
+                            }
                             if !force.gate.is_fed(&self.points) {
                                 self.counts.skipped += 1;
                                 self.fed = false;
                                 continue;
                             }
-                            let scale = force.gate.strength_at(age, &self.points);
                             for index in 0..self.pool.len() {
                                 if self.pool.dead[index] {
                                     continue;
@@ -969,7 +993,7 @@ impl SystemInstance {
                             continue;
                         }
                         if let Some(cp) = CpIndex::new(first_source.get() + n)
-                            && self.points.written().contains_all(CpMask::of(cp))
+                            && self.points.hold(CpMask::of(cp))
                         {
                             child.points.write_position(*child_cp, self.points[cp].pos);
                             if *orientation {

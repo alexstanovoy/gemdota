@@ -145,6 +145,30 @@ pub struct SystemDefinition {
     pub(crate) runnable: bool,
 }
 
+impl SystemDefinition {
+    /// Its particles move on by themselves (`C_OP_BasicMovement`).
+    pub(crate) fn moves(&self) -> bool {
+        self.operators.iter().any(|stage| {
+            matches!(&stage.function, Update::Particle(op)
+                if matches!(**op, Operator::BasicMovement { .. }))
+        })
+    }
+
+    /// Whether some of its particles, or of the systems below it, sit on the model at a point.
+    #[must_use]
+    pub fn covers_model(&self, point: CpIndex) -> bool {
+        let born = self.initializers.iter().any(
+            |stage| matches!(&stage.function, Initializer::OnModel(place) if place.cp == point),
+        );
+        let held = self.operators.iter().any(|stage| {
+            matches!(&stage.function, Update::Particle(op)
+                if matches!(**op, Operator::LockToBone { cp, .. } if cp == point))
+        });
+        let mut children = self.children.iter();
+        born || held || children.any(|child| child.definition.covers_model(point))
+    }
+}
+
 #[derive(Debug)]
 pub struct ChildSystem {
     pub definition: Arc<SystemDefinition>,
@@ -337,9 +361,11 @@ impl<R: Resources> Compiler<'_, R> {
                 ordinal,
                 &init.timing,
                 op.reads(),
+                // The first reads no strength in the game, the others act by it.
                 matches!(
                     op,
-                    Initializer::RandomColor { .. }
+                    Initializer::Sphere(_)
+                        | Initializer::RandomColor { .. }
                         | Initializer::RemapPointToVector { .. }
                         | Initializer::Set { .. }
                         | Initializer::SetVector { .. }
@@ -380,13 +406,37 @@ impl<R: Resources> Compiler<'_, R> {
             let constraint = crate::geometry::Constraint::compile(class)?;
             Some((constraint.reads(), false, constraint))
         });
+        let constant = &system.constants;
+        let defaults = ParticleDefaults {
+            color_rgb: Vec3::new(constant.color[0], constant.color[1], constant.color[2]),
+            alpha: constant.color[3],
+            radius: constant.radius,
+            lifetime: constant.lifetime,
+            rotation: constant.rotation,
+            rot_speed: constant.rotation_speed,
+            sequence: constant.sequence.max(0.) as u32,
+            second_sequence: decoded.second_sequence,
+            normal: Vec3::from_array(constant.normal),
+            trail_length: 0.1,
+            last_slot_is_one: system.behavior_version >= 12,
+            ..ParticleDefaults::default()
+        };
+        let given = |pick| {
+            initializers.iter().any(|init| init.function.gives(pick))
+                || operators.iter().any(
+                    |update| matches!(&update.function, Update::Particle(op) if op.gives(pick)),
+                )
+        };
         let renderers = lower_list(
             &system.renderers,
             &mut self.coverage.renderer_gaps,
             |i, class, _| {
+                let mut extras = decoded.renderer_extras.get(&i).copied().unwrap_or_default();
+                extras.parts = extras.parts.settled(given, defaults);
                 let renderer = Renderer::compile(
                     class,
                     decoded.shakes.get(&i).copied(),
+                    extras,
                     self.resources,
                     &mut self.coverage.unresolved,
                 )?;
@@ -406,7 +456,6 @@ impl<R: Resources> Compiler<'_, R> {
             + system.forces.len()
             + system.constraints.len();
         self.coverage.renderers += system.renderers.len();
-        let constant = &system.constants;
         Ok(SystemDefinition {
             path,
             children,
@@ -414,19 +463,7 @@ impl<R: Resources> Compiler<'_, R> {
             initial_particles: system.initial_particles as usize,
             max_step_us,
             group: system.group,
-            defaults: ParticleDefaults {
-                color_rgb: Vec3::new(constant.color[0], constant.color[1], constant.color[2]),
-                alpha: constant.color[3],
-                radius: constant.radius,
-                lifetime: constant.lifetime,
-                rotation: constant.rotation,
-                rot_speed: constant.rotation_speed,
-                sequence: constant.sequence.max(0.) as u32,
-                normal: Vec3::from_array(constant.normal),
-                trail_length: 0.1,
-                last_slot_is_one: system.behavior_version >= 12,
-                ..ParticleDefaults::default()
-            },
+            defaults,
             pre_emission,
             emitters,
             initializers,
@@ -615,7 +652,6 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
     use source::{FloatInput, Mapping};
     let mut within = None;
     let mut strength_cp = None;
-    let mut needs = CpMask::EMPTY;
     match &timing.strength {
         FloatInput::Literal(strength) if *strength == 1.0 => {}
         FloatInput::CollectionAge(Mapping::Notched {
@@ -639,10 +675,8 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
                 } if input.iter().chain(output).all(|v| v.is_finite()) => (*input, *output),
                 _ => return None,
             };
-            let cp = stages::cp(*control_point);
-            needs = CpMask::of(cp);
             strength_cp = Some(crate::gate::CpStrength {
-                cp,
+                cp: stages::cp(*control_point),
                 component: *component,
                 input,
                 output,
@@ -659,7 +693,7 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
         within,
         strength_cp,
         period: timing.oscillate,
-        needs,
+        needs: CpMask::EMPTY,
     })
 }
 

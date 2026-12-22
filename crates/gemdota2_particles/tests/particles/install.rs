@@ -1,5 +1,6 @@
 use crate::support::install;
 use gemdota2_particles::bridge;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[test]
 fn authored_trees_include_repeated_delayed_and_end_cap_declarations() {
@@ -66,8 +67,8 @@ fn missing_descendant_is_reported_and_a_cycle_is_rejected() {
 }
 
 use gemdota2_particles::{
-    Action, AdvanceError, ControlPoints, CpIndex, CpuParticleSim, EffectId, GameTime, Quat, Start,
-    Vec3,
+    Action, AdvanceError, BonePose, ControlPoint, ControlPoints, CpIndex, CpuParticleSim, EffectId,
+    GameTime, Hitbox, Hitboxes, Quat, Start, Vec3,
 };
 
 #[test]
@@ -608,6 +609,329 @@ fn duel_ring_resolves_model_sequences_from_the_authored_model() {
     assert_ne!(sequences[0], sequences[1]);
 }
 
+/// Lone Druid throws a weapon that spins: its missile names the animation, and plays it as many
+/// times faster as its trail length says. Drow's arrow has none to name, the boulder of a Dire
+/// tower is no animated model at all.
+#[test]
+fn the_model_of_a_missile_plays_the_sequence_its_particle_picks() {
+    use gemdota2_particles::{Playing, Primitive};
+    let archive = install();
+    let after_fifth = |path: &str| {
+        let tree = bridge::compile(path, archive).unwrap();
+        let mut points = ControlPoints::default();
+        let flight = [Vec3::ZERO, Vec3::X * 500., Vec3::X * 1000., Vec3::ZERO];
+        for (index, place) in flight.into_iter().enumerate() {
+            points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
+        }
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(5).unwrap(),
+            variation: 7,
+            held: true,
+        };
+        let mut sim = CpuParticleSim::new(tree.definition, start, &points);
+        sim.advance(GameTime::from_micros(200_000), &points)
+            .unwrap();
+        let mut shown = Vec::new();
+        sim.root().render(|batch| {
+            shown.extend(batch.samples().filter_map(|sample| match sample.primitive {
+                Primitive::Model { playing, .. } => Some(playing),
+                _ => None,
+            }));
+        });
+        shown
+    };
+    let playing = |sequence, seconds| {
+        [Some(Playing {
+            sequence,
+            seconds,
+            looping: true,
+        })]
+    };
+    let [weapon, arrow] =
+        ["lone_druid_base_attack", "drow_base_attack"].map(|name| archive.hero(name));
+    assert_eq!(after_fifth(&weapon), playing(1, 0.2 * 2.5));
+    assert_eq!(after_fifth(&arrow), playing(0, 0.2));
+    let boulder = "particles/base_attacks/ranged_tower_bad_model.vpcf";
+    assert_eq!(after_fifth(boulder), [None]);
+}
+
+/// The end cap of the same missile takes the weapon away where it lands, within a tenth of a
+/// second, however long its embers glow on.
+#[test]
+fn a_thrown_weapon_shrinks_away_where_it_lands() {
+    let mut points = ControlPoints::default();
+    let flight = [Vec3::ZERO, Vec3::X * 400., Vec3::X * 1000., Vec3::ZERO];
+    for (index, place) in flight.into_iter().enumerate() {
+        points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
+    }
+    let mut sim = spawn("lone_druid_base_attack", &points);
+    let mut weapons = |until: i64| {
+        for step in 1..=12 {
+            let time = GameTime::from_micros(until - 400_000 + step * 400_000 / 12);
+            sim.advance(time, &points).unwrap();
+        }
+        sim.apply(Action::EndCap);
+        sim.root().particles().len()
+    };
+    assert_eq!(weapons(400_000), 1);
+    assert_eq!(weapons(800_000), 0);
+}
+
+/// The missiles of every attack the unit scripts give one, hero or not.
+fn attack_missiles() -> BTreeSet<String> {
+    let archive = install();
+    let scripts = archive.package.entries().map(|entry| entry.path());
+    let scripts = scripts.filter(|path| {
+        path == "scripts/npc/npc_units.txt" || path.starts_with("scripts/npc/heroes/")
+    });
+    let mut missiles = BTreeSet::new();
+    for script in scripts {
+        let bytes = archive.package.read_file(&archive.source, &script).unwrap();
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            if let ["", "ProjectileModel", _, missile, ..] =
+                line.trim().split('"').collect::<Vec<_>>()[..]
+                && missile.ends_with(".vpcf")
+            {
+                missiles.insert(missile.replace('\\', "/").to_lowercase());
+            }
+        }
+    }
+    missiles
+}
+
+/// Every attack that throws something is drawn with all the systems its author gave it, but for
+/// four: two name a texture the build does not ship, two draw with a renderer no other attack
+/// has.
+#[test]
+fn every_attack_missile_compiles_whole() {
+    fn partial(system: &bridge::SystemDefinition, found: &mut Vec<String>) {
+        if system.unsupported + system.unbound_renderers > 0 {
+            let name = system.path.rsplit('/').next().unwrap();
+            found.push(name.trim_end_matches(".vpcf").to_owned());
+        }
+        for child in &system.children {
+            partial(&child.definition, found);
+        }
+    }
+    let missiles = attack_missiles();
+    assert!(missiles.len() >= 90, "{}", missiles.len());
+    let mut found = Vec::new();
+    for missile in &missiles {
+        let effect = bridge::compile(missile, install()).unwrap();
+        assert!(effect.coverage.missing_children.is_empty(), "{missile}");
+        partial(&effect.definition, &mut found);
+    }
+    found.sort();
+    found.dedup();
+    let known = [
+        "bex_attack_head_glow_b",
+        "bex_attack_trail_energy",
+        "ringmaster_base_attack_smoky",
+        "rubick_base_attack_launch_blob",
+    ];
+    assert_eq!(found, known);
+}
+
+/// Level ground a hundred below the origin.
+#[derive(Debug)]
+struct Ground;
+
+impl gemdota2_particles::geometry::Terrain for Ground {
+    fn trace(&self, start: Vec3, end: Vec3) -> gemdota2_particles::geometry::Trace {
+        use gemdota2_particles::geometry::Trace;
+        let [above, below] = [start, end].map(|point| point.z + 100.);
+        if above * below >= 0. {
+            return Trace::Miss;
+        }
+        Trace::Hit {
+            position: start.lerp(end, above / (above - below)),
+            normal: Vec3::Z,
+        }
+    }
+}
+
+/// The points the game gives the missile of an attack that lands 500 away after half a second: 0
+/// where it was thrown from, 1 the body it homes on, 2 its speed, 3 the missile, 9 the hand.
+fn attack_points(micros: i64) -> ControlPoints {
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(Ground));
+    points.complete();
+    let (landing, velocity) = (Vec3::X * 500., Vec3::X * 1000.);
+    let flying = micros < 500_000;
+    let missile = ControlPoint {
+        pos: if flying {
+            velocity * (micros as f32 / 1_000_000.)
+        } else {
+            landing
+        },
+        entity_velocity: if flying { velocity } else { Vec3::ZERO },
+        ..ControlPoint::default()
+    };
+    points.set(CpIndex::new(3).unwrap(), missile);
+    for (index, place) in [
+        (0, Vec3::ZERO),
+        (1, landing),
+        (2, velocity),
+        (9, Vec3::Y * 10.),
+    ] {
+        points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
+    }
+    let hitbox = Hitbox {
+        bone: 0,
+        min: Vec3::splat(-20.),
+        max: Vec3::splat(20.),
+    };
+    let body = CpIndex::new(1).unwrap();
+    let covered = ControlPoint {
+        hitboxes: Hitboxes::new("default", vec![hitbox]),
+        ..points[body].clone()
+    };
+    points.set(body, covered);
+    points.set_bone_transforms(body, [BonePose::default()].into());
+    points
+}
+
+/// Gives `look` every batch an attack's missile draws from its launch until its burst is over.
+fn watch_attack(missile: &str, mut look: impl FnMut(i64, gemdota2_particles::Batch<'_>)) {
+    let effect = bridge::compile(missile, install()).unwrap();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 7,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &attack_points(0));
+    for micros in (1..=75).map(|frame| frame * 33_333) {
+        sim.advance(GameTime::from_micros(micros), &attack_points(micros))
+            .unwrap();
+        if micros == 15 * 33_333 {
+            sim.apply(Action::EndCap);
+            sim.apply(Action::Release);
+        }
+        sim.root().render(|batch| look(micros, batch));
+    }
+}
+
+/// An arrow, a spear, a glaive: what an attack throws is there to see while it flies, also when
+/// the model is that of the weapon its thrower has in a slot and nothing says which that is.
+#[test]
+fn every_attack_that_throws_a_model_shows_it_in_flight() {
+    use gemdota2_particles::Primitive;
+    fn throws_a_model(system: &bridge::SystemDefinition) -> bool {
+        let own = system.renderers.iter().any(|renderer| {
+            matches!(
+                renderer.function.class,
+                heatel::particle::Renderer::Models(_)
+            ) && !renderer.function.extras.bloom_only
+        });
+        let mut flying = system.children.iter().filter(|child| !child.end_cap);
+        own || flying.any(|child| throws_a_model(&child.definition))
+    }
+    let mut thrown = 0;
+    let mut hidden = Vec::new();
+    for missile in attack_missiles() {
+        let definition = bridge::compile(&missile, install()).unwrap().definition;
+        if !throws_a_model(&definition) {
+            continue;
+        }
+        thrown += 1;
+        let mut models = 0;
+        watch_attack(&missile, |micros, batch| {
+            let samples = batch.samples();
+            let shown = samples.filter(|sample| {
+                matches!(sample.primitive, Primitive::Model { scale, .. }
+                    if scale.min_element() > 0.)
+            });
+            models += if micros < 500_000 { shown.count() } else { 0 };
+        });
+        if models == 0 {
+            hidden.push(missile);
+        }
+    }
+    assert!(thrown >= 20, "{thrown}");
+    assert_eq!(hidden, Vec::<String>::new());
+}
+
+/// No part of an attack waits for a point the game never sets.
+#[test]
+fn every_system_of_an_attack_missile_shows_some_time() {
+    fn drawing(system: &bridge::SystemDefinition, found: &mut BTreeSet<Arc<str>>) {
+        if !system.renderers.is_empty() {
+            found.insert(Arc::clone(&system.path));
+        }
+        for child in &system.children {
+            drawing(&child.definition, found);
+        }
+    }
+    let mut hidden = Vec::new();
+    for missile in attack_missiles() {
+        let mut expected = BTreeSet::new();
+        drawing(
+            &bridge::compile(&missile, install()).unwrap().definition,
+            &mut expected,
+        );
+        watch_attack(&missile, |_, batch| {
+            if batch.samples().next().is_some() {
+                expected.remove(&batch.system.definition().path);
+            }
+        });
+        hidden.extend(expected);
+    }
+    assert_eq!(hidden, Vec::<Arc<str>>::new());
+}
+
+/// Build 7029 draws some models over again for its bloom alone, as it does the shards of Jakiro's
+/// ice path. The bloom takes no models here, and those must not stand in the scene instead.
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn a_model_that_only_feeds_the_bloom_stays_out_of_the_scene() {
+    use gemdota2_particles::gpu::compute::{Evaluator, Launch};
+    /// The renderers of the shards about one particle.
+    struct Shard;
+    impl bridge::Resources for Shard {
+        fn system(&self, _: &str) -> Result<bridge::Decoded, String> {
+            let path = install().hero("jakiro_ice_path_shards_endcap");
+            let mut shards = install().system(&path)?;
+            shards.system.initial_particles = 1;
+            shards.system.emitters.clear();
+            shards.system.initializers.clear();
+            shards.system.operators.clear();
+            shards.system.children.clear();
+            Ok(shards)
+        }
+        fn resolve(&self, kind: bridge::AssetKind, path: &str) -> Option<bridge::AssetId> {
+            install().resolve(kind, path)
+        }
+    }
+    let definition = bridge::compile("shard.vpcf", &Shard).unwrap().definition;
+    let models = definition.renderers.iter().filter(|renderer| {
+        let class = &renderer.function.class;
+        matches!(class, heatel::particle::Renderer::Models(_))
+    });
+    assert_eq!(models.count(), 2);
+    let mut points = ControlPoints::default();
+    for index in 0..=10 {
+        points.set_transform(CpIndex::new(index).unwrap(), Vec3::ZERO, Quat::IDENTITY);
+    }
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(1).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    let launch = Launch {
+        definition,
+        start,
+        points: &points,
+    };
+    let (device, queue) = device::device();
+    let evaluator = Evaluator::new(&device, &queue, &[launch]).unwrap();
+    let mut drawn = 0;
+    evaluator.render_objects(|_, _, batch| drawn += batch.samples().count());
+    assert_eq!(drawn, 1);
+}
+
 #[test]
 fn axe_call_preserves_the_raw_root_stage_count_and_each_child_reference() {
     let archive = install();
@@ -829,74 +1153,50 @@ fn hook_chain_remaps_observed_visibility_and_requires_a_disclosed_query() {
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 use crate::device;
 
+/// Plays `trees` on the CPU and on the GPU at once and compares every byte of every live particle
+/// after each of `instants`. `actions` are given then, and `place` moves the points before.
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
-#[test]
-fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
-    let _gpu = crate::gpu_permit();
+fn match_devices(
+    trees: &[String],
+    points: &ControlPoints,
+    instants: &[i64],
+    actions: impl Fn(i64) -> Vec<(EffectId, Action)>,
+    place: impl Fn(i64, &mut ControlPoints),
+    check: impl Fn(i64, gemdota2_particles::gpu::compute::Stats),
+) {
     use gemdota2_particles::gpu::{
         self,
         compute::{Evaluator, Launch},
     };
     let archive = install();
     let (device, queue) = device::device();
-    let mut points = ControlPoints::default();
-    for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 60, 61, 62] {
-        points.set_transform(
-            CpIndex::new(i).unwrap(),
-            Vec3::splat(if i == 1 { 300. } else { 3. }),
-            Quat::IDENTITY,
-        );
-    }
     let mut cp_samples = Vec::new();
     let mut reference = Vec::new();
     let mut launches = Vec::new();
-    for (i, name) in [
-        "legion_commander_duel_victory_burst",
-        "phoenix_supernova_egg",
-        "pudge_meathook",
-        "faceless_void_chronosphere",
-        "legion_duel_ring",
-        "axe_beserkers_call",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let tree = bridge::compile(&archive.hero(name), archive).unwrap();
+    for (i, path) in trees.iter().enumerate() {
+        let tree = bridge::compile(path, archive).unwrap();
         let start = Start {
             at: GameTime::from_micros(0),
             id: EffectId::new(i as u64 + 1).unwrap(),
             variation: 21,
             held: true,
         };
-        reference.push(CpuParticleSim::new(tree.definition.clone(), start, &points));
+        reference.push(CpuParticleSim::new(tree.definition.clone(), start, points));
         cp_samples.push(points.clone());
         launches.push(Launch {
             definition: tree.definition,
             start,
-            points: &points,
+            points,
         });
     }
     let mut evaluator = Evaluator::new(&device, &queue, &launches).unwrap();
     let mut invoked = 0;
-    for us in [
-        0, 1_000, 1_000, 33_333, 150_000, 200_000, 204_167, 251_000, 501_000, 700_000, 751_001,
-        900_000, 1_100_000,
-    ] {
+    for &us in instants {
         let at = GameTime::from_micros(us);
-        let actions = if us == 700_000 {
-            vec![(EffectId::new(4).unwrap(), Action::EndCap)]
-        } else if us == 751_001 {
-            vec![(EffectId::new(3).unwrap(), Action::Destroy)]
-        } else {
-            vec![]
-        };
+        let actions = actions(us);
         let mut expected = Vec::new();
         for (cpu, inputs) in reference.iter_mut().zip(&mut cp_samples) {
-            inputs.set_transform(
-                CpIndex::ORIGIN,
-                Vec3::new(us as f32 * 0.0001, -13.2, 128.3),
-                Quat::IDENTITY,
-            );
+            place(us, inputs);
             cpu.advance(at, inputs).unwrap();
             for &(id, action) in &actions {
                 if cpu.id() == id {
@@ -910,9 +1210,7 @@ fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
         let stats = evaluator.dispatch(at, &cp_samples, &actions, None).unwrap();
         invoked += stats.operations;
         assert_eq!(stats.rows as usize, expected.len());
-        if us == 204_167 {
-            assert!(stats.device_rows >= 200, "{stats:?}");
-        }
+        check(us, stats);
         let bytes = std::mem::size_of_val(expected.as_slice()) as u64;
         let output = device::read(&device, &queue, evaluator.output(), bytes);
         let cpu: &[u8] = bytemuck::cast_slice(&expected);
@@ -928,6 +1226,99 @@ fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
     }
     assert!(invoked > 0);
     eprintln!("matched {invoked} device operations");
+}
+
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
+    let _gpu = crate::gpu_permit();
+    let mut points = ControlPoints::default();
+    for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 60, 61, 62] {
+        points.set_transform(
+            CpIndex::new(i).unwrap(),
+            Vec3::splat(if i == 1 { 300. } else { 3. }),
+            Quat::IDENTITY,
+        );
+    }
+    let trees = [
+        "legion_commander_duel_victory_burst",
+        "phoenix_supernova_egg",
+        "pudge_meathook",
+        "faceless_void_chronosphere",
+        "legion_duel_ring",
+        "axe_beserkers_call",
+    ]
+    .map(|name| install().hero(name));
+    match_devices(
+        &trees,
+        &points,
+        &[
+            0, 1_000, 1_000, 33_333, 150_000, 200_000, 204_167, 251_000, 501_000, 700_000, 751_001,
+            900_000, 1_100_000,
+        ],
+        |us| match us {
+            700_000 => vec![(EffectId::new(4).unwrap(), Action::EndCap)],
+            751_001 => vec![(EffectId::new(3).unwrap(), Action::Destroy)],
+            _ => vec![],
+        },
+        |us, inputs| {
+            inputs.set_transform(
+                CpIndex::ORIGIN,
+                Vec3::new(us as f32 * 0.0001, -13.2, 128.3),
+                Quat::IDENTITY,
+            );
+        },
+        |us, stats| {
+            if us == 204_167 {
+                assert!(stats.device_rows >= 200, "{stats:?}");
+            }
+        },
+    );
+}
+
+/// Towers and heroes, sprites, trails, ropes, models and lights: the missiles of the attack stages
+/// play alike on both evaluators from launch, through a flight of 400 ms, to the end of the hit.
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn missiles_fly_and_land_alike_on_the_cpu_and_the_gpu() {
+    const LANDING: i64 = 400_000;
+    let _gpu = crate::gpu_permit();
+    let point = |i| CpIndex::new(i).unwrap();
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::ORIGIN, Vec3::new(60., 20., 150.), Quat::IDENTITY);
+    points.set_transform(point(1), Vec3::new(460., 0., 100.), Quat::IDENTITY);
+    points.set_transform(point(2), Vec3::X * 1000., Quat::IDENTITY);
+    let heroes = [
+        "drow_base_attack",
+        "lina_base_attack",
+        "nevermore_base_attack",
+    ];
+    let towers = ["ranged_tower_good", "ranged_tower_bad"];
+    let trees: Vec<_> = heroes
+        .map(|name| install().hero(name))
+        .into_iter()
+        .chain(towers.map(|name| format!("particles/base_attacks/{name}.vpcf")))
+        .collect();
+    match_devices(
+        &trees,
+        &points,
+        &[
+            0, 8_333, 41_666, 100_000, 233_333, LANDING, 410_000, 433_333, 500_000, 700_000,
+        ],
+        |us| {
+            let ended =
+                (1..=trees.len() as u64).map(|id| (EffectId::new(id).unwrap(), Action::EndCap));
+            ended.filter(|_| us == LANDING).collect()
+        },
+        |us, inputs| {
+            let flown = us.min(LANDING) as f32 / LANDING as f32;
+            let place = inputs[CpIndex::ORIGIN]
+                .pos
+                .lerp(inputs[point(1)].pos, flown);
+            inputs.set_transform(point(3), place, Quat::IDENTITY);
+        },
+        |_, _| {},
+    );
 }
 
 #[test]
@@ -1081,4 +1472,38 @@ fn coverage_hero_roots_resolve_named_skin_shake_ground_parent_time_and_force() {
             );
         }
     }
+}
+
+/// Of all Lina's missile draws, only the flash it lands with asks to be in sight. It is measured
+/// where the missile ends, and a tenth of its square is enough to show it whole.
+#[test]
+fn an_impact_flash_is_measured_where_the_missile_lands() {
+    let landing = Vec3::new(500., 0., 120.);
+    let mut points = ControlPoints::default();
+    let launch = CpIndex::ORIGIN;
+    points.set_transform(launch, Vec3::Z * 100., Quat::IDENTITY);
+    let [target, pace, missile] = [1, 2, 3].map(|cp| CpIndex::new(cp).unwrap());
+    points.set_transform(target, landing, Quat::IDENTITY);
+    points.set_transform(pace, Vec3::X * 1000., Quat::IDENTITY);
+    points.set_transform(missile, landing, Quat::IDENTITY);
+    let mut sim = spawn("lina_base_attack", &points);
+    sim.advance(GameTime::from_micros(500_000), &points)
+        .unwrap();
+    let measured = |sim: &CpuParticleSim| {
+        let mut all = Vec::new();
+        sim.root().render(|batch| {
+            all.extend(batch.sighted_at().zip(batch.renderer.extras.visibility));
+        });
+        all
+    };
+    assert_eq!(measured(&sim), []);
+    sim.apply(Action::EndCap);
+    sim.advance(GameTime::from_micros(533_000), &points)
+        .unwrap();
+    let flashes = measured(&sim);
+    assert_eq!(flashes.len(), 1);
+    let (at, inputs) = flashes[0];
+    assert!(at.distance(landing) < 1., "measured at {at}");
+    assert_eq!((inputs.radius, inputs.share), (4., [0., 0.1]));
+    assert_eq!((inputs.alpha, inputs.size), ([0., 1.], [1., 1.]));
 }

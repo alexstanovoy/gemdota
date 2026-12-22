@@ -28,7 +28,9 @@ empty sprite input. An explicitly missing asset never selects a different textur
   the match, perspective and role. Bind CPs via `binding::Bindings` or provide a
   complete `ControlPoints` sample. Mark cuts. Supply entity/socket poses, skin,
   equipment, hitboxes or volume samples as required. Use `set_terrain` for traces
-  and `set_visibility` for occlusion queries. Missing inputs are counted.
+  and `set_visibility` for occlusion queries. Missing inputs are counted. Where the
+  game sets no more points than you do, say so with `ControlPoints::complete`: a
+  function that reads another finds zero, as it does there, and no longer waits.
 - CPU reference `CpuParticleSim::new(definition, start, &points)`, then
   `advance(GameTime::from_micros(t), &points)` and ordered `apply(Action)` at t.
   Game time is signed. Restore a clone and replay the same presentation history

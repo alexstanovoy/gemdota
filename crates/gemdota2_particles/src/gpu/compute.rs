@@ -12,8 +12,8 @@
 
 use super::Particle;
 use crate::{
-    Action, ControlPoints, CpuParticleSim, EffectId, GameTime, Start, SystemInstance,
-    bridge::SystemDefinition,
+    Action, Batch, ControlPoints, CpuParticleSim, DrawCounts, EffectId, GameTime, Start,
+    SystemInstance, Vec3, bridge::SystemDefinition,
 };
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -65,6 +65,23 @@ pub struct Span {
     pub motion_feedback: bool,
 }
 
+/// One renderer that draws a span at the dispatched instant, valid until the next dispatch.
+/// Runs keep the tree's order and, within a system, the order its renderers are declared in.
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
+    /// Index into [`Evaluator::spans`].
+    pub span: usize,
+    /// The renderer's place in its system's declaration.
+    pub renderer: usize,
+    /// How strongly the renderer's fades let it draw, up to 1.
+    pub strength: f32,
+    /// Its system's age and the longest step its particles last took, in seconds.
+    pub age: f32,
+    pub step: f32,
+    /// Where the control point its visibility is measured at stands.
+    pub sighted_at: Option<Vec3>,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Work {
@@ -98,6 +115,7 @@ struct Frame {
     work: Vec<Work>,
     commands: Vec<Command>,
     spans: Vec<Span>,
+    runs: Vec<Run>,
     operations: usize,
 }
 
@@ -107,6 +125,7 @@ impl Frame {
         self.work.clear();
         self.commands.clear();
         self.spans.clear();
+        self.runs.clear();
         self.operations = 0;
     }
     fn upload(&mut self, row: Particle) -> u32 {
@@ -125,6 +144,22 @@ impl Frame {
             device: node.deferred.is_some(),
             motion_feedback: node.deferred.as_ref().is_some_and(|d| d.feedback.motion),
         });
+        let span = self.spans.len() - 1;
+        let age = node.age_micros() as f32 / 1_000_000.;
+        let step = node.pool.longest_step();
+        node.submit_own(
+            &mut |batch| {
+                self.runs.push(Run {
+                    span,
+                    renderer: batch.ordinal,
+                    strength: batch.strength,
+                    age,
+                    step,
+                    sighted_at: batch.sighted_at(),
+                });
+            },
+            &mut DrawCounts::default(),
+        );
         if let Some(deferred) = &mut node.deferred {
             deferred.append(&node.pool, self);
         } else {
@@ -435,6 +470,35 @@ impl Evaluator {
     }
     pub fn spans(&self) -> &[Span] {
         &self.frame.spans
+    }
+    /// The renderers that draw the current spans.
+    pub fn runs(&self) -> &[Run] {
+        &self.frame.runs
+    }
+
+    /// Visits the batches that draw models and lights, with their system's place in the
+    /// effect's preorder. Such systems never run on the device, so their particles are current.
+    pub fn render_objects(&self, mut submit: impl FnMut(EffectId, u32, Batch<'_>)) {
+        fn visit(node: &SystemInstance, system: &mut u32, submit: &mut impl FnMut(u32, Batch<'_>)) {
+            let own = *system;
+            *system += 1;
+            node.submit_own(
+                &mut |batch| {
+                    if batch.renderer.draws_objects() {
+                        submit(own, batch);
+                    }
+                },
+                &mut DrawCounts::default(),
+            );
+            for child in &node.children {
+                visit(child, system, submit);
+            }
+        }
+        for effect in &self.effects {
+            visit(&effect.root, &mut 0, &mut |system, batch| {
+                submit(effect.id(), system, batch);
+            });
+        }
     }
     pub fn storage_bytes(&self) -> u64 {
         self.buffers.bytes()
