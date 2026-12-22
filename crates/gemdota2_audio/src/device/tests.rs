@@ -496,6 +496,35 @@ fn a_block_is_on_the_ring_at_once_where_nothing_was_forecast() {
 }
 
 #[test]
+fn sound_fades_out_from_where_it_is_when_the_ring_ends_soon_or_a_second_new_mixer_comes() {
+    let mixer = || Mixer::new(Arc::new(Routing::default()), Epoch::default(), Sample(5000));
+    for (left, between) in [(200, 0), (120, 0), (40, 0), (1, 0), (500, 40), (500, 120)] {
+        let (mut device, mut media, start) = long_loop();
+        let mut sink = device.attach(SAMPLE_RATE, 2).unwrap();
+        device
+            .produce_streaming(&mut media, &[start], Sample(300))
+            .unwrap();
+        device.forecast(&mut media).unwrap();
+        let mut heard = hear(&mut sink, 1024 - left);
+        device.reanchor(mixer());
+        if between > 0 {
+            heard.extend(hear(&mut sink, between));
+            device.reanchor(mixer());
+        }
+        device
+            .produce_streaming(&mut media, &[], Sample(5400))
+            .unwrap();
+        device.forecast(&mut media).unwrap();
+        heard.extend(hear(&mut sink, 1000));
+        let step = step(&heard);
+        assert!(
+            step < 0.01,
+            "a step of {step} with {left} left and {between} between"
+        );
+    }
+}
+
+#[test]
 fn sound_fades_out_when_a_new_mixer_takes_over() {
     // The new one comes at once, or only after a while.
     for wait in [0, 100, 480] {

@@ -247,7 +247,8 @@ impl DeviceSupervisor {
             let fading = u64::from(ring.soft.load(Relaxed)) * u64::from(FADE);
             let end = ring.written.load(Relaxed).min(played + fading).max(played);
             for at in played..end {
-                ring.write(at, &[ring.read(at).map(|v| v * fade(end - at))]);
+                let left = (end - at) as f32 / (end - played) as f32;
+                ring.write(at, &[ring.read(at).map(|v| v * left)]);
             }
             ring.written.store(end, Release);
             end
