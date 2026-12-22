@@ -5,11 +5,10 @@ use super::{
     LiveEffect, Quat,
 };
 use crate::{
-    cast::{ActorPoses, AttachmentPose, WindupCue, WindupPlacement, root_of},
+    cast::{ActorPoses, AttachmentPose, SwingState, WindupCue, WindupPlacement, root_of},
     hydrate::{Anchor, AnchorPlace, WindupEffect},
 };
 use dotaoss_proto::EntityId;
-use gemdota2_anim::Handle;
 use gemdota2_engine::api::{TerrainGrid, UnitSample, WorldFrame};
 use std::sync::Arc;
 
@@ -17,7 +16,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub(super) struct Windup {
     unit: EntityId,
-    swing: Handle,
+    /// The tick its swing began on.
+    swing: i64,
     anchors: Arc<[Anchor]>,
     life: Life,
 }
@@ -55,7 +55,10 @@ impl EffectStage {
     /// Start what the windups on screen have cued.
     pub(super) fn start_windups(&mut self, cues: &[WindupCue], around: Surroundings<'_>) {
         for cue in cues {
-            let Some(effect) = self.windups.get(&cue.system) else {
+            let Some(effect) = self.windups.get(&cue.effect.system) else {
+                continue;
+            };
+            let Some(id) = effect_id(cue).filter(|id| !self.runs(*id)) else {
                 continue;
             };
             let windup = Windup::new(cue, effect);
@@ -64,10 +67,6 @@ impl EffectStage {
             windup.attach(&mut points, around);
             // Its configuration names every point it is given.
             points.complete();
-            self.next_windup_id = self.next_windup_id.saturating_add(1);
-            let Some(id) = FxEffectId::new((1_u64 << 60) | self.next_windup_id) else {
-                continue;
-            };
             let unit = around.frame.unit(cue.unit);
             let template = unit.and_then(|unit| unit.observation().template?.key());
             self.push_live_effect(LiveEffect {
@@ -76,7 +75,8 @@ impl EffectStage {
                 start: FxStart {
                     at: cue.at,
                     id,
-                    variation: (u64::from(cue.unit.index()) << 32) ^ cue.swing.generation(),
+                    variation: (u64::from(cue.unit.generation()) << 32)
+                        | u64::from(cue.unit.index()),
                     held: true,
                 },
                 tree,
@@ -90,9 +90,17 @@ impl EffectStage {
     }
 }
 
+/// A windup's effect has the same id, and so the same random numbers, whenever it comes into view.
+fn effect_id(cue: &WindupCue) -> Option<FxEffectId> {
+    let low_bits = |value: u64, count: u32| value & ((1 << count) - 1);
+    let unit = low_bits(cue.unit.index().into(), 24);
+    let swing = low_bits(cue.swing.cast_unsigned(), 30);
+    FxEffectId::new((1 << 60) | (unit << 36) | (swing << 6) | low_bits(cue.ordinal, 6))
+}
+
 impl Windup {
     pub fn new(cue: &WindupCue, effect: &WindupEffect) -> Self {
-        let anchors = match &cue.placement {
+        let anchors = match &cue.effect.placement {
             WindupPlacement::Config(name) => effect.configs.get(name).cloned(),
             WindupPlacement::Anchors(anchors) => Some(Arc::clone(anchors)),
         };
@@ -102,8 +110,8 @@ impl Windup {
             anchors: anchors.unwrap_or_else(|| Arc::from([Anchor::ORIGIN])),
             life: Life {
                 stage: Stage::Held,
-                ends_with_sequence: cue.ends_with_sequence,
-                at_once: cue.at_once,
+                ends_with_sequence: cue.effect.ends_with_sequence,
+                at_once: cue.effect.at_once,
             },
         }
     }
@@ -135,7 +143,8 @@ impl Windup {
             points.set(anchor.point, anchor.on(&unit, around));
         }
         let swing = around.poses.cast().swing(self.unit);
-        let own = swing.filter(|state| state.swing == self.swing && unit.observation().hp > 0);
+        let alive = unit.observation().hp > 0;
+        let own = swing.filter(|SwingState { began, .. }| *began == self.swing && alive);
         self.life.advance(own.map(|state| state.released))
     }
 }

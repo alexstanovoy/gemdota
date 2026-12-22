@@ -1,24 +1,26 @@
 //! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed GPU `Animator`s.
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph & script decoding strictly to `hydrate`).
-use crate::hydrate::{self, Anchor, AnchorPlace, Hydrated};
+use crate::{
+    effects::facing_quat,
+    hydrate::{self, Anchor, AnchorPlace, Hydrated},
+};
 use dotaoss_proto::{
-    AbilityId, ActivityFlags, EntityId, EventKind, Fixed, SlotId, StatusFlags, Team,
-    UnitActionPhase, UnitKind, UnitTemplateId, Vec2,
+    AbilityId, ActivityFlags, Angle, EntityId, EventKind, Fixed, GameSpan, SlotId, StatusFlags,
+    TickRate, UnitActionPhase, UnitTemplateId, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota2_anim::gpu as anim_gpu;
 use gemdota2_anim::{
     AbilityAnimation, ActionTime, ActiveAction, ActivityId, Age, AnimIntent, Animator,
     AttackBinding, AttackDistance, AttackSpeed, BoneMatrices, CastBindings, CastFact, CastStage,
-    CuePlacement, CuePoint, DrawKey as AnimDrawKey, Edge, GameTime, GestureSlot, GestureSlots,
-    Handle, InstanceId, MatchId, ModifierId, OccurrenceId, ParticleCue, Perspective, Phase,
-    PoseSampler, Rate, Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
+    CuePlacement, CuePoint, DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots,
+    InstanceId, Marker, MatchId, ModifierId, OccurrenceId, Perspective, Phase, PoseSampler, Rate,
+    Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
 };
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, Link, Model, Pack,
+    Appearance, AssetKey, AssetState, Assets, Link, Model, Pack, UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, ATTACK_ATTACHMENT, SECOND_ATTACK_ACTIVITY, SECOND_ATTACK_ATTACHMENT,
-        TOWER_ANTICIPATION_DIRE_PARTICLE, TOWER_ANTICIPATION_PARTICLE,
     },
 };
 #[cfg(any(test, feature = "snapshot"))]
@@ -58,6 +60,9 @@ const GESTURE_SLOT_DEFAULT: u8 = 0;
 const GESTURE_SLOT_ABSOLUTE: u8 = 1;
 const GESTURE_SLOT_ATTACK: u8 = 2;
 const CONSTANT_OVERLAY_SLOT: u8 = 3;
+/// How long before the match clock's zero constant layers began, in microseconds: longer than any
+/// time before the horn, so that a layer is as far along whenever its unit comes into view.
+const CONSTANT_LAYER_LEAD: i64 = 3_600_000_000;
 const _: () = assert!(CONSTANT_OVERLAY_SLOT > GESTURE_SLOT_ATTACK);
 
 /// Q16.16 3×4 affine bind-pose compensation matrix `M_parent_bind[p] * M_wearable_inv_bind[a]`.
@@ -186,7 +191,7 @@ pub struct ActorRig {
     pub activities: StandardActivities,
     pub cast_bindings: CastBindings<'static>,
     pub attack_binding: Option<AttackBinding<'static>>,
-    /// Every particle system a windup of this unit may start.
+    /// Every particle system its attack animations start.
     pub attack_particles: BTreeSet<String>,
     pub pick_mesh: Option<PickMesh>,
     /// What particles cover its body by, scaled as it is drawn.
@@ -208,18 +213,33 @@ enum BaseMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActionKind {
-    Attack { elapsed_beats: u32, recovery: bool },
-    Cast { ability: AbilityId, recovery: bool },
-    Channel { ability: AbilityId },
+    Attack {
+        began: i64,
+        elapsed_beats: u32,
+        recovery: bool,
+    },
+    Cast {
+        ability: AbilityId,
+        recovery: bool,
+    },
+    Channel {
+        ability: AbilityId,
+    },
 }
 
 /// A particle system the windup of an attack starts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindupCue {
     pub unit: EntityId,
-    /// The swing whose windup it is.
-    pub swing: Handle,
+    /// The tick its swing began on, and which of the effects of that it is.
+    pub swing: i64,
+    pub ordinal: u64,
     pub at: GameTime,
+    pub effect: CuedEffect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CuedEffect {
     pub system: String,
     pub placement: WindupPlacement,
     /// It ends when the swing's animation does, `at_once` without fading out.
@@ -254,16 +274,56 @@ impl WindupPlacement {
     }
 }
 
-impl WindupCue {
-    fn of(unit: EntityId, swing: Handle, at: GameTime, cue: ParticleCue<'_>) -> Self {
-        Self {
-            unit,
-            swing,
-            at,
+impl CuedEffect {
+    fn of_marker(marker: &Marker) -> Option<Self> {
+        let cue = marker.particle()?;
+        Some(Self {
             system: cue.system.to_owned(),
             placement: WindupPlacement::of(cue.placement),
             ends_with_sequence: cue.ends_with_sequence,
             at_once: cue.at_once,
+        })
+    }
+
+    /// One that goes with every windup of its unit's class.
+    fn of_class(system: &str) -> Self {
+        Self {
+            system: system.to_owned(),
+            placement: WindupPlacement::Anchors(Arc::from([Anchor {
+                place: AnchorPlace::Attachment(ATTACK_ATTACHMENT.to_owned()),
+                upright: true,
+                ..Anchor::ORIGIN
+            }])),
+            ends_with_sequence: false,
+            at_once: false,
+        }
+    }
+}
+
+/// An effect of a swing still to start: `late` after its animation is `age` along.
+struct AwaitedEffect {
+    age: Age,
+    late: i64,
+    ordinal: u64,
+    effect: CuedEffect,
+}
+
+/// List what a `swing` starts as its animation goes along, each `late` after its time.
+fn await_markers(
+    awaited: &mut Vec<AwaitedEffect>,
+    animator: &Animator<'_>,
+    swing: ActiveAction,
+    late: i64,
+) {
+    for (age, marker) in animator.markers(swing.handle) {
+        if let Some(effect) = CuedEffect::of_marker(marker) {
+            let ordinal = awaited.len() as u64;
+            awaited.push(AwaitedEffect {
+                age,
+                late,
+                ordinal,
+                effect,
+            });
         }
     }
 }
@@ -271,19 +331,10 @@ impl WindupCue {
 /// How far a unit is through its present swing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SwingState {
-    pub swing: Handle,
+    /// The tick of the match it began on, the same whenever it comes into view.
+    pub began: i64,
     /// It has let go of its blow or its missile.
     pub released: bool,
-}
-
-/// The particle system a unit's class starts with every windup, whatever its animations say. Only
-/// towers have one.
-const fn class_windup_particle(kind: UnitKind, team: Team) -> Option<&'static str> {
-    match (kind, team) {
-        (UnitKind::Tower, Team::Dire) => Some(TOWER_ANTICIPATION_DIRE_PARTICLE),
-        (UnitKind::Tower, _) => Some(TOWER_ANTICIPATION_PARTICLE),
-        _ => None,
-    }
 }
 
 /// Per-entity persistent GPU `Animator` driver over a shared `ActorRig`.
@@ -300,6 +351,7 @@ pub struct ActorAnim {
     occurrence_seq: u64,
     last_time: GameTime,
     staged_wearables: Vec<(u32, usize)>,
+    awaited: Vec<AwaitedEffect>,
     /// What this frame's windup started, until the effects take it.
     cues: Vec<WindupCue>,
     /// The attachment the last swing throws from.
@@ -330,6 +382,7 @@ impl ActorAnim {
             occurrence_seq: 0,
             last_time: GameTime(i64::MIN),
             staged_wearables: Vec::new(),
+            awaited: Vec::new(),
             cues: Vec::new(),
             attack_attachment: ATTACK_ATTACHMENT,
         }
@@ -341,6 +394,7 @@ impl ActorAnim {
 
     fn reset(&mut self, rig: &ActorRig) {
         self.animator = Animator::new_shared(Arc::clone(&rig.graph));
+        self.awaited.clear();
         self.bump_program();
         self.base_mode = BaseMode::None;
         self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
@@ -351,26 +405,14 @@ impl ActorAnim {
 
     fn next_draw_key(&mut self, entity: EntityId, role: u32) -> AnimDrawKey {
         self.occurrence_seq = self.occurrence_seq.wrapping_add(1);
-        AnimDrawKey {
-            match_id: MatchId(0),
-            perspective: Perspective(0),
-            instance: InstanceId(
-                (u64::from(entity.generation()) << 32) | u64::from(entity.index()),
-            ),
-            occurrence: OccurrenceId(self.occurrence_seq),
-            role,
-            path: 0,
-            ordinal: 0,
-        }
+        draw_key(entity, role, self.occurrence_seq)
     }
 
-    /// Fire every marker due before `at` and keep what those of the present swing start.
-    fn drain_markers(&mut self, entity: EntityId, at: GameTime, rig: &ActorRig) {
+    fn drain_markers(&mut self, at: GameTime, rig: &ActorRig) {
         if at < self.animator.latest_time() {
             self.reset(rig);
             return;
         }
-        let swing = self.swing().map(|state| state.swing);
         for _ in 0..256 {
             let Some(due) = self.animator.next_marker() else {
                 return;
@@ -379,16 +421,9 @@ impl ActorAnim {
                 return;
             }
             // Marker fires advance `latest_time()` without changing the compiled GPU program.
-            let Some(marker) = self.animator.fire(due) else {
+            if self.animator.fire(due).is_none() {
                 self.reset(rig);
                 return;
-            };
-            if swing == Some(due.handle)
-                && due.edge == Edge::Start
-                && let Some(cue) = marker.particle()
-            {
-                self.cues
-                    .push(WindupCue::of(entity, due.handle, due.at, cue));
             }
         }
         self.reset(rig);
@@ -396,44 +431,46 @@ impl ActorAnim {
 
     fn swing(&self) -> Option<SwingState> {
         match self.action {
-            Some((ActionKind::Attack { recovery, .. }, active)) => Some(SwingState {
-                swing: active.handle,
+            Some((
+                ActionKind::Attack {
+                    began, recovery, ..
+                },
+                _,
+            )) => Some(SwingState {
+                began,
                 released: recovery,
             }),
             _ => None,
         }
     }
 
-    /// Cue what a swing already `since` its start has started: its class's own effect, and that
-    /// of the markers it is past.
-    fn cue_swing(&mut self, obs: &dotaoss_proto::UnitView, swing: ActiveAction, since: GameTime) {
-        self.attack_attachment = if swing.is_alternate() {
-            SECOND_ATTACK_ATTACHMENT
-        } else {
-            ATTACK_ATTACHMENT
+    /// Cue what the present swing of a `unit` has come to by `at`, its windup going by `windup`
+    /// and what follows by `recovery`.
+    fn cue_due(&mut self, unit: EntityId, at: GameTime, windup: Timing, recovery: Option<Timing>) {
+        let Some(SwingState { began: swing, .. }) = self.swing() else {
+            return;
         };
-        if let Some(system) = class_windup_particle(obs.kind, obs.team) {
-            self.cues.push(WindupCue {
-                unit: obs.id,
-                swing: swing.handle,
-                at: since,
-                system: system.to_owned(),
-                placement: WindupPlacement::Anchors(Arc::from([Anchor {
-                    place: AnchorPlace::Attachment(ATTACK_ATTACHMENT.to_owned()),
-                    upright: true,
-                    ..Anchor::ORIGIN
-                }])),
-                ends_with_sequence: false,
-                at_once: false,
+        let cues = &mut self.cues;
+        self.awaited.retain(|awaited| {
+            let recovery = recovery.and_then(|timing| timing.reaches(awaited.age));
+            let reached = recovery.or_else(|| windup.reaches(awaited.age));
+            let due = reached.map(|reached| GameTime(reached.0.saturating_add(awaited.late)));
+            let Some(due) = due.filter(|due| *due <= at) else {
+                return true;
+            };
+            cues.push(WindupCue {
+                unit,
+                swing,
+                ordinal: awaited.ordinal,
+                at: due,
+                effect: awaited.effect.clone(),
             });
-        }
-        let missed = self.animator.skipped(swing.handle);
-        self.cues.extend(missed.filter_map(|(at, marker)| {
-            Some(WindupCue::of(obs.id, swing.handle, at, marker.particle()?))
-        }));
+            false
+        });
     }
 
     fn stop_active_action(&mut self, at: GameTime, pose_errors: &mut u64) {
+        self.awaited.clear();
         if let Some((_, active)) = self.action.take()
             && active.handle.slot() != Slot::Base
         {
@@ -479,7 +516,8 @@ impl ActorAnim {
             && let Some(constant) = rig.activities.constant
             && let Some(slot) = Slot::overlay(CONSTANT_OVERLAY_SLOT)
         {
-            let key = self.next_draw_key(entity, 99);
+            let running = at.0.saturating_add(CONSTANT_LAYER_LEAD);
+            let age = u64::try_from(running).ok().and_then(Age::from_micros);
             if self
                 .animator
                 .start(
@@ -487,10 +525,10 @@ impl ActorAnim {
                     AnimIntent {
                         selection: Selection::Activity(constant, &[]),
                         phase: Phase::Constant,
-                        key,
+                        key: draw_key(entity, 99, 0),
                         timing: Timing {
                             at,
-                            age: Age::ZERO,
+                            age: age.unwrap_or(Age::ZERO),
                             rate: Rate::NORMAL,
                         },
                     },
@@ -714,9 +752,75 @@ impl ActorAnim {
         }
     }
 
+    /// Start a swing, and list what that is to start in turn: the `windups` of its unit's class at
+    /// once, and what its animation names as it goes along. In build 7029 the body the simulation
+    /// moves swings besides the one that is seen, always with the model's first attack, and starts
+    /// what that names on time. What the one that is seen starts comes a tick later.
+    fn start_swing(
+        &mut self,
+        rig: &ActorRig,
+        windups: &[String],
+        obs: &dotaoss_proto::UnitView,
+        mods: &[ModifierId],
+        step: ActionStep,
+        progress: &SwingProgress,
+    ) -> Option<()> {
+        let binding = rig.attack_binding.as_ref()?;
+        let swing = Swing {
+            distance: Some(AttackDistance(obs.attack_range.raw.max(0) as u32)),
+            speed: Some(AttackSpeed(
+                ((obs.attack_speed.max(0) as u32) << 16) | u32::from(obs.attack_speed_fraction),
+            )),
+        };
+        let key = draw_key(obs.id, 12, progress.began.cast_unsigned());
+        let time = ActionTime::Elapsed(Timing {
+            at: step.at,
+            age: progress.windup_age,
+            rate: progress.windup.rate,
+        });
+        let active = binding.start(&mut self.animator, swing, mods, key, time);
+        let active = active.ok()?;
+        self.bump_program();
+        self.base_mode = BaseMode::None;
+        self.action = Some((
+            ActionKind::Attack {
+                began: progress.began,
+                elapsed_beats: step.elapsed_beats,
+                recovery: false,
+            },
+            active,
+        ));
+        self.attack_attachment = if active.is_alternate() {
+            SECOND_ATTACK_ATTACHMENT
+        } else {
+            ATTACK_ATTACHMENT
+        };
+        let class = (0..).zip(windups).map(|(ordinal, system)| AwaitedEffect {
+            age: Age::ZERO,
+            late: 0,
+            ordinal,
+            effect: CuedEffect::of_class(system),
+        });
+        self.awaited = class.collect();
+        if !rig.attack_particles.is_empty() {
+            await_markers(
+                &mut self.awaited,
+                &self.animator,
+                active,
+                step.tick_micros(),
+            );
+            let mut body = Animator::new_shared(Arc::clone(&rig.graph));
+            if let Ok(first) = binding.start_first(&mut body, swing, mods, key, time) {
+                await_markers(&mut self.awaited, &body, first, 0);
+            }
+        }
+        Some(())
+    }
+
     fn drive_attack_phase(
         &mut self,
         rig: &ActorRig,
+        windups: &[String],
         obs: &dotaoss_proto::UnitView,
         mods: &[ModifierId],
         step: ActionStep,
@@ -724,129 +828,80 @@ impl ActorAnim {
     ) -> bool {
         let ActionStep {
             at,
-            rate,
             elapsed_beats,
-            tick_rate_hz,
-            map_id,
             recovery,
             ..
         } = step;
-        let exact_as = dotaoss_core::exact_attack_speed(obs);
-        let gain = u64::from(dotaoss_core::attack_gain(exact_as)).max(1);
-        let elapsed_game_us =
-            u128::from(elapsed_beats) * 1_000_000 / (u128::from(gain) * u128::from(tick_rate_hz));
-        let elapsed_game_us = u64::try_from(elapsed_game_us).unwrap_or(u64::MAX);
-        let attack_rate = rig
-            .attack_binding
-            .as_ref()
-            .and_then(AttackBinding::point)
-            .filter(|p| p.0 > 0 && !obs.attack_point.is_zero())
-            .and_then(|authored| {
-                Rate::fit(
-                    authored,
-                    Span(obs.attack_point.millis().saturating_mul(1_000)),
-                )
-            })
-            .unwrap_or(rate);
-        let windup_clip_age = Timing {
-            at: GameTime(0),
-            age: Age::ZERO,
-            rate: attack_rate,
-        }
-        .age_at(GameTime(i64::try_from(elapsed_game_us).unwrap_or(i64::MAX)))
-        .unwrap_or(Age::ZERO);
-        let timing = Timing {
-            at,
-            age: windup_clip_age,
-            rate: attack_rate,
-        };
+        let attack_rate = attack_rate(rig, obs, step.rate);
+        let progress = SwingProgress::of(obs, step, attack_rate);
         let restart_swing = match self.action {
             Some((
                 ActionKind::Attack {
                     elapsed_beats: prev_elapsed,
                     recovery: prev_rec,
+                    ..
                 },
                 _,
             )) => !recovery && (prev_rec || elapsed_beats < prev_elapsed),
-            _ => !recovery,
+            _ => true,
         };
         if restart_swing {
             self.stop_active_action(at, pose_errors);
-            if let Some(binding) = &rig.attack_binding {
-                let swing = Swing {
-                    distance: Some(AttackDistance(obs.attack_range.raw.max(0) as u32)),
-                    speed: Some(AttackSpeed(
-                        ((obs.attack_speed.max(0) as u32) << 16)
-                            | u32::from(obs.attack_speed_fraction),
-                    )),
-                };
-                let key = self.next_draw_key(obs.id, 12);
-                if let Ok(active) = binding.start(
-                    &mut self.animator,
-                    swing,
-                    mods,
-                    key,
-                    ActionTime::Elapsed(timing),
-                ) {
-                    self.bump_program();
-                    self.base_mode = BaseMode::None;
-                    self.action = Some((
-                        ActionKind::Attack {
-                            elapsed_beats,
-                            recovery: false,
-                        },
-                        active,
-                    ));
-                    let since = GameTime(at.0.saturating_sub_unsigned(elapsed_game_us));
-                    self.cue_swing(obs, active, since);
-                    return true;
-                }
+            let started = self.start_swing(rig, windups, obs, mods, step, &progress);
+            if started.is_none() {
+                return false;
             }
-            return false;
         }
-        if let Some((
+        let Some((
             ActionKind::Attack {
-                recovery: prev_rec, ..
+                began,
+                recovery: prev_rec,
+                ..
             },
             active,
         )) = self.action
-        {
-            if recovery && !prev_rec {
-                let backswing_elapsed = Span(u32::try_from(elapsed_game_us).unwrap_or(u32::MAX));
-                match active.enter_recovery(
-                    &mut self.animator,
-                    at,
-                    backswing_elapsed,
-                    attack_backswing_span(map_id, obs),
-                ) {
-                    Ok(()) => self.bump_program(),
-                    Err(_) => *pose_errors = pose_errors.saturating_add(1),
-                }
-            } else if !recovery
-                && !prev_rec
-                && let Some(current) = self.animator.current(active.handle.slot())
-                && current.handle == active.handle
-                && current.timing.rate != attack_rate
-                && let Some(retimed) = current.timing.retime(at, attack_rate)
-            {
-                match self
-                    .animator
-                    .reanchor(active.handle, current.phase, retimed)
-                {
-                    Ok(()) => self.bump_program(),
-                    Err(_) => *pose_errors = pose_errors.saturating_add(1),
-                }
+        else {
+            return false;
+        };
+        if recovery && !prev_rec {
+            match active.enter_recovery(
+                &mut self.animator,
+                at,
+                progress.backswing,
+                attack_backswing_span(step.map_id, obs),
+            ) {
+                Ok(()) => self.bump_program(),
+                Err(_) => *pose_errors = pose_errors.saturating_add(1),
             }
-            self.action = Some((
-                ActionKind::Attack {
-                    elapsed_beats,
-                    recovery,
-                },
-                active,
-            ));
-            return true;
+        } else if !recovery
+            && !prev_rec
+            && let Some(current) = self.animator.current(active.handle.slot())
+            && current.handle == active.handle
+            && current.timing.rate != attack_rate
+            && let Some(retimed) = current.timing.retime(at, attack_rate)
+        {
+            match self
+                .animator
+                .reanchor(active.handle, current.phase, retimed)
+            {
+                Ok(()) => self.bump_program(),
+                Err(_) => *pose_errors = pose_errors.saturating_add(1),
+            }
         }
-        false
+        self.action = Some((
+            ActionKind::Attack {
+                began,
+                elapsed_beats,
+                recovery,
+            },
+            active,
+        ));
+        let recovering = progress.released_at.and_then(|released_at| {
+            let current = self.animator.current(active.handle.slot())?;
+            progress.windup.retime(released_at, current.timing.rate)
+        });
+        self.cue_due(obs.id, at, progress.windup, recovering);
+        true
     }
 
     fn drive_locomotion(
@@ -935,6 +990,7 @@ impl ActorAnim {
     fn drive(
         &mut self,
         rig: &ActorRig,
+        windups: &[String],
         unit: &UnitSample<'_>,
         frame: &WorldFrame<'_>,
         pose_errors: &mut u64,
@@ -942,7 +998,7 @@ impl ActorAnim {
         let obs = unit.observation();
         let at = frame.game_time();
         self.instance_key = unit.key();
-        self.drain_markers(obs.id, at, rig);
+        self.drain_markers(at, rig);
         self.last_time = at;
         self.ensure_constant_layer(obs.id, rig, at);
 
@@ -982,8 +1038,10 @@ impl ActorAnim {
             return;
         }
 
-        let tick_rate_hz = u64::from(frame.rate().per_second());
-        let beats_per_second = u64::from(dotaoss_core::BEATS_PER_TICK) * tick_rate_hz;
+        let tick = frame.game_tick();
+        let tick_rate = frame.rate();
+        let beats_per_second =
+            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(tick_rate.per_second());
         let map_id = frame.map_id();
         let phase_view = obs.action_phase;
         let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
@@ -999,7 +1057,8 @@ impl ActorAnim {
                     rate,
                     elapsed_beats,
                     beats_per_second,
-                    tick_rate_hz,
+                    tick,
+                    tick_rate,
                     map_id,
                     recovery: phase == UnitActionPhase::CastBackswing,
                 },
@@ -1014,7 +1073,8 @@ impl ActorAnim {
                     rate,
                     elapsed_beats,
                     beats_per_second,
-                    tick_rate_hz,
+                    tick,
+                    tick_rate,
                     map_id,
                     recovery: false,
                 },
@@ -1023,6 +1083,7 @@ impl ActorAnim {
             UnitActionPhase::AttackWindup | UnitActionPhase::AttackBackswing => self
                 .drive_attack_phase(
                     rig,
+                    windups,
                     obs,
                     mods,
                     ActionStep {
@@ -1030,7 +1091,8 @@ impl ActorAnim {
                         rate,
                         elapsed_beats,
                         beats_per_second,
-                        tick_rate_hz,
+                        tick,
+                        tick_rate,
                         map_id,
                         recovery: phase == UnitActionPhase::AttackBackswing,
                     },
@@ -1065,9 +1127,98 @@ struct ActionStep {
     rate: Rate,
     elapsed_beats: u32,
     beats_per_second: u64,
-    tick_rate_hz: u64,
+    /// Of the match, counted from the horn and without pauses.
+    tick: i64,
+    tick_rate: TickRate,
     map_id: dotaoss_proto::MapId,
     recovery: bool,
+}
+
+impl ActionStep {
+    fn tick_micros(self) -> i64 {
+        1_000_000 / i64::from(self.tick_rate.per_second())
+    }
+}
+
+/// How far a swing is, and when it began and let go: the same whenever it comes into view.
+struct SwingProgress {
+    /// The tick of the match it began on.
+    began: i64,
+    /// Its animation from then on, up to the release.
+    windup: Timing,
+    released_at: Option<GameTime>,
+    /// How far along that is by now, or was at the release.
+    windup_age: Age,
+    backswing: Span,
+}
+
+impl SwingProgress {
+    /// Of a swing that winds up at `rate`.
+    fn of(obs: &dotaoss_proto::UnitView, step: ActionStep, rate: Rate) -> Self {
+        let speed = dotaoss_core::exact_attack_speed(obs);
+        let gain = i64::from(dotaoss_core::attack_gain(speed)).max(1);
+        let point = || {
+            let map = dotaoss_core::map_of(step.map_id);
+            let point = dotaoss_core::unit_definition_of_view(map, obs)?.attack_point;
+            let point = dotaoss_core::beats_at(GameSpan::from_millis(point), step.tick_rate);
+            i64::try_from(point).ok()
+        };
+        let elapsed = i64::from(step.elapsed_beats);
+        let (windup, backswing) = if step.recovery {
+            (point().unwrap_or(0), elapsed)
+        } else {
+            (elapsed, 0)
+        };
+        let beats_per_second = i128::from(gain) * i128::from(step.tick_rate.per_second());
+        let micros = |beats: i64| {
+            let micros = (i128::from(beats) * 1_000_000).div_euclid(beats_per_second);
+            i64::try_from(micros).unwrap_or(i64::MAX)
+        };
+        // Where the match is, in beats of this swing.
+        let now = step.tick.saturating_mul(gain);
+        let released = now.saturating_sub(backswing);
+        let began = released.saturating_sub(windup);
+        let from = |at| Timing {
+            at,
+            age: Age::ZERO,
+            rate,
+        };
+        let windup_age = |micros| {
+            let age = from(GameTime(0)).age_at(GameTime(micros));
+            age.unwrap_or(Age::ZERO)
+        };
+        Self {
+            began: began.div_euclid(gain),
+            windup: from(GameTime(micros(began))),
+            released_at: step.recovery.then(|| GameTime(micros(released))),
+            windup_age: windup_age(micros(windup)),
+            backswing: Span(u32::try_from(micros(backswing)).unwrap_or(u32::MAX)),
+        }
+    }
+}
+
+/// How fast a windup plays for its authored point to fall where the unit's does.
+fn attack_rate(rig: &ActorRig, obs: &dotaoss_proto::UnitView, otherwise: Rate) -> Rate {
+    let authored = rig.attack_binding.as_ref().and_then(AttackBinding::point);
+    authored
+        .filter(|point| point.0 > 0 && !obs.attack_point.is_zero())
+        .and_then(|point| {
+            let own = Span(obs.attack_point.millis().saturating_mul(1_000));
+            Rate::fit(point, own)
+        })
+        .unwrap_or(otherwise)
+}
+
+fn draw_key(entity: EntityId, role: u32, occurrence: u64) -> AnimDrawKey {
+    AnimDrawKey {
+        match_id: MatchId(0),
+        perspective: Perspective(0),
+        instance: InstanceId((u64::from(entity.generation()) << 32) | u64::from(entity.index())),
+        occurrence: OccurrenceId(occurrence),
+        role,
+        path: 0,
+        ordinal: 0,
+    }
 }
 
 fn attack_backswing_span(
@@ -1659,10 +1810,17 @@ impl Cast {
     }
 
     /// Every particle system the windups of the resident rigs may start.
-    pub fn attack_particles(&self) -> impl Iterator<Item = &str> {
-        self.rigs
-            .values()
-            .flat_map(|rig| rig.attack_particles.iter().map(String::as_str))
+    pub fn attack_particles<'a>(
+        &'a self,
+        combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
+    ) -> impl Iterator<Item = &'a str> {
+        self.rigs.iter().flat_map(|(&template, rig)| {
+            let classed = class_windups(template, combat_meta);
+            rig.attack_particles
+                .iter()
+                .chain(classed)
+                .map(String::as_str)
+        })
     }
 
     /// Iterate all currently staged live and dying actors with their `Animator<'static>` and
@@ -1879,6 +2037,7 @@ impl Cast {
         &mut self,
         frame: &WorldFrame<'_>,
         terrain: &TerrainGrid,
+        combat_meta: &BTreeMap<String, UnitCombatMeta>,
     ) -> Vec<ActorDraw> {
         let mut active_entities = BTreeSet::new();
         let mut actors = Vec::new();
@@ -1914,7 +2073,8 @@ impl Cast {
             if anim.template != template {
                 *anim = ActorAnim::new(template, key, rig);
             }
-            anim.drive(rig, &unit, frame, &mut self.pose_errors);
+            let windups = class_windups(template, combat_meta);
+            anim.drive(rig, windups, &unit, frame, &mut self.pose_errors);
 
             let z: Fixed = terrain.height_at(obs.pos);
             let mut transform = DrawTransform::IDENTITY;
@@ -2006,7 +2166,7 @@ impl Cast {
             let Some(anim) = corpse.anim.as_mut() else {
                 continue;
             };
-            anim.drain_markers(entity_id, at, rig);
+            anim.drain_markers(at, rig);
             anim.last_time = at;
 
             let sink_units = if elapsed_us > hold_end_us {
@@ -2055,7 +2215,7 @@ impl Cast {
         picker: &mut Picker<'_, '_>,
         frame: &WorldFrame<'_>,
         terrain: &TerrainGrid,
-        combat_meta: &BTreeMap<String, gemdota2_assets::UnitCombatMeta>,
+        combat_meta: &BTreeMap<String, UnitCombatMeta>,
     ) {
         let rigs = &mut self.rigs;
         let anims = &self.anims;
@@ -2213,10 +2373,11 @@ impl<'a> ActorPoses<'a> {
 pub(crate) fn root_of(unit: &UnitSample<'_>, ground: Fixed) -> AttachmentPose {
     let place = unit.transform();
     let [x, y] = place.xy.map(|v| v as f32 / 65536.0);
-    let half_turn = f32::from(place.facing) * core::f32::consts::PI / 65536.0;
     AttachmentPose {
         position: Vec3::new(x, y, ground.raw as f32 / 65536.0),
-        rotation: Quat::from_xyzw(0.0, 0.0, libm::sinf(half_turn), libm::cosf(half_turn)),
+        rotation: facing_quat(Angle {
+            brads: place.facing,
+        }),
     }
 }
 
@@ -2307,29 +2468,23 @@ fn build_cooked_bindings(
     (cast_bindings, attack_binding)
 }
 
-/// Every particle system the attacks of a unit may start.
-fn attack_particles(graph: &SequenceGraph, template: UnitTemplateId) -> BTreeSet<String> {
-    let animated = [ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY]
-        .into_iter()
-        .filter_map(|name| graph.activity(name))
-        .flat_map(|activity| graph.activity_particles(activity));
-    let sides = [Team::Radiant, Team::Dire];
-    let classed = sides
-        .into_iter()
-        .filter(|_| is_tower(template))
-        .filter_map(|side| class_windup_particle(UnitKind::Tower, side));
-    animated.chain(classed).map(str::to_owned).collect()
+/// The particle systems the class of a unit starts with every windup.
+fn class_windups(
+    template: UnitTemplateId,
+    combat_meta: &BTreeMap<String, UnitCombatMeta>,
+) -> &[String] {
+    let meta = template.key().and_then(|key| combat_meta.get(key));
+    meta.map_or(&[], |meta| &meta.windup_particles)
 }
 
-fn is_tower(template: UnitTemplateId) -> bool {
-    let key = template.key();
-    let places = [Team::Radiant, Team::Dire]
+/// Every particle system the attack animations of a model start.
+fn attack_particles(graph: &SequenceGraph) -> BTreeSet<String> {
+    [ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY]
         .into_iter()
-        .flat_map(|side| (0..3).flat_map(move |lane| (1..=4).map(move |tier| (side, lane, tier))));
-    key.is_some()
-        && places
-            .into_iter()
-            .any(|(side, lane, tier)| dotaoss_core::tower_key(side, lane, tier) == key)
+        .filter_map(|name| graph.activity(name))
+        .flat_map(|activity| graph.activity_particles(activity))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option<ActorRig> {
@@ -2347,7 +2502,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let source = model.source?;
     let graph = hydrate::sequence_graph(hydrated, pack, assets, source)?;
     let (cast_bindings, attack_binding) = build_cooked_bindings(&graph, &appearance.anim);
-    let attack_particles = attack_particles(&graph, template);
+    let attack_particles = attack_particles(&graph);
     let lod = model.levels().next()?;
     let pick_mesh = hydrate::pick_mesh(hydrated, pack, template, appearance, model, &graph, lod);
     let scale = appearance.scale.q16() as f32 / 65536.0;

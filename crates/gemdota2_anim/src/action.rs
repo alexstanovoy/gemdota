@@ -315,8 +315,33 @@ impl<'a> AttackBinding<'a> {
         self.point
     }
 
+    /// Start the attack or, by the toss of a coin, its alternate.
     pub fn start(
         &self,
+        actor: &mut Animator<'_>,
+        swing: Swing,
+        visible: &[ModifierId],
+        key: DrawKey,
+        time: ActionTime,
+    ) -> Result<ActiveAction, ActionError> {
+        self.play(self.alternate, actor, swing, visible, key, time)
+    }
+
+    /// Start the attack itself, whatever `start` would pick.
+    pub fn start_first(
+        &self,
+        actor: &mut Animator<'_>,
+        swing: Swing,
+        visible: &[ModifierId],
+        key: DrawKey,
+        time: ActionTime,
+    ) -> Result<ActiveAction, ActionError> {
+        self.play(None, actor, swing, visible, key, time)
+    }
+
+    fn play(
+        &self,
+        alternate: Option<ActivityId>,
         actor: &mut Animator<'_>,
         swing: Swing,
         visible: &[ModifierId],
@@ -342,7 +367,7 @@ impl<'a> AttackBinding<'a> {
             n += 1;
         }
         let modifiers = &all[..n];
-        let alternate = self.alternate.filter(|&second| {
+        let alternate = alternate.filter(|&second| {
             key.draw(Purpose::SWING) & 1 == 1 && self.graph.select(second, modifiers, key).is_some()
         });
         let phase = Phase::Attack;

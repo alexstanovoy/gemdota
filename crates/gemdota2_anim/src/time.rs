@@ -172,20 +172,6 @@ impl Timing {
         })
     }
 
-    /// When the segment would have been at this earlier age, had it always played at its rate.
-    pub fn passed(self, target: Age) -> Option<GameTime> {
-        let since = self.age.0.checked_sub(target.0)?;
-        if self.rate.clip == 0 {
-            return None;
-        }
-        let elapsed = u128::from(since) * u128::from(self.rate.game.get())
-            / (u128::from(self.rate.clip) << 16);
-        self.at
-            .0
-            .checked_sub_unsigned(u64::try_from(elapsed).ok()?)
-            .map(GameTime)
-    }
-
     /// Earliest integral game time at which the segment has reached this age.
     pub fn reaches(self, target: Age) -> Option<GameTime> {
         let remaining = target.0.checked_sub(self.age.0)?;

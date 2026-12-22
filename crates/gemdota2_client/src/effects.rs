@@ -31,6 +31,7 @@ use gemdota2_particles::{
     emit::Mode as EmitMode,
     geometry::{Terrain as FxTerrain, Trace as FxTrace},
     gpu::{Particle, State as FxGpuState},
+    turn_about,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -259,7 +260,6 @@ pub struct EffectStage {
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
     next_projectile_id: u64,
-    next_windup_id: u64,
     next_selection_id: u64,
     /// When the frame before was.
     last_sync: Option<i64>,
@@ -467,6 +467,10 @@ impl EffectStage {
             .chain(projectiles)
             .chain(windups)
             .chain(selections)
+    }
+
+    fn runs(&self, id: FxEffectId) -> bool {
+        self.active.iter().any(|effect| effect.start.id == id)
     }
 
     fn push_live_effect(&mut self, mut effect: LiveEffect) {
@@ -1063,9 +1067,11 @@ fn world_pos(xy: Vec2, terrain: &TerrainGrid) -> [f32; 3] {
     ]
 }
 
-fn facing_quat(angle: Angle) -> Quat {
-    let half = (f32::from(angle.brads) * core::f32::consts::PI) / 65536.0;
-    Quat::from_xyzw(0.0, 0.0, libm::sinf(half), libm::cosf(half))
+pub(crate) fn facing_quat(angle: Angle) -> Quat {
+    turn_about(
+        FxVec3::Z,
+        f32::from(angle.brads) * core::f32::consts::PI / 32768.0,
+    )
 }
 
 #[derive(Clone, Copy)]

@@ -896,39 +896,23 @@ const CLAWS: [(&str, &str); 2] = [
     ),
 ];
 
-/// What a swing at twice its authored speed starts before its release, and when, for a viewer
-/// who comes upon it some time after its start.
+/// What a swing starts and how far along, for a viewer who comes upon it `age` into it.
 fn cues_seen_from(
     binding: &AttackBinding<'_>,
     graph: &SequenceGraph,
-    late: u32,
-) -> Vec<(GameTime, String)> {
-    let start = GameTime(1_000_000);
-    let point = binding.point().unwrap();
+    age: Age,
+) -> Vec<(Age, String)> {
     let mut actor = Animator::new(graph);
-    let swing = binding
-        .start(
-            &mut actor,
-            attack(Some(150), Some(100 << 16)),
-            &[],
-            occurrence(),
-            ActionTime::Elapsed(Timing {
-                at: GameTime(start.0 + i64::from(late)),
-                age: Age::from_micros(u64::from(late) * 2).unwrap(),
-                rate: Rate::fit(Span(2), Span(1)).unwrap(),
-            }),
-        )
-        .unwrap();
-    let cue = |at, marker: &Marker| Some((at, marker.particle()?.system.to_owned()));
-    let mut cues: Vec<_> = actor
-        .skipped(swing.handle)
-        .filter_map(|(at, marker)| cue(at, marker))
-        .collect();
-    let release = GameTime(start.0 + i64::from(point.0 / 2));
-    while let Some(due) = actor.next_marker().filter(|due| due.at < release) {
-        cues.extend(actor.fire(due).and_then(|marker| cue(due.at, marker)));
-    }
-    cues
+    let time = ActionTime::Elapsed(Timing {
+        at: GameTime(1_000_000),
+        age,
+        rate: Rate::NORMAL,
+    });
+    let tiers = attack(Some(150), Some(100 << 16));
+    let swing = binding.start(&mut actor, tiers, &[], occurrence(), time);
+    let markers = actor.markers(swing.unwrap().handle);
+    let cues = markers.filter_map(|(age, marker)| Some((age, marker.particle()?.system.into())));
+    cues.collect()
 }
 
 #[test]
@@ -939,12 +923,12 @@ fn a_swing_joined_midway_tells_what_it_has_started_and_when() {
     for (activity, blur) in CLAWS {
         let activity = graph.activity(activity).unwrap();
         let binding = AttackBinding::read(&graph, unit, None, activity).unwrap();
-        let watched = cues_seen_from(&binding, &graph, 0);
+        let point = Age::from_micros(binding.point().unwrap().0.into()).unwrap();
+        let watched = cues_seen_from(&binding, &graph, Age::ZERO);
         assert_eq!(watched.len(), 1, "{watched:?}");
         assert_eq!(watched[0].1, blur);
-        let last = binding.point().unwrap().0 / 2 - 1;
-        assert!(watched[0].0 < GameTime(1_000_000 + i64::from(last)));
-        assert_eq!(cues_seen_from(&binding, &graph, last), watched);
+        assert!(watched[0].0 < point);
+        assert_eq!(cues_seen_from(&binding, &graph, point), watched);
     }
 }
 

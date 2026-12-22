@@ -2039,7 +2039,8 @@ impl Client {
             let needed_templates_owned = self.needed_template_names();
             let needed_templates: BTreeSet<&str> =
                 needed_templates_owned.iter().map(String::as_str).collect();
-            let windups: BTreeSet<&str> = self.cast.attack_particles().collect();
+            let windups = self.cast.attack_particles(&self.unit_combat_meta);
+            let windups: BTreeSet<&str> = windups.collect();
             let saw_pending = self.effects.hydrate_scoped(
                 pack,
                 assets,
@@ -5298,7 +5299,10 @@ impl Client {
         };
 
         let actors = match &snap.frame {
-            Some(frame) if !suppress_world => self.cast.stage_actors(frame, &self.terrain),
+            Some(frame) if !suppress_world => {
+                self.cast
+                    .stage_actors(frame, &self.terrain, &self.unit_combat_meta)
+            }
             _ => Vec::new(),
         };
         if target_surface == ActiveSurface::Hud
