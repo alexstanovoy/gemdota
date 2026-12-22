@@ -46,6 +46,10 @@ fn fixture() -> Fixture {
 
 impl Fixture {
     fn start(&self, points: &ControlPoints) -> CpuParticleSim {
+        self.start_varied(points, 0)
+    }
+
+    fn start_varied(&self, points: &ControlPoints, variation: u64) -> CpuParticleSim {
         let effect = bridge::compile("analytic.vpcf", self).unwrap();
         assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
         CpuParticleSim::new(
@@ -53,7 +57,7 @@ impl Fixture {
             Start {
                 at: GameTime::from_micros(0),
                 id: EffectId::new(1).unwrap(),
-                variation: 0,
+                variation,
                 held: true,
             },
             points,
@@ -105,6 +109,32 @@ fn from_keys(list: &str, class: &str, keys: &[(&'static str, Value)]) -> System 
         root: root.into(),
     })
     .unwrap()
+}
+
+/// Two tails of Lina's missile emit by noise, and in build 7029 each of four recorded missiles had
+/// these many particles at these ages: one at once, and then always the same.
+#[test]
+fn a_noise_emitter_emits_what_the_game_does_every_time() {
+    let recorded = [(50, 5, 3), (200, 17, 9), (350, 30, 15), (400, 34, 17)];
+    for variation in 0..8 {
+        let mut tails = [[80., 120.], [40., 60.]].map(|[low, high]| {
+            let keys = [
+                ("m_flOutputMin", Value::Float(low)),
+                ("m_flOutputMax", Value::Float(high)),
+            ];
+            let mut f = fixture();
+            f.0.emitters = from_keys("m_Emitters", "C_OP_NoiseEmitter", &keys).emitters;
+            f.start_varied(&ControlPoints::default(), variation)
+        });
+        for (millis, dense, sparse) in recorded {
+            let at = GameTime::from_micros(millis * 1_000);
+            let born = tails.each_mut().map(|tail| {
+                tail.advance(at, &ControlPoints::default()).unwrap();
+                tail.root().particles().len()
+            });
+            assert_eq!(born, [dense, sparse], "{millis} ms, variation {variation}");
+        }
+    }
 }
 
 fn vector(components: [f64; 3]) -> Value {

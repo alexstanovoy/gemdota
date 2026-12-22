@@ -7,7 +7,7 @@ use crate::{
         Stage,
         stages::{cp, scalar_input},
     },
-    math::{particle_random, value_noise},
+    math::{emission_noise, particle_random},
     scalar::ScalarContext,
 };
 use heatel::particle as source;
@@ -212,6 +212,15 @@ fn seconds(value: f32) -> f64 {
 }
 
 impl EmitterState {
+    pub fn new(emitter: &Emitter) -> Self {
+        // Noise begins with a whole particle, a steady rate with none.
+        let whole = matches!(emitter.mode, Mode::Noise(_));
+        Self {
+            credit: if whole { 1_000_000. } else { 0. },
+            ..Self::default()
+        }
+    }
+
     pub fn sample(
         &mut self,
         stage: &Stage<Emitter>,
@@ -278,22 +287,23 @@ impl EmitterState {
                 eval(rate)
             }
             Mode::Noise(n) => {
-                let p = n.world.map_or(Vec3::ZERO, |cp| {
+                let place = n.world.map_or(Vec3::ZERO, |cp| {
                     (at.points[cp].pos + n.position_offset) * n.position_scale
                 });
-                let t = (at.system_age + n.offset) * eval(&n.scale);
-                let mut v = value_noise(seed, [p.x, p.y, p.z, t]);
+                let time = (at.system_age + n.offset) * eval(&n.scale);
+                let mut noise = emission_noise(place + Vec3::splat(time));
                 if n.absolute {
-                    v = (v * 2. - 1.).abs();
+                    noise = noise.abs();
                 }
                 if n.inverted {
-                    v = 1. - v;
+                    noise = 1. - noise;
                 }
+                let share = if n.absolute { noise } else { (noise + 1.) / 2. };
                 let [low, high] = n.rate.each_ref().map(&mut eval);
                 let factor = n
                     .multiplier
                     .map_or(1., |(point, axis)| at.points[point].pos[usize::from(axis)]);
-                (low + (high - low) * v) * factor
+                (low + (high - low) * share) * factor
             }
         };
         let multiplier = gate

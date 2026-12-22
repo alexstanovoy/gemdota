@@ -283,7 +283,9 @@ impl SystemInstance {
             phase: Phase::Pending,
             held: false,
             pre: vec![PreState::default(); definition.pre_emission.len()],
-            emitters: vec![EmitterState::default(); definition.emitters.len()],
+            emitters: (definition.emitters.iter())
+                .map(|stage| EmitterState::new(&stage.function))
+                .collect(),
             pending: Vec::with_capacity(
                 definition.emitters.len() + usize::from(definition.initial_particles > 0),
             ),
