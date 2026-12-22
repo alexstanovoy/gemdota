@@ -197,9 +197,10 @@ ambient placement, streak windows and score policy remain client evidence work.
   Call `audioDevice(connect,onStatus)` on the page, where `connect(outlet)` passes the
   `BrowserOutlet` to `attach_outlet`. The page mixes on its own thread, and posts what it is
   given under the frame of the AudioContext it begins at. The worklet plays the newest
-  message. It asks for nothing, so nothing can fall behind. The context runs at 48 kHz and
-  the browser converts that for the hardware. Each message transfers 64 KiB, which goes back
-  for the next one. See `examples/browser_probe.rs`.
+  message. It asks for nothing, so nothing can fall behind. It turns from one message to the
+  next over 5 ms, from whatever is heard at that moment. The context runs at 48 kHz or is
+  refused, and the browser converts that for the hardware. Each message transfers 64 KiB,
+  which goes back for the next one. See `examples/browser_probe.rs`.
 
 ## Verification
 

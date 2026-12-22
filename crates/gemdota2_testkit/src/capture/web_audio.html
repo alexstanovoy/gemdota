@@ -1,0 +1,163 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Audio path on a clock of its own</title>
+<script type="module">
+// Runs the page adapter and the worklet as they are, in a browser whose audio stands still until it
+// is told to render. Whatever happens, happens at a frame that is known beforehand.
+import {audioDevice} from "/audio/device.js";
+
+const RATE = 48000, QUANTUM = 128, RING = 8192, FADE = 240;
+let Processor, posted = [], port = null, last = null, spares = 0;
+
+function ends() {
+    const [page, worklet] = [{}, {}];
+    const post = to => (data, transfer = []) => { posted.push([to, structuredClone(data, {transfer})]); };
+    page.postMessage = post(worklet);
+    worklet.postMessage = post(page);
+    return [page, worklet];
+}
+function deliver() {
+    for (const [to, data] of posted.splice(0)) {
+        spares += Number(data.type === "spare");
+        to.onmessage({data});
+    }
+}
+Object.assign(globalThis, {
+    sampleRate: RATE,
+    currentFrame: 0,
+    registerProcessor: (_name, processor) => { Processor = processor; },
+    AudioWorkletProcessor: class { port = port; },
+});
+// A browser. `rate` is what its contexts run at whatever they are asked for.
+function browser(rate) {
+    globalThis.AudioContext = class extends EventTarget {
+        state = "running";
+        sampleRate = rate;
+        audioWorklet = {addModule: url => import(url)};
+        get currentTime() { return currentFrame / RATE; }
+        async close() { this.state = "closed"; }
+    };
+    globalThis.AudioWorkletNode = class {
+        constructor() {
+            [this.port, port] = ends();
+            this.processor = new Processor();
+            browser.node = this;
+        }
+        connect() {}
+        disconnect() {}
+    };
+}
+
+// Whether the page gets an outlet, and what it is told.
+async function open(rate) {
+    browser(rate);
+    await last?.close();
+    posted = [];
+    const desk = {outlet: null, connected: 0, told: []};
+    desk.device = audioDevice(outlet => { desk.outlet = outlet; ++desk.connected; }, data => desk.told.push(data));
+    last = desk.device;
+    desk.device.enable();
+    await settle();
+    return desk;
+}
+// Let the page get done with all that it has begun.
+async function settle() {
+    await import("/audio/worklet.js");
+    await new Promise(resolve => {
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = resolve;
+        port2.postMessage(null);
+    });
+}
+// Render so many quanta. Returns what the left side plays.
+function render(quanta) {
+    const heard = [];
+    for (let n = 0; n < quanta; ++n) {
+        deliver();
+        const sides = [new Float32Array(QUANTUM), new Float32Array(QUANTUM)];
+        browser.node.processor.process([], [sides]);
+        heard.push(...sides[0]);
+        currentFrame += QUANTUM;
+        deliver();
+    }
+    return heard;
+}
+// Have the mixer say what every frame from there on is to be.
+function play({outlet}, value, at = outlet.played()) {
+    outlet.play(at, Float32Array.from({length: RING * 2}, (_, i) => value(at + (i >> 1))));
+}
+const step = heard => heard.reduce((most, v, i) => i ? Math.max(most, Math.abs(v - heard[i - 1])) : 0, 0);
+const wrong = heard => heard.filter(v => !Number.isFinite(v)).length;
+
+// The mixer and the page count the same frames, however late a message comes.
+async function counts() {
+    const desk = await open(RATE);
+    const value = frame => frame / RATE;
+    let heard = [];
+    for (const quanta of [3, 7, 1, 12, 5, 40]) {
+        play(desk, value);
+        // The message is on its way while the worklet plays on.
+        const late = posted.splice(0);
+        if (heard.length) heard.push(...render(2));
+        posted.push(...late);
+        heard.push(...render(quanta));
+    }
+    const off = heard.map((v, frame) => Math.abs(v - value(frame))).slice(FADE);
+    return {off: Math.max(...off), returned: spares};
+}
+
+// The mixer changes its mind again and again before the last change has been heard out.
+async function turns() {
+    const desk = await open(RATE);
+    play(desk, () => 0.5);
+    const heard = render(4);
+    for (const [quanta, level] of [[1, -0.5], [1, 0.5], [0, -0.5], [1, 0.5], [2, -0.5], [1, 0.1], [1, -0.5]]) {
+        play(desk, () => level);
+        heard.push(...render(quanta));
+    }
+    heard.push(...render(4));
+    return {step: step(heard)};
+}
+
+// What the mixer means for later is not heard before that, and neither is anything else.
+async function later() {
+    const desk = await open(RATE);
+    play(desk, () => 0.5, 1000);
+    const heard = render(16);
+    const early = heard.slice(0, 1000).filter(v => v !== 0).length;
+    return {not_a_number: wrong(heard), early, on_time: heard[1000]};
+}
+
+async function rates() {
+    const desk = await open(44100);
+    const errors = desk.told.filter(({type}) => type === "failure").map(({error}) => error);
+    return {connected_at_another_rate: desk.connected, rate_errors: errors};
+}
+
+// The message of a frame cannot be sent. The frame goes on, and the next gesture brings sound back.
+async function failures() {
+    const desk = await open(RATE);
+    const {node} = browser, post = node.port.postMessage;
+    node.port.postMessage = message => { if (message.samples) throw new Error("out of memory"); };
+    let thrown = null;
+    try { play(desk, () => 0.5); } catch (error) { thrown = String(error); }
+    const amid = desk.told.length, lost = desk.outlet;
+    await settle();
+    const errors = desk.told.filter(({type}) => type === "failure").map(({error}) => error);
+    const gone = lost.played() === undefined;
+    node.port.postMessage = post;
+    desk.device.enable();
+    await settle();
+    play(desk, () => 0.5);
+    return {thrown, told_amid: amid, send_errors: errors, let_go: gone, sounds_again: render(4).at(-1)};
+}
+
+async function run() {
+    const report = {};
+    for (const check of [counts, turns, later, rates, failures]) Object.assign(report, await check());
+    return report;
+}
+const report = await run().catch(error => ({error: String(error?.stack ?? error)}));
+const body = JSON.stringify({visible: true, text: JSON.stringify(report)});
+await fetch("/e2e_notice", {method: "POST", body});
+</script>

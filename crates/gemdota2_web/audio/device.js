@@ -85,6 +85,10 @@ export function audioDevice(connect, status = () => {}) {
                     else void enable();
                 });
             }
+            // All that follows counts in frames of the mixer.
+            if (context.sampleRate !== RATE) {
+                throw new Error(`AudioContext runs at ${context.sampleRate} Hz instead of ${RATE} Hz`);
+            }
             if (!context.audioWorklet) throw new Error("AudioWorklet requires a secure context");
             if (context.state !== "running") await context.resume();
             if (context.state !== "running" || closed) return;

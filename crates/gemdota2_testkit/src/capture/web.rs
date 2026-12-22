@@ -34,6 +34,7 @@ const CLIENT_JS: &str = include_str!("../../../gemdota2_web/client.js");
 const INDEX_HTML: &str = include_str!("../../../gemdota2_web/index.html");
 const AUDIO_DEVICE_JS: &str = include_str!("../../../gemdota2_web/audio/device.js");
 const AUDIO_WORKLET_JS: &str = include_str!("../../../gemdota2_web/audio/worklet.js");
+const AUDIO_PATH_HTML: &str = include_str!("web_audio.html");
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
@@ -1367,6 +1368,29 @@ pub struct WebAudioStretch {
     pub excused_ms: f64,
 }
 
+/// What a page plays while its audio stands still between the steps of `web_audio.html`.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct WebAudioPathReport {
+    /// How far any frame was from what the mixer meant for it.
+    pub off: f64,
+    /// Messages whose memory came back to the page.
+    pub returned: u32,
+    /// The largest step while sounds took the place of each other amid their turns.
+    pub step: f64,
+    pub not_a_number: u32,
+    /// Frames that were heard before the first one the mixer meant to be.
+    pub early: u32,
+    pub on_time: f64,
+    pub connected_at_another_rate: u32,
+    pub rate_errors: Vec<String>,
+    /// What a message that could not be sent did to the frame at work.
+    pub thrown: Option<String>,
+    pub told_amid: u32,
+    pub send_errors: Vec<String>,
+    pub let_go: bool,
+    pub sounds_again: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndUserWebEdgePanReport {
     pub right_exit_diff: f64,
@@ -1894,6 +1918,7 @@ enum EndUserFaultMode {
     LateSpawnReplay,
     IndexHtmlAudio,
     IndexHtmlCanvas,
+    AudioPath,
 }
 
 struct EndUserServerState {
@@ -2002,6 +2027,14 @@ fn handle_end_user_conn(
                     &mut stream,
                     "text/html; charset=utf-8",
                     E2E_LATE_SPAWN_HTML.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            } else if matches!(state.mode, EndUserFaultMode::AudioPath) {
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    AUDIO_PATH_HTML.as_bytes(),
                     head_only,
                     keep_alive,
                 )?;
@@ -2162,7 +2195,8 @@ fn handle_end_user_conn(
                     | EndUserFaultMode::LifecycleCycle
                     | EndUserFaultMode::LateSpawnReplay
                     | EndUserFaultMode::IndexHtmlAudio
-                    | EndUserFaultMode::IndexHtmlCanvas => {}
+                    | EndUserFaultMode::IndexHtmlCanvas
+                    | EndUserFaultMode::AudioPath => {}
                 }
             }
             let file_path = state.pack_dir.join(rel);
@@ -2737,6 +2771,26 @@ pub fn run_end_user_web_late_spawn_check(
     })?;
     serde_json::from_str::<EndUserWebLateSpawnReport>(raw_json)
         .map_err(|e| CaptureError::Web(format!("parse late-spawn report ({raw_json}): {e}")))
+}
+
+/// Run the real `/audio/device.js` and `/audio/worklet.js` in headless Chromium on a clock that only
+/// the check moves, so that all it hears is the same each time.
+pub fn run_web_audio_path_check() -> Result<WebAudioPathReport, CaptureError> {
+    let nothing = Path::new("");
+    let ctx = EndUserCaseCtx {
+        chromium: &find_chromium()?,
+        pack_dir: nothing,
+        pkg_dir: nothing,
+        menu_blob_rel: "",
+        replay_bytes: &[],
+    };
+    let mode = EndUserFaultMode::AudioPath;
+    let limit = Duration::from_secs(60);
+    let result = run_one_end_user_case(&ctx, mode, "", limit, |told, _, _| !told.is_empty())?;
+    let told = result.events.last();
+    let (_, raw) = told.ok_or_else(|| CaptureError::Web("the audio path never reported".into()))?;
+    serde_json::from_str(raw)
+        .map_err(|e| CaptureError::Web(format!("audio path report {raw}: {e}")))
 }
 
 /// Poll `expr` until it is neither `null` nor `undefined`, for at most `limit`.

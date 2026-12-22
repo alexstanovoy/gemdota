@@ -7,15 +7,19 @@ class StereoOutput extends AudioWorkletProcessor {
     constructor() {
         super();
         this.generation = 0;
+        // What would have gone on from where a new sound came in its place. It fades out under that,
+        // for the new one may not go on where it was.
+        this.trail = new Float32Array(FADE * 2);
         this.clear();
         this.port.onmessage = ({data}) => this.receive(data);
     }
 
     clear() {
         this.started = false;
-        // What came in place of the sound before is faded in, for it may not go on where that was.
-        this.sound = this.before = SILENCE;
-        this.first = this.starved = this.quantum = this.faded = 0;
+        this.sound = SILENCE;
+        this.next = null;
+        this.turned = -FADE;
+        this.first = this.starved = this.quantum = 0;
         this.least = Infinity;
     }
 
@@ -39,41 +43,58 @@ class StereoOutput extends AudioWorkletProcessor {
             this.clear();
         }
         if (message.type === "flush") return;
-        const {samples} = this.before;
-        // Its memory goes back, for nothing may be collected on this thread.
+        if (this.next) this.release(this.next);
+        this.next = message;
+    }
+
+    // Its memory goes back, for nothing may be collected on this thread.
+    release({samples}) {
         if (samples.length > 0) this.port.postMessage({type: "spare", samples}, [samples.buffer]);
-        this.before = this.sound;
-        this.sound = message;
-        this.faded = 0;
+    }
+
+    left(frame) {
+        const {frame: from, frames} = this.next ?? this.sound;
+        return Math.max(0, from + frames - frame);
+    }
+
+    holds(frame) {
+        return frame >= this.sound.frame && frame < this.sound.frame + this.sound.frames;
+    }
+
+    // One side of a frame as it is heard.
+    hear(frame, side) {
+        const {sound, trail} = this;
+        const value = this.holds(frame) ? sound.samples[(frame - sound.frame) * 2 + side] : 0;
+        const faded = frame - this.turned;
+        if (faded >= FADE) return value;
+        const gain = faded / FADE;
+        return value * gain + trail[faded * 2 + side] * (1 - gain);
+    }
+
+    // Turn to the sound that came last, from whatever is heard now. That may be a turn itself.
+    turn() {
+        const {trail} = this;
+        for (let i = 0; i < trail.length; ++i) trail[i] = this.hear(currentFrame + (i >> 1), i & 1);
+        this.turned = currentFrame;
+        this.release(this.sound);
+        this.sound = this.next;
+        this.next = null;
         if (this.started) return;
         this.started = true;
         this.first = currentFrame;
         this.port.postMessage({type: "started", generation: this.generation});
     }
 
-    left(frame) {
-        return Math.max(0, this.sound.frame + this.sound.frames - frame);
-    }
-
     process(_inputs, outputs) {
         const [left, right] = outputs[0];
         this.quantum = left.length;
+        if (this.next) this.turn();
         if (!this.started) return true;
-        const {sound, before} = this;
         for (let i = 0; i < left.length; ++i) {
-            const at = currentFrame + i - sound.frame;
-            if (at < sound.frames) {
-                left[i] = sound.samples[at * 2];
-                right[i] = sound.samples[at * 2 + 1];
-            } else {
-                this.starved += 1;
-            }
-            if (this.faded === FADE) continue;
-            const old = currentFrame + i - before.frame;
-            const known = old < before.frames;
-            const gain = this.faded++ / FADE;
-            left[i] = left[i] * gain + (known ? before.samples[old * 2] : 0) * (1 - gain);
-            right[i] = right[i] * gain + (known ? before.samples[old * 2 + 1] : 0) * (1 - gain);
+            const frame = currentFrame + i;
+            left[i] = this.hear(frame, 0);
+            right[i] = this.hear(frame, 1);
+            if (!this.holds(frame)) this.starved += 1;
         }
         this.least = Math.min(this.least, this.left(currentFrame + left.length));
         return true;
