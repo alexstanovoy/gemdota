@@ -1,6 +1,6 @@
 use gemdota2_ui::{
     DocumentId, Fonts, LayoutUnit as U, Ui, Viewport,
-    draw::{FORMAT_VERSION, Op, Source},
+    draw::{DrawList, FORMAT_VERSION, Op, Quad, Source},
 };
 use heatel::panorama::{Attribute, Layout, Panel, StyleInclude, parse_css};
 use std::sync::Arc;
@@ -350,4 +350,166 @@ fn complex_clip_limit_falls_back_to_rect_clip_instead_of_blanking() {
     assert_eq!(overflow_fill.clip_node, 0);
     assert!(overflow_fill.clip[2] > overflow_fill.clip[0]);
     assert!(overflow_fill.clip[3] > overflow_fill.clip[1]);
+}
+
+fn styled(id: &str, style: &str, children: Vec<Panel>) -> Panel {
+    Panel {
+        kind: "Panel".into(),
+        id: Some(id.into()),
+        attributes: vec![Attribute {
+            name: "style".into(),
+            value: style.into(),
+        }],
+        children,
+        ..Panel::default()
+    }
+}
+
+fn mount_at(height: i32, css: &str, children: Vec<Panel>) -> Ui {
+    let layout = Layout {
+        root: Some(styled("Root", "width: 100%; height: 100%;", children)),
+        styles: vec![StyleInclude {
+            path: "test.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let viewport = Viewport::new(height * 16 / 9, height).unwrap();
+    let mut ui = Ui::from_styles(DocumentId::new(105).unwrap(), viewport, layout, |_| {
+        Ok(parse_css(css).unwrap())
+    })
+    .unwrap();
+    ui.flush();
+    ui
+}
+
+/// First device pixel whose centre lies at or after a Q26.6 edge.
+fn first_pixel(edge: i32) -> i32 {
+    (edge + 31).div_euclid(64)
+}
+
+/// The quad seen at one device pixel. Follows the GPU: half-open quads, hollow borders inside.
+fn topmost(list: &DrawList, pixel: [i32; 2]) -> &Quad {
+    let centre = pixel.map(|v| v * 64 + 32);
+    list.quads()
+        .iter()
+        .rev()
+        .find(|q| {
+            let [min, _, max, _] = q.corners;
+            let [top, right, bottom, left] = q.border;
+            let covered = (0..2).all(|a| min[a] <= centre[a] && centre[a] < max[a]);
+            let hollow = q.border != [0; 4]
+                && min[0] + left < centre[0]
+                && centre[0] < max[0] - right
+                && min[1] + top < centre[1]
+                && centre[1] < max[1] - bottom;
+            covered && !hollow
+        })
+        .expect("a quad covers the pixel")
+}
+
+const SUB_1080P_HEIGHTS: [i32; 7] = [600, 720, 768, 800, 900, 1024, 1080];
+
+#[test]
+fn one_pixel_borders_stay_visible_around_a_filling_child_at_every_sub_1080p_scale() {
+    let css =
+        "#Card { width: 61px; height: 23px; border: 1px solid #5b6a73; background-color: #14191f; }
+               #Fill { width: 100%; height: 100%; background-color: #eff2fa; }";
+    for height in SUB_1080P_HEIGHTS {
+        for step in 0..16 {
+            let at = 10.0 + f64::from(step) / 16.0;
+            let fill = styled("Fill", "", vec![]);
+            let card = styled("Card", &format!("x: {at}px; y: {at}px;"), vec![fill]);
+            let ui = mount_at(height, css, vec![card]);
+            let card = ui.resolve(ui.root(), "Card").unwrap();
+            let list = ui.draw_list();
+            let bounds = list.quads().iter().find(|q| q.panel == card).unwrap();
+            let [left, top] = bounds.corners[0].map(first_pixel);
+            let [right, bottom] = bounds.corners[2].map(|edge| first_pixel(edge) - 1);
+            let [x, y] = [(left + right) / 2, (top + bottom) / 2];
+            for (side, edge, inner) in [
+                ("left", [left, y], [left + 1, y]),
+                ("right", [right, y], [right - 1, y]),
+                ("top", [x, top], [x, top + 1]),
+                ("bottom", [x, bottom], [x, bottom - 1]),
+            ] {
+                let shown = topmost(&list, edge);
+                assert!(
+                    shown.panel == card && shown.border != [0; 4],
+                    "{side} border is covered at {height}p, offset {at}px"
+                );
+                assert_eq!(
+                    topmost(&list, inner).border,
+                    [0; 4],
+                    "{side} border is wider than one device pixel at {height}p, offset {at}px"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn one_pixel_rules_cover_exactly_one_device_pixel_at_every_sub_1080p_scale() {
+    let css = "#Solid { width: 90px; height: 1px; background-color: #4e5155; }
+               #Faded { width: 90px; height: 1px; background-color: gradient(linear, 0% 0%, 100% 0%, from(#fff), to(#fff0)); }
+               #Hairline { width: 90px; height: 0.5px; background-color: #7e8996; }
+               #Upright { width: 1px; height: 90px; background-color: #4e5155; }
+               #Residue { width: 0.02px; height: 90px; background-color: #ff0000; }";
+    let extent = |ui: &Ui, list: &DrawList, id: &str, axis: usize| {
+        let panel = ui.resolve(ui.root(), id).unwrap();
+        let [min, _, max, _] = list
+            .quads()
+            .iter()
+            .find(|q| q.panel == panel)
+            .unwrap()
+            .corners;
+        [min[axis], max[axis]]
+    };
+    for height in SUB_1080P_HEIGHTS {
+        for step in 0..16 {
+            let at = 10.0 + f64::from(step) / 16.0;
+            let rules = ["Solid", "Faded", "Hairline", "Upright", "Residue"]
+                .map(|id| styled(id, &format!("x: {at}px; y: {at}px;"), vec![]));
+            let ui = mount_at(height, css, rules.into());
+            let list = ui.draw_list();
+            for (id, axis) in [("Solid", 1), ("Faded", 1), ("Hairline", 1), ("Upright", 0)] {
+                let [start, end] = extent(&ui, &list, id, axis);
+                assert_eq!(
+                    first_pixel(end) - first_pixel(start),
+                    1,
+                    "#{id} must cover one device pixel at {height}p, offset {at}px"
+                );
+            }
+            // Rounding residue, such as the empty end of a full progress bar, must not turn into a line.
+            let [start, end] = extent(&ui, &list, "Residue", 0);
+            assert!(
+                end - start < 64,
+                "residue grew to {} at {height}p",
+                end - start
+            );
+        }
+    }
+}
+
+#[test]
+fn resizing_remeasures_children_of_one_pixel_borders() {
+    let css = "#Card { width: 60px; height: 24px; border: 1px solid black; }
+               #Fill { width: 100%; height: 100%; }";
+    let card = || styled("Card", "", vec![styled("Fill", "", vec![])]);
+    let fill = |ui: &Ui| {
+        ui.panel(ui.resolve(ui.root(), "Fill").unwrap())
+            .unwrap()
+            .geometry
+            .rect
+    };
+    // Both viewports lay out in the same 1920x1080 design box, so only the pixel size changes.
+    let mut resized = mount_at(1080, css, vec![card()]);
+    let full_size = fill(&resized);
+    resized.resize(Viewport::new(1280, 720).unwrap());
+    resized.flush();
+    let fresh = mount_at(720, css, vec![card()]);
+    assert_eq!(fill(&resized), fill(&fresh));
+    assert_ne!(fill(&resized), full_size);
+    resized.resize(Viewport::new(1920, 1080).unwrap());
+    resized.flush();
+    assert_eq!(fill(&resized), full_size);
 }

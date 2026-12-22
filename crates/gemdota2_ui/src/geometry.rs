@@ -134,6 +134,23 @@ impl Viewport {
     pub fn scale(self, v: LayoutUnit) -> PhysicalPx {
         PhysicalPx(v.scaled(self.size[1], DESIGN_HEIGHT).raw())
     }
+    /// Device width of a drawn line, never less than one whole pixel: below 1080p a thinner line
+    /// can fall between pixel centres and disappear.
+    pub fn stroke(self, width: LayoutUnit) -> PhysicalPx {
+        if width <= LayoutUnit::ZERO {
+            return PhysicalPx(0);
+        }
+        PhysicalPx(self.scale(width).raw().max(64))
+    }
+    /// Design-space room that a [`stroke`](Self::stroke) of `width` takes. Rounded up, so whatever
+    /// is laid out next to the line never covers it.
+    pub fn stroke_extent(self, width: LayoutUnit) -> LayoutUnit {
+        if width <= LayoutUnit::ZERO {
+            return width;
+        }
+        let device_pixel = (DESIGN_HEIGHT * 64 + self.size[1] - 1) / self.size[1];
+        width.max(LayoutUnit(device_pixel))
+    }
     pub fn bounds(self) -> Rect {
         Rect {
             origin: [LayoutUnit::ZERO; 2],

@@ -759,6 +759,36 @@ fn corners(vp: Viewport, map: Affine, r: Rect) -> Corners {
     [[x, y], [end, y], [end, bottom], [x, bottom]].map(|p| physical(vp, map.map(p)))
 }
 
+/// Thinnest line that stock styles draw. Anything smaller is layout rounding residue, such as
+/// the empty end of a full progress bar.
+const THINNEST_RULE: U = U::from_raw(32);
+
+/// Corners of a fill. Where scaling made it thinner than one device pixel, it grows around its own
+/// centre line to exactly one, because a thinner rule can fall between pixel centres.
+fn fill_corners(vp: Viewport, map: Affine, r: Rect) -> Corners {
+    let mut quad = corners(vp, map, r);
+    let sides_across = [[(0, 1), (3, 2)], [(0, 3), (1, 2)]];
+    for (axis, sides) in sides_across.into_iter().enumerate() {
+        if r.size[axis] < THINNEST_RULE {
+            continue;
+        }
+        for (near, far) in sides {
+            let span: [i64; 2] =
+                std::array::from_fn(|i| i64::from(quad[far][i]) - i64::from(quad[near][i]));
+            let length = (span[0] * span[0] + span[1] * span[1]).isqrt();
+            if !(1..64).contains(&length) {
+                continue;
+            }
+            for i in 0..2 {
+                let extra = div_round(span[i] * (64 - length), length);
+                quad[near][i] -= extra / 2;
+                quad[far][i] += extra - extra / 2;
+            }
+        }
+    }
+    quad
+}
+
 fn scissor(vp: Viewport, clip: Rect) -> [i32; 4] {
     let [left, top, w, h] = vp.physical(clip).map(PhysicalPx::raw);
     [left, top, left.saturating_add(w), top.saturating_add(h)]
@@ -1310,26 +1340,18 @@ fn emit(
 
         // 2. Background color or gradient.
         if let Some(color) = style.background {
-            w.rect(g.rect, Source::Solid, color, radii);
+            w.fill(g.rect, Source::Solid, color, radii, None);
         } else if let Some(value) = style
             .property("background-color")
             .filter(|s| s.starts_with("gradient("))
         {
             let grad = style.background_gradient.or_else(|| parse_gradient(value));
-            w.emit_rect(
+            w.fill(
                 g.rect,
                 Source::Gradient(value.into()),
                 [255; 4],
-                QuadSpec {
-                    uv_q16: PaintRegion::FULL_UV,
-                    radii,
-                    border: [0; 4],
-                    shadow_blur: 0,
-                    shadow_mode: ShadowMode::None,
-                    silhouette: false,
-                    gradient: grad,
-                    mask_rect: g.rect,
-                },
+                radii,
+                grad,
             );
         }
 
@@ -1855,12 +1877,8 @@ impl Writer<'_> {
         let widths: [i32; 4] = std::array::from_fn(|s| {
             if style.border_style[s] == BorderStyle::None {
                 0
-            } else if style.layout.border[s].raw() > 0 {
-                // Keep non-zero borders >= 1 physical pixel so sub-1080p scaling never
-                // drops vertical/horizontal hairlines between pixel centers.
-                self.viewport.scale(style.layout.border[s]).raw().max(64)
             } else {
-                0
+                self.viewport.stroke(style.layout.border[s]).raw()
             }
         });
         if widths == [0; 4] {
@@ -2031,6 +2049,32 @@ impl Writer<'_> {
     fn emit_rect(&mut self, rect: Rect, source: Source, tint: Color, spec: QuadSpec) {
         let points = corners(self.viewport, self.panel.geometry.transform, rect);
         self.emit_quad(points, source, tint, spec);
+    }
+
+    /// A background or a rule, which stays at least one device pixel thick.
+    fn fill(
+        &mut self,
+        rect: Rect,
+        source: Source,
+        tint: Color,
+        radii: [i32; 4],
+        gradient: Option<OverlayGradient>,
+    ) {
+        self.emit_quad(
+            fill_corners(self.viewport, self.panel.geometry.transform, rect),
+            source,
+            tint,
+            QuadSpec {
+                uv_q16: PaintRegion::FULL_UV,
+                radii,
+                border: [0; 4],
+                shadow_blur: 0,
+                shadow_mode: ShadowMode::None,
+                silhouette: false,
+                gradient,
+                mask_rect: rect,
+            },
+        );
     }
 
     fn rect(&mut self, rect: Rect, source: Source, tint: Color, radii: [i32; 4]) {
@@ -2269,7 +2313,7 @@ impl Writer<'_> {
         }
         for (rect, col) in underlines {
             if rect.size[0] > U::ZERO {
-                self.rect(rect, Source::Solid, col, [0; 4]);
+                self.fill(rect, Source::Solid, col, [0; 4], None);
             }
         }
     }

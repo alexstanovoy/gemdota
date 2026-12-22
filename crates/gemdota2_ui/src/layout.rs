@@ -166,6 +166,13 @@ impl Ui {
         if self.viewport != viewport {
             self.viewport = viewport;
             self.invalidate(0, true);
+            // Border insets follow the device pixel size, which can change while the design-space
+            // constraints that key the measurement cache stay the same.
+            for i in 0..self.rows.len() {
+                if self.rows[i].style.layout.border != [U::ZERO; 4] {
+                    self.invalidate(i, true);
+                }
+            }
         }
     }
 
@@ -316,7 +323,8 @@ impl Ui {
         work.measured += 1;
         let l = self.rows[i].style.layout;
         let margin = Edges::resolve(l.margin, query.room, [U::ZERO; 4]);
-        let inset = Edges::resolve(l.padding, query.room, l.border);
+        let border = l.border.map(|width| self.viewport.stroke_extent(width));
+        let inset = Edges::resolve(l.padding, query.room, border);
         let limit = margin.inside(query.room);
         let mut squish_used = [false; 2];
         let mut clamp = |a: usize, v: U| {
