@@ -9,13 +9,18 @@ use gemdota2_engine::api::{
 use gemdota2_feed::Match;
 use gemdota2_present::api::Presenter;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn at(nanos: u64) -> Instant {
     Clock::new(Manual { nanos }).now().unwrap()
 }
 
 fn record_real_solo_replay() -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("gemdota2_e2e_replay_{}.drp", std::process::id()));
+    // Tests of one process record at the same time.
+    static RECORDINGS: AtomicU32 = AtomicU32::new(0);
+    let recording = RECORDINGS.fetch_add(1, Ordering::Relaxed);
+    let name = format!("gemdota2_e2e_replay_{}_{recording}.drp", std::process::id());
+    let path = std::env::temp_dir().join(name);
     super::remove_if_exists(&path);
     {
         let server = Server::solo_recording(path.clone());
