@@ -128,8 +128,7 @@ impl Plan {
     /// and entity bodygroup selectors. Units drawn as units are left out.
     pub fn place_world(&mut self, install: &Install, path: &str) -> Result<World> {
         let mut data = install.world(path)?;
-        let keys = world_entity_keys();
-        let lumps = install.entities_with_keys(path, &keys)?;
+        let lumps = entity_lumps(install, path)?;
         if let Some(units) = self.units_on(path) {
             let placements = &mut data.geometry.placements;
             placements.retain(|placed| !stands_for(&lumps, placed.source, units));
