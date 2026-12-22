@@ -1,12 +1,12 @@
 //! Mount the transitive resource references. Leave system semantics and all
 //! child invocations to the particle compiler.
-use super::{Install, Plan, install::compiled};
+use super::{Install, Plan, fields::Fields, install::compiled};
 use crate::{Error, Result};
 use gemdota2_assets::{
     ParticleSet,
     texture::{Class, Role},
 };
-use heatel::particle::{Initializer, System};
+use heatel::kv3::Value;
 use std::collections::BTreeSet;
 
 /// What a renderer that names no texture draws, which no system lists among its references.
@@ -51,7 +51,7 @@ pub(super) fn read(
             .checked_sub(bytes.len() as u64)
             .ok_or(Error::Limit("particle closure bytes"))?;
         let resource = heatel::Resource::parse(&bytes)?;
-        let names_animations = names_animations(&resource);
+        let names_animations = names_animations(&resource)?;
         for entry in resource.external_refs()? {
             let name = compiled(&entry.name);
             if names_animations && name.ends_with(".vmdl_c") {
@@ -86,9 +86,29 @@ pub(super) fn read(
 }
 
 /// Whether a system picks animations of its models by name, which takes the models' own sources.
-fn names_animations(resource: &heatel::Resource<'_>) -> bool {
-    System::read(resource).is_ok_and(|system| {
-        let mut initializers = system.initializers.iter();
-        initializers.any(|stage| matches!(stage.class, Initializer::RandomNamedModelSequence(_)))
-    })
+/// Nothing else is asked of its data: build 7029 has a system with a field no reader takes, which
+/// has no bearing on this.
+fn names_animations(resource: &heatel::Resource<'_>) -> Result<bool> {
+    let data = resource.kv3(b"DATA");
+    let data = data.ok_or(Error::Invalid("particle system without data"))??;
+    let mut initializers = data.root.rows("m_Initializers").iter();
+    Ok(initializers.any(|stage| {
+        let disabled = stage.get("m_bDisableOperator").and_then(Value::as_bool);
+        disabled != Some(true) && stage.text("_class") == Some("C_INIT_RandomNamedModelSequence")
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_that_cannot_be_read_is_an_error_and_not_a_system_without_animations() {
+        let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+        // The data of a texture is of another kind.
+        let texture = install.read(BASE_SPRITE).unwrap();
+        let texture = heatel::Resource::parse(&texture).unwrap();
+        let error = names_animations(&texture).unwrap_err().to_string();
+        assert!(error.contains("DATA"), "{error}");
+    }
 }

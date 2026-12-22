@@ -121,6 +121,25 @@ fn the_client_decoder_accepts_source_literal_group_operands_for_world_pings() {
     .unwrap();
 }
 
+#[test]
+fn a_system_is_cooked_though_a_field_that_does_not_matter_to_the_cooker_cannot_be_read() {
+    let path =
+        "particles/units/heroes/hero_largo/largo_amphibian_rhapsody_ui_background_feedback.vpcf";
+    let install = super::install();
+    install
+        .resource(path, |r| {
+            let error = heatel::particle::System::read(r).unwrap_err();
+            assert!(error.to_string().contains("m_nChildGroupID"), "{error}");
+            Ok(())
+        })
+        .unwrap();
+    let mut plan = Plan::new(Tier::Bc, 2);
+    let link = plan.particle(path, Class::Hero).unwrap();
+    let cooked = plan.cook(install, [1; 32]).unwrap();
+    let pack = Pack::open(&cooked.store.manifest, cooked.identity).unwrap();
+    assert!(pack.key(link).is_some());
+}
+
 /// A pack carries what the windups of its units start: the systems their attack animations name,
 /// and those the tower class starts by itself. Where a missile names an animation of its model, it
 /// carries that too.
