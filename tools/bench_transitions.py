@@ -64,9 +64,12 @@ ALL_PICK_HEROES = (
 #     settings_open_ms <= 100 ms (with first_settings_open_pending_images == 0),
 #     first_shop_open_ms <= 50 ms Native / <= 80 ms Web (with shop_open == true),
 #     pipeline_compiles_after_boot == 0, in_match_pipeline_compiles == 0, return_to_menu_ms <= 150 ms.
+# - Display-rate ceiling (both): boot compiles one shader slice per frame, so the slices alone may
+#   take at most 300 ms (18 frames) on a 60 Hz display. The measured times cannot show this.
 P4_BUDGETS = {
     "native": {
         "boot_to_menu_ms": 550.0,
+        "precompile_floor_60hz_ms": 300.0,
         "menu_to_demo_ms": 550.0,
         "menu_to_all_pick_ms": 800.0,
         "steady_max_ms": 50.0,
@@ -76,6 +79,7 @@ P4_BUDGETS = {
     },
     "web": {
         "boot_to_menu_ms": 1250.0,
+        "precompile_floor_60hz_ms": 300.0,
         "boot_app_ms": 650.0,
         "menu_to_demo_ms": 950.0,
         "menu_to_all_pick_ms": 1600.0,
@@ -288,14 +292,24 @@ function pct(arr, p) {{
     return sorted[idx];
 }}
 
+// Resolves to the duration of every frame that compiled shaders.
 async function waitForReadyMenu(client, loader, simMsRef) {{
+    const precompileMs = [];
+    let compiled = 0;
     for (let i = 0; i < 2400; i++) {{
-        if (client.is_screen_ready()) return;
+        if (client.is_screen_ready()) return precompileMs;
         const pending = loader.pumpNeeded(true);
         if (pending) await pending;
         simMsRef.ms += 16;
         client.hydrate_pack(toMicros(simMsRef.ms));
+        const frameStart = performance.now();
         client.present(toMicros(simMsRef.ms));
+        const frameMs = performance.now() - frameStart;
+        const compiledNow = JSON.parse(client.pack_status()).shaders_compiled;
+        if (compiledNow > compiled) {{
+            precompileMs.push(frameMs);
+            compiled = compiledNow;
+        }}
         if (!client.is_screen_ready()) {{
             await new Promise(r => setTimeout(r, 1));
         }}
@@ -470,7 +484,7 @@ async function runBootToMenu() {{
     }});
     const mountMs = performance.now() - tMount;
     const tWait = performance.now();
-    await waitForReadyMenu(client, loader, sim);
+    const precompileMs = await waitForReadyMenu(client, loader, sim);
     const waitMs = performance.now() - tWait;
     const readyMs = performance.now() - t0;
     const f0 = performance.now();
@@ -532,7 +546,9 @@ async function runBootToMenu() {{
         pipeline_compiles_at_boot: status.pipeline_compiles,
         shaders_compiled: status.shaders_compiled,
         shaders_total: status.shaders_total,
-        present_mode: "webgpu-canvas-fifo",
+        precompile_frames: precompileMs.length,
+        precompile_frame_p50_ms: Number(pct(precompileMs, 50).toFixed(2)),
+        present_mode: status.present_mode,
         pop_in: popIn,
         rebuilds: status.rebuilds,
         residency_failures: status.residency_failures,
@@ -1145,6 +1161,25 @@ def aggregate_samples(samples: list[dict]) -> dict:
     return out
 
 
+def aggregate_boot_samples(samples: list[dict]) -> dict:
+    """Add how long shader precompilation takes at least on a 60 Hz display.
+
+    Boot compiles one slice per frame. Both harnesses run those frames back to back instead of
+    waiting for vsync, so their measured times cannot show this floor."""
+    boot = aggregate_samples(samples)
+    boot["precompile_floor_60hz_ms"] = round(boot["precompile_frames"] * 1000 / 60, 2)
+    return boot
+
+
+def precompile_summary(boot: dict) -> str:
+    swapchain = boot["present_mode"] or "none (offscreen texture)"
+    return (
+        f"     Shaders: {boot['shaders_compiled']}/{boot['shaders_total']} in {boot['precompile_frames']} frames "
+        f"(p50={boot['precompile_frame_p50_ms']:.2f} ms), at least {boot['precompile_floor_60hz_ms']:.2f} ms "
+        f"on a 60 Hz display; swapchain={swapchain}, frames not paced by vsync\n"
+    )
+
+
 def build_native_bench_binary() -> Path:
     subprocess.run(
         [
@@ -1199,7 +1234,7 @@ def run_native_bench(pack_dir: Path, runs: int) -> dict:
         "adapter": adapter,
         "pack_dir": str(pack_dir),
         "runs": runs,
-        "boot_to_menu": aggregate_samples(per_scenario["boot_to_menu"]),
+        "boot_to_menu": aggregate_boot_samples(per_scenario["boot_to_menu"]),
         "menu_to_demo": aggregate_samples(per_scenario["menu_to_demo"]),
         "menu_to_all_pick": aggregate_samples(per_scenario["menu_to_all_pick"]),
     }
@@ -1227,7 +1262,7 @@ def run_web_bench(pack_dir: Path, web_pkg: Path, runs: int, run_worker_tests: bo
         result = {
             "backend": "chromium-webgpu-opfs",
             "runs": runs,
-            "boot_to_menu": aggregate_samples(boot_samples),
+            "boot_to_menu": aggregate_boot_samples(boot_samples),
             "menu_to_demo": aggregate_samples(demo_samples),
             "menu_to_all_pick": aggregate_samples(all_pick_samples),
         }
@@ -1308,6 +1343,8 @@ def check_budgets(report: dict) -> list[str]:
             _lookup(n, ("boot_to_menu", "shaders_total"))[0],
             "native boot shaders_compiled == shaders_total",
         )
+        _require_ge(failures, n, ("boot_to_menu", "precompile_frames"), 1, "native boot precompile_frames")
+        _require_le(failures, n, ("boot_to_menu", "precompile_floor_60hz_ms"), bn["precompile_floor_60hz_ms"], "native boot precompile at 60 Hz")
         _require_le(failures, n, ("boot_to_menu", "settings_open_ms"), bn["settings_open_ms"], "native settings_open")
         _require_eq(failures, n, ("boot_to_menu", "settings_pending_images"), 0, "native first_settings_open_pending_images")
         _require_le(failures, n, ("menu_to_demo", "transition_ms"), bn["menu_to_demo_ms"], "native menu_to_demo")
@@ -1341,6 +1378,8 @@ def check_budgets(report: dict) -> list[str]:
             _lookup(w, ("boot_to_menu", "shaders_total"))[0],
             "web boot shaders_compiled == shaders_total",
         )
+        _require_ge(failures, w, ("boot_to_menu", "precompile_frames"), 1, "web boot precompile_frames")
+        _require_le(failures, w, ("boot_to_menu", "precompile_floor_60hz_ms"), bw["precompile_floor_60hz_ms"], "web boot precompile at 60 Hz")
         _require_le(failures, w, ("boot_to_menu", "settings_open_ms"), bw["settings_open_ms"], "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_open"), True, "web settings_open")
         _require_eq(failures, w, ("boot_to_menu", "settings_pending_images"), 0, "web first_settings_open_pending_images")
@@ -1405,6 +1444,7 @@ def main() -> int:
                 f"Native Vulkan ({n['adapter']}, isolated subprocesses):\n"
                 f"  1. Cold Boot -> Main Menu:       {n['boot_to_menu']['total_ms']:.2f} ms "
                 f"(ready={n['boot_to_menu']['menu_ready_ms']:.2f}, frame1={n['boot_to_menu']['menu_frame1_ms']:.2f}, pop_in={n['boot_to_menu']['pop_in']}, rebuilds={n['boot_to_menu']['rebuilds']}, res_fail={n['boot_to_menu']['residency_failures']})\n"
+                f"{precompile_summary(n['boot_to_menu'])}"
                 f"  2. Menu -> Demo (SF):            {n['menu_to_demo']['transition_ms']:.2f} ms "
                 f"(launch={n['menu_to_demo']['launch_ms']:.2f}, wait_p95={n['menu_to_demo']['wait_p95_ms']:.2f}, commit={n['menu_to_demo']['commit_ms']:.2f}, return={n['menu_to_demo']['return_to_menu_ms']:.2f}, pop_in={n['menu_to_demo']['pop_in']}, rebuilds={n['menu_to_demo']['rebuilds']}, res_fail={n['menu_to_demo']['residency_failures']})\n"
                 f"  3. Menu -> Full 5v5 All Pick:    {n['menu_to_all_pick']['transition_ms']:.2f} ms "
@@ -1416,6 +1456,7 @@ def main() -> int:
                 "Chromium WebGPU (warm OPFS, 0 network blob downloads):\n"
                 f"  1. Cold Boot -> Main Menu:       {w['boot_to_menu']['total_ms']:.2f} ms "
                 f"(ready={w['boot_to_menu']['menu_ready_ms']:.2f}, frame1={w['boot_to_menu']['menu_frame1_ms']:.2f}, pop_in={w['boot_to_menu']['pop_in']}, rebuilds={w['boot_to_menu']['rebuilds']}, res_fail={w['boot_to_menu']['residency_failures']}, net_blobs={w['boot_to_menu']['blob_network_fetches']})\n"
+                f"{precompile_summary(w['boot_to_menu'])}"
                 f"  2. Menu -> Demo (SF):            {w['menu_to_demo']['transition_ms']:.2f} ms "
                 f"(launch={w['menu_to_demo']['launch_ms']:.2f}, wait_p95={w['menu_to_demo']['wait_p95_ms']:.2f}, commit={w['menu_to_demo']['commit_ms']:.2f}, steady_max={w['menu_to_demo']['steady_max_ms']:.2f}, pop_in={w['menu_to_demo']['pop_in']}, rebuilds={w['menu_to_demo']['rebuilds']}, res_fail={w['menu_to_demo']['residency_failures']}, net_blobs={w['menu_to_demo']['blob_network_fetches']})\n"
                 f"  3. Menu -> Full 5v5 All Pick:    {w['menu_to_all_pick']['transition_ms']:.2f} ms "

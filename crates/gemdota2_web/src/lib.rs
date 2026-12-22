@@ -693,6 +693,20 @@ impl WebClient {
         self.presenter.boot_error().is_some() || self.presenter.last_load_error().is_some()
     }
 
+    /// Swapchain mode in use, or `None` without an attached canvas.
+    #[cfg(target_arch = "wasm32")]
+    fn present_mode(&self) -> Option<String> {
+        self.surface
+            .as_ref()
+            .map(|surface| format!("{:?}", surface.present_mode()))
+    }
+
+    /// Native builds of this crate have no canvas.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn present_mode(&self) -> Option<String> {
+        None
+    }
+
     /// Compact JSON snapshot of mounted pack hydration state and any boot/load error.
     pub fn pack_status(&self) -> String {
         let stats = self.presenter.mount_stats();
@@ -720,8 +734,9 @@ impl WebClient {
         let settings_open = self.presenter.settings_open();
         let settings_pending_images = self.presenter.settings_pending_images();
         let shop_open = self.presenter.shop_open();
+        let present_mode_json = json_opt(self.present_mode().as_deref());
         format!(
-            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"pipeline_compiles\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"settings_open\":{},\"settings_pending_images\":{},\"shop_open\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"blocking_pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{},\"rebuilds\":{},\"residency_failures\":{},\"rig_errors\":{},\"pipeline_compiles\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"present_mode\":{},\"settings_open\":{},\"settings_pending_images\":{},\"shop_open\":{},\"resident_bytes\":{},\"gpu_bytes\":{},\"boot_error\":{},\"error\":{}}}",
             stats.has_pack,
             stats.census.ready,
             stats.census.missing,
@@ -739,6 +754,7 @@ impl WebClient {
             pipeline_compiles,
             shaders_compiled,
             shaders_total,
+            present_mode_json,
             settings_open,
             settings_pending_images,
             shop_open,

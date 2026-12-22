@@ -8,6 +8,9 @@
 //! Usage:
 //!   cargo run --release -p gemdota2_native --example transition_frame_time -- [PACK_DIR] [--scenario all|boot_to_menu|menu_to_demo|menu_to_all_pick] [--json]
 //!
+//! Frames go to an offscreen texture back to back, without a swapchain or vsync, so `present_mode`
+//! is `null` and `precompile_frames` tells how many display refreshes boot takes at least.
+//!
 //! Transition budgets live exclusively in `tools/bench_transitions.py` (`--assert-budgets`);
 //! this binary strictly runs the isolated scenarios and emits metrics JSON or a text summary.
 
@@ -83,7 +86,8 @@ struct BootMetrics {
     pipeline_compiles_at_boot: u64,
     shaders_compiled: u32,
     shaders_total: u32,
-    present_mode: &'static str,
+    precompile_frames: usize,
+    precompile_frame_p50_ms: f64,
     settings_open_ms: f64,
     settings_close_ms: f64,
     settings_pending_images: usize,
@@ -109,6 +113,15 @@ struct TransitionMetrics {
     world_chunks: usize,
     residency_failures: u64,
     hero_count: usize,
+}
+
+/// Nearest-rank percentile of ascending `sorted` samples, or zero without any.
+fn percentile(sorted: &[f64], p: usize) -> f64 {
+    if sorted.is_empty() {
+        0.0
+    } else {
+        sorted[(sorted.len() * p).div_ceil(100).saturating_sub(1)]
+    }
 }
 
 fn gpu_wait(device: &wgpu::Device) {
@@ -194,12 +207,15 @@ fn boot_fresh_menu(
 
     let boot_start = Instant::now();
     let mut pop_in = 0_u32;
+    let mut precompile_ms = Vec::<f64>::new();
     while !presenter.is_screen_ready() {
         pump_one(&mut presenter, &mut loader, &mut sim);
         if !presenter.shaders_ready() && presenter.active_ui().is_some() {
+            let frame_start = Instant::now();
             let _ = presenter
                 .present(sim.next(), view)
                 .expect("boot shader loading frame");
+            precompile_ms.push(frame_start.elapsed().as_secs_f64() * 1000.0);
         } else if !presenter.is_screen_ready() {
             loader.wait_timeout(Duration::from_millis(2));
         }
@@ -258,6 +274,7 @@ fn boot_fresh_menu(
     let (shaders_compiled, shaders_total) = presenter
         .shader_warm_progress()
         .map_or((0, 0), |p| (p.compiled, p.total));
+    precompile_ms.sort_by(f64::total_cmp);
     let metrics = BootMetrics {
         open_manifest_ms,
         menu_ready_ms,
@@ -269,7 +286,8 @@ fn boot_fresh_menu(
         pipeline_compiles_at_boot: presenter.pipeline_compiles(),
         shaders_compiled,
         shaders_total,
-        present_mode: "headless-offscreen-immediate",
+        precompile_frames: precompile_ms.len(),
+        precompile_frame_p50_ms: percentile(&precompile_ms, 50),
         settings_open_ms,
         settings_close_ms,
         settings_pending_images,
@@ -367,22 +385,15 @@ fn measure_transition(
 
     waiting_ms.sort_by(f64::total_cmp);
     steady_ms.sort_by(f64::total_cmp);
-    let pct = |xs: &[f64], p: usize| -> f64 {
-        if xs.is_empty() {
-            0.0
-        } else {
-            xs[(xs.len() * p).div_ceil(100).saturating_sub(1)]
-        }
-    };
     TransitionMetrics {
         launch_ms,
         wait_frames: waiting_ms.len(),
-        wait_p50_ms: pct(&waiting_ms, 50),
-        wait_p95_ms: pct(&waiting_ms, 95),
-        wait_max_ms: pct(&waiting_ms, 100),
+        wait_p50_ms: percentile(&waiting_ms, 50),
+        wait_p95_ms: percentile(&waiting_ms, 95),
+        wait_max_ms: percentile(&waiting_ms, 100),
         commit_ms,
         transition_ms,
-        steady_max_ms: pct(&steady_ms, 100),
+        steady_max_ms: percentile(&steady_ms, 100),
         first_shop_open_ms,
         shop_open,
         pipeline_compiles_after_boot,
@@ -472,7 +483,7 @@ fn transition_to_json(m: &TransitionMetrics) -> String {
 
 fn boot_to_json(boot: &BootMetrics) -> String {
     format!(
-        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"pipeline_compiles_at_boot\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"present_mode\":\"{}\",\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
+        "{{\"open_manifest_ms\":{:.2},\"menu_ready_ms\":{:.2},\"menu_frame1_ms\":{:.2},\"total_ms\":{:.2},\"rebuilds\":{},\"pop_in\":{},\"residency_failures\":{},\"pipeline_compiles_at_boot\":{},\"shaders_compiled\":{},\"shaders_total\":{},\"precompile_frames\":{},\"precompile_frame_p50_ms\":{:.2},\"present_mode\":null,\"settings_open_ms\":{:.2},\"settings_close_ms\":{:.2},\"settings_pending_images\":{}}}",
         boot.open_manifest_ms,
         boot.menu_ready_ms,
         boot.menu_frame1_ms,
@@ -483,7 +494,8 @@ fn boot_to_json(boot: &BootMetrics) -> String {
         boot.pipeline_compiles_at_boot,
         boot.shaders_compiled,
         boot.shaders_total,
-        boot.present_mode,
+        boot.precompile_frames,
+        boot.precompile_frame_p50_ms,
         boot.settings_open_ms,
         boot.settings_close_ms,
         boot.settings_pending_images,
