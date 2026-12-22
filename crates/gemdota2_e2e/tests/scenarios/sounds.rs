@@ -7,19 +7,29 @@ mod ear;
 mod places;
 mod screen;
 
+use super::{
+    deterministic_capture::{native_harness, playable_showcase_pack_dir},
+    pack_cache::pump_client_needed,
+};
 use dotaoss_proto::{AbilitySlot, Cheat, EntityId, EventKind, HeroId, Target};
 use duel::{DIRE, DRAFT, Listening, RADIANT, beside, chapter, duel, live, watching};
 use ear::{Ear, names, times};
+use gemdota2_assets::{BucketId, BucketRole, Cache};
 use gemdota2_audio::{AudioGains, SAMPLE_RATE, Source};
-use gemdota2_client::audio::Sounded;
-use gemdota2_engine::api::{Action, Gesture, Perspective};
+use gemdota2_client::{Client, audio::Sounded};
+use gemdota2_engine::api::{Action, Clock, Gesture, Perspective};
+use gemdota2_feed::Match;
 use gemdota2_present::capture::SoundSnapshot;
 use gemdota2_testkit::{
-    Expected,
-    capture::{CameraTarget, CaptureBackend, CapturePerspective, FrameSpec, web::WebHarness},
+    Expected, Manual,
+    capture::{
+        CameraTarget, CaptureBackend, CapturePerspective, FrameSpec, native::mount_pack_any,
+        web::WebHarness,
+    },
     expect,
 };
 use screen::Screen;
+use std::sync::Arc;
 
 /// Sixty decibels below full scale. A quieter stretch counts as silence.
 const AUDIBLE: f32 = 1e-3;
@@ -88,6 +98,35 @@ fn the_match_begins_with_a_prelude_and_both_ancients_sound_the_horn_at_zero() {
         Expected::contract(
             "the prelude before the horn, and one horn for each side after it",
             [vec![false], vec![true], vec![true]],
+        ),
+    );
+}
+
+#[test]
+fn a_frame_after_a_stall_mixes_no_more_than_a_device_can_take_and_loses_nothing() {
+    let mut clock = Clock::new(Manual::default());
+    let at = clock.now().expect("scenario clock");
+    let mut client = Client::new(Match::network(), at, [1280, 720]);
+    let pack = playable_showcase_pack_dir(native_harness());
+    mount_pack_any(&mut client, at, pack).expect("mount the playable pack");
+    client.hydrate_pack(at);
+    let mut frame = |millis: u64| {
+        clock.port_mut().nanos += millis * 1_000_000;
+        let at = clock.now().expect("scenario clock");
+        let before = client.supervisor_mut().metrics().written.0;
+        client.step_headless(at).expect("a frame of the menu");
+        client.supervisor_mut().metrics().written.0 - before
+    };
+    frame(20);
+    let steady = frame(20);
+    let stalled = frame(1_000);
+    let after: u64 = (0..30).map(|_| frame(20)).sum();
+    // The ring to a device holds 4096 frames.
+    expect(
+        (steady, stalled, stalled + after),
+        Expected::contract(
+            "a second that was missed is mixed over the next frames, a ring at a time",
+            (960, 4096, 48_000 + 30 * 960),
         ),
     );
 }
@@ -202,6 +241,38 @@ fn the_menu_after_a_match_asks_for_no_sound_of_the_match() {
         Expected::contract(
             "a match asks for sounds of its own besides those of the menu, and only while it lasts",
             (false, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn a_sound_that_arrives_gives_no_screen_a_reason_to_be_built_again() {
+    let cache = Cache::new(playable_showcase_pack_dir(native_harness()));
+    let pack = Arc::new(cache.open_current().expect("the playable pack"));
+    let at = Clock::new(Manual::default()).now().expect("scenario clock");
+    let mut client = Client::new(Match::network(), at, [1280, 720]);
+    let mounted = client.mount_pack(at, Arc::clone(&pack));
+    let epoch = mounted.expect("mount the playable pack");
+    pump_client_needed(&mut client, &cache, &pack, at);
+    let mut arrive = |role: BucketRole| {
+        let before = (client.scene_revision(), client.pack_work_signature());
+        let bucket = pack.buckets().iter().position(|b| b.role == role);
+        let id = BucketId(bucket.expect("a bundle of this role") as u16);
+        let request = pack.request_for_bucket(id, epoch).expect("its request");
+        let bundle = cache.load(&pack, request).expect("read the bundle");
+        client
+            .on_pack_ready(at, bundle)
+            .expect("take the bundle in");
+        (
+            client.scene_revision() != before.0,
+            client.pack_work_signature() != before.1,
+        )
+    };
+    expect(
+        [arrive(BucketRole::Audio), arrive(BucketRole::Hero)],
+        Expected::contract(
+            "the host learns of every bundle that arrived, and the screens only of what they are built from",
+            [(false, true), (true, true)],
         ),
     );
 }

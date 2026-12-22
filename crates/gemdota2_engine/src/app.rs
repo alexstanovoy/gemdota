@@ -550,8 +550,14 @@ impl<S: SessionPort> ClientApp<S> {
         self.resources.match_descriptor()
     }
 
+    /// Changes whenever anything but sounds has arrived, failed or left.
     pub fn residency_version(&self) -> u64 {
         self.resources.residency_version()
+    }
+
+    /// Changes whenever sounds have arrived, failed or left.
+    pub fn sounds_version(&self) -> u64 {
+        self.resources.sounds_version()
     }
 
     pub fn appearance_key_by_name(

@@ -1,8 +1,8 @@
 use alloc::{collections::BTreeMap, sync::Arc};
 use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, BootDescriptor, BucketId, Completion, Epoch, Error,
-    MatchDescriptor, Model, Pack, Request, SourceModel, TemplateId,
+    Appearance, AssetKey, AssetState, Assets, BootDescriptor, BucketId, BucketRole, Completion,
+    Epoch, Error, MatchDescriptor, Model, Pack, Request, SourceModel, TemplateId,
 };
 
 pub enum AssetEvent {
@@ -66,10 +66,32 @@ struct Mounted {
     assets: Assets,
 }
 
+impl Mounted {
+    fn holds_sounds(&self, bucket: BucketId) -> bool {
+        let bucket = self.pack.buckets().get(bucket.index());
+        bucket.is_some_and(|bucket| bucket.role == BucketRole::Audio)
+    }
+
+    /// Whether `event` is about sounds alone, which no screen is built from.
+    fn only_heard(&self, event: &AssetEvent) -> bool {
+        match event {
+            AssetEvent::Ready(completion) => self.holds_sounds(completion.request().bucket()),
+            AssetEvent::FetchFailed(request) | AssetEvent::Rejected(request) => {
+                self.holds_sounds(request.bucket())
+            }
+            AssetEvent::EvictBuckets(buckets) => buckets.iter().all(|&b| self.holds_sounds(b)),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Resources {
     generation: u64,
+    /// Grows when something a screen may be built from arrives, fails or leaves.
     residency_version: u64,
+    /// The same for sounds. A match fetches them all the time, and no screen looks again for one.
+    sounds_version: u64,
     bindings: BTreeMap<UnitTemplateId, AssetKey<Appearance>>,
     appearances: BTreeMap<TemplateId, AssetKey<Appearance>>,
     mount: Option<Mounted>,
@@ -97,6 +119,10 @@ impl Resources {
 
     pub fn residency_version(&self) -> u64 {
         self.residency_version
+    }
+
+    pub fn sounds_version(&self) -> u64 {
+        self.sounds_version
     }
 
     pub fn appearance_key_by_name(&self, key: &str) -> Option<AssetKey<Appearance>> {
@@ -163,6 +189,7 @@ impl Resources {
             return Ok(());
         }
         let mounted = self.mount.as_mut().ok_or(AssetError::NoMount)?;
+        let only_heard = mounted.only_heard(&event);
         let result = match event {
             AssetEvent::Bind {
                 epoch,
@@ -241,9 +268,12 @@ impl Resources {
         };
         match result {
             Ok(changed) => {
-                if changed {
-                    self.residency_version = self.residency_version.saturating_add(1);
-                }
+                let version = if only_heard {
+                    &mut self.sounds_version
+                } else {
+                    &mut self.residency_version
+                };
+                *version = version.saturating_add(u64::from(changed));
                 Ok(())
             }
             Err(Error::Stale) => {

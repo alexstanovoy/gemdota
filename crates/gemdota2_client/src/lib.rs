@@ -1003,6 +1003,7 @@ impl Client {
             *h = h.wrapping_mul(0x0000_0100_0000_01b3);
         };
         mix(&mut h, app.residency_version());
+        mix(&mut h, app.sounds_version());
         mix(&mut h, key.epoch.raw());
         mix(
             &mut h,

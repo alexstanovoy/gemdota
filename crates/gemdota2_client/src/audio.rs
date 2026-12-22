@@ -20,15 +20,16 @@ use std::sync::Arc;
 
 /// The ring between the mixer and a device, in 48 kHz stereo frames.
 const AUDIO_RING_CAPACITY: usize = 4096;
-/// Bounded audio blocks mixed per frame (16 * 512 = 8192 frames ~ 170 ms at 48 kHz).
-const MAX_AUDIO_BLOCKS_PER_FRAME: usize = 16;
 const AUDIO_BLOCK_FRAMES: u64 = 512;
+/// Bounded audio blocks mixed per frame: what the ring holds (8 * 512 = 4096 frames ~ 85 ms). A
+/// device can take no more, and whoever listens without one catches up over the next frames.
+const MAX_AUDIO_BLOCKS_PER_FRAME: usize = AUDIO_RING_CAPACITY / AUDIO_BLOCK_FRAMES as usize;
 /// How far the mixer stays ahead of what a device has read (2048 frames ~ 43 ms). Sound servers
 /// read a period of some 25 ms at once, and the frame that mixes the next one may be late.
 const AUDIO_OUTPUT_LEAD_FRAMES: u64 = 4 * AUDIO_BLOCK_FRAMES;
 /// Bounded per-frame lazy `.vsnd_c` decode budget to prevent frame hitching during teamfight spikes.
 const MAX_LAZY_CLIPS_PER_PUMP: usize = 8;
-const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 4 << 20;
+const MAX_LAZY_DECODE_BYTES_PER_PUMP: usize = 2 << 20;
 /// Sound this far from the frame on screen is moved back to it. A cue of an animation that comes
 /// later than the mixer has reached loses as much of its attack.
 const MAX_DRIFT_MICROS: i64 = 10_000;
