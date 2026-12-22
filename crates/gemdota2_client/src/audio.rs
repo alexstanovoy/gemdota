@@ -285,18 +285,21 @@ impl AudioStage {
     }
 
     /// Begin the frame at `at`. If it is late, what has been known so far is mixed first, so that
-    /// whatever the frame brings starts ahead of the device.
+    /// whatever the frame brings starts ahead of the device. What was forecast before that is not to
+    /// be heard while the frame is at work.
     pub(crate) fn begin_frame(&mut self, at: Instant) -> Result<(), ClientError> {
         self.advance_horizon(at);
         let spare = AUDIO_OUTPUT_LEAD_FRAMES - AUDIO_CUE_LEAD_FRAMES;
         let least = AudioSample(self.horizon.0.saturating_sub(spare));
         if self.soundtrack.is_some() && self.supervisor.metrics().active && least > self.committed {
             self.mix(least)?;
+            self.forecast()?;
         }
         Ok(())
     }
 
-    fn advance_horizon(&mut self, at: Instant) {
+    /// Go on to the time of the frame at `at`. Does nothing if that has been done.
+    pub(crate) fn advance_horizon(&mut self, at: Instant) {
         if self.soundtrack.is_none() {
             self.last_audio_at = Some(at);
             return;

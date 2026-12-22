@@ -178,6 +178,9 @@ ambient placement, streak windows and score policy remain client evidence work.
   a frame may come that late unheard. If a device has begun to play a forecast that did not
   come true, sound turns from it over 5 ms. It fades as long where a forecast ends. After
   that the voices are moved to where the device is in one step, however far that is.
+- A sound waits for the frame that raises it, and starts where the final part ended when that
+  frame began. If the frame works for longer than that lasts, some 50 to 60 ms, the sound
+  loses the part of its beginning that the device has passed by then.
 - `DeviceSupervisor::attach_outlet` is for an output that cannot read the ring. The mixer asks
   the `Outlet` how far it has played in `listen` and before every forecast, and gives it all
   that is to follow after every forecast. It is let go once it answers with nothing.

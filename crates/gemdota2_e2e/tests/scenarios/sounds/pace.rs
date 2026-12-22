@@ -357,3 +357,56 @@ fn every_sound_of_a_duel_begins_ahead_of_a_page_whose_frames_are_slow_and_uneven
         ),
     );
 }
+
+#[test]
+fn a_page_plays_nothing_that_a_late_frame_did_away_with_while_that_frame_is_at_work() {
+    let _gpu = super::super::gpu_permit();
+    let mut tab = Tab::new();
+    tab.frame(0);
+    let (mut stale, mut moved) = (0, 0);
+    for _ in 0..400 {
+        tab.pass(SECOND / 10);
+        let at = tab.ear.now();
+        let client = &mut tab.ear.client;
+        client.forecast_audio().expect("go on with what plays");
+        client.advance_frame(at).expect("advance a frame");
+        let given = tab.page.given().clone();
+        client.forecast_audio().expect("go on with what plays now");
+        let now = tab.page.given().clone();
+        moved += now.at - given.at;
+        let pairs = given.stereo.iter().zip(&now.stereo);
+        stale += pairs.filter(|(given, now)| given != now).count();
+        client.step_headless(at).expect("sound the frame");
+    }
+    expect(
+        (stale, moved),
+        Expected::owner("a page holds only what is still to be heard", (0, 0)),
+    );
+}
+
+#[test]
+fn a_match_that_begins_without_a_device_loses_no_more_than_the_frame_it_begins_in() {
+    let _gpu = super::super::gpu_permit();
+    let mut ear = Ear::at_menu();
+    ear.client.supervisor_mut().detach();
+    let mut mixed = Vec::new();
+    let mut at = 0;
+    for n in 0..8 {
+        if n == 3 {
+            ear.open(duel().recording.clone(), Perspective::Spectator);
+        }
+        ear.clock.port_mut().nanos += SECOND / 40;
+        let now = ear.now();
+        ear.client.step_headless(now).expect("a frame");
+        let next = ear.client.supervisor_mut().metrics().written.0;
+        mixed.push(next - at);
+        at = next;
+    }
+    expect(
+        mixed[1..].to_vec(),
+        Expected::owner(
+            "every frame after the first of a match brings all the sound of its time",
+            vec![1200, 1200, 0, 1200, 1200, 1200, 1200],
+        ),
+    );
+}

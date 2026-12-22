@@ -4388,7 +4388,10 @@ impl Client {
         self.observe_session(|session, obs| session.advance(at, obs))?;
 
         self.update_audio_listener(at);
-        self.sync_epoch_and_audio(at)
+        self.sync_epoch_and_audio(at)?;
+        // Sound that was started over in this frame counts from here on.
+        self.audio.advance_horizon(at);
+        Ok(())
     }
 
     /// Synchronize visible CPU actor rigs and HUD stock image links prior to GPU scene staging.
