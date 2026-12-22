@@ -8,7 +8,6 @@ use super::{
 };
 use crate::{Error, Result};
 use dotaoss_core::NEUTRAL_ABILITIES;
-use dotaoss_proto::AbilityId;
 use gemdota2_assets::{Id, Link, NamedPath, SoundBank, SourceSound};
 use gemdota2_audio::{
     Bindings, Catalog, ClipId, Cooker, MapAmbience, Phonemes, Point, Routing, Scape, Trigger,
@@ -58,7 +57,6 @@ pub(super) struct Input<'a> {
     pub heroes: &'a [String],
     pub hero_abilities: &'a BTreeMap<String, BTreeSet<String>>,
     pub abilities: &'a BTreeSet<String>,
-    pub ability_ids: &'a BTreeMap<&'static str, AbilityId>,
     /// The model of every cooked template, heroes included.
     pub models: &'a BTreeMap<String, String>,
     pub maps: &'a [(u16, MapChoice)],
@@ -160,11 +158,9 @@ pub(super) fn cook(install: &Install, input: Input<'_>, plan: &mut Plan) -> Resu
         .iter()
         .map(|place| Ok((place.map, place.bind(&catalog)?)))
         .collect::<Result<_>>()?;
-    let bound_abilities = studio.bound_abilities(&catalog);
     let bank = gemdota2_audio::SoundBank {
         catalog: Arc::new(catalog),
         bindings: studio.bindings,
-        bound_abilities,
         ambience,
         phonemes: Phonemes::read(&install.read(PHONEMES)?)
             .map_err(|_| Error::Invalid("phoneme table"))?,
@@ -296,19 +292,6 @@ impl<'a> Studio<'a> {
             add(theme, self.table(roles).collect());
         }
         roots
-    }
-
-    fn bound_abilities(&self, catalog: &Catalog) -> Vec<u16> {
-        let bound = |key: &&String| {
-            let mut events = self.bindings.events(Trigger::AbilityCast, key);
-            events.any(|name| catalog.event(name).is_some())
-        };
-        let abilities = self.input.abilities.iter().filter(bound);
-        let ids: BTreeSet<u16> = abilities
-            .filter_map(|key| self.input.ability_ids.get(key.as_str()))
-            .map(|id| id.0)
-            .collect();
-        ids.into_iter().collect()
     }
 
     /// The soundscapes the maps place. One named for a time of day plays only then.

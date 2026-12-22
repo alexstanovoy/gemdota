@@ -153,7 +153,6 @@ mod tests {
             heroes: &heroes,
             hero_abilities: &BTreeMap::new(),
             abilities: &BTreeSet::new(),
-            ability_ids: &BTreeMap::new(),
             models: &everyone
                 .map(|h| (h.key.to_owned(), String::new()))
                 .collect(),

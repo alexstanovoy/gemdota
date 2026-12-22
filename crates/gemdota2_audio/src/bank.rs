@@ -25,7 +25,7 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"GD2SND\0\0";
 /// Binary wire version for pre-cooked `SoundBank` blobs.
-pub const SOUND_BANK_VERSION: u16 = 3;
+pub const SOUND_BANK_VERSION: u16 = 4;
 /// Structural wire shape digest covering every persisted field of a `SoundBank` payload.
 pub const SOUND_BANK_SHAPE: [u8; 32] = shape_struct_typed(
     "gemdota2_audio::SoundBank",
@@ -40,7 +40,6 @@ pub const SOUND_BANK_SHAPE: [u8; 32] = shape_struct_typed(
             "rows",
             BTreeMap::<Trigger, BTreeMap<String, Vec<Binding>>>::SHAPE,
         ),
-        ("bound_abilities", Vec::<u16>::SHAPE),
         ("ambience", BTreeMap::<u16, MapAmbience>::SHAPE),
         ("phonemes", Phonemes::SHAPE),
     ],
@@ -50,13 +49,12 @@ const MAX_DECODE_BUDGET: usize = 64 << 20;
 const MAX_ITEMS: usize = 131_072;
 const MAX_PORT_DEPTH: u8 = 8;
 
-/// Pre-cooked audio runtime tables (`Routing` + `Catalog` + `Bindings` + bound ability IDs +
-/// the ambience of each map + the phoneme table).
+/// Pre-cooked audio runtime tables (`Routing` + `Catalog` + `Bindings` + the ambience of each map
+/// + the phoneme table).
 #[derive(Debug)]
 pub struct SoundBank {
     pub catalog: Arc<Catalog>,
     pub bindings: Bindings,
-    pub bound_abilities: Vec<u16>,
     /// By map number.
     pub ambience: BTreeMap<u16, MapAmbience>,
     /// What the face of a hero does with each sound of its speech.
@@ -68,9 +66,6 @@ impl SoundBank {
     pub fn encode(&self) -> Result<Vec<u8>, AudioError> {
         validate_routing(self.catalog.routing())?;
         validate_catalog(&self.catalog)?;
-        if self.bound_abilities.len() > MAX_ITEMS {
-            return Err(AudioError::LimitExceeded("bound abilities exceed limit"));
-        }
 
         // Retain every compiled binding row individually so one uncompiled row never drops valid siblings.
         let mut pruned_rows: BTreeMap<Trigger, BTreeMap<String, Vec<Binding>>> = BTreeMap::new();
@@ -102,7 +97,6 @@ impl SoundBank {
         self.bindings.inventory.write(&mut out);
         self.bindings.outcomes.write(&mut out);
         pruned_rows.write(&mut out);
-        self.bound_abilities.write(&mut out);
         validate_ambience(&self.ambience, &self.catalog)?;
         self.ambience.write(&mut out);
         self.phonemes.write(&mut out);
@@ -140,8 +134,6 @@ impl SoundBank {
             .map_err(|e| AudioError::Wire(e.to_string()))?;
         let rows = BTreeMap::<Trigger, BTreeMap<String, Vec<Binding>>>::read(&mut r)
             .map_err(|e| AudioError::Wire(e.to_string()))?;
-        let bound_abilities =
-            Vec::<u16>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
         let ambience = BTreeMap::<u16, MapAmbience>::read(&mut r)
             .map_err(|e| AudioError::Wire(e.to_string()))?;
         let phonemes =
@@ -175,15 +167,11 @@ impl SoundBank {
         validate_routing(catalog.routing())?;
         validate_catalog(&catalog)?;
         validate_bindings(&bindings, &catalog)?;
-        if bound_abilities.len() > MAX_ITEMS {
-            return Err(AudioError::LimitExceeded("bound abilities exceed limit"));
-        }
         validate_ambience(&ambience, &catalog)?;
 
         Ok(Self {
             catalog: Arc::new(catalog),
             bindings,
-            bound_abilities,
             ambience,
             phonemes,
         })
@@ -1196,7 +1184,6 @@ mod tests {
         SoundBank {
             catalog,
             bindings,
-            bound_abilities: vec![1, 42],
             ambience: BTreeMap::from([(1, MapAmbience::sample(EventId(0)))]),
             phonemes: Phonemes::sample(),
         }
@@ -1209,7 +1196,6 @@ mod tests {
         let decoded = SoundBank::decode(&bytes).expect("decode");
         assert_eq!(decoded.catalog, bank.catalog);
         assert_eq!(decoded.bindings.rows, bank.bindings.rows);
-        assert_eq!(decoded.bound_abilities, bank.bound_abilities);
         assert_eq!(decoded.ambience, bank.ambience);
         assert_eq!(decoded.phonemes, bank.phonemes);
 

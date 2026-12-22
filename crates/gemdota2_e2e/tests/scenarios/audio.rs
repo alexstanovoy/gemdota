@@ -475,7 +475,6 @@ fn stored(catalog: Arc<Catalog>, bindings: Bindings) -> SoundBank {
     let bank = SoundBank {
         catalog,
         bindings,
-        bound_abilities: Vec::new(),
         ambience: Default::default(),
         phonemes: Phonemes::default(),
     };

@@ -569,9 +569,11 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         Vec::<&str>::new(),
         "a creep casts these with no hero around, so no hero may hold their sounds"
     );
+    // Stock still names some abilities that are gone from the game.
+    let cast = bank.bindings.subjects(Trigger::AbilityCast);
+    let cast_abilities = cast.filter_map(AbilityId::from_key).count();
     assert_eq!(
-        bank.bound_abilities.len(),
-        567,
+        cast_abilities, 567,
         "expected exact 567 bound ability cast sounds in Dota 7029 SoundBank"
     );
     assert_eq!(
@@ -586,10 +588,9 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         missing_death.len()
     );
     println!(
-        "128-hero cook_pack OK: heroes=128, ability_icons={}, ability_particles={} (128/128 heroes), sound_bank(cast_abilities={}, attack_heroes=126/128 [missing={missing_attack:?}], death_heroes=96/128, clips={})",
+        "128-hero cook_pack OK: heroes=128, ability_icons={}, ability_particles={} (128/128 heroes), sound_bank(cast_abilities={cast_abilities}, attack_heroes=126/128 [missing={missing_attack:?}], death_heroes=96/128, clips={})",
         match_desc.ability_icons.len(),
         match_desc.ability_particles.len(),
-        bank.bound_abilities.len(),
         bank.catalog.clips().len(),
     );
 }

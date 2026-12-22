@@ -1,6 +1,6 @@
 //! Full 128-hero E2E runtime hydrate/pose/pick/portrait sweep and real 10-hero 5v5
 //! teamfight GPU residency & WebGPU core-limit budget stress verification.
-use dotaoss_proto::{HeroId, SlotId, UnitKind, UnitTemplateId};
+use dotaoss_proto::{AbilityId, HeroId, SlotId, UnitKind, UnitTemplateId};
 use gemdota2_anim::{
     Age, AnimIntent, Animator, DrawKey as AnimDrawKey, GameTime as AnimGameTime,
     InstanceId as AnimInstanceId, MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId,
@@ -725,7 +725,11 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             AssetState::Ready(blob) => gemdota2_audio::SoundBank::decode(&blob.bytes).ok(),
             _ => None,
         })
-        .is_some_and(|bank| bank.bound_abilities.len() == 567);
+        .is_some_and(|bank| {
+            let cast = gemdota2_audio::Trigger::AbilityCast;
+            let cast = bank.bindings.subjects(cast);
+            cast.filter_map(AbilityId::from_key).count() == 567
+        });
 
     // Offline Menu keeps combat ability particles uncompiled (`mount_stats.particle_defs == 0`);
     // explicitly compile all 715 cooked ability ParticleSets here to verify full-roster parity.

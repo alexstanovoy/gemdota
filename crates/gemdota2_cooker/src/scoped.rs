@@ -1219,7 +1219,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 heroes: &selected_heroes,
                 hero_abilities: &hero_abilities,
                 abilities: &abilities,
-                ability_ids: &ability_ids,
                 models: &cooked_models,
                 maps: &sound_maps,
                 panorama: panorama.as_ref(),
