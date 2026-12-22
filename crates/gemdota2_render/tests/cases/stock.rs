@@ -2,6 +2,8 @@ use crate::gpu;
 use crate::stock_support as stock;
 
 use gemdota2_render::{Batching, GameTime, Renderer, Sample, snapshot::Snapshot};
+#[cfg(feature = "deterministic-render")]
+use gemdota2_render::{Bone, Epoch, Error, InstanceId, ModelId};
 use stock::{Stock, publish, view};
 
 fn capture(
@@ -222,7 +224,6 @@ fn begin(
 #[test]
 fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
     use gemdota2_anim as a;
-    use gemdota2_render::{Epoch, InstanceId, ModelId};
     let mut player = axe();
     begin(&mut player, "ACT_DOTA_ATTACK", a::Phase::Attack, 1);
     let (_gpu, device, queue) = crate::shared_device();
@@ -268,63 +269,191 @@ fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
     }
 }
 
+/// Axes that stand side by side, and what it takes to have the GPU pose them.
+#[cfg(feature = "deterministic-render")]
+struct Axes {
+    _gpu: crate::GpuPermit,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    stock: Stock,
+    config: gemdota2_render::Config,
+    count: u32,
+    graph: std::sync::Arc<gemdota2_anim::SequenceGraph>,
+}
+
+#[cfg(feature = "deterministic-render")]
+impl Axes {
+    const TIME: GameTime = GameTime::from_micros(150_000);
+
+    fn new(count: u32) -> Self {
+        let (_gpu, device, queue) = crate::shared_device();
+        let bytes = stock::install::Install::open().model_bytes("axe");
+        let model = heatel::Resource::parse(&bytes).unwrap();
+        let graph = gemdota2_anim::SequenceGraph::read(&model).unwrap();
+        Self {
+            _gpu,
+            device,
+            queue,
+            stock: Stock::load(),
+            config: gpu::config([32, 18], Batching::Indirect),
+            count,
+            graph: std::sync::Arc::new(graph),
+        }
+    }
+
+    fn renderer(&self) -> Renderer {
+        let scene = self.stock.scene(self.count, |scene| {
+            Renderer::new(&self.device, &self.queue, self.config, scene)
+        });
+        let mut renderer = scene.unwrap();
+        publish(&mut renderer, 0, &self.stock.changes(self.count, 0));
+        renderer
+    }
+
+    fn playing(&self, activity: &str) -> gemdota2_anim::Animator<'static> {
+        let mut player = gemdota2_anim::Animator::new_shared(self.graph.clone());
+        begin(&mut player, activity, gemdota2_anim::Phase::Attack, 1);
+        player
+    }
+
+    fn animate(&self, renderer: &mut Renderer, activities: &[&str]) -> Result<(), Error> {
+        let players: Vec<_> = activities.iter().map(|name| self.playing(name)).collect();
+        let actor = |slot| InstanceId {
+            model: ModelId::new(1),
+            slot,
+            generation: 1,
+        };
+        let actors: Vec<_> = (0..).map(actor).zip(&players).collect();
+        renderer.set_animation(Epoch::new(1), Self::TIME, &actors)
+    }
+
+    /// The palettes of all units on the GPU, with one axe for each of `activities`.
+    fn pose(&self, renderer: &mut Renderer, activities: &[&str]) -> Vec<Bone> {
+        self.animate(renderer, activities).unwrap();
+        let output = gpu::output(&self.device, self.config);
+        let target = output.create_view(&Default::default());
+        let view = view(self.count, Sample::START);
+        renderer.draw_at(view, Self::TIME, &target).unwrap();
+        pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .palettes
+    }
+}
+
 #[cfg(feature = "deterministic-render")]
 #[test]
 fn a_unit_that_changes_its_action_uploads_only_the_clips_it_has_not_played() {
-    use gemdota2_anim as a;
-    use gemdota2_render::{Epoch, InstanceId, ModelId};
-    let mut player = axe();
-    begin(&mut player, "ACT_DOTA_ATTACK", a::Phase::Attack, 1);
-    let (_gpu, device, queue) = crate::shared_device();
-    let stock = Stock::load();
-    let config = gpu::config([32, 18], Batching::Indirect);
-    let output = gpu::output(&device, config);
-    let target = output.create_view(&Default::default());
-    let actor = InstanceId {
-        model: ModelId::new(1),
-        slot: 0,
-        generation: 1,
-    };
-    let new_renderer = || {
-        let mut renderer = stock
-            .scene(1, |s| Renderer::new(&device, &queue, config, s))
-            .unwrap();
-        publish(&mut renderer, 0, &stock.changes(1, 0));
-        renderer
-    };
-    let time = GameTime::from_micros(150_000);
-    // The palettes that `player` has at `time`, and how much of its clips went up so far.
-    let pose = |renderer: &mut Renderer, player: &a::Animator<'static>| {
-        renderer
-            .set_animation(Epoch::new(1), time, &[(actor, player)])
-            .unwrap();
-        renderer
-            .draw_at(view(1, Sample::START), time, &target)
-            .unwrap();
-        let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
-        (image.palettes, renderer.clip_upload_bytes())
-    };
-    let mut kept = new_renderer();
-    let (_, attack) = pose(&mut kept, &player);
-    let (_, again) = pose(&mut kept, &player);
+    let axes = Axes::new(2);
+    let mut kept = axes.renderer();
+    axes.pose(&mut kept, &["ACT_DOTA_IDLE_RARE", "ACT_DOTA_ATTACK"]);
+    let attack = kept.clip_upload_bytes();
+    axes.pose(&mut kept, &["ACT_DOTA_IDLE_RARE", "ACT_DOTA_ATTACK"]);
+    let again = kept.clip_upload_bytes();
     assert_eq!(again, attack, "the attack was there already");
 
-    begin(&mut player, "ACT_DOTA_RUN", a::Phase::Walk, 2);
-    let (kept_pose, both) = pose(&mut kept, &player);
-    let (fresh_pose, fresh) = pose(&mut new_renderer(), &player);
+    let mut fresh = axes.renderer();
+    let kept_pose = axes.pose(&mut kept, &["ACT_DOTA_IDLE_RARE", "ACT_DOTA_RUN"]);
+    let fresh_pose = axes.pose(&mut fresh, &["ACT_DOTA_IDLE_RARE", "ACT_DOTA_RUN"]);
+    let (both, fresh) = (kept.clip_upload_bytes(), fresh.clip_upload_bytes());
     assert!(both > attack, "the run was new");
-    assert!(both - attack < fresh, "the skeleton was not");
+    assert!(both - attack < fresh, "the rest was not");
     assert_eq!(kept_pose, fresh_pose);
 
-    kept.set_animation(Epoch::new(1), time, &[]).unwrap();
+    axes.animate(&mut kept, &[]).unwrap();
     assert_eq!(kept.clip_upload_bytes(), 0, "nothing moves any more");
+}
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn clips_survive_a_larger_page_and_take_at_most_twice_what_the_units_play() {
+    let activities = [
+        "ACT_DOTA_RUN",
+        "ACT_DOTA_DIE",
+        "ACT_DOTA_DISABLED",
+        "ACT_DOTA_FLAIL",
+        "ACT_DOTA_VICTORY",
+        "ACT_DOTA_SPAWN",
+        "ACT_DOTA_TELEPORT",
+        "ACT_DOTA_TELEPORT_END",
+        "ACT_DOTA_CAST_ABILITY_3",
+        "ACT_DOTA_IDLE_RARE",
+        "ACT_DOTA_ATTACK",
+        "ACT_DOTA_IDLE",
+    ];
+    let axes = Axes::new(3);
+    let mut kept = axes.renderer();
+    let [mut grown, mut restarted] = [0; 2];
+    let mut before = [u64::MAX, 0];
+    for start in 0..activities.len() {
+        // Two of the three go on with what they played before.
+        let playing = [0, 1, 2].map(|unit| activities[(start + unit) % activities.len()]);
+        let mut fresh = axes.renderer();
+        let posed = axes.pose(&mut kept, &playing);
+        assert!(posed == axes.pose(&mut fresh, &playing), "{playing:?}");
+        // A new page is as large as its clips at least, so one more time their size is twice.
+        let most = fresh.resident_bytes() + fresh.clip_upload_bytes();
+        assert!(kept.resident_bytes() <= most, "{playing:?}");
+        let now = [kept.resident_bytes(), kept.clip_upload_bytes()];
+        grown += u32::from(now[1] > before[1] && now[0] > before[0]);
+        restarted += u32::from(now[1] < before[1]);
+        before = now;
+    }
+    assert!(grown > 0, "the page never grew");
+    assert!(restarted > 0, "the page never started over");
+}
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn clips_that_no_one_plays_make_room_for_others_once_the_budget_is_spent() {
+    let axes = Axes::new(3);
+    let play = |renderer: &mut Renderer, third| {
+        axes.pose(renderer, &["ACT_DOTA_IDLE_RARE", "ACT_DOTA_ATTACK", third])
+    };
+    let [mut at_ease, mut pressed, mut fresh] = [(); 3].map(|()| axes.renderer());
+    for renderer in [&mut at_ease, &mut pressed] {
+        play(renderer, "ACT_DOTA_IDLE");
+        play(renderer, "ACT_DOTA_RUN");
+    }
+    let before = pressed.clip_upload_bytes();
+    let spare = 1024;
+    let taken = pressed.max_bytes() - pressed.resident_bytes() - spare;
+    pressed.set_external_particle_bytes(taken).unwrap();
+
+    let expected = play(&mut fresh, "ACT_DOTA_VICTORY");
+    assert!(play(&mut at_ease, "ACT_DOTA_VICTORY") == expected);
+    assert!(play(&mut pressed, "ACT_DOTA_VICTORY") == expected);
+    assert!(
+        at_ease.clip_upload_bytes() > before,
+        "there was room to grow"
+    );
+    assert_eq!(pressed.clip_upload_bytes(), fresh.clip_upload_bytes());
+    assert!(pressed.resident_bytes() <= pressed.max_bytes());
+}
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn clips_that_fit_the_budget_to_the_byte_are_not_refused() {
+    let axes = Axes::new(1);
+    let mut roomy = axes.renderer();
+    let expected = axes.pose(&mut roomy, &["ACT_DOTA_ATTACK"]);
+    let mut tight = axes.renderer();
+    let free = tight.max_bytes() - tight.resident_bytes();
+    let state = 1024;
+    let room = roomy.clip_upload_bytes() + state;
+    tight.set_external_particle_bytes(free - room).unwrap();
+    // Clips that were refused leave nothing behind that would take the room of others.
+    let refused = axes.animate(&mut tight, &["ACT_DOTA_VICTORY"]);
+    assert!(
+        matches!(refused, Err(Error::Limit("animation pages"))),
+        "{refused:?}"
+    );
+    assert_eq!(axes.pose(&mut tight, &["ACT_DOTA_ATTACK"]), expected);
 }
 
 #[cfg(feature = "deterministic-render")]
 #[test]
 fn a_unit_that_the_gpu_poses_uploads_no_palette_when_its_program_is_replaced() {
     use gemdota2_anim as a;
-    use gemdota2_render::{Epoch, InstanceId, ModelId};
     let mut player = axe();
     begin(&mut player, "ACT_DOTA_ATTACK", a::Phase::Attack, 1);
     let (_gpu, device, queue) = crate::shared_device();
@@ -359,6 +488,6 @@ fn a_unit_that_the_gpu_poses_uploads_no_palette_when_its_program_is_replaced() {
         idle, first,
         "the unit has the palette it was published with"
     );
-    let bones = player.graph().bind_pose().len() * size_of::<gemdota2_render::Bone>();
+    let bones = player.graph().bind_pose().len() * size_of::<Bone>();
     assert_eq!(uploaded, bones as u64);
 }

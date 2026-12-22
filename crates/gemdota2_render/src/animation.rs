@@ -33,9 +33,13 @@ pub(crate) struct Animation {
     pub bytes: u64,
 }
 
-/// Skeletons and clips as the pose program reads them. Whatever moved since the page was last
-/// released stays packed and uploaded, so a unit that changes its action adds the clips it has not
-/// played yet and no others.
+/// A page takes at most this many times what the units play. Then it starts over without the clips
+/// that no one plays, which would keep the room from everything else on the GPU.
+const LIVE_MULTIPLE: u64 = 2;
+
+/// Skeletons and clips as the pose program reads them. What has been played stays packed and
+/// uploaded for a while, so a unit that changes its action adds the clips it has not played yet and
+/// no others.
 #[derive(Default)]
 pub(crate) struct ClipPage {
     batch: gpu::Batch<'static>,
@@ -50,16 +54,22 @@ impl ClipPage {
         self.buffer.as_ref().map_or(0, wgpu::Buffer::size)
     }
 
-    /// Bytes that hold the page as it is packed now, in the present buffer or in a larger one.
-    fn needed_bytes(&self, cap: u64) -> Result<u64, Error> {
+    /// Bytes for the page as it is packed now, `free` at most: those it has, or half more than is
+    /// packed, or just enough. Fails when the page has to start over. That uploads less than a
+    /// larger page, which gets all of its words again.
+    fn fit(&self, free: u64) -> Result<u64, Error> {
         let packed = size_of_val(self.batch.assets()) as u64;
-        if packed > cap {
-            return Err(Error::Limit("animation pages"));
-        }
-        if packed <= self.bytes() {
-            return Ok(self.bytes());
-        }
-        Ok(packed.next_power_of_two().min(cap))
+        let live = (self.batch.live_words() * size_of::<u32>()) as u64;
+        let bytes = if packed <= self.bytes() {
+            self.bytes()
+        } else {
+            (packed + packed / 2).next_multiple_of(4)
+        };
+        [bytes, packed]
+            .into_iter()
+            .find(|&size| size <= free)
+            .filter(|_| bytes <= live * LIVE_MULTIPLE)
+            .ok_or(Error::Limit("animation pages"))
     }
 
     /// Upload what was packed since the last call.
@@ -142,10 +152,9 @@ impl Renderer {
             self.release_animation();
             return Ok(());
         }
-        let kept_bytes = self.clips.bytes();
         match self.install_animation(first, actors, wearables) {
-            Err(Error::Limit(_) | Error::Animation(gpu::Error::Capacity)) if kept_bytes > 0 => {
-                // Make room by letting go of the clips of units that are no longer here.
+            Err(Error::Limit(_) | Error::Animation(gpu::Error::Capacity)) => {
+                // Start over without the clips that no one plays any more.
                 self.release_animation();
                 self.install_animation(first, actors, wearables)
             }
@@ -236,19 +245,19 @@ impl Renderer {
         packed.map_err(Error::Animation)?;
         let batch = &self.clips.batch;
         let template = batch.sample(first).map_err(Error::Animation)?;
-        // The batch borrows the animators, whereas the GPU program outlives
-        // them. Retain its validated time range directly from `Batch::window()`.
+        // The batch is packed anew with every program, so the program keeps the time range that its
+        // own instances are valid in.
         let (_, last) = batch.window().ok_or(Error::Animation(gpu::Error::Empty))?;
         let state_bytes = bytemuck::cast_slice(batch.instances());
         let links_bytes: &[u8] = bytemuck::cast_slice(&merge_links);
         let bytes = (state_bytes.len() + links_bytes.len() + 16) as u64;
         let kept = self.clips.bytes() + self.animation.as_ref().map_or(0, |a| a.bytes);
-        let clip_bytes = self.clips.needed_bytes(limits.storage_cap())?;
-        if state_bytes.len().max(links_bytes.len()) as u64 > limits.storage_cap()
-            || self.resident_bytes - kept + clip_bytes + bytes > self.config.max_bytes
-        {
+        if state_bytes.len().max(links_bytes.len()) as u64 > limits.storage_cap() {
             return Err(Error::Limit("animation pages"));
         }
+        let taken = self.resident_bytes - kept + bytes;
+        let free = self.config.max_bytes.saturating_sub(taken);
+        let clip_bytes = self.clips.fit(free.min(limits.storage_cap()))?;
         let pipeline = self.render_device.animation_pipeline();
         let sample = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pose time"),

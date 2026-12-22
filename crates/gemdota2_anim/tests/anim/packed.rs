@@ -68,6 +68,29 @@ fn animation_uploads_share_clips_and_refuse_overlapping_palette_ranges() {
 }
 
 #[test]
+fn a_batch_tells_what_its_instances_play_from_what_they_played_before() {
+    let [pudge, axe] = ["pudge", "axe"].map(installed);
+    let players = [
+        start(&pudge, "pudge_walkN_anim"),
+        start(&axe, "idle"),
+        start(&axe, "idle"),
+    ];
+    let instance = |unit: usize| Instance {
+        animator: &players[unit],
+        palette: PaletteBase(unit as u32 * 128),
+    };
+    let mut kept = Batch::default();
+    for units in [&[0, 1][..], &[1, 2], &[0], &[0, 1, 2]] {
+        let instances: Vec<_> = units.iter().map(|&unit| instance(unit)).collect();
+        let mut fresh = Batch::default();
+        fresh.update(&instances).unwrap();
+        kept.update(&instances).unwrap();
+        assert_eq!(kept.live_words(), fresh.assets().len(), "{units:?}");
+        assert_eq!(fresh.live_words(), fresh.assets().len(), "{units:?}");
+    }
+}
+
+#[test]
 fn palette_width_refusal_never_truncates_wide_keys() {
     let graph = installed("hoodwink");
     let animator = start(&graph, "mouse_acorn");
