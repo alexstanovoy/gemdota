@@ -354,6 +354,9 @@ pub struct Pack {
     buckets: Vec<Bucket>,
     entries: Vec<Entry>,
     by_id: Vec<u32>,
+    /// The ids in the order of `by_id`, side by side. A search that read each from its entry
+    /// would miss the cache at every step.
+    ids: Vec<Id>,
     plans: Vec<ScreenPlan>,
     heroes: Vec<HeroBuckets>,
     units: Vec<UnitBucket>,
@@ -469,6 +472,7 @@ impl Pack {
             abi: found,
             identity: body.identity,
             buckets: body.buckets,
+            ids: Vec::with_capacity(body.entries.len()),
             entries: body.entries,
             by_id: body.by_id,
             plans: body.plans,
@@ -503,7 +507,6 @@ impl Pack {
         }
         // Validate `by_id` is a strict permutation sorted by `entries[slot].id`.
         let mut seen_slot = vec![false; self.entries.len()];
-        let mut prev_id: Option<Id> = None;
         for &slot_u32 in &self.by_id {
             let slot = slot_u32 as usize;
             let entry = self
@@ -514,10 +517,11 @@ impl Pack {
                 return Err(Error::Invalid("duplicate by_id slot"));
             }
             seen_slot[slot] = true;
-            if prev_id.is_some_and(|p| p >= entry.id) {
+            let previous = self.ids.last();
+            if previous.is_some_and(|previous| *previous >= entry.id) {
                 return Err(Error::Invalid("by_id sort order"));
             }
-            prev_id = Some(entry.id);
+            self.ids.push(entry.id);
         }
 
         // Validate contiguous bucket slot ranges, bucket deps, sizes, and entry membership.
@@ -666,11 +670,8 @@ impl Pack {
 
     #[must_use]
     pub fn lookup(&self, id: Id) -> Option<usize> {
-        let pos = self
-            .by_id
-            .binary_search_by_key(&id, |&slot| self.entries[slot as usize].id)
-            .ok()?;
-        Some(self.by_id[pos] as usize)
+        let position = self.ids.binary_search(&id).ok()?;
+        Some(self.by_id[position] as usize)
     }
 
     #[must_use]
