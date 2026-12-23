@@ -48,38 +48,41 @@ fn label(font: &str, text: &str) -> Ui {
 
 #[test]
 fn truetype_stem_has_exact_font_bounds_and_fractional_edge_coverage() {
-    // Installed arial.ttf head 2048 units/em, hhea ascent 1854. At 32px
-    // one font unit equals one layout subpixel. cmap I=44, hmtx=569,
+    // Installed arial.ttf head 2048 units/em, hhea ascent 1854. Declared as 32px and
+    // drawn at 31, one font unit equals 31/32 of a layout subpixel. cmap I=44, hmtx=569 is 8.61
+    // pixels and takes nine,
     // glyf is a single rectangle [191,0,385,1466] in y-up font space.
+    // The baseline is at floor(1854 / 64) = 28 pixels.
     let ui = label("arial.ttf", "I ");
     let row = &ui.panels()[0];
     let run = row.label.as_ref().unwrap();
     let stem = run.glyphs[0];
     assert_eq!(stem.glyph, 44);
-    assert_eq!(stem.advance, U::from_raw(569));
+    assert_eq!(stem.advance, U::px(9));
     assert_eq!(
         row.text_box(),
         Some(Rect {
-            origin: [191, 388].map(U::from_raw),
-            size: [194, 1466].map(U::from_raw)
+            origin: [185, 28 * 64 - 1420].map(U::from_raw),
+            size: [188, 1420].map(U::from_raw)
         })
     );
     assert_eq!(run.glyphs[1].ink, None);
     let key = stem.raster_key(ui.viewport()).unwrap();
     let mask = ui.fonts().rasterize(key).unwrap();
+    // At 31px the stem covers x from 2.89 to 5.83 and 22.19 rows.
     assert_eq!(mask.bearing, [2, -23]);
-    assert_eq!(mask.size, [5, 23]);
-    assert_eq!(mask.alpha.len(), 115);
-    assert_eq!(&mask.alpha[..5], &[4, 231, 231, 231, 4]);
-    for row in mask.alpha[5..].as_chunks::<5>().0 {
-        assert_eq!(row, &[4, 255, 255, 255, 4]);
+    assert_eq!(mask.size, [4, 23]);
+    assert_eq!(mask.alpha.len(), 92);
+    assert_eq!(&mask.alpha[..4], &[5, 48, 48, 40]);
+    for row in mask.alpha[4..].as_chunks::<4>().0 {
+        assert_eq!(row, &[28, 255, 255, 211]);
     }
     assert!(run.glyphs[1].raster_key(ui.viewport()).is_none());
     let high = ui
         .fonts()
         .rasterize(stem.raster_key(Viewport::new(3840, 2160).unwrap()).unwrap())
         .unwrap();
-    assert_eq!(high.size, [8, 46]);
+    assert_eq!(high.size, [7, 45]);
 }
 
 #[test]

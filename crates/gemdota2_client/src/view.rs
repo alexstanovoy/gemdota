@@ -935,6 +935,15 @@ fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32;
     (light_direction, sun, ambient, env)
 }
 
+/// How far `PortraitHeroRotation` turns a hero: the large model of the Loadout page by twice as much
+/// as it says, the portrait of the About page by as much. Measured on build 7029 with Bane, whose
+/// entry says -31.5 degrees, and Enigma, whose says -18.9.
+#[must_use]
+pub fn preset_turn(angles_deg: [f32; 3], is_large_model: bool) -> [f32; 3] {
+    let times = if is_large_model { 2.0 } else { 1.0 };
+    angles_deg.map(|angle| angle * times)
+}
+
 /// Convert Source 2 `PortraitHeroRotation` Euler angles `[pitch, yaw, roll]` (degrees)
 /// into a normalized `[x, y, z, w]` quaternion in right-handed model space.
 #[must_use]
@@ -952,12 +961,14 @@ pub fn portrait_hero_rotation_quat(angles_deg: [f32; 3]) -> [f32; 4] {
 }
 
 /// Source 2 `ScaleFOVByWidthRatio` reference aspect (`4:3`) inverse (`3 / 4`).
-/// Authored `PortraitFOV` / scene-panel `fov` values represent horizontal FOV at `4:3`,
-/// widened Hor+ for panels wider than `4:3` and kept unchanged for narrower/square panels.
+/// Authored `PortraitFOV` / scene-panel `fov` values represent horizontal FOV at `4:3`, widened
+/// Hor+ for panels wider than `4:3` and kept unchanged down to square ones. In a panel taller than
+/// it is wide they span its height: the game stands a hero as tall in the high portrait of the
+/// About page as a square one would, and cuts off what is beside it.
 const SOURCE_PORTRAIT_INV_BASE_ASPECT: f32 = 3.0 / 4.0;
 
 fn portrait_hfov_deg(raw_fov_deg: f32, eff_aspect: f32) -> f32 {
-    let ratio = (eff_aspect * SOURCE_PORTRAIT_INV_BASE_ASPECT).max(1.0);
+    let ratio = (eff_aspect * SOURCE_PORTRAIT_INV_BASE_ASPECT).max(eff_aspect.min(1.0));
     2.0 * libm::atanf(libm::tanf(0.5 * raw_fov_deg.clamp(1.0, 179.0).to_radians()) * ratio)
         .to_degrees()
 }
@@ -1158,7 +1169,12 @@ fn attrs_camera_view(
     } else {
         1.0
     };
-    let hfov_deg = portrait_hfov_deg(raw_fov, eff_aspect);
+    // A camera of the map is as wide as it was authored, whatever the shape of its panel.
+    let hfov_deg = if scene_camera.is_some() && attrs.fov_q6.is_none() {
+        raw_fov
+    } else {
+        portrait_hfov_deg(raw_fov, eff_aspect)
+    };
     let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, near, far);
     let (light_direction, sun, ambient, environment) = match default_portrait {
         Some(p) => {
@@ -1359,6 +1375,13 @@ mod tests {
             height_fog_opacity_map: None,
             height_fog_flow_map: None,
         }
+    }
+
+    #[test]
+    fn a_preset_turns_the_large_model_of_a_hero_twice_and_its_portrait_once() {
+        let bane = [0.0, -31.5, 0.0];
+        assert_eq!(preset_turn(bane, true), [0.0, -63.0, 0.0]);
+        assert_eq!(preset_turn(bane, false), bane);
     }
 
     #[test]
@@ -1620,6 +1643,12 @@ mod tests {
         assert!(
             portrait_hfov_deg(25.0, 16.0 / 9.0) > 32.0,
             "16:9 showcase must widen Hor+ above authored 4:3 FOV"
+        );
+        let tall = portrait_hfov_deg(25.0, 0.72).to_radians();
+        let height = libm::tanf(0.5 * tall) / 0.72;
+        assert!(
+            (height - libm::tanf(12.5_f32.to_radians())).abs() < 1e-5,
+            "a panel taller than wide must span the authored FOV from top to bottom, got {height}"
         );
         let mut attrs_true = attrs_base.clone();
         attrs_true.square_pixels = Some(true);

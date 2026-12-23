@@ -6,11 +6,14 @@ use crate::{
     Affine, BackgroundAxis, BackgroundPos, BackgroundSize, BorderStyle, Brush, Color, CssClip,
     DocumentId, DropShadow, FontId, Fonts, Glyph, ImageScaling, ImageSource, LayoutUnit as U,
     Overflow, Panel, PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport,
-    geometry::div_round, gradient::parse_gradient,
+    filters::{Filters, washed},
+    geometry::div_round,
+    gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
-    BLUR_ATLAS_SIZE, BLUR_GUTTER, BlendMode, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS,
-    MAX_BLUR_REGIONS, OverlayGradient, PaintRegion, RadialClip, ShadowMode, blur_atlas_cell,
+    BLUR_MAX_ATLAS_SIZE, BlendMode, BlurShelves, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
+    MAX_BLUR_QUADS, MAX_BLUR_REGIONS, OverlayGradient, PaintRegion, RadialClip, ShadowMode,
+    blur_atlas_cell,
 };
 pub use retained::{GlyphAtlasStats, OverlayBlurLayer, OverlayCut, Panorama, PanoramaError};
 use std::{ops::Range, sync::Arc};
@@ -33,6 +36,10 @@ pub struct ScenePanelAttrs {
     pub fov_q6: Option<i32>,
     pub square_pixels: Option<bool>,
     pub particle_only: bool,
+    /// Whether the hero stands in it as in the loadout, but on nothing.
+    pub full_body: bool,
+    /// The entities of the map that play because a handler started them.
+    pub started: Vec<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +59,8 @@ pub enum OffscreenSource {
         particle: Option<Arc<str>>,
         attrs: ScenePanelAttrs,
     },
+    /// `<DOTAHeroMovie>`: the film of a hero, such as `npc_dota_hero_axe`.
+    Film { hero: Arc<str> },
 }
 
 /// Self-contained draw sub-stream for one blurred panel and its descendants.
@@ -463,6 +472,7 @@ impl DrawList {
                         complex_clips,
                         unique_gradients,
                         bounds_q6,
+                        sigma_q6,
                     )
                 {
                     for &member in &order[start_idx..idx] {
@@ -520,14 +530,22 @@ impl DrawList {
     }
 }
 
-#[derive(Default)]
 struct BlurBudget {
     quads: usize,
     clips: usize,
     gradients: usize,
-    cursor_x: u32,
-    cursor_y: u32,
-    row_h: u32,
+    shelves: BlurShelves,
+}
+
+impl Default for BlurBudget {
+    fn default() -> Self {
+        Self {
+            quads: 0,
+            clips: 0,
+            gradients: 0,
+            shelves: BlurShelves::new(BLUR_MAX_ATLAS_SIZE),
+        }
+    }
 }
 
 impl BlurBudget {
@@ -537,6 +555,7 @@ impl BlurBudget {
         clip_count: usize,
         gradient_count: usize,
         bounds_q6: [i32; 4],
+        sigma_q6: [i32; 2],
     ) -> bool {
         if self.quads + quad_count > MAX_BLUR_QUADS
             || self.clips + clip_count > MAX_BLUR_CLIPS
@@ -544,22 +563,10 @@ impl BlurBudget {
         {
             return false;
         }
-        let ([cell_w, cell_h], _) = blur_atlas_cell(bounds_q6);
-        let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
-        let mut cx = self.cursor_x;
-        let mut cy = self.cursor_y;
-        let mut rh = self.row_h;
-        if cx + cell_w > atlas_w {
-            cx = 0;
-            cy = cy.saturating_add(rh).saturating_add(BLUR_GUTTER);
-            rh = 0;
-        }
-        if cy + cell_h > atlas_h {
+        let cell = blur_atlas_cell(bounds_q6, sigma_q6);
+        if self.shelves.place(cell.size).is_none() {
             return false;
         }
-        self.cursor_x = cx.saturating_add(cell_w).saturating_add(BLUR_GUTTER);
-        self.cursor_y = cy;
-        self.row_h = rh.max(cell_h);
         self.quads += quad_count;
         self.clips += clip_count;
         self.gradients += gradient_count;
@@ -607,7 +614,6 @@ fn count_unique_gradients(stream: &Stream) -> usize {
     seen.len()
 }
 
-/// Panorama `wash-color` uses alpha as blend strength toward RGB tint, preserving panel alpha.
 fn attr_any<'a>(panel: &'a Panel, names: &[&str]) -> Option<&'a str> {
     for &name in names {
         if let Some(val) = panel.attr(name) {
@@ -702,40 +708,69 @@ fn parse_scene_panel_attrs(panel: &Panel, particle_only: bool) -> ScenePanelAttr
         fov_q6: attr_any(panel, &["fov", "FOV"]).and_then(parse_fixed_q6),
         square_pixels: attr_opt_bool(panel, &["squarePixels", "squarepixels"]),
         particle_only,
+        full_body: attr_bool(panel, &["fullbody"]),
+        started: playing_entities(panel),
     }
 }
 
-/// Exact IEC 61966-2-1 linear-to-sRGB transfer LUT so `wash-color` multiplies in linear light
-/// after `overlay.wgsl` decodes quad tint bytes from sRGB to linear.
-const SRGB_FROM_LINEAR: [u8; 256] = [
-    0, 13, 22, 28, 34, 38, 42, 46, 50, 53, 56, 59, 61, 64, 66, 69, 71, 73, 75, 77, 79, 81, 83, 85,
-    86, 88, 90, 92, 93, 95, 96, 98, 99, 101, 102, 104, 105, 106, 108, 109, 110, 112, 113, 114, 115,
-    117, 118, 119, 120, 121, 122, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136,
-    137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 148, 149, 150, 151, 152, 153, 154,
-    155, 155, 156, 157, 158, 159, 159, 160, 161, 162, 163, 163, 164, 165, 166, 167, 167, 168, 169,
-    170, 170, 171, 172, 173, 173, 174, 175, 175, 176, 177, 178, 178, 179, 180, 180, 181, 182, 182,
-    183, 184, 185, 185, 186, 187, 187, 188, 189, 189, 190, 190, 191, 192, 192, 193, 194, 194, 195,
-    196, 196, 197, 197, 198, 199, 199, 200, 200, 201, 202, 202, 203, 203, 204, 205, 205, 206, 206,
-    207, 208, 208, 209, 209, 210, 210, 211, 212, 212, 213, 213, 214, 214, 215, 215, 216, 216, 217,
-    218, 218, 219, 219, 220, 220, 221, 221, 222, 222, 223, 223, 224, 224, 225, 226, 226, 227, 227,
-    228, 228, 229, 229, 230, 230, 231, 231, 232, 232, 233, 233, 234, 234, 235, 235, 236, 236, 237,
-    237, 238, 238, 238, 239, 239, 240, 240, 241, 241, 242, 242, 243, 243, 244, 244, 245, 245, 246,
-    246, 246, 247, 247, 248, 248, 249, 249, 250, 250, 251, 251, 251, 252, 252, 253, 253, 254, 254,
-    255, 255,
-];
-
-fn wash_tint(wash: Option<Color>) -> Color {
-    match wash {
-        Some([r, g, b, a]) => {
-            let blend = |ch: u8| -> u8 {
-                let inv = 255 - i64::from(a);
-                let lin =
-                    div_round(inv * 255 + i64::from(a) * i64::from(ch), 255).clamp(0, 255) as usize;
-                SRGB_FROM_LINEAR[lin]
-            };
-            [blend(r), blend(g), blend(b), 255]
+/// The entities that play in the scene of a panel: those its `onload` starts, as in
+/// `DOTASceneFireEntityInput( ui_home_embers, start, 1 )`, until something else is told of them.
+fn playing_entities(panel: &Panel) -> Vec<Arc<str>> {
+    if let Some(playing) = panel.attr(PLAYING) {
+        let names = playing.split(';').filter(|name| !name.is_empty());
+        return names.map(Arc::from).collect();
+    }
+    let mut playing = Vec::new();
+    for call in panel
+        .attr("onload")
+        .into_iter()
+        .flat_map(|calls| calls.split(';'))
+    {
+        if let [entity, input, ..] = arguments(call, "DOTASceneFireEntityInput")[..] {
+            tell_entity(&mut playing, entity, input);
         }
-        None => [255; 4],
+    }
+    playing
+}
+
+/// Names the entities that play in a scene once a handler elsewhere has changed them.
+const PLAYING: &str = "playing-entities";
+
+/// What a call of a handler hands to `function`. Nothing when it calls another one.
+fn arguments<'a>(call: &'a str, function: &str) -> Vec<&'a str> {
+    let inner = call.trim().strip_prefix(function).map(str::trim_start);
+    let inner = inner.and_then(|rest| rest.strip_prefix('(')?.trim_end().strip_suffix(')'));
+    inner.map_or_else(Vec::new, |inner| inner.split(',').map(str::trim).collect())
+}
+
+fn tell_entity(playing: &mut Vec<Arc<str>>, entity: &str, input: &str) {
+    playing.retain(|known| !known.eq_ignore_ascii_case(entity));
+    if input.eq_ignore_ascii_case("start") {
+        playing.push(entity.into());
+    }
+}
+
+impl Ui {
+    /// Does what a handler such as `DOTAGlobalSceneFireEntityInput( HomeButtonMap, ui_home_embers,
+    /// stopplayendcap, 1 )` tells the entities of the scene of another panel.
+    pub(crate) fn fire_scene_entities(&mut self, calls: &str) -> Result<(), crate::Error> {
+        for call in calls.split(';') {
+            let [scene, entity, input, ..] = arguments(call, "DOTAGlobalSceneFireEntityInput")[..]
+            else {
+                continue;
+            };
+            let mut panels = self.rows.iter();
+            let Some(scene) = panels.find(|panel| panel.name.as_deref() == Some(scene)) else {
+                continue;
+            };
+            let id = scene.id;
+            let mut playing = playing_entities(scene);
+            tell_entity(&mut playing, entity, input);
+            // Told even when nothing plays, or `onload` would have the last word.
+            let names = playing.join(";") + ";";
+            self.set_drawn_attribute(id, PLAYING, Some(&names))?;
+        }
+        Ok(())
     }
 }
 
@@ -757,6 +792,22 @@ fn corners(vp: Viewport, map: Affine, r: Rect) -> Corners {
     let end = r.end(0);
     let bottom = r.end(1);
     [[x, y], [end, y], [end, bottom], [x, bottom]].map(|p| physical(vp, map.map(p)))
+}
+
+/// Whole pixels of colour that start half a pixel in, as what stands in the middle of an odd room
+/// does, are drawn from the next one on. Otherwise their first or last edge goes missing.
+fn settle(map: Affine, source: &Source, quad: &mut Corners) {
+    if map.linear != Affine::default().linear
+        || !matches!(source, Source::Solid | Source::Gradient(_))
+    {
+        return;
+    }
+    for axis in 0..2 {
+        let length = quad[2][axis] - quad[0][axis];
+        if quad[0][axis].rem_euclid(64) == 32 && length % 64 == 0 {
+            quad.iter_mut().for_each(|corner| corner[axis] += 32);
+        }
+    }
 }
 
 /// Thinnest line that stock styles draw. Anything smaller is layout rounding residue, such as
@@ -933,7 +984,8 @@ fn emit_blur_composite(
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
         return;
     }
-    let mut tint = wash_tint(style.wash);
+    let filters = g.filters;
+    let mut tint = filters.wash;
     let opacity_brush = match style.opacity_brush {
         Some(Brush::Solid(c)) => {
             for ch in 0..4 {
@@ -967,10 +1019,10 @@ fn emit_blur_composite(
         clip,
         uv_q16: PaintRegion::FULL_UV,
         tint,
-        brightness: style.brightness,
-        saturation: style.saturation,
-        contrast: style.contrast,
-        hue_turn: style.hue_rotation,
+        brightness: filters.brightness,
+        saturation: filters.saturation,
+        contrast: filters.contrast,
+        hue_turn: filters.hue_turn,
         radius: 0,
         radii: [0; 4],
         border: [0; 4],
@@ -1003,6 +1055,17 @@ fn glyph_corners(vp: Viewport, map: Affine, origin: [U; 2], glyph: &Glyph) -> Op
             base[a].saturating_add((dx + dy).raw())
         })
     }))
+}
+
+/// Where a glyph stands in its document, before the transform of its panel.
+fn glyph_rect(vp: Viewport, origin: [U; 2], glyph: &Glyph) -> Option<Rect> {
+    let (bearing, size) = glyph.bitmap(vp)?;
+    Some(Rect {
+        origin: std::array::from_fn(|a| {
+            origin[a] + glyph.origin[a] + vp.pixels(i64::from(bearing[a]))
+        }),
+        size: size.map(|pixels| vp.pixels(i64::from(pixels))),
+    })
 }
 
 fn div_round_i128(n: i128, d: i128) -> i32 {
@@ -1376,13 +1439,8 @@ fn emit(
         }
 
         // 3. CSS background-image with background-size, background-position, background-repeat, background-img-opacity.
-        let tint = if suppress_root_effects {
-            [255; 4]
-        } else {
-            wash_tint(style.wash)
-        };
         if let Some(path) = style.property("background-image").and_then(url) {
-            let mut bg_tint = tint;
+            let mut bg_tint = [255; 4];
             bg_tint[3] = div_round(
                 i64::from(bg_tint[3]) * i64::from(style.background_img_opacity.raw()),
                 65536,
@@ -1423,7 +1481,7 @@ fn emit(
                 w.emit_rect(
                     draw_rect,
                     Source::Image(image.source().clone()),
-                    tint,
+                    [255; 4],
                     QuadSpec {
                         uv_q16,
                         radii,
@@ -1436,6 +1494,14 @@ fn emit(
                     },
                 );
             }
+        }
+
+        // 4a. The film of a <DOTAHeroMovie> fills it, whatever its proportions.
+        if panel.kind == "DOTAHeroMovie"
+            && let Some(hero) = panel.attr("heroname")
+        {
+            let film = Source::Offscreen(OffscreenSource::Film { hero: hero.into() });
+            w.fill(g.content_box, film, [255; 4], radii, None);
         }
 
         // 4b. Offscreen 3D <DOTAPortrait>/<DOTALargeModelLoadout>/<DOTAScenePanel> and <DOTAParticleScenePanel> targets.
@@ -1468,7 +1534,7 @@ fn emit(
             w.emit_rect(
                 g.content_box,
                 source,
-                tint,
+                [255; 4],
                 QuadSpec {
                     uv_q16: PaintRegion::FULL_UV,
                     radii,
@@ -2019,16 +2085,19 @@ impl Writer<'_> {
         let opacity_mask = self.active_mask.as_ref().map(|(path, mrect, strength)| {
             (path.clone(), mask_uv_for(spec.mask_rect, *mrect), *strength)
         });
-        let (brightness, saturation, contrast, hue_turn, blend) = if self.suppress_root_effects {
-            (Ratio::ONE, Ratio::ONE, Ratio::ONE, 0, BlendMode::Normal)
+        let (filters, blend) = if self.suppress_root_effects {
+            (Filters::NONE, BlendMode::Normal)
         } else {
-            (
-                style.brightness,
-                style.saturation,
-                style.contrast,
-                style.hue_rotation,
-                style.blend,
-            )
+            (self.panel.geometry.filters, style.blend)
+        };
+        let is_plain = is_glyph || matches!(source, Source::Solid) || spec.silhouette;
+        let filters = if is_plain {
+            let (painted, rest) = filters.paint(tint);
+            tint = painted;
+            rest
+        } else {
+            tint = washed(tint, filters.wash);
+            filters
         };
         self.stream.quads.push(Quad {
             panel: self.panel.id,
@@ -2037,10 +2106,10 @@ impl Writer<'_> {
             clip: self.clip,
             uv_q16: spec.uv_q16,
             tint,
-            brightness,
-            saturation,
-            contrast,
-            hue_turn,
+            brightness: filters.brightness,
+            saturation: filters.saturation,
+            contrast: filters.contrast,
+            hue_turn: filters.hue_turn,
             radius: spec.radii[0],
             radii: spec.radii,
             border: spec.border,
@@ -2067,7 +2136,9 @@ impl Writer<'_> {
     }
 
     fn emit_rect(&mut self, rect: Rect, source: Source, tint: Color, spec: QuadSpec) {
-        let points = corners(self.viewport, self.panel.geometry.transform, rect);
+        let map = self.panel.geometry.transform;
+        let mut points = corners(self.viewport, map, rect);
+        settle(map, &source, &mut points);
         self.emit_quad(points, source, tint, spec);
     }
 
@@ -2080,8 +2151,11 @@ impl Writer<'_> {
         radii: [i32; 4],
         gradient: Option<OverlayGradient>,
     ) {
+        let map = self.panel.geometry.transform;
+        let mut points = fill_corners(self.viewport, map, rect);
+        settle(map, &source, &mut points);
         self.emit_quad(
-            fill_corners(self.viewport, self.panel.geometry.transform, rect),
+            points,
             source,
             tint,
             QuadSpec {
@@ -2175,8 +2249,11 @@ impl Writer<'_> {
                     let Some(key) = glyph.raster_key(self.viewport) else {
                         continue;
                     };
-                    let Some(mut points) =
-                        glyph_corners(self.viewport, g.transform, g.content_box.origin, glyph)
+                    let origin = g.content_box.origin;
+                    let Some(mask_rect) = glyph_rect(self.viewport, origin, glyph) else {
+                        continue;
+                    };
+                    let Some(mut points) = glyph_corners(self.viewport, g.transform, origin, glyph)
                     else {
                         continue;
                     };
@@ -2205,7 +2282,7 @@ impl Writer<'_> {
                             shadow_mode: ShadowMode::None,
                             silhouette: false,
                             gradient: None,
-                            mask_rect: g.content_box,
+                            mask_rect,
                         },
                     );
                 }
@@ -2270,9 +2347,11 @@ impl Writer<'_> {
                 let Some(key) = glyph.raster_key(self.viewport) else {
                     continue;
                 };
-                let Some(points) =
-                    glyph_corners(self.viewport, g.transform, g.content_box.origin, glyph)
-                else {
+                let origin = g.content_box.origin;
+                let Some(mask_rect) = glyph_rect(self.viewport, origin, glyph) else {
+                    continue;
+                };
+                let Some(points) = glyph_corners(self.viewport, g.transform, origin, glyph) else {
                     continue;
                 };
                 if !quad_intersects_clip(points, self.clip) {
@@ -2316,7 +2395,7 @@ impl Writer<'_> {
                         shadow_mode: ShadowMode::None,
                         silhouette: false,
                         gradient: text_gradient,
-                        mask_rect: g.content_box,
+                        mask_rect,
                     },
                 );
             }
@@ -2344,21 +2423,6 @@ mod tests {
     use super::*;
     use crate::{DocumentId, Ui, Viewport};
     use heatel::panorama::{Layout, Panel as XmlPanel, StyleInclude, parse_css};
-
-    #[test]
-    fn wash_color_blends_rgb_by_alpha_without_multiplying_panel_alpha() {
-        assert_eq!(wash_tint(None), [255, 255, 255, 255]);
-        // Dashboard PopupBackgroundBlur wash-color: #657b7baa (alpha = 170/255 = 2/3 blend strength).
-        let blended = wash_tint(Some([0x65, 0x7b, 0x7b, 0xaa]));
-        assert_eq!(blended[3], 255);
-        assert!(blended[0] > 0x65 && blended[0] < 0xff);
-        assert!(blended[1] > 0x7b && blended[1] < 0xff);
-        assert_eq!(blended[1], blended[2]);
-        // Fully opaque wash encodes its linear blend factor to sRGB for overlay.wgsl decoding.
-        assert_eq!(wash_tint(Some([10, 20, 30, 255])), [56, 79, 96, 255]);
-        // Zero alpha wash is a no-op.
-        assert_eq!(wash_tint(Some([10, 20, 30, 0])), [255, 255, 255, 255]);
-    }
 
     #[test]
     fn blur_layer_falls_back_to_sharp_when_quad_clip_or_atlas_budget_exceeded() {

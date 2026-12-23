@@ -51,11 +51,12 @@ fn installed_font_advances_wrap_in_layout_units_and_an_idle_label_reuses_glyphs(
     assert_eq!(ui.flush().shaped, 1);
     let row = &ui.panels()[0];
     // RadianceM Regular OTF. head unitsPerEm 1000, hhea 849/-351, hmtx
-    // advance 547. Two digits at 20px occupy 2 * round(547 * 1280 / 1000).
-    assert_eq!(row.geometry.rect, Rect::px(0, 0, 23, 48));
+    // advance 547. Glyphs of 20px are drawn at 19, where a digit is 10.39 pixels and takes ten.
+    // Two lines of 24, the second of which starts a pixel closer.
+    assert_eq!(row.geometry.rect, Rect::px(0, 0, 23, 47));
     let run = row.label.as_ref().unwrap();
     assert_eq!(run.lines.len(), 2);
-    assert_eq!(run.lines[1].width, U::from_raw(1400));
+    assert_eq!(run.lines[1].width, U::px(20));
     let glyphs = run
         .glyphs
         .iter()
@@ -64,22 +65,25 @@ fn installed_font_advances_wrap_in_layout_units_and_an_idle_label_reuses_glyphs(
     assert_eq!(
         glyphs,
         [
-            (mono, 1, 0, 700),
-            (mono, 2, 1, 700),
-            (mono, 3, 3, 700),
-            (mono, 4, 4, 700)
+            (mono, 1, 0, 640),
+            (mono, 2, 1, 640),
+            (mono, 3, 3, 640),
+            (mono, 4, 4, 640)
         ]
     );
     for _ in 0..300 {
         assert_eq!(ui.flush(), Work::default());
     }
+    // Half a design pixel is one of the device there: drawn at 39, a digit is 21.33 and takes 21.
     ui.resize(Viewport::new(3840, 2160).unwrap());
-    assert_eq!(ui.flush().shaped, 0);
+    assert_eq!(ui.flush().shaped, 1);
+    let run = ui.panels()[0].label.as_ref().unwrap();
+    assert_eq!(run.glyphs[0].advance, U::from_raw(21 * 32));
     assert_eq!(
         ui.viewport()
             .physical(ui.panels()[0].geometry.rect)
             .map(|n| n.raw()),
-        [0, 0, 46 * 64, 96 * 64]
+        [0, 0, 46 * 64, 95 * 64]
     );
 }
 
@@ -119,7 +123,7 @@ fn word_joiner_is_shaping_input_without_its_own_glyph_or_advance() {
     ui.set_fonts(Arc::new(fonts));
     ui.flush();
     let label = ui.panels()[0].label.as_ref().unwrap();
-    assert_eq!(label.lines[0].width, U::from_raw(1400));
+    assert_eq!(label.lines[0].width, U::px(20));
     assert_eq!(
         label.glyphs.iter().map(|g| g.glyph).collect::<Vec<_>>(),
         [1, 2]
@@ -171,7 +175,7 @@ fn inline_markup_uses_the_same_cascade_and_keeps_user_content_literal() {
     assert_eq!(shaped.glyphs[0].font, regular);
     let glyph = shaped.glyphs.iter().find(|g| g.cluster == 4).unwrap();
     assert_eq!(glyph.font, bold);
-    assert_eq!(glyph.em, [U::px(24); 2]);
+    assert_eq!(glyph.em, [U::px(23); 2]); // one device pixel less than declared
     let run = label.runs.iter().find(|r| r.bytes.contains(&4)).unwrap();
     assert_eq!(run.style.color, [170, 187, 204, 255]);
     ui.set_class(ui.root(), &ui.class("Hot").unwrap(), true)
@@ -228,10 +232,11 @@ fn changing_intrinsic_digits_reflows_only_if_the_measured_extent_changes() {
     ui.flush();
     ui.set_integer(&n, 9).unwrap();
     assert_eq!(ui.flush().arranged, 0);
-    assert_eq!(ui.panels()[0].geometry.rect.size[0], U::from_raw(700));
+    // A digit is 10.39 pixels wide and takes ten.
+    assert_eq!(ui.panels()[0].geometry.rect.size[0], U::px(10));
     ui.set_integer(&n, 10).unwrap();
     ui.flush();
-    assert_eq!(ui.panels()[0].geometry.rect.size[0], U::from_raw(1400));
+    assert_eq!(ui.panels()[0].geometry.rect.size[0], U::px(20));
 }
 
 #[test]
@@ -249,4 +254,246 @@ fn shaper_data_initializes_lazily_only_for_faces_that_shape_glyphs() {
 
     assert_eq!(shared.shaper_initialized_count(), 1);
     assert!(!ui.has_missing_glyphs());
+}
+
+/// How high the game (build 7029) makes one line and where in it the text stands, in device pixels.
+/// Found by laying the outlines of its fonts over what it shows: the hero page in 1080p and in 4K.
+#[test]
+fn a_line_is_as_high_and_its_baseline_as_deep_as_in_the_game() {
+    // (face, style, 1080p: height, baseline, 4K: height, baseline)
+    let measured = [
+        (
+            "radiance-regular",
+            "font-size: 16px; line-height: 20px;",
+            [20, 16],
+            [40, 32],
+        ),
+        (
+            "radiance-regular",
+            "font-size: 18px; line-height: 24px;",
+            [24, 19],
+            [48, 38],
+        ),
+        (
+            "radiance-regular",
+            "font-size: 22px; line-height: 26px;",
+            [26, 20],
+            [52, 41],
+        ),
+        ("radiance-regular", "font-size: 16px;", [19, 13], [38, 27]),
+        ("radiance-regular", "font-size: 13px;", [15, 11], [31, 22]),
+        (
+            "reaver-bold",
+            "font-size: 17px; line-height: 1.2;",
+            [24, 18],
+            [49, 37],
+        ),
+    ];
+    for (face, style, at_1080, at_2160) in measured {
+        for (screen, [height, baseline]) in [([1920, 1080], at_1080), ([3840, 2160], at_2160)] {
+            let mut fonts = Fonts::default();
+            fonts.add("Face", 400, false, font(face)).unwrap();
+            let mut ui = label("Carry", &format!("font-family: Face; {style}"));
+            ui.set_fonts(Arc::new(fonts));
+            ui.resize(Viewport::new(screen[0], screen[1]).unwrap());
+            ui.flush();
+            let row = &ui.panels()[0];
+            let line = &row.label.as_ref().unwrap().lines[0];
+            let device = |v| ui.viewport().scale(v).raw();
+            assert_eq!(
+                [device(row.geometry.rect.size[1]), device(line.baseline)],
+                [height * 64, baseline * 64],
+                "{face} {style} at {screen:?}"
+            );
+        }
+    }
+}
+
+/// Where the last letter of a line starts in the game (build 7029), in pixels from the first. These
+/// are lines of a biography in 1080p, where each letter takes a whole number of pixels: with exact
+/// advances the letters would be 345.3 and 349.9 pixels in.
+#[test]
+fn every_letter_takes_whole_device_pixels_as_in_the_game() {
+    for (line, last) in [
+        ("As a grunt in the Army of Red Mist, Mogul Khan", 348),
+        ("set his sights on the rank of Red Mist General. In", 354),
+    ] {
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        let mut ui = label(line, "font-family: Radiance; font-size: 18px;");
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let glyphs = &ui.panels()[0].label.as_ref().unwrap().glyphs;
+        assert_eq!(glyphs.last().unwrap().origin[0], U::px(last), "{line}");
+    }
+}
+
+/// The lines of a paragraph follow each other as those of the biography on the hero page do: every
+/// 23 pixels in 1080p and every 47 in 4K, with a `line-height` of 24. The box ends with the last of
+/// them: what follows eighteen such lines stands 17 pixels higher than eighteen times 24.
+#[test]
+fn lines_of_a_paragraph_follow_each_other_as_in_the_game() {
+    for (screen, pitch) in [([1920, 1080], 23), ([3840, 2160], 47)] {
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        let mut ui = label(
+            "one\ntwo\nthree\nfour",
+            "font-family: Radiance; font-size: 18px; line-height: 24px;",
+        );
+        ui.set_fonts(Arc::new(fonts));
+        ui.resize(Viewport::new(screen[0], screen[1]).unwrap());
+        ui.flush();
+        let row = &ui.panels()[0];
+        let lines = &row.label.as_ref().unwrap().lines;
+        let device = |v| ui.viewport().scale(v).raw();
+        let steps = lines
+            .array_windows()
+            .map(|[a, b]| device(b.baseline) - device(a.baseline));
+        assert_eq!(steps.collect::<Vec<_>>(), [pitch * 64; 3], "at {screen:?}");
+        let height = device(row.geometry.rect.size[1]);
+        assert_eq!(
+            height,
+            3 * pitch * 64 + ui.viewport().scale(U::px(24)).raw(),
+            "at {screen:?}"
+        );
+    }
+}
+
+/// A bold word reaches a pixel higher than the text around it in 1080p, and pushes its line down by
+/// that pixel. In 4K both round to the same height. Baselines of the summary of a hero in the game.
+#[test]
+fn a_line_with_bold_words_stands_as_deep_as_in_the_game() {
+    let html = |text: &str| Panel {
+        attributes: [("text", text), ("html", "true")]
+            .map(|(name, value)| Attribute {
+                name: name.into(),
+                value: value.into(),
+            })
+            .into(),
+        ..Panel::default()
+    };
+    for (screen, steps) in [
+        ([1920, 1080], [25, 26, 26, 26, 25, 25]),
+        ([3840, 2160], [51; 6]),
+    ] {
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        fonts.add_opentype(font("radiance-bold")).unwrap();
+        let mut panel = html("a<br/>a<br/><b>a</b> a<br/>a <b>a</b><br/>a <b>a</b><br/>a<br/>a");
+        panel.kind = "Label".into();
+        panel.attributes.push(Attribute {
+            name: "style".into(),
+            value: "font-family: Radiance; font-size: 22px; line-height: 26px;".into(),
+        });
+        let layout = Layout {
+            root: Some(panel),
+            ..Layout::default()
+        };
+        let viewport = Viewport::new(screen[0], screen[1]).unwrap();
+        let mut ui = Ui::new(DocumentId::new(2).unwrap(), viewport, layout, |_| None).unwrap();
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let lines = &ui.panels()[0].label.as_ref().unwrap().lines;
+        let device = |v| ui.viewport().scale(v).raw();
+        let found = lines
+            .array_windows()
+            .map(|[a, b]| device(b.baseline) - device(a.baseline));
+        assert_eq!(
+            found.collect::<Vec<_>>(),
+            steps.map(|step| step * 64),
+            "at {screen:?}"
+        );
+    }
+}
+
+/// Lines of a biography break in a column of 380 pixels where they do in the game (build 7029), and
+/// so also before a last word that would just fit without the space after it.
+#[test]
+fn a_line_has_room_for_its_last_word_and_the_space_after_it() {
+    for [line, next] in [
+        [
+            "by the fact that he never hesitated to decapitate",
+            "a superior.",
+        ],
+        [
+            "many had died in battle, but a significant number",
+            "had also",
+        ],
+        [
+            "matters not a whit to Axe, who knows that a one-",
+            "man army",
+        ],
+    ] {
+        let mut fonts = Fonts::default();
+        fonts.add_opentype(font("radiance-regular")).unwrap();
+        let style = "font-family: Radiance; font-size: 18px; width: 380px;";
+        let glue = if line.ends_with('-') { "" } else { " " };
+        let mut ui = label(&format!("{line}{glue}{next}"), style);
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let shaped = ui.panels()[0].label.as_ref().unwrap();
+        let second = &shaped.glyphs[shaped.lines[1].glyphs.clone()][0];
+        assert_eq!(second.cluster as usize, line.len() + glue.len(), "{line}");
+    }
+}
+
+/// Sheets of the game name the tags of a text as they name panels: `Label.Active h1` is what gives
+/// the heading of an active item its colour.
+#[test]
+fn tags_in_a_text_have_the_style_that_the_sheet_gives_them() {
+    use heatel::panorama::{StyleInclude, parse_css};
+    let attributes = [
+        ("html", "true"),
+        ("text", "<h1>Active</h1>Blinks <b>1200</b> away"),
+    ];
+    let xml = Layout {
+        root: Some(Panel {
+            kind: "Label".into(),
+            classes: vec!["Active".into()],
+            attributes: attributes
+                .map(|(name, value)| Attribute {
+                    name: name.into(),
+                    value: value.into(),
+                })
+                .into(),
+            ..Panel::default()
+        }),
+        styles: vec![StyleInclude {
+            path: "example.css".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = "Label { color: #7a80a7; } h1 { color: #91a0b4; } Label.Active h1 { color: #b0b0ff; }
+        b { font-weight: normal; }";
+    let document = DocumentId::new(6).unwrap();
+    let viewport = Viewport::new(1920, 1080).unwrap();
+    let mut ui = Ui::from_styles(document, viewport, xml, |_| Ok(parse_css(css).unwrap())).unwrap();
+    ui.flush();
+    let label = &ui.panels()[0];
+    let text = label.text.as_deref().unwrap();
+    let runs = label.runs.iter();
+    let styled = runs.map(|run| (&text[run.bytes.clone()], run.style.color, run.style.weight));
+    let body = [122, 128, 167, 255];
+    assert_eq!(
+        styled
+            .filter(|(text, ..)| !text.trim().is_empty())
+            .collect::<Vec<_>>(),
+        [("Active", [176, 176, 255, 255], 700), ("1200", body, 400)]
+    );
+}
+
+/// `{d:}` is how the game writes a vision of 1,800, and `{d:r:}` one of 1800.
+#[test]
+fn a_number_has_its_thousands_apart_unless_it_is_asked_for_raw() {
+    for (pattern, shown) in [
+        ("{d:n}", "1,234,567"),
+        ("{d:r:n}", "1234567"),
+        ("{i:n}", "1234567"),
+    ] {
+        let mut ui = label(pattern, "font-size: 18px;");
+        ui.set_integer(&ui.integer_var(ui.root(), "n").unwrap(), 1_234_567)
+            .unwrap();
+        ui.flush();
+        assert_eq!(ui.panels()[0].text.as_deref(), Some(shown), "{pattern}");
+    }
 }

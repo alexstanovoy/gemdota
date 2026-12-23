@@ -1,7 +1,7 @@
 //! Cooked Panorama-enabling HUD metadata: shop catalog, HUD art index,
 //! and default keymap templates.
 use crate::{
-    Error, Link, Result, Texture,
+    Error, Link, Result, SourcePanorama, Texture,
     wire::{tags, wire},
 };
 
@@ -75,7 +75,7 @@ impl ShopCatalog {
     }
 }
 
-/// Cooked HUD portrait/icon texture links and full-body loadout framing for one hero
+/// Cooked HUD portrait/icon texture links, film and full-body loadout framing for one hero
 /// (`dotaoss_proto::HeroId.0`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeroArt {
@@ -83,6 +83,8 @@ pub struct HeroArt {
     pub portrait: Option<Link<Texture>>,
     pub selection_portrait: Option<Link<Texture>>,
     pub minimap_icon: Option<Link<Texture>>,
+    /// What `<DOTAHeroMovie>` plays, in a bucket of its own that is fetched when it is shown.
+    pub film: Option<Link<SourcePanorama>>,
     pub loadout: Option<crate::appearance::LoadoutPortrait>,
 }
 wire!(HeroArt {
@@ -90,6 +92,7 @@ wire!(HeroArt {
     portrait,
     selection_portrait,
     minimap_icon,
+    film,
     loadout
 });
 

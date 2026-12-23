@@ -149,6 +149,11 @@ impl Soundtrack {
         Ok(())
     }
 
+    /// A hero whose page was opened says what it says when picked.
+    pub fn introduce(&mut self, hero: HeroId) -> Result<(), Error> {
+        self.draft_hero(Trigger::Pick, hero)
+    }
+
     fn draft_hero(&mut self, role: Trigger, hero: HeroId) -> Result<(), Error> {
         let Some(def) = dotaoss_core::hero_def(hero) else {
             return Ok(());

@@ -23,6 +23,7 @@ fixture = ["gemdota2_draw/fixture", "dep:serde", "wgpu/serde"]
 libm.workspace = true
 gemdota2_draw.workspace = true
 gemdota2_gpu_types.workspace = true
+gemdota2_video.workspace = true
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 gemdota2_anim.workspace = true
 gemdota2_assets.workspace = true

@@ -22,6 +22,8 @@ pub enum Edge {
     Right,
     Above,
     Below,
+    /// Over the middle of its target, without an arrow.
+    Over,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,6 +136,11 @@ pub enum TooltipBody {
         text: LocKey,
         style_class: Option<String>,
     },
+    /// A hero whose card is under the pointer: its film, over `portrait` until that is loaded.
+    HeroCard {
+        name: LocKey,
+        portrait: Option<Image>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,9 +161,29 @@ impl TooltipBody {
             Self::UnitDamageArmor(_) => "DOTATooltipUnitDamageArmor",
             Self::Text { title: None, .. } => "TextTooltip",
             Self::Text { title: Some(_), .. } => "TitleTextTooltip",
+            Self::HeroCard { .. } => HERO_CARD_TAG,
+        }
+    }
+
+    /// The name of its window. The stock style knows the one of a hero card by its own.
+    fn window(&self) -> String {
+        match self {
+            Self::HeroCard { .. } => HERO_CARD_WINDOW.into(),
+            _ => format!("{}Window", self.tag()),
+        }
+    }
+
+    /// How long the pointer must rest before it appears.
+    fn hover_delay_micros(&self) -> i32 {
+        match self {
+            Self::HeroCard { .. } => 0,
+            _ => TOOLTIP_HOVER_DELAY_MICROS,
         }
     }
 }
+
+const HERO_CARD_TAG: &str = "DOTATooltipHeroCard";
+const HERO_CARD_WINDOW: &str = "HeroCardTooltip";
 
 pub(crate) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     compose_kinds(
@@ -180,7 +207,38 @@ pub(crate) fn compose_ability_and_text(
     stock: &mut Stock<'_>,
     doc: &mut Document,
 ) -> Result<(), Error> {
-    compose_kinds(stock, doc, &["DOTATooltipAbility"], false)
+    compose_kinds(stock, doc, &["DOTATooltipAbility"], false)?;
+    compose_hero_card(stock, doc)
+}
+
+/// Mount the stock tooltip of a hero grid card inside `#Tooltips`.
+pub(crate) fn compose_hero_card(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
+    let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
+    let inner = stock.load_path("panorama/layout/tooltips/tooltip_hero_card.vxml_c")?;
+    let window = HERO_CARD_WINDOW.to_owned();
+    frame_tooltip(&base, doc, HERO_CARD_TAG, window, inner)
+}
+
+/// Puts the contents of a tooltip in the frame that all of them share.
+fn frame_tooltip(
+    base: &heatel::panorama::Layout,
+    doc: &mut Document,
+    kind: &str,
+    window: String,
+    mut inner: heatel::panorama::Layout,
+) -> Result<(), Error> {
+    let content = inner.root.take().ok_or(Error::NoRoot)?;
+    let mut framed = base.clone();
+    framed.styles.extend(inner.styles);
+    let outer = root(&mut framed)?;
+    outer.kind = kind.into();
+    let contents = element(outer, "Contents")?;
+    contents.classes.extend(content.classes);
+    contents.children.extend(content.children);
+    element(root(&mut doc.layout)?, "Tooltips")?
+        .children
+        .push(widget(kind, window));
+    doc.register(framed)
 }
 
 fn compose_kinds(
@@ -190,24 +248,9 @@ fn compose_kinds(
     include_hud_css: bool,
 ) -> Result<(), Error> {
     let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
-    let mut frame_tooltip =
-        |kind: &str, mut inner: heatel::panorama::Layout| -> Result<(), Error> {
-            let content = inner.root.take().ok_or(Error::NoRoot)?;
-            let mut framed = base.clone();
-            framed.styles.extend(inner.styles);
-            let outer = root(&mut framed)?;
-            outer.kind = kind.into();
-            let contents = element(outer, "Contents")?;
-            contents.classes.extend(content.classes);
-            contents.children.extend(content.children);
-            element(root(&mut doc.layout)?, "Tooltips")?
-                .children
-                .push(widget(kind, format!("{kind}Window")));
-            doc.register(framed)
-        };
     for &kind in kinds {
         let inner = stock.layout(kind)?;
-        frame_tooltip(kind, inner)?;
+        frame_tooltip(&base, doc, kind, format!("{kind}Window"), inner)?;
     }
     for (kind, path) in [
         (
@@ -220,7 +263,7 @@ fn compose_kinds(
         ),
     ] {
         let inner = stock.load_path(path)?;
-        frame_tooltip(kind, inner)?;
+        frame_tooltip(&base, doc, kind, format!("{kind}Window"), inner)?;
     }
     let mut details = stock.layout("DOTAAbilityDetails")?;
     if include_hud_css {
@@ -356,7 +399,7 @@ impl Tooltips {
             return Ok(());
         };
 
-        let id = ui.resolve(self.manager, &format!("{}Window", tip.body.tag()))?;
+        let id = ui.resolve(self.manager, &tip.body.window())?;
         let was_visible = ui
             .tooltip_anchor
             .is_some_and(|(w, _, _, _)| ui.panel(w).is_ok_and(|p| p.style.opacity > Ratio::ZERO));
@@ -376,7 +419,7 @@ impl Tooltips {
             let delay = if was_visible {
                 0
             } else {
-                TOOLTIP_HOVER_DELAY_MICROS
+                tip.body.hover_delay_micros()
             };
             ui.set_transition_origin(id, hover_start, delay)?;
         }
@@ -511,13 +554,21 @@ impl Tooltips {
                     ui.toggle(id, known, style_class.as_deref() == Some(known))?;
                 }
             }
+            TooltipBody::HeroCard { name, portrait } => {
+                let image = ui.resolve(id, "HeroImage")?;
+                ui.bind_hero_image(image, Some(name.as_str()), portrait.clone())?;
+                ui.set_film_hero(ui.resolve(id, "HeroMovie")?, Some(name.as_str()))?;
+                ui.set_token(ui.resolve(id, "HeroName")?, Some(name.clone()))?;
+                // Nobody has a tier with a hero here, and the sheet hides the badge of those.
+                ui.toggle(ui.resolve(id, "HeroBadge")?, "NoTier", true)?;
+            }
         }
         let arrow = ui.resolve(
             id,
             match tip.side {
                 Edge::Right => "LeftArrow",
                 Edge::Left => "RightArrow",
-                Edge::Below => "TopArrow",
+                Edge::Below | Edge::Over => "TopArrow",
                 Edge::Above => "BottomArrow",
             },
         )?;

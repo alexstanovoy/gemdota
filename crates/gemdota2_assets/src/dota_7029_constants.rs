@@ -227,6 +227,10 @@ pub const CLASS_WINDUP_PARTICLES: &[(&str, [&str; 2])] = &[(
 /// [source: binary:ACT_DOTA_IDLE]
 pub const OBJECTIVE_ACTIVITY: &str = "ACT_DOTA_IDLE";
 
+/// Activity of a hero who has just been put on its page, before that of the page itself.
+/// [source: binary:ACT_DOTA_SPAWN]
+pub const ENTRANCE_ACTIVITY: &str = "ACT_DOTA_SPAWN";
+
 /// Activity of a Watcher that waits to be lit, standing with its eyes shut
 /// (`lantern_idle_ready_to_be_captured`). [source: binary:ACT_DOTA_RUN]
 pub const READY_WATCHER_ACTIVITY: &str = "ACT_DOTA_RUN";

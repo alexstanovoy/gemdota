@@ -100,6 +100,9 @@ pub(super) struct Talents {
     stat_branch: Option<PanelId>,
     stat_branch_bg: Option<PanelId>,
     stat_branch_hotkey: Option<PanelId>,
+    /// The golden light around the tree while there is something to choose, and the tab over it.
+    level_frame: Option<PanelId>,
+    level_up_tab: Option<PanelId>,
     attribute_pips: Option<PanelId>,
     drawer: Option<PanelId>,
     dialog: Option<PanelId>,
@@ -116,6 +119,8 @@ impl Talents {
         let stat_branch = ui.named("StatBranch").ok();
         let stat_branch_bg = stat_branch.and_then(|sb| ui.resolve(sb, "StatBranchBG").ok());
         let stat_branch_hotkey = ui.named("StatBranchHotkey").ok();
+        let level_frame = ui.named("level_stats_frame").ok();
+        let level_up_tab = level_frame.and_then(|frame| ui.resolve(frame, "LevelUpTab").ok());
         let attribute_pips =
             stat_branch.and_then(|sb| ui.resolve(sb, "AttributePipsContainer").ok());
         let drawer = ui.named("StatBranchDrawer").ok();
@@ -161,6 +166,8 @@ impl Talents {
             stat_branch,
             stat_branch_bg,
             stat_branch_hotkey,
+            level_frame,
+            level_up_tab,
             attribute_pips,
             drawer,
             dialog,
@@ -192,6 +199,16 @@ impl Talents {
         }
         if let Some(bg) = self.stat_branch_bg {
             ui.bind_action(bg, view.toggle_action)?;
+        }
+        let choices = view.tiers.iter().flat_map(|tier| [&tier.left, &tier.right]);
+        let can_choose = view.has_tree && choices.into_iter().any(|choice| choice.action.is_some());
+        let can_add = view.has_tree && view.attribute_bonus_action.is_some();
+        if let Some(frame) = self.level_frame {
+            ui.toggle(frame, "CanLevelStats", can_choose)?;
+            ui.toggle(frame, "SkillUpgradable", can_add)?;
+        }
+        if let Some(tab) = self.level_up_tab {
+            ui.bind_action(tab, view.toggle_action.filter(|_| can_choose))?;
         }
         if let Some(pips) = self.attribute_pips {
             ui.toggle(pips, "HideAttributePips", view.attribute_bonus_level == 0)?;

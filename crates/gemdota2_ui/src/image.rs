@@ -320,29 +320,38 @@ impl Ui {
 
     /// Update the `unit` target attribute on a `<DOTAScenePanel>` and mark it dirty for draw-list refresh.
     pub fn set_scene_unit(&mut self, id: PanelId, unit: Option<&str>) -> Result<(), Error> {
+        self.set_drawn_attribute(id, "unit", unit)
+    }
+
+    /// Have a `<DOTAHeroMovie>` play the film of a hero, or nothing. The key of the hero's name does.
+    pub fn set_film_hero(&mut self, id: PanelId, hero_key: Option<&str>) -> Result<(), Error> {
+        let hero = hero_key.map(crate::dialog::strip_noun_suffix);
+        self.set_drawn_attribute(id, "heroname", hero)
+    }
+
+    /// Sets an attribute that only what is drawn in the panel depends on.
+    pub(crate) fn set_drawn_attribute(
+        &mut self,
+        id: PanelId,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), Error> {
         let i = self.check(id)?;
-        let attrs = &mut self.rows[i].attributes;
-        if let Some(unit_name) = unit.filter(|s| !s.is_empty()) {
-            if let Some(existing) = attrs
-                .iter_mut()
-                .find(|a| a.name.eq_ignore_ascii_case("unit"))
-            {
-                if existing.value == unit_name {
-                    return Ok(());
-                }
-                existing.value = unit_name.to_owned();
-            } else {
-                attrs.push(heatel::panorama::Attribute {
-                    name: "unit".into(),
-                    value: unit_name.to_owned(),
-                });
+        let attributes = &mut self.rows[i].attributes;
+        let known = attributes
+            .iter()
+            .position(|attribute| attribute.name.eq_ignore_ascii_case(name));
+        match (known, value.filter(|value| !value.is_empty())) {
+            (None, None) => return Ok(()),
+            (Some(at), Some(value)) if attributes[at].value == value => return Ok(()),
+            (Some(at), Some(value)) => attributes[at].value = value.to_owned(),
+            (Some(at), None) => {
+                attributes.remove(at);
             }
-        } else {
-            let before = attrs.len();
-            attrs.retain(|a| !a.name.eq_ignore_ascii_case("unit"));
-            if attrs.len() == before {
-                return Ok(());
-            }
+            (None, Some(value)) => attributes.push(heatel::panorama::Attribute {
+                name: name.into(),
+                value: value.to_owned(),
+            }),
         }
         self.pending.push(id);
         Ok(())

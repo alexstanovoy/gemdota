@@ -4,7 +4,7 @@
 use super::AudioStage;
 use crate::{Client, ClientError};
 use dotaoss_proto::{
-    Audience, Body, EntityId, ItemSlot, PingKind, RejectReason, Speaker, Target, Team,
+    Audience, Body, EntityId, HeroId, ItemSlot, PingKind, RejectReason, Speaker, Target, Team,
 };
 use gemdota2_engine::api::{
     Action, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase, SoundStage,
@@ -23,6 +23,8 @@ pub(super) struct Heard {
     refused: Option<(u32, RejectReason)>,
     typing: bool,
     aiming: bool,
+    /// The hero whose page is open.
+    page: Option<HeroId>,
 }
 
 /// The part of an order a player hears at once, before the server has answered.
@@ -68,6 +70,13 @@ impl AudioStage {
             Cue::Press => self.press("click"),
             Cue::Release => self.press("release"),
             Cue::Style(name) => self.sound(|track| track.panel(name)),
+        }
+    }
+
+    fn follow_page(&mut self, page: Option<HeroId>) {
+        let previous = core::mem::replace(&mut self.heard.page, page);
+        if let Some(hero) = page.filter(|_| page != previous) {
+            self.sound(|track| track.introduce(hero));
         }
     }
 
@@ -260,6 +269,7 @@ impl Client {
         }
         audio.follow_input(busy);
         audio.follow_chat(&snap);
+        audio.follow_page(self.menu.shown_hero_page(snap.phase));
         let frame = snap.frame.as_ref();
         let hero = own_hero(&snap);
         if stage == SoundStage::Draft {

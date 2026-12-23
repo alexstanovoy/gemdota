@@ -181,6 +181,8 @@ pub struct ScenePanelPass {
     pub scene_key: ResidencyKey,
     pub view: View,
     pub clear_color: [f32; 4],
+    /// Whether the hard steps along the edges of its bodies are smoothed.
+    pub smooth_edges: bool,
     /// Cooked `PortraitBackgroundTexture` tinted by `PortraitBackgroundColor1..4`, drawn behind 3D geometry.
     pub background: Option<PortraitBackground>,
     /// Isolated offscreen 3D actors staged at origin for this panel (never drawn into the main world).
@@ -203,12 +205,25 @@ pub struct ParticleScenePass {
     pub particles: ParticleFrame,
 }
 
+/// One picture of a film, four sRGB bytes a pixel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilmPicture {
+    pub size: [u32; 2],
+    /// Which picture of which film it is.
+    pub key: ResidencyKey,
+    pub pixels: std::sync::Arc<[u8]>,
+}
+
 /// Bounded offscreen Panorama GPU pre-passes executed before final overlay compositing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OffscreenPasses {
     pub blur: Option<BlurPass>,
+    /// Size of the atlas the scene panels are packed in. None means `SCENE_PANEL_ATLAS_SIZE`.
+    pub scene_atlas_size: Option<[u32; 2]>,
     pub scene_panels: Vec<ScenePanelPass>,
     pub particle_scenes: Vec<ParticleScenePass>,
+    /// What is in each slot of `OverlayPageId::FILMS`. An empty one shows nothing.
+    pub films: [Option<FilmPicture>; crate::MAX_FILMS],
 }
 
 /// Complete retained Panorama overlay frame emitted by the UI stage.
@@ -900,6 +915,11 @@ impl CanonicalHasher {
             }
             None => self.u8(0),
         }
+        let [width, height] = offscreen
+            .scene_atlas_size
+            .unwrap_or(crate::SCENE_PANEL_ATLAS_SIZE);
+        self.u32(width);
+        self.u32(height);
         self.u64(offscreen.scene_panels.len() as u64);
         for panel in &offscreen.scene_panels {
             self.u32(panel.panel_id);
@@ -925,6 +945,7 @@ impl CanonicalHasher {
             self.residency_key(panel.scene_key);
             self.view(&panel.view)?;
             self.f32_slice("offscreen.scene_panel.clear_color", &panel.clear_color)?;
+            self.bool(panel.smooth_edges);
             match &panel.background {
                 Some(bg) => {
                     self.u8(1 + u8::from(bg.second.is_some()));
@@ -963,6 +984,15 @@ impl CanonicalHasher {
             self.view(&scene.view)?;
             self.f32_slice("offscreen.particle_scene.clear_color", &scene.clear_color)?;
             self.particle_frame(&scene.particles)?;
+        }
+        for film in &offscreen.films {
+            match film {
+                Some(picture) => {
+                    self.u8(1);
+                    self.residency_key(picture.key);
+                }
+                None => self.u8(0),
+            }
         }
         Ok(())
     }
@@ -1254,6 +1284,7 @@ mod tests {
             scene_key: ResidencyKey::from_bytes(b"scene.a"),
             view: frame.view,
             clear_color: [0.1, 0.2, 0.3, 1.0],
+            smooth_edges: true,
             background: None,
             actors: Vec::new(),
             world_link: None,
@@ -1268,6 +1299,7 @@ mod tests {
             scene_key: ResidencyKey::from_bytes(b"scene.b"),
             view: frame.view,
             clear_color: [0.2, 0.1, 0.4, 1.0],
+            smooth_edges: true,
             background: None,
             actors: Vec::new(),
             world_link: None,
@@ -1305,6 +1337,10 @@ mod tests {
         let mut clear_changed = frame.clone();
         clear_changed.overlay.offscreen.scene_panels[0].clear_color[0] = 0.5;
         assert_ne!(clear_changed.digest().unwrap(), d_multi);
+
+        let mut edges_changed = frame.clone();
+        edges_changed.overlay.offscreen.scene_panels[0].smooth_edges = false;
+        assert_ne!(edges_changed.digest().unwrap(), d_multi);
 
         let mut particle_rect_changed = frame.clone();
         particle_rect_changed.overlay.offscreen.particle_scenes[0].atlas_rect[2] = 200;

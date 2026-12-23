@@ -7,7 +7,7 @@ use crate::{audio::Turn, hydrate};
 use dotaoss_proto::{HeroId, MapId};
 use gemdota2_assets::{
     Asset, AssetKey, Assets, BootDescriptor, BucketId, Epoch as AssetEpoch, Link, MissingReason,
-    Pack, Request, Screen, TemplateId,
+    Pack, Request, Screen, SourcePanorama, TemplateId,
 };
 use gemdota2_engine::api::Phase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,7 @@ pub(crate) struct ShardPlanKey {
     pub menu_dashboard_mounted: bool,
     pub settings_open: bool,
     pub menu_idle_tier: u8,
+    pub films: Vec<Link<SourcePanorama>>,
 }
 
 /// Cached full bucket plan split into critical-path (`blocking`) and background (`prefetch`)
@@ -176,6 +177,10 @@ pub(crate) struct PlanInputs<'a> {
     pub settings_open: bool,
     pub menu_idle_tier: u8,
     pub showcase_hero: Option<HeroId>,
+    /// What a lost GPU held and the next one needs, whichever screen first asked for it.
+    pub readmitted: &'a BTreeSet<BucketId>,
+    /// Films that are on the screen but not loaded.
+    pub films: &'a [Link<SourcePanorama>],
 }
 
 /// Build the full residency-independent `blocking` + `prefetch` bucket plan using cooked
@@ -201,6 +206,7 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
         .or_else(|| pack.maps().first().map(|m| m.map_id));
 
     blocking_bids.extend_from_slice(pack.plan_buckets(Screen::Boot));
+    blocking_bids.extend(inputs.readmitted);
 
     if want_match_assets {
         blocking_bids.extend_from_slice(pack.plan_buckets(Screen::MatchCore));
@@ -328,6 +334,9 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
     if !(inputs.preparing_match && !in_match) {
         for link in crate::audio::sound_links(inputs.audio_needed_clips) {
             push_link(pack, epoch, link, &mut awaited);
+        }
+        for &film in inputs.films {
+            push_link(pack, epoch, film, &mut awaited);
         }
         prefetch_map.extend(&awaited);
         // The library names each bundle it wants. Rules alone must not bring all their lines.

@@ -222,6 +222,26 @@ pub struct Hydrated {
 }
 
 impl Hydrated {
+    /// Requests the textures that a screen has turned out to need, until they are there.
+    pub fn await_ui_textures(&mut self, pack: &Pack, assets: &Assets) {
+        let Some(shared) = self.panorama_shared.clone() else {
+            return;
+        };
+        let is_pending = |link: Link<Texture>| {
+            let key = pack.key(link);
+            key.is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+        };
+        let wanted = shared.take_pending_textures().into_iter();
+        let mut is_new = false;
+        for link in wanted.filter(|&link| is_pending(link)) {
+            is_new |= self.pending_ui_textures.insert(link);
+        }
+        self.pending_ui_textures.retain(|&link| is_pending(link));
+        if is_new {
+            self.bump_hud_links_rev();
+        }
+    }
+
     pub fn cache_for(&self, pack: &Pack) -> Option<&HydrationCache> {
         self.shared_cache
             .as_deref()
@@ -2545,7 +2565,10 @@ pub fn collect_stock_image_links(
     ui: Option<&mut Ui>,
     shared: Option<&PanoramaShared>,
 ) -> bool {
-    collect_image_links(pack, assets, stock_images(list), out, ui, shared) == Some(true)
+    // Asks for those that are not there. Whatever is there must not wait for them, or one missing
+    // backdrop would take the icons and the masks of its page with it.
+    count_pending_stock_images(pack, assets, list, shared);
+    link_ready_images(pack, assets, stock_images(list), out, ui, shared)
 }
 
 /// Link every one of `images` that the pack holds and tell `ui` its size. Returns whether that told
@@ -2562,9 +2585,19 @@ pub fn collect_image_links<'a>(
     for raw in images.clone() {
         pending += usize::from(stock_texture_is_pending(pack, assets, raw, shared));
     }
-    if pending > 0 {
-        return None;
-    }
+    (pending == 0).then(|| link_ready_images(pack, assets, images, out, ui, shared))
+}
+
+/// Link those of `images` that are loaded and tell `ui` their sizes. Returns whether that told
+/// anything new.
+fn link_ready_images<'a>(
+    pack: &Pack,
+    assets: &Assets,
+    images: impl Iterator<Item = &'a Arc<str>>,
+    out: &mut BTreeMap<String, Link<Texture>>,
+    ui: Option<&mut Ui>,
+    shared: Option<&PanoramaShared>,
+) -> bool {
     let before = out.len();
     let cache = (assets.census().pending == 0).then_some(shared).flatten();
     let mut dims: Vec<(&str, [u16; 2])> = Vec::new();
@@ -2590,7 +2623,7 @@ pub fn collect_image_links<'a>(
         }
     }
     let sizes_changed = ui.is_some_and(|u| u.register_image_sizes(dims));
-    Some(out.len() != before || sizes_changed)
+    out.len() != before || sizes_changed
 }
 
 /// Register HUD texture links and stock image links into the client-wide append-only

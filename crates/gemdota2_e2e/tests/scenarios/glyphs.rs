@@ -49,7 +49,7 @@ fn installed_glyphs_share_a_guttered_atlas_and_publish_tight_rows_before_quads()
         first.corners,
         Expected::contract(
             "physical bounds with arial.ttf bearing",
-            [[128, 382], [448, 382], [448, 1854], [128, 1854]],
+            [[128, 320], [384, 320], [384, 1792], [128, 1792]],
         ),
     );
     expect(
@@ -73,14 +73,14 @@ fn installed_glyphs_share_a_guttered_atlas_and_publish_tight_rows_before_quads()
         (layer, origin, size, bytes.len()),
         Expected::contract(
             "one texel gutter, tight R8 payload",
-            (3, [1, 1], [5, 23], 115),
+            (3, [1, 1], [4, 23], 92),
         ),
     );
     expect(
-        &bytes[..5],
+        &bytes[..4],
         Expected::contract(
-            "installed Arial capital I cap, 32 px",
-            &[4, 231, 231, 231, 4][..],
+            "installed Arial capital I cap, declared as 32 px and drawn at 31",
+            &[5, 48, 48, 40][..],
         ),
     );
     let quad = Quad::from(first);
@@ -95,7 +95,7 @@ fn installed_glyphs_share_a_guttered_atlas_and_publish_tight_rows_before_quads()
         quad.uv,
         Expected::contract(
             "normalized texel boundaries",
-            [1. / 16., 1. / 32., 6. / 16., 24. / 32.],
+            [1. / 16., 1. / 32., 5. / 16., 24. / 32.],
         ),
     );
     expect(

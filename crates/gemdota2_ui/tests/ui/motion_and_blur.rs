@@ -2,7 +2,7 @@ use gemdota2_ui::{
     DocumentId, LayoutUnit as U, Pointer, PointerEvent, Ratio, Ui, UiTime, Viewport,
     draw::{OffscreenSource, Source},
 };
-use heatel::panorama::{Layout, Panel, StyleInclude, parse_css};
+use heatel::panorama::{Attribute, Layout, Panel, StyleInclude, parse_css};
 
 fn panel(kind: &str, id: &str, classes: &[&str], children: Vec<Panel>) -> Panel {
     Panel {
@@ -314,10 +314,53 @@ fn per_panel_layer_blur_isolates_subtrees_and_skips_empty_panels() {
         })
         .collect();
     assert_eq!(layer_quads.len(), 2);
-    // Linear-light wash_tint encodes `170/255` through sRGB (`SRGB_FROM_LINEAR[170] == 213`).
-    assert_eq!(layer_quads[0].tint, [255, 213, 0, 128]);
+    // An opaque wash turns white into its own colour: the game paints white under `#616d7e` so.
+    assert_eq!(layer_quads[0].tint, [255, 170, 0, 128]);
     assert_eq!(layer_quads[1].tint, [255, 255, 255, 255]);
     // Padded bounds for l0 must strictly enclose the 100..160 child quad by >= ceil(3*sqrt(2)*4)=17px on X.
     assert!(l0.bounds_q6[0] <= (100 - 17) * 64);
     assert!(l0.bounds_q6[2] >= (160 + 17) * 64);
+}
+
+/// The game filters a panel with all that is in it as one: a card of the hero grid that is filtered
+/// out is dark and grey although its picture is a panel of its own.
+#[test]
+fn filters_of_a_panel_hold_for_all_that_is_in_it() {
+    let css = "
+        #Card { width: 100px; height: 100px; }
+        #Card.Filtered { brightness: 0.5; saturation: 0.25; wash-color: #00ff00ff; }
+        #Picture { width: 50px; height: 50px; saturation: 0.5; }
+        #Fill { width: 50px; height: 50px; background-color: #ffffff; }
+    ";
+    let mut picture = panel("Image", "Picture", &[], vec![]);
+    picture.attributes.push(Attribute {
+        name: "src".into(),
+        value: "s2r://panorama/images/a_png.vtex".into(),
+    });
+    let children = vec![picture, panel("Panel", "Fill", &[], vec![])];
+    let mut ui = mount(css, panel("Panel", "Card", &[], children));
+    let filters = |ui: &Ui| {
+        let list = ui.draw_list();
+        let quads = list.quads().iter();
+        let quads = quads.map(|quad| (quad.brightness, quad.saturation, quad.tint));
+        quads.collect::<Vec<_>>()
+    };
+    let [none, quarter, half] = [1 << 16, 1 << 14, 1 << 15].map(Ratio::from_raw);
+    let white = [255; 4];
+    assert_eq!(filters(&ui), [(none, half, white), (none, none, white)]);
+
+    let card = ui.root();
+    let filtered = ui.class("Filtered").unwrap();
+    ui.set_class(card, &filtered, true).unwrap();
+    ui.flush();
+    let eighth = quarter.raw() / 2;
+    let green = [0, 255, 0, 255];
+    // Half of the light of white is 188 of 255. A plain colour has its filters done already.
+    assert_eq!(
+        filters(&ui),
+        [
+            (half, Ratio::from_raw(eighth), green),
+            (none, none, [0, 188, 0, 255]),
+        ]
+    );
 }

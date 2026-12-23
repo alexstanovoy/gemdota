@@ -42,6 +42,10 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
         "core UIShowTitleImageTextTooltip body",
     ),
     (
+        "panorama/layout/tooltips/tooltip_hero_card.vxml_c",
+        "tooltip that C++ shows over a card of DOTAHeroGridNew",
+    ),
+    (
         "panorama/layout/popups/popup_manager.vxml_c",
         "core PopupManager",
     ),
@@ -393,9 +397,11 @@ const _: () = {
     }
 };
 
-/// Stylesheets stripped from `DOTAHeroPageNewV2` (40x 4K static backdrop textures = 320 MiB raw;
-/// the showcase composites directly over the live 3D `dashboard_background_default` scene).
-const PRUNED_HERO_PAGE_STYLES: &[&str] = &["panorama/styles/hero_loadout_background_images.vcss_c"];
+/// The backdrop of each hero page. Its photographs are 4K and would take 320 MiB, but the sheet
+/// blurs them beyond a quarter of a 1080p screen. The drawings are shown as they are.
+const HERO_BACKDROP_STYLE: &str = "panorama/styles/hero_loadout_background_images.vcss_c";
+const BLURRED_BACKDROP_SIZE: [u32; 2] = [480, 270];
+const SHARP_BACKDROP_SIZE: [u32; 2] = [1920, 1080];
 
 fn is_extras_subtree(path: &str) -> bool {
     path.contains("/events/")
@@ -493,6 +499,8 @@ pub struct PanoramaClosure {
     pub layout_roots: BTreeMap<String, u8>,
     /// Per-image root reachability mask (`ROOT_DASHBOARD | ROOT_SETTINGS | ROOT_HUD | ROOT_CORE`).
     pub image_roots: BTreeMap<String, u8>,
+    /// What is only behind the page of one hero or of a few, to be loaded when that is opened.
+    pub hero_backdrops: BTreeSet<String>,
     pub observed_tags: BTreeSet<String>,
     pub font_defines: BTreeMap<String, String>,
 }
@@ -667,6 +675,7 @@ impl PanoramaClosure {
         }
         let mut image_origins: BTreeMap<String, (u8, String)> = BTreeMap::new();
         let mut svg_sizes: BTreeMap<String, [u32; 2]> = BTreeMap::new();
+        let mut hero_backdrops = BTreeSet::new();
         let mut observed_tags = BTreeSet::new();
 
         while let Some((path, mask, origin)) = layout_queue.pop() {
@@ -693,9 +702,6 @@ impl PanoramaClosure {
             }
             for include in &entry.layout.styles {
                 let st_path = normalize_stylesheet_path(&include.path);
-                if PRUNED_HERO_PAGE_STYLES.contains(&st_path.as_str()) {
-                    continue;
-                }
                 let style_delta = if is_extras_subtree(&st_path) || is_extras_subtree(&path) {
                     ROOT_EXTRAS
                 } else {
@@ -855,6 +861,16 @@ impl PanoramaClosure {
                         .entry(norm.clone())
                         .and_modify(|(m, _)| *m |= css_img_delta)
                         .or_insert_with(|| (css_img_delta, st_path.clone()));
+                    if st_path == HERO_BACKDROP_STYLE {
+                        let photograph = norm.ends_with("_jpg.vtex_c");
+                        let size = if photograph {
+                            BLURRED_BACKDROP_SIZE
+                        } else {
+                            SHARP_BACKDROP_SIZE
+                        };
+                        record_svg_size(&mut svg_sizes, &norm, size);
+                        hero_backdrops.insert(norm.clone());
+                    }
                     if prev == 0 && norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0
                     {
                         record_svg_size(
@@ -916,6 +932,7 @@ impl PanoramaClosure {
             images,
             layout_roots,
             image_roots,
+            hero_backdrops,
             observed_tags,
             font_defines,
         })

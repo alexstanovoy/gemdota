@@ -5,10 +5,11 @@ use crate::{
 };
 use gemdota2_assets::{Link, Texture};
 use gemdota2_draw::{
-    BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, BlurPass, BlurRegion, MAX_BLUR_CLIPS,
-    MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_OVERLAY_DRAWS, MAX_PARTICLE_SCENES,
-    MAX_SCENE_PANELS, OverlayFrame, OverlayPageId, ResidencyKey, SCENE_PANEL_ATLAS_SIZE,
-    SCENE_PANEL_GUTTER, blur_atlas_cell,
+    BLUR_ATLAS_SIZE, BlurPass, BlurRegion, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS,
+    MAX_BLUR_REGIONS, MAX_FILMS, MAX_OVERLAY_DRAWS, MAX_PARTICLE_SCENES, MAX_SCENE_PANELS,
+    OverlayFrame, OverlayPageId, ResidencyKey, SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER,
+    SCENE_PANEL_MAX_ATLAS_SIDE, SCENE_PANEL_MAX_CELL_SIDE, SCENE_PANEL_MAX_SIDE, blur_atlas,
+    blur_atlas_cell,
     overlay::{Publication, convert_clip, convert_gradient, convert_quad},
     scene_panel_atlas_cell,
 };
@@ -88,8 +89,11 @@ pub struct DetectedParticleScene {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DetectedOffscreen {
     pub blur: Option<BlurPass>,
+    pub scene_atlas_size: Option<[u32; 2]>,
     pub scene_panels: Vec<DetectedScenePanel>,
     pub particle_scenes: Vec<DetectedParticleScene>,
+    /// The hero whose film is in each slot of `OverlayPageId::FILMS`.
+    pub films: Vec<Arc<str>>,
 }
 
 /// Retained Panorama document -> `gemdota2_draw::overlay::Publication` converter
@@ -115,6 +119,7 @@ pub struct UiSurface {
     prev_blur_uvs: Vec<Option<[u32; 4]>>,
     prev_scene_uvs: Vec<(PanelId, [u32; 4])>,
     prev_particle_uvs: Vec<(PanelId, [u32; 4])>,
+    prev_films: Vec<Arc<str>>,
     atlas_fresh_baseline: bool,
     last_refresh_was_fresh_baseline: bool,
 }
@@ -155,6 +160,7 @@ impl UiSurface {
             prev_blur_uvs: Vec::new(),
             prev_scene_uvs: Vec::new(),
             prev_particle_uvs: Vec::new(),
+            prev_films: Vec::new(),
             atlas_fresh_baseline: true,
             last_refresh_was_fresh_baseline: false,
         })
@@ -259,9 +265,10 @@ impl UiSurface {
         &mut self,
         available: OffscreenAvailability,
         always_full: bool,
-        packed_blur: &[Option<PackedBlur>],
+        (blur_atlas, packed_blur): (&[u32; 2], &[Option<PackedBlur>]),
         scene_regions: &BTreeMap<PanelId, PaintRegion>,
         particle_regions: &BTreeMap<PanelId, PaintRegion>,
+        films: &[Arc<str>],
     ) -> Result<Option<BlurPass>, PanoramaError> {
         let scene_active = !scene_regions.is_empty();
         let particle_active = !particle_regions.is_empty();
@@ -289,6 +296,14 @@ impl UiSurface {
                 Source::Offscreen(OffscreenSource::ParticleScene { panel, .. }) => {
                     particle_regions.get(panel).copied()
                 }
+                Source::Offscreen(OffscreenSource::Film { hero }) => {
+                    let slot = films.iter().position(|film| film == hero)?;
+                    Some(PaintRegion::full(
+                        OverlayPageId::FILMS[slot].get(),
+                        0,
+                        false,
+                    ))
+                }
                 _ => None,
             }
         };
@@ -298,7 +313,12 @@ impl UiSurface {
             .begin_refresh(&mut self.raw, &self.list, resolve_base)?;
 
         let (blur, resolved_blur) = if available.blur {
-            build_blur_pass(self.raw.blur_layers(), packed_blur, self.raw.side())
+            build_blur_pass(
+                self.raw.blur_layers(),
+                *blur_atlas,
+                packed_blur,
+                self.raw.side(),
+            )
         } else {
             (None, Vec::new())
         };
@@ -319,12 +339,14 @@ impl UiSurface {
             || active != self.prev_offscreen_active
             || blur_uvs != self.prev_blur_uvs
             || scene_uvs != self.prev_scene_uvs
-            || particle_uvs != self.prev_particle_uvs;
+            || particle_uvs != self.prev_particle_uvs
+            || films != self.prev_films;
         if force_full {
             self.prev_offscreen_active = active;
             self.prev_blur_uvs = blur_uvs;
             self.prev_scene_uvs = scene_uvs;
             self.prev_particle_uvs = particle_uvs;
+            self.prev_films = films.to_vec();
         }
 
         // Phase 2: resolve main quads, mapping LayerBlur ONLY for layers actually scheduled in BlurPass.
@@ -352,26 +374,29 @@ impl UiSurface {
     ) -> Result<DetectedOffscreen, PanoramaError> {
         let viewport = draw_list_viewport_size(&self.list);
         self.sync_glyph_atlas_tier(viewport, false)?;
-        let packed_blur = if available.blur {
+        let (blur_atlas, packed_blur) = if available.blur {
             pack_blur_layers(self.list.blur_layers())
         } else {
-            Vec::new()
+            (BLUR_ATLAS_SIZE, Vec::new())
         };
         let PackedOffscreenScenes {
+            scene_atlas_size,
             scene_panels,
             scene_regions,
             particle_scenes,
             particle_regions,
         } = pack_scene_and_particle_panels(&self.list, available);
+        let films = shown_films(&self.list);
 
         let mut retried = false;
         let blur = loop {
             match self.compile_refresh_pass(
                 available,
                 always_full || retried,
-                &packed_blur,
+                (&blur_atlas, &packed_blur),
                 &scene_regions,
                 &particle_regions,
+                &films,
             ) {
                 Ok(blur) => break blur,
                 Err(PanoramaError::GlyphAtlasFull) if self.try_grow_glyph_atlas()? => {
@@ -395,8 +420,10 @@ impl UiSurface {
         }
         Ok(DetectedOffscreen {
             blur,
+            scene_atlas_size,
             scene_panels,
             particle_scenes,
+            films,
         })
     }
 
@@ -763,57 +790,54 @@ struct PackedBlur {
     region: PaintRegion,
 }
 
-fn pack_blur_layers(layers: &[gemdota2_ui::draw::BlurLayer]) -> Vec<Option<PackedBlur>> {
-    let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
-    let mut cursor_x = 0u32;
-    let mut cursor_y = 0u32;
-    let mut row_h = 0u32;
-    let mut out = Vec::with_capacity(layers.len().min(MAX_BLUR_REGIONS));
-    let uv_q16 = |px: u32, dim: u32| -> u32 {
-        ((u64::from(px) * 65536 + u64::from(dim) / 2) / u64::from(dim.max(1))).min(65536) as u32
-    };
-    for layer in layers.iter().take(MAX_BLUR_REGIONS) {
-        let ([cell_w, cell_h], [w_px, h_px]) = blur_atlas_cell(layer.bounds_q6);
-        let max_dim = w_px.max(h_px);
-        let scale = if max_dim > BLUR_MAX_CELL_SIDE {
-            BLUR_MAX_CELL_SIDE as f32 / max_dim as f32
-        } else {
-            1.0
-        };
-        if cursor_x + cell_w > atlas_w {
-            cursor_x = 0;
-            cursor_y = cursor_y.saturating_add(row_h).saturating_add(BLUR_GUTTER);
-            row_h = 0;
-        }
-        if cursor_y + cell_h > atlas_h {
-            out.push(None);
-            continue;
-        }
-        let ax = cursor_x;
-        let ay = cursor_y;
-        cursor_x = cursor_x.saturating_add(cell_w).saturating_add(BLUR_GUTTER);
-        row_h = row_h.max(cell_h);
-        out.push(Some(PackedBlur {
-            atlas_rect: [ax, ay, cell_w, cell_h],
-            scale,
-            region: PaintRegion {
-                page: OverlayPageId::BLUR.get(),
-                layer: 0,
-                ycocg: false,
-                uv_q16: [
-                    uv_q16(ax, atlas_w),
-                    uv_q16(ay, atlas_h),
-                    uv_q16(ax + cell_w, atlas_w),
-                    uv_q16(ay + cell_h, atlas_h),
-                ],
-            },
-        }));
-    }
-    out
+/// The atlas of the blurred layers, and where each of them is in it.
+fn pack_blur_layers(
+    layers: &[gemdota2_ui::draw::BlurLayer],
+) -> ([u32; 2], Vec<Option<PackedBlur>>) {
+    let layers = &layers[..layers.len().min(MAX_BLUR_REGIONS)];
+    let cells: Vec<_> = layers
+        .iter()
+        .map(|layer| blur_atlas_cell(layer.bounds_q6, layer.sigma_q6))
+        .collect();
+    let sizes: Vec<_> = cells.iter().map(|cell| cell.size).collect();
+    let (atlas, starts) = blur_atlas(&sizes);
+    let packed = layers
+        .iter()
+        .zip(&cells)
+        .zip(starts)
+        .map(|((layer, cell), start)| {
+            let [x, y] = start?;
+            let [left, top, right, bottom] = layer.bounds_q6.map(i64::from);
+            // Up to where the layer is drawn, which may be within the last texel.
+            let uv = |start: u32, length_q6: i64, side: u32| {
+                let parts = 64_i64 << cell.halvings;
+                let end = i64::from(start) * parts + length_q6;
+                let whole = i64::from(side) * parts;
+                ((end * 65536 + whole / 2) / whole).clamp(0, 65536) as u32
+            };
+            Some(PackedBlur {
+                atlas_rect: [x, y, cell.size[0], cell.size[1]],
+                scale: 1.0 / (1_u32 << cell.halvings) as f32,
+                region: PaintRegion {
+                    page: OverlayPageId::BLUR.get(),
+                    layer: 0,
+                    ycocg: false,
+                    uv_q16: [
+                        uv(x, 0, atlas[0]),
+                        uv(y, 0, atlas[1]),
+                        uv(x, right - left, atlas[0]),
+                        uv(y, bottom - top, atlas[1]),
+                    ],
+                },
+            })
+        });
+    let packed = packed.collect();
+    (atlas, packed)
 }
 
 fn build_blur_pass(
     layers: &[gemdota2_ui::draw::OverlayBlurLayer],
+    atlas_size: [u32; 2],
     packed: &[Option<PackedBlur>],
     glyph_side: u32,
 ) -> (Option<BlurPass>, Vec<Option<PaintRegion>>) {
@@ -906,7 +930,7 @@ fn build_blur_pass(
     }
     let pass = (!regions.is_empty()).then_some(BlurPass {
         target_page: OverlayPageId::BLUR,
-        atlas_size: BLUR_ATLAS_SIZE,
+        atlas_size,
         quads,
         clips,
         gradients,
@@ -916,17 +940,65 @@ fn build_blur_pass(
 }
 
 struct PackedOffscreenScenes {
+    scene_atlas_size: Option<[u32; 2]>,
     scene_panels: Vec<DetectedScenePanel>,
     scene_regions: BTreeMap<PanelId, PaintRegion>,
     particle_scenes: Vec<DetectedParticleScene>,
     particle_regions: BTreeMap<PanelId, PaintRegion>,
 }
 
+/// The scene panels of a frame in their atlas, each at the size it has on the screen. The atlas is as
+/// large as usual if they fit that.
+fn place_scene_panels(list: &DrawList) -> (ShelfPacker, BTreeMap<PanelId, [u32; 4]>) {
+    let mut cells: Vec<(PanelId, [u32; 2])> = Vec::new();
+    let layers = list.blur_layers().iter().flat_map(|layer| &layer.quads);
+    for quad in list.quads().iter().chain(layers) {
+        if let Source::Offscreen(OffscreenSource::ScenePanel { panel, .. }) = &quad.source
+            && cells.len() < MAX_SCENE_PANELS
+            && cells.iter().all(|(known, _)| known != panel)
+        {
+            let size = quad_size_q6(quad.corners);
+            cells.push((*panel, scene_panel_atlas_cell(size, SCENE_PANEL_MAX_SIDE)));
+        }
+    }
+    let place = |size| {
+        let mut packer = ShelfPacker::new(size, SCENE_PANEL_GUTTER);
+        let places = cells.iter();
+        let places = places.filter_map(|&(panel, cell)| Some((panel, packer.alloc(cell)?)));
+        let places: BTreeMap<_, _> = places.collect();
+        (packer, places)
+    };
+    let usual = place(SCENE_PANEL_ATLAS_SIZE);
+    if usual.1.len() == cells.len() {
+        return usual;
+    }
+    let widest = cells.iter().map(|(_, cell)| cell[0]).max();
+    let width = widest.unwrap_or(0).max(SCENE_PANEL_ATLAS_SIZE[0]);
+    let (mut packer, places) = place([width, SCENE_PANEL_MAX_ATLAS_SIDE]);
+    packer.atlas[1] = packer.cursor_y + packer.row_h;
+    (packer, places)
+}
+
+/// The heroes whose films are on the screen, as many as there are slots for.
+fn shown_films(list: &DrawList) -> Vec<Arc<str>> {
+    let mut films: Vec<Arc<str>> = Vec::new();
+    let layers = list.blur_layers().iter().flat_map(|layer| &layer.quads);
+    for quad in list.quads().iter().chain(layers) {
+        if let Source::Offscreen(OffscreenSource::Film { hero }) = &quad.source
+            && films.len() < MAX_FILMS
+            && !films.contains(hero)
+        {
+            films.push(Arc::clone(hero));
+        }
+    }
+    films
+}
+
 fn pack_scene_and_particle_panels(
     list: &DrawList,
     available: OffscreenAvailability,
 ) -> PackedOffscreenScenes {
-    let mut scene_packer = ShelfPacker::new(SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER);
+    let (scene_packer, scene_places) = place_scene_panels(list);
     let mut particle_packer = ShelfPacker::new(SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER);
     let mut scene_panels = Vec::new();
     let mut scene_regions = BTreeMap::new();
@@ -943,11 +1015,10 @@ fn pack_scene_and_particle_panels(
                 if available.scene_panel =>
             {
                 let id = *panel;
-                if scene_regions.contains_key(&id) || scene_panels.len() >= MAX_SCENE_PANELS {
+                if scene_regions.contains_key(&id) {
                     continue;
                 }
-                let cell = scene_panel_atlas_cell(quad_size_q6(q.corners));
-                if let Some(rect) = scene_packer.alloc(cell) {
+                if let Some(&rect) = scene_places.get(&id) {
                     let region = scene_packer.paint_region(OverlayPageId::SCENE_PORTRAIT, rect);
                     scene_regions.insert(id, region);
                     scene_panels.push(DetectedScenePanel {
@@ -971,7 +1042,8 @@ fn pack_scene_and_particle_panels(
                 {
                     continue;
                 }
-                let cell = scene_panel_atlas_cell(quad_size_q6(q.corners));
+                let size = quad_size_q6(q.corners);
+                let cell = scene_panel_atlas_cell(size, SCENE_PANEL_MAX_CELL_SIDE);
                 if let Some(rect) = particle_packer.alloc(cell) {
                     let region = particle_packer.paint_region(OverlayPageId::SCENE_PARTICLE, rect);
                     particle_regions.insert(id, region);
@@ -989,7 +1061,9 @@ fn pack_scene_and_particle_panels(
         }
     }
 
+    let atlas = scene_packer.atlas;
     PackedOffscreenScenes {
+        scene_atlas_size: (atlas != SCENE_PANEL_ATLAS_SIZE).then_some(atlas),
         scene_panels,
         scene_regions,
         particle_scenes,
@@ -1056,7 +1130,12 @@ fn hash_scene_panel_attrs(h: &mut blake3::Hasher, attrs: &ScenePanelAttrs) {
         Some(false) => 1_u8,
         Some(true) => 2_u8,
     };
-    h.update(&[sq, u8::from(attrs.particle_only)]);
+    h.update(&[sq, u8::from(attrs.particle_only), u8::from(attrs.full_body)]);
+    h.update(&(attrs.started.len() as u64).to_le_bytes());
+    for entity in &attrs.started {
+        h.update(&(entity.len() as u64).to_le_bytes());
+        h.update(entity.as_bytes());
+    }
 }
 
 fn hash_gradient(hasher: &mut blake3::Hasher, grad: &OverlayGradient) {
@@ -1180,6 +1259,11 @@ pub fn hash_draw_list(
                     h.update(&[0]);
                 }
                 hash_scene_panel_attrs(&mut h, attrs);
+            }
+            Source::Offscreen(OffscreenSource::Film { hero }) => {
+                h.update(&[10]);
+                h.update(&(hero.len() as u64).to_le_bytes());
+                h.update(hero.as_bytes());
             }
         };
         for pt in q.corners {

@@ -63,12 +63,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
             }
         }
     }
-    let lin = select(
-        pow((out.rgb + 0.055) / 1.055, vec3f(2.4)),
-        out.rgb / 12.92,
-        out.rgb <= vec3f(0.04045),
-    );
-    return vec4f(lin, out.a);
+    return out;
 }
 
 @vertex fn overlay_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) index: u32) -> Paint {
@@ -235,13 +230,19 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
     }
     let premul_src = ((q.flags.z >> 18u) & 1u) != 0u;
     var alpha_scale = q.tint.a * coverage;
-    var color = select(base_color * q.tint, vec4f(q.tint.rgb, base_color.a * q.tint.a), silhouette);
+    // A picture is filtered as it is and washed after that. A plain colour is that of its tint.
+    let is_picture = mode != 1u && !silhouette;
+    let paint = select(q.tint.rgb, vec3f(1.0), is_picture);
+    let wash = select(vec3f(1.0), q.tint.rgb, is_picture);
+    let ink = select(base_color.rgb, vec3f(1.0), silhouette);
+    var color = vec4f(ink * paint, base_color.a * q.tint.a);
     color.a *= coverage;
 
     if has_mask {
         let mask_ycocg = ((q.flags.z >> 17u) & 1u) != 0u;
         let m = decode_color(mask_texel, mask_ycocg);
-        let mask_val = m.a * max(m.r, max(m.g, m.b));
+        // A mask covers by the number it holds, not by the light that number would stand for.
+        let mask_val = m.a * display(vec3f(max(m.r, max(m.g, m.b))), 1u).x;
         let mask_factor = mix(1.0, mask_val, q.shadow_mask.y);
         color.a *= mask_factor;
         alpha_scale *= mask_factor;
@@ -262,9 +263,10 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
 
     var rgb = color.rgb;
     if any(q.filters.xyz != vec3f(1.0)) {
-        let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+        // Saturation is that of HSV: the brightest channel stays, and grey is as bright as it.
+        let grey = max(rgb.r, max(rgb.g, rgb.b));
         let mid = select(0.5, 0.5 * base_color.a, premul_src);
-        rgb = (mix(vec3f(luma), rgb, q.filters.y) - mid) * q.filters.z + mid;
+        rgb = (mix(vec3f(grey), rgb, q.filters.y) - mid) * q.filters.z + mid;
         rgb = saturate(rgb * q.filters.x);
     }
     if q.filters.w != 0.0 {
@@ -273,6 +275,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         let k = vec3f(0.57735027);
         rgb = saturate(rgb * c + cross(k, rgb) * s + k * dot(k, rgb) * (1.0 - c));
     }
+    rgb *= wash;
     if premul_src {
         let premul_rgb = rgb * alpha_scale;
         let a = color.a;

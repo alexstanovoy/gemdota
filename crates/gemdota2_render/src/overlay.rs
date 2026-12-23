@@ -3,6 +3,7 @@ use crate::{
     OverlayShadow, PageFormat, Quad, ResidencyKey,
     device::{Limits, RenderDevice},
     gpu::*,
+    material::linear,
     texture,
 };
 use std::f32::consts::TAU;
@@ -1302,7 +1303,11 @@ fn encode_clip(c: &ClipRegion) -> GpuClip {
 }
 
 fn encode_gradient(g: &Gradient) -> GpuGradient {
-    let stops = std::array::from_fn(|k| g.stops[k].srgb);
+    // The game mixes the stops of a gradient as light.
+    let stops = g.stops.map(|stop| {
+        let [r, g, b, a] = stop.srgb;
+        [linear(r), linear(g), linear(b), a]
+    });
     let offsets = [
         [
             g.stops[0].offset,

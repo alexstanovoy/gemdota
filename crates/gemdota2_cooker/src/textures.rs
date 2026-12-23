@@ -32,7 +32,14 @@ pub fn texture_with_svg_size(
     }
     if let Ok(embedded) = embedded_image(source) {
         if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded {
-            return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
+            return embedded_jpeg(
+                jpeg,
+                TextureMeta::read(source)?,
+                tier,
+                class,
+                role,
+                svg_size,
+            );
         }
     } else if let Ok(file) = heatel::Resource::parse(source)
         && let Ok(vector) = heatel::panorama::source_from_resource(
@@ -58,6 +65,10 @@ pub fn texture_with_svg_size(
     } else {
         skip.min(meta.mip_count - 1)
     };
+    let smaller = svg_size.map_or(0, |target| {
+        halvings([meta.width, meta.height].map(u32::from), target)
+    });
+    let first = first.max(smaller.min(meta.mip_count - 1));
     let extent = [meta.width, meta.height].map(|v| (v >> first).max(1));
     let display = meta
         .display_rect
@@ -424,10 +435,11 @@ fn target(tier: Tier, class: Class, original: Option<Format>) -> Format {
 
 fn embedded_jpeg(
     jpeg: &[u8],
-    meta: TextureMeta,
+    mut meta: TextureMeta,
     tier: Tier,
     class: Class,
     role: Role,
+    target_size: Option<[u32; 2]>,
 ) -> Result<Texture> {
     use zune_jpeg::{
         JpegDecoder,
@@ -438,12 +450,43 @@ fn embedded_jpeg(
         .set_max_height(8192)
         .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
-    let rgba = decoder
+    let mut rgba = decoder
         .decode()
         .map_err(|_| Error::Invalid("JPEG pixels"))?;
     let info = decoder.info().ok_or(Error::Invalid("JPEG dimensions"))?;
-    let extent = [u32::from(info.width), u32::from(info.height)];
+    let mut extent = [u32::from(info.width), u32::from(info.height)];
+    let display = meta.display_rect.unwrap_or(extent);
+    let times = target_size.map_or(0, |target| halvings(extent, target));
+    for _ in 0..times {
+        (rgba, extent) = halved(&rgba, extent);
+    }
+    meta.display_rect = Some(display.map(|side| (side >> times).max(1)));
     single_image(rgba, extent, Some(&meta), tier, class, role)
+}
+
+/// How often a picture can be halved and still be as large as `target`.
+fn halvings(extent: [u32; 2], target: [u32; 2]) -> u8 {
+    (0..15)
+        .take_while(|&times| (0..2).all(|a| extent[a] >> (times + 1) >= target[a].max(1)))
+        .count() as u8
+}
+
+/// Each pixel is the mean of four. An odd last row or column is left out.
+fn halved(rgba: &[u8], [width, height]: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
+    let half = [width / 2, height / 2];
+    let stride = width as usize * 4;
+    let mut out = Vec::with_capacity(half[0] as usize * half[1] as usize * 4);
+    for y in 0..half[1] as usize {
+        for x in 0..half[0] as usize {
+            let at = 2 * y * stride + 8 * x;
+            out.extend((at..at + 4).map(|i| {
+                let four = [i, i + 4, i + stride, i + stride + 4];
+                let sum: u32 = four.iter().map(|&i| u32::from(rgba[i])).sum();
+                ((sum + 2) / 4) as u8
+            }));
+        }
+    }
+    (out, half)
 }
 
 fn svg(

@@ -12,6 +12,7 @@ pub mod combat_floaters;
 pub mod effects;
 mod expression;
 mod face;
+mod films;
 pub mod fog;
 pub mod hud;
 pub mod hydrate;
@@ -65,8 +66,9 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
 use gemdota2_particles::{
-    ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Playing, Quat as FxQuat,
-    Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition, gpu::State as FxGpuState,
+    Action as FxAction, ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Playing,
+    Quat as FxQuat, Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition,
+    gpu::State as FxGpuState,
 };
 use gemdota2_ui::{Pointer, Viewport};
 use glam::Mat4;
@@ -207,6 +209,83 @@ pub struct PortraitAnim {
     pub program_revision: u64,
     pub animator: Animator<'static>,
     pub wearables: Vec<PortraitWearableMerge>,
+    /// What follows the entrance that is still played, and when.
+    next: Option<(SequenceId, GameTime)>,
+}
+
+impl PortraitAnim {
+    fn new(
+        graph: &Arc<SequenceGraph>,
+        request: &PortraitRigRequest<'_>,
+        sequence: SequenceId,
+        entrance: Option<SequenceId>,
+        revision: u64,
+    ) -> Option<Self> {
+        let mut portrait = Self {
+            instance_key: request.instance_key,
+            model: request.appearance.base.model,
+            sequence,
+            program_revision: revision,
+            animator: Animator::new_shared(Arc::clone(graph)),
+            wearables: Vec::new(),
+            next: None,
+        };
+        let at = request.anim_time;
+        portrait.play(request.panel_id, entrance.unwrap_or(sequence), at)?;
+        if entrance.is_some() {
+            let length = portrait.animator.current(AnimSlot::Base)?.duration;
+            let end = GameTime(at.0.saturating_add(i64::from(length.0)));
+            portrait.next = Some((sequence, end));
+        }
+        Some(portrait)
+    }
+
+    /// What the body does now: its entrance, or the pose of the panel.
+    #[must_use]
+    pub fn playing(&self) -> Option<SequenceId> {
+        let segment = self.animator.current(AnimSlot::Base)?;
+        Some(segment.sequence)
+    }
+
+    fn play(&mut self, panel: u32, sequence: SequenceId, at: GameTime) -> Option<()> {
+        let key = AnimDrawKey {
+            match_id: AnimMatchId(0),
+            perspective: AnimPerspective(0),
+            instance: AnimInstanceId(u64::from(panel)),
+            occurrence: AnimOccurrenceId(1),
+            role: 0,
+            path: 0,
+            ordinal: 0,
+        };
+        let intent = AnimIntent {
+            selection: Selection::Named(sequence),
+            phase: AnimPhase::Rest,
+            key,
+            timing: AnimTiming {
+                at,
+                age: Age::ZERO,
+                rate: AnimRate::NORMAL,
+            },
+        };
+        self.animator.start(AnimSlot::Base, intent).ok().map(drop)
+    }
+
+    /// Goes over from the entrance to the pose of the panel once it is through.
+    fn advance(&mut self, panel: u32, now: GameTime) {
+        let Some((sequence, at)) = self.next.filter(|(_, at)| *at <= now) else {
+            return;
+        };
+        // Nothing hears the marks of a portrait, but they must be passed in order.
+        while let Some(due) = self.animator.next_marker().filter(|due| due.at < at) {
+            if self.animator.fire(due).is_none() {
+                break;
+            }
+        }
+        self.next = None;
+        if self.play(panel, sequence, at).is_some() {
+            self.program_revision = self.program_revision.wrapping_add(1);
+        }
+    }
 }
 
 /// Resolve a hero key, short slug, or numeric ID against `dotaoss_core::HEROES`
@@ -265,6 +344,7 @@ pub struct Client {
     hydration_cache: Option<Arc<hydrate::HydrationCache>>,
     hydrated: hydrate::Hydrated,
     overlay_pages: overlay_pages::OverlayPageRegistry,
+    films: films::Films,
     requested_templates: BTreeSet<String>,
     requested_heroes: BTreeSet<dotaoss_proto::HeroId>,
     requested_abilities: BTreeSet<dotaoss_proto::AbilityId>,
@@ -276,7 +356,7 @@ pub struct Client {
     portrait_animators: BTreeMap<u32, PortraitAnim>,
     faces: face::Faces,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
-    ui_particle_sims: BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
+    ui_particle_sims: BTreeMap<UiEmitterKey, UiEmitter>,
     viewport: [u32; 2],
     cursor: [u32; 2],
     pointer_in_world: bool,
@@ -307,6 +387,7 @@ pub struct Client {
     menu_idle_frames: u32,
     cpu_residency_budget: u64,
     pending_evictions: Vec<gemdota2_assets::BucketId>,
+    readmitted: BTreeSet<gemdota2_assets::BucketId>,
     pending_cache_drops: Vec<gemdota2_assets::BucketId>,
     last_glyph_check_rev: u64,
     initial_camera_framed: bool,
@@ -351,6 +432,7 @@ impl Client {
             hydration_cache: None,
             hydrated: hydrate::Hydrated::default(),
             overlay_pages: overlay_pages::OverlayPageRegistry::new(),
+            films: films::Films::default(),
             requested_templates: BTreeSet::new(),
             requested_heroes: BTreeSet::new(),
             requested_abilities: BTreeSet::new(),
@@ -392,6 +474,7 @@ impl Client {
             menu_idle_frames: 0,
             cpu_residency_budget: 256 << 20,
             pending_evictions: Vec::new(),
+            readmitted: BTreeSet::new(),
             pending_cache_drops: Vec::new(),
             last_glyph_check_rev: 0,
             initial_camera_framed: false,
@@ -909,6 +992,27 @@ impl Client {
         self.evict_buckets(at, to_evict)
     }
 
+    /// Load again all that only the lost GPU held. The screen is not ready until it is back, for
+    /// it shows pictures that earlier screens had asked for.
+    pub fn readmit_released_buckets(&mut self, at: Instant) {
+        let evicted = self.evict_blob_released_buckets(at, true);
+        self.readmitted.extend(evicted);
+        self.invalidate_shard_plan_cache();
+    }
+
+    /// Whether the screen can be drawn on the GPU that took the place of a lost one.
+    pub fn readmission_done(&mut self) -> bool {
+        if self.readmitted.is_empty() {
+            return true;
+        }
+        if !self.is_screen_ready() {
+            return false;
+        }
+        self.readmitted.clear();
+        self.invalidate_shard_plan_cache();
+        true
+    }
+
     #[must_use]
     pub fn is_live_match_gpu_ready(&self) -> bool {
         self.live_match_gpu_ready
@@ -1017,6 +1121,7 @@ impl Client {
             } else {
                 0
             },
+            films: self.films.awaited().to_vec(),
         })
     }
 
@@ -1065,6 +1170,14 @@ impl Client {
         mix(&mut h, key.hud_links_rev);
         mix(&mut h, key.audio_needed_hash);
         mix(&mut h, key.audio_library_rev);
+        for film in &key.films {
+            let [low, high] = [0, 8].map(|at| {
+                let mut half = [0; 8];
+                half.copy_from_slice(&film.digest()[at..at + 8]);
+                u64::from_le_bytes(half)
+            });
+            mix(&mut h, low ^ high);
+        }
         mix(
             &mut h,
             u64::from(key.has_boot_descriptor)
@@ -1114,6 +1227,8 @@ impl Client {
             settings_open: key.settings_open,
             menu_idle_tier: key.menu_idle_tier,
             showcase_hero: key.showcase_hero,
+            readmitted: &self.readmitted,
+            films: &key.films,
         });
         let result = f(&built);
         *self.shard_plan_cache.borrow_mut() = Some((key, built));
@@ -2078,19 +2193,7 @@ impl Client {
                 }
             }
         }
-        if let Some(shared) = &panorama_shared {
-            let mut added_pending = false;
-            for link in shared.take_pending_textures() {
-                added_pending |= self.hydrated.pending_ui_textures.insert(link);
-            }
-            self.hydrated.pending_ui_textures.retain(|&link| {
-                pack.key(link)
-                    .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
-            });
-            if added_pending {
-                self.hydrated.bump_hud_links_rev();
-            }
-        }
+        self.hydrated.await_ui_textures(pack, assets);
 
         // 3. Scoped particle definitions (ONLY active/planned heroes' abilities + planned/observed
         //    unit projectiles + selection rings, never all 715 heroes in 1-hero Demo or Menu).
@@ -3286,10 +3389,7 @@ impl Client {
 
     /// Drain queued GPU particle lifecycle actions (`EndCap`, `Release`) for effects started
     /// at or before `game_micros`.
-    pub fn take_effect_actions_at(
-        &mut self,
-        game_micros: i64,
-    ) -> Vec<(FxEffectId, gemdota2_particles::Action)> {
+    pub fn take_effect_actions_at(&mut self, game_micros: i64) -> Vec<(FxEffectId, FxAction)> {
         self.effects.take_pending_actions_at(game_micros)
     }
 
@@ -3593,7 +3693,18 @@ impl Client {
             debug_assert!(res.is_ok(), "settings scroll failed: {res:?}");
             return;
         }
-        self.camera.zoom(steps);
+        let phase = self.phase();
+        // No world is behind the menu whose camera it could move.
+        let is_in_menu = self.menu.shows_dashboard(phase) || phase == Phase::Selecting;
+        let menu = is_in_menu.then(|| self.menu.active_ui_mut(phase)).flatten();
+        if let Some(ui) = menu {
+            ui.wheel(steps);
+            return;
+        }
+        let hud = self.hud.match_hud_mut();
+        if !hud.is_some_and(|hud| hud.ui_mut().wheel(steps)) {
+            self.camera.zoom(steps);
+        }
     }
 
     pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), ClientError> {
@@ -3608,11 +3719,12 @@ impl Client {
         Ok(())
     }
 
-    /// Lets go of what is held: a window out of focus is not told that Alt went up.
+    /// Lets go of what is held: a window out of focus is not told that Alt or Ctrl went up.
     pub fn on_focus_lost(&mut self, at: Instant) -> Result<(), ClientError> {
         self.alt_overlay.hold(false);
         if let Some((hud, _)) = &mut self.hud.hud {
             hud.set_alt_held(false);
+            hud.set_learn_held(false);
         }
         self.on_pointer_lost(at, Pointer::Mouse)
     }
@@ -3672,6 +3784,8 @@ impl Client {
         // Told of first, whoever takes the key: Alt must not stay held behind a menu.
         let is_alt = matches!(code, "AltLeft" | "AltRight");
         let alt_now = if is_alt { down } else { modifiers.alt };
+        let is_ctrl = matches!(code, "ControlLeft" | "ControlRight");
+        let learn_now = if is_ctrl { down } else { modifiers.ctrl };
         self.alt_overlay.hold(alt_now);
         if self.boot_shader_loading_active() {
             return Ok(true);
@@ -3756,6 +3870,7 @@ impl Client {
         }
         if let Some(hud) = self.hud.match_hud_mut() {
             hud.set_alt_held(alt_now);
+            hud.set_learn_held(learn_now);
         }
         // Intercept text typing when interactive Chat or Shop Search is focused.
         if let Some(hud) = self.hud.match_hud_mut() {
@@ -4644,6 +4759,7 @@ impl Client {
                         shared_ref,
                     );
                 }
+                self.hydrated.await_ui_textures(pack, assets);
                 if scene_refs_added && !menu_links_added {
                     self.hydrated.bump_hud_links_rev();
                 }
@@ -4727,11 +4843,17 @@ impl Client {
     /// right after a GPU scene rebuild so the next frame uploads full baseline state.
     pub fn reset_incremental_gpu_state(&mut self) -> Result<(), ClientError> {
         self.fog.invalidate();
+        self.reset_ui_surfaces()?;
+        self.ui_particle_sims.clear();
+        Ok(())
+    }
+
+    /// Lay out the glyphs of every screen again, to be uploaded with the next frame.
+    pub fn reset_ui_surfaces(&mut self) -> Result<(), ClientError> {
         self.hud.invalidate()?;
         self.world_overlay.reset_incremental()?;
         self.menu.invalidate()?;
         self.modal_surface = None;
-        self.ui_particle_sims.clear();
         Ok(())
     }
 
@@ -5057,6 +5179,7 @@ impl Client {
                         shared_ref,
                     );
                 }
+                self.hydrated.await_ui_textures(pack, assets);
                 if scene_refs_added && !menu_links_added {
                     self.hydrated.bump_hud_links_rev();
                 }
@@ -5253,6 +5376,13 @@ impl Client {
                 (at.nanos() / 1_000).min(i64::MAX as u64) as i64
             };
             overlay.offscreen.blur = detected_offscreen.blur;
+            overlay.offscreen.scene_atlas_size = detected_offscreen.scene_atlas_size;
+            overlay.offscreen.films = self.films.show(
+                &detected_offscreen.films,
+                at.nanos() / 1000,
+                desc_opt,
+                pack_opt.zip(assets_opt),
+            );
             for panel in detected_offscreen.scene_panels {
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.scene_panel.",
@@ -5276,18 +5406,7 @@ impl Client {
                                 .find(|sw| sw.name.eq_ignore_ascii_case(norm))
                         })
                     });
-                    let cam = matched_world.and_then(|sw| {
-                        panel
-                            .attrs
-                            .camera_name
-                            .as_deref()
-                            .and_then(|name| {
-                                sw.cameras
-                                    .iter()
-                                    .find(|c| c.name.eq_ignore_ascii_case(name))
-                            })
-                            .or_else(|| sw.cameras.first())
-                    });
+                    let cam = matched_world.and_then(|scene| named_camera(scene, &panel.attrs));
                     let opaque_bg = matched_world.is_some();
                     let (sview, clear_color) = view::scene_panel_view(
                         &panel.attrs,
@@ -5308,6 +5427,7 @@ impl Client {
                         scene_key,
                         view: sview,
                         clear_color,
+                        smooth_edges: true,
                         background: None,
                         actors: Vec::new(),
                         world_link,
@@ -5334,7 +5454,8 @@ impl Client {
                     && let Some(appearance) =
                         resolve_appearance(pack, assets, desc_opt, target_name)
                 {
-                    let loadout = (panel.kind == "DOTALargeModelLoadout")
+                    let has_pedestal = panel.kind == "DOTALargeModelLoadout";
+                    let loadout = (has_pedestal || panel.attrs.full_body)
                         .then(|| {
                             let hero_id = dotaoss_core::HEROES
                                 .iter()
@@ -5359,7 +5480,8 @@ impl Client {
                     let fallback_activity =
                         portrait.map_or("", |portrait| portrait.fallback_activity.as_str());
                     let hero_rotation = loadout.map_or([0.0, 0.0, 0.0, 1.0], |l| {
-                        view::portrait_hero_rotation_quat(l.hero_rotation)
+                        let turn = view::preset_turn(l.hero_rotation, has_pedestal);
+                        view::portrait_hero_rotation_quat(turn)
                     });
                     let hero_scale = loadout.map_or(1.0, |l| l.hero_scale.q16() as f32 / 65536.0);
                     let mut isolated_actors = stage_isolated_portrait_actors(
@@ -5375,11 +5497,13 @@ impl Client {
                             hero_rotation,
                             hero_scale,
                             anim_time,
+                            plays_entrance: has_pedestal,
                         },
                         &mut self.portrait_graphs,
                         &mut self.portrait_animators,
                     );
-                    if let Some(bg_model) = loadout.and_then(|l| l.background_model) {
+                    if has_pedestal && let Some(bg_model) = loadout.and_then(|l| l.background_model)
+                    {
                         append_portrait_background_model(
                             pack,
                             assets,
@@ -5427,6 +5551,8 @@ impl Client {
                         scene_key,
                         view: pview,
                         clear_color,
+                        // The portrait of the HUD has hard edges in the game.
+                        smooth_edges: !is_on_hud,
                         background,
                         actors: isolated_actors,
                         world_link: None,
@@ -5450,6 +5576,7 @@ impl Client {
                         scene_key,
                         view: sview,
                         clear_color,
+                        smooth_edges: true,
                         background: None,
                         actors: Vec::new(),
                         world_link: None,
@@ -5480,7 +5607,7 @@ impl Client {
                     let query = UiParticleQuery {
                         panel_id: ps.panel_id,
                         particle_attr: ps.particle.as_deref(),
-                        map_attr: ps.attrs.map.as_deref(),
+                        attrs: &ps.attrs,
                         now_micros: ui_fx_micros,
                     };
                     evaluate_ui_particle_scene(pack, assets, desc, query, &mut fx_state)
@@ -5894,7 +6021,7 @@ fn scene_panel_residency_key(
         Some(false) => 1_u8,
         Some(true) => 2_u8,
     };
-    h.update(&[sq, u8::from(attrs.particle_only)]);
+    h.update(&[sq, u8::from(attrs.particle_only), u8::from(attrs.full_body)]);
     ResidencyKey(*h.finalize().as_bytes())
 }
 
@@ -6048,6 +6175,8 @@ struct PortraitRigRequest<'a> {
     hero_rotation: [f32; 4],
     hero_scale: f32,
     anim_time: GameTime,
+    /// Whether a hero who appears here comes in as on spawning.
+    plays_entrance: bool,
 }
 
 /// Stage an isolated portrait rig at origin `(0, 0, 0)`, `facing = 0`, `scale = 1.0`,
@@ -6070,6 +6199,7 @@ fn stage_isolated_portrait_actors(
         hero_rotation,
         hero_scale,
         anim_time,
+        plays_entrance,
     } = req;
     let base_link = appearance.base.model;
     let Some(model_key) = pack.key(base_link) else {
@@ -6133,46 +6263,22 @@ fn stage_isolated_portrait_actors(
                 || anim_time < existing.animator.latest_time()
         });
         if needs_init {
-            let mut animator = Animator::new_shared(Arc::clone(graph));
-            let key = AnimDrawKey {
-                match_id: AnimMatchId(0),
-                perspective: AnimPerspective(0),
-                instance: AnimInstanceId(u64::from(panel_id)),
-                occurrence: AnimOccurrenceId(1),
-                role: 0,
-                path: 0,
-                ordinal: 0,
-            };
-            if animator
-                .start(
-                    AnimSlot::Base,
-                    AnimIntent {
-                        selection: Selection::Named(seq),
-                        phase: AnimPhase::Rest,
-                        key,
-                        timing: AnimTiming {
-                            at: anim_time,
-                            age: Age::ZERO,
-                            rate: AnimRate::NORMAL,
-                        },
-                    },
-                )
-                .is_ok()
-            {
-                let next_rev = animators
-                    .get(&panel_id)
-                    .map_or(1, |prev| prev.program_revision.wrapping_add(1));
-                animators.insert(
-                    panel_id,
-                    PortraitAnim {
-                        instance_key,
-                        model: base_link,
-                        sequence: seq,
-                        program_revision: next_rev,
-                        animator,
-                        wearables: wearable_merges.iter().map(|(w, _)| w.clone()).collect(),
-                    },
-                );
+            let entrance = plays_entrance
+                .then(|| graph.activity(gemdota2_assets::dota_7029_constants::ENTRANCE_ACTIVITY))
+                .flatten()
+                .and_then(|_| {
+                    pick_portrait_activity(
+                        graph,
+                        gemdota2_assets::dota_7029_constants::ENTRANCE_ACTIVITY,
+                        "",
+                    )
+                });
+            let revision = animators
+                .get(&panel_id)
+                .map_or(1, |previous| previous.program_revision.wrapping_add(1));
+            if let Some(mut portrait) = PortraitAnim::new(graph, &req, seq, entrance, revision) {
+                portrait.wearables = wearable_merges.iter().map(|(w, _)| w.clone()).collect();
+                animators.insert(panel_id, portrait);
             }
         } else if let Some(existing) = animators.get_mut(&panel_id) {
             let new_wearables: Vec<PortraitWearableMerge> =
@@ -6181,6 +6287,7 @@ fn stage_isolated_portrait_actors(
                 existing.wearables = new_wearables;
                 existing.program_revision = existing.program_revision.wrapping_add(1);
             }
+            existing.advance(panel_id, anim_time);
         }
         if let Some(entry) = animators.get(&panel_id) {
             base_digest = cast::animator_digest(base_link, bone_count, &entry.animator, anim_time);
@@ -6303,11 +6410,31 @@ fn append_portrait_background_model(
     });
 }
 
+/// The panel, the system, and which emitter of the scene it is.
+type UiEmitterKey = (u32, Link<ParticleSet>, u32);
+
+/// A particle system that plays in a panel.
+struct UiEmitter {
+    sim: CpuParticleSim,
+    points: ControlPoints,
+    /// It was told to stop, and is there until the last of its particles is gone.
+    is_ending: bool,
+}
+
+/// An emitter of the scene of a panel.
+struct SceneEmitter<'a> {
+    index: u32,
+    path: &'a str,
+    set: Link<ParticleSet>,
+    origin: [f32; 3],
+    is_playing: bool,
+}
+
 struct UiParticleEvalState<'a> {
     defs: &'a mut BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
-    sims: &'a mut BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
+    sims: &'a mut BTreeMap<UiEmitterKey, UiEmitter>,
     hydrated: &'a mut hydrate::Hydrated,
-    active_keys: &'a mut BTreeSet<(u32, Link<ParticleSet>, u32)>,
+    active_keys: &'a mut BTreeSet<UiEmitterKey>,
     draws_dropped: &'a mut u64,
 }
 
@@ -6341,16 +6468,16 @@ fn spawn_ui_particle_sim(
     def: Arc<SystemDefinition>,
     origin: [f32; 3],
     panel_id: u32,
-    idx: usize,
+    idx: u32,
     start_micros: i64,
-) -> (CpuParticleSim, ControlPoints) {
+) -> UiEmitter {
     let mut pts = ControlPoints::default();
     pts.set_transform(
         CpIndex::ORIGIN,
         FxVec3::new(origin[0], origin[1], origin[2]),
         FxQuat::IDENTITY,
     );
-    let fx_id = FxEffectId::new(((u64::from(panel_id) + 1) << 32) | (idx as u64 + 1))
+    let fx_id = FxEffectId::new(((u64::from(panel_id) + 1) << 32) | (u64::from(idx) + 1))
         .expect("non-zero ui effect id");
     let start = FxStart {
         at: GameTime::from_micros(start_micros),
@@ -6358,15 +6485,49 @@ fn spawn_ui_particle_sim(
         variation: 0,
         held: true,
     };
-    let sim = CpuParticleSim::new(def, start, &pts);
-    (sim, pts)
+    UiEmitter {
+        sim: CpuParticleSim::new(def, start, &pts),
+        points: pts,
+        is_ending: false,
+    }
 }
 
 struct UiParticleQuery<'a> {
     panel_id: u32,
     particle_attr: Option<&'a str>,
-    map_attr: Option<&'a str>,
+    attrs: &'a gemdota2_ui::draw::ScenePanelAttrs,
     now_micros: i64,
+}
+
+/// The camera a panel asks for, or the first of its map.
+fn named_camera<'a>(
+    scene: &'a gemdota2_assets::SceneWorldEntry,
+    attrs: &gemdota2_ui::draw::ScenePanelAttrs,
+) -> Option<&'a SceneCamera> {
+    let wanted = attrs.camera_name.as_deref();
+    let mut cameras = scene.cameras.iter();
+    let named = cameras
+        .find(|camera| wanted.is_some_and(|wanted| camera.name.eq_ignore_ascii_case(wanted)));
+    named.or_else(|| scene.cameras.first())
+}
+
+/// The emitters of a scene. Some play by themselves, and others while its panel has them started.
+fn scene_emitters<'a>(
+    scene: &'a gemdota2_assets::SceneWorldEntry,
+    attrs: &gemdota2_ui::draw::ScenePanelAttrs,
+) -> impl Iterator<Item = SceneEmitter<'a>> {
+    let is_started = |name: &str| {
+        let mut started = attrs.started.iter();
+        started.any(|entity| entity.eq_ignore_ascii_case(name))
+    };
+    let emitters = scene.particles.iter().zip(0..);
+    emitters.map(move |(emitter, index)| SceneEmitter {
+        index,
+        path: &emitter.path,
+        set: emitter.set,
+        origin: emitter.origin,
+        is_playing: emitter.active || is_started(&emitter.name),
+    })
 }
 
 fn evaluate_ui_particle_scene<'a>(
@@ -6377,40 +6538,33 @@ fn evaluate_ui_particle_scene<'a>(
     state: &mut UiParticleEvalState<'_>,
 ) -> (Option<&'a SceneCamera>, ParticleFrame) {
     const UI_FX_PREWARM_MICROS: i64 = 1_500_000;
-    let mut emitters: Vec<(&str, Link<ParticleSet>, [f32; 3])> = Vec::new();
+    let named_scene = |name: &str| {
+        let name = gemdota2_assets::descriptor::normalize_scene_map_name(name)?;
+        let mut scenes = desc.scene_worlds.iter();
+        scenes.find(|scene| scene.name.eq_ignore_ascii_case(&name))
+    };
+    let effect = query.particle_attr.and_then(|path| {
+        let path = gemdota2_assets::descriptor::normalize_ui_particle_path(path)?;
+        let mut effects = desc.ui_particles.iter();
+        effects.find(|effect| effect.path.eq_ignore_ascii_case(&path))
+    });
     let mut cam: Option<&'a SceneCamera> = None;
-    if let Some(raw) = query.particle_attr {
-        if let Some(norm_p) = gemdota2_assets::descriptor::normalize_ui_particle_path(raw)
-            && let Some(found) = desc
-                .ui_particles
-                .iter()
-                .find(|p| p.path.eq_ignore_ascii_case(&norm_p))
-        {
-            emitters.push((&found.path, found.set, [0.0; 3]));
-        } else if let Some(norm_m) = gemdota2_assets::descriptor::normalize_scene_map_name(raw)
-            && let Some(sw) = desc
-                .scene_worlds
-                .iter()
-                .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
-        {
-            cam = sw.cameras.first();
-            for em in &sw.particles {
-                emitters.push((&em.path, em.set, em.origin));
-            }
+    let mut emitters: Vec<SceneEmitter<'_>> = Vec::new();
+    emitters.extend(effect.map(|effect| SceneEmitter {
+        index: 0,
+        path: &effect.path,
+        set: effect.set,
+        origin: [0.0; 3],
+        is_playing: true,
+    }));
+    // The attribute of an effect may name a scene as well.
+    let names = [query.particle_attr, query.attrs.map.as_deref()];
+    for scene in names.into_iter().flatten().filter_map(named_scene) {
+        if !emitters.is_empty() {
+            break;
         }
-    }
-    if emitters.is_empty()
-        && let Some(raw_map) = query.map_attr
-        && let Some(norm_m) = gemdota2_assets::descriptor::normalize_scene_map_name(raw_map)
-        && let Some(sw) = desc
-            .scene_worlds
-            .iter()
-            .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
-    {
-        cam = sw.cameras.first();
-        for em in &sw.particles {
-            emitters.push((&em.path, em.set, em.origin));
-        }
+        cam = named_camera(scene, query.attrs);
+        emitters.extend(scene_emitters(scene, query.attrs));
     }
     if emitters.is_empty() {
         return (cam, ParticleFrame::default());
@@ -6424,26 +6578,46 @@ fn evaluate_ui_particle_scene<'a>(
     let mut gpu_state = FxGpuState::default();
     let mut birth_index: Vec<(u64, usize)> = Vec::new();
 
-    for (idx, (path, set, origin)) in emitters.into_iter().enumerate() {
-        let Some(def) = compile_ui_particle_def(pack, assets, path, set, state) else {
+    for emitter in emitters {
+        let SceneEmitter { index, set, .. } = emitter;
+        let key = (query.panel_id, set, index);
+        if !emitter.is_playing && !state.sims.contains_key(&key) {
+            continue;
+        }
+        let Some(def) = compile_ui_particle_def(pack, assets, emitter.path, set, state) else {
             continue;
         };
-        let key = (query.panel_id, set, idx as u32);
-        state.active_keys.insert(key);
-        let (sim, points) = state.sims.entry(key).or_insert_with(|| {
-            spawn_ui_particle_sim(Arc::clone(&def), origin, query.panel_id, idx, seed_micros)
-        });
+        let spawn = || {
+            let def = Arc::clone(&def);
+            spawn_ui_particle_sim(def, emitter.origin, query.panel_id, index, seed_micros)
+        };
+        let played = state.sims.entry(key).or_insert_with(spawn);
+        if emitter.is_playing && played.is_ending {
+            *played = spawn();
+        }
+        let UiEmitter { sim, points, .. } = &mut *played;
         if sim.advance(target_time, points).is_err() {
             // Large time gap (>4096 substeps) or backward seek: re-seed cleanly at current time.
-            *sim =
-                spawn_ui_particle_sim(Arc::clone(&def), origin, query.panel_id, idx, seed_micros).0;
+            *played = spawn();
+            let UiEmitter { sim, points, .. } = &mut *played;
             if sim.advance(target_time, points).is_err() {
                 continue;
             }
         }
+        if !emitter.is_playing && !played.is_ending {
+            played.is_ending = true;
+            for action in [FxAction::EndCap, FxAction::Release] {
+                played.sim.apply(action);
+            }
+        }
+        let sim = &played.sim;
         if sim.metrics().live == 0 {
+            if emitter.is_playing {
+                state.active_keys.insert(key);
+            }
             continue;
         }
+        state.active_keys.insert(key);
         effects::render_sim_into(
             sim,
             &state.hydrated.particle_textures,

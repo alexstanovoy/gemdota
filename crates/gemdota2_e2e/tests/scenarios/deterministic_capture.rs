@@ -2000,9 +2000,11 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
                     .get(i)
                     .copied()
                     .unwrap_or([0.15, 0.55, 0.95, 1.0]),
+                smooth_edges: true,
             })
             .collect();
         let plan = OffscreenPlan {
+            scene_atlas_size: None,
             blur: detected.blur,
             scene_panels,
             particle_scenes: Vec::new(),

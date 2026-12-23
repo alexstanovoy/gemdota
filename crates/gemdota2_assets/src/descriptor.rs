@@ -355,8 +355,18 @@ pub struct SceneParticleEmitter {
     pub path: String,
     pub set: Link<ParticleSet>,
     pub origin: [f32; 3],
+    /// What the panel of the scene starts it by.
+    pub name: String,
+    /// Whether it plays without being started.
+    pub active: bool,
 }
-wire!(SceneParticleEmitter { path, set, origin });
+wire!(SceneParticleEmitter {
+    path,
+    set,
+    origin,
+    name,
+    active
+});
 
 /// Cooked standalone scene-panel world (`maps/<name>.vpk`) referenced by `<DOTAScenePanel map=...>`.
 #[derive(Clone, Debug, PartialEq)]
@@ -527,6 +537,9 @@ impl BootDescriptor {
             }
             if let Some(mi) = ha.minimap_icon {
                 out.push(mi.id());
+            }
+            if let Some(film) = ha.film {
+                out.push(film.id());
             }
         }
         for app in &self.appearances {

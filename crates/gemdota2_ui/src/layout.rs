@@ -1,6 +1,6 @@
 use crate::{
     Affine, Align, Error, Flow, LayoutStyle, LayoutUnit as U, Length, Overflow, PanelId, Ratio,
-    Rect, Ui, Viewport, Visibility, Work,
+    Rect, Ui, Viewport, Visibility, Work, filters::Filters,
 };
 
 type Pair = [U; 2];
@@ -19,6 +19,7 @@ pub struct Geometry {
     pub content_box: Rect,
     pub mask_panel: Option<PanelId>,
     pub opacity: Ratio,
+    pub filters: Filters,
     pub visible: bool,
     pub hittable: bool,
     pub scroll: Pair,
@@ -65,6 +66,9 @@ struct Placement {
     origin: Pair,
     clip: Rect,
     opacity: Ratio,
+    filters: Filters,
+    /// Whether a panel around is blurred with all that is in it.
+    is_blurred: bool,
     visible: bool,
     hit: bool,
 }
@@ -166,10 +170,11 @@ impl Ui {
         if self.viewport != viewport {
             self.viewport = viewport;
             self.invalidate(0, true);
-            // Border insets follow the device pixel size, which can change while the design-space
-            // constraints that key the measurement cache stay the same.
+            // Border insets and text follow the device pixel size, which can change while the
+            // design-space constraints that key the measurement cache stay the same.
             for i in 0..self.rows.len() {
-                if self.rows[i].style.layout.border != [U::ZERO; 4] {
+                let row = &self.rows[i];
+                if row.style.layout.border != [U::ZERO; 4] || row.text.is_some() {
                     self.invalidate(i, true);
                 }
             }
@@ -300,6 +305,8 @@ impl Ui {
                 mask_panel: None,
                 clip: bounds,
                 opacity: Ratio::ONE,
+                filters: Filters::NONE,
+                is_blurred: false,
                 visible: true,
                 hit: true,
             },
@@ -551,14 +558,12 @@ impl Ui {
             // with no intrinsic extent inherits its containing constraint (both axes
             // for Flow::None, and horizontal width for a bounded Flow::Down column
             // whose children are all width: 100%).
-            // A width: 100% Label inside an unbounded Flow::None fit-children host
-            // (e.g. DOTAHotkey) centers text inside its host instead of stretching the
-            // host to the viewport width.
+            // A width: 100% Label inside a Flow::None fit-children host (e.g. DOTAHotkey)
+            // centers text inside its host instead of stretching the host to all the room.
             // Internal CircularProgressBar _BG/_FG pieces fill their host
             // instead of expanding an unsized CircularProgressBar.
             let label_fit_w = self.rows[child].kind == "Label"
                 && flow == Flow::None
-                && !bounded[0]
                 && fitting[0]
                 && matches!(l.size[0], Length::Percent(_));
             if self.rows[i].kind != "CircularProgressBar" {
@@ -640,6 +645,9 @@ impl Ui {
         let inset = cache.inset;
         let room = inset.inside(rect.size);
         let opacity = placement.opacity.product(row.style.opacity);
+        let filters = Filters::of(&row.style).within(placement.filters);
+        // What is blurred as one picture is filtered as one too, once it is blurred.
+        let is_picture = row.style.blur.is_active() && !placement.is_blurred;
         let visible =
             placement.visible && l.visibility == Visibility::Visible && opacity > Ratio::ZERO;
         let hit = placement.hit && visible && !row.state.disabled && self.nodes[i].accepts_pointer;
@@ -679,6 +687,7 @@ impl Ui {
             },
             mask_panel: active_mask,
             opacity,
+            filters,
             visible,
             hittable: hit && self.nodes[i].hit,
             scroll,
@@ -693,6 +702,8 @@ impl Ui {
             origin,
             clip,
             opacity,
+            filters: if is_picture { Filters::NONE } else { filters },
+            is_blurred: placement.is_blurred || is_picture,
             visible,
             hit: hit && self.nodes[i].hit_children,
         };
@@ -941,8 +952,10 @@ impl Ui {
                 if j == window.index() {
                     let anchor = self.rows[target.index()].geometry;
                     child.visible &= anchor.visible;
-                    child.origin =
-                        tooltip_origin(self.viewport.bounds(), anchor.bounds(), child_size, side);
+                    let padding = self.rows[j].style.layout.padding;
+                    let padding = Edges::resolve(padding, room, [U::ZERO; 4]);
+                    let view = self.viewport.bounds();
+                    child.origin = tooltip_origin(view, anchor.bounds(), child_size, padding, side);
                 } else if j == arrow.index() {
                     let axis = usize::from(matches!(
                         side,
@@ -1061,7 +1074,13 @@ impl Line {
     }
 }
 
-fn tooltip_origin(view: Rect, anchor: Rect, size: Pair, side: crate::hud::Edge) -> Pair {
+fn tooltip_origin(
+    view: Rect,
+    anchor: Rect,
+    size: Pair,
+    padding: Edges,
+    side: crate::hud::Edge,
+) -> Pair {
     use crate::hud::Edge;
     let mut point: Pair =
         std::array::from_fn(|a| anchor.origin[a] + (anchor.size[a] - size[a]).scaled(1, 2));
@@ -1070,6 +1089,12 @@ fn tooltip_origin(view: Rect, anchor: Rect, size: Pair, side: crate::hud::Edge) 
         Edge::Left => point[0] = anchor.origin[0] - size[0],
         Edge::Above => point[1] = anchor.origin[1] - size[1],
         Edge::Below => point[1] = anchor.end(1),
+        // What it shows is in the middle, whatever room its frame leaves for an arrow.
+        Edge::Over => {
+            for (axis, point) in point.iter_mut().enumerate() {
+                *point += (padding.after[axis] - padding.before[axis]).scaled(1, 2);
+            }
+        }
     }
     std::array::from_fn(|a| point[a].clamp(U::ZERO, (view.size[a] - size[a]).max(U::ZERO)))
 }

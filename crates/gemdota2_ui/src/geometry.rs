@@ -151,6 +151,25 @@ impl Viewport {
         let device_pixel = (DESIGN_HEIGHT * 64 + self.size[1] - 1) / self.size[1];
         width.max(LayoutUnit(device_pixel))
     }
+    /// The design-space length of so many device pixels.
+    pub(crate) fn pixels(self, count: i64) -> LayoutUnit {
+        LayoutUnit(div_round(
+            count.saturating_mul(i64::from(DESIGN_HEIGHT) * 64),
+            i64::from(self.size[1]),
+        ))
+    }
+    /// The whole device pixels nearest to a length, in design units.
+    pub(crate) fn nearest_pixels(self, v: LayoutUnit) -> LayoutUnit {
+        self.whole_pixels(v + self.pixels(1).scaled(1, 2))
+    }
+    /// `v` without the part of a device pixel at its end.
+    pub(crate) fn whole_pixels(self, v: LayoutUnit) -> LayoutUnit {
+        self.pixels(i64::from(self.scale(v).raw()).div_euclid(64))
+    }
+    /// The device pixels that `v` touches.
+    pub(crate) fn touched_pixels(self, v: LayoutUnit) -> LayoutUnit {
+        self.pixels((i64::from(self.scale(v).raw()) + 63).div_euclid(64))
+    }
     pub fn bounds(self) -> Rect {
         Rect {
             origin: [LayoutUnit::ZERO; 2],

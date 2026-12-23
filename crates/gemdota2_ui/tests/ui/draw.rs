@@ -513,3 +513,100 @@ fn resizing_remeasures_children_of_one_pixel_borders() {
     resized.flush();
     assert_eq!(fill(&resized), full_size);
 }
+
+/// The fade of a scrolling text lies over its box: each letter is under its own part of it.
+#[test]
+fn a_mask_lies_over_a_text_as_a_whole_and_not_over_each_letter() {
+    let label = |id: &str, text: &str| Panel {
+        kind: "Label".into(),
+        id: Some(id.into()),
+        attributes: vec![Attribute {
+            name: "text".into(),
+            value: text.into(),
+        }],
+        ..Panel::default()
+    };
+    let layout = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            id: Some("Root".into()),
+            children: vec![label("Text", "aa aa")],
+            ..Panel::default()
+        }),
+        styles: vec![StyleInclude {
+            path: "test.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = "#Root{width:100px;height:80px;
+            opacity-mask:url(\"s2r://panorama/images/masks/softedge_box_png.vtex\") 1.0;}
+        #Text{font-size:20px;line-height:40px;width:30px;color:white;}";
+    let document = DocumentId::new(102).unwrap();
+    let viewport = Viewport::new(1920, 1080).unwrap();
+    let mut ui =
+        Ui::from_styles(document, viewport, layout, |_| Ok(parse_css(css).unwrap())).unwrap();
+    let mut fonts = Fonts::default();
+    let game = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    let font = std::fs::read(game.join("panorama/fonts/radiancem-regular.otf")).unwrap();
+    fonts.add_opentype(font.into()).unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    ui.flush();
+
+    let list = ui.draw_list();
+    let letters: Vec<&Quad> = list
+        .quads()
+        .iter()
+        .filter(|quad| matches!(quad.source, Source::Glyph { .. }))
+        .collect();
+    assert_eq!(letters.len(), 4);
+    for letter in letters {
+        let (_, part, _) = letter
+            .opacity_mask
+            .as_ref()
+            .expect("a letter under the mask");
+        let [left, top, right, bottom] = [
+            letter.corners[0][0] * 65536 / (100 * 64),
+            letter.corners[0][1] * 65536 / (80 * 64),
+            letter.corners[2][0] * 65536 / (100 * 64),
+            letter.corners[2][1] * 65536 / (80 * 64),
+        ]
+        .map(i64::from);
+        for (part, edge) in part.iter().zip([left, top, right, bottom]) {
+            assert!(i64::from(*part).abs_diff(edge) <= 1, "{part} is not {edge}");
+        }
+    }
+}
+
+/// The bars of a role are nine pixels high in a row of 24. The game (build 7029) draws them eight
+/// pixels down, where all four of their edges show, and leaves the layout at seven and a half.
+#[test]
+fn a_box_of_whole_pixels_is_drawn_on_whole_pixels() {
+    let bar = Panel {
+        kind: "Panel".into(),
+        id: Some("Bar".into()),
+        ..Panel::default()
+    };
+    let layout = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            id: Some("Row".into()),
+            children: vec![bar],
+            ..Panel::default()
+        }),
+        styles: vec![StyleInclude {
+            path: "test.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = "#Row{width:190px;height:24px;}
+        #Bar{width:30px;height:9px;vertical-align:middle;background-color:white;}";
+    let document = DocumentId::new(103).unwrap();
+    let viewport = Viewport::new(1920, 1080).unwrap();
+    let mut ui =
+        Ui::from_styles(document, viewport, layout, |_| Ok(parse_css(css).unwrap())).unwrap();
+    ui.flush();
+    let bar = ui.panel(ui.resolve(ui.root(), "Bar").unwrap()).unwrap();
+    assert_eq!(bar.geometry.rect.origin[1], U::from_raw(7 * 64 + 32));
+    let drawn = [[0, 8], [30, 8], [30, 17], [0, 17]].map(|p| p.map(|v| v * 64));
+    assert_eq!(ui.draw_list().quads()[0].corners, drawn);
+}

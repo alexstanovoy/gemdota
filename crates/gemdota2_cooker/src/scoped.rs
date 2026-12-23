@@ -21,7 +21,7 @@ use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
     IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
     ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog,
-    Texture, Tier, UnitCombatMeta,
+    SourcePanorama, Texture, Tier, UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
     },
@@ -37,7 +37,7 @@ use heatel_dota::world::DotaEnvironment;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Cursor,
+    io::{Cursor, ErrorKind},
     path::{Path, PathBuf},
 };
 
@@ -284,6 +284,32 @@ fn push_demo_digest_files(demo_root: &Path, digest_files: &mut Vec<(String, Path
             digest_files.push((format!("hero_demo/{rel}"), candidate));
         }
     }
+}
+
+/// Largest film of a hero. The largest in the game take 8 MB.
+const MAX_HERO_FILM_BYTES: u64 = 32 << 20;
+
+/// The film of a hero, which the game keeps beside its packages. None when it has none.
+fn hero_film(
+    dota_dir: &Path,
+    hero_name: &str,
+    plan: &mut Plan,
+    digest_files: &mut Vec<(String, PathBuf)>,
+) -> Result<Option<Link<SourcePanorama>>> {
+    let path = format!("panorama/videos/heroes/{hero_name}.webm");
+    let file = dota_dir.join(&path);
+    match fs::metadata(&file) {
+        Ok(metadata) if metadata.len() > MAX_HERO_FILM_BYTES => {
+            return Err(Error::Limit("hero film"));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let bytes = fs::read(&file)?;
+    gemdota2_video::Film::read(bytes.as_slice().into()).map_err(|_| Error::Invalid("hero film"))?;
+    digest_files.push((path.clone(), file));
+    plan.panorama_bytes(&path, bytes).map(Some)
 }
 
 fn cook_map(
@@ -730,6 +756,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .chain(HUD_BUFF_ICON_PATHS.iter().copied())
             .collect();
         for (img_path, ids) in &image_ids_by_path {
+            if closure.hero_backdrops.contains(img_path) {
+                let scene = ScenePartitionInput {
+                    name: format!("backdrop_{img_path}"),
+                    dashboard_reachable: false,
+                    roots: ids.iter().copied().collect(),
+                };
+                roots.scenes.insert(scene.name.clone(), scene);
+                continue;
+            }
             let mask = closure.image_roots.get(img_path).copied().unwrap_or(0);
             // Classify strictly by Panorama graph reachability: only images reached
             // exclusively via inactive seasonal/event subtrees (`mask == ROOT_EXTRAS`) go to
@@ -755,8 +790,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             target.extend(ids.iter().copied());
         }
 
-        let (discovered_maps, discovered_particles) =
-            discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
+        let SceneRefs {
+            maps: discovered_maps,
+            particles: discovered_particles,
+            started,
+        } = discover_panorama_scene_refs(&install, &closure.layouts, &closure.layout_roots);
         let mut overlaid_scene_vpks = 0usize;
         for (map_name, dashboard_reachable) in discovered_maps {
             if overlaid_scene_vpks >= 32 {
@@ -780,7 +818,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 continue;
             };
             let (cameras, particles) =
-                extract_scene_world_entities(&install, &world_path, &mut plan);
+                extract_scene_world_entities(&install, &world_path, &started, &mut plan);
             let mut scene_roots = BTreeSet::new();
             scene_roots.insert(world_link.id());
             for em in &particles {
@@ -971,7 +1009,22 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 format!("panorama/images/heroes/icons/{hero_name}_png.vtex_c"),
                 &mut roots.hud_icons,
             )?;
-            let loadout = if selected_heroes.iter().any(|s| s == hero_name) {
+            let is_selected = selected_heroes.iter().any(|s| s == hero_name);
+            let film = if is_selected {
+                hero_film(dota_dir, hero_name, &mut plan, &mut digest_files)?
+            } else {
+                None
+            };
+            if let Some(film) = film {
+                let name = format!("film_{hero_name}");
+                let scene = ScenePartitionInput {
+                    name: name.clone(),
+                    dashboard_reachable: false,
+                    roots: BTreeSet::from([film.id()]),
+                };
+                roots.scenes.insert(name, scene);
+            }
+            let loadout = if is_selected {
                 let hero_scale = catalog
                     .named(hero_name)
                     .map_or(gemdota2_assets::Scale::ONE, |u| u.loadout_scale);
@@ -985,6 +1038,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             if portrait.is_some()
                 || selection_portrait.is_some()
                 || minimap_icon.is_some()
+                || film.is_some()
                 || loadout.is_some()
             {
                 hero_art_map.insert(
@@ -994,6 +1048,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                         portrait,
                         selection_portrait,
                         minimap_icon,
+                        film,
                         loadout,
                     },
                 );
@@ -2019,13 +2074,40 @@ fn resolve_item_icon_path(install: &Install, item_key: &str) -> Option<String> {
     }
 }
 
+/// What layouts show in panels of their own, and whether the dashboard does.
+struct SceneRefs {
+    maps: BTreeMap<String, bool>,
+    particles: BTreeMap<String, bool>,
+    /// Entities of scenes that a handler of a layout starts.
+    started: BTreeSet<String>,
+}
+
+/// The handlers in which the interface heeds what they tell the entities of a scene.
+const SCENE_HANDLERS: [&str; 2] = ["onselect", "ondeselect"];
+
+/// The entities that a handler such as `DOTAGlobalSceneFireEntityInput( HomeButtonMap,
+/// ui_home_embers, start, 1 )` starts.
+fn started_entities(handler: &str) -> impl Iterator<Item = String> {
+    let calls = handler.split("DOTAGlobalSceneFireEntityInput(").skip(1);
+    calls.filter_map(|call| {
+        let mut arguments = call.split(')').next()?.split(',');
+        let entity = arguments.nth(1)?;
+        let input = arguments.next()?;
+        let [entity, input] = [entity, input].map(|text| text.trim().trim_matches('\''));
+        input
+            .eq_ignore_ascii_case("start")
+            .then(|| entity.to_owned())
+    })
+}
+
 fn discover_panorama_scene_refs(
     install: &Install,
     layouts: &[String],
     layout_roots: &BTreeMap<String, u8>,
-) -> (BTreeMap<String, bool>, BTreeMap<String, bool>) {
+) -> SceneRefs {
     let mut maps: BTreeMap<String, bool> = BTreeMap::new();
     let mut particles: BTreeMap<String, bool> = BTreeMap::new();
+    let mut started = BTreeSet::new();
     for layout_path in layouts {
         let dash = (layout_roots.get(layout_path).copied().unwrap_or(0) & ROOT_DASHBOARD) != 0;
         let Ok(bytes) = install.read(layout_path) else {
@@ -2043,6 +2125,11 @@ fn discover_panorama_scene_refs(
             stack.push(&snippet.panel);
         }
         while let Some(panel) = stack.pop() {
+            let handlers = panel.attributes.iter().filter(|attr| {
+                let mut known = SCENE_HANDLERS.iter();
+                known.any(|name| attr.name.eq_ignore_ascii_case(name))
+            });
+            started.extend(handlers.flat_map(|attr| started_entities(&attr.value)));
             let kind = panel.kind.as_str();
             if kind == "DOTAScenePanel" || kind == "DOTAParticleScenePanel" {
                 for attr in &panel.attributes {
@@ -2066,7 +2153,11 @@ fn discover_panorama_scene_refs(
             stack.extend(panel.children.iter());
         }
     }
-    (maps, particles)
+    SceneRefs {
+        maps,
+        particles,
+        started,
+    }
 }
 
 fn parse_entity_vec3(entity: &Value, key: &str) -> Option<[f32; 3]> {
@@ -2110,9 +2201,12 @@ fn normalize_entity_targetname(raw: &str) -> &str {
     raw.strip_prefix("[PR#]").unwrap_or(raw)
 }
 
+/// The cameras of a scene and the emitters that play in it, from the start or once a handler starts
+/// them. Others would only take room.
 fn extract_scene_world_entities(
     install: &Install,
     world_path: &str,
+    started: &BTreeSet<String>,
     plan: &mut Plan,
 ) -> (Vec<SceneCamera>, Vec<SceneParticleEmitter>) {
     let mut cameras = Vec::new();
@@ -2172,21 +2266,27 @@ fn extract_scene_world_entities(
                         use_screen_aspect,
                     });
                 }
-            } else if classname == "info_particle_system"
-                && parse_entity_bool(&entity, &["start_active"]).unwrap_or(true)
-                && let Some(effect_raw) = entity.text("effect_name")
-                && let Some(effect_path) =
-                    gemdota2_assets::descriptor::normalize_ui_particle_path(effect_raw)
-                && install.contains_resource(&effect_path)
-                && particles.len() < 1024
-                && let Some(origin) = parse_entity_vec3(&entity, "origin")
-                && let Ok(set) = plan.particle(&effect_path, Class::Hero)
-            {
-                particles.push(SceneParticleEmitter {
-                    path: effect_path,
-                    set,
-                    origin,
-                });
+            } else if classname == "info_particle_system" {
+                let name = entity.text("targetname").unwrap_or_default();
+                let name = normalize_entity_targetname(name).to_owned();
+                let active = parse_entity_bool(&entity, &["start_active"]).unwrap_or(true);
+                if (active || started.contains(&name))
+                    && let Some(effect_raw) = entity.text("effect_name")
+                    && let Some(effect_path) =
+                        gemdota2_assets::descriptor::normalize_ui_particle_path(effect_raw)
+                    && install.contains_resource(&effect_path)
+                    && particles.len() < 1024
+                    && let Some(origin) = parse_entity_vec3(&entity, "origin")
+                    && let Ok(set) = plan.particle(&effect_path, Class::Hero)
+                {
+                    particles.push(SceneParticleEmitter {
+                        path: effect_path,
+                        set,
+                        origin,
+                        name,
+                        active,
+                    });
+                }
             }
         }
     }
@@ -2346,6 +2446,7 @@ mod tests {
         let (cameras, particles) = extract_scene_world_entities(
             &install,
             "maps/scenes/home_button/world.vwrld_c",
+            &BTreeSet::new(),
             &mut plan,
         );
         assert_eq!(cameras.len(), 1, "expected shot_camera in home_button.vpk");
@@ -2413,22 +2514,34 @@ mod tests {
             .push_fallback_overlay("maps/scenes/home_button.vpk")
             .expect("push home_button overlay");
         let mut plan = Plan::new(Tier::Bc, 0);
+        let tab = "DOTAGlobalSceneFireEntityInput( HomeButtonMap, ui_home_embers, start, 1 )";
+        let started = started_entities(tab).collect();
         let (cameras, particles) = extract_scene_world_entities(
             &install,
             "maps/scenes/home_button/world.vwrld_c",
+            &started,
             &mut plan,
         );
         assert_eq!(cameras[0].name, "shot_camera");
+        // The logo has `start_active 0` and is started by the handler of the tab it is on.
+        let known = particles.iter().map(|emitter| {
+            let path = emitter.path.as_str();
+            (path, emitter.name.as_str(), emitter.active)
+        });
         assert_eq!(
-            particles.len(),
-            1,
-            "expected start_active ui_home_default only: {:?}",
-            particles.iter().map(|p| &p.path).collect::<Vec<_>>()
-        );
-        assert!(
-            particles[0].path.ends_with("ui_home_button_default.vpcf"),
-            "expected ui_home_button_default.vpcf, got {}",
-            particles[0].path
+            known.collect::<Vec<_>>(),
+            [
+                (
+                    "particles/ui/ui_home_button_logo.vpcf",
+                    "ui_home_embers",
+                    false
+                ),
+                (
+                    "particles/ui/ui_home_button_default.vpcf",
+                    "ui_home_default",
+                    true
+                ),
+            ]
         );
     }
 }

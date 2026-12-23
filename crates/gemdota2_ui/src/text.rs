@@ -1,5 +1,10 @@
 //! Shape in font units, then convert each advance and offset once. No system
-//! font enumeration, device metrics or pixel rounding enters layout.
+//! font enumeration enters layout.
+//!
+//! Text stands where the game puts it. Lines are as high as the declared size makes them, or
+//! `line-height` where it is given, and their baseline is four fifths down such a line. The glyphs are
+//! drawn one device pixel smaller than declared, and each takes a whole number of device pixels, so
+//! that all copies of a letter look alike. Boxes end on whole device pixels.
 use std::{
     ops::Range,
     sync::{Arc, OnceLock},
@@ -12,7 +17,7 @@ use unicode_linebreak::linebreaks;
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Work};
+use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Viewport, Work};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(u16);
@@ -182,6 +187,44 @@ pub struct Label {
     pub missing: usize,
 }
 
+/// How the text of a document keeps to device pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TextGrid {
+    /// As on the pages of the game: glyphs are a pixel smaller than declared, and they, their lines
+    /// and their boxes take whole pixels.
+    #[default]
+    Page,
+    /// Not at all. What the game writes over units is not on a page: it follows them by fractions of
+    /// a pixel, and our sheets for it tell the size that is seen.
+    Free,
+}
+
+/// The device pixels that text keeps to, if any.
+#[derive(Clone, Copy)]
+struct Grid(Option<Viewport>);
+
+impl Grid {
+    /// How much smaller than declared glyphs are drawn.
+    fn shrink(self) -> U {
+        self.0.map_or(U::ZERO, |viewport| viewport.pixels(1))
+    }
+
+    fn nearest(self, length: U) -> U {
+        self.0
+            .map_or(length, |viewport| viewport.nearest_pixels(length))
+    }
+
+    fn whole(self, length: U) -> U {
+        self.0
+            .map_or(length, |viewport| viewport.whole_pixels(length))
+    }
+
+    fn touched(self, length: U) -> U {
+        self.0
+            .map_or(length, |viewport| viewport.touched_pixels(length))
+    }
+}
+
 struct Shaper<'a> {
     fonts: &'a Fonts,
     runs: Vec<ShapingRun<'a>>,
@@ -191,6 +234,9 @@ struct Shaper<'a> {
     spacing: U,
     line_height: U,
     ascent: U,
+    /// Where the next line starts.
+    top: U,
+    grid: Grid,
     buffer: UnicodeBuffer,
 }
 
@@ -201,7 +247,25 @@ struct ShapingRun<'a> {
     order: Vec<FontId>,
 }
 
+impl Face {
+    fn natural_height(&self, em: U) -> U {
+        em.scaled(self.height, self.em)
+    }
+}
+
 impl Shaper<'_> {
+    /// The size that glyphs of a declared size are drawn at.
+    fn drawn(&self, em: U) -> U {
+        (em - self.grid.shrink()).max(self.grid.shrink())
+    }
+
+    /// How far a face reaches above and below the baseline, in whole device pixels.
+    fn extent(&self, font: FontId, em: U) -> [U; 2] {
+        let face = &self.fonts.0[usize::from(font.0)];
+        [face.ascent, face.height - face.ascent]
+            .map(|units| self.grid.touched(em.scaled(units, face.em)))
+    }
+
     fn face_for(&self, order: &[FontId], cluster: &str) -> FontId {
         order
             .iter()
@@ -262,6 +326,7 @@ impl Shaper<'_> {
                 });
                 continue;
             }
+            let em = em.map(|declared| self.drawn(declared));
             let face = &self.fonts.0[usize::from(id.0)];
             let shaper = face.shaper_data().shaper(&face.font()).build();
             let mut buf = std::mem::take(&mut self.buffer);
@@ -280,7 +345,7 @@ impl Shaper<'_> {
             let x = |n| em[0].scaled(n, face.em);
             let y = |n| em[1].scaled(n, face.em);
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-                let advance = x(pos.x_advance);
+                let advance = self.grid.nearest(x(pos.x_advance));
                 glyphs.push(Glyph {
                     ink: None,
                     bounds: None,
@@ -348,10 +413,10 @@ impl Shaper<'_> {
         let mut previous = 0;
         let mut used = U::ZERO;
         for (end, _) in linebreaks(text) {
-            let word = text[previous..end].trim_end_matches([' ', '\t']);
-            let sum =
-                |range: Range<usize>| advances[range].iter().copied().fold(U::ZERO, |w, a| w + a);
-            if previous > start && used + sum(previous..previous + word.len()) > width {
+            let word = advances[previous..end].iter();
+            let word = word.fold(U::ZERO, |width, &advance| width + advance);
+            // The game wants room for the space after a word as well.
+            if previous > start && used + word > width {
                 let last = start + text[start..previous].trim_end_matches([' ', '\t']).len();
                 let first = out.glyphs.len();
                 self.shape_line(&bidi, offset, start..last, &mut out.glyphs);
@@ -359,7 +424,7 @@ impl Shaper<'_> {
                 start = previous;
                 used = U::ZERO;
             }
-            used += sum(previous..end);
+            used += word;
             previous = end;
         }
         let first = out.glyphs.len();
@@ -367,21 +432,29 @@ impl Shaper<'_> {
         self.finish_line(first, out);
     }
 
-    fn finish_line(&self, first: usize, out: &mut Label) {
+    fn finish_line(&mut self, first: usize, out: &mut Label) {
         let mut ascent = self.ascent;
         let mut descent = self.line_height - self.ascent;
         if !self.runs.is_empty() {
+            // A run of another face or size stands out of the line by as many whole pixels as its
+            // own rounded metrics exceed those of the label.
+            let [own_ascent, own_descent] = self.extent(self.order[0], self.drawn(self.em[1]));
             for glyph in &out.glyphs[first..] {
-                let face = &self.fonts.0[usize::from(glyph.font.0)];
                 if glyph.inline_image {
                     ascent = ascent.max(glyph.em[1]);
                 } else {
-                    ascent = ascent.max(glyph.em[1].scaled(face.ascent, face.em));
-                    descent = descent.max(glyph.em[1].scaled(face.height - face.ascent, face.em));
+                    let [above, below] = self.extent(glyph.font, glyph.em[1]);
+                    ascent = ascent.max(self.ascent + above - own_ascent);
+                    descent = descent.max(self.line_height - self.ascent + below - own_descent);
                 }
             }
         }
-        let baseline = out.size[1] + ascent;
+        let height = ascent + descent;
+        let baseline = self.top + ascent;
+        out.size[1] = self.top + height;
+        // Lines follow each other closer than they are high by what their glyphs are smaller than
+        // declared.
+        self.top += height - self.grid.shrink();
         let mut width = U::ZERO;
         for glyph in &mut out.glyphs[first..] {
             glyph.origin[0] += width;
@@ -395,7 +468,6 @@ impl Shaper<'_> {
             baseline,
         });
         out.size[0] = out.size[0].max(width);
-        out.size[1] += ascent + descent;
     }
 
     fn apply_ellipsis(&mut self, max_width: U, out: &mut Label) {
@@ -457,7 +529,7 @@ impl Shaper<'_> {
 
 impl Label {
     /// `least` is how wide the label is at least, by its `min-width`.
-    fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool, least: U) {
+    fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool, least: U, grid: Grid) {
         if style.shrink && self.size[0] > room[0] && room[0] > U::ZERO {
             let shrink = |v: U| v.scaled(room[0].raw(), self.size[0].raw());
             self.em = self.em.map(shrink);
@@ -481,7 +553,7 @@ impl Label {
             let free = width - line.width;
             let offset = match style.align {
                 Align::Start => U::ZERO,
-                Align::Center => free.scaled(1, 2),
+                Align::Center => grid.nearest(free.scaled(1, 2)),
                 Align::End => free,
             };
             for g in &mut self.glyphs[line.glyphs.clone()] {
@@ -512,6 +584,18 @@ impl Ui {
         }
         self.fonts = fonts;
         self.metrics.clear();
+        self.invalidate_labels();
+    }
+
+    pub(crate) fn set_text_grid(&mut self, text_grid: TextGrid) {
+        if self.text_grid == text_grid {
+            return;
+        }
+        self.text_grid = text_grid;
+        self.invalidate_labels();
+    }
+
+    fn invalidate_labels(&mut self) {
         for i in 0..self.rows.len() {
             if self.rows[i].text.is_some() {
                 self.invalidate_label(i);
@@ -532,7 +616,8 @@ impl Ui {
         least_width: U,
         work: &mut Work,
     ) -> [U; 2] {
-        let key = (room[0], fixed_width, least_width);
+        let key = (room[0], fixed_width, least_width, self.viewport);
+        let grid = Grid((self.text_grid == TextGrid::Page).then_some(self.viewport));
         let row = &mut self.rows[i];
         if self.nodes[i].shape_key == Some(key) {
             return row.label.as_ref().map_or([U::ZERO; 2], |label| label.size);
@@ -551,12 +636,19 @@ impl Ui {
         let em = [x.apply(style.size), y.apply(style.size)];
         let order = self.fonts.priority(style);
         let face = &self.fonts.0[usize::from(order[0].0)];
-        let natural_height = em[1].scaled(face.height, face.em);
-        let line_height = match style.line_height {
-            crate::Length::Percent(ratio) => ratio.apply(em[1]).max(natural_height),
-            other => other.scaled(y).absolute(em[1]).unwrap_or(natural_height),
+        let natural_height = face.natural_height(em[1]);
+        let given_height = match style.line_height {
+            crate::Length::Percent(ratio) => {
+                Some(ratio.apply(em[1])).filter(|height| *height > natural_height)
+            }
+            other => other.scaled(y).absolute(em[1]),
         }
-        .max(U::ZERO);
+        .map(|height| height.max(U::ZERO));
+        let line_height = given_height.unwrap_or_else(|| grid.whole(natural_height));
+        let ascent = given_height.map_or_else(
+            || em[1].scaled(face.ascent, face.em),
+            |height| height.scaled(4, 5),
+        );
         let mut shaper = Shaper {
             fonts: &self.fonts,
             runs: row
@@ -574,7 +666,9 @@ impl Ui {
             em,
             spacing: x.apply(style.spacing),
             line_height,
-            ascent: em[1].scaled(face.ascent, face.em),
+            ascent: grid.whole(ascent),
+            top: U::ZERO,
+            grid,
             buffer: UnicodeBuffer::new(),
         };
         let mut out = Label {
@@ -585,7 +679,7 @@ impl Ui {
         let paragraph_spacing = style.paragraph_spacing.max(U::ZERO);
         for (idx, line) in text.split('\n').enumerate() {
             if idx > 0 && paragraph_spacing > U::ZERO {
-                out.size[1] += paragraph_spacing;
+                shaper.top += paragraph_spacing;
             }
             let width = (style.wrap && !style.shrink && !style.ellipsis).then_some(room[0]);
             shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
@@ -594,7 +688,9 @@ impl Ui {
         if style.ellipsis && room[0] > U::ZERO {
             shaper.apply_ellipsis(room[0], &mut out);
         }
-        out.fit(style, room, fixed_width, least_width);
+        out.size[0] = grid.touched(out.size[0]);
+        out.size[1] = grid.whole(out.size[1]);
+        out.fit(style, room, fixed_width, least_width, grid);
         out.measure_ink(&self.fonts, &mut self.metrics);
         let size = out.size;
         row.label = Some(out);

@@ -243,6 +243,7 @@ pub struct MatchHud {
     hotkeys_dirty: bool,
     last_hotkey_commandable: Option<bool>,
     alt_held: bool,
+    learn_held: bool,
     flipped: bool,
     notice: Option<hud::Notice>,
 }
@@ -312,6 +313,7 @@ impl MatchHud {
             hotkeys_dirty: true,
             last_hotkey_commandable: None,
             alt_held: false,
+            learn_held: false,
             flipped: false,
             notice: None,
         }
@@ -329,6 +331,12 @@ impl MatchHud {
 
     pub fn set_alt_held(&mut self, held: bool) {
         self.alt_held = held;
+    }
+
+    /// Ctrl turns the keys of abilities and of the talent tree into keys that learn. Only then the
+    /// game tells the key of what is still to be learned.
+    pub fn set_learn_held(&mut self, held: bool) {
+        self.learn_held = held;
     }
 
     /// True while the user is actively dragging a HUD control (minimap, timeline scrubber,
@@ -1190,7 +1198,7 @@ impl MatchHud {
             attribute_bonus_available: attr_avail,
             attribute_bonus_action: (can_command && attr_avail)
                 .then(|| ActionId::new(TALENT_ATTR_KEY, self.talent_revision)),
-            show_hotkey: any_learnable && hotkey.is_some(),
+            show_hotkey: self.learn_held && any_learnable && hotkey.is_some(),
             hotkey,
         }
     }
@@ -1534,7 +1542,8 @@ impl MatchHud {
                 let cost = a.mana_cost.unwrap_or(0);
                 let displayed_cost = if learned { cost } else { 0 };
                 let can_level_up = can_command && actor.is_some() && a.learnable == Some(true);
-                let hotkey = if learned && can_command && actor.is_some() && !a.passive {
+                let by_key = learned && !a.passive || self.learn_held && can_level_up;
+                let hotkey = if by_key && can_command && actor.is_some() {
                     let is_ult = dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate);
                     hotkey(
                         self.keys.as_ref(),

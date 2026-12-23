@@ -3312,7 +3312,7 @@ fn stock_stat_branch_hotkey_collapses_when_unbound_and_displays_bound_key() {
     );
     assert!(hud.ui.panel(hk).unwrap().geometry.rect.size[0] >= U::px(14));
     assert!(
-        hud.ui.panel(hk).unwrap().geometry.rect.size[0] <= U::px(80),
+        hud.ui.panel(hk).unwrap().geometry.rect.size[0] <= U::px(18),
         "StatBranchHotkey must remain compact, got {:?}",
         hud.ui.panel(hk).unwrap().geometry.rect.size
     );
@@ -3842,7 +3842,7 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
             damage_min: 55,
             damage_max: 59,
             armor_tenths: 23,
-            magic_resistance_pct: 27,
+            magic_resistance_tenths: 272,
             movement_speed: 315,
             turn_rate_tenths: 6,
             attack_rate_hundredths: 170,

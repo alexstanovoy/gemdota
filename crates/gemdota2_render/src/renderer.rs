@@ -3,6 +3,7 @@ use crate::{
     MAX_VISIBLE_POINT_LIGHTS, Material, MaterialId, Model, ModelId, Overlay, OverlayPageId, Page,
     PageId, PointLightDraw, ResidencyKey, Scene, Surface, Timing, VertexFamily, View, cull,
     device::{Limits, RenderDevice},
+    films::{Change, FilmSlot},
     geometry::face_rows,
     gpu::*,
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
@@ -35,6 +36,7 @@ pub struct Renderer {
     surface: SurfacePass,
     offscreen: Option<Offscreen>,
     offscreen_plan: OffscreenPlan,
+    films: [FilmSlot; gemdota2_draw::MAX_FILMS],
     offscreen_backgrounds: Vec<Option<OffscreenPortraitBg>>,
     offscreen_particles: Vec<OffscreenParticleBatch>,
     visibility: Visibility,
@@ -636,6 +638,7 @@ impl Renderer {
             surface,
             offscreen,
             offscreen_plan: OffscreenPlan::default(),
+            films: Default::default(),
             offscreen_backgrounds: Vec::new(),
             offscreen_particles: Vec::new(),
             visibility,
@@ -713,6 +716,7 @@ impl Renderer {
         paint.set_dynamic_page(OverlayPageId::SCENE_PARTICLE, views.particle);
         self.state.paint = Some(paint);
         self.offscreen = Some(offscreen);
+        self.films = Default::default();
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(())
     }
@@ -1307,9 +1311,51 @@ impl Renderer {
 
     /// Set the bounded offscreen Panorama pre-pass plan for subsequent `draw`/`draw_at` calls.
     pub fn set_offscreen(&mut self, plan: OffscreenPlan) {
+        if let (Some(offscreen), Some(paint)) = (&mut self.offscreen, &mut self.state.paint) {
+            let refitted = [
+                (OverlayPageId::BLUR, offscreen.fit_blur_targets(&plan)),
+                (
+                    OverlayPageId::SCENE_PORTRAIT,
+                    offscreen.fit_scene_targets(&plan),
+                ),
+            ];
+            for (page, targets) in refitted {
+                if let Some((atlas, change)) = targets {
+                    paint.set_dynamic_page(page, atlas);
+                    self.resident_bytes = self.resident_bytes.saturating_add_signed(change);
+                }
+            }
+        }
         self.offscreen_plan = plan;
         self.offscreen_backgrounds.clear();
         self.offscreen_particles.clear();
+    }
+
+    /// Put a picture of a film in each of the slots of `OverlayPageId::FILMS`, or nothing.
+    pub fn set_films(
+        &mut self,
+        pictures: &[Option<gemdota2_draw::FilmPicture>; gemdota2_draw::MAX_FILMS],
+    ) -> Result<(), Error> {
+        for (index, picture) in pictures.iter().enumerate() {
+            let Some(paint) = &mut self.state.paint else {
+                return Ok(());
+            };
+            let page = OverlayPageId::FILMS[index];
+            let slot = &mut self.films[index];
+            let change = match slot.show(&self.device, &self.queue, picture.as_ref())? {
+                Change::None => continue,
+                Change::View(view, change) => {
+                    paint.set_dynamic_page(page, view);
+                    change
+                }
+                Change::Empty(change) => {
+                    self.set_overlay_page_placeholder_at(page.get() as usize)?;
+                    change
+                }
+            };
+            self.resident_bytes = self.resident_bytes.saturating_add_signed(change);
+        }
+        Ok(())
     }
 
     pub fn set_offscreen_backgrounds(&mut self, backgrounds: Vec<Option<OffscreenPortraitBg>>) {

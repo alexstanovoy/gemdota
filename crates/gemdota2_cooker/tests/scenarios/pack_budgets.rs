@@ -1,6 +1,7 @@
 //! Gate `G45` (`pack_budgets`): synthetic partition invariant test + real Dota 7.42a
 //! 128-hero + `dota` + `demo` Pack v13 bucket byte budget enforcement. Sounds are fetched when
-//! first needed, so they are accounted for and have no ceiling.
+//! first needed, so they are accounted for and have no ceiling. So are the films of heroes, which
+//! have one of their own.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -390,6 +391,37 @@ fn account_for_sounds(pack: &Pack) {
     }
 }
 
+/// The bundles of the films of heroes. Each comes alone and only when its hero is pointed at: no
+/// plan, no other scene and no other bundle may bring it.
+fn film_bundles(pack: &Pack) -> BTreeSet<BucketId> {
+    let is_film = |name: &str| name.starts_with("film_");
+    let films = pack.scenes().iter().filter(|scene| is_film(&scene.name));
+    let films: Vec<_> = films.collect();
+    let bundles: BTreeSet<BucketId> = films
+        .iter()
+        .flat_map(|film| film.buckets.iter().copied())
+        .collect();
+    assert_eq!(films.len(), 128, "a film for every hero");
+    assert_eq!(bundles.len(), films.len(), "a bundle for every film");
+
+    let plans = pack.plans().iter().flat_map(|plan| &plan.buckets);
+    let maps = pack.maps().iter().flat_map(|map| &map.buckets);
+    let heroes = pack.heroes().iter().flat_map(|hero| &hero.buckets);
+    let units = pack.units().iter().flat_map(|unit| &unit.buckets);
+    let scenes = pack.scenes().iter().filter(|scene| !is_film(&scene.name));
+    let scenes = scenes.flat_map(|scene| &scene.buckets);
+    let needs = pack.buckets().iter().flat_map(|bucket| &bucket.deps);
+    let awaited = plans
+        .chain(maps)
+        .chain(heroes)
+        .chain(units)
+        .chain(scenes)
+        .chain(needs);
+    let awaited = awaited.filter(|id| bundles.contains(id)).count();
+    assert_eq!(awaited, 0, "0 films that anything but their hero brings");
+    bundles
+}
+
 #[test]
 fn g45_real_install_pack_budgets() {
     let mut opts = CookOptions::for_map(super::dota_dir(), MapChoice::Dota, HeroSelection::All);
@@ -483,12 +515,27 @@ fn g45_real_install_pack_budgets() {
     no_screen_waits_for_a_sound(&pack);
     account_for_sounds(&pack);
 
+    // The game keeps its films packed already, 1.6 MiB each on average.
+    let films = film_bundles(&pack);
+    let films = films.iter().map(|id| &pack.buckets()[id.index()]);
+    let [film_stored, film_raw] = films.fold([0, 0], |[stored, raw], bundle| {
+        [
+            stored + u64::from(bundle.stored_len),
+            raw + u64::from(bundle.raw_len),
+        ]
+    });
+    println!("  films: stored={:.2} MiB", film_stored as f64 / MIB as f64);
+    assert!(
+        film_stored <= 230 * MIB && film_raw <= 230 * MIB,
+        "film budget exceeded: stored={film_stored} raw={film_raw}"
+    );
+
     // Tight size budgets (locking in stripped SourceModel, collapsed constant textures, and
     // compact binary CookedLocale).
-    let core_stored = pack.stored_bytes() - stored(BucketRole::Audio);
-    let core_raw = pack.raw_bytes() - raw(BucketRole::Audio);
+    let core_stored = pack.stored_bytes() - stored(BucketRole::Audio) - film_stored;
+    let core_raw = pack.raw_bytes() - raw(BucketRole::Audio) - film_raw;
     println!(
-        "  core without sounds: stored={:.2} MiB, raw={:.2} MiB",
+        "  core without sounds and films: stored={:.2} MiB, raw={:.2} MiB",
         core_stored as f64 / MIB as f64,
         core_raw as f64 / MIB as f64,
     );
@@ -574,10 +621,10 @@ fn g45_real_install_pack_budgets() {
         "G45 units_extras budget exceeded: stored={}",
         stored(BucketRole::UnitsExtras)
     );
+    let scenes_stored = stored(BucketRole::Scene) - film_stored;
     assert!(
-        stored(BucketRole::Scene) <= 130 * MIB,
-        "G45 scenes total budget exceeded: stored={}",
-        stored(BucketRole::Scene)
+        scenes_stored <= 130 * MIB,
+        "scenes total budget exceeded: stored={scenes_stored}"
     );
     assert!(
         stored(BucketRole::UiExtras) <= 32 * MIB,

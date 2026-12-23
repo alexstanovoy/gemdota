@@ -38,6 +38,8 @@ impl OverlayPageId {
     pub const SCENE_PORTRAIT: Self = Self(2);
     /// Dynamic offscreen slot `3`: `<DOTAParticleScenePanel>` UI particle sub-viewport target.
     pub const SCENE_PARTICLE: Self = Self(3);
+    /// Dynamic slots `4` and `5`: the pictures of films that play.
+    pub const FILMS: [Self; 2] = [Self(4), Self(5)];
 }
 
 /// Presentation fraction in the current pair of published observations.

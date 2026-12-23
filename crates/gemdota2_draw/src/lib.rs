@@ -19,10 +19,13 @@ pub const MAX_GEOMETRY_CHUNK_BYTES: u64 = 64 << 20;
 pub const PORTABLE_MAX_BUFFER_BYTES: u64 = 256 << 20;
 
 /// Reserved dynamic offscreen overlay slots (`OverlayPageId(1..OVERLAY_STATIC_PAGE_BASE)`)
-/// for offscreen blur passes and `<DOTAScenePanel>` render targets.
-pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 4;
+/// for offscreen blur passes, `<DOTAScenePanel>` render targets and films.
+pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 5;
 
-/// First static (pack/owned) overlay page ID (`0` = glyph atlas, `1..5` = dynamic slots).
+/// Most films that play at once: that of the hero under the pointer and that of the chosen one.
+pub const MAX_FILMS: usize = OverlayPageId::FILMS.len();
+
+/// First static (pack/owned) overlay page ID (`0` = glyph atlas, then the dynamic slots).
 pub const OVERLAY_STATIC_PAGE_BASE: u32 = 1 + OVERLAY_DYNAMIC_SLOT_COUNT;
 
 /// Dedicated 3D surface draw-bucket ceiling (shadow + opaque + water + transparent).
@@ -40,9 +43,10 @@ pub const MAX_ROPE_PIECES: u8 = 32;
 
 pub use gemdota2_gpu_types::GameTime;
 pub use gemdota2_gpu_types::overlay::{
-    BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
+    BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_ATLAS_SIZE, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
     MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_COMPLEX_CLIPS, MAX_PARTICLE_SCENES, MAX_SCENE_PANELS,
-    SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER, SCENE_PANEL_MAX_CELL_SIDE, blur_atlas_cell,
+    SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER, SCENE_PANEL_MAX_ATLAS_SIDE,
+    SCENE_PANEL_MAX_CELL_SIDE, SCENE_PANEL_MAX_SIDE, blur_atlas, blur_atlas_cell,
     scene_panel_atlas_cell,
 };
 

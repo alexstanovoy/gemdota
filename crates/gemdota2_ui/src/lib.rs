@@ -6,6 +6,7 @@ mod cascade;
 mod dialog;
 mod document;
 pub mod draw;
+mod filters;
 pub use document::Document;
 mod geometry;
 pub mod gradient;
@@ -41,6 +42,7 @@ use std::{num::NonZeroU32, sync::Arc};
 
 pub use cascade::PanelPlacement;
 use cascade::{Block, Cascade};
+pub use filters::Filters;
 use heatel::panorama::{self, Stylesheet};
 use layout::Cache;
 pub use layout::Geometry;
@@ -220,7 +222,7 @@ struct Node {
     shown: bool,
     children_shown: bool,
     /// The room, whether it is as wide as that, and the least width its text was shaped for.
-    shape_key: Option<(LayoutUnit, bool, LayoutUnit)>,
+    shape_key: Option<(LayoutUnit, bool, LayoutUnit, Viewport)>,
     binding: dialog::Binding,
     synth_label: Option<usize>,
     placeholder: Option<usize>,
@@ -262,6 +264,7 @@ pub struct Ui {
     active: Vec<usize>,
     initialized: bool,
     fonts: Arc<Fonts>,
+    text_grid: text::TextGrid,
     metrics: raster::MetricCache,
     locale: Arc<Locale>,
     dirty_text: Vec<usize>,
@@ -326,6 +329,7 @@ impl Ui {
             active: Vec::new(),
             initialized: false,
             fonts: Arc::default(),
+            text_grid: Default::default(),
             metrics: Default::default(),
             locale: Arc::default(),
             dirty_text: Vec::new(),
@@ -682,6 +686,8 @@ impl Ui {
                         || old.scale != style.scale;
                     let arrange = layout_changed
                         || old.opacity != style.opacity
+                        || Filters::of(old) != Filters::of(&style)
+                        || old.blur.is_active() != style.blur.is_active()
                         || old.transform != style.transform
                         || old.pre_scale != style.pre_scale
                         || old.pre_rotate != style.pre_rotate

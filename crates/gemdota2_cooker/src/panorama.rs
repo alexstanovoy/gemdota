@@ -118,7 +118,10 @@ impl Plan {
         } else if name.ends_with(".vmat") {
             ids.push(self.material(name, Class::Interface)?.id());
         } else {
-            ids.push(self.texture(path, Class::Interface, Role::Colour)?.id());
+            ids.push(
+                self.texture_sized(path, Class::Interface, Role::Colour, svg_size)?
+                    .id(),
+            );
         }
         Ok(ids)
     }

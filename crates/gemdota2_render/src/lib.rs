@@ -21,6 +21,7 @@ pub const PRODUCT_SAFE: bool = gemdota2_draw::PRODUCT_SAFE
 mod animation;
 mod cull;
 mod device;
+mod films;
 mod forest;
 mod geometry;
 mod gpu {

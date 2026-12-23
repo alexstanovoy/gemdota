@@ -7,6 +7,7 @@ use super::floaters::{self, Floater, Floaters};
 use crate::{
     Document, Error, HealthTicks, Image, LayoutUnit, Panel, PanelId, PanelPlacement, PlayerText,
     Ratio, Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml, stock::root,
+    text::TextGrid,
 };
 use heatel::panorama::{Attribute, Panel as Xml, StyleInclude};
 
@@ -210,6 +211,7 @@ impl WorldBars {
             FLOATERS_CSS_PATH => Some(FLOATERS_CSS),
             _ => None,
         })?;
+        ui.set_text_grid(TextGrid::Free);
         let floaters = Floaters::new(&mut ui)?;
 
         let mut plates = Vec::with_capacity(MAX_WORLD_PLATES);

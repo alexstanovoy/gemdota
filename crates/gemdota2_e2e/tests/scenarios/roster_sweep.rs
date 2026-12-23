@@ -172,12 +172,23 @@ fn measure_showcase_product_framing_1080p(
     click_dashboard_panel(&mut presenter, &view, &mut at, &["TopBarHeroes"]);
     let card_id = format!("Card{}", u32::from(hero_id.0) + 1);
     click_dashboard_panel(&mut presenter, &view, &mut at, &["HeroGrid", &card_id]);
-    // Step 1s so showcase transition settles and hero loadout pose advances cleanly.
-    at = at
-        .after(Duration::from_nanos(700_000_000))
-        .expect("settle showcase");
-    presenter.present(at, &view).expect("showcase frame");
-    let snap = pollster::block_on(presenter.snapshot(&target)).expect("readback 1080p showcase");
+    // A hero comes onto its page as on spawning. Wait until it stands there.
+    for _ in 0..60 {
+        at = at
+            .after(Duration::from_nanos(100_000_000))
+            .expect("settle showcase");
+        presenter.present(at, &view).expect("showcase frame");
+    }
+    // A hero that hovers sways. Its pictures over a while tell how low it comes.
+    let pictures: Vec<_> = (0..10)
+        .map(|_| {
+            at = at
+                .after(Duration::from_nanos(300_000_000))
+                .expect("settle showcase");
+            presenter.present(at, &view).expect("showcase frame");
+            pollster::block_on(presenter.snapshot(&target)).expect("readback 1080p showcase")
+        })
+        .collect();
 
     // Measure actual `#FocusedHeroSetPreview` bounds from mounted stock Panorama UI and
     // project model origin `(0, 0, 0)` through production `portrait_view`.
@@ -213,28 +224,34 @@ fn measure_showcase_product_framing_1080p(
         .physical(ui.panel(nav_id).expect("nav").geometry.bounds());
     let scan_y0 = (((nav_phys[1].raw() + nav_phys[3].raw()) / 64).max(0) as u32) + 8;
     let scan_y1 = ((floor_y_px.round() as u32) + 24).min(vp[1]);
-    let mut top_y: Option<u32> = None;
-    let mut bottom_y: u32 = 0;
-    for y in scan_y0..scan_y1 {
-        let mut edge_hits = 0u32;
-        for x in 680..1320 {
-            let o0 = ((y * vp[0] + x) * 4) as usize;
-            let o1 = ((y * vp[0] + x + 4) * 4) as usize;
-            let diff = snap.color[o0]
-                .abs_diff(snap.color[o1])
-                .max(snap.color[o0 + 1].abs_diff(snap.color[o1 + 1]))
-                .max(snap.color[o0 + 2].abs_diff(snap.color[o1 + 2]));
-            if diff >= 10 {
-                edge_hits += 1;
+    let rows_of = |color: &[u8]| {
+        let mut top_y: Option<u32> = None;
+        let mut bottom_y: u32 = 0;
+        for y in scan_y0..scan_y1 {
+            let mut edge_hits = 0u32;
+            for x in 680..1320 {
+                let o0 = ((y * vp[0] + x) * 4) as usize;
+                let o1 = ((y * vp[0] + x + 4) * 4) as usize;
+                let diff = color[o0]
+                    .abs_diff(color[o1])
+                    .max(color[o0 + 1].abs_diff(color[o1 + 1]))
+                    .max(color[o0 + 2].abs_diff(color[o1 + 2]));
+                if diff >= 10 {
+                    edge_hits += 1;
+                }
+            }
+            if edge_hits >= 8 {
+                if top_y.is_none() {
+                    top_y = Some(y);
+                }
+                bottom_y = y;
             }
         }
-        if edge_hits >= 8 {
-            if top_y.is_none() {
-                top_y = Some(y);
-            }
-            bottom_y = y;
-        }
-    }
+        (bottom_y, top_y)
+    };
+    // The first of the pictures that show it lowest.
+    let rows = pictures.iter().rev().map(|picture| rows_of(&picture.color));
+    let (bottom_y, top_y) = rows.max_by_key(|&(bottom, _)| bottom).expect("a picture");
     let body_height_px = top_y.map(|ty| bottom_y.saturating_sub(ty)).unwrap_or(0);
     let rendered_bottom_norm = if bottom_y > 0 {
         bottom_y as f32 / vp[1] as f32

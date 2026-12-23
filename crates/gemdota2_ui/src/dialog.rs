@@ -361,7 +361,11 @@ enum Part {
     CloseBlock,
     Image(String),
     Literal(String),
-    Variable(Field),
+    /// Whether the thousands of a number are set apart, as in `1,800`.
+    Variable {
+        field: Field,
+        is_grouped: bool,
+    },
     Special(Arc<str>),
 }
 
@@ -380,13 +384,13 @@ impl Binding {
     fn uses(&self, field: &Field) -> bool {
         self.parts
             .iter()
-            .any(|p| matches!(p,Part::Variable(v) if v==field))
+            .any(|p| matches!(p, Part::Variable { field: used, .. } if used == field))
     }
 
     fn uses_special(&self) -> bool {
         self.parts
             .iter()
-            .any(|p| matches!(p, Part::Special(_) | Part::Variable(_)))
+            .any(|p| matches!(p, Part::Special(_) | Part::Variable { .. }))
     }
 
     fn pattern(&mut self, source: &str, html: bool) {
@@ -435,10 +439,15 @@ impl Binding {
             if let Some(kind) = kind
                 && let Some((_, name)) = slot.rsplit_once(':')
             {
-                self.parts.push(Part::Variable(Field {
-                    kind,
-                    name: name.into(),
-                }));
+                // The game writes `{d:r:cost}` where a number is to stay in one piece.
+                let is_raw = slot.split(':').nth(1) == Some("r");
+                self.parts.push(Part::Variable {
+                    field: Field {
+                        kind,
+                        name: name.into(),
+                    },
+                    is_grouped: slot.starts_with("d:") && !is_raw,
+                });
             } else {
                 self.parts.push(Part::Literal(format!("{{{slot}}}")));
             }
@@ -825,7 +834,7 @@ impl Ui {
                         text.push('%');
                     }
                 }
-                Part::Variable(field) => {
+                Part::Variable { field, is_grouped } => {
                     let Some(val) = self.value(i, field) else {
                         if let Some((levels, active_level)) =
                             lookup_special(&self.rows, &self.nodes, i, &field.name)
@@ -865,7 +874,11 @@ impl Ui {
                         html.push_token(raw)?;
                         continue;
                     }
+                    let start = text.len();
                     val.write_to(&self.locale, &mut text)?;
+                    if *is_grouped {
+                        group_thousands(&mut text, start);
+                    }
                 }
                 Part::Open(tag) => {
                     let mut html = HtmlWriter {
@@ -1074,6 +1087,20 @@ impl UiText {
     }
 }
 
+/// Sets every three digits of the number that starts at `start` apart.
+fn group_thousands(text: &mut String, start: usize) {
+    let digits = text[start..].trim_start_matches('-');
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return;
+    }
+    let first = text.len() - digits.len();
+    let mut at = text.len();
+    while at > first + 3 {
+        at -= 3;
+        text.insert(at, ',');
+    }
+}
+
 fn apply_case(s: &mut String, start: usize, case: Case, language: &str) {
     let part = &s[start..];
     let turkic = matches!(language.split('-').next(), Some("tr" | "az" | "turkish"));
@@ -1132,12 +1159,12 @@ impl HtmlWriter<'_> {
             String::from("GameplayValues"),
             String::from("GameplayVariable"),
         ];
-        let values_style = self
-            .css
-            .inline_text(self.rows, self.index, &values_classes, base_style);
-        let active_style = self
-            .css
-            .inline_text(self.rows, self.index, &active_classes, base_style);
+        let values_style =
+            self.css
+                .inline_text(self.rows, self.index, "span", &values_classes, base_style);
+        let active_style =
+            self.css
+                .inline_text(self.rows, self.index, "span", &active_classes, base_style);
         if levels.len() == 1 || levels.iter().all(|v| v == first) {
             return self.emit_styled(first, &active_style);
         }
@@ -1171,26 +1198,24 @@ impl HtmlWriter<'_> {
             image: None,
         });
         let attr = |name| attribute(tag, name);
-        if let Some(classes) = attr("class") {
-            let classes = classes
-                .split_ascii_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            run.style = self
-                .css
-                .inline_text(self.rows, self.index, &classes, &run.style);
-        }
-        match tag
-            .split_ascii_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let name = tag.split_ascii_whitespace().next().unwrap_or("");
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
             "b" | "strong" | "h1" | "h2" | "h3" => run.style.weight = 700,
             "i" | "em" => run.style.italic = true,
-            "a" => run.link = attr("href").map(Arc::from),
             "u" => run.underline = true,
+            _ => (),
+        }
+        let classes = attr("class").unwrap_or_default();
+        let classes: Vec<_> = classes
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect();
+        run.style = self
+            .css
+            .inline_text(self.rows, self.index, &name, &classes, &run.style);
+        match name.as_str() {
+            "a" => run.link = attr("href").map(Arc::from),
             "font" => {
                 if let Some(color) = attr("color").and_then(crate::style::color) {
                     run.style.color = color;

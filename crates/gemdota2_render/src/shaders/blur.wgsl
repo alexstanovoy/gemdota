@@ -16,22 +16,60 @@ struct BlurVert {
     return BlurVert(vec4f(pos[corner], 0.0, 1.0), uv[corner], slot);
 }
 
+// A point of an offscreen scene as it is shown.
+fn developed(p: GpuBlurParams, uv: vec2f) -> vec4f {
+    let half_texel = 0.5 * p.direction_radius.xy;
+    let inside = clamp(uv, p.uv_bounds.xy + half_texel, p.uv_bounds.zw - half_texel);
+    let sample = textureSampleLevel(source_tex, linear_sampler, inside, 0.0);
+    let scaled = max(sample.rgb * p.exposure_flags.x, vec3f(0.0));
+    if p.exposure_flags.z > 0.5 {
+        return vec4f(dota_filmic(scaled), 1.0);
+    }
+    // Transparent offscreen target: `scaled` holds premultiplied linear HDR radiance
+    // (alpha particles premultiplied by `a`, pure additive particles with `a == 0`).
+    let a = saturate(sample.a);
+    let mapped_alpha = select(vec3f(0.0), dota_filmic(scaled / max(a, 1e-4)) * a, a > 1e-4);
+    let mapped_add = dota_filmic(scaled);
+    return vec4f(max(mapped_alpha, mapped_add), a);
+}
+
+// How much a colour stands out to the eye. A dark body stands out of nothing by its cover.
+fn prominence(colour: vec4f) -> f32 {
+    return sqrt(dot(colour.rgb, vec3f(0.299, 0.587, 0.114))) + colour.a;
+}
+
+// An edge of a body has a hard step from pixel to pixel. Mix along it, as FXAA does.
+fn smoothed(p: GpuBlurParams, uv: vec2f) -> vec4f {
+    let texel = p.direction_radius.xy;
+    let centre = developed(p, uv);
+    if p.direction_radius.w == 0.0 {
+        return centre;
+    }
+    let nw = prominence(developed(p, uv + texel * vec2f(-1.0, -1.0)));
+    let ne = prominence(developed(p, uv + texel * vec2f(1.0, -1.0)));
+    let sw = prominence(developed(p, uv + texel * vec2f(-1.0, 1.0)));
+    let se = prominence(developed(p, uv + texel * vec2f(1.0, 1.0)));
+    let here = prominence(centre);
+    let low = min(here, min(min(nw, ne), min(sw, se)));
+    let high = max(here, max(max(nw, ne), max(sw, se)));
+    if high - low < max(1.0 / 16.0, high / 8.0) {
+        return centre;
+    }
+    let along = vec2f((sw + se) - (nw + ne), (nw + sw) - (ne + se));
+    let damp = max((nw + ne + sw + se) / 32.0, 1.0 / 128.0);
+    let reach = clamp(along / (min(abs(along.x), abs(along.y)) + damp), vec2f(-8.0), vec2f(8.0));
+    let step = reach * texel;
+    let near = 0.5 * (developed(p, uv - step / 6.0) + developed(p, uv + step / 6.0));
+    let wide = 0.5 * near + 0.25 * (developed(p, uv - step * 0.5) + developed(p, uv + step * 0.5));
+    let mixed = prominence(wide);
+    return select(wide, near, mixed < low || mixed > high);
+}
+
 @fragment fn blur_fragment(i: BlurVert) -> @location(0) vec4f {
     let p = params_table[i.slot];
     let mode = u32(p.exposure_flags.y + 0.5);
     if mode == 0u {
-        let sample_uv = mix(p.uv_bounds.xy, p.uv_bounds.zw, i.uv);
-        let sample = textureSampleLevel(source_tex, linear_sampler, sample_uv, 0.0);
-        let scaled = max(sample.rgb * p.exposure_flags.x, vec3f(0.0));
-        if p.exposure_flags.z > 0.5 {
-            return vec4f(dota_filmic(scaled), 1.0);
-        }
-        // Transparent offscreen target: `scaled` holds premultiplied linear HDR radiance
-        // (alpha particles premultiplied by `a`, pure additive particles with `a == 0`).
-        let a = saturate(sample.a);
-        let mapped_alpha = select(vec3f(0.0), dota_filmic(scaled / max(a, 1e-4)) * a, a > 1e-4);
-        let mapped_add = dota_filmic(scaled);
-        return vec4f(max(mapped_alpha, mapped_add), a);
+        return smoothed(p, mix(p.uv_bounds.xy, p.uv_bounds.zw, i.uv));
     }
     let dir = p.direction_radius.xy;
     let sigma = p.direction_radius.z;

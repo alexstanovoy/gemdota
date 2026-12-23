@@ -1,10 +1,13 @@
 use super::Controls;
 use crate::{
     Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Target, Ui, UiText, UiTime, Work,
-    hud::{Channel, HeroId, Message},
+    hud::{
+        Channel, Edge, HeroId, Message, Tooltip, TooltipBody,
+        tooltip::{self, Tooltips},
+    },
     stock::{element, root, widget},
 };
-use heatel::panorama::StyleInclude;
+use heatel::panorama::{Attribute as XmlAttribute, StyleInclude};
 use std::collections::{BTreeMap, BTreeSet};
 
 const PREGAME_CSS: &str = include_str!("../../assets/menu/pregame.css");
@@ -112,7 +115,7 @@ pub struct HeroInspectStats {
     pub damage_min: i32,
     pub damage_max: i32,
     pub armor_tenths: i32,
-    pub magic_resistance_pct: i32,
+    pub magic_resistance_tenths: i32,
     pub movement_speed: i32,
     pub turn_rate_tenths: i32,
     pub attack_rate_hundredths: i32,
@@ -216,6 +219,7 @@ struct HeroCard {
 
 pub struct HeroPick {
     pub ui: Ui,
+    tooltips: Tooltips,
     cards: Vec<HeroCard>,
     hero_descriptions: BTreeMap<HeroId, LocKey>,
     hero_abilities: BTreeMap<HeroId, Vec<Image>>,
@@ -224,6 +228,7 @@ pub struct HeroPick {
     inspect_abilities: Vec<PanelId>,
     inspect_stat_branch: PanelId,
     inspect_scepter: PanelId,
+    inspect_movie: PanelId,
     active_filters: Vec<HeroFilter>,
     filter_buttons: Vec<(HeroFilter, PanelId)>,
     controls: Controls<PickAction>,
@@ -264,9 +269,13 @@ pub(crate) fn grid(
     let template = snippet("HeroCategory")?;
     let card = snippet("HeroCard")?;
     let panel = root(&mut layout)?;
-    panel
-        .classes
-        .extend(["ConfigType_Preset", "ConfigPreset_Attributes"].map(String::from));
+    // Heroes stand by their attribute. Without other grids the sheet has no choice of an order.
+    let order = [
+        "ConfigType_Preset",
+        "ConfigPreset_Attributes",
+        "AlternateHeroGridsDisabled",
+    ];
+    panel.classes.extend(order.map(String::from));
     let categories = element(panel, "GridCategories")?;
     let locale = stock.locale();
     let mut seen = BTreeSet::new();
@@ -333,6 +342,27 @@ fn prepare_pregame_chat(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layou
     Ok(chat)
 }
 
+/// What pops up over the card of a hero when the pointer comes over it.
+pub(super) fn hero_card_tooltip(
+    ui: &Ui,
+    card: PanelId,
+    name: &LocKey,
+    portrait: Option<&Image>,
+) -> Option<Tooltip> {
+    let action = ui.panel(card).ok()?.action;
+    Some(Tooltip {
+        target: Target {
+            panel: card,
+            action,
+        },
+        side: Edge::Over,
+        body: TooltipBody::HeroCard {
+            name: name.clone(),
+            portrait: portrait.cloned(),
+        },
+    })
+}
+
 impl HeroPick {
     pub fn mount(mut stock: Stock<'_>, heroes: &[Hero]) -> Result<Self, Error> {
         let mut layout = stock.layout("DOTAHudPreGame")?;
@@ -383,9 +413,20 @@ impl HeroPick {
             }
         }
 
-        layout.styles.push(StyleInclude {
-            path: "s2r://panorama/styles/gemdota/pregame.css".into(),
+        // The game shows tooltips of the draft in those of the HUD above it.
+        let mut tooltips = widget("DOTATooltipManager", "Tooltips".into());
+        tooltips.attributes.push(XmlAttribute {
+            name: "hittest".into(),
+            value: "false".into(),
         });
+        tree.children.push(tooltips);
+
+        // The stock sheet that lays the tooltips of a HUD over the whole screen, and our own.
+        for path in ["custom_ui.vcss_c", "gemdota/pregame.css"] {
+            layout.styles.push(StyleInclude {
+                path: format!("s2r://panorama/styles/{path}"),
+            });
+        }
         let mut document = Document::from(layout);
         document.register(grid(&mut stock, heroes)?)?;
         let mut inspect_layout = stock.layout("DOTAHeroInspect")?;
@@ -409,6 +450,7 @@ impl HeroPick {
         document.register(inspect_layout)?;
         document.register(prepare_team_composition(&mut stock)?)?;
         document.register(prepare_pregame_chat(&mut stock)?)?;
+        tooltip::compose_hero_card(&mut stock, &mut document)?;
         let mut ui = stock.mount_with_styles(document, |path| {
             (path == "panorama/styles/gemdota/pregame.vcss_c").then_some(PREGAME_CSS)
         })?;
@@ -439,7 +481,7 @@ impl HeroPick {
             }
         }
 
-        // Bind header game mode & draft phase subtitles + grid arrange label.
+        // Bind header game mode & draft phase subtitles.
         ui.set_token(
             selection_text,
             Some(ui.token("DOTA_Hero_Selection_ChooseHero")?),
@@ -448,13 +490,6 @@ impl HeroPick {
         ui.string(ui.root(), "game_mode", UiText::Token(game_mode_tok))?;
         let phase_tok = ui.token("DOTA_Hero_Selection_AllPick_PickPhase_Label")?;
         ui.string(ui.root(), "all_draft_phase_name", UiText::Token(phase_tok))?;
-        let grid_panel = ui.named("HeroGrid")?;
-        let arrange_tok = ui.token("DOTA_Armory_Attributes")?;
-        ui.string(
-            grid_panel,
-            "selected_config_name",
-            UiText::Token(arrange_tok),
-        )?;
         let mut inspect_abilities = Vec::with_capacity(6);
         let abilities_box = ui.named("HeroAbilities")?;
         let inspect_innate = ui.resolve(abilities_box, "InspectInnate")?;
@@ -468,6 +503,7 @@ impl HeroPick {
         ui.set_visible(inspect_stat_branch, false)?;
         let inspect_scepter = ui.resolve(abilities_box, "InspectScepterDetails")?;
         ui.set_visible(inspect_scepter, false)?;
+        let inspect_movie = ui.resolve(ui.named("HeroPortraitContainer")?, "HeroMovie")?;
         let desc_panel = ui.named("HeroSimpleDescription")?;
         ui.string(
             desc_panel,
@@ -553,9 +589,11 @@ impl HeroPick {
         ui.set_enabled(button, false)?;
         ui.set_enabled(cm_select_button, false)?;
         ui.set_enabled(cm_ban_button, false)?;
+        let tooltips = Tooltips::new(&mut ui)?;
         ui.flush();
         Ok(Self {
             ui,
+            tooltips,
             cards,
             hero_descriptions: BTreeMap::new(),
             hero_abilities: BTreeMap::new(),
@@ -564,6 +602,7 @@ impl HeroPick {
             inspect_abilities,
             inspect_stat_branch,
             inspect_scepter,
+            inspect_movie,
             active_filters: Vec::new(),
             filter_buttons,
             controls,
@@ -704,6 +743,11 @@ impl HeroPick {
         if selected.is_none() && (state.inspected.is_some() || state.can_lock) {
             return Err(Error::InvalidBinding("invalid inspected hero"));
         }
+        let pointed = self.ui.hovered().and_then(|hovered| {
+            let card = self.cards.iter().find(|card| card.panel == hovered)?;
+            hero_card_tooltip(&self.ui, hovered, &card.name, card.portrait.as_ref())
+        });
+        self.tooltips.bind(&mut self.ui, at, pointed.as_ref())?;
         let ui = &mut self.ui;
         if self.revision != Some(state.revision) {
             self.last_availability = state.availability.to_vec();
@@ -937,9 +981,8 @@ impl HeroPick {
                 if let Some(box_id) = sim_box {
                     ui.set_visible(box_id, any_similar)?;
                 }
-                if let Ok(hero_movie) = ui.named("HeroMovie") {
-                    ui.bind_image(hero_movie, card.portrait.clone())?;
-                }
+                ui.bind_image(self.inspect_movie, card.portrait.clone())?;
+                ui.set_film_hero(self.inspect_movie, Some(card.name.as_str()))?;
                 if let Ok(icon) = ui.named("CaptainsModeSelectButtonHeroIcon") {
                     ui.bind_hero_image(icon, Some(card.name.as_str()), card.portrait.clone())?;
                 }

@@ -453,10 +453,12 @@ impl Cascade {
         scratch.sort_unstable();
     }
 
+    /// The style of a piece of a label within `tag`, as in `<b>` or `<span class="Hot">`.
     pub fn inline_text(
         &mut self,
         rows: &[Panel],
         i: usize,
+        tag: &str,
         classes: &[String],
         inherited: &crate::TextStyle,
     ) -> crate::TextStyle {
@@ -464,7 +466,7 @@ impl Cascade {
         self.matching(
             rows,
             Subject {
-                tag: "span",
+                tag,
                 name: None,
                 classes,
                 state: label.state,

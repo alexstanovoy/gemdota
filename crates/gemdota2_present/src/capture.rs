@@ -2860,6 +2860,7 @@ fn snapshot_tooltip(ui: &Ui, list: &DrawList) -> Option<TooltipSnapshot> {
         Edge::Right => "Right",
         Edge::Above => "Above",
         Edge::Below => "Below",
+        Edge::Over => "Over",
     }
     .to_owned();
     Some(TooltipSnapshot {
@@ -2889,10 +2890,11 @@ fn extract_css_url(value: &str) -> Option<&str> {
 /// The activities the sequence of a portrait may be drawn for.
 fn played_activities(portrait: &gemdota2_client::PortraitAnim) -> Vec<String> {
     let graph = portrait.animator.graph();
+    let playing = portrait.playing();
     let plays = |id| {
         let variants = graph.variants(id).unwrap_or_default();
         let mut sequences = variants.iter().map(|variant| variant.sequence);
-        sequences.any(|sequence| sequence == portrait.sequence)
+        sequences.any(|sequence| playing == Some(sequence))
     };
     let played = graph.activities().filter(|&(_, id)| plays(id));
     played.map(|(name, _)| name.to_owned()).collect()

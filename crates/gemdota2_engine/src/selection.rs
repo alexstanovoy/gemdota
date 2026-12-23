@@ -504,6 +504,14 @@ impl SelectionScreen {
     }
 }
 
+/// A quotient as `printf` rounds one that is halfway between two digits: to the even one.
+fn round_half_even(value: i64, divisor: i64) -> i64 {
+    let whole = value.div_euclid(divisor);
+    let twice_the_rest = value.rem_euclid(divisor) * 2;
+    let is_up = twice_the_rest > divisor || (twice_the_rest == divisor && whole % 2 != 0);
+    whole + i64::from(is_up)
+}
+
 fn round_div_i64(num: i64, den: i64) -> i64 {
     let half = den / 2;
     if num >= 0 {
@@ -556,9 +564,9 @@ fn compute_inspect_stats(
     let primary_dmg = dotaoss_core::primary_damage(attrs, data.primary);
     let damage_min = data.damage_min + primary_dmg;
     let damage_max = data.damage_max + primary_dmg;
+    // The page of a hero adds what intelligence gives, though a match multiplies it in.
     let base_mr_bp = i64::from(data.magic_resist.0) / 10;
     let int_mr_bp = i64::from(dotaoss_core::intelligence_magic_resist_bp(attrs));
-    let total_mr_bp = 10_000 - (10_000 - base_mr_bp) * (10_000 - int_mr_bp) / 10_000;
     Some(menu::HeroInspectStats {
         base_str: round_div_i64(i64::from(data.strength.0), 1000) as i32,
         str_per_level_tenths: round_div_i64(i64::from(data.strength_gain.0), 100) as i32,
@@ -576,7 +584,7 @@ fn compute_inspect_stats(
         damage_min,
         damage_max,
         armor_tenths: round_div_i64(armor_millis, 100) as i32,
-        magic_resistance_pct: round_div_i64(total_mr_bp, 100) as i32,
+        magic_resistance_tenths: round_half_even(base_mr_bp + int_mr_bp, 10) as i32,
         movement_speed: data.move_speed,
         turn_rate_tenths: round_div_i64(i64::from(data.turn_rate.0), 100) as i32,
         attack_rate_hundredths: round_div_i64(i64::from(data.attack_rate.0), 10) as i32,

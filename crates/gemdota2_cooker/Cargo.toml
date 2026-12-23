@@ -20,6 +20,7 @@ dotaoss_replay = { workspace = true, features = ["reader"] }
 gemdota2_anim.workspace = true
 gemdota2_assets = { workspace = true, features = ["cache"] }
 gemdota2_audio = { workspace = true, features = ["cook"] }
+gemdota2_video.workspace = true
 gemdota2_wire.workspace = true
 heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "physics", "shader", "locate"] }
 heatel_dota.workspace = true

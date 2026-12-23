@@ -951,6 +951,13 @@ impl MenuStage {
             .flatten()
     }
 
+    /// The hero whose page is on the screen.
+    #[must_use]
+    pub fn shown_hero_page(&self, phase: Phase) -> Option<HeroId> {
+        let shown = self.shows_dashboard(phase) && self.has_dashboard();
+        self.selected_dashboard_hero_id().filter(|_| shown)
+    }
+
     #[must_use]
     pub fn dashboard_abilities_populated(&self) -> bool {
         self.dashboard_abilities_populated
@@ -1672,7 +1679,8 @@ impl MenuStage {
                         &self.dashboard_ability_icons,
                     )
                 });
-        dash.bind_tooltip(ui_time, showcase_tip.as_ref())?;
+        let tooltip = showcase_tip.or_else(|| dash.hero_card_tooltip());
+        dash.bind_tooltip(ui_time, tooltip.as_ref())?;
         dash.bind(ui_time, &state, effective_revision)?;
         Ok(Some((&dash.ui, surface)))
     }

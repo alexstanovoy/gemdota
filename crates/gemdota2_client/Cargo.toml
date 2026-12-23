@@ -36,6 +36,7 @@ gemdota2_feed.workspace = true
 gemdota2_gpu_types.workspace = true
 gemdota2_particles.workspace = true
 gemdota2_ui.workspace = true
+gemdota2_video.workspace = true
 glam = { workspace = true, features = ["std"] }
 heatel = { workspace = true, features = ["face", "panorama", "particle", "resource"] }
 libm.workspace = true

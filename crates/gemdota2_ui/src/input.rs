@@ -55,6 +55,18 @@ struct ScrollDrag {
     grab_offset: LayoutUnit,
 }
 
+/// What a scrolled panel shows moves with the pointer that holds it.
+#[derive(Clone, Copy, Debug)]
+struct ContentDrag {
+    pointer: Pointer,
+    container: PanelId,
+    from: [LayoutUnit; 2],
+    scroll: [LayoutUnit; 2],
+}
+
+/// How far one step of the wheel scrolls.
+const WHEEL_STEP: LayoutUnit = LayoutUnit::px(72);
+
 #[derive(Default)]
 pub(crate) struct Input {
     pointer: Option<(Pointer, [LayoutUnit; 2])>,
@@ -63,6 +75,7 @@ pub(crate) struct Input {
     focus: Option<PanelId>,
     capture: Option<(Pointer, Target)>,
     scroll_drag: Option<ScrollDrag>,
+    content_drag: Option<ContentDrag>,
     last_dropdown_pick: Option<PanelId>,
 }
 
@@ -119,6 +132,10 @@ impl Ui {
         if self.rows[i].state.selected != selected {
             self.rows[i].state.selected = selected;
             self.mark_style(i);
+            let handler = if selected { "onselect" } else { "ondeselect" };
+            if let Some(calls) = self.rows[i].attr(handler).map(str::to_owned) {
+                self.fire_scene_entities(&calls)?;
+            }
         }
         Ok(())
     }
@@ -274,9 +291,86 @@ impl Ui {
 
     fn release_capture(&mut self) -> Option<Target> {
         self.input.scroll_drag = None;
+        self.input.content_drag = None;
         let (_, target) = self.input.capture.take()?;
         self.set_active_chain(target.panel, false);
         Some(target)
+    }
+
+    /// How far a panel can be scrolled. Zero along an axis on which it does not.
+    fn scroll_room(&self, container: PanelId) -> [LayoutUnit; 2] {
+        let row = &self.rows[container.index()];
+        std::array::from_fn(|axis| {
+            if row.style.layout.overflow[axis] != crate::Overflow::Scroll {
+                return LayoutUnit::ZERO;
+            }
+            let hidden = row.geometry.content[axis] - row.geometry.content_box.size[axis];
+            hidden.max(LayoutUnit::ZERO)
+        })
+    }
+
+    /// The innermost panel around `hit` that `is_wanted`.
+    fn scrolled_around(
+        &self,
+        hit: PanelId,
+        is_wanted: impl Fn(&Self, PanelId) -> bool,
+    ) -> Option<PanelId> {
+        let parents = std::iter::successors(Some(hit), |id| self.rows[id.index()].parent);
+        parents
+            .take(self.rows.len())
+            .find(|&id| is_wanted(self, id))
+    }
+
+    /// Scrolls what is under the pointer by steps of the wheel, down when they are negative.
+    /// Whether there is anything there that scrolls.
+    pub fn wheel(&mut self, steps: i32) -> bool {
+        const DOWN: usize = 1;
+        let Some(hit) = self.pointer_pos().and_then(|point| self.hit_test(point)) else {
+            return false;
+        };
+        let scrolls = |ui: &Self, id: PanelId| ui.scroll_room(id)[DOWN] > LayoutUnit::ZERO;
+        let by = WHEEL_STEP.scaled(-steps.clamp(-100, 100), 1);
+        let scrolled = |ui: &Self, id: PanelId| {
+            let scroll = ui.rows[id.index()].geometry.scroll[DOWN];
+            (scroll + by).clamp(LayoutUnit::ZERO, ui.scroll_room(id)[DOWN])
+        };
+        // One that is at its end leaves the wheel to those around it.
+        let moves = |ui: &Self, id: PanelId| {
+            scrolls(ui, id) && scrolled(ui, id) != ui.rows[id.index()].geometry.scroll[DOWN]
+        };
+        let Some(container) = self.scrolled_around(hit, moves) else {
+            return self.scrolled_around(hit, scrolls).is_some();
+        };
+        let mut scroll = self.rows[container.index()].geometry.scroll;
+        scroll[DOWN] = scrolled(self, container);
+        let is_known = self.set_scroll(container, scroll).is_ok();
+        debug_assert!(is_known, "the panel was hit");
+        true
+    }
+
+    /// The panel around `hit` whose contents are dragged: one that scrolls without showing how far.
+    fn dragged_contents(&self, hit: PanelId) -> Option<PanelId> {
+        let container =
+            self.scrolled_around(hit, |ui, id| ui.scroll_room(id) != [LayoutUnit::ZERO; 2])?;
+        let shows_bar = self.nodes[container.index()].children.iter().any(|&child| {
+            let row = &self.rows[child];
+            matches!(
+                row.kind.as_str(),
+                "HorizontalScrollBar" | "VerticalScrollBar"
+            ) && row.geometry.visible
+                && row.style.opacity > crate::Ratio::ZERO
+        });
+        (!shows_bar).then_some(container)
+    }
+
+    fn drag_contents(&mut self, drag: ContentDrag, point: [LayoutUnit; 2]) {
+        let room = self.scroll_room(drag.container);
+        let scroll = std::array::from_fn(|axis| {
+            let moved = drag.scroll[axis] + drag.from[axis] - point[axis];
+            moved.clamp(LayoutUnit::ZERO, room[axis])
+        });
+        let is_known = self.set_scroll(drag.container, scroll).is_ok();
+        debug_assert!(is_known, "the panel is held");
     }
 
     fn scrollbar_thumb(&self, scrollbar: PanelId) -> Option<PanelId> {
@@ -386,6 +480,12 @@ impl Ui {
                     {
                         self.apply_scrollbar_drag(drag, point);
                     }
+                    if matches!(event, PointerEvent::Move(_))
+                        && let Some(drag) = self.input.content_drag
+                        && drag.pointer == pointer
+                    {
+                        self.drag_contents(drag, point);
+                    }
                     let raw_hit = self.hit_test(point);
                     let target = raw_hit.and_then(|p| self.target(p));
                     if matches!(event, PointerEvent::Down(_)) && self.input.capture.is_none() {
@@ -436,6 +536,16 @@ impl Ui {
                                 }
                             }
                             self.focus(target.map(|t| t.panel));
+                            let is_plain = target.is_none_or(|t| t.action.is_none());
+                            self.input.content_drag = raw_hit
+                                .filter(|_| is_plain)
+                                .and_then(|hit| self.dragged_contents(hit))
+                                .map(|container| ContentDrag {
+                                    pointer,
+                                    container,
+                                    from: point,
+                                    scroll: self.rows[container.index()].geometry.scroll,
+                                });
                             if let Some(t) = target {
                                 self.input.capture = Some((pointer, t));
                                 self.set_active_chain(t.panel, true);
@@ -444,6 +554,7 @@ impl Ui {
                     }
                     if matches!(event, PointerEvent::Up(_)) {
                         let was_scroll_drag = self.input.scroll_drag.is_some();
+                        self.input.content_drag = None;
                         let released = self.release_capture();
                         if !was_scroll_drag && released == target {
                             if let Some(t) = target {
@@ -585,5 +696,108 @@ mod tests {
             ui.panel(thumb).unwrap().style.background,
             Some([255, 0, 0, 255])
         );
+    }
+
+    /// A list of 300 pixels in a box of 100, itself in a page of 1000 pixels in 400.
+    fn scrolled_page(bar: &str) -> (Ui, PanelId, PanelId) {
+        let css = format!(
+            "#Root {{ width: 1280px; height: 720px; }}
+             #Page {{ width: 600px; height: 400px; flow-children: down; overflow: squish scroll; }}
+             #Box {{ width: 300px; height: 100px; flow-children: down; overflow: squish scroll; }}
+             #List {{ width: 200px; height: 300px; }}
+             #Rest {{ width: 200px; height: 900px; }}
+             VerticalScrollBar {{ width: 10px; height: 100%; horizontal-align: right;
+                 layout-position: fixed; {bar} }}"
+        );
+        let panel = |id: &str, children| XmlPanel {
+            kind: "Panel".into(),
+            id: Some(id.into()),
+            children,
+            ..XmlPanel::default()
+        };
+        let contents = panel("Box", vec![panel("List", vec![])]);
+        let page = panel("Page", vec![contents, panel("Rest", vec![])]);
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "scroll.css".into(),
+            }],
+            root: Some(panel("Root", vec![page])),
+            ..Layout::default()
+        };
+        let sheet = parse_css(&css).unwrap();
+        let document = DocumentId::new(8).unwrap();
+        let viewport = Viewport::new(1920, 1080).unwrap();
+        let mut ui = Ui::from_styles(document, viewport, layout, |_| Ok(sheet.clone())).unwrap();
+        ui.flush();
+        let [page, contents] = ["Page", "Box"].map(|id| ui.resolve(ui.root(), id).unwrap());
+        (ui, page, contents)
+    }
+
+    fn send(ui: &mut Ui, event: fn([LayoutUnit; 2]) -> PointerEvent, [x, y]: [i32; 2]) {
+        let point = [LayoutUnit::px(x), LayoutUnit::px(y)];
+        ui.pointer(UiTime::ZERO, Pointer::Mouse, event(point))
+            .unwrap();
+    }
+
+    fn scrolled(ui: &Ui, panel: PanelId) -> i32 {
+        ui.panel(panel).unwrap().geometry.scroll[1].raw() / 64
+    }
+
+    #[test]
+    fn the_wheel_scrolls_what_is_under_the_pointer_and_then_what_is_around_it() {
+        let (mut ui, page, contents) = scrolled_page("");
+        send(&mut ui, PointerEvent::Move, [50, 50]);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert!(ui.wheel(-1));
+            ui.flush();
+            seen.push([scrolled(&ui, contents), scrolled(&ui, page)]);
+        }
+        assert_eq!(seen, [[72, 0], [144, 0], [200, 0], [200, 72]]);
+        // The list has gone up, and what is under the pointer now is the page.
+        for _ in 0..2 {
+            assert!(ui.wheel(50));
+            ui.flush();
+        }
+        assert_eq!(
+            [scrolled(&ui, contents), scrolled(&ui, page)],
+            [0, 0],
+            "and back"
+        );
+    }
+
+    #[test]
+    fn the_wheel_is_left_to_others_where_nothing_scrolls() {
+        let (mut ui, page, contents) = scrolled_page("");
+        assert!(!ui.wheel(-1), "the pointer is nowhere");
+        send(&mut ui, PointerEvent::Move, [900, 600]);
+        assert!(!ui.wheel(-1), "the pointer is beside the page");
+        ui.flush();
+        assert_eq!([scrolled(&ui, contents), scrolled(&ui, page)], [0, 0]);
+    }
+
+    #[test]
+    fn contents_without_a_scroll_bar_move_with_the_pointer_that_holds_them() {
+        let (mut ui, _, contents) = scrolled_page("opacity: 0;");
+        send(&mut ui, PointerEvent::Down, [50, 90]);
+        send(&mut ui, PointerEvent::Move, [50, 40]);
+        ui.flush();
+        assert_eq!(scrolled(&ui, contents), 50);
+        send(&mut ui, PointerEvent::Move, [50, -500]);
+        ui.flush();
+        assert_eq!(scrolled(&ui, contents), 200, "no further than to the end");
+        send(&mut ui, PointerEvent::Up, [50, 60]);
+        send(&mut ui, PointerEvent::Move, [50, 90]);
+        ui.flush();
+        assert_eq!(scrolled(&ui, contents), 200, "nothing holds them any more");
+    }
+
+    #[test]
+    fn contents_with_a_scroll_bar_do_not_move_with_the_pointer() {
+        let (mut ui, page, contents) = scrolled_page("opacity: 1;");
+        send(&mut ui, PointerEvent::Down, [50, 90]);
+        send(&mut ui, PointerEvent::Move, [50, 40]);
+        ui.flush();
+        assert_eq!([scrolled(&ui, contents), scrolled(&ui, page)], [0, 0]);
     }
 }

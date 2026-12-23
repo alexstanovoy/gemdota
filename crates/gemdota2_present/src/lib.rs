@@ -280,6 +280,8 @@ pub(crate) struct GpuScene {
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
     uploaded_overlay_slots: BTreeSet<usize>,
+    /// Slots drawn as nothing because the file of their picture is still loading.
+    awaited_overlay_slots: BTreeSet<usize>,
     material_texture_slots: Option<([u8; 32], BTreeSet<usize>)>,
     released_consumed_slots: BTreeSet<usize>,
     last_release_watermark: Option<BlobReleaseWatermark>,
@@ -438,7 +440,7 @@ impl Presenter {
             .set_shader_warm_progress(warm.compiled, warm.total);
         if replacing_gpu {
             let at = self.client.last_instant();
-            let _ = self.client.evict_blob_released_buckets(at, true);
+            self.client.readmit_released_buckets(at);
         }
         Ok(())
     }
@@ -1595,6 +1597,12 @@ impl Presenter {
             .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?
             .size;
 
+        // The new device has none of what only the lost one held: the screen stays as it was last
+        // seen until that is loaded again.
+        if !self.client.boot_shader_loading_active() && !self.client.readmission_done() {
+            return Ok(None);
+        }
+
         // Rebuild `GpuScene` ONLY when switching to a different pack graph; map switches,
         // retargets, and aborted uploads reclaim static world groups in place so `Renderer`,
         // overlay pages, glyph atlas, and offscreen menu worlds stay resident.
@@ -2178,6 +2186,8 @@ impl Presenter {
         #[cfg(feature = "snapshot")]
         let offscreen_flags = (plan.blur.is_some(), !plan.scene_panels.is_empty());
         scene.renderer.set_offscreen(plan);
+        let films = &prepared.draw.overlay.offscreen.films;
+        scene.renderer.set_films(films)?;
         scene
             .renderer
             .set_offscreen_backgrounds(offscreen_backgrounds);
@@ -2945,6 +2955,7 @@ impl GpuScene {
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
             uploaded_overlay_slots: BTreeSet::new(),
+            awaited_overlay_slots: BTreeSet::new(),
             material_texture_slots: None,
             released_consumed_slots: BTreeSet::new(),
             last_release_watermark: None,
@@ -3126,6 +3137,7 @@ impl GpuScene {
             self.has_overlay = true;
             self.overlay_glyph_side = glyph_side;
             self.uploaded_overlay_slots.clear();
+            self.awaited_overlay_slots.clear();
             self.overlay_page_generation = client.overlay_page_generation();
             self.overlay_atlas_generation = client.overlay_atlas_generation();
             enabled = true;
@@ -3426,6 +3438,7 @@ impl GpuScene {
         if self.overlay_page_generation != generation {
             self.renderer.reset_overlay_static_pages();
             self.uploaded_overlay_slots.clear();
+            self.awaited_overlay_slots.clear();
             self.overlay_page_generation = generation;
         }
     }
@@ -3449,6 +3462,19 @@ impl GpuScene {
                 continue;
             }
             let entry = &entries[idx];
+            if let (OverlayPageSource::Pack(link), Some(pack), Some(assets)) =
+                (entry, pack_opt, assets_opt)
+                && pack
+                    .key(*link)
+                    .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+            {
+                // Nothing stands in for it under its own key, and the slot is asked for again.
+                if self.awaited_overlay_slots.insert(idx) {
+                    self.renderer.set_overlay_page_placeholder_at(idx)?;
+                }
+                continue;
+            }
+            self.awaited_overlay_slots.remove(&idx);
             let (cache_key, meta) = match entry {
                 OverlayPageSource::Pack(link) => {
                     pack_opt
@@ -4211,6 +4237,7 @@ fn build_offscreen_plan(
     let mut offscreen_backgrounds = Vec::with_capacity(offscreen.scene_panels.len());
     let plan = OffscreenPlan {
         blur: offscreen.blur.clone(),
+        scene_atlas_size: offscreen.scene_atlas_size,
         scene_panels: offscreen
             .scene_panels
             .iter()
@@ -4253,6 +4280,7 @@ fn build_offscreen_plan(
                     instances,
                     static_slot_ranges,
                     clear_color: sp.clear_color,
+                    smooth_edges: sp.smooth_edges,
                 }
             })
             .collect(),

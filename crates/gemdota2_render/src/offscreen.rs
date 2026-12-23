@@ -108,6 +108,8 @@ pub struct OffscreenScenePanel {
     pub instances: Vec<InstanceId>,
     pub static_slot_ranges: Vec<Range<u32>>,
     pub clear_color: [f32; 4],
+    /// Whether the hard steps along the edges of its bodies are smoothed.
+    pub smooth_edges: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -120,21 +122,123 @@ pub struct OffscreenParticleScene {
 #[derive(Clone, Debug, Default)]
 pub struct OffscreenPlan {
     pub blur: Option<OffscreenBlur>,
+    /// Size of the atlas of the scene panels, the usual one if none is given.
+    pub scene_atlas_size: Option<[u32; 2]>,
     pub scene_panels: Vec<OffscreenScenePanel>,
     pub particle_scenes: Vec<OffscreenParticleScene>,
 }
 
+fn area([width, height]: [u32; 2]) -> u64 {
+    u64::from(width) * u64::from(height)
+}
+
+/// What the scene panels are drawn into: scratch targets as large as the largest of them, shared
+/// with the particle scenes, and the atlas they are copied to.
+struct SceneTargets {
+    scratch_size: [u32; 2],
+    atlas_size: [u32; 2],
+    hdr: TextureView,
+    selection: TextureView,
+    bloom: TextureView,
+    depth: TextureView,
+    blit_bind: BindGroup,
+    atlas: TextureView,
+}
+
+impl SceneTargets {
+    /// Also returns the atlas as the overlay samples it.
+    fn new(
+        rd: &RenderDevice,
+        params_table: &Buffer,
+        scratch_size: [u32; 2],
+        atlas_size: [u32; 2],
+    ) -> (Self, TextureView) {
+        let device = rd.device();
+        let scratch = |label, format, usage| {
+            texture::texture(device, label, scratch_size, format, usage)
+                .create_view(&Default::default())
+        };
+        let drawn = Usage::RENDER_ATTACHMENT;
+        let hdr = scratch("offscreen-scratch-hdr", HDR, drawn | Usage::TEXTURE_BINDING);
+        let (atlas, sampled_atlas) =
+            create_overlay_target(device, "offscreen-portrait-out", atlas_size);
+        let targets = Self {
+            scratch_size,
+            atlas_size,
+            selection: scratch(
+                "offscreen-scratch-selection",
+                TextureFormat::Rgba8Unorm,
+                drawn,
+            ),
+            bloom: scratch("offscreen-scratch-bloom", HDR, drawn),
+            depth: scratch("offscreen-scratch-depth", DEPTH, drawn),
+            blit_bind: Blur0 {
+                params_table,
+                source_tex: &hdr,
+                linear_sampler: &rd.clamp_sampler,
+            }
+            .bind(device, &rd.blur_layout),
+            hdr,
+            atlas,
+        };
+        (targets, sampled_atlas)
+    }
+
+    fn bytes(scratch_size: [u32; 2], atlas_size: [u32; 2]) -> u64 {
+        // hdr (Rgba16Float 8B) + selection (Rgba8Unorm 4B) + bloom (Rgba16Float 8B) + depth
+        // (Depth32Float 4B), and an Rgba8UnormSrgb atlas.
+        area(scratch_size) * 24 + area(atlas_size) * 4
+    }
+}
+
+/// The atlas that blurred layers are drawn in, one to blur it across, and one to blur it down.
+struct BlurTargets {
+    size: [u32; 2],
+    source: TextureView,
+    across: TextureView,
+    out: TextureView,
+    source_bind: BindGroup,
+    across_bind: BindGroup,
+    out_bind: BindGroup,
+}
+
+impl BlurTargets {
+    /// Also returns the blurred atlas as the overlay samples it.
+    fn new(rd: &RenderDevice, params_table: &Buffer, size: [u32; 2]) -> (Self, TextureView) {
+        let target = |label| create_overlay_target(rd.device(), label, size);
+        let bind = |source_tex: &TextureView| {
+            Blur0 {
+                params_table,
+                source_tex,
+                linear_sampler: &rd.clamp_sampler,
+            }
+            .bind(rd.device(), &rd.blur_layout)
+        };
+        let (source, _) = target("offscreen-blur-src");
+        let (across, _) = target("offscreen-blur-tmp");
+        let (out, sampled_out) = target("offscreen-blur-out");
+        let targets = Self {
+            size,
+            source_bind: bind(&source),
+            across_bind: bind(&across),
+            out_bind: bind(&out),
+            source,
+            across,
+            out,
+        };
+        (targets, sampled_out)
+    }
+
+    fn bytes(size: [u32; 2]) -> u64 {
+        area(size) * 4 * 3
+    }
+}
+
 pub(crate) fn fixed_bytes() -> u64 {
-    let scratch_area =
-        u64::from(SCENE_CELL_SCRATCH_SIZE[0]) * u64::from(SCENE_CELL_SCRATCH_SIZE[1]);
-    let scene_atlas_area =
-        u64::from(SCENE_PANEL_ATLAS_SIZE[0]) * u64::from(SCENE_PANEL_ATLAS_SIZE[1]);
-    let blur_area = u64::from(BLUR_ATLAS_SIZE[0]) * u64::from(BLUR_ATLAS_SIZE[1]);
-    blur_area * 4 * 3
-        // Shared sequential scratch targets reused by scene-panel and particle-scene passes:
-        // hdr (Rgba16Float 8B) + selection (Rgba8Unorm 4B) + bloom (Rgba16Float 8B) + depth (Depth32Float 4B) = 24B/px.
-        + scratch_area * 24
-        + scene_atlas_area * 4 * 2
+    BlurTargets::bytes(BLUR_ATLAS_SIZE)
+        + SceneTargets::bytes(SCENE_CELL_SCRATCH_SIZE, SCENE_PANEL_ATLAS_SIZE)
+        // The atlas of the particle scenes.
+        + area(SCENE_PANEL_ATLAS_SIZE) * 4
         + ((MAX_SCENE_PANELS + MAX_PARTICLE_SCENES) * size_of::<GpuFrame>()) as u64
         + (MAX_PORTRAIT_VISIBLE * 8) as u64
         + (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64
@@ -186,22 +290,12 @@ pub(crate) struct Offscreen {
     portrait_bg_uniforms: Vec<Buffer>,
     portrait_bg_binds: Vec<Option<([PageId; 2], BindGroup)>>,
     params_table: Buffer,
-    blur_src_2d: TextureView,
-    blur_tmp_2d: TextureView,
-    blur_out_2d: TextureView,
-    blur_h_src_bind: BindGroup,
-    blur_h_out_bind: BindGroup,
-    blur_v_bind: BindGroup,
+    blur: BlurTargets,
     portrait_frames: Vec<Buffer>,
     portrait_scenes: Vec<BindGroup>,
     portrait_terrain_scenes: Vec<BindGroup>,
     portrait_visible: Buffer,
-    scratch_hdr: TextureView,
-    scratch_selection: TextureView,
-    scratch_bloom: TextureView,
-    scratch_depth: TextureView,
-    scratch_blit_bind: BindGroup,
-    portrait_out_2d: TextureView,
+    targets: SceneTargets,
     particle_frames: Vec<Buffer>,
     particle_pools: Vec<SpritePool>,
     particle_out_2d: TextureView,
@@ -364,7 +458,6 @@ impl Offscreen {
         surface: &SurfacePass,
     ) -> (Self, DynamicViews) {
         let device = rd.device();
-        let blur_layout = &rd.blur_layout;
         let portrait_bg_layout = rd.portrait_bg_layout.clone();
         let linear_sampler = &rd.clamp_sampler;
         let portrait_bg_uniforms: Vec<Buffer> = (0..MAX_SCENE_PANELS)
@@ -377,30 +470,8 @@ impl Offscreen {
             mapped_at_creation: false,
         });
 
-        let (blur_src_2d, _) = create_overlay_target(device, "offscreen-blur-src", BLUR_ATLAS_SIZE);
-        let (blur_tmp_2d, _) = create_overlay_target(device, "offscreen-blur-tmp", BLUR_ATLAS_SIZE);
-        let (blur_out_2d, blur_out_array) =
-            create_overlay_target(device, "offscreen-blur-out", BLUR_ATLAS_SIZE);
-        let blur_h_src_bind = Blur0 {
-            params_table: &params_table,
-            source_tex: &blur_src_2d,
-            linear_sampler,
-        }
-        .bind(device, blur_layout);
-        let blur_h_out_bind = Blur0 {
-            params_table: &params_table,
-            source_tex: &blur_out_2d,
-            linear_sampler,
-        }
-        .bind(device, blur_layout);
-        let blur_v_bind = Blur0 {
-            params_table: &params_table,
-            source_tex: &blur_tmp_2d,
-            linear_sampler,
-        }
-        .bind(device, blur_layout);
+        let (blur, blur_out_array) = BlurTargets::new(rd, &params_table, BLUR_ATLAS_SIZE);
 
-        let sampled = Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING;
         let mut portrait_frames = Vec::with_capacity(MAX_SCENE_PANELS);
         let mut portrait_scenes = Vec::with_capacity(MAX_SCENE_PANELS);
         let mut portrait_terrain_scenes = Vec::with_capacity(MAX_SCENE_PANELS);
@@ -433,46 +504,12 @@ impl Offscreen {
             usage: U::VERTEX | U::COPY_DST,
             mapped_at_creation: false,
         });
-        let scratch_hdr = texture::texture(
-            device,
-            "offscreen-scratch-hdr",
+        let (targets, portrait_out_array) = SceneTargets::new(
+            rd,
+            &params_table,
             SCENE_CELL_SCRATCH_SIZE,
-            HDR,
-            sampled,
-        )
-        .create_view(&Default::default());
-        let scratch_selection = texture::texture(
-            device,
-            "offscreen-scratch-selection",
-            SCENE_CELL_SCRATCH_SIZE,
-            TextureFormat::Rgba8Unorm,
-            Usage::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let scratch_bloom = texture::texture(
-            device,
-            "offscreen-scratch-bloom",
-            SCENE_CELL_SCRATCH_SIZE,
-            HDR,
-            Usage::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let scratch_depth = texture::texture(
-            device,
-            "offscreen-scratch-depth",
-            SCENE_CELL_SCRATCH_SIZE,
-            DEPTH,
-            Usage::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let (portrait_out_2d, portrait_out_array) =
-            create_overlay_target(device, "offscreen-portrait-out", SCENE_PANEL_ATLAS_SIZE);
-        let scratch_blit_bind = Blur0 {
-            params_table: &params_table,
-            source_tex: &scratch_hdr,
-            linear_sampler,
-        }
-        .bind(device, blur_layout);
+            SCENE_PANEL_ATLAS_SIZE,
+        );
 
         let particle_frames: Vec<Buffer> = (0..MAX_PARTICLE_SCENES)
             .map(|_| uniform_buffer(device, "ui-particle-view", size_of::<GpuFrame>() as u64))
@@ -487,22 +524,12 @@ impl Offscreen {
             portrait_bg_uniforms,
             portrait_bg_binds: (0..MAX_SCENE_PANELS).map(|_| None).collect(),
             params_table,
-            blur_src_2d,
-            blur_tmp_2d,
-            blur_out_2d,
-            blur_h_src_bind,
-            blur_h_out_bind,
-            blur_v_bind,
+            blur,
             portrait_frames,
             portrait_scenes,
             portrait_terrain_scenes,
             portrait_visible,
-            scratch_hdr,
-            scratch_selection,
-            scratch_bloom,
-            scratch_depth,
-            scratch_blit_bind,
-            portrait_out_2d,
+            targets,
             particle_frames,
             particle_pools: (0..MAX_PARTICLE_SCENES)
                 .map(|_| SpritePool::default())
@@ -520,12 +547,53 @@ impl Offscreen {
         (offscreen, views)
     }
 
+    /// Give the scene panels of `plan` targets of their size, and the usual ones once none is
+    /// large. Returns the new atlas for the overlay to sample, and how many bytes more or less
+    /// are held.
+    pub fn fit_scene_targets(&mut self, plan: &OffscreenPlan) -> Option<(TextureView, i64)> {
+        let atlas_size = plan.scene_atlas_size.unwrap_or(SCENE_PANEL_ATLAS_SIZE);
+        let cells = plan.scene_panels.iter().map(|panel| &panel.atlas_rect[2..]);
+        let scratch_size = cells.fold(SCENE_CELL_SCRATCH_SIZE, |size, cell| {
+            [size[0].max(cell[0]), size[1].max(cell[1])]
+        });
+        let held = (self.targets.scratch_size, self.targets.atlas_size);
+        if held == (scratch_size, atlas_size) {
+            return None;
+        }
+        let bytes = SceneTargets::bytes(scratch_size, atlas_size);
+        let change = bytes as i64 - SceneTargets::bytes(held.0, held.1) as i64;
+        let (targets, atlas) = SceneTargets::new(
+            &self.render_device,
+            &self.params_table,
+            scratch_size,
+            atlas_size,
+        );
+        self.targets = targets;
+        Some((atlas, change))
+    }
+
+    /// Makes the blurred atlas as large as the plan needs it. Returns it with the change in bytes if
+    /// it is another one.
+    pub fn fit_blur_targets(&mut self, plan: &OffscreenPlan) -> Option<(TextureView, i64)> {
+        let size = plan
+            .blur
+            .as_ref()
+            .map_or(BLUR_ATLAS_SIZE, |blur| blur.atlas_size);
+        if self.blur.size == size {
+            return None;
+        }
+        let change = BlurTargets::bytes(size) as i64 - BlurTargets::bytes(self.blur.size) as i64;
+        let (targets, atlas) = BlurTargets::new(&self.render_device, &self.params_table, size);
+        self.blur = targets;
+        Some((atlas, change))
+    }
+
     #[cfg(feature = "snapshot")]
     pub fn clear_for_capture(&mut self, encoder: &mut CommandEncoder) {
         encoder.clear_buffer(&self.params_table, 0, None);
         encoder.clear_buffer(&self.portrait_visible, 0, None);
-        Self::clear_target(encoder, "offscreen-blur-reset", &self.blur_out_2d);
-        Self::clear_target(encoder, "offscreen-portrait-reset", &self.portrait_out_2d);
+        Self::clear_target(encoder, "offscreen-blur-reset", &self.blur.out);
+        Self::clear_target(encoder, "offscreen-portrait-reset", &self.targets.atlas);
         Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
         for pool in &mut self.particle_pools {
             pool.clear_active();
@@ -593,12 +661,12 @@ impl Offscreen {
         blur: &OffscreenBlur,
     ) -> (u32, u64) {
         if blur.regions.is_empty() || blur.quads.is_empty() {
-            Self::clear_target(encoder, "offscreen-blur-clear", &self.blur_out_2d);
+            Self::clear_target(encoder, "offscreen-blur-clear", &self.blur.out);
             return (0, 0);
         }
         let (mut draws, mut uploaded) =
-            paint.draw_blur_source(device, queue, encoder, &self.blur_src_2d, blur);
-        let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
+            paint.draw_blur_source(device, queue, encoder, &self.blur.source, blur);
+        let [atlas_w, atlas_h] = self.blur.size;
         let inv_w = 1.0 / atlas_w as f32;
         let inv_h = 1.0 / atlas_h as f32;
         let max_passes = blur
@@ -647,7 +715,7 @@ impl Offscreen {
             }
         }
         if self.params_scratch.is_empty() {
-            Self::clear_target(encoder, "offscreen-blur-clear", &self.blur_out_2d);
+            Self::clear_target(encoder, "offscreen-blur-clear", &self.blur.out);
             return (draws, uploaded);
         }
         let params_bytes = bytemuck::cast_slice(&self.params_scratch);
@@ -668,7 +736,7 @@ impl Offscreen {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-blur-h"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.blur_tmp_2d,
+                        view: &self.blur.across,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -681,9 +749,9 @@ impl Offscreen {
                 let blur_pipeline = self.render_device.blur_pipeline();
                 pass.set_pipeline(&blur_pipeline);
                 let bind = if pass_idx == 0 {
-                    &self.blur_h_src_bind
+                    &self.blur.source_bind
                 } else {
-                    &self.blur_h_out_bind
+                    &self.blur.out_bind
                 };
                 pass.set_bind_group(0, bind, &[]);
                 for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
@@ -699,7 +767,7 @@ impl Offscreen {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-blur-v"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.blur_out_2d,
+                        view: &self.blur.out,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -711,7 +779,7 @@ impl Offscreen {
                 });
                 let blur_pipeline = self.render_device.blur_pipeline();
                 pass.set_pipeline(&blur_pipeline);
-                pass.set_bind_group(0, &self.blur_v_bind, &[]);
+                pass.set_bind_group(0, &self.blur.across_bind, &[]);
                 for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
                     if p == pass_idx && is_v {
                         pass.set_scissor_rect(rx, ry, rw, rh);
@@ -733,8 +801,8 @@ impl Offscreen {
         backgrounds: &[Option<OffscreenPortraitBg>],
         ctx: &ScenePanelContext<'_>,
     ) -> Result<(u32, u64), Error> {
-        let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
-        let [scratch_w, scratch_h] = SCENE_CELL_SCRATCH_SIZE;
+        let [atlas_w, atlas_h] = self.targets.atlas_size;
+        let [scratch_w, scratch_h] = self.targets.scratch_size;
         self.visible_scratch.clear();
         self.draws_scratch.clear();
         let mut scheduled: Vec<(usize, [u32; 4], std::ops::Range<usize>)> =
@@ -818,7 +886,12 @@ impl Offscreen {
                 0.0
             };
             blit_params.push(GpuBlurParams {
-                direction_radius: [0.0; 4],
+                direction_radius: [
+                    1.0 / scratch_w as f32,
+                    1.0 / scratch_h as f32,
+                    0.0,
+                    f32::from(panel.smooth_edges),
+                ],
                 uv_bounds: [
                     0.0,
                     0.0,
@@ -831,7 +904,7 @@ impl Offscreen {
         }
 
         if scheduled.is_empty() {
-            Self::clear_target(encoder, "offscreen-portrait-clear", &self.portrait_out_2d);
+            Self::clear_target(encoder, "offscreen-portrait-clear", &self.targets.atlas);
             return Ok((0, uploaded));
         }
 
@@ -898,7 +971,7 @@ impl Offscreen {
                     label: Some("offscreen-scene-panel"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.scratch_hdr,
+                            view: &self.targets.hdr,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -907,7 +980,7 @@ impl Offscreen {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.scratch_selection,
+                            view: &self.targets.selection,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -916,7 +989,7 @@ impl Offscreen {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.scratch_bloom,
+                            view: &self.targets.bloom,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -926,7 +999,7 @@ impl Offscreen {
                         }),
                     ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.scratch_depth,
+                        view: &self.targets.depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
                             store: wgpu::StoreOp::Discard,
@@ -967,8 +1040,8 @@ impl Offscreen {
             }
             calls += self.blit_region_slot(
                 encoder,
-                &self.portrait_out_2d,
-                &self.scratch_blit_bind,
+                &self.targets.atlas,
+                &self.targets.blit_bind,
                 RegionBlit {
                     label: "offscreen-portrait-blit",
                     slot: (SCENE_BLIT_BASE + slot_i) as u32,
@@ -988,7 +1061,7 @@ impl Offscreen {
         ctx: &ParticleSceneContext<'_>,
     ) -> Result<(u32, u64, u32, u64, u64), Error> {
         let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
-        let [scratch_w, scratch_h] = SCENE_CELL_SCRATCH_SIZE;
+        let [scratch_w, scratch_h] = self.targets.scratch_size;
         let mut scheduled: Vec<(usize, [u32; 4])> =
             Vec::with_capacity(scenes.len().min(MAX_PARTICLE_SCENES));
         let mut blit_params: Vec<GpuBlurParams> =
@@ -1087,7 +1160,7 @@ impl Offscreen {
                     label: Some("offscreen-particle-scene"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.scratch_hdr,
+                            view: &self.targets.hdr,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -1096,7 +1169,7 @@ impl Offscreen {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.scratch_selection,
+                            view: &self.targets.selection,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -1105,7 +1178,7 @@ impl Offscreen {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.scratch_bloom,
+                            view: &self.targets.bloom,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -1115,7 +1188,7 @@ impl Offscreen {
                         }),
                     ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.scratch_depth,
+                        view: &self.targets.depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
                             store: wgpu::StoreOp::Discard,
@@ -1131,7 +1204,7 @@ impl Offscreen {
             calls += self.blit_region_slot(
                 encoder,
                 &self.particle_out_2d,
-                &self.scratch_blit_bind,
+                &self.targets.blit_bind,
                 RegionBlit {
                     label: "offscreen-particle-blit",
                     slot: (PARTICLE_BLIT_BASE + slot_i) as u32,

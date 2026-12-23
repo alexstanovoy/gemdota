@@ -1442,14 +1442,9 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
     }
     let left = px(&img.color, 0, 4);
     let right = px(&img.color, 7, 4);
-    assert!(
-        left[1] > 200 && left[2] < 60,
-        "left should be green: {left:?}"
-    );
-    assert!(
-        right[2] > 200 && right[1] < 60,
-        "right should be blue: {right:?}"
-    );
+    // Half a pixel in, the other colour is a sixteenth of the light.
+    assert_eq!(left, [0, 248, 71, 255], "left should be green");
+    assert_eq!(right, [0, 71, 248, 255], "right should be blue");
 
     // 2. Hollow border + radial clip (top-right quadrant 0..pi/2) + luminance mask (right half only).
     let border_quad = Quad {
@@ -1492,6 +1487,135 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
     assert_eq!(px(&img2.color, 0, 0), [0, 0, 0, 0]);
     // Bottom-right (7, 7) is outside 0..90deg radial clip.
     assert_eq!(px(&img2.color, 7, 7), [0, 0, 0, 0]);
+}
+
+/// Colours of pictures, masks and gradients as build 7029 makes them. Seven backdrops of the hero page
+/// and the greyed cards of the hero grid give the same rules, within one part in 255 of what is shown.
+#[test]
+fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
+    use gemdota2_render::{Gradient, GradientStop, OpacityMask};
+
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([1, 1], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let page = |data| Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data,
+    };
+    let glyphs = Page {
+        format: PageFormat::R8Unorm,
+        ..page(&[255])
+    };
+    let base = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE;
+    let [picture, half] = [0, 1].map(|index| OverlayPageId::new(base + index));
+    let mut pages = vec![glyphs; base as usize];
+    pages.extend([page(&[200, 50, 100, 255]), page(&[128, 128, 128, 255])]);
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &pages,
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let shown = Quad {
+        corners: [[0, 0], [64, 0], [64, 64], [0, 64]],
+        clip: [0, 0, 64, 64],
+        uv: [0., 0., 1., 1.],
+        tint: [1.; 4],
+        ..Quad::default()
+    };
+    let mask = OpacityMask {
+        page: half,
+        layer: 0,
+        ycocg: false,
+        uv: [0., 0., 1., 1.],
+        strength: 1.0,
+    };
+    let mut stops = [GradientStop::default(); 8];
+    for (stop, level) in stops.iter_mut().zip([0.0, 1.0]) {
+        *stop = GradientStop {
+            offset: level,
+            srgb: [level, level, level, 1.0],
+        };
+    }
+    let black_to_white = Gradient {
+        radial: false,
+        points: [0.0, 0.0, 1.0, 0.0],
+        radii: [0.0; 2],
+        stop_count: 2,
+        stops,
+    };
+    let of_picture = |filters, tint| Quad {
+        page: Some(picture),
+        filters,
+        tint,
+        ..shown
+    };
+    let cases = [
+        (
+            "grey is as bright as the brightest channel",
+            of_picture([1., 0., 1.], [1.; 4]),
+            [200; 3],
+        ),
+        (
+            "more saturation leaves the brightest channel",
+            of_picture([1., 1.2, 1.], [1.; 4]),
+            [200, 0, 54],
+        ),
+        (
+            "a wash colours what has been turned grey",
+            of_picture([1., 0., 1.], [0.0, 1.0, 0.0, 1.0]),
+            [0, 200, 0],
+        ),
+        (
+            "a mask of half its number lets half of the light through",
+            Quad {
+                mask: true,
+                opacity_mask: Some(mask),
+                ..shown
+            },
+            [188; 3],
+        ),
+        (
+            "half way between black and white is half of the light",
+            Quad {
+                gradient: Some(0),
+                ..shown
+            },
+            [188; 3],
+        ),
+    ];
+    for (sequence, (what, quad, wanted)) in (0..).zip(cases) {
+        let deltas = [
+            Delta::Gradients(&[black_to_white]),
+            Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[quad],
+            },
+        ];
+        apply(&mut renderer, sequence, &deltas).unwrap();
+        renderer.draw(camera(), &target).unwrap();
+        let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let [r, g, b, _] = picture.color[..4] else {
+            unreachable!("a pixel has four channels")
+        };
+        let near = [r, g, b]
+            .iter()
+            .zip(wanted)
+            .all(|(&a, b): (&u8, u8)| a.abs_diff(b) <= 1);
+        assert!(near, "{what}: {:?} is not {wanted:?}", [r, g, b]);
+    }
 }
 
 #[test]
@@ -1823,6 +1947,7 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
             instances: vec![id(0, gen_idx)],
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 1.0],
+            smooth_edges: true,
         });
         renderer.set_offscreen(plan);
         let portrait_quad = Quad {
@@ -3753,6 +3878,7 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
     )
     .unwrap();
     renderer.set_offscreen(OffscreenPlan {
+        scene_atlas_size: None,
         blur: None,
         scene_panels: vec![OffscreenScenePanel {
             atlas_rect: [0, 0, 32, 32],
@@ -3760,6 +3886,7 @@ fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
             instances: vec![off_id],
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
+            smooth_edges: true,
         }],
         particle_scenes: Vec::new(),
     });
@@ -4161,6 +4288,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     };
     let mut renderer = Renderer::new(&device, &queue, tight_cfg, &scene).unwrap();
     let plan = OffscreenPlan {
+        scene_atlas_size: None,
         blur: None,
         scene_panels: Vec::new(),
         particle_scenes: vec![OffscreenParticleScene {
@@ -4384,6 +4512,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
     )
     .unwrap();
     renderer.set_offscreen(OffscreenPlan {
+        scene_atlas_size: None,
         blur: None,
         scene_panels: vec![OffscreenScenePanel {
             atlas_rect: [0, 0, 32, 32],
@@ -4391,6 +4520,7 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
             instances: vec![off_id],
             static_slot_ranges: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
+            smooth_edges: true,
         }],
         particle_scenes: Vec::new(),
     });
@@ -4468,6 +4598,7 @@ fn draw_backdrop(pages: &[Page<'_>], background: OffscreenPortraitBg) -> Vec<u8>
             instances: Vec::new(),
             static_slot_ranges: Vec::new(),
             clear_color: [0.0; 4],
+            smooth_edges: true,
         }],
         ..OffscreenPlan::default()
     });
@@ -4563,6 +4694,95 @@ fn the_second_texture_of_a_backdrop_darkens_the_first_where_its_scale_and_offset
     for (drawn, expected) in moved.into_iter().zip([black, orange, black, orange]) {
         assert!(is_near(drawn, expected), "moved by half of it: {moved:?}");
     }
+}
+
+/// The red of every pixel of a scene panel which shows a white body with a slanted edge on black.
+fn draw_slanted_body(smooth_edges: bool) -> Vec<u8> {
+    use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
+
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([32, 32], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let glyphs = Page {
+        format: PageFormat::R8Unorm,
+        data: &[255],
+        ..white()
+    };
+    let vertices = [[-1, -1], [1, -1], [1, 0]].map(vertex);
+    let parts = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[white()],
+        materials: &[unlit(0)],
+        models: &[static_model(&parts)],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &[glyphs, white(), white()],
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let side = 32 * 64;
+    let [width, height] = SCENE_PANEL_ATLAS_SIZE.map(|side| 32.0 / side as f32);
+    let portrait = Quad {
+        corners: [[0, 0], [side, 0], [side, side], [0, side]],
+        clip: [0, 0, side, side],
+        uv: [0.0, 0.0, width, height],
+        tint: [1.0; 4],
+        page: Some(OverlayPageId::SCENE_PORTRAIT),
+        ..Quad::default()
+    };
+    let body = id(0, 1);
+    let changes = [
+        fog(&[255]),
+        Delta::Spawn(body, instance(0), &[Bone::IDENTITY]),
+        Delta::Offscreen(body, true),
+        Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &[portrait],
+        },
+    ];
+    apply(&mut renderer, 0, &changes).unwrap();
+    renderer.set_offscreen(OffscreenPlan {
+        scene_panels: vec![OffscreenScenePanel {
+            atlas_rect: [0, 0, 32, 32],
+            view: camera(),
+            instances: vec![body],
+            static_slot_ranges: Vec::new(),
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            smooth_edges,
+        }],
+        ..OffscreenPlan::default()
+    });
+    renderer.draw(camera(), &target).unwrap();
+    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    picture.color.chunks(4).map(|pixel| pixel[0]).collect()
+}
+
+#[test]
+fn a_scene_panel_smooths_the_edges_of_its_bodies_only_where_it_is_asked_to() {
+    let [hard, smooth] = [false, true].map(draw_slanted_body);
+    let white = *hard.iter().max().unwrap();
+    assert!(white > 200, "the body is drawn: {white}");
+    let between = |picture: &[u8]| {
+        let grey = picture.iter().filter(|red| (1..white).contains(red));
+        grey.count()
+    };
+    assert_eq!(between(&hard), 0, "hard edges have two colours only");
+    // The edge crosses the 32 columns of the panel.
+    let softened = between(&smooth);
+    assert!(softened >= 32, "{softened} pixels along the edge are mixed");
+    // Away from the edge nothing changes.
+    let moved = hard.iter().zip(&smooth).filter(|(a, b)| a != b);
+    assert_eq!(moved.count(), softened);
 }
 
 #[test]
@@ -4690,6 +4910,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
         });
         apply(&mut renderer, seq, &deltas).unwrap();
         renderer.set_offscreen(OffscreenPlan {
+            scene_atlas_size: None,
             blur: None,
             scene_panels: vec![OffscreenScenePanel {
                 atlas_rect: [0, 0, 32, 32],
@@ -4697,6 +4918,7 @@ fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
                 instances: vec![off_id],
                 static_slot_ranges: Vec::new(),
                 clear_color: [0.0, 0.0, 0.0, 0.0],
+                smooth_edges: true,
             }],
             particle_scenes: Vec::new(),
         });
