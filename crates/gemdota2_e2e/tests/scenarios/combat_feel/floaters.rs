@@ -51,7 +51,8 @@ fn interface(stage: &Stage) -> &WorldBars {
     bars.expect("the interface over the world")
 }
 
-/// The left, top, right and bottom of what each number covers with ink, on a screen 1080 pixels high.
+/// The left, top, right and bottom of what each number covers with ink, on a screen 1080 pixels
+/// high.
 fn inked(stage: &Stage) -> Vec<(FloaterKind, [f32; 4])> {
     let rects = interface(stage).shown_floaters().map(|label| {
         let mut ink = label.label.as_ref().and_then(|text| text.ink).expect("ink");
@@ -408,6 +409,125 @@ fn the_largest_bounty_fits_its_panel_on_one_line() {
         Expected::owner(
             "five digits after the plus, whole, and in the middle of the panel",
             ("+65535", vec![1], true, true, true),
+        ),
+    );
+}
+
+/// The ink of every number on each picture of the life of the gold that `strikes` end with, one
+/// list of strikes a tick, on a hero who stands still.
+fn life_of_gold(
+    strikes: impl Fn(EntityId, EntityId) -> Vec<Vec<EventKind>>,
+) -> Vec<Vec<(FloaterKind, [f32; 4])>> {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
+    stage.raised([], 3);
+    for tick in strikes(hero, body) {
+        stage.tell(tick);
+    }
+    let mut pictures = Vec::new();
+    while shown(&stage)
+        .iter()
+        .any(|number| number.kind == FloaterKind::Gold)
+    {
+        pictures.push(inked(&stage));
+        stage.tell([]);
+    }
+    pictures
+}
+
+/// A first blow, and so many ticks later the last one with the gold of a hero on a long streak.
+fn blow_and_kill(
+    first: DamageKind,
+    last: DamageKind,
+    ticks: usize,
+) -> Vec<Vec<(FloaterKind, [f32; 4])>> {
+    life_of_gold(|hero, body| {
+        let mut strikes = vec![vec![]; ticks + 1];
+        strikes[0].push(hit(hero, body, 271, first));
+        strikes[ticks] = vec![hit(hero, body, 120, last), last_hit(body, hero, 1234)];
+        strikes
+    })
+}
+
+#[test]
+fn damage_that_leaves_never_touches_the_gold_above_it() {
+    let kills = [
+        (DamageKind::Magical, DamageKind::Physical),
+        (DamageKind::Pure, DamageKind::Physical),
+        (DamageKind::Physical, DamageKind::Magical),
+    ];
+    let mut touched = Vec::new();
+    let mut together = 0;
+    for ((first, last), ticks) in kills
+        .into_iter()
+        .flat_map(|kill| [9, 15, 24].map(|ticks| (kill, ticks)))
+    {
+        for (picture, numbers) in blow_and_kill(first, last, ticks).iter().enumerate() {
+            let gold = numbers.iter().find(|(kind, _)| *kind == FloaterKind::Gold);
+            let (_, [left, top, right, bottom]) = gold.expect("gold");
+            // The dark edge of each is a pixel wide.
+            let apart = 2.0;
+            for (kind, [l, t, r, b]) in numbers
+                .iter()
+                .filter(|(kind, _)| *kind != FloaterKind::Gold)
+            {
+                together += 1;
+                if left - r < apart && l - right < apart && top - b < apart && t - bottom < apart {
+                    touched.push((first, ticks, picture, *kind));
+                }
+            }
+        }
+    }
+    expect(
+        (together > 300, touched),
+        Expected::owner(
+            "gold and damage side by side on hundreds of pictures, and apart on each of them",
+            (true, vec![]),
+        ),
+    );
+}
+
+#[test]
+fn gold_never_sinks_whatever_it_rises_over() {
+    let rises = [
+        life_of_gold(|hero, _| {
+            vec![vec![EventKind::RuneActivated {
+                unit: hero,
+                kind: RuneKind::Bounty,
+                bottled: false,
+                gold: Some(40),
+            }]]
+        }),
+        life_of_gold(|hero, body| {
+            let blow = |amount| hit(hero, body, amount, DamageKind::Physical);
+            let mut strikes = vec![vec![]; 13];
+            strikes[0].push(blow(400));
+            strikes[12] = vec![critical(blow(2155)), last_hit(body, hero, 485)];
+            strikes
+        }),
+        blow_and_kill(DamageKind::Magical, DamageKind::Physical, 15),
+    ];
+    let paths = rises.map(|pictures| {
+        let gold = pictures
+            .iter()
+            .flatten()
+            .filter(|(kind, _)| *kind == FloaterKind::Gold);
+        gold.map(|(_, ink)| middle(*ink)[1]).collect::<Vec<_>>()
+    });
+    // Its middle moves by a part of a pixel while its size changes.
+    let sinks = paths
+        .iter()
+        .map(|path| path.windows(2).any(|pair| pair[1] > pair[0] + 0.5));
+    let rises = paths
+        .iter()
+        .map(|path| path[0] - path[path.len() - 1] > 40.0);
+    expect(
+        (sinks.collect::<Vec<_>>(), rises.collect::<Vec<_>>()),
+        Expected::owner(
+            "up or still from its first picture to its last, for a rune, a critical blow after \
+             others and a blow after a spell",
+            (vec![false; 3], vec![true; 3]),
         ),
     );
 }

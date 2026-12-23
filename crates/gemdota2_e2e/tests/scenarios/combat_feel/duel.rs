@@ -113,6 +113,25 @@ fn moments() -> Vec<(&'static str, Vec<DuelStep>)> {
         vec![wait_for("gold", false), DuelStep::Wait(2)],
     ]
     .concat();
+    // The spells leave while the gold of the kill is still in the air.
+    let spells = [
+        first.clone(),
+        vec![DuelStep::Point(DuelPlace::Enemy)],
+        cast("KeyR").into(),
+        vec![wait_for("pure", false), DuelStep::Point(DuelPlace::Enemy)],
+        cast("KeyX").into(),
+        vec![wait_for("magical", false)],
+        attack(DuelPlace::Enemy).into(),
+        vec![
+            DuelStep::Wound {
+                place: DuelPlace::Enemy,
+                health: 2,
+            },
+            wait_for("gold", false),
+            DuelStep::Wait(20),
+        ],
+    ]
+    .concat();
     let aimed = [
         staged(&[]),
         vec![DuelStep::Point(DuelPlace::Enemy), DuelStep::key("KeyX")],
@@ -142,6 +161,7 @@ fn moments() -> Vec<(&'static str, Vec<DuelStep>)> {
         ("dagon_aimed", aimed),
         ("dagon_called_off_in_a_pause", called_off),
         ("dagon_refused", refused),
+        ("spells_then_kill_and_gold", spells),
     ]
 }
 
@@ -328,9 +348,11 @@ fn edged(frame: &FrameCapture, ink: &[[usize; 2]]) -> usize {
     edged.count() * 100 / border.len().max(1)
 }
 
-/// Whether each number of a frame is written in its colour with a dark edge around it.
+/// Whether each number of a frame that has not begun to fade is written in its colour with a dark
+/// edge around it.
 fn written(frame: &FrameCapture) -> bool {
-    let mut numbers = frame.ui.floaters.iter();
+    let whole = |number: &&FloaterSnapshot| number.opacity_q16 == 65536;
+    let mut numbers = frame.ui.floaters.iter().filter(whole);
     numbers.all(|number| {
         let ink = ink(frame, number);
         // At least 27 with the edge, and at most 8 without it.
@@ -414,6 +436,38 @@ fn expect_sizes(frames: &[FrameCapture]) {
     );
 }
 
+/// The gold of a kill and the purple number of the spell before it, which is fading and on its way
+/// up, by the colours of the frame.
+fn expect_apart(frames: &[FrameCapture]) {
+    let frame = frame(frames, "spells_then_kill_and_gold");
+    let [gold, spell] = ["gold", "magical"].map(|kind| number(frame, kind));
+    let rows = ink(frame, gold).into_iter().map(|[_, y]| y);
+    let rows = rows.clone().min().zip(rows.max());
+    let (first, last) = rows.expect("ink of gold");
+    // Fading, it is mixed with the world, which has no purple of its own here.
+    let purple = |x, y| {
+        let pixel = pixel(frame, x, y);
+        let [red, green, blue] = [0, 1, 2].map(|channel| i32::from(pixel[channel]));
+        blue - green > 40 && red - green > 10
+    };
+    let digits = runs(area(spell), purple).into_iter();
+    let digits: Vec<_> = digits.filter(|run| run[1] >= 3).collect();
+    let top = digits.iter().map(|run| run[2]).min();
+    expect(
+        (
+            marks(frame),
+            (19..=23).contains(&(last - first + 1)),
+            spell.opacity_q16 < 65536,
+            digits.len(),
+            top.is_some_and(|top| top > last + 2),
+        ),
+        Expected::owner(
+            "gold about 22 pixels high, and all three digits of the spell clear below it",
+            (vec!["+", "digit", "digit", "digit"], true, true, 3, true),
+        ),
+    );
+}
+
 fn expect_coins(frames: &[FrameCapture]) {
     let sound = &frame(frames, "killing_blow_and_gold").sound;
     let coins = sound
@@ -484,6 +538,11 @@ fn the_numbers_of_a_live_duel_are_as_large_as_they_should_be() {
 }
 
 #[test]
+fn the_gold_of_a_kill_stays_clear_of_the_spell_before_it() {
+    expect_apart(native());
+}
+
+#[test]
 fn a_kill_in_a_live_duel_rings_its_gold() {
     expect_coins(native());
 }
@@ -515,6 +574,7 @@ mod chromium {
         save(&web, "chromium");
         expect_numbers(&web);
         expect_sizes(&web);
+        expect_apart(&web);
         expect_coins(&web);
         expect_spent_dagon(&web);
         expect_reach(&web);
