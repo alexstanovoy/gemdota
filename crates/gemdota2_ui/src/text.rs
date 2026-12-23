@@ -201,7 +201,7 @@ pub(crate) enum TextGrid {
 
 /// The device pixels that text keeps to, if any.
 #[derive(Clone, Copy)]
-struct Grid(Option<Viewport>);
+pub(crate) struct Grid(Option<Viewport>);
 
 impl Grid {
     /// How much smaller than declared glyphs are drawn.
@@ -209,7 +209,7 @@ impl Grid {
         self.0.map_or(U::ZERO, |viewport| viewport.pixels(1))
     }
 
-    fn nearest(self, length: U) -> U {
+    pub(crate) fn nearest(self, length: U) -> U {
         self.0
             .map_or(length, |viewport| viewport.nearest_pixels(length))
     }
@@ -590,6 +590,10 @@ impl Ui {
         self.invalidate_labels();
     }
 
+    pub(crate) fn text_grid(&self) -> Grid {
+        Grid((self.text_grid == TextGrid::Page).then_some(self.viewport))
+    }
+
     pub(crate) fn set_text_grid(&mut self, text_grid: TextGrid) {
         if self.text_grid == text_grid {
             return;
@@ -620,7 +624,7 @@ impl Ui {
         work: &mut Work,
     ) -> [U; 2] {
         let key = (room[0], fixed_width, least_width, self.viewport);
-        let grid = Grid((self.text_grid == TextGrid::Page).then_some(self.viewport));
+        let grid = self.text_grid();
         let row = &mut self.rows[i];
         if self.nodes[i].shape_key == Some(key) {
             return row.label.as_ref().map_or([U::ZERO; 2], |label| label.size);

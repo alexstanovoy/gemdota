@@ -722,7 +722,11 @@ impl Ui {
         let cache = &self.nodes[i].cache;
         std::array::from_fn(|a| {
             let remaining = room[a] - cache.size[a] - cache.margin.total(a);
-            cache.margin.before[a] + aligned(l.align[a], remaining) + l.offset[a].resolve(room[a])
+            let mut start = aligned(l.align[a], remaining);
+            if l.align[a] == Align::Center && self.rows[i].text.is_some() {
+                start = self.text_grid().nearest(start);
+            }
+            cache.margin.before[a] + start + l.offset[a].resolve(room[a])
         })
     }
 

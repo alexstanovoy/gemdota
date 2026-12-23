@@ -9,23 +9,24 @@ fn font(stem: &str) -> Arc<[u8]> {
         .into()
 }
 
-fn label(text: &str, style: &str) -> Ui {
-    let label = Panel {
+fn attribute(name: &str, value: &str) -> Attribute {
+    Attribute {
+        name: name.into(),
+        value: value.into(),
+    }
+}
+
+fn label_panel(text: &str, style: &str) -> Panel {
+    Panel {
         kind: "Label".into(),
-        attributes: vec![
-            Attribute {
-                name: "style".into(),
-                value: style.into(),
-            },
-            Attribute {
-                name: "text".into(),
-                value: text.into(),
-            },
-        ],
+        attributes: vec![attribute("style", style), attribute("text", text)],
         ..Panel::default()
-    };
+    }
+}
+
+fn document(root: Panel) -> Ui {
     let layout = Layout {
-        root: Some(label),
+        root: Some(root),
         ..Layout::default()
     };
     Ui::new(
@@ -35,6 +36,10 @@ fn label(text: &str, style: &str) -> Ui {
         |_| None,
     )
     .unwrap()
+}
+
+fn label(text: &str, style: &str) -> Ui {
+    document(label_panel(text, style))
 }
 
 #[test]
@@ -357,6 +362,36 @@ fn a_heading_takes_as_many_pixels_as_in_the_game() {
         ui.flush();
         let taken = ui.panels()[0].geometry.rect.size[1];
         assert_eq!(taken, U::px(height), "{face} at {size}");
+    }
+}
+
+/// A tab of the top bar: a line of 23 pixels in the middle of 60 leaves 37, and starts on the 19th of
+/// them as in the game (build 7029). On half a pixel its letters would be soft.
+#[test]
+fn a_label_in_the_middle_starts_on_a_whole_device_pixel_when_an_odd_number_is_left() {
+    for (screen, start) in [([1920, 1080], 19), ([3840, 2160], 38)] {
+        let mut fonts = Fonts::default();
+        fonts
+            .add("Face", 400, false, font("radiance-semibold"))
+            .unwrap();
+        let mut ui = document(Panel {
+            kind: "Panel".into(),
+            attributes: vec![attribute("style", "width: 201px; height: 60px;")],
+            children: vec![label_panel(
+                "HEROES",
+                "font-family: Face; font-size: 19px; align: center center;",
+            )],
+            ..Panel::default()
+        });
+        ui.set_fonts(Arc::new(fonts));
+        ui.resize(Viewport::new(screen[0], screen[1]).unwrap());
+        ui.flush();
+        let pixels = |length: U| f64::from(length.raw() * screen[1]) / (64.0 * 1080.0);
+        let [tab, label] = [0, 1].map(|panel| ui.panels()[panel].geometry.rect);
+        let left = pixels(tab.size[1]) - pixels(label.size[1]);
+        assert_eq!(left % 2.0, 1.0, "{screen:?}: as many are above as below");
+        assert_eq!(pixels(label.origin[1]), f64::from(start), "{screen:?}");
+        assert_eq!(pixels(label.origin[0]) % 1.0, 0.0, "{screen:?}");
     }
 }
 
