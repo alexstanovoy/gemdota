@@ -99,21 +99,31 @@ impl Binding {
         })
     }
 
-    /// Why an item cannot be used whatever it is aimed at. An ability is judged when it is cast.
-    pub fn refusal(&self, actor: &UnitView) -> Option<RejectReason> {
-        let CastSlot::Item(slot) = self.slot else {
+    /// Why a press comes to nothing, whatever it would be aimed at. `alternate` is what it does
+    /// if it is a second one or one with ALT. An ability that can be cast is judged when it is.
+    pub fn refusal(&self, actor: &UnitView, alternate: Option<Action>) -> Option<RejectReason> {
+        // Neither of these uses what it is asked of.
+        if let Some(Action::ToggleAuto(_) | Action::SwitchWard(_)) = alternate {
             return None;
+        }
+        let slot = match self.slot {
+            CastSlot::Item(slot) => slot,
+            CastSlot::Ability(slot) => {
+                let ability = actor.abilities.get(usize::from(slot.0))?;
+                return ability.passive.then_some(RejectReason::NotCastable);
+            }
         };
         let item = item_at(actor, self.seat, slot)?;
         let Verdict::Illegal(reason) = item_readiness(actor, slot, &item) else {
-            return None;
+            return self.aim.is_none().then_some(RejectReason::NotCastable);
         };
-        // One given to an ally costs no mana and does not wait.
+        // One given to an ally costs no mana and does not wait. None is given to oneself.
         let resting = matches!(
             reason,
             RejectReason::OnCooldown | RejectReason::NotEnoughMana
         );
-        (!(resting && self.is_given())).then_some(reason)
+        let can_be_given = resting && alternate.is_none() && self.is_given();
+        (!can_be_given).then_some(reason)
     }
 
     /// Whether using it on an ally hands one over.

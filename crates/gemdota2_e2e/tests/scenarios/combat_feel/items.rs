@@ -51,7 +51,7 @@ impl From<KeyRoute> for Told {
             KeyRoute::Issue(input) => input.into(),
             KeyRoute::Aim(aim) => Self::Aim(aim),
             KeyRoute::Quick(aim) => Self::Quick(aim),
-            KeyRoute::Refused(CastSlot::Item(slot), reason) => Self::Refused(slot, reason),
+            KeyRoute::Refused(Some(CastSlot::Item(slot)), reason) => Self::Refused(slot, reason),
             KeyRoute::Cancelled => Self::Cancelled,
             KeyRoute::Ignored => Self::Nothing,
             other => panic!("not a cast: {other:?}"),
@@ -648,6 +648,103 @@ fn what_cannot_be_used_is_refused_with_its_reason_as_the_key_goes_down() {
             all_slots()
                 .map(|(_, slot)| Told::Refused(slot, RejectReason::EmptySlot))
                 .collect(),
+        ),
+    );
+}
+
+/// Everything about a key that gives it nothing to do now, with the word for it.
+fn dead_keys() -> Vec<(&'static str, Option<ItemView>, RejectReason)> {
+    let staff = item("force_staff");
+    let resting = ItemView {
+        cooldown_left: Ticks::new(40),
+        ..staff
+    };
+    let dear = ItemView {
+        mana_cost: 5000,
+        ..staff
+    };
+    let muted = ItemView {
+        mute_left: Ticks::new(40),
+        ..staff
+    };
+    vec![
+        ("X", None, RejectReason::EmptySlot),
+        ("X", Some(item("ring_of_health")), RejectReason::NotCastable),
+        ("X", Some(resting), RejectReason::OnCooldown),
+        ("ALT+X", Some(resting), RejectReason::OnCooldown),
+        ("X", Some(dear), RejectReason::NotEnoughMana),
+        ("ALT+X", Some(dear), RejectReason::NotEnoughMana),
+        ("X", Some(muted), RejectReason::NotReady),
+    ]
+}
+
+#[test]
+fn a_key_with_nothing_to_use_leaves_the_current_aim_alone() {
+    for (key, held, reason) in dead_keys() {
+        for quick_items in [false, true] {
+            let mut bench = Bench::holding(ItemSlot(0), "blink");
+            if let Some(held) = held {
+                bench.put(ItemSlot(1), held);
+            }
+            let ahead = bench.hero_mut().pos;
+            let aimed = bench.press("Z");
+            // Quickcast fires on the press, so an aim that waits was begun without it.
+            bench.router.set_preferences(CastPreferences {
+                quick_items,
+                ..CastPreferences::default()
+            });
+            expect(
+                [aimed, bench.press(key), bench.click(ahead, &[])],
+                Expected::owner(
+                    "the dagger still jumps where the player clicks",
+                    [
+                        Told::Aim(Aim::Point),
+                        Told::Refused(ItemSlot(1), reason),
+                        used(ItemSlot(0), Target::Pos(ahead)),
+                    ],
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_key_with_nothing_to_use_between_two_taps_does_not_part_them() {
+    let mut bench = Bench::holding(ItemSlot(0), "force_staff");
+    let own = bench.hero_mut().id;
+    let taps = ["Z", "X", "Z"].map(|key| bench.press(key));
+    expect(
+        taps,
+        Expected::owner(
+            "the staff is used on oneself all the same",
+            [
+                Told::Aim(Aim::Unit),
+                Told::Refused(ItemSlot(1), RejectReason::EmptySlot),
+                used(ItemSlot(0), Target::Unit(own)),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_resting_item_can_still_be_handed_to_an_ally() {
+    let slot = ItemSlot(0);
+    let resting = ItemView {
+        cooldown_left: Ticks::new(40),
+        ..item("tango")
+    };
+    let mut bench = Bench::new();
+    bench.put(slot, resting);
+    let mut ally = bench.enemy();
+    ally.id = EntityId::new(4242, 1);
+    ally.team = Team::Radiant;
+    bench.view.units.push(ally.clone());
+    bench.show();
+    expect(
+        [bench.press("Z"), bench.click(ally.pos, &[ally.id])],
+        Expected::contract(
+            "handing one over waits for no cooldown",
+            [Told::Aim(Aim::Tree), used(slot, Target::Unit(ally.id))],
         ),
     );
 }

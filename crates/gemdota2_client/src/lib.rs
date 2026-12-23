@@ -3966,7 +3966,7 @@ impl Client {
                 Ok(None) => {}
                 Err(error) => self.miss(at, error),
             },
-            KeyRoute::Refused(slot, reason) => self.refuse(at, Some(slot), reason),
+            KeyRoute::Refused(slot, reason) => self.refuse(at, slot, reason),
             KeyRoute::Quick(_)
             | KeyRoute::Ignored
             | KeyRoute::Consumed
@@ -4348,7 +4348,7 @@ impl Client {
         if let Some((hover, route)) = outcome {
             match route {
                 KeyRoute::Refused(slot, reason) => {
-                    self.refuse(at, Some(slot), reason);
+                    self.refuse(at, slot, reason);
                     return Ok(hover);
                 }
                 KeyRoute::Issue(input) => {
@@ -4501,6 +4501,11 @@ impl Client {
         }
 
         self.observe_session(|session, obs| session.advance(at, obs))?;
+        if self.router.aims()
+            && let Some(frame) = &self.session.snapshot(at).frame
+        {
+            self.router.keep_up(frame);
+        }
 
         self.update_audio_listener(at);
         self.sync_epoch_and_audio(at)?;

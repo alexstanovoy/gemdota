@@ -11,7 +11,7 @@ use crate::api::{
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, EffectView, Fixed, Heard, HeroId,
+    AbilityId, AbilitySlot, Audience, Body, DamageKind, EffectView, Fixed, Heard, HeroId,
     Inflictor, ItemId, ItemSlot, ItemView, MapRuleSource, PlayerView, SlotId, Speaker, TalentSlot,
     Target, Team, UnitKind, UnitView, Vec2,
 };
@@ -127,10 +127,6 @@ pub struct AbilityPress {
 }
 
 impl AbilityPress {
-    /// Absent for an item that only works by itself.
-    pub fn aim(&self) -> Option<Aim> {
-        self.binding.aim
-    }
     pub fn cast(self, target: Target) -> Input {
         Input::Play(self.stamp, self.binding.slot.cast(target))
     }

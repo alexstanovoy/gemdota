@@ -34,8 +34,9 @@ pub enum KeyRoute {
     Learn,
     Aim(Aim),
     Quick(Aim),
-    /// What was pressed cannot be used now, wherever it would be aimed.
-    Refused(CastSlot, RejectReason),
+    /// What was pressed cannot be used now, wherever it would be aimed. There is no slot if the
+    /// unit that would use it is gone.
+    Refused(Option<CastSlot>, RejectReason),
     Issue(Input),
     IssueBatch(alloc::vec::Vec<Input>),
 }
@@ -127,6 +128,25 @@ impl InputRouter {
     #[must_use]
     pub fn has_pending_or_learn(&self) -> bool {
         self.pending.is_some() || self.learn
+    }
+
+    /// Stop aiming for a unit that fell or is no longer the player's to command.
+    pub fn keep_up(&mut self, frame: &WorldFrame<'_>) {
+        let Some(Pending {
+            seat,
+            actor: Some(actor),
+            ..
+        }) = self.pending
+        else {
+            return;
+        };
+        let obeys = frame.unit(actor).is_some_and(|unit| {
+            let unit = unit.observation();
+            unit.hp > 0 && frame.unit_controllable_by(unit, seat)
+        });
+        if !obeys {
+            self.cancel();
+        }
     }
 
     /// Whether the next click says what an order is aimed at.
@@ -386,20 +406,26 @@ impl InputRouter {
             }
             _ => {}
         }
-        self.pending = None;
-        let actor_sample = selected_unit
+        let Some(actor) = selected_unit
             .and_then(|id| frame.unit(id))
             .filter(|u| frame.unit_controllable_by(u.observation(), seat))
             .or_else(|| frame.hero(seat))
-            .ok_or(InputError::NoHero)?;
-        let actor = actor_sample.observation();
+        else {
+            self.cancel();
+            let own = frame.players().iter().find(|player| player.slot == seat);
+            return if own.is_some_and(|player| !player.respawn_left.is_zero()) {
+                Ok(KeyRoute::Refused(None, RejectReason::HeroDead))
+            } else {
+                Err(InputError::NoHero)
+            };
+        };
+        let actor = actor.observation();
         let stamp = frame.presented();
         let intent = match key {
             Hotkey::Move => Intent::Move,
             Hotkey::Attack => Intent::Attack,
             Hotkey::Hold | Hotkey::Stop => {
-                self.learn = false;
-                self.tap = None;
+                self.cancel();
                 let action = if key == Hotkey::Stop {
                     Action::Stop
                 } else {
@@ -416,9 +442,10 @@ impl InputRouter {
                     _ => Press::Aimed,
                 };
                 let Some(binding) = Binding::at(frame.shop_view(), actor, seat, slot) else {
-                    self.cancel();
                     return match slot {
-                        CastSlot::Item(_) => Ok(KeyRoute::Refused(slot, RejectReason::EmptySlot)),
+                        CastSlot::Item(_) => {
+                            Ok(KeyRoute::Refused(Some(slot), RejectReason::EmptySlot))
+                        }
                         CastSlot::Ability(_) => Err(InputError::InvalidSlot),
                     };
                 };
@@ -480,40 +507,46 @@ impl InputRouter {
         frame: &WorldFrame<'_>,
         at: Option<Instant>,
     ) -> KeyRoute {
-        self.pending = None;
-        let earlier = self.tap.take();
-        let learn = core::mem::take(&mut self.learn);
         let AbilityPress { stamp, binding } = button;
-        if learn
+        if self.learn
             && press != Press::Alternate
             && let CastSlot::Ability(slot) = binding.slot
         {
+            self.cancel();
             return KeyRoute::Issue(Input::Play(stamp, Action::Learn(slot)));
         }
         let Some(actor) = frame.unit(binding.actor).map(|unit| unit.observation()) else {
+            self.cancel();
             return KeyRoute::Ignored;
         };
         let toggles = binding.alternate == Some(AlternateAction::ToggleAuto);
         let alternate = press == Press::Alternate && (self.preferences.alt_double_tap || toggles);
         // Two presses do not switch how an ability casts by itself, which only ALT does.
-        let twice = !toggles && self.preferences.is_double_tap(binding, earlier, at);
-        if (alternate || twice)
-            && let Some(action) = binding.alternate(actor, frame.map_id())
-        {
+        let twice = !toggles && self.preferences.is_double_tap(binding, self.tap, at);
+        let action = if alternate || twice {
+            binding.alternate(actor, frame.map_id())
+        } else {
+            None
+        };
+        if let Some(reason) = binding.refusal(actor, action) {
+            // Nothing came of the press, so what is being aimed still is. A dispenser that is out
+            // of one ward switches to the other all the same when it is pressed again.
+            if binding.alternate == Some(AlternateAction::SwitchMode) {
+                self.tap = at.map(|at| (at, binding));
+            }
+            return KeyRoute::Refused(Some(binding.slot), reason);
+        }
+        self.cancel();
+        if let Some(action) = action {
             return KeyRoute::Issue(order(stamp, action, shift));
         }
-        // A refused press can be the first of two: a dispenser out of one ward still switches.
-        self.tap = at.map(|at| (at, binding));
-        if let Some(reason) = binding.refusal(actor) {
-            return KeyRoute::Refused(binding.slot, reason);
-        }
         let Some(aim) = binding.aim else {
-            return KeyRoute::Refused(binding.slot, RejectReason::NotCastable);
+            return KeyRoute::Refused(Some(binding.slot), RejectReason::NotCastable);
         };
         if aim == Aim::Own {
-            self.tap = None;
             return KeyRoute::Issue(order(stamp, binding.slot.cast(Target::None), shift));
         }
+        self.tap = at.map(|at| (at, binding));
         self.pending = Some(Pending {
             first: stamp,
             seat: binding.seat,

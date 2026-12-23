@@ -1,10 +1,16 @@
 //! Items in the hands of a player: the keys and clicks of a host on one side, the simulation of the
 //! local demo on the other.
 use super::super::sounds::ear::Ear;
-use dotaoss_proto::{Cheat, EntityId, HeroId, ItemId, SlotId, Team, UnitKind, UnitView, Vec2};
+use dotaoss_proto::{
+    Cheat, EntityId, HeroId, ItemId, SlotId, Target, Team, UnitKind, UnitView, Vec2,
+};
 use gemdota2_client::{HostCommand, HostEvent, Modifiers};
 use gemdota2_engine::api::{AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
+use gemdota2_ui::{
+    Pointer,
+    hud::FloaterKind::{Gold, Physical},
+};
 
 const QUICK_ITEMS: &str = "DefaultItemQuickcastCheckBox";
 
@@ -14,12 +20,12 @@ fn id(key: &str) -> ItemId {
 }
 
 /// The player's hero in the demo, with these items in its first slots and nothing else.
-struct Player {
-    ear: Ear,
+pub struct Player {
+    pub ear: Ear,
 }
 
 impl Player {
-    fn with(items: &[&str]) -> Self {
+    pub fn with(items: &[&str]) -> Self {
         let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
         ear.cheat(Cheat::Levels { count: 11 });
         for item in items {
@@ -41,11 +47,11 @@ impl Player {
         player
     }
 
-    fn hero(&mut self) -> UnitView {
+    pub fn hero(&mut self) -> UnitView {
         self.ear.hero()
     }
 
-    fn key(&mut self, code: &str, alt: bool) {
+    pub fn key(&mut self, code: &str, alt: bool) {
         let at = self.ear.now();
         let modifiers = Modifiers {
             alt,
@@ -75,8 +81,13 @@ impl Player {
         self.point(spot, waist);
         let at = self.ear.now();
         let pixel = self.ear.client.pixel_of(at, spot, waist);
+        let pixel = pixel.expect("on screen");
         for gesture in [Gesture::Down, Gesture::Up] {
-            self.ear.pointer(gesture, pixel.expect("on screen"));
+            let at = self.ear.now();
+            let client = &mut self.ear.client;
+            // An order that is turned down is told to the player, and to the host as an error.
+            drop(client.on_pointer(at, Pointer::Mouse, gesture, pixel, false));
+            self.ear.frame();
         }
     }
 
@@ -110,6 +121,27 @@ impl Player {
             units.filter(|unit| unit.team == Team::Dire && unit.kind == UnitKind::CreepMelee);
         let nearest = creeps.min_by_key(|unit| unit.pos.distance_squared(hero.pos));
         nearest.expect("a creep").clone()
+    }
+
+    /// An enemy creep beside the hero that the next blow kills.
+    fn worn_creep(&mut self) -> UnitView {
+        let hero = self.hero();
+        let at = Vec2::from_ints(hero.pos.x.to_int() + 200, hero.pos.y.to_int());
+        self.ear.cheat(Cheat::CreateCreeps { enemy: true, at });
+        self.ear.frames(15);
+        let creep = self.nearest_creep();
+        self.ear.cheat(Cheat::SetVitals {
+            target: Target::Unit(creep.id),
+            hp: Some(10),
+            mana: None,
+        });
+        self.by_id(creep.id)
+    }
+
+    fn attack(&mut self, enemy: &UnitView) {
+        self.key("KeyA", false);
+        let enemy = self.by_id(enemy.id);
+        self.click(enemy.pos, 48);
     }
 
     fn by_id(&mut self, id: EntityId) -> UnitView {
@@ -370,22 +402,10 @@ fn the_key_on_a_button_is_written_in_the_middle_of_its_badge() {
 #[test]
 fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
     let mut player = Player::with(&[]);
-    let hero = player.hero();
-    let at = Vec2::from_ints(hero.pos.x.to_int() + 200, hero.pos.y.to_int());
     player.ear.cheat(Cheat::Gold { amount: 99_999 });
-    player.ear.cheat(Cheat::CreateCreeps { enemy: true, at });
-    player.ear.frames(15);
-    let creep = player.nearest_creep();
-    let worn = Cheat::Damage {
-        target: dotaoss_proto::Target::Unit(creep.id),
-        amount: u16::try_from(creep.hp - 10).expect("a creep's health"),
-        kind: dotaoss_proto::DamageKind::Pure,
-    };
-    player.ear.cheat(worn);
+    let creep = player.worn_creep();
     player.ear.forget();
-    player.key("KeyA", false);
-    let creep = player.by_id(creep.id);
-    player.click(creep.pos, 48);
+    player.attack(&creep);
     let mut seen = Vec::new();
     for _ in 0..60 {
         player.ear.frame();
@@ -403,12 +423,69 @@ fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
         let row = frame.players().iter().find(|row| row.slot == SlotId(0));
         row.and_then(|row| row.gold)
     };
-    use gemdota2_ui::hud::FloaterKind::{Gold, Physical};
     expect(
         (gold, player.cues().contains(&"General.Coins"), seen),
         Expected::owner(
             "the purse took nothing, and the coins and the number come all the same",
             (Some(99_999), true, vec![(Physical, true), (Gold, true)]),
+        ),
+    );
+}
+
+#[test]
+fn death_ends_an_aim_and_the_keys_of_items_say_so() {
+    let mut player = Player::with(&["blink"]);
+    let hero = player.hero();
+    player.key("KeyZ", false);
+    let mut told = player.ear.client.drain_host_commands();
+    let target = Target::Unit(hero.id);
+    player.ear.cheat(Cheat::Destroy { target });
+    player.ear.frames(5);
+    told.extend(player.ear.client.drain_host_commands());
+    player.ear.forget();
+    player.key("KeyZ", false);
+    player.ear.frames(3);
+    let aiming = HostCommand::SetTargetCursor;
+    expect(
+        (told, player.told(), player.cues()),
+        Expected::contract(
+            "the usual cursor is back, then dota_hud_error_unit_dead and its sound",
+            (
+                vec![aiming(true), aiming(false)],
+                Some("Dead".to_owned()),
+                vec!["General.Dead"],
+            ),
+        ),
+    );
+}
+
+#[test]
+fn a_ward_that_rests_can_be_aimed_and_is_refused_on_the_ground() {
+    let mut player = Player::with(&["ward_sentry"]);
+    let item = id("ward_sentry");
+    player.ear.cheat(Cheat::Item { item });
+    let hero = player.hero();
+    let ahead = |x: i32| Vec2::from_ints(hero.pos.x.to_int() + x, hero.pos.y.to_int() + 150);
+    player.key("KeyZ", false);
+    player.click(ahead(150), 0);
+    player.ear.frames(10);
+    let first = player.told();
+    let resting = player.hero().items[0].is_some_and(|ward| !ward.cooldown_left.is_zero());
+    player.ear.client.drain_host_commands();
+    player.key("KeyZ", false);
+    let aims = player.ear.client.drain_host_commands();
+    let quiet = player.told();
+    player.click(ahead(-150), 0);
+    player.ear.frames(3);
+    expect(
+        ((resting, first, quiet), aims, player.told()),
+        Expected::contract(
+            "it can still be handed to an ally, and says that it rests where it cannot be placed",
+            (
+                (true, None, None),
+                vec![HostCommand::SetTargetCursor(true)],
+                Some("Recharging...".to_owned()),
+            ),
         ),
     );
 }
