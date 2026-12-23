@@ -139,7 +139,6 @@ fn a_frame_after_a_stall_mixes_no_more_than_a_device_can_take_and_loses_nothing(
 
 #[test]
 fn a_device_that_reads_ahead_in_its_own_periods_never_runs_dry() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::at_menu();
     // Sound servers fill a buffer of several periods at once and then ask for one at a time. The
     // display runs on its own clock.
@@ -190,7 +189,6 @@ fn answer(ear: &mut Ear, act: impl FnOnce(&mut Ear)) -> Vec<String> {
 
 #[test]
 fn the_menu_plays_its_theme_and_answers_the_pointer() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::at_menu();
     // The stock track itself opens near silence.
     ear.seconds(12);
@@ -225,7 +223,6 @@ fn the_menu_plays_its_theme_and_answers_the_pointer() {
 
 #[test]
 fn the_menu_after_a_match_asks_for_no_sound_of_the_match() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::at_menu();
     ear.frames(10);
     let before = ear.wants();
@@ -385,7 +382,6 @@ fn a_sound_that_arrives_gives_no_screen_a_reason_to_be_built_again() {
 
 #[test]
 fn every_press_in_a_match_is_answered_by_its_stock_cue() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     let raze = |ear: &mut Ear| drop(ear.give(Action::Cast(AbilitySlot(0), Target::None)));
     let shop = |ear: &mut Ear| ear.click(&["quickbuy", "ShopButton"]);
@@ -448,7 +444,6 @@ fn every_press_in_a_match_is_answered_by_its_stock_cue() {
 
 #[test]
 fn a_hero_ordered_about_without_pause_answers_only_as_often_as_stock_lets_it() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     ear.seconds(12);
     ear.forget();
@@ -489,7 +484,6 @@ fn lasts(levels: &[f32]) -> usize {
 
 #[test]
 fn a_second_match_is_heard_in_the_voice_of_its_own_hero() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::at_menu();
     ear.client.set_audio_gains(AudioGains {
         game: 0,
@@ -554,7 +548,6 @@ fn a_second_match_is_heard_in_the_voice_of_its_own_hero() {
 
 #[test]
 fn a_spell_cast_again_and_again_over_its_own_long_sound_stops_neither_picture_nor_sound() {
-    let _gpu = super::gpu_permit();
     // The sound of one was samples and is cooked. The other's is an MP3. Each lasts for seconds.
     let spells = [
         (
@@ -614,7 +607,6 @@ fn a_spell_cast_again_and_again_over_its_own_long_sound_stops_neither_picture_no
 
 #[test]
 fn a_hero_pressed_for_a_spell_it_has_no_mana_for_says_so_and_loses_patience() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     ear.cheat(Cheat::Levels { count: 1 });
     ear.order(Action::Learn(AbilitySlot(0)));
@@ -649,7 +641,6 @@ fn a_hero_pressed_for_a_spell_it_has_no_mana_for_says_so_and_loses_patience() {
 
 #[test]
 fn a_hero_moves_its_lips_in_the_world_and_on_its_portrait_only_while_it_speaks() {
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
     ear.seconds(12);
     ear.forget();
@@ -680,7 +671,6 @@ fn a_hero_moves_its_lips_in_the_world_and_on_its_portrait_only_while_it_speaks()
 
 #[test]
 fn each_volume_slider_silences_its_own_sounds_and_no_others() {
-    let _gpu = super::gpu_permit();
     let only = |game, music, voice| AudioGains {
         game,
         music,
@@ -1074,7 +1064,6 @@ fn every_hero_in_view_greets_the_world_once_live_in_a_recording_and_in_a_demo() 
             [[1, 0], [1, 0], [0, 1], [1, 1]],
         ),
     );
-    let _gpu = super::gpu_permit();
     let mut ear = Ear::at_menu();
     let at = ear.now();
     let launched = ear.client.launch_demo(at, HeroId::SHADOW_FIEND);

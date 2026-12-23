@@ -123,7 +123,8 @@ mod scenarios {
     }
 
     /// Cap concurrent heavy Vulkan GPU E2E tests to 3 to keep peak VRAM and RSS bounded
-    /// while pure-CPU scenarios run freely across all host cores. The test kit bounds browsers itself; a test that needs both takes this one first.
+    /// while pure-CPU scenarios run freely across all host cores: one that draws nothing takes no
+    /// permit. The test kit bounds browsers itself; a test that needs both takes this one first.
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn gpu_permit() -> Permit {
         static GPU_SEM: Semaphore = Semaphore::new(3);

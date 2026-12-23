@@ -140,7 +140,6 @@ const WHOLE: (u64, u64, bool, bool) = (0, 0, true, true);
 
 #[test]
 fn uneven_frames_and_spikes_are_not_heard_on_any_card() {
-    let _gpu = super::super::gpu_permit();
     for card in [
         Card {
             rate: 48_000,
@@ -179,7 +178,6 @@ fn uneven_frames_and_spikes_are_not_heard_on_any_card() {
 
 #[test]
 fn a_steady_display_is_never_heard_whatever_its_rate() {
-    let _gpu = super::super::gpu_permit();
     let card = Card {
         rate: 48_000,
         period: 1024,
@@ -198,7 +196,6 @@ fn a_steady_display_is_never_heard_whatever_its_rate() {
 
 #[test]
 fn a_clock_that_drifts_all_evening_neither_starves_a_card_nor_leaves_sound_behind() {
-    let _gpu = super::super::gpu_permit();
     // As much in half a minute as an ordinary card in half an hour.
     for drift in [-5_000, 5_000] {
         let card = Card {
@@ -218,7 +215,6 @@ fn a_clock_that_drifts_all_evening_neither_starves_a_card_nor_leaves_sound_behin
 
 #[test]
 fn a_click_is_heard_soon_and_from_its_very_beginning_even_if_the_frame_after_it_is_late() {
-    let _gpu = super::super::gpu_permit();
     let card = Card {
         rate: 48_000,
         period: 480,
@@ -242,7 +238,6 @@ fn a_click_is_heard_soon_and_from_its_very_beginning_even_if_the_frame_after_it_
 
 #[test]
 fn a_window_that_was_hidden_for_a_minute_sounds_again_with_its_first_frame() {
-    let _gpu = super::super::gpu_permit();
     let card = Card {
         rate: 48_000,
         period: 1024,
@@ -336,7 +331,6 @@ impl Tab {
 
 #[test]
 fn every_sound_of_a_duel_begins_ahead_of_a_page_whose_frames_are_slow_and_uneven() {
-    let _gpu = super::super::gpu_permit();
     let mut tab = Tab::new();
     let (mut sounds, mut late) = (0, Vec::new());
     for n in 0.. {
@@ -360,7 +354,6 @@ fn every_sound_of_a_duel_begins_ahead_of_a_page_whose_frames_are_slow_and_uneven
 
 #[test]
 fn a_page_plays_nothing_that_a_late_frame_did_away_with_while_that_frame_is_at_work() {
-    let _gpu = super::super::gpu_permit();
     let mut tab = Tab::new();
     tab.frame(0);
     let (mut stale, mut moved) = (0, 0);
@@ -386,7 +379,6 @@ fn a_page_plays_nothing_that_a_late_frame_did_away_with_while_that_frame_is_at_w
 
 #[test]
 fn a_match_that_begins_without_a_device_loses_no_more_than_the_frame_it_begins_in() {
-    let _gpu = super::super::gpu_permit();
     let mut ear = Ear::at_menu();
     ear.client.supervisor_mut().detach();
     let mut mixed = Vec::new();

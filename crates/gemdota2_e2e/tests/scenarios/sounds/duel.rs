@@ -16,8 +16,6 @@ use std::{
     sync::OnceLock,
 };
 
-use super::super::gpu_permit;
-
 /// The duel as it was recorded, and as it was told to the Radiant seat from lobby to result.
 pub struct Duel {
     pub recording: Vec<u8>,
@@ -430,7 +428,6 @@ impl Listening {
 pub fn live() -> &'static Listening {
     static LIVE: OnceLock<Listening> = OnceLock::new();
     LIVE.get_or_init(|| {
-        let _gpu = gpu_permit();
         let pause = Duration::from_nanos(1_500_000_000);
         Listening::follow(Ear::in_seat(u32::MAX, pause), |_| None)
     })
@@ -445,7 +442,6 @@ pub fn watching(side: Perspective) -> &'static Listening {
         Perspective::Spectator => 2,
     };
     SIDES[index].get_or_init(|| {
-        let _gpu = gpu_permit();
         let mut ear = Ear::at_menu();
         ear.open(duel().recording.clone(), side);
         // A spectator goes where the action is.

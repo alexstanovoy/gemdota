@@ -15,7 +15,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 const MAX_CACHED_PACKS: usize = 6;
@@ -36,7 +36,6 @@ struct CachedPackEntry {
     last_used: u64,
 }
 
-#[derive(Default)]
 struct PackCacheState {
     entries: BTreeMap<PathBuf, CachedPackEntry>,
     next_tick: u64,
@@ -44,6 +43,14 @@ struct PackCacheState {
 }
 
 impl PackCacheState {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            next_tick: 0,
+            total_bytes: 0,
+        }
+    }
+
     fn get(&mut self, canonical: &Path, current_hash: [u8; 32]) -> Option<Arc<LoadedPack>> {
         let tick = self.next_tick;
         let entry = self.entries.get_mut(canonical)?;
@@ -95,8 +102,6 @@ pub struct NativeHarness {
     adapter_info: wgpu::AdapterInfo,
     tier: gemdota2_render::Tier,
     session: Mutex<CaptureSession>,
-    packs: Mutex<PackCacheState>,
-    pack_locks: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>,
 }
 
 impl NativeHarness {
@@ -113,8 +118,6 @@ impl NativeHarness {
             adapter_info: ctx.info,
             tier,
             session: Mutex::new(session),
-            packs: Mutex::new(PackCacheState::default()),
-            pack_locks: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -162,8 +165,7 @@ impl NativeHarness {
         at: Instant,
         pack_dir: &Path,
     ) -> Result<(), CaptureError> {
-        let loaded = self.load_pack_cached(pack_dir)?;
-        mount_loaded_pack(client, at, &loaded)
+        mount_pack_any(client, at, pack_dir)
     }
 
     /// Execute `spec` on an already-constructed `Presenter` (live `dotaoss_server` or `.drp` recording)
@@ -204,7 +206,8 @@ impl NativeHarness {
             Match::network()
         };
         let mut presenter = Presenter::new(session, base, spec.viewport);
-        mount_pack_any(presenter.client_mut(), base, &spec.pack_dir)?;
+        let fresh = decode_pack_any(&spec.pack_dir, current_hash(&spec.pack_dir)?)?;
+        mount_loaded_pack(presenter.client_mut(), base, &fresh)?;
         let cap_spec = spec.to_capture_spec();
         pollster::block_on(execute_capture(
             &mut presenter,
@@ -216,46 +219,6 @@ impl NativeHarness {
             self.name(),
         ))
         .map_err(|e| CaptureError::Present(e.to_string()))
-    }
-
-    fn pack_decode_lock(&self, canonical: &Path) -> Arc<Mutex<()>> {
-        let mut guard = self.pack_locks.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            guard
-                .entry(canonical.to_path_buf())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    }
-
-    fn load_pack_cached(&self, pack_dir: &Path) -> Result<Arc<LoadedPack>, CaptureError> {
-        let canonical = fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
-        let cur_bytes = fs::read(canonical.join("current.json"))?;
-        let current_hash = *blake3::hash(&cur_bytes).as_bytes();
-        if let Some(hit) = self
-            .packs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&canonical, current_hash)
-        {
-            return Ok(hit);
-        }
-        // Serialize concurrent decodes for the same pack path so duplicate parallel decodes never occur.
-        let path_lock = self.pack_decode_lock(&canonical);
-        let _inflight = path_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = self
-            .packs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&canonical, current_hash)
-        {
-            return Ok(hit);
-        }
-        let loaded = Arc::new(decode_pack_any(&canonical, current_hash)?);
-        self.packs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(canonical, Arc::clone(&loaded));
-        Ok(loaded)
     }
 }
 
@@ -277,7 +240,7 @@ impl CaptureBackend for NativeHarness {
             Match::network()
         };
         let mut presenter = Presenter::new(session, base, spec.viewport);
-        let loaded = self.load_pack_cached(&spec.pack_dir)?;
+        let loaded = load_pack_cached(&spec.pack_dir)?;
         mount_loaded_pack(presenter.client_mut(), base, &loaded)?;
         let cap_spec = spec.to_capture_spec();
         self.capture_presenter(&mut presenter, base, &cap_spec)
@@ -297,7 +260,7 @@ impl CaptureBackend for NativeHarness {
         let mut replay_cache: BTreeMap<PathBuf, Arc<[u8]>> = BTreeMap::new();
         {
             for spec in specs {
-                loaded_packs.push(self.load_pack_cached(&spec.pack_dir)?);
+                loaded_packs.push(load_pack_cached(&spec.pack_dir)?);
                 if spec.scene.is_match()
                     && spec.replay_bytes.is_none()
                     && let Some(path) = &spec.replay_path
@@ -414,16 +377,45 @@ fn mount_loaded_pack(
     Ok(())
 }
 
-/// Mount a unified Pack v13 CAS store directory (`current.json`, `roots/<b3>.gd2m`, `blobs/<b3>.gd2b`).
+/// Mount a unified Pack v13 CAS store directory (`current.json`, `roots/<b3>.gd2m`, `blobs/<b3>.gd2b`)
+/// that this process decodes only once.
 pub fn mount_pack_any(
     client: &mut Client,
     at: Instant,
     pack_dir: &Path,
 ) -> Result<(), CaptureError> {
-    let cur_bytes = fs::read(pack_dir.join("current.json"))?;
-    let current_hash = *blake3::hash(&cur_bytes).as_bytes();
-    let loaded = decode_pack_any(pack_dir, current_hash)?;
-    mount_loaded_pack(client, at, &loaded)
+    mount_loaded_pack(client, at, &*load_pack_cached(pack_dir)?)
+}
+
+/// A pack as every client of this process takes it: decoded once, with the bundles shared.
+fn load_pack_cached(pack_dir: &Path) -> Result<Arc<LoadedPack>, CaptureError> {
+    static PACKS: Mutex<PackCacheState> = Mutex::new(PackCacheState::new());
+    static DECODING: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let packs = || PACKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let canonical = fs::canonicalize(pack_dir).unwrap_or_else(|_| pack_dir.to_path_buf());
+    let current_hash = current_hash(&canonical)?;
+    let hit = packs().get(&canonical, current_hash);
+    if let Some(hit) = hit {
+        return Ok(hit);
+    }
+    // One decodes a pack, and whoever else asks for it waits.
+    let decoding = {
+        let mut all = DECODING.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(all.entry(canonical.clone()).or_default())
+    };
+    let _alone = decoding.lock().unwrap_or_else(PoisonError::into_inner);
+    let hit = packs().get(&canonical, current_hash);
+    if let Some(hit) = hit {
+        return Ok(hit);
+    }
+    let loaded = Arc::new(decode_pack_any(&canonical, current_hash)?);
+    packs().insert(canonical, Arc::clone(&loaded));
+    Ok(loaded)
+}
+
+fn current_hash(pack_dir: &Path) -> Result<[u8; 32], CaptureError> {
+    let current = fs::read(pack_dir.join("current.json"))?;
+    Ok(*blake3::hash(&current).as_bytes())
 }
 
 fn decode_pack_any(pack_dir: &Path, current_hash: [u8; 32]) -> Result<LoadedPack, CaptureError> {

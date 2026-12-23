@@ -30,7 +30,6 @@ pub struct Stage {
     /// Lina as the Radiant see her.
     pub enemy: UnitView,
     pub tower: EntityId,
-    _gpu: super::super::Permit,
 }
 
 type Told = (EventKind, &'static [&'static str]);
@@ -41,7 +40,6 @@ fn item(key: &str) -> ItemId {
 
 impl Stage {
     pub fn open() -> Self {
-        let permit = super::super::gpu_permit();
         let (mut ear, record) = Ear::in_quiet();
         ear.seconds(2);
         let hero = ear.hero();
@@ -53,7 +51,6 @@ impl Stage {
             tower: tower.expect("a tower in view").id,
             ear,
             record,
-            _gpu: permit,
         }
     }
 
