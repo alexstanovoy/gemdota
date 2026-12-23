@@ -8,7 +8,7 @@ use heatel::panorama::Panel as Xml;
 pub const MAX_FLOATERS: usize = 48;
 
 /// The size of `.Floater` in `floaters.css`.
-const ROOT: [i32; 2] = [320, 80];
+const ROOT: [i32; 2] = [160, 40];
 const EDGES: usize = 4;
 
 /// What a number counts, which decides its colour.
@@ -50,8 +50,10 @@ pub struct Floater {
 
 struct Slot {
     root: PanelId,
-    labels: [PanelId; EDGES + 1],
-    /// What the labels say.
+    /// The plus before the coin of gold, empty before damage.
+    sign: [PanelId; EDGES + 1],
+    digits: [PanelId; EDGES + 1],
+    /// What the digits say.
     written: Option<(FloaterKind, u32)>,
 }
 
@@ -66,15 +68,33 @@ pub(super) fn compose(tree: &mut Xml) {
 }
 
 fn floater_xml(index: usize) -> Xml {
-    let label = |id: &str| node("Label", id, &[id], Vec::new());
+    let coin = node("Panel", "FloaterCoin", &["FloaterCoin"], Vec::new());
+    let parts = vec![stack_xml("FloaterSign"), coin, stack_xml("FloaterDigits")];
+    let row = node("Panel", "FloaterRow", &["FloaterRow"], parts);
+    node("Panel", &format!("Floater{index}"), &["Floater"], vec![row])
+}
+
+/// A text over the dark copies that are its edge.
+fn stack_xml(id: &str) -> Xml {
+    let label = |class: &str| node("Label", class, &[class], Vec::new());
     let mut labels: Vec<Xml> = (0..EDGES)
         .map(|edge| label(&format!("FloaterEdge{edge}")))
         .collect();
     labels.push(label("FloaterNumber"));
-    let coin = node("Panel", "FloaterCoin", &["FloaterCoin"], Vec::new());
-    let stack = node("Panel", "FloaterStack", &["FloaterStack"], labels);
-    let row = node("Panel", "FloaterRow", &["FloaterRow"], vec![coin, stack]);
-    node("Panel", &format!("Floater{index}"), &["Floater"], vec![row])
+    node("Panel", id, &["FloaterStack", id], labels)
+}
+
+/// The labels of a stack, the one in its own colour last.
+fn stack(ui: &mut Ui, root: PanelId, id: &str) -> Result<[PanelId; EDGES + 1], Error> {
+    let stack = ui.resolve(root, id)?;
+    let mut labels = [ui.resolve(stack, "FloaterNumber")?; EDGES + 1];
+    for (edge, label) in labels.iter_mut().take(EDGES).enumerate() {
+        *label = ui.resolve(stack, &format!("FloaterEdge{edge}"))?;
+    }
+    for label in labels {
+        ui.set_synth_native_text(label, None)?;
+    }
+    Ok(labels)
 }
 
 impl Floaters {
@@ -82,18 +102,13 @@ impl Floaters {
         let mut slots = Vec::with_capacity(MAX_FLOATERS);
         for index in 0..MAX_FLOATERS {
             let root = ui.named(&format!("Floater{index}"))?;
-            let number = ui.resolve(root, "FloaterNumber")?;
-            let mut labels = [number; EDGES + 1];
-            for (edge, label) in labels.iter_mut().take(EDGES).enumerate() {
-                *label = ui.resolve(root, &format!("FloaterEdge{edge}"))?;
-            }
-            for label in labels {
-                ui.set_synth_native_text(label, None)?;
-            }
+            let sign = stack(ui, root, "FloaterSign")?;
+            let digits = stack(ui, root, "FloaterDigits")?;
             ui.set_visible(root, false)?;
             slots.push(Slot {
                 root,
-                labels,
+                sign,
+                digits,
                 written: None,
             });
         }
@@ -116,10 +131,10 @@ impl Floaters {
         Ok(())
     }
 
-    /// The panel that carries the text of every number on screen, in the order they were given.
+    /// The panel that carries the digits of every number on screen, in the order they were given.
     pub fn shown<'a>(&'a self, ui: &'a Ui) -> impl Iterator<Item = &'a crate::Panel> {
         let numbers = self.shown.iter();
-        let numbers = numbers.map(|&index| self.slots[index].labels[EDGES]);
+        let numbers = numbers.map(|&index| self.slots[index].digits[EDGES]);
         numbers.filter_map(|label| ui.panel(label).ok())
     }
 }
@@ -132,9 +147,12 @@ impl Slot {
                 FloaterKind::Gold => "+",
                 _ => "",
             };
-            let text = PlayerText::new(&format!("{sign}{}", floater.amount))?;
-            for label in self.labels {
-                ui.set_synth_native_text(label, Some(UiText::Player(text.clone())))?;
+            let amount = floater.amount.to_string();
+            for (labels, text) in [(self.sign, sign), (self.digits, &amount)] {
+                let text = PlayerText::new(text)?;
+                for label in labels {
+                    ui.set_synth_native_text(label, Some(UiText::Player(text.clone())))?;
+                }
             }
             for kind in FloaterKind::ALL {
                 ui.toggle(self.root, kind.class(), kind == floater.kind)?;

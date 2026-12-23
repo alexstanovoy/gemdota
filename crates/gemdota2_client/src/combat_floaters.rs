@@ -21,21 +21,27 @@ const LEAVE_MICROS: i64 = 500_000;
 const ENTER_MICROS: i64 = 200_000;
 /// How long a number is larger after a hit.
 const PUNCH_MICROS: i64 = 220_000;
+/// How long gold takes to grow to its full size, and to come to the top of its path. After that it
+/// shrinks for as long as it is shown.
+const GOLD_GROW_MICROS: i64 = 450_000;
+const GOLD_RISE_MICROS: i64 = 550_000;
 /// The most that is told ahead of the picture.
 const MAX_AHEAD: usize = 512;
 
 /// Distances on a screen 1080 pixels high.
 const SCREEN_HEIGHT: i64 = 1080;
-const ABOVE_BAR: i64 = 58;
-/// Gold is at least so far above the damage, and each kind of damage so far beside the white one.
-/// Large numbers push them farther.
-const LINE: i64 = 46;
-const KIND_APART: i64 = 108;
+const ABOVE_BAR: i64 = 50;
+/// Each kind of damage is at least so far beside the white one. Large numbers push them farther.
+const KIND_APART: i64 = 54;
 /// The dark edge of a number, on each side of it.
-const EDGE: i64 = 3;
+const EDGE: i64 = 2;
+/// What the plus and the coin take before the digits of gold.
+const COIN_LEAD: i64 = 63;
 const ENTER_RISE: i64 = 26;
+/// How high gold rises, or higher if damage is in its way.
+const GOLD_RISE: i64 = 60;
 const LEAVE_RISE: i64 = 64;
-const SPREAD: [i64; 2] = [9, 6];
+const SPREAD: [i64; 2] = [5, 3];
 
 /// Whose numbers are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -237,48 +243,71 @@ impl Number {
         [side(8, SPREAD[0]), side(32, SPREAD[1])]
     }
 
-    /// How much larger it is drawn since the last strike.
+    /// How much larger it is drawn than its type. Damage jumps at each strike; gold grows from half
+    /// its size and then loses a third of it.
     fn scale(&self, now: i64) -> i64 {
+        if self.last.kind == FloaterKind::Gold {
+            let grown = settle(share(now - self.born, GOLD_GROW_MICROS));
+            let spent = now - self.last.at - GOLD_RISE_MICROS;
+            let spent = share(spent, STACK_MICROS + LEAVE_MICROS - GOLD_RISE_MICROS);
+            return (65536 + grown) / 2 - spent / 3;
+        }
         let peak = if self.last.critical { 65536 } else { 26214 };
         let since_hit = share(now - self.last.at, PUNCH_MICROS);
         65536 + peak - peak * settle(since_hit) / 65536
     }
 
-    /// Half the width and the height of its digits as they are drawn now. Those of Radiance are
-    /// three fifths as wide as the type is large, and three quarters as high.
+    /// Half the width and the height of it as it is drawn now. Digits of Radiance are three fifths
+    /// as wide as the type is large, and three quarters as high.
     fn half(&self, now: i64) -> [i64; 2] {
         // The sizes of `floaters.css`.
         let size = match self.last.kind {
-            FloaterKind::Gold => 30,
-            _ if self.critical => 50,
-            _ => 36,
+            FloaterKind::Gold => 32,
+            _ if self.critical => 25,
+            _ => 18,
+        };
+        let lead = match self.last.kind {
+            FloaterKind::Gold => COIN_LEAD,
+            _ => 0,
         };
         let digits = i64::from(self.total.checked_ilog10().unwrap_or(0)) + 1;
-        let whole = [digits * size * 3 / 5, size * 3 / 4];
+        let whole = [lead + digits * size * 3 / 5, size * 3 / 4];
         whole.map(|whole| (whole / 2 + EDGE) * self.scale(now) / 65536 + 1)
     }
 
-    /// Where it is drawn, around a `white` number of this size over the same target.
-    fn pose(&self, now: i64, white: Option<[i64; 2]>) -> Pose {
-        let since_hit = now - self.last.at;
-        let enter = settle(share(now - self.born, ENTER_MICROS));
-        let leave = share(since_hit - STACK_MICROS, LEAVE_MICROS);
-        let rise = (ENTER_RISE * enter + LEAVE_RISE * leave) / 65536;
+    /// How far damage has come up since it began.
+    fn entered(&self, now: i64) -> i64 {
+        ENTER_RISE * settle(share(now - self.born, ENTER_MICROS)) / 65536
+    }
+
+    /// How far damage reaches to each side of its column, and above the place it began at.
+    fn reach(&self, now: i64) -> [i64; 2] {
+        let [across, up] = self.half(now);
+        [across, up + self.entered(now)]
+    }
+
+    /// Where it is drawn, around the damage over the same target that has this `reach`.
+    fn pose(&self, now: i64, damage: Option<[i64; 2]>) -> Pose {
+        let leave = share(now - self.last.at - STACK_MICROS, LEAVE_MICROS);
         let [x, y] = self.spread();
-        // Clear of the white number, wherever the two were spread to.
+        // Clear of the damage, wherever the two were spread to.
         let clear = |axis: usize, least: i64| {
-            let ink = white.map(|white| white[axis] + self.half(now)[axis] + 2 * SPREAD[axis]);
+            let ink = damage.map(|damage| damage[axis] + self.half(now)[axis] + 2 * SPREAD[axis]);
             ink.map_or(least, |ink| ink.max(least))
         };
-        // Each kind has a column of its own over the target, and gold a line above them.
-        let (column, line) = match self.last.kind {
-            FloaterKind::Physical => (0, 0),
-            FloaterKind::Magical => (clear(0, KIND_APART), 0),
-            FloaterKind::Pure => (-clear(0, KIND_APART), 0),
-            FloaterKind::Gold => (0, clear(1, LINE)),
+        // Each kind has a column of its own over the target, and gold flies up above them.
+        let (column, rise) = match self.last.kind {
+            FloaterKind::Physical => (0, self.entered(now)),
+            FloaterKind::Magical => (clear(0, KIND_APART), self.entered(now)),
+            FloaterKind::Pure => (-clear(0, KIND_APART), self.entered(now)),
+            FloaterKind::Gold => {
+                let flown = settle(share(now - self.born, GOLD_RISE_MICROS));
+                (0, clear(1, GOLD_RISE * flown / 65536))
+            }
         };
+        let rise = rise + LEAVE_RISE * leave / 65536;
         Pose {
-            offset: [column + x, y - rise - line - ABOVE_BAR],
+            offset: [column + x, y - rise - ABOVE_BAR],
             scale: ratio(self.scale(now)),
             opacity: ratio(65536 - leave),
         }
@@ -467,7 +496,7 @@ impl CombatFloaters {
             let Some(([x, y], _)) = stage.camera.project_screen_q6(number.head) else {
                 continue;
             };
-            let pose = number.pose(self.now, self.white_over(number.last.target));
+            let pose = number.pose(self.now, self.damage_around(number));
             let height = i64::from(stage.viewport[1]);
             let [dx, dy] = pose
                 .offset
@@ -484,13 +513,23 @@ impl CombatFloaters {
         }
     }
 
-    /// The size of the latest white number over a target.
-    fn white_over(&self, target: EntityId) -> Option<[i64; 2]> {
-        let mut numbers = self.numbers.iter().rev();
-        let white = numbers.find(|number| {
-            number.last.target == target && number.last.kind == FloaterKind::Physical
+    /// The reach of what `number` keeps clear of over its target: of the latest white number, and
+    /// for gold of the latest of every kind of damage.
+    fn damage_around(&self, number: &Number) -> Option<[i64; 2]> {
+        let kinds: &[FloaterKind] = match number.last.kind {
+            FloaterKind::Gold => &[
+                FloaterKind::Physical,
+                FloaterKind::Magical,
+                FloaterKind::Pure,
+            ],
+            _ => &[FloaterKind::Physical],
+        };
+        let latest = kinds.iter().filter_map(|&kind| {
+            let mut numbers = self.numbers.iter().rev();
+            numbers.find(|other| other.last.target == number.last.target && other.last.kind == kind)
         });
-        white.map(|number| number.half(self.now))
+        let reach = latest.map(|damage| damage.reach(self.now));
+        reach.reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
     }
 
     fn remember(&mut self, stage: &Stage<'_>) {
@@ -812,15 +851,62 @@ mod tests {
             for at in (0..1400).step_by(33).map(|millis| millis * 1000) {
                 let white = white(true, total, order);
                 let half = white.half(at);
+                let reach = white.reach(at);
                 let [x, y] = white.pose(at, None).offset;
                 for kind in [FloaterKind::Magical, FloaterKind::Pure, FloaterKind::Gold] {
                     let other = beside(kind, 1280, order + 7);
-                    let [other_x, other_y] = other.pose(at, Some(half)).offset;
+                    let [other_x, other_y] = other.pose(at, Some(reach)).offset;
                     let other_half = other.half(at);
                     let apart = [(x - other_x).abs(), (y - other_y).abs()];
                     let clear = (0..2).any(|axis| apart[axis] >= half[axis] + other_half[axis]);
                     assert!(clear, "{total} and {kind:?} at {at}: {apart:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn gold_grows_rises_and_shrinks_as_a_recording_of_the_game_shows() {
+        let mut bench = Bench::new();
+        bench.land(strike(0, FloaterKind::Gold, 35));
+        let pose = |millis: i64| bench.0.numbers[0].pose(millis * 1000, None);
+        let start = pose(0).offset[1];
+        // Milliseconds, pixels up and the part of its full size, measured in pictures of the game.
+        let filmed = [(220, 38, 84), (300, 48, 95), (440, 58, 100), (550, 60, 100)];
+        for (millis, up, size) in filmed {
+            let pose = pose(millis);
+            assert!(
+                (start - pose.offset[1] - up).abs() <= 1,
+                "{millis}: {pose:?}"
+            );
+            let drawn = i64::from(pose.scale.raw()) * 100 / 65536;
+            assert!((drawn - size).abs() <= 3, "{millis}: {drawn}");
+        }
+        let shrunk = [960, 1060].map(|millis| pose(millis).scale.raw() * 100 / 65536);
+        assert!((shrunk[0] - 84).abs() <= 3, "{shrunk:?}");
+        assert!((shrunk[1] - 77).abs() <= 4, "{shrunk:?}");
+    }
+
+    #[test]
+    fn gold_stays_above_every_kind_of_damage_over_what_paid_it() {
+        for kind in [
+            FloaterKind::Physical,
+            FloaterKind::Magical,
+            FloaterKind::Pure,
+        ] {
+            let mut bench = Bench::new();
+            bench.land(strike(0, kind, 40));
+            bench.land(strike(600, kind, 40));
+            bench.land(strike(600, FloaterKind::Gold, 35));
+            for at in (600..1500).step_by(33).map(|millis| millis * 1000) {
+                bench.0.now = at;
+                let [blow, gold] = [0, 1].map(|index| &bench.0.numbers[index]);
+                let places = [blow, gold].map(|n| n.pose(at, bench.0.damage_around(n)).offset[1]);
+                let apart = blow.half(at)[1] + gold.half(at)[1];
+                assert!(
+                    places[0] - places[1] >= apart,
+                    "{kind:?} at {at}: {places:?}"
+                );
             }
         }
     }

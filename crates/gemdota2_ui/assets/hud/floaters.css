@@ -2,8 +2,8 @@
    middle is known before the text is measured, and scales about that middle. */
 
 .Floater {
-    width: 320px;
-    height: 80px;
+    width: 160px;
+    height: 40px;
     overflow: noclip;
 }
 
@@ -14,10 +14,11 @@
     overflow: noclip;
 }
 
+/* Between the plus and the digits, as large beside them as the game draws it beside a bounty. */
 .FloaterCoin {
-    width: 30px;
-    height: 30px;
-    margin-right: 4px;
+    width: 38px;
+    height: 38px;
+    margin: 0px 3px;
     vertical-align: center;
     background-image: url("s2r://panorama/images/hud/icon_gold_psd.vtex");
     background-size: 100%;
@@ -29,29 +30,34 @@
     overflow: noclip;
 }
 
+/* The plus of Radiance is lower than the middle of its digits. */
+.FloaterSign {
+    margin-bottom: 5px;
+}
+
 .FloaterStack Label {
     font-family: Radiance, "Radiance", sans-serif;
-    font-size: 36px;
+    font-size: 18px;
     font-weight: black;
     color: #000000;
 }
 
 /* Four dark copies around the number are its outline, and a fifth below them its shadow. */
 .FloaterEdge0 {
-    transform: translate3d( -2px, 0px, 0px );
+    transform: translate3d( -1px, 0px, 0px );
 }
 
 .FloaterEdge1 {
-    transform: translate3d( 2px, 0px, 0px );
+    transform: translate3d( 1px, 0px, 0px );
 }
 
 .FloaterEdge2 {
-    transform: translate3d( 0px, -2px, 0px );
+    transform: translate3d( 0px, -1px, 0px );
 }
 
 .FloaterEdge3 {
-    transform: translate3d( 0px, 2px, 0px );
-    text-shadow: 1px 3px 0px 0.8 #000000;
+    transform: translate3d( 0px, 1px, 0px );
+    text-shadow: 1px 1px 0px 0.8 #000000;
 }
 
 .FloaterPhysical .FloaterNumber {
@@ -66,8 +72,8 @@
     color: #ffc81e;
 }
 
-.FloaterGold .FloaterNumber {
-    color: #ffd84a;
+.FloaterGold .FloaterStack .FloaterNumber {
+    color: #ffd414;
 }
 
 .FloaterGold .FloaterCoin {
@@ -75,9 +81,10 @@
 }
 
 .FloaterGold .FloaterStack Label {
-    font-size: 30px;
+    font-size: 32px;
+    color: #00000099;
 }
 
 .FloaterCritical .FloaterStack Label {
-    font-size: 50px;
+    font-size: 25px;
 }

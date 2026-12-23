@@ -15,6 +15,8 @@ use gemdota2_testkit::{
 use std::{path::PathBuf, sync::OnceLock};
 
 const VIEWPORT: [u32; 2] = [1920, 1080];
+/// The colour of gold in the numbers.
+const GOLD: [u8; 3] = [255, 212, 20];
 const ITEMS: [&str; 3] = ["moon_shard", "dagon", "power_treads"];
 
 fn pack() -> &'static PathBuf {
@@ -211,8 +213,9 @@ fn above(gold: &FloaterSnapshot, blow: &FloaterSnapshot) -> bool {
     };
     let across = (middle(gold, 0) - middle(blow, 0)).abs();
     let up = middle(blow, 1) - middle(gold, 1);
-    // The coin before the number takes the middle of the digits half its width to the right.
-    across < 45 && up >= 40
+    // The plus and the coin take the middle of the digits half their width to the right. Half the
+    // digits of gold and half those of a critical blow are 20 pixels high.
+    across < 45 && up >= 22
 }
 
 fn value(number: &FloaterSnapshot) -> u32 {
@@ -226,7 +229,7 @@ fn ink(frame: &FrameCapture, number: &FloaterSnapshot) -> [usize; 2] {
         "physical" => [255, 255, 255],
         "magical" => [180, 92, 255],
         "pure" => [255, 200, 30],
-        _ => [255, 216, 74],
+        _ => GOLD,
     };
     let [x, y, width, height] = number.bounds_q6.map(|raw| (raw / 64).max(0) as usize);
     let row = VIEWPORT[0] as usize;
@@ -235,16 +238,87 @@ fn ink(frame: &FrameCapture, number: &FloaterSnapshot) -> [usize; 2] {
     let pixels = pixels.map(|at| &frame.rgba8[at * 4..at * 4 + 3]);
     let mut ink = [0; 2];
     for pixel in pixels {
-        let near = |target: [u8; 3], reach: u8| {
-            pixel
-                .iter()
-                .zip(target)
-                .all(|(a, b)| a.abs_diff(b) <= reach)
-        };
-        ink[0] += usize::from(near(wanted, 24));
-        ink[1] += usize::from(near([0; 3], 40));
+        ink[0] += usize::from(near(pixel, wanted, 24));
+        ink[1] += usize::from(near(pixel, [0; 3], 40));
     }
     ink
+}
+
+/// Whether `pixel` is no farther than `reach` from `target` in any channel.
+fn near(pixel: &[u8], target: [u8; 3], reach: u8) -> bool {
+    let mut channels = pixel.iter().zip(target);
+    channels.all(|(a, b)| a.abs_diff(b) <= reach)
+}
+
+/// Runs of neighbouring columns that hold what is asked for: where each starts, how wide it is,
+/// and from which row to which it reaches.
+fn runs(area: [usize; 4], is: impl Fn(usize, usize) -> bool) -> Vec<[usize; 4]> {
+    let [left, top, right, bottom] = area;
+    let mut runs: Vec<[usize; 4]> = Vec::new();
+    for x in left..right {
+        let mut rows = (top..bottom).filter(|&y| is(x, y));
+        let Some(first) = rows.next() else {
+            continue;
+        };
+        let last = rows.next_back().unwrap_or(first);
+        match runs.last_mut() {
+            Some(run) if run[0] + run[1] == x => {
+                *run = [run[0], run[1] + 1, run[2].min(first), run[3].max(last)];
+            }
+            _ => runs.push([x, 1, first, last]),
+        }
+    }
+    runs
+}
+
+/// What gold looks like in the pixels of a frame, from the left to the right: `+`, `coin` or
+/// `digit` for each mark, by its shape and colour alone.
+fn marks(frame: &FrameCapture) -> Vec<&'static str> {
+    let gold = number(frame, "gold");
+    let [x, y, width, height] = gold.bounds_q6.map(|raw| (raw / 64).max(0) as usize);
+    let area = [x.saturating_sub(80), y, x + width + 4, y + height];
+    let pixel = |x: usize, y: usize| {
+        let at = (y * VIEWPORT[0] as usize + x) * 4;
+        &frame.rgba8[at..at + 3]
+    };
+    // The coins are of darker and redder shades than the text.
+    let orange = |x, y| {
+        let [red, green, blue] = [0, 1, 2].map(|channel| i32::from(pixel(x, y)[channel]));
+        red > 150 && red - green > 45 && green - blue > 45
+    };
+    let coins = runs(area, orange).into_iter().filter(|run| run[1] >= 8);
+    let coins: Vec<_> = coins.collect();
+    let coin = |run: &[usize; 4]| {
+        let over = |coin: &[usize; 4]| run[0] < coin[0] + coin[1] && coin[0] < run[0] + run[1];
+        coins.iter().any(over)
+    };
+    let written = runs(area, |x, y| near(pixel(x, y), GOLD, 24)).into_iter();
+    let written: Vec<_> = written.filter(|run| run[1] >= 3 && !coin(run)).collect();
+    let high = |run: &[usize; 4]| run[3] - run[2] + 1;
+    let tallest = written.iter().map(high).max().unwrap_or(0);
+    let text = written.iter().map(|run| {
+        let low = high(run) * 10 < tallest * 7;
+        (run[0], if low { "+" } else { "digit" })
+    });
+    let mut marks: Vec<_> = text
+        .chain(coins.iter().map(|run| (run[0], "coin")))
+        .collect();
+    marks.sort_unstable();
+    marks.into_iter().map(|(_, mark)| mark).collect()
+}
+
+/// How many rows of a frame a number has ink of its own colour in.
+fn rows_of_ink(frame: &FrameCapture, number: &FloaterSnapshot) -> usize {
+    let [x, y, width, height] = number.bounds_q6.map(|raw| (raw / 64).max(0) as usize);
+    let row = VIEWPORT[0] as usize;
+    let inked = |line: &usize| {
+        let mut columns = x..x + width;
+        columns.any(|column| {
+            let at = (line * row + column) * 4;
+            near(&frame.rgba8[at..at + 3], [255; 3], 24)
+        })
+    };
+    (y..y + height).filter(inked).count()
 }
 
 /// Whether each number of a frame is written in its colour with a dark edge around it.
@@ -252,7 +326,8 @@ fn written(frame: &FrameCapture) -> bool {
     let mut numbers = frame.ui.floaters.iter();
     numbers.all(|number| {
         let [own, edge] = ink(frame, number);
-        own > 60 && edge > 60
+        // The edge is a pixel wide, and lighter around gold.
+        own > 60 && edge > 15
     })
 }
 
@@ -260,7 +335,14 @@ fn expect_numbers(frames: &[FrameCapture]) {
     let kinds = frame(frames, "three_kinds");
     let shown = ["physical", "magical", "pure"].map(|kind| value(number(kinds, kind)) > 0);
     let gold = frame(frames, "killing_blow_and_gold");
-    let plus = number(gold, "gold").text.starts_with('+');
+    let order = ["killing_blow_and_gold", "critical_kill_and_gold"].map(|id| {
+        let frame = frame(frames, id);
+        (marks(frame), number(frame, "gold").text.len())
+    });
+    let plus = order.iter().all(|(marks, digits)| {
+        let read = ["+", "coin"].into_iter().chain(["digit"].repeat(*digits));
+        marks.iter().copied().eq(read)
+    });
     let blow = number(gold, "physical");
     let over_the_kill = above(number(gold, "gold"), blow);
     let heavy = frame(frames, "critical_kill_and_gold");
@@ -280,8 +362,8 @@ fn expect_numbers(frames: &[FrameCapture]) {
             struck,
         ),
         Expected::owner(
-            "white, purple and gold at once; the last blow with its gold above it, also when it is \
-             a critical one of four digits; a growing total; a critical strike, and none without \
+            "white, purple and gold at once; the last blow with its gold above it as a plus, a \
+             coin and digits, also when it is a critical one of four digits; a growing total; a critical strike, and none without \
              the item for it",
             (
                 ([true; 3], true, true, true, [true; 3]),
@@ -298,6 +380,19 @@ fn expect_numbers(frames: &[FrameCapture]) {
         Expected::owner(
             "every number in the colour of its kind, with a dark edge",
             Vec::new(),
+        ),
+    );
+}
+
+/// The size of a plain number that no longer jumps.
+fn expect_small(frames: &[FrameCapture]) {
+    let stacked = frame(frames, "stacked");
+    let rows = rows_of_ink(stacked, number(stacked, "physical"));
+    expect(
+        (11..=14).contains(&rows),
+        Expected::owner(
+            "damage is written 12 pixels high, whole and no larger",
+            true,
         ),
     );
 }
@@ -367,6 +462,11 @@ fn the_numbers_of_a_live_duel_are_drawn_in_their_colours() {
 }
 
 #[test]
+fn damage_in_a_live_duel_is_written_small() {
+    expect_small(native());
+}
+
+#[test]
 fn a_kill_in_a_live_duel_rings_its_gold() {
     expect_coins(native());
 }
@@ -397,6 +497,7 @@ mod chromium {
         drop(_gpu);
         save(&web, "chromium");
         expect_numbers(&web);
+        expect_small(&web);
         expect_coins(&web);
         expect_spent_dagon(&web);
         expect_reach(&web);

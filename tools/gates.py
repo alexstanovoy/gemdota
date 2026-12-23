@@ -188,7 +188,7 @@ ALLOWED_CUSTOM_UI_ASSETS = {
 # crates/gemdota2_ui/assets/. Prevents silently sneaking new style overrides into
 # existing allowlisted files (such as hud.css).
 ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
-    "crates/gemdota2_ui/assets/hud/floaters.css": 16,
+    "crates/gemdota2_ui/assets/hud/floaters.css": 17,
     "crates/gemdota2_ui/assets/hud/hud.css": 31,
     "crates/gemdota2_ui/assets/hud/world_bars.css": 64,
     "crates/gemdota2_ui/assets/menu/boot_loading.css": 7,
