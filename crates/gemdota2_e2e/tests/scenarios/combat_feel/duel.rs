@@ -12,7 +12,7 @@ use gemdota2_testkit::{
     },
     expect,
 };
-use std::{path::PathBuf, sync::OnceLock};
+use std::{collections::BTreeSet, path::PathBuf, sync::OnceLock};
 
 const VIEWPORT: [u32; 2] = [1920, 1080];
 /// The colour of gold in the numbers.
@@ -213,9 +213,9 @@ fn above(gold: &FloaterSnapshot, blow: &FloaterSnapshot) -> bool {
     };
     let across = (middle(gold, 0) - middle(blow, 0)).abs();
     let up = middle(blow, 1) - middle(gold, 1);
-    // The plus and the coin take the middle of the digits half their width to the right. Half the
-    // digits of gold and half those of a critical blow are 20 pixels high.
-    across < 45 && up >= 22
+    // Each is put up to five pixels to a side. Half the digits of gold and half those of a critical
+    // blow are 20 pixels high.
+    across <= 12 && up >= 22
 }
 
 fn value(number: &FloaterSnapshot) -> u32 {
@@ -223,25 +223,15 @@ fn value(number: &FloaterSnapshot) -> u32 {
     digits.parse().expect("a number")
 }
 
-/// How many pixels of a number are of its own colour, and how many are of its dark edge.
-fn ink(frame: &FrameCapture, number: &FloaterSnapshot) -> [usize; 2] {
-    let wanted: [u8; 3] = match number.kind.as_str() {
-        "physical" => [255, 255, 255],
-        "magical" => [180, 92, 255],
-        "pure" => [255, 200, 30],
-        _ => GOLD,
-    };
+/// The left, top, right and bottom of the label of a number, in pixels.
+fn area(number: &FloaterSnapshot) -> [usize; 4] {
     let [x, y, width, height] = number.bounds_q6.map(|raw| (raw / 64).max(0) as usize);
-    let row = VIEWPORT[0] as usize;
-    let rows = (y..(y + height).min(VIEWPORT[1] as usize)).map(|line| line * row);
-    let pixels = rows.flat_map(|line| (x..(x + width).min(row)).map(move |column| line + column));
-    let pixels = pixels.map(|at| &frame.rgba8[at * 4..at * 4 + 3]);
-    let mut ink = [0; 2];
-    for pixel in pixels {
-        ink[0] += usize::from(near(pixel, wanted, 24));
-        ink[1] += usize::from(near(pixel, [0; 3], 40));
-    }
-    ink
+    [x, y, x + width, y + height]
+}
+
+fn pixel(frame: &FrameCapture, x: usize, y: usize) -> &[u8] {
+    let at = (y * VIEWPORT[0] as usize + x) * 4;
+    &frame.rgba8[at..at + 3]
 }
 
 /// Whether `pixel` is no farther than `reach` from `target` in any channel.
@@ -274,60 +264,77 @@ fn runs(area: [usize; 4], is: impl Fn(usize, usize) -> bool) -> Vec<[usize; 4]> 
 /// What gold looks like in the pixels of a frame, from the left to the right: `+`, `coin` or
 /// `digit` for each mark, by its shape and colour alone.
 fn marks(frame: &FrameCapture) -> Vec<&'static str> {
-    let gold = number(frame, "gold");
-    let [x, y, width, height] = gold.bounds_q6.map(|raw| (raw / 64).max(0) as usize);
-    let area = [x.saturating_sub(80), y, x + width + 4, y + height];
-    let pixel = |x: usize, y: usize| {
-        let at = (y * VIEWPORT[0] as usize + x) * 4;
-        &frame.rgba8[at..at + 3]
-    };
-    // The coins are of darker and redder shades than the text.
+    let [left, top, right, bottom] = area(number(frame, "gold"));
+    let area = [left.saturating_sub(50), top, right + 50, bottom];
+    // Coins are of darker and redder shades than the text.
     let orange = |x, y| {
-        let [red, green, blue] = [0, 1, 2].map(|channel| i32::from(pixel(x, y)[channel]));
+        let pixel = pixel(frame, x, y);
+        let [red, green, blue] = [0, 1, 2].map(|channel| i32::from(pixel[channel]));
         red > 150 && red - green > 45 && green - blue > 45
     };
     let coins = runs(area, orange).into_iter().filter(|run| run[1] >= 8);
-    let coins: Vec<_> = coins.collect();
-    let coin = |run: &[usize; 4]| {
-        let over = |coin: &[usize; 4]| run[0] < coin[0] + coin[1] && coin[0] < run[0] + run[1];
-        coins.iter().any(over)
-    };
-    let written = runs(area, |x, y| near(pixel(x, y), GOLD, 24)).into_iter();
-    let written: Vec<_> = written.filter(|run| run[1] >= 3 && !coin(run)).collect();
+    let coins = coins.map(|run| (run[0], "coin"));
+    let written = runs(area, |x, y| near(pixel(frame, x, y), GOLD, 24)).into_iter();
+    let written: Vec<_> = written.filter(|run| run[1] >= 3).collect();
     let high = |run: &[usize; 4]| run[3] - run[2] + 1;
     let tallest = written.iter().map(high).max().unwrap_or(0);
     let text = written.iter().map(|run| {
         let low = high(run) * 10 < tallest * 7;
         (run[0], if low { "+" } else { "digit" })
     });
-    let mut marks: Vec<_> = text
-        .chain(coins.iter().map(|run| (run[0], "coin")))
-        .collect();
+    let mut marks: Vec<_> = text.chain(coins).collect();
     marks.sort_unstable();
     marks.into_iter().map(|(_, mark)| mark).collect()
 }
 
-/// How many rows of a frame a number has ink of its own colour in.
-fn rows_of_ink(frame: &FrameCapture, number: &FloaterSnapshot) -> usize {
-    let [x, y, width, height] = number.bounds_q6.map(|raw| (raw / 64).max(0) as usize);
-    let row = VIEWPORT[0] as usize;
-    let inked = |line: &usize| {
-        let mut columns = x..x + width;
-        columns.any(|column| {
-            let at = (line * row + column) * 4;
-            near(&frame.rgba8[at..at + 3], [255; 3], 24)
-        })
+/// The pixels of a frame that a number has in its own colour.
+fn ink(frame: &FrameCapture, number: &FloaterSnapshot) -> Vec<[usize; 2]> {
+    let colour = match number.kind.as_str() {
+        "physical" => [255, 255, 255],
+        "magical" => [180, 92, 255],
+        "pure" => [255, 200, 30],
+        _ => GOLD,
     };
-    (y..y + height).filter(inked).count()
+    let [left, top, right, bottom] = area(number);
+    let pixels = (top..bottom).flat_map(|y| (left..right).map(move |x| [x, y]));
+    let own = pixels.filter(|&[x, y]| near(pixel(frame, x, y), colour, 24));
+    own.collect()
+}
+
+/// How high the digits of a number are in a frame, if it were drawn at its full size.
+fn digit_height(frame: &FrameCapture, number: &FloaterSnapshot) -> f32 {
+    let rows = ink(frame, number).into_iter().map(|[_, y]| y);
+    let rows = rows.clone().max().zip(rows.min());
+    let rows = rows.map_or(0, |(last, first)| last - first + 1);
+    rows as f32 * 65536.0 / number.scale_q16 as f32
+}
+
+/// How much of the border of `ink` has a dark pixel no farther than three from it, in percent. The
+/// edge of a number is black; the world behind it seldom is.
+fn edged(frame: &FrameCapture, ink: &[[usize; 2]]) -> usize {
+    let around = |[x, y]: [usize; 2], reach: usize| {
+        let rows = y - reach..=y + reach;
+        rows.flat_map(move |y| (x - reach..=x + reach).map(move |x| [x, y]))
+    };
+    let own: BTreeSet<_> = ink.iter().copied().collect();
+    let border = ink.iter().copied();
+    let border = border.filter(|&at| around(at, 1).any(|next| !own.contains(&next)));
+    let border: Vec<_> = border.collect();
+    let dark = |[x, y]: [usize; 2]| {
+        let light = pixel(frame, x, y).iter().map(|&channel| u32::from(channel));
+        light.sum::<u32>() < 3 * 30
+    };
+    let edged = border.iter().filter(|&&at| around(at, 3).any(dark));
+    edged.count() * 100 / border.len().max(1)
 }
 
 /// Whether each number of a frame is written in its colour with a dark edge around it.
 fn written(frame: &FrameCapture) -> bool {
     let mut numbers = frame.ui.floaters.iter();
     numbers.all(|number| {
-        let [own, edge] = ink(frame, number);
-        // The edge is a pixel wide, and lighter around gold.
-        own > 60 && edge > 15
+        let ink = ink(frame, number);
+        // At least 27 with the edge, and at most 8 without it.
+        ink.len() > 60 && edged(frame, &ink) >= 18
     })
 }
 
@@ -337,10 +344,10 @@ fn expect_numbers(frames: &[FrameCapture]) {
     let gold = frame(frames, "killing_blow_and_gold");
     let order = ["killing_blow_and_gold", "critical_kill_and_gold"].map(|id| {
         let frame = frame(frames, id);
-        (marks(frame), number(frame, "gold").text.len())
+        (marks(frame), value(number(frame, "gold")).to_string().len())
     });
     let plus = order.iter().all(|(marks, digits)| {
-        let read = ["+", "coin"].into_iter().chain(["digit"].repeat(*digits));
+        let read = ["+"].into_iter().chain(["digit"].repeat(*digits));
         marks.iter().copied().eq(read)
     });
     let blow = number(gold, "physical");
@@ -362,9 +369,9 @@ fn expect_numbers(frames: &[FrameCapture]) {
             struck,
         ),
         Expected::owner(
-            "white, purple and gold at once; the last blow with its gold above it as a plus, a \
-             coin and digits, also when it is a critical one of four digits; a growing total; a critical strike, and none without \
-             the item for it",
+            "white, purple and gold at once; the last blow with its gold above it as a plus and \
+             digits with no coin among them, also when it is a critical one of four digits; a \
+             growing total; a critical strike, and none without the item for it",
             (
                 ([true; 3], true, true, true, [true; 3]),
                 true,
@@ -384,15 +391,25 @@ fn expect_numbers(frames: &[FrameCapture]) {
     );
 }
 
-/// The size of a plain number that no longer jumps.
-fn expect_small(frames: &[FrameCapture]) {
-    let stacked = frame(frames, "stacked");
-    let rows = rows_of_ink(stacked, number(stacked, "physical"));
+/// How high digits are drawn, in pixels of the frame.
+fn expect_sizes(frames: &[FrameCapture]) {
+    let height = |id: &str, kind: &str| {
+        let frame = frame(frames, id);
+        digit_height(frame, number(frame, kind))
+    };
+    let plain = height("stacked", "physical");
+    let critical = ["critical", "critical_kill_and_gold"].map(|id| height(id, "physical"));
+    let gold = ["killing_blow_and_gold", "critical_kill_and_gold"].map(|id| height(id, "gold"));
     expect(
-        (11..=14).contains(&rows),
+        (
+            (11.0..=14.0).contains(&plain),
+            critical.map(|height| (15.0..=18.5).contains(&height)),
+            gold.map(|height| (19.5..=23.0).contains(&height)),
+        ),
         Expected::owner(
-            "damage is written 12 pixels high, whole and no larger",
-            true,
+            "digits of damage are 12 pixels high, 17 after a critical blow, and those of gold 22 \
+             as in the game",
+            (true, [true; 2], [true; 2]),
         ),
     );
 }
@@ -462,8 +479,8 @@ fn the_numbers_of_a_live_duel_are_drawn_in_their_colours() {
 }
 
 #[test]
-fn damage_in_a_live_duel_is_written_small() {
-    expect_small(native());
+fn the_numbers_of_a_live_duel_are_as_large_as_they_should_be() {
+    expect_sizes(native());
 }
 
 #[test]
@@ -497,7 +514,7 @@ mod chromium {
         drop(_gpu);
         save(&web, "chromium");
         expect_numbers(&web);
-        expect_small(&web);
+        expect_sizes(&web);
         expect_coins(&web);
         expect_spent_dagon(&web);
         expect_reach(&web);

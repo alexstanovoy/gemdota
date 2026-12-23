@@ -7,10 +7,7 @@ use super::super::sounds::{
 use dotaoss_proto::{DamageKind, EntityId, EventKind, HeroId, RuneKind, UnitKind, Vec2};
 use gemdota2_engine::api::{Control, Input, Tick};
 use gemdota2_testkit::{Expected, expect};
-use gemdota2_ui::{
-    Panel, Rect,
-    hud::{Floater, FloaterKind, WorldBars},
-};
+use gemdota2_ui::hud::{Floater, FloaterKind, WorldBars};
 
 fn hit(by: EntityId, target: EntityId, amount: i32, kind: DamageKind) -> EventKind {
     EventKind::Damaged {
@@ -54,61 +51,20 @@ fn interface(stage: &Stage) -> &WorldBars {
     bars.expect("the interface over the world")
 }
 
-/// The panels of the row that a number is written in, with its plus and its coin.
-fn row<'a>(bars: &'a WorldBars, digits: &'a Panel) -> &'a [Panel] {
-    let ui = bars.ui();
-    let above = |panel: &Panel| ui.panel(panel.parent.expect("a parent")).expect("a panel");
-    let row = above(above(digits)).id;
-    ui.descendants(row).expect("its panels")
-}
-
-/// The left, top, right and bottom of a rectangle, on a screen 1080 pixels high.
-fn edges(rect: Rect) -> [f32; 4] {
-    let [[x, y], [width, height]] =
-        [rect.origin, rect.size].map(|pair| pair.map(|v| v.raw() as f32 / 64.0));
-    [x, y, x + width, y + height]
-}
-
-/// What each part of a number covers from the left to the right: the plus and the coin that only
-/// gold has, and the digits.
-fn parts(stage: &Stage) -> Vec<(FloaterKind, Vec<[f32; 4]>)> {
-    let bars = interface(stage);
-    let numbers = shown(stage).into_iter().zip(bars.shown_floaters());
-    let parts = numbers.map(|(floater, digits)| {
-        let parts = row(bars, digits).iter().filter_map(|panel| {
-            let name = panel.name.as_deref();
-            if name == Some("FloaterCoin") && floater.kind == FloaterKind::Gold {
-                return Some(edges(panel.geometry.bounds()));
-            }
-            let label = panel.label.as_ref();
-            let label = label.filter(|_| name == Some("FloaterNumber"));
-            let mut ink = label.and_then(|text| text.ink)?;
-            for axis in 0..2 {
-                ink.origin[axis] += panel.geometry.content_box.origin[axis];
-            }
-            Some(edges(panel.geometry.transform.bounds(ink)))
-        });
-        (floater.kind, parts.collect())
-    });
-    parts.collect()
-}
-
-/// The left, top, right and bottom of all that each number covers, on a screen 1080 pixels high.
+/// The left, top, right and bottom of what each number covers with ink, on a screen 1080 pixels high.
 fn inked(stage: &Stage) -> Vec<(FloaterKind, [f32; 4])> {
-    let whole = |parts: Vec<[f32; 4]>| {
-        let whole = parts.into_iter().reduce(|a, b| {
-            let [left, top, right, bottom] = a;
-            [
-                left.min(b[0]),
-                top.min(b[1]),
-                right.max(b[2]),
-                bottom.max(b[3]),
-            ]
-        });
-        whole.expect("a number")
-    };
-    let numbers = parts(stage).into_iter();
-    numbers.map(|(kind, parts)| (kind, whole(parts))).collect()
+    let rects = interface(stage).shown_floaters().map(|label| {
+        let mut ink = label.label.as_ref().and_then(|text| text.ink).expect("ink");
+        for axis in 0..2 {
+            ink.origin[axis] += label.geometry.content_box.origin[axis];
+        }
+        let ink = label.geometry.transform.bounds(ink);
+        let [[x, y], [width, height]] =
+            [ink.origin, ink.size].map(|pair| pair.map(|v| v.raw() as f32 / 64.0));
+        [x, y, x + width, y + height]
+    });
+    let kinds = shown(stage).into_iter().map(|floater| floater.kind);
+    kinds.zip(rects).collect()
 }
 
 fn height([_, top, _, bottom]: [f32; 4]) -> f32 {
@@ -125,12 +81,8 @@ fn shown(stage: &Stage) -> Vec<Floater> {
 
 /// What the numbers on screen say, as the interface has them written.
 fn read(stage: &Stage) -> Vec<(FloaterKind, String)> {
-    let bars = interface(stage);
-    let labels = bars.shown_floaters().map(|digits| {
-        let labels = row(bars, digits).iter();
-        let labels = labels.filter(|panel| panel.name.as_deref() == Some("FloaterNumber"));
-        labels.filter_map(|label| label.text.as_deref()).collect()
-    });
+    let labels = interface(stage).shown_floaters();
+    let labels = labels.map(|label| label.text.as_deref().unwrap_or_default().to_owned());
     let kinds = shown(stage).into_iter().map(|floater| floater.kind);
     kinds.zip(labels).collect()
 }
@@ -347,34 +299,24 @@ fn the_gold_of_an_allys_bounty_rune_rises_over_the_players_own_hero() {
 }
 
 #[test]
-fn gold_reads_plus_coin_and_value_and_flies_up_as_it_does_in_the_game() {
+fn gold_is_one_text_that_flies_up_as_it_does_in_the_game() {
     let mut stage = Stage::open();
-    let hero = stage.hero.id;
     let rune = EventKind::RuneActivated {
-        unit: hero,
+        unit: stage.hero.id,
         kind: RuneKind::Bounty,
         bottled: false,
         gold: Some(40),
     };
     stage.raised([], 3);
     stage.tell([rune]);
-    let mut crooked = Vec::new();
+    let mut texts = Vec::new();
     let mut path = Vec::new();
-    while let [(FloaterKind::Gold, parts)] = &parts(&stage)[..] {
-        let [plus, coin, digits] = parts[..] else {
-            panic!("not a plus, a coin and digits: {parts:?}");
-        };
-        let scale = shown(&stage)[0].scale.raw() as f32 / 65536.0;
-        let apart = [coin[0] - plus[2], digits[0] - coin[2]].map(|gap| gap / scale);
-        let line = [plus, coin].map(|part| (middle(part)[1] - middle(digits)[1]).abs());
-        // The coin hangs a little lower than the digits, as it does beside a bounty in the game.
-        let straight = line[0] <= 1.0 && line[1] <= 2.5;
-        if apart.iter().any(|gap| !(1.0..=7.0).contains(gap)) || !straight {
-            crooked.push((apart, line));
-        }
-        path.push([middle(digits)[1], height(digits)]);
+    while let [(FloaterKind::Gold, ink)] = inked(&stage)[..] {
+        texts.extend(read(&stage).into_iter().map(|(_, text)| text));
+        path.push([middle(ink)[1], height(ink)]);
         stage.tell([]);
     }
+    texts.dedup();
     let start = path[0][1];
     let full = path.iter().map(|[_, height]| *height).fold(0.0, f32::max);
     // The game is at the top 550 ms after the gold is paid.
@@ -382,17 +324,38 @@ fn gold_reads_plus_coin_and_value_and_flies_up_as_it_does_in_the_game() {
     let flown = top[0][0] - top[top.len() - 1][0];
     expect(
         (
-            crooked,
+            texts,
             (21.0..=23.0).contains(&full),
             start < 0.7 * full,
             (52.0..=64.0).contains(&flown),
         ),
         Expected::owner(
-            "a plus, a coin and digits on one line that never touch; digits 22 pixels high at \
-             most, much smaller at first, and 60 pixels higher at the top",
-            (vec![], true, true, true),
+            "a plus and digits in one text, 22 pixels high at most, much smaller at first, and 60 \
+             pixels higher at the top",
+            (vec!["+40".to_owned()], true, true, true),
         ),
     );
+}
+
+/// The ink of the only number on screen, how far its middle is from where it was put, and the size
+/// its panel is drawn at.
+fn placed(stage: &Stage) -> ([f32; 4], [f32; 2], [f32; 2]) {
+    let [(_, ink)] = inked(stage)[..] else {
+        panic!("not one number: {:?}", read(stage));
+    };
+    let number = shown(stage)[0];
+    let [x, y] = number.center_q6;
+    let ui = interface(stage).ui();
+    let center = ui.viewport().point_q6(x, y);
+    let center = center.map(|v| v.raw() as f32 / 64.0);
+    let off = [0, 1].map(|axis| (middle(ink)[axis] - center[axis]).abs());
+    let labels = ui.descendants(ui.root()).expect("its panels");
+    let panel = labels.iter().find(|panel| {
+        let name = panel.name.as_deref();
+        name == Some(&format!("Floater{}", number.label))
+    });
+    let panel = panel.expect("the panel of the number").geometry.bounds();
+    (ink, off, panel.size.map(|v| v.raw() as f32 / 64.0))
 }
 
 #[test]
@@ -405,27 +368,46 @@ fn damage_is_written_small_in_the_middle_of_its_place_and_a_critical_blow_larger
         let blow = hit(hero, body, 2155, DamageKind::Physical);
         let blow = if critical_blow { critical(blow) } else { blow };
         stage.raised([blow], 18);
-        let ink = inked(&stage)[0].1;
-        let [x, y] = shown(&stage)[0].center_q6;
-        let center = interface(&stage).ui().viewport().point_q6(x, y);
-        let center = center.map(|v| v.raw() as f32 / 64.0);
-        let off = [0, 1].map(|axis| (middle(ink)[axis] - center[axis]).abs());
-        let wide = ink[2] - ink[0];
-        (height(ink), off.iter().all(|off| *off <= 2.0), wide < 160.0)
+        let (ink, off, _) = placed(&stage);
+        (height(ink), off.iter().all(|off| *off <= 2.0))
     };
-    let [
-        (plain, plain_straight, plain_fits),
-        (large, large_straight, large_fits),
-    ] = [false, true].map(settled);
+    let [(plain, plain_straight), (large, large_straight)] = [false, true].map(settled);
     expect(
         (
             (11.5..=13.5).contains(&plain),
             (16.0..=18.5).contains(&large),
-            [plain_straight, large_straight, plain_fits, large_fits],
+            [plain_straight, large_straight],
         ),
         Expected::owner(
-            "digits 12 pixels high, 17 after a critical blow, within the panel they are in",
-            (true, true, [true; 4]),
+            "digits 12 pixels high, 17 after a critical blow, in the middle of their place",
+            (true, true, [true; 2]),
+        ),
+    );
+}
+
+#[test]
+fn the_largest_bounty_fits_its_panel_on_one_line() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
+    stage.raised([], 3);
+    stage.raised([last_hit(body, hero, u16::MAX)], 14);
+    let ([left, top, right, bottom], off, panel) = placed(&stage);
+    let lines = interface(&stage).shown_floaters().map(|digits| {
+        let text = digits.label.as_ref();
+        text.map_or(0, |text| text.lines.len())
+    });
+    expect(
+        (
+            read(&stage)[0].1.as_str(),
+            lines.collect::<Vec<_>>(),
+            right - left > 90.0,
+            right - left < panel[0] && bottom - top < panel[1],
+            off[0] <= 2.0,
+        ),
+        Expected::owner(
+            "five digits after the plus, whole, and in the middle of the panel",
+            ("+65535", vec![1], true, true, true),
         ),
     );
 }

@@ -35,8 +35,6 @@ const ABOVE_BAR: i64 = 50;
 const KIND_APART: i64 = 54;
 /// The dark edge of a number, on each side of it.
 const EDGE: i64 = 2;
-/// What the plus and the coin take before the digits of gold.
-const COIN_LEAD: i64 = 63;
 const ENTER_RISE: i64 = 26;
 /// How high gold rises, or higher if damage is in its way.
 const GOLD_RISE: i64 = 60;
@@ -244,21 +242,21 @@ impl Number {
     }
 
     /// How much larger it is drawn than its type. Damage jumps at each strike; gold grows from half
-    /// its size and then loses a third of it.
+    /// its size and then shrinks to less than that, slowly at first.
     fn scale(&self, now: i64) -> i64 {
         if self.last.kind == FloaterKind::Gold {
             let grown = settle(share(now - self.born, GOLD_GROW_MICROS));
             let spent = now - self.last.at - GOLD_RISE_MICROS;
             let spent = share(spent, STACK_MICROS + LEAVE_MICROS - GOLD_RISE_MICROS);
-            return (65536 + grown) / 2 - spent / 3;
+            return (65536 + grown) / 2 - spent * spent / 65536 * 7 / 10;
         }
         let peak = if self.last.critical { 65536 } else { 26214 };
         let since_hit = share(now - self.last.at, PUNCH_MICROS);
         65536 + peak - peak * settle(since_hit) / 65536
     }
 
-    /// Half the width and the height of it as it is drawn now. Digits of Radiance are three fifths
-    /// as wide as the type is large, and three quarters as high.
+    /// Half the width and the height of it as it is drawn now. Digits of Radiance and its plus are
+    /// three fifths as wide as the type is large, and three quarters as high.
     fn half(&self, now: i64) -> [i64; 2] {
         // The sizes of `floaters.css`.
         let size = match self.last.kind {
@@ -266,12 +264,9 @@ impl Number {
             _ if self.critical => 25,
             _ => 18,
         };
-        let lead = match self.last.kind {
-            FloaterKind::Gold => COIN_LEAD,
-            _ => 0,
-        };
+        let plus = i64::from(self.last.kind == FloaterKind::Gold);
         let digits = i64::from(self.total.checked_ilog10().unwrap_or(0)) + 1;
-        let whole = [lead + digits * size * 3 / 5, size * 3 / 4];
+        let whole = [(plus + digits) * size * 3 / 5, size * 3 / 4];
         whole.map(|whole| (whole / 2 + EDGE) * self.scale(now) / 65536 + 1)
     }
 
@@ -871,20 +866,27 @@ mod tests {
         bench.land(strike(0, FloaterKind::Gold, 35));
         let pose = |millis: i64| bench.0.numbers[0].pose(millis * 1000, None);
         let start = pose(0).offset[1];
-        // Milliseconds, pixels up and the part of its full size, measured in pictures of the game.
-        let filmed = [(220, 38, 84), (300, 48, 95), (440, 58, 100), (550, 60, 100)];
-        for (millis, up, size) in filmed {
+        // Milliseconds and pixels up, measured in pictures of the game. There it falls after that,
+        // through the damage; here it stays up.
+        for (millis, up) in [(220, 38), (300, 48), (440, 58), (550, 60)] {
             let pose = pose(millis);
             assert!(
                 (start - pose.offset[1] - up).abs() <= 1,
                 "{millis}: {pose:?}"
             );
-            let drawn = i64::from(pose.scale.raw()) * 100 / 65536;
+        }
+        // Milliseconds and percent of its full size, measured in the same pictures.
+        for (millis, size) in [
+            (220, 84),
+            (300, 95),
+            (440, 100),
+            (550, 100),
+            (960, 84),
+            (1060, 74),
+        ] {
+            let drawn = i64::from(pose(millis).scale.raw()) * 100 / 65536;
             assert!((drawn - size).abs() <= 3, "{millis}: {drawn}");
         }
-        let shrunk = [960, 1060].map(|millis| pose(millis).scale.raw() * 100 / 65536);
-        assert!((shrunk[0] - 84).abs() <= 3, "{shrunk:?}");
-        assert!((shrunk[1] - 77).abs() <= 4, "{shrunk:?}");
     }
 
     #[test]

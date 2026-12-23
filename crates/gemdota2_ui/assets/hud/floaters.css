@@ -7,32 +7,10 @@
     overflow: noclip;
 }
 
-.FloaterRow {
+.FloaterStack {
     horizontal-align: center;
     vertical-align: center;
-    flow-children: right;
     overflow: noclip;
-}
-
-/* Between the plus and the digits, as large beside them as the game draws it beside a bounty. */
-.FloaterCoin {
-    width: 38px;
-    height: 38px;
-    margin: 0px 3px;
-    vertical-align: center;
-    background-image: url("s2r://panorama/images/hud/icon_gold_psd.vtex");
-    background-size: 100%;
-    visibility: collapse;
-}
-
-.FloaterStack {
-    vertical-align: center;
-    overflow: noclip;
-}
-
-/* The plus of Radiance is lower than the middle of its digits. */
-.FloaterSign {
-    margin-bottom: 5px;
 }
 
 .FloaterStack Label {
@@ -74,10 +52,6 @@
 
 .FloaterGold .FloaterStack .FloaterNumber {
     color: #ffd414;
-}
-
-.FloaterGold .FloaterCoin {
-    visibility: visible;
 }
 
 .FloaterGold .FloaterStack Label {
