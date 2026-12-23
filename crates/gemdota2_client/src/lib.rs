@@ -5355,7 +5355,8 @@ impl Client {
                         generation: PORTRAIT_INSTANCE_GENERATION,
                     };
                     let activity = portrait.map_or("", |p| p.activity.as_str());
-                    let fallback_activity = default_portrait.map_or("", |p| p.activity.as_str());
+                    let fallback_activity =
+                        portrait.map_or("", |portrait| portrait.fallback_activity.as_str());
                     let hero_rotation = loadout.map_or([0.0, 0.0, 0.0, 1.0], |l| {
                         view::portrait_hero_rotation_quat(l.hero_rotation)
                     });
@@ -5390,7 +5391,11 @@ impl Client {
                         portrait.and_then(|p| resolve_portrait_background(pack, assets, p));
                     let opaque_bg = background.is_some();
                     let (pview, clear_color) = if let Some(p) = portrait {
-                        view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
+                        if panel.kind == "DOTAPortrait" {
+                            view::hud_portrait_view(p, sample, opaque_bg)
+                        } else {
+                            view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
+                        }
                     } else {
                         view::scene_panel_view(
                             &panel.attrs,
@@ -6010,7 +6015,12 @@ pub fn pick_portrait_activity(
             return Some(first.sequence);
         }
     }
-    graph.sequences().next().map(|(seq, _)| seq)
+    // Towers and barracks have no pose for their portraits and stand in them as they do on the map.
+    let at_rest = graph
+        .activity(gemdota2_assets::dota_7029_constants::OBJECTIVE_ACTIVITY)
+        .and_then(|activity| graph.variants(activity)?.first());
+    let first = || graph.sequences().next().map(|(seq, _)| seq);
+    at_rest.map(|variant| variant.sequence).or_else(first)
 }
 
 struct PortraitRigRequest<'a> {

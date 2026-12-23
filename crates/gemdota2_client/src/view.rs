@@ -4,6 +4,7 @@
 use gemdota2_assets::{
     SceneCamera,
     appearance::{Light as PortraitLight, Portrait as CookedPortrait},
+    dota_7029_constants::HUD_PORTRAIT_INSETS,
     world::{LightZone, PointLight, WorldLighting, ZoneShade},
 };
 use gemdota2_draw::{Environment, MAX_VISIBLE_POINT_LIGHTS, PointLightDraw, Sample, View};
@@ -952,8 +953,7 @@ pub fn portrait_hero_rotation_quat(angles_deg: [f32; 3]) -> [f32; 4] {
 
 /// Source 2 `ScaleFOVByWidthRatio` reference aspect (`4:3`) inverse (`3 / 4`).
 /// Authored `PortraitFOV` / scene-panel `fov` values represent horizontal FOV at `4:3`,
-/// widened Hor+ for panels wider than `4:3` and kept unchanged for narrower/square panels
-/// (such as the ~`1:1` in-match HUD `<DOTAPortrait>`).
+/// widened Hor+ for panels wider than `4:3` and kept unchanged for narrower/square panels.
 const SOURCE_PORTRAIT_INV_BASE_ASPECT: f32 = 3.0 / 4.0;
 
 fn portrait_hfov_deg(raw_fov_deg: f32, eff_aspect: f32) -> f32 {
@@ -962,12 +962,51 @@ fn portrait_hfov_deg(raw_fov_deg: f32, eff_aspect: f32) -> f32 {
         .to_degrees()
 }
 
-/// Build the isolated offscreen `<DOTAPortrait>` / `<DOTALargeModelLoadout>` / `<DOTAScenePanel>`
-/// 3D view and clear color strictly from a cooked `portraits.txt` or
+/// How much wider than its entry says the portrait of the HUD is filmed, and how many degrees its
+/// camera is turned to the right. Both were measured on build 7029 from eight buildings, which stand still in
+/// their portraits, with entries from 30 to 65 degrees wide.
+const HUD_PORTRAIT_FOV_SCALE: f32 = 1.2;
+const HUD_PORTRAIT_YAW_DEG: f32 = -1.0;
+/// Its picture is a square this many texels wide, of which [`HUD_PORTRAIT_INSETS`] choose a part.
+const HUD_PORTRAIT_SIDE: f32 = 256.0;
+
+/// The view of a `<DOTAPortrait>` of the HUD, by the entry of its unit in `portraits.txt`.
+#[must_use]
+pub fn hud_portrait_view(
+    portrait: &CookedPortrait,
+    sample: Sample,
+    opaque_background: bool,
+) -> (View, [f32; 4]) {
+    let [pitch, yaw, roll] = portrait.angles;
+    let (forward, right, up) = angle_vectors([pitch, yaw + HUD_PORTRAIT_YAW_DEG, roll]);
+    let eye = Vec3::from_array(portrait.position);
+    let whole = portrait_perspective(
+        eye,
+        [right, up, forward],
+        portrait.fov * HUD_PORTRAIT_FOV_SCALE,
+        1.0,
+        PORTRAIT_NEAR,
+        portrait.far,
+    );
+    // An inset cuts off the left and the top, and shows more on the right and at the bottom.
+    let edge = |texel: f32| 2.0 * texel / HUD_PORTRAIT_SIDE - 1.0;
+    let [left, right, top, bottom] = HUD_PORTRAIT_INSETS.map(f32::from);
+    let [left, top] = [left, top].map(edge);
+    let [right, bottom] = [right, bottom].map(|more| edge(HUD_PORTRAIT_SIDE + more));
+    let scale = Vec3::new(2.0 / (right - left), 2.0 / (bottom - top), 1.0);
+    let center = Vec3::new((left + right) / 2.0, -(top + bottom) / 2.0, 0.0);
+    let window = Mat4::from_scale(scale) * Mat4::from_translation(-center);
+    let view_projection = (window * Mat4::from_cols_array_2d(&whole)).to_cols_array_2d();
+    portrait_scene(portrait, eye, view_projection, sample, opaque_background)
+}
+
+/// Build the isolated offscreen `<DOTALargeModelLoadout>` / `<DOTAScenePanel>` 3D view and clear
+/// color strictly from a cooked `portraits.txt` or
 /// `portraits_full_body_loadout.txt` entry in model-local origin space `(0, 0, 0)`.
 ///
 /// Uses Source 2's clamped Hor+ `PortraitFOV` rule (`4:3` horizontal FOV widened for panels wider
-/// than `4:3`, unchanged for narrower/square panels such as the `1:1` HUD portrait).
+/// than `4:3`, unchanged for narrower/square panels). The portrait of the HUD has a rule of its
+/// own, see [`hud_portrait_view`].
 #[must_use]
 pub fn portrait_view(
     portrait: &CookedPortrait,
@@ -1009,6 +1048,17 @@ pub fn portrait_view(
         PORTRAIT_NEAR,
         portrait.far,
     );
+    portrait_scene(portrait, eye, view_projection, sample, opaque_background)
+}
+
+/// A view by the light of a portrait, and what it is cleared to.
+fn portrait_scene(
+    portrait: &CookedPortrait,
+    eye: Vec3,
+    view_projection: [[f32; 4]; 4],
+    sample: Sample,
+    opaque_background: bool,
+) -> (View, [f32; 4]) {
     let (light_direction, sun, ambient, environment) = portrait_lighting_fields(&portrait.light);
     let clear = [0.0, 0.0, 0.0, if opaque_background { 1.0 } else { 0.0 }];
     let view = View {
@@ -1459,6 +1509,50 @@ mod tests {
         let p_custom = particle_scene_view(&custom_attrs, None, None, Sample::START, 1.5);
         assert_ne!(p_default.view_projection, p_custom.view_projection);
         assert_ne!(p_default.eye, p_custom.eye);
+    }
+
+    /// Measured on build 7029 from buildings, whose portraits stand still.
+    #[test]
+    fn a_portrait_of_the_hud_is_wider_than_its_entry_and_off_the_middle_of_its_panel() {
+        const PANEL: f32 = 175.0;
+        let portrait = CookedPortrait {
+            position: [0.0, 0.0, 100.0],
+            angles: [0.0; 3],
+            fov: 50.0,
+            far: 1000.0,
+            light: PortraitLight {
+                position: [0.0; 3],
+                angles: [0.0; 3],
+                fov: 60.0,
+                distance: 100.0,
+                color: [1.0; 3],
+                scale: 1.0,
+                shadow: [0.0; 3],
+                shadow_scale: 1.0,
+                ambient: [1.0; 3],
+                ambient_scale: 1.0,
+                specular: [0.0; 3],
+                ambient_direction: [0.0, 0.0, 1.0],
+            },
+            background: None,
+            hide_particles: false,
+            activity: String::new(),
+            fallback_activity: String::new(),
+        };
+        let (view, _) = hud_portrait_view(&portrait, Sample::START, false);
+        let on_panel = |yaw_deg: f32, pitch_deg: f32| {
+            let (forward, ..) = angle_vectors([pitch_deg, yaw_deg, 0.0]);
+            let point = Vec3::from_array(portrait.position) + forward * 200.0;
+            let clip = Mat4::from_cols_array_2d(&view.view_projection) * point.extend(1.0);
+            let [x, y] = [clip.x / clip.w, clip.y / clip.w];
+            [(1.0 + x) / 2.0 * PANEL, (1.0 - y) / 2.0 * PANEL].map(|at| (at * 10.0).round() / 10.0)
+        };
+        // One degree right of where the entry looks is all but the middle, thirty more each way
+        // the edge.
+        assert_eq!(on_panel(-1.0, 0.0), [86.1, 86.5]);
+        assert_eq!(on_panel(29.0, 0.0), [-1.4, 86.5]);
+        assert_eq!(on_panel(-31.0, 0.0), [173.6, 86.5]);
+        assert_eq!(on_panel(-1.0, 30.0), [86.1, 175.0]);
     }
 
     #[test]
