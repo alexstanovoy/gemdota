@@ -91,6 +91,8 @@ pub enum PointerGesture {
     Up,
     Context,
     Lost,
+    /// The window loses its focus, and with it the pointer and every key.
+    FocusLost,
 }
 
 /// One ordered deterministic keyboard edge applied before capturing a frame.
@@ -1980,8 +1982,15 @@ async fn execute_capture_from_prepared(
                     },
                 )?;
             }
-            if step.gesture == PointerGesture::Lost {
-                presenter.on_pointer_lost(at, Pointer::Mouse)?;
+            let lost = match step.gesture {
+                PointerGesture::Lost => Some(HostEvent::PointerLost {
+                    source: Pointer::Mouse,
+                }),
+                PointerGesture::FocusLost => Some(HostEvent::FocusLost),
+                _ => None,
+            };
+            if let Some(lost) = lost {
+                presenter.on_event(at, lost)?;
                 resolved_pointer_pixels.push(None);
             } else {
                 let pixel = if let Some(px) = step.pixel {
@@ -1997,7 +2006,7 @@ async fn execute_capture_from_prepared(
                     PointerGesture::Down => Gesture::Down,
                     PointerGesture::Up => Gesture::Up,
                     PointerGesture::Context => Gesture::Context(AllyClick::Follow),
-                    PointerGesture::Lost => unreachable!(),
+                    PointerGesture::Lost | PointerGesture::FocusLost => unreachable!(),
                 };
                 presenter.on_pointer(at, Pointer::Mouse, gesture, pixel, step.shift)?;
                 resolved_pointer_pixels.push(Some(pixel));

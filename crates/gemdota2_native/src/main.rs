@@ -783,13 +783,8 @@ impl ApplicationHandler for WindowHost {
                 self.cursor_grab_retries = 0;
                 if !focused {
                     let at = self.now();
-                    if let Err(err) = self.presenter.on_event(
-                        at,
-                        HostEvent::PointerLost {
-                            source: Pointer::Mouse,
-                        },
-                    ) {
-                        tracing::warn!(error = %err, "pointer lost on focus loss error");
+                    if let Err(err) = self.presenter.on_event(at, HostEvent::FocusLost) {
+                        tracing::warn!(error = %err, "focus loss error");
                     }
                 }
                 self.sync_cursor_grab();

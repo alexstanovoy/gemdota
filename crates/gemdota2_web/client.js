@@ -790,7 +790,8 @@ export function bindWebClient({
     }, { signal });
 
     window.addEventListener("blur", event => {
-        clearEdgePan(event.timeStamp);
+        pointerOutsideCanvas = false;
+        client.pointer_event(stamp(event.timeStamp), 5, 0, 0, false);
     }, { signal });
 
     document.addEventListener("visibilitychange", event => {

@@ -1233,6 +1233,9 @@ pub struct EndUserWebEdgePanReport {
     pub minimap_drag_hold_diff: f64,
     pub paused_edge_pan_diff: f64,
     pub blur_hold_diff: f64,
+    /// How often the client was told of a lost focus: once the pointer had left the page, and once
+    /// another tab had come to the front.
+    pub focus_losses: [u64; 2],
     pub console_errors: Vec<String>,
     pub page_errors: Vec<String>,
 }
@@ -2893,12 +2896,33 @@ pub fn run_end_user_web_edge_pan_check(
         cdp.dispatch_key("keyDown", "F9", "F9", 120, 0)?;
         cdp.dispatch_key("keyUp", "F9", "F9", 120, 0)?;
 
+        // The page has this very module, so what it calls is counted from here on.
+        let _ = cdp.eval_async_json(
+            "import('./pkg/gemdota2_web.js').then(({ WebClient }) => { \
+             const spy = window.__gemdotaCanvasSpy; \
+             const told = WebClient.prototype.pointer_event; \
+             spy.focusLosses = 0; \
+             WebClient.prototype.pointer_event = function(at, kind, ...where) { \
+               if (kind === 5) spy.focusLosses += 1; \
+               return told.call(this, at, kind, ...where); \
+             }; \
+             return true; \
+            })",
+        )?;
+        let focus_losses = |cdp: &mut CdpClient| -> Result<u64, CaptureError> {
+            let losses = cdp.eval_json("window.__gemdotaCanvasSpy.focusLosses")?;
+            losses
+                .as_u64()
+                .ok_or_else(|| CaptureError::Web("focus losses are not counted".into()))
+        };
+
         // 6. Real browser tab-switch focus loss while actively edge-panning off the top edge ->
         //    opening a new foreground tab via browser-level CDP fires genuine Chromium `blur` +
         //    `visibilitychange` and must clear edge-pan so returning to the tab with the cursor
         //    still outside the viewport does not stay stuck panning.
         cdp.dispatch_mouse("mouseMoved", cx, -12.0, "none", 0, 0)?;
         let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 12)?;
+        let pointer_left = focus_losses(&mut cdp)?;
         let _ = cdp.call(
             "Emulation.setFocusEmulationEnabled",
             serde_json::json!({ "enabled": false }),
@@ -2941,6 +2965,7 @@ pub fn run_end_user_web_edge_pan_check(
         let s6 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture s6: {e}")))?;
         let blur_hold_diff = center_world_rgb_diff(&s5, &s6);
+        let focus_losses = [pointer_left, focus_losses(&mut cdp)?];
 
         let errs = cdp.eval_json(
             "(() => ({ console_errors: window.__gemdotaCanvasSpy?.consoleErrors ?? [], page_errors: window.__gemdotaCanvasSpy?.pageErrors ?? [] }))()",
@@ -2961,6 +2986,7 @@ pub fn run_end_user_web_edge_pan_check(
             minimap_drag_hold_diff,
             paused_edge_pan_diff,
             blur_hold_diff,
+            focus_losses,
             console_errors,
             page_errors,
         })

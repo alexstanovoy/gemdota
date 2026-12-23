@@ -26,9 +26,12 @@ pub enum HostEvent<'a> {
         pixel: [u32; 2],
         shift: bool,
     },
+    /// The pointer is over nothing any more. Keys are still heard of.
     PointerLost {
         source: Pointer,
     },
+    /// Neither the pointer nor a key is heard of any more, not even as it goes up.
+    FocusLost,
     Wheel {
         steps: i32,
     },

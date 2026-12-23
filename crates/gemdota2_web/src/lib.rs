@@ -327,7 +327,8 @@ impl WebClient {
             .map_err(|e| e.to_string())
     }
 
-    /// `kind`: 0 = move, 1 = primary down, 2 = primary up, 3 = context click, 4 = pointer lost.
+    /// `kind`: 0 = move, 1 = primary down, 2 = primary up, 3 = context click, 4 = pointer lost,
+    /// 5 = window out of focus, which loses the pointer and every key.
     pub fn pointer_event(
         &mut self,
         micros: u64,
@@ -337,35 +338,24 @@ impl WebClient {
         shift: bool,
     ) -> Result<(), String> {
         let at = self.stamp(micros)?;
-        if kind == 4 {
-            return self
-                .presenter
-                .on_event(
-                    at,
-                    HostEvent::PointerLost {
-                        source: Pointer::Mouse,
-                    },
-                )
-                .map(|_| ())
-                .map_err(|e| e.to_string());
-        }
-        let gesture = match kind {
-            0 => Gesture::Move,
-            1 => Gesture::Down,
-            2 => Gesture::Up,
-            3 => Gesture::Context(AllyClick::Follow),
+        let source = Pointer::Mouse;
+        let pointer = |gesture| HostEvent::Pointer {
+            source,
+            gesture,
+            pixel: [x, y],
+            shift,
+        };
+        let event = match kind {
+            0 => pointer(Gesture::Move),
+            1 => pointer(Gesture::Down),
+            2 => pointer(Gesture::Up),
+            3 => pointer(Gesture::Context(AllyClick::Follow)),
+            4 => HostEvent::PointerLost { source },
+            5 => HostEvent::FocusLost,
             _ => return Err("unknown pointer gesture".into()),
         };
         self.presenter
-            .on_event(
-                at,
-                HostEvent::Pointer {
-                    source: Pointer::Mouse,
-                    gesture,
-                    pixel: [x, y],
-                    shift,
-                },
-            )
+            .on_event(at, event)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

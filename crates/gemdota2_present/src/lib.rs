@@ -769,10 +769,6 @@ impl Presenter {
         self.client.on_wheel(at, steps);
     }
 
-    pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), PresentError> {
-        Ok(self.client.on_pointer_lost(at, source)?)
-    }
-
     pub fn on_pointer(
         &mut self,
         at: Instant,

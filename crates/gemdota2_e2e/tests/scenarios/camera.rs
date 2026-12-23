@@ -697,30 +697,29 @@ fn camera_edge_pan_works_over_hud_borders_suppresses_during_drags_and_tracks_cur
         ),
     );
 
-    // 6. PointerLost (window blur / focus loss) immediately clears active edge-pan.
-    let t10 = t9 + 16_000_000;
-    clock.port_mut().nanos = t10;
-    let _ = client
-        .on_pointer(at(t10), Pointer::Mouse, Gesture::Move, [1278, 360], false)
-        .expect("pan right");
-    let t11 = t10 + 100_000_000;
-    clock.port_mut().nanos = t11;
-    client
-        .on_event(
-            at(t11),
-            HostEvent::PointerLost {
-                source: Pointer::Mouse,
-            },
-        )
-        .expect("pointer lost");
-    let f_lost0 = focus(&client, t11);
-    let t12 = t11 + 500_000_000;
-    clock.port_mut().nanos = t12;
-    let f_lost1 = focus(&client, t12);
-    expect(
-        f_lost1,
-        Expected::contract("PointerLost clears edge-pan immediately", f_lost0),
-    );
+    // 6. Losing the pointer, by itself or with the focus of the window, clears active edge-pan.
+    let mut t12 = t9;
+    let pointer_lost = HostEvent::PointerLost {
+        source: Pointer::Mouse,
+    };
+    for lost in [pointer_lost, HostEvent::FocusLost] {
+        let t10 = t12 + 16_000_000;
+        clock.port_mut().nanos = t10;
+        let _ = client
+            .on_pointer(at(t10), Pointer::Mouse, Gesture::Move, [1278, 360], false)
+            .expect("pan right");
+        let t11 = t10 + 100_000_000;
+        clock.port_mut().nanos = t11;
+        client.on_event(at(t11), lost).expect("pointer lost");
+        let f_lost0 = focus(&client, t11);
+        t12 = t11 + 500_000_000;
+        clock.port_mut().nanos = t12;
+        let f_lost1 = focus(&client, t12);
+        expect(
+            f_lost1,
+            Expected::contract("losing the pointer clears edge-pan immediately", f_lost0),
+        );
+    }
 
     // 7. Edge-pan MUST remain functional while the match is paused (matching Dota 2 and arrow-key pan).
     client
@@ -779,10 +778,11 @@ mod chromium {
                 report.minimap_drag_hold_diff < 1.5,
                 report.paused_edge_pan_diff > 4.0,
                 report.blur_hold_diff < 1.5,
+                report.focus_losses,
             ),
             Expected::contract(
-                "real Chromium index.html pans on right edge, top HUD border, and during pause; stops on interior return, minimap drag, and window blur, with zero errors",
-                (true, true, true, true, true, true, true, true),
+                "real Chromium index.html pans on right edge, top HUD border, and during pause; stops on interior return, minimap drag, and window blur, which alone is a lost focus, with zero errors",
+                (true, true, true, true, true, true, true, true, [0, 1]),
             ),
         );
     }

@@ -3603,6 +3603,14 @@ impl Client {
         Ok(())
     }
 
+    /// Lets go of what is held: a window out of focus is not told that Alt went up.
+    pub fn on_focus_lost(&mut self, at: Instant) -> Result<(), ClientError> {
+        if let Some((hud, _)) = &mut self.hud.hud {
+            hud.set_alt_held(false);
+        }
+        self.on_pointer_lost(at, Pointer::Mouse)
+    }
+
     /// Route one platform-neutral host event through the unified input pipeline.
     pub fn on_event(
         &mut self,
@@ -3627,6 +3635,10 @@ impl Client {
             } => self.on_pointer(at, source, gesture, pixel, shift),
             HostEvent::PointerLost { source } => {
                 self.on_pointer_lost(at, source)?;
+                Ok(None)
+            }
+            HostEvent::FocusLost => {
+                self.on_focus_lost(at)?;
                 Ok(None)
             }
             HostEvent::Wheel { steps } => {
