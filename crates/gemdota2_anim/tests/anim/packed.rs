@@ -90,19 +90,64 @@ fn a_batch_tells_what_its_instances_play_from_what_they_played_before() {
     }
 }
 
+/// The acorn Hoodwink carries is hidden 47,177 units away, farther than a shader counts.
 #[test]
-fn palette_width_refusal_never_truncates_wide_keys() {
+fn a_bone_hidden_farther_than_a_shader_counts_is_posed_out_of_sight() {
+    const OUT_OF_SIGHT: i32 = 8000 << 16;
     let graph = installed("hoodwink");
+    let hiding = graph.sequence_named("mouse_acorn").unwrap();
+    let mut palette = Palette::new(&graph).unwrap();
+    let mut sampler = PoseSampler::new(&graph);
+    let inputs = PoseInputs::new(&graph);
+    let far = |bone: &gpu::Bone| bone.iter().any(|row| row[3].abs() > OUT_OF_SIGHT);
+    let hidden = (0..64).filter(|step| {
+        sampler.reset();
+        let at = Cycle::fraction(step << 26);
+        sampler.layer(hiding, at, Weight::ONE, &inputs).unwrap();
+        palette.solve(sampler.local()).expect("a pose in range");
+        palette.model().iter().any(far)
+    });
+    assert_ne!(hidden.count(), 0, "nothing is hidden");
+
     let animator = start(&graph, "mouse_acorn");
     let mut page = Batch::default();
-    assert_eq!(
-        page.update(&[Instance {
-            animator: &animator,
-            palette: PaletteBase(0)
-        }]),
-        Err(Error::Range)
-    );
-    assert_eq!(page.workgroups(), 0);
+    page.update(&[Instance {
+        animator: &animator,
+        palette: PaletteBase(0),
+    }])
+    .unwrap();
+    assert_eq!((page.workgroups(), page.refused()), (1, &[][..]));
+}
+
+#[test]
+fn a_unit_that_cannot_be_posed_leaves_the_others_theirs() {
+    let [pudge, axe] = ["pudge", "axe"].map(installed);
+    let mut held_too_long = start(&axe, "idle");
+    held_too_long.suspend(GameTime(1 << 48)).unwrap();
+    let walking = start(&pudge, "pudge_walkN_anim");
+    let [refused, posed] = [&held_too_long, &walking].map(|animator| Instance {
+        animator,
+        palette: PaletteBase(if std::ptr::eq(animator, &walking) {
+            200
+        } else {
+            0
+        }),
+    });
+    let mut both = Batch::default();
+    both.update(&[refused, posed]).unwrap();
+    let refusal = gpu::Refusal {
+        instance: 0,
+        error: Error::Range,
+    };
+    assert_eq!(both.refused(), [refusal]);
+    assert_eq!(both.workgroups(), 1);
+    assert_eq!(both.palette_len(), 246);
+    assert!(both.sample(GameTime(0)).is_ok());
+
+    both.update(&[refused]).unwrap();
+    assert_eq!((both.refused(), both.workgroups()), (&[refusal][..], 0));
+    both.update(&[posed]).unwrap();
+    assert_eq!((both.refused(), both.workgroups()), (&[][..], 1));
 }
 
 #[test]

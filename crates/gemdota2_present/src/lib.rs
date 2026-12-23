@@ -44,7 +44,7 @@ use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, FrameStats, InstanceId, LiveDispatchOutcome,
     LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
     OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
-    OffscreenScenePanel, Page, PageId, Projection, RenderDevice, Renderer, Scene,
+    OffscreenScenePanel, Page, PageId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
     ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, TexturePageMeta, Upload,
     WearableMerge, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
     from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
@@ -143,6 +143,19 @@ enum ModelAdmission {
     Pending,
     Failed,
     Resident(ModelId),
+}
+
+/// Tells of each unit that stands still because its pose was refused, once for as long as it does.
+fn warn_of_refused_poses(refused: &[RefusedPose], known: &mut Vec<RefusedPose>) {
+    for pose in refused.iter().filter(|pose| !known.contains(pose)) {
+        tracing::warn!(
+            instance = ?pose.instance,
+            error = %pose.error,
+            "a unit is drawn without its animation"
+        );
+    }
+    known.clear();
+    known.extend_from_slice(refused);
 }
 
 const fn is_recoverable_residency_error(err: &gemdota2_render::Error) -> bool {
@@ -252,6 +265,8 @@ pub(crate) struct GpuScene {
     speaking: Vec<InstanceId>,
     last_anim_program_key: Option<ResidencyKey>,
     last_failed_anim_key: Option<ResidencyKey>,
+    /// The units the pose program leaves out, which have been told of.
+    refused_poses: Vec<RefusedPose>,
     has_overlay: bool,
     has_underlay: bool,
     overlay_page_generation: u64,
@@ -2116,6 +2131,8 @@ impl Presenter {
                     Ok(()) => {
                         scene.last_anim_program_key = Some(anim_key);
                         scene.last_failed_anim_key = None;
+                        let refused = scene.renderer.refused_poses();
+                        warn_of_refused_poses(refused, &mut scene.refused_poses);
                     }
                     Err(err) if is_recoverable_residency_error(&err) => {
                         self.residency_failures = self.residency_failures.saturating_add(1);
@@ -2898,6 +2915,7 @@ impl GpuScene {
             speaking: Vec::new(),
             last_anim_program_key: None,
             last_failed_anim_key: None,
+            refused_poses: Vec::new(),
             has_overlay: false,
             has_underlay: false,
             overlay_page_generation: 0,

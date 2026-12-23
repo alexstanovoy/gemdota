@@ -55,6 +55,7 @@ pub struct Renderer {
     particle_budget_drops: u64,
     pub(crate) animation: Option<crate::animation::Animation>,
     pub(crate) clips: crate::animation::ClipPage,
+    pub(crate) refused_poses: Vec<crate::animation::RefusedPose>,
     timer: Option<Timer>,
 }
 
@@ -653,6 +654,7 @@ impl Renderer {
             particle_budget_drops: 0,
             animation: None,
             clips: Default::default(),
+            refused_poses: Vec::new(),
             timer: if config.timestamps {
                 Timer::new(device, queue)
             } else {

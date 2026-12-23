@@ -30,8 +30,8 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::Range => "animation input exceeds the packed numeric range",
             Self::BoneCount => "skeleton length is unsupported or differs from the pose",
-            Self::Capacity => "animation page or evaluation program exceeds the GPU limit",
-            Self::Unsupported => "layer mapping needs CPU evaluation",
+            Self::Capacity => "animation page exceeds the GPU limit",
+            Self::Unsupported => "layers need CPU evaluation",
             Self::Overlap => "animation palette ranges overlap",
             Self::Stale => "animation sample precedes its batch",
             Self::Empty => "no valid animation batch",
@@ -48,6 +48,14 @@ pub struct PaletteBase(pub u32);
 pub struct Instance<'a, 'rig> {
     pub animator: &'a Animator<'rig>,
     pub palette: PaletteBase,
+}
+
+/// An instance the batch does not pose, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// Its place among those the batch was given.
+    pub instance: usize,
+    pub error: Error,
 }
 
 struct Rig<'a> {
@@ -89,7 +97,7 @@ impl<'a> Rig<'a> {
         words.resize(start + count * 22, 0);
         for (i, &pose) in graph.bind_pose().iter().enumerate() {
             let index = start + 22 * i;
-            words[index..index + 8].copy_from_slice(&palette::local_words(pose)?);
+            words[index..index + 8].copy_from_slice(&palette::local_words(pose));
             let inverse = palette::inverse(graph.inverse_bind()[i])?;
             for (dst, &number) in words[index + 8..index + 20]
                 .iter_mut()
@@ -191,7 +199,7 @@ fn pack_clip(clip: &Clip, words: &mut Vec<u32>) -> Result<u32, Error> {
     ) in clip.bones.iter().enumerate()
     {
         let tracks = [
-            keys(words, position, |v| palette::position(*v))?,
+            keys(words, position, |v| Ok(palette::position(*v)))?,
             keys(words, rotation, |q| Ok(q.bits()))?,
             keys(words, scale, |s| Ok([*s]))?,
         ];
@@ -213,6 +221,7 @@ pub struct Batch<'a> {
     state: Vec<u32>,
     scratch: Program,
     ranges: Vec<(u32, u32)>,
+    refused: Vec<Refusal>,
     first: crate::GameTime,
     last: crate::GameTime,
     count: u32,
@@ -228,6 +237,7 @@ impl Default for Batch<'_> {
             state: Vec::new(),
             scratch: Program::default(),
             ranges: Vec::new(),
+            refused: Vec::new(),
             first: crate::GameTime(i64::MIN),
             last: crate::GameTime(i64::MAX),
             count: 0,
@@ -238,6 +248,8 @@ impl Default for Batch<'_> {
 }
 
 impl<'a> Batch<'a> {
+    /// Packs what poses `instances`. One that cannot be packed is left out and told by
+    /// [`Self::refused`]. The error is of the batch as a whole.
     pub fn update(&mut self, instances: &[Instance<'_, 'a>]) -> Result<(), Error> {
         self.updates += 1;
         self.count = 0;
@@ -246,6 +258,7 @@ impl<'a> Batch<'a> {
         self.last = crate::GameTime(i64::MAX);
         self.state.clear();
         self.ranges.clear();
+        self.refused.clear();
         if instances.is_empty() {
             return Err(Error::Empty);
         }
@@ -254,53 +267,77 @@ impl<'a> Batch<'a> {
         }
         self.state.resize(instances.len(), 0);
         for (i, &instance) in instances.iter().enumerate() {
-            let graph = instance.animator.graph();
-            let begin = instance.palette.0;
-            let end = begin
-                .checked_add(graph.bind_pose().len() as u32)
-                .ok_or(Error::Capacity)?;
-            if end as usize > PAGE_WORDS / 12 {
-                return Err(Error::Capacity);
-            }
-            self.ranges.push((begin, end));
-            self.end = self.end.max(end);
-            self.first = self.first.max(instance.animator.latest());
-            for segment in crate::Slot::all().flat_map(|s| instance.animator.segments(s)) {
-                let limit = segment.timing.last_instant();
-                if let Some(at) = instance.animator.suspended_at() {
-                    if at > limit {
-                        return Err(Error::Range);
-                    }
-                } else {
-                    self.last = self.last.min(limit);
+            let program = self.state.len();
+            match self.admit(instance) {
+                Ok(()) => {}
+                Err(Error::Capacity) => return Err(Error::Capacity),
+                Err(error) => {
+                    self.state.truncate(program);
+                    self.refused.push(Refusal { instance: i, error });
                 }
             }
-            let rig = match self
-                .rigs
-                .iter()
-                .position(|rig| std::ptr::eq(&*rig.graph, graph))
-            {
-                Some(index) => &mut self.rigs[index],
-                None => {
-                    let start = self.assets.len();
-                    let rig = Rig::pack(instance.animator.graph_ref(), &mut self.assets)
-                        .inspect_err(|_| self.assets.truncate(start))?;
-                    self.rigs.push(rig);
-                    self.rigs.last_mut().ok_or(Error::Empty)?
-                }
-            };
-            rig.take_part(self.updates);
-            self.state[i] = offset(&self.state)?;
-            self.scratch
-                .write(instance, rig, &mut self.assets, &mut self.state)?;
         }
         offset(&self.state)?;
+        let count = self.ranges.len() as u32;
         self.ranges.sort_unstable();
         if self.ranges.windows(2).any(|p| p[0].1 > p[1].0) {
             return Err(Error::Overlap);
         }
-        self.count = instances.len() as u32;
+        self.count = count;
         Ok(())
+    }
+
+    /// Packs one instance as the next of the batch.
+    fn admit(&mut self, instance: Instance<'_, 'a>) -> Result<(), Error> {
+        let graph = instance.animator.graph();
+        let begin = instance.palette.0;
+        let end = begin
+            .checked_add(graph.bind_pose().len() as u32)
+            .ok_or(Error::Capacity)?;
+        if end as usize > PAGE_WORDS / 12 {
+            return Err(Error::Capacity);
+        }
+        let mut last = self.last;
+        for segment in crate::Slot::all().flat_map(|s| instance.animator.segments(s)) {
+            let limit = segment.timing.last_instant();
+            if let Some(at) = instance.animator.suspended_at() {
+                if at > limit {
+                    return Err(Error::Range);
+                }
+            } else {
+                last = last.min(limit);
+            }
+        }
+        let rig = match self
+            .rigs
+            .iter()
+            .position(|rig| std::ptr::eq(&*rig.graph, graph))
+        {
+            Some(index) => &mut self.rigs[index],
+            None => {
+                let start = self.assets.len();
+                let rig = Rig::pack(instance.animator.graph_ref(), &mut self.assets)
+                    .inspect_err(|_| self.assets.truncate(start))?;
+                self.rigs.push(rig);
+                self.rigs.last_mut().ok_or(Error::Empty)?
+            }
+        };
+        rig.take_part(self.updates);
+        let program = offset(&self.state)?;
+        self.scratch
+            .write(instance, rig, &mut self.assets, &mut self.state)?;
+        self.state[self.ranges.len()] = program;
+        self.ranges.push((begin, end));
+        self.end = self.end.max(end);
+        self.first = self.first.max(instance.animator.latest());
+        self.last = last;
+        Ok(())
+    }
+
+    /// Those of the last update it does not pose.
+    #[must_use]
+    pub fn refused(&self) -> &[Refusal] {
+        &self.refused
     }
 
     pub fn assets(&self) -> &[u32] {

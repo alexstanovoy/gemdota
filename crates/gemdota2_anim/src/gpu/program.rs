@@ -55,7 +55,7 @@ impl Program {
             }
             let multi = segments.len() > 1;
             if lower.p.clocks.len() + 1 + segments.len() > MAX_CLOCKS {
-                return Err(Error::Capacity);
+                return Err(Error::Unsupported);
             }
             let slot_id = lower.p.clocks.len();
             let mut header = [0; 16];
@@ -152,7 +152,7 @@ impl Program {
         [x, y, z]: [u32; 3],
     ) -> Result<(), Error> {
         if self.ops.len() >= MAX_OPS || dst as usize >= REGISTERS || src as usize >= REGISTERS {
-            return Err(Error::Capacity);
+            return Err(Error::Unsupported);
         }
         self.ops
             .push([code | (dst << 8) | (src << 16) | (clock << 24), x, y, z]);
@@ -245,7 +245,7 @@ impl Lower<'_, '_> {
         let mut clock = parent;
         if layer.local || a != d {
             if self.p.clocks.len() >= MAX_CLOCKS {
-                return Err(Error::Capacity);
+                return Err(Error::Unsupported);
             }
             clock = self.p.clocks.len();
             let mut row = [0; 16];

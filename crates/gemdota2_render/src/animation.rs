@@ -19,6 +19,13 @@ pub struct WearableMerge<'a> {
     pub bind_deltas: &'a [Option<[[i32; 4]; 3]>],
 }
 
+/// An actor the pose program leaves out, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusedPose {
+    pub instance: InstanceId,
+    pub error: gpu::Error,
+}
+
 pub(crate) struct Animation {
     pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
@@ -139,7 +146,8 @@ impl Renderer {
     }
 
     /// Replace the complete GPU pose program together with GPU bone-merged wearable
-    /// links copied immediately after `animate` in a separate compute pass.
+    /// links copied immediately after `animate` in a separate compute pass. An actor whose pose
+    /// is refused keeps the palette it was published with, see [`Self::refused_poses`].
     pub fn set_animation_with_wearables(
         &mut self,
         epoch: Epoch,
@@ -148,6 +156,7 @@ impl Renderer {
         wearables: &[WearableMerge<'_>],
     ) -> Result<(), Error> {
         self.state.check_epoch(epoch)?;
+        self.refused_poses.clear();
         if actors.is_empty() {
             self.release_animation();
             return Ok(());
@@ -173,32 +182,52 @@ impl Renderer {
             return Err(Error::Limit("animation workgroups"));
         }
         let mut inputs = Vec::with_capacity(actors.len());
-        let mut owners = Vec::with_capacity(actors.len() + wearables.len());
-        let mut parent_ranges = Vec::with_capacity(actors.len());
+        let mut posed = Vec::with_capacity(actors.len());
+        let mut refused = Vec::new();
         for &(id, animator) in actors {
             let (base, count) = self.state.palette_range(id)?;
-            if animator
-                .state(first)
-                .ok_or(Error::Time)?
-                .graph()
-                .bind_pose()
-                .len()
-                != count as usize
-            {
-                return Err(Error::Invalid("animator skeleton length"));
-            }
-            inputs.push(gpu::Instance {
-                animator,
-                palette: gpu::PaletteBase(base),
+            let bones = animator.state(first).map(|at| at.graph().bind_pose().len());
+            let error = match bones {
+                None => gpu::Error::Stale,
+                Some(bones) if bones != count as usize => gpu::Error::BoneCount,
+                Some(_) => {
+                    inputs.push(gpu::Instance {
+                        animator,
+                        palette: gpu::PaletteBase(base),
+                    });
+                    posed.push((id, base, count));
+                    continue;
+                }
+            };
+            refused.push(RefusedPose {
+                instance: id,
+                error,
             });
-            owners.push(id);
-            parent_ranges.push((id, base, count));
         }
+        if !inputs.is_empty() {
+            let packed = self.clips.batch.update(&inputs);
+            packed.map_err(Error::Animation)?;
+            for &gpu::Refusal { instance, error } in self.clips.batch.refused() {
+                let (instance, ..) = posed[instance];
+                refused.push(RefusedPose { instance, error });
+            }
+        }
+        let is_refused = |id: InstanceId| refused.iter().any(|pose| pose.instance == id);
+        posed.retain(|&(id, ..)| !is_refused(id));
+        if posed.is_empty() {
+            self.clear_animation();
+            self.refused_poses = refused;
+            return Ok(());
+        }
+        let mut owners: Vec<_> = posed.iter().map(|&(id, ..)| id).collect();
 
         let mut merge_links: Vec<crate::gpu::GpuWearableLink> = Vec::new();
         for link in wearables {
+            if is_refused(link.parent) {
+                continue;
+            }
             let Some(&(_, parent_base, parent_count)) =
-                parent_ranges.iter().find(|&&(id, _, _)| id == link.parent)
+                posed.iter().find(|&&(id, _, _)| id == link.parent)
             else {
                 return Err(Error::Invalid("wearable parent not animated"));
             };
@@ -241,8 +270,6 @@ impl Renderer {
             return Err(Error::Limit("wearable merge workgroups"));
         }
 
-        let packed = self.clips.batch.update(&inputs);
-        packed.map_err(Error::Animation)?;
         let batch = &self.clips.batch;
         let template = batch.sample(first).map_err(Error::Animation)?;
         // The batch is packed anew with every program, so the program keeps the time range that its
@@ -300,6 +327,7 @@ impl Renderer {
         // The new program poses its units before they are drawn, so only those that it leaves out
         // need the palettes they were published with.
         self.retire_animation(&owners);
+        self.refused_poses = refused;
         self.resident_bytes += bytes;
         self.animation = Some(Animation {
             pipeline,
@@ -315,6 +343,12 @@ impl Renderer {
             owners,
         });
         Ok(())
+    }
+
+    /// The actors the last pose program leaves out, and why.
+    #[must_use]
+    pub fn refused_poses(&self) -> &[RefusedPose] {
+        &self.refused_poses
     }
 
     /// Retire the pose program and let go of the clips packed for it.
