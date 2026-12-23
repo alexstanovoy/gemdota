@@ -4,7 +4,7 @@ use super::{advance_ns, sound::Ear};
 use crate::{PresentError, Presenter};
 use dotaoss_proto::{Cheat, HeroId, SlotId, Target, Team, UnitView, Vec2};
 use gemdota2_client::{HostEvent, Modifiers};
-use gemdota2_engine::api::{Action, AllyClick, Gesture, Input, Instant};
+use gemdota2_engine::api::{Action, Gesture, Input, Instant};
 use gemdota2_ui::Pointer;
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +18,6 @@ const WAIST: i64 = 64;
 pub enum DuelPlace {
     Hero,
     Enemy,
-    /// The nearest enemy that is no hero.
-    Creep,
-    /// The ground this far from the hero, in world units.
-    Ground([i32; 2]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,10 +39,6 @@ pub enum DuelStep {
         hero: u16,
         beside: [i32; 2],
     },
-    /// Bring in a wave of enemy creeps this far from the hero.
-    Creeps {
-        beside: [i32; 2],
-    },
     /// Leave so many hundredths of its health to whatever stands there.
     Wound {
         place: DuelPlace,
@@ -60,13 +52,6 @@ pub enum DuelStep {
     Point(DuelPlace),
     /// Press and let go the left button where the pointer is.
     Click,
-    /// Click with the right button.
-    Context,
-    /// Set a setting of the game by its stock name.
-    Setting {
-        name: String,
-        on: bool,
-    },
 }
 
 impl DuelStep {
@@ -150,10 +135,6 @@ impl Duel<'_> {
                     at,
                 })?;
             }
-            DuelStep::Creeps { beside } => {
-                let at = self.beside(*beside)?;
-                self.cheat(Cheat::CreateCreeps { enemy: true, at })?;
-            }
             DuelStep::Wound { place, health } => self.wound(*place, *health)?,
             DuelStep::Key { code, alt } => self.key(code, *alt)?,
             DuelStep::Point(place) => {
@@ -165,8 +146,6 @@ impl Duel<'_> {
                 self.ticks(1)?;
                 self.pointer(Gesture::Up)?;
             }
-            DuelStep::Context => self.pointer(Gesture::Context(AllyClick::Follow))?,
-            DuelStep::Setting { name, on } => self.presenter.client_mut().set_setting(name, *on),
         }
         self.ticks(1)
     }
@@ -222,23 +201,16 @@ impl Duel<'_> {
 
     fn unit(&self, place: DuelPlace) -> Result<UnitView, PresentError> {
         let hero = self.hero()?;
+        if place == DuelPlace::Hero {
+            return Ok(hero);
+        }
         let snap = self.presenter.match_snapshot(self.at);
         let frame = snap.frame.as_ref().ok_or_else(|| missing("picture"))?;
         let enemies = frame.units().map(|unit| unit.observation());
-        let enemies = enemies.filter(|unit| unit.team == Team::Dire && unit.hp > 0);
-        let nearest = match place {
-            DuelPlace::Hero => return Ok(hero),
-            DuelPlace::Enemy => enemies
-                .filter(|unit| unit.hero.is_some())
-                .min_by_key(|unit| unit.pos.distance_squared(hero.pos)),
-            DuelPlace::Creep => enemies
-                .filter(|unit| unit.hero.is_none())
-                .min_by_key(|unit| unit.pos.distance_squared(hero.pos)),
-            DuelPlace::Ground(_) => None,
-        };
-        nearest
-            .cloned()
-            .ok_or_else(|| missing(&format!("{place:?}")))
+        let enemies =
+            enemies.filter(|unit| unit.team == Team::Dire && unit.hp > 0 && unit.hero.is_some());
+        let nearest = enemies.min_by_key(|unit| unit.pos.distance_squared(hero.pos));
+        nearest.cloned().ok_or_else(|| missing("enemy"))
     }
 
     fn beside(&self, [x, y]: [i32; 2]) -> Result<Vec2, PresentError> {
@@ -247,11 +219,8 @@ impl Duel<'_> {
     }
 
     fn pixel_of(&self, place: DuelPlace) -> Result<[u32; 2], PresentError> {
-        let (spot, waist) = match place {
-            DuelPlace::Ground(beside) => (self.beside(beside)?, 0),
-            _ => (self.unit(place)?.pos, WAIST),
-        };
-        let pixel = self.presenter.client().pixel_of(self.at, spot, waist);
+        let at = self.unit(place)?.pos;
+        let pixel = self.presenter.client().pixel_of(self.at, at, WAIST);
         pixel.ok_or_else(|| missing("such place on screen"))
     }
 }
