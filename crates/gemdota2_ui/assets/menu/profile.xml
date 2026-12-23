@@ -29,7 +29,8 @@
                     <Panel id="HistoryToolbar" class="Row Toolbar">
                         <Label class="SectionTitle" text="#DotaOSS_Profile_RecentMatches" />
                         <Panel class="Grow" />
-                        <TextButton id="RefreshHistory" class="ButtonBevel FormAction Compact" text="#DotaOSS_Profile_Refresh" />
+                        <TextButton id="OpenReplay" class="ButtonBevel FormAction Compact" text="#DotaOSS_Profile_OpenReplay" />
+                        <TextButton id="RefreshHistory" class="ButtonBevel FormAction Compact Inset" text="#DotaOSS_Profile_Refresh" />
                     </Panel>
                     <Label id="HistoryNotice" class="Hint" />
                     <Panel id="HistoryTable" class="Table">

@@ -569,6 +569,7 @@ export function bindWebClient({
     canvas,
     socket = null,
     packLoader = null,
+    recordingInput = null,
     onAudioUnavailable = () => {},
 }) {
     const controller = new AbortController();
@@ -739,6 +740,8 @@ export function bindWebClient({
                 flush();
                 detachSocket(true);
                 client.disconnect(stamp(ms));
+            } else if (kind === "choose_recording") {
+                recordingInput?.click();
             } else if (kind === "cursor" && i < cmds.length) {
                 showCursor(cmds[i++]);
             }
@@ -748,6 +751,35 @@ export function bindWebClient({
     if (socket) {
         attachSocket(socket);
     }
+
+    // Plays a recording that the player has chosen or dropped. The menu tells why one cannot be.
+    async function openRecording(file) {
+        if (!file || !client.admits_recording(file.size)) return;
+        try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!closed) client.play_recording(stamp(lastMs), bytes);
+        } catch (err) {
+            if (!closed) client.on_recording_error(String(err));
+        }
+    }
+
+    recordingInput?.addEventListener("change", () => {
+        const [file] = recordingInput.files;
+        // The same file can be chosen again.
+        recordingInput.value = "";
+        openRecording(file);
+    }, { signal });
+    // A browser leaves the page for a file that is dropped on it, unless the page takes it.
+    window.addEventListener("dragover", event => {
+        if (!event.dataTransfer?.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+    }, { signal });
+    window.addEventListener("drop", event => {
+        if (!event.dataTransfer?.types.includes("Files")) return;
+        event.preventDefault();
+        openRecording(event.dataTransfer.files[0]);
+    }, { signal });
 
     let pointerOutsideCanvas = false;
     function clearEdgePan(ms) {

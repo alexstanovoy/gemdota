@@ -1009,7 +1009,7 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     );
 
     // 5. Bounded host command queue: repeated clicks never exceed MAX_HOST_COMMANDS,
-    //    and Web capabilities suppress OpenRecording & Quit.
+    //    and a page asks for recordings as the desktop does.
     for _ in 0..(MAX_HOST_COMMANDS * 2 + 10) {
         click_dash(&mut menu, &mut clock, "QueueAction0");
     }
@@ -1023,20 +1023,14 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     let _ = menu.drain_commands();
 
     menu.set_capabilities(MenuCapabilities::web());
-    menu.set_local_recordings(vec![LocalRecording::compatible(
-        "local_game.drp".into(),
-        "local_game.drp".into(),
-        2,
-        10,
-    )]);
     menu.set_dashboard_view(DashboardView::Profile(ProfileTab::History));
     refresh(&mut menu, &mut clock);
-    click_dash(&mut menu, &mut clock, "ReplayAction0");
+    click_dash(&mut menu, &mut clock, "OpenReplay");
     expect(
-        menu.drain_commands().is_empty(),
+        menu.drain_commands(),
         Expected::contract(
-            "Web capabilities suppress HostCommand::OpenRecording on local recording click",
-            true,
+            "the page is asked to let the player choose a file",
+            vec![HostCommand::ChooseRecording],
         ),
     );
 }

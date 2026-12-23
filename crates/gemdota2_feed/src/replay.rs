@@ -8,7 +8,10 @@ use dotaoss_replay::reader::{ReplayPlayer, ReplayStatus, scan_keyframes};
 use gemdota2_engine::api::{
     ClientApp, Instant, Perspective, Reposition, Tick, TickContext, Timeline,
 };
-use std::{io::Cursor, sync::Arc};
+use std::{
+    io::{Cursor, ErrorKind},
+    sync::Arc,
+};
 
 const MAX_POLLS_PER_ADVANCE: usize = 8192;
 const LOOKAHEAD_TICKS: u32 = 2;
@@ -291,5 +294,8 @@ fn probe_first_tick(bytes: &Arc<[u8]>) -> Result<u32, MatchError> {
 
 fn collect_keyframes(bytes: &Arc<[u8]>) -> Result<Vec<(u32, u64)>, MatchError> {
     let mut cursor = Cursor::new(bytes.clone());
-    scan_keyframes(&mut cursor).map_err(|e| MatchError::Io(e.to_string()))
+    scan_keyframes(&mut cursor).map_err(|error| match error.kind() {
+        ErrorKind::UnexpectedEof => MatchError::RecordingCutShort,
+        _ => MatchError::Io(error.to_string()),
+    })
 }

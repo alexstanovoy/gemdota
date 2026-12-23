@@ -18,7 +18,7 @@ use gemdota2_assets::{
 use gemdota2_present::api::{
     AllyClick, Clock, CursorKind, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
     Instant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer,
-    Presenter, Role, SlotId, resolve_hero_name,
+    Presenter, Role, SlotId, check_recording_size, resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -37,6 +37,8 @@ struct WebPackState {
     pack: Arc<Pack>,
     requests: Vec<Request>,
     loader: Loader,
+    /// Jobs of the pack as it was mounted before, that a worker may still be at.
+    abandoned: Vec<JobId>,
     last_work_sig: Option<u64>,
 }
 
@@ -97,6 +99,36 @@ impl WebClient {
         let elapsed = Duration::from_micros(clamped);
         *self.clock.port_mut() = HostTime::measured(elapsed);
         self.clock.now().map_err(|e| format!("clock: {e:?}"))
+    }
+
+    /// Give the pack to what is on now. The workers drop the jobs that are `abandoned`.
+    fn mount(
+        &mut self,
+        at: Instant,
+        pack: Arc<Pack>,
+        max_in_flight: usize,
+        abandoned: Vec<JobId>,
+    ) -> Result<(), String> {
+        let epoch = self
+            .presenter
+            .mount_pack(at, Arc::clone(&pack))
+            .map_err(|e| format!("mount pack: {e}"))?;
+        let requests: Vec<Request> = pack.requests(epoch).collect();
+        let loader = Loader::with_first_job_id(
+            pack.graph(),
+            epoch,
+            requests.len(),
+            max_in_flight,
+            self.next_job_id,
+        );
+        self.pack = Some(WebPackState {
+            pack,
+            requests,
+            loader,
+            abandoned,
+            last_work_sig: None,
+        });
+        Ok(())
     }
 
     fn apply_decoded_completion(
@@ -174,6 +206,43 @@ impl WebClient {
         })
     }
 
+    /// Whether a recording of so many bytes may take the place of what is on. If not, the menu tells
+    /// why.
+    pub fn admits_recording(&mut self, size: f64) -> bool {
+        if !self.presenter.admits_recording() {
+            return false;
+        }
+        let admitted = check_recording_size(size as u64);
+        if let Err(error) = &admitted {
+            self.on_recording_error(&error.to_string());
+        }
+        admitted.is_ok()
+    }
+
+    /// Tell in the menu why a recording cannot be played.
+    pub fn on_recording_error(&mut self, reason: &str) {
+        let reason = format!("Cannot open recording: {reason}");
+        self.presenter.report_host_error(reason);
+    }
+
+    /// Play a recording instead of what is on, with the pack that is mounted. What is on stays if
+    /// the recording is broken, and the menu tells why.
+    pub fn play_recording(&mut self, micros: u64, bytes: Vec<u8>) -> Result<bool, String> {
+        let at = self.stamp(micros)?;
+        let perspective = self.presenter.recording_perspective();
+        let opened = self.presenter.open_recording(at, bytes, perspective);
+        // The menu has the reason by now.
+        if opened.is_err() {
+            return Ok(false);
+        }
+        if let Some(WebPackState { pack, loader, .. }) = self.pack.take() {
+            let abandoned = loader.in_flight_job_ids();
+            self.next_job_id = self.next_job_id.max(loader.next_job_id());
+            self.mount(at, pack, loader.max_in_flight(), abandoned)?;
+        }
+        Ok(true)
+    }
+
     /// Jump the recording to `second` and keep the camera on the hero of seat `slot`.
     pub fn watch_player(&mut self, micros: u64, slot: u8, second: u32) -> Result<(), String> {
         let at = self.stamp(micros)?;
@@ -209,7 +278,7 @@ impl WebClient {
 
     /// Drain browser-actionable host commands as flat tagged strings:
     /// `["connect", address, name, role_code, ...]`, `["disconnect", ...]` and
-    /// `["cursor", name, ...]`.
+    /// `["cursor", name, ...]` and `["choose_recording", ...]`.
     pub fn take_host_commands(&mut self) -> Vec<String> {
         let cmds = self.presenter.drain_host_commands();
         let mut out = Vec::new();
@@ -237,6 +306,7 @@ impl WebClient {
                 HostCommand::SetCursor(kind) => {
                     out.extend(["cursor", kind.name()].map(str::to_owned));
                 }
+                HostCommand::ChooseRecording => out.push("choose_recording".to_owned()),
                 HostCommand::SetPresentMode(_)
                 | HostCommand::SetFullscreen(_)
                 | HostCommand::Quit
@@ -402,32 +472,23 @@ impl WebClient {
         let expected_root = parse_hex32(root_b3_hex).map_err(|e| format!("root hex: {e}"))?;
         let pack = Pack::open_manifest(manifest_bytes, Some(expected_root), None)
             .map_err(|e| format!("manifest: {e}"))?;
-        let pack = Arc::new(pack);
         let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let epoch = self
-            .presenter
-            .mount_pack(at, Arc::clone(&pack))
-            .map_err(|e| format!("mount pack: {e}"))?;
-        let requests: Vec<Request> = pack.requests(epoch).collect();
         let pool_cap = if max_in_flight == 0 {
             WEB_MAX_IN_FLIGHT
         } else {
             (max_in_flight as usize).clamp(1, WEB_MAX_IN_FLIGHT)
         };
-        let loader = Loader::with_first_job_id(
-            pack.graph(),
-            epoch,
-            requests.len(),
-            pool_cap,
-            self.next_job_id,
-        );
+        self.mount(at, Arc::new(pack), pool_cap, Vec::new())?;
+        let Some(WebPackState { pack, loader, .. }) = &self.pack else {
+            return Err("pack manifest not mounted".into());
+        };
         let live_blobs: BTreeSet<[u8; 32]> = pack.buckets().iter().map(|b| b.bundle_b3).collect();
         let mut meta = String::with_capacity(live_blobs.len().saturating_mul(67) + 128);
         write!(
             meta,
             "{{\"epoch\":{},\"bucket_count\":{},\"stored_bytes\":{},\"raw_bytes\":{},\"live_blobs\":[",
-            epoch.raw(),
-            requests.len(),
+            loader.epoch().raw(),
+            pack.buckets().len(),
             pack.stored_bytes(),
             pack.raw_bytes(),
         )
@@ -439,12 +500,6 @@ impl WebClient {
             write!(meta, "\"{}\"", format_hex32(b3)).map_err(|e| format!("json format: {e}"))?;
         }
         meta.push_str("]}");
-        self.pack = Some(WebPackState {
-            pack,
-            requests,
-            loader,
-            last_work_sig: None,
-        });
         #[cfg(target_arch = "wasm32")]
         {
             self.has_presented_ready = false;
@@ -489,7 +544,8 @@ impl WebClient {
         mounted.loader.sync_wants(now_ns, &blocking, &prefetch);
         let mut jobs: Vec<LoadJob> = Vec::new();
         mounted.loader.poll_jobs(&mut jobs);
-        let cancelled = mounted.loader.take_cancelled();
+        let mut cancelled = std::mem::take(&mut mounted.abandoned);
+        cancelled.extend(mounted.loader.take_cancelled());
         self.next_job_id = self.next_job_id.max(mounted.loader.next_job_id());
 
         let mut json =

@@ -457,6 +457,8 @@ fn letters_stand_in_the_middle_of_the_controls_they_are_on() {
         &screen,
         &["JoinServer", "CreateLobbyButton", "SubmitButton"],
     );
+    screen.click(&["FriendlistBottom"], 30);
+    off.extend(off_controls(&screen, &["OpenReplay", "RefreshHistory"]));
     screen.click(&["TopBarLearn"], 30);
     let ladder = ["LadderMode1", "BotsTab", "LadderPrevious", "LadderNext"];
     off.extend(off_controls(&screen, &ladder));

@@ -33,6 +33,7 @@
 "DotaOSS_Dock_Disconnect" "DISCONNECT"
 "DotaOSS_Dock_Reconnect" "RECONNECT"
 "DotaOSS_Dock_Abandon" "ABANDON"
+"DotaOSS_Profile_OpenReplay" "Open Replay..."
 "DotaOSS_Profile_Refresh" "Refresh"
 "DotaOSS_Profile_Col_Match" "Match / File"
 "DotaOSS_Profile_Col_Mode" "Mode"

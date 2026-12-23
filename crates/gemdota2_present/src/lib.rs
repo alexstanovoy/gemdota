@@ -959,7 +959,7 @@ impl Presenter {
         let prev = self.client.menu_capabilities().clone();
         self.client.set_menu_capabilities(MenuCapabilities {
             can_quit,
-            can_open_local_recordings: can_quit,
+            can_open_local_recordings: prev.can_open_local_recordings,
             local_server_address: prev.local_server_address,
             supported_present_modes,
         });
@@ -988,6 +988,17 @@ impl Presenter {
 
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         self.client.set_dashboard_view(view);
+    }
+
+    /// Whether a recording may take the place of what is on. If not, the menu tells why.
+    pub fn admits_recording(&mut self) -> bool {
+        self.client.admits_recording()
+    }
+
+    /// Through whose eyes the menu opens recordings.
+    #[must_use]
+    pub fn recording_perspective(&self) -> gemdota2_engine::api::Perspective {
+        self.client.recording_perspective()
     }
 
     pub fn report_connection_error(&mut self, reason: String) {

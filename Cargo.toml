@@ -72,6 +72,7 @@ gemdota2_engine = { path = "crates/gemdota2_engine", default-features = false }
 gemdota2_draw = { path = "crates/gemdota2_draw", default-features = false }
 gemdota2_client = { path = "crates/gemdota2_client", default-features = false }
 gemdota2_present = { path = "crates/gemdota2_present", default-features = false }
+gemdota2_native = { path = "crates/gemdota2_native", default-features = false }
 gemdota2_web = { path = "crates/gemdota2_web", default-features = false }
 gemdota2_gpu_types = { path = "crates/gemdota2_gpu_types", default-features = false }
 gemdota2_wire = { path = "crates/gemdota2_wire", default-features = false }

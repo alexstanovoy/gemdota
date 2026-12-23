@@ -1094,6 +1094,7 @@ dependencies = [
  "gemdota2_draw",
  "gemdota2_engine",
  "gemdota2_feed",
+ "gemdota2_native",
  "gemdota2_particles",
  "gemdota2_present",
  "gemdota2_render",

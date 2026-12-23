@@ -4,7 +4,7 @@ mod launch;
 
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use gemdota2_native::{
-    NativeDevice,
+    NativeDevice, file_dialog,
     loader::{
         NativePackLoader, preflight_pack_dir, read_recording_sync, spawn_pack_open,
         spawn_recording_load, spawn_recordings_scan,
@@ -21,7 +21,7 @@ use gemdota2_present::api::{
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -108,6 +108,7 @@ struct WindowHost {
     pending_pack_open: Option<PackOpenReceiver>,
     pending_recording: Option<mpsc::Receiver<Result<Match, String>>>,
     pending_recordings_scan: Option<mpsc::Receiver<Vec<LocalRecording>>>,
+    pending_choice: Option<mpsc::Receiver<file_dialog::Choice>>,
     has_presented_ready: bool,
     boot_clear_presented: bool,
     initial_hydrated: bool,
@@ -377,6 +378,28 @@ impl WindowHost {
         self.presenter.set_local_recordings(list);
     }
 
+    /// Open what the player has chosen in the file dialog, once they have.
+    fn poll_pending_choice(&mut self) {
+        let Some(rx) = &self.pending_choice else {
+            return;
+        };
+        let choice = match rx.try_recv() {
+            Ok(choice) => choice,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Ok(None),
+        };
+        self.pending_choice = None;
+        match choice {
+            Ok(Some(path)) => self.open_local_recording(&path),
+            Ok(None) => {}
+            Err(reason) => {
+                tracing::warn!(reason, "no file dialog");
+                self.presenter
+                    .report_host_error(format!("Cannot open recording: {reason}"));
+            }
+        }
+    }
+
     fn surface_host_errors(&mut self) {
         if let Some(err) = self.presenter.boot_error()
             && self.reported_boot_error.as_deref() != Some(err)
@@ -444,9 +467,17 @@ impl WindowHost {
         self.pending_recordings_scan = Some(spawn_recordings_scan(self.recordings_dir.clone()));
     }
 
-    fn open_recording_file(&mut self, path: &str, perspective: Perspective) {
+    /// Open a recording that the player has chosen or dropped on the window.
+    fn open_local_recording(&mut self, path: &Path) {
+        if self.presenter.admits_recording() {
+            let perspective = self.presenter.recording_perspective();
+            self.open_recording_file(path.to_owned(), perspective);
+        }
+    }
+
+    fn open_recording_file(&mut self, path: PathBuf, perspective: Perspective) {
         let at = self.now();
-        self.pending_recording = Some(spawn_recording_load(path.to_owned(), at, perspective));
+        self.pending_recording = Some(spawn_recording_load(path, at, perspective));
     }
 
     /// Show a cursor of the game, or that of the desktop where it has no picture or cannot be drawn.
@@ -517,7 +548,12 @@ impl WindowHost {
                 HostCommand::Disconnect => self.disconnect_from_server(),
                 HostCommand::RefreshRecordings => self.refresh_recordings(),
                 HostCommand::OpenRecording { path, perspective } => {
-                    self.open_recording_file(&path, perspective);
+                    self.open_recording_file(path.into(), perspective);
+                }
+                // One dialog at a time.
+                HostCommand::ChooseRecording => {
+                    self.pending_choice
+                        .get_or_insert_with(file_dialog::choose_recording);
                 }
             }
         }
@@ -628,6 +664,7 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.show_cursor(event_loop, self.cursor_kind)
             }
+            WindowEvent::DroppedFile(path) => self.open_local_recording(&path),
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
@@ -746,6 +783,7 @@ impl ApplicationHandler for WindowHost {
                 self.sync_net();
                 self.poll_pending_recording();
                 self.poll_pending_recordings_scan();
+                self.poll_pending_choice();
                 self.process_host_commands(event_loop);
                 self.pump_pack_loader();
                 self.sync_cursor_grab();
@@ -893,6 +931,7 @@ fn run() -> io::Result<()> {
         pending_pack_open: None,
         pending_recording: None,
         pending_recordings_scan: None,
+        pending_choice: None,
         has_presented_ready: false,
         boot_clear_presented: false,
         initial_hydrated: false,

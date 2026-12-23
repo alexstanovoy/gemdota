@@ -11,7 +11,7 @@ use gemdota2_assets::{
 };
 use gemdota2_present::api::{
     Instant as EngineInstant, LocalRecording, Match, Perspective, RecordingCompatibility,
-    inspect_recording_preamble,
+    check_recording_size, inspect_recording_preamble,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,7 +25,6 @@ use std::{
 };
 
 const MAX_SCANNED_RECORDINGS: usize = 64;
-const MAX_RECORDING_BYTES: u64 = 256 << 20;
 /// Default byte ceiling for `NativePackLoader`'s in-memory decoded bucket LRU cache.
 pub const DEFAULT_DECODED_CACHE_BYTES: u64 = 256 << 20;
 
@@ -196,17 +195,19 @@ pub fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
 /// Synchronously read and parse one `.drp` recording for CLI `--replay` startup before the
 /// event loop begins.
 pub fn read_recording_sync(
-    path: &str,
+    path: impl AsRef<Path>,
     at: EngineInstant,
     perspective: Perspective,
 ) -> io::Result<Match> {
-    let meta = fs::metadata(path)?;
-    if meta.len() > MAX_RECORDING_BYTES {
+    let path = path.as_ref();
+    let file = fs::metadata(path)?;
+    if !file.is_file() {
         return Err(io::Error::other(format!(
-            "recording {path} exceeds {} MiB limit",
-            MAX_RECORDING_BYTES >> 20
+            "{} is not a file",
+            path.display()
         )));
     }
+    check_recording_size(file.len()).map_err(io::Error::other)?;
     let bytes = fs::read(path)?;
     Match::recording(bytes, at, perspective).map_err(|e| io::Error::other(e.to_string()))
 }
@@ -246,7 +247,7 @@ pub fn spawn_recordings_scan(dir: Option<PathBuf>) -> mpsc::Receiver<Vec<LocalRe
 /// at 60 FPS while opening replays from the Menu.
 #[must_use]
 pub fn spawn_recording_load(
-    path: String,
+    path: PathBuf,
     at: EngineInstant,
     perspective: Perspective,
 ) -> mpsc::Receiver<Result<Match, String>> {
@@ -259,12 +260,13 @@ pub fn spawn_recording_load(
             })) {
                 Ok(res) => res,
                 Err(_) => {
-                    tracing::warn!(path, "recording loader thread panicked");
+                    let path = path.display();
+                    tracing::warn!(%path, "recording loader thread panicked");
                     Err(format!("internal error reading recording {path}"))
                 }
             };
             if tx.send(outcome).is_err() {
-                tracing::debug!(path, "recording load receiver dropped before completion");
+                tracing::debug!(path = %path.display(), "recording load receiver dropped before completion");
             }
         });
     if let Err(err) = spawn {

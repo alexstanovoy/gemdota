@@ -72,12 +72,12 @@ impl Default for MenuCapabilities {
 }
 
 impl MenuCapabilities {
-    /// Web host capabilities: quitting, swapchain PresentMode, and local filesystem recordings are disabled.
+    /// A page can neither quit nor choose how the browser presents it.
     #[must_use]
     pub fn web() -> Self {
         Self {
             can_quit: false,
-            can_open_local_recordings: false,
+            can_open_local_recordings: true,
             local_server_address: None,
             supported_present_modes: Vec::new(),
         }
@@ -142,6 +142,8 @@ pub enum HostCommand {
         path: String,
         perspective: Perspective,
     },
+    /// Let the player choose a recording among their files, and open it.
+    ChooseRecording,
     SetPresentMode(PresentModeSetting),
     SetFullscreen(bool),
     /// Show another cursor. `Client::cursor_image` has its picture.
@@ -848,6 +850,11 @@ impl MenuStage {
     pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
         self.recordings = items;
         self.bump_dashboard_revision();
+    }
+
+    #[must_use]
+    pub fn recording_perspective(&self) -> Perspective {
+        self.recording_perspective
     }
 
     pub fn set_recording_perspective(&mut self, perspective: Perspective) {
@@ -2340,6 +2347,7 @@ impl MenuStage {
                     | MenuAction::DirectJoin
                     | MenuAction::CreateLobby
                     | MenuAction::WatchRecording(_)
+                    | MenuAction::OpenReplay
                     | MenuAction::JoinLobbyRow(_)
             )
         {
@@ -2511,6 +2519,12 @@ impl MenuStage {
             MenuAction::RefreshRecordings => {
                 self.bump_dashboard_revision();
                 self.push_command(HostCommand::RefreshRecordings);
+            }
+            MenuAction::OpenReplay => {
+                self.status_message = None;
+                self.status_is_error = false;
+                self.bump_dashboard_revision();
+                self.push_command(HostCommand::ChooseRecording);
             }
             MenuAction::ProfileTab(tab) => {
                 self.set_dashboard_view(DashboardView::Profile(tab));

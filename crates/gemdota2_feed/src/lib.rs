@@ -29,6 +29,17 @@ use std::sync::Arc;
 /// Current simulation/wire build identifier required by the 40-byte preamble.
 pub const WIRE_BUILD_ID: [u8; 32] = dotaoss_core::BUILD_ID;
 
+/// The largest recording that is opened. An hour of play takes some 100 MiB.
+pub const MAX_RECORDING_BYTES: u64 = 256 << 20;
+
+/// Refuses a recording by its size, which a host knows before it reads the file.
+pub fn check_recording_size(bytes: u64) -> Result<(), MatchError> {
+    if bytes > MAX_RECORDING_BYTES {
+        return Err(MatchError::RecordingTooLarge);
+    }
+    Ok(())
+}
+
 /// Result of inspecting the 40-byte build preamble at the start of a local `.drp` recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordingCompatibility {
@@ -79,7 +90,9 @@ impl Fault {
 #[derive(Debug, PartialEq, Eq)]
 pub enum MatchError {
     Length,
-    PreambleLength { got: usize },
+    PreambleLength {
+        got: usize,
+    },
     Preamble(PreambleError),
     Codec(CodecError),
     App(AppError<Fault>),
@@ -88,6 +101,9 @@ pub enum MatchError {
     Local(String),
     NoMatchStart,
     NoOpeningSnapshot,
+    RecordingTooLarge,
+    /// The file ends within the recording, as one does that was not copied whole.
+    RecordingCutShort,
     WrongLink,
 }
 
@@ -105,10 +121,18 @@ impl std::fmt::Display for MatchError {
             Self::Codec(err) => write!(f, "codec: {err:?}"),
             Self::App(err) => write!(f, "app: {err:?}"),
             Self::World(err) => write!(f, "world: {err:?}"),
-            Self::Io(msg) => write!(f, "replay I/O: {msg}"),
+            Self::Io(msg) => f.write_str(msg),
             Self::Local(msg) => write!(f, "local match: {msg}"),
             Self::NoMatchStart => f.write_str("replay missing MatchStart record"),
             Self::NoOpeningSnapshot => f.write_str("replay missing opening snapshot"),
+            Self::RecordingTooLarge => {
+                write!(
+                    f,
+                    "the file is larger than {} MiB",
+                    MAX_RECORDING_BYTES >> 20
+                )
+            }
+            Self::RecordingCutShort => f.write_str("the file ends within the recording"),
             Self::WrongLink => f.write_str("network frame delivered to non-network match"),
         }
     }
@@ -570,6 +594,7 @@ impl Match {
         at: Instant,
         perspective: Perspective,
     ) -> Result<Self, MatchError> {
+        check_recording_size(bytes.len() as u64)?;
         let (app, recording) = replay::Recording::open(bytes, at, perspective)?;
         Ok(Self {
             app,

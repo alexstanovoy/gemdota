@@ -2860,6 +2860,22 @@ impl Client {
         self.menu.set_recording_perspective(perspective);
     }
 
+    #[must_use]
+    pub fn recording_perspective(&self) -> gemdota2_engine::api::Perspective {
+        self.menu.recording_perspective()
+    }
+
+    /// Whether a recording may take the place of what is on. A match goes on until its player leaves
+    /// it, and the menu says so.
+    pub fn admits_recording(&mut self) -> bool {
+        let is_free =
+            self.session.is_recording() || matches!(self.phase(), Phase::Offline | Phase::Ended(_));
+        if !is_free {
+            self.report_host_error("Cannot open recording: leave the match first".to_owned());
+        }
+        is_free
+    }
+
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         self.menu.set_dashboard_view(view);
     }

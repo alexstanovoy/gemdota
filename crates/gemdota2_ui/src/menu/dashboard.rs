@@ -236,6 +236,7 @@ pub enum MenuAction {
     CloseLobbyForm,
     ProfileTab(ProfileTab),
     RefreshRecordings,
+    OpenReplay,
     WatchRecording(u16),
     LadderMode(bool),
     LadderFilter(LadderFilter),
@@ -1248,6 +1249,7 @@ impl Dashboard {
                 MenuAction::ProfileTab(ProfileTab::Account),
             ),
             (ui.named("RefreshHistory")?, MenuAction::RefreshRecordings),
+            (ui.named("OpenReplay")?, MenuAction::OpenReplay),
             (ui.named("LadderMode0")?, MenuAction::LadderMode(false)),
             (ui.named("LadderMode1")?, MenuAction::LadderMode(true)),
             (
@@ -1878,8 +1880,7 @@ impl Dashboard {
         }
         if let Ok(p) = self.ui.named("HistoryNotice") {
             let msg = if state.recordings.is_empty() {
-                PlayerText::new("No local .drp recordings found. Pass --replays-dir DIR to scan.")
-                    .ok()
+                PlayerText::new("No local replays found. Open one, or drop its file here.").ok()
             } else if state.page == MenuPage::Profile && state.status_message.is_some() {
                 state.status_message.clone()
             } else {
