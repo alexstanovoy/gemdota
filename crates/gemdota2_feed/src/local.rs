@@ -3,14 +3,14 @@
 //! Pure integer timing driven strictly by `EngineInstant` (zero wall clock, zero floats).
 use crate::{MatchError, Session};
 use dotaoss_proto::{
-    ClientMsg, HeroId, Line, MapId, MatchAction, OutgoingOrder, Pick, PlayerId, Role, RulePreset,
-    SeatKey, ServerMsg, SideRecord, SlotId, Team, Tick, TickMode, TickRate,
+    Cheat, ClientMsg, HeroId, Line, MapId, MatchAction, OutgoingOrder, Pick, PlayerId, Role,
+    RulePreset, SeatKey, ServerMsg, SideRecord, SlotId, Team, Tick, TickMode, TickRate,
 };
 use dotaoss_world::{
     MatchConfig, Side,
     local::{LocalError, LocalMatch, MAX_LINES_PER_TICK},
 };
-use gemdota2_engine::api::{ClientApp, Duration, Input, Instant, TickContext};
+use gemdota2_engine::api::{Action, ClientApp, Duration, Input, Instant, TickContext};
 
 const MAX_STEPS_PER_ADVANCE: usize = 4;
 
@@ -107,6 +107,8 @@ pub struct PreparedLocalMatch {
     local: LocalMatch,
     seat_opening: Vec<ServerMsg>,
     player_name: String,
+    /// What the seat orders before anything else.
+    start: Option<Cheat>,
     tick_rate: TickRate,
     seat_count: usize,
     step_period_ns: u64,
@@ -115,6 +117,8 @@ pub struct PreparedLocalMatch {
 impl PreparedLocalMatch {
     /// The seat the person at this client takes.
     pub const SEAT: SlotId = SlotId(0);
+    /// Unlike in the stock Hero Demo, a hero is tried out in peace until its player asks for creeps.
+    const DEMO_START: Cheat = Cheat::DemoCreeps { on: false };
 
     pub fn build(cfg: LocalConfig, at: Instant) -> Result<Self, MatchError> {
         let tick_rate = TickRate::DOTA;
@@ -162,6 +166,7 @@ impl PreparedLocalMatch {
             local,
             seat_opening,
             player_name: cfg.player_name,
+            start: (cfg.preset == RulePreset::HeroDemo).then_some(Self::DEMO_START),
             tick_rate,
             seat_count,
             step_period_ns,
@@ -212,6 +217,7 @@ impl LocalSession {
             local,
             seat_opening,
             player_name,
+            start,
             tick_rate,
             seat_count,
             step_period_ns,
@@ -243,6 +249,11 @@ impl LocalSession {
             app.push_server(at, msg)?;
         }
         app.advance_to(at, &mut *on_tick)?;
+        if let Some(cheat) = start {
+            let stamp = app.sample(at)?.presented();
+            app.push_input(at, Input::Play(stamp, Action::Cheat(cheat)))?;
+            app.advance_to(at, &mut *on_tick)?;
+        }
 
         let next_step_at = at.after(Duration::from_nanos(step_period_ns)).unwrap_or(at);
         Ok(Self {
