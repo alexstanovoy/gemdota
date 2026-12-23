@@ -385,6 +385,10 @@ impl<R: Resources> Compiler<'_, R> {
                     Update::Particle(Box::new(op.clone())),
                 ));
             }
+            if let Some(switch) = decoded.sequence_switches.get(&ordinal) {
+                let op = self.sequence_switch(system, switch)?;
+                return Some((op.reads(), false, Update::Particle(Box::new(op))));
+            }
             if let Some(&(input, output)) = decoded.ground_orientations.get(&ordinal) {
                 return Some((
                     CpMask::of(input),
@@ -485,26 +489,20 @@ impl<R: Resources> Compiler<'_, R> {
         named: &source::NamedModelSequence,
     ) -> Option<Initializer> {
         use crate::SequenceOrder;
+        // One that names no field is read as if it named the position, which holds no sequence.
+        // Build 7029 leaves the field out 259 times and never names the first sequence, by which 248
+        // of those systems draw.
         if !matches!(
             named.field,
-            source::Field::SEQUENCE_NUMBER | source::Field::SECOND_SEQUENCE_NUMBER
+            source::Field::POSITION
+                | source::Field::SEQUENCE_NUMBER
+                | source::Field::SECOND_SEQUENCE_NUMBER
         ) || named.names.is_empty()
         {
             return None;
         }
         let path = if named.model_from_renderer {
-            let mut candidates = system.renderers.iter().filter_map(|r| match &r.class {
-                source::Renderer::Models(m) => Some(m),
-                _ => None,
-            });
-            let renderer = candidates.next()?;
-            if candidates.next().is_some()
-                || renderer.models.len() != 1
-                || renderer.model_input.is_some()
-            {
-                return None;
-            }
-            &renderer.models.first()?.0
+            drawn_model(system)?
         } else {
             named.model.as_ref()?
         };
@@ -518,23 +516,37 @@ impl<R: Resources> Compiler<'_, R> {
         } else {
             SequenceOrder::Random
         };
-        let Some(indices) = self
-            .resources
-            .model_sequences(path, &named.names)
-            .filter(|i| i.len() == named.names.len())
-        else {
-            *self
-                .coverage
-                .unresolved
-                .entry(format!("{path} sequences"))
-                .or_default() += 1;
-            return None;
-        };
         Some(Initializer::NamedSequence {
-            indices: indices.into(),
+            indices: self.sequences(path, &named.names)?.into(),
             secondary: named.field == source::Field::SECOND_SEQUENCE_NUMBER,
             order,
         })
+    }
+
+    fn sequence_switch(
+        &mut self,
+        system: &source::System,
+        switch: &decode::SequenceSwitch,
+    ) -> Option<Operator> {
+        let path = drawn_model(system)?;
+        let from = self.sequences(path, &switch.from)?;
+        let into = self.sequences(path, &switch.into)?;
+        Some(Operator::SwitchSequence {
+            after: switch.after,
+            pairs: from.into_iter().zip(into).collect(),
+            secondary: switch.secondary,
+        })
+    }
+
+    /// The places of sequences in the list of their model.
+    fn sequences(&mut self, model: &str, names: &[String]) -> Option<Vec<u32>> {
+        let indices = self.resources.model_sequences(model, names);
+        let indices = indices.filter(|indices| indices.len() == names.len());
+        if indices.is_none() {
+            let unresolved = &mut self.coverage.unresolved;
+            *unresolved.entry(format!("{model} sequences")).or_default() += 1;
+        }
+        indices
     }
 
     fn sequence_lifetime(&self, system: &source::System, fps: f32) -> Option<Initializer> {
@@ -773,6 +785,21 @@ fn record(unsupported: &mut BTreeMap<String, usize>, class: &impl Class) {
 
 trait Class: std::fmt::Debug {
     fn unsupported_name(&self) -> Option<&str>;
+}
+
+/// The one model a system draws. None if it has a choice.
+fn drawn_model(system: &source::System) -> Option<&str> {
+    let mut renderers = system.renderers.iter().filter_map(|r| match &r.class {
+        source::Renderer::Models(models) => Some(models),
+        _ => None,
+    });
+    let (renderer, None) = (renderers.next()?, renderers.next()) else {
+        return None;
+    };
+    let ([(path, _)], None) = (renderer.models.as_slice(), renderer.model_input) else {
+        return None;
+    };
+    Some(path)
 }
 
 /// Whether every renderer of the system is a status effect, whose tint reads the particle's

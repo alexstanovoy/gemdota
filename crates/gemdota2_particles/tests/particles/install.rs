@@ -656,6 +656,57 @@ fn the_model_of_a_missile_plays_the_sequence_its_particle_picks() {
     assert_eq!(after_fifth(boulder), [None]);
 }
 
+/// A felled tree breaks up by an animation its effect names, turned as the tree stood and in its
+/// skin. The pieces then lie as that left them, by a sequence of their own.
+#[test]
+fn a_felled_tree_breaks_up_the_way_it_was_turned() {
+    use gemdota2_particles::Primitive;
+    let archive = install();
+    let path = "particles/world_destruction_fx/tree_oak_01b_destruction.vpcf";
+    let tree = bridge::compile(path, archive).unwrap();
+    assert!(tree.coverage.program_complete(), "{:?}", tree.coverage);
+    let turned = Quat::from_rotation_z(2.) * Quat::from_rotation_x(0.3);
+    let mut points = ControlPoints::default();
+    let given = [
+        (Vec3::ZERO, Quat::IDENTITY),
+        (Vec3::ZERO, turned),
+        (Vec3::X * 12., Quat::IDENTITY),
+        (Vec3::splat(255.), Quat::IDENTITY),
+    ];
+    for (index, (place, turn)) in given.into_iter().enumerate() {
+        points.set_transform(CpIndex::new(index).unwrap(), place, turn);
+    }
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(5).unwrap(),
+        variation: 7,
+        held: false,
+    };
+    let mut sim = CpuParticleSim::new(tree.definition, start, &points);
+    let mut pieces = |micros| {
+        sim.advance(GameTime::from_micros(micros), &points).unwrap();
+        let mut shown = Vec::new();
+        sim.root().render(|batch| shown.extend(batch.samples()));
+        let own = shown.into_iter().find_map(|sample| match sample.primitive {
+            Primitive::Model {
+                playing: Some(playing),
+                rotation,
+                skin: 12,
+                ..
+            } => Some((playing, rotation, sample.color)),
+            _ => None,
+        });
+        own.expect("a model in the skin of the tree")
+    };
+    let (falling, rotation, color) = pieces(500_000);
+    assert_eq!((falling.sequence, falling.seconds), (1, 0.5));
+    assert!(!falling.looping);
+    assert!(rotation.dot(turned).abs() > 0.9999, "{rotation}");
+    assert_eq!(color, Vec3::ONE);
+    let [(before, ..), (after, ..)] = [1_900_000, 2_100_000].map(pieces);
+    assert_eq!([before.sequence, after.sequence], [1, 2]);
+}
+
 /// The end cap of the same missile takes the weapon away where it lands, within a tenth of a
 /// second, however long its embers glow on.
 #[test]

@@ -28,8 +28,19 @@ pub struct Decoded {
     pub(super) ground_orientations: BTreeMap<usize, (CpIndex, CpIndex)>,
     pub(super) shakes: BTreeMap<usize, crate::ScreenShake>,
     pub(super) renderer_extras: BTreeMap<usize, RendererExtras>,
+    pub(super) sequence_switches: BTreeMap<usize, SequenceSwitch>,
     /// The second sequence number of a particle no function gives one.
     pub(super) second_sequence: u32,
+}
+
+/// The sequences of the model a system draws that become others some seconds after a particle is
+/// born, by their names.
+#[derive(Clone, Debug)]
+pub(super) struct SequenceSwitch {
+    pub(super) after: f32,
+    pub(super) from: Vec<String>,
+    pub(super) into: Vec<String>,
+    pub(super) secondary: bool,
 }
 
 impl From<source::System> for Decoded {
@@ -44,6 +55,7 @@ impl From<source::System> for Decoded {
             ground_orientations: BTreeMap::new(),
             shakes: BTreeMap::new(),
             renderer_extras: BTreeMap::new(),
+            sequence_switches: BTreeMap::new(),
             second_sequence: 0,
         }
     }
@@ -160,6 +172,10 @@ impl Decoded {
                     && let Some((input, output)) = ground_normal_cps(item)
                 {
                     decoded.ground_orientations.insert(ordinal, (input, output));
+                } else if name == "C_OP_RemapNamedModelSequenceOnceTimed"
+                    && let Some(switch) = sequence_switch(item)
+                {
+                    decoded.sequence_switches.insert(ordinal, switch);
                 } else if let Some(op) = operator(name, item) {
                     decoded.operators.insert(ordinal, op);
                 }
@@ -727,6 +743,28 @@ fn operator(name: &str, item: &Value) -> Option<Operator> {
     })
 }
 
+/// None for one that counts in lifetimes, reads another field than it writes or names another model
+/// than its system draws.
+fn sequence_switch(item: &Value) -> Option<SequenceSwitch> {
+    let flag = |key: &str| item.get(key).and_then(Value::as_bool) == Some(true);
+    let names = |key: &str| -> Option<Vec<String>> {
+        let names = item.get(key)?.as_array()?.iter();
+        names.map(|name| Some(name.as_str()?.to_owned())).collect()
+    };
+    let read = field(item, "m_nFieldInput", source::Field::SEQUENCE_NUMBER)?;
+    let written = field(item, "m_nFieldOutput", source::Field::POSITION)?;
+    let secondary = written == source::Field::SECOND_SEQUENCE_NUMBER;
+    let (from, into) = (names("m_inNames")?, names("m_outNames")?);
+    let plain = !flag("m_bProportional") && flag("m_bModelFromRenderer");
+    let known = (secondary || written == source::Field::SEQUENCE_NUMBER) && read == written;
+    (plain && known && from.len() == into.len()).then_some(SequenceSwitch {
+        after: literal(item, "m_flRemapTime", 0.)?,
+        from,
+        into,
+        secondary,
+    })
+}
+
 fn initializer(name: &str, item: &Value) -> Option<Initializer> {
     Some(match name {
         "C_INIT_CreateAlongPath" => {
@@ -788,6 +826,7 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
                 growth: literal(item, "m_fRadPerPoint", 1.)?.abs(),
             }
         }
+        "C_INIT_RemapQAnglesToRotation" => Initializer::PointAngles(point(item, "m_nCP", 0)?),
         "C_INIT_RandomNamedModelMeshGroup" => {
             let field = field(item, "m_nFieldOutput", source::Field::SEQUENCE_NUMBER)?;
             let names = item.get("m_names")?.as_array()?;

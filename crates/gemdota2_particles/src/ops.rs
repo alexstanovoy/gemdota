@@ -902,6 +902,8 @@ pub enum Initializer {
         invert: [bool; 3],
         local_to: Option<CpIndex>,
     },
+    /// Turns a particle as a control point is turned (`C_INIT_RemapQAnglesToRotation`).
+    PointAngles(CpIndex),
     NamedSequence {
         secondary: bool,
         indices: Arc<[u32]>,
@@ -1043,6 +1045,10 @@ impl Initializer {
             }
             (Self::SecondSequence(_), _) => pick == Pick::SecondSequence,
             (Self::YawFlip(_), _) => pick == Pick::Scalar(ScalarField::Yaw),
+            (Self::PointAngles(_), Pick::Scalar(wanted)) => matches!(
+                wanted,
+                ScalarField::Pitch | ScalarField::Yaw | ScalarField::Rotation
+            ),
             (Self::SequenceLifeTime { .. }, _) => pick == Pick::Scalar(ScalarField::Lifetime),
             (Self::ObjectRadius(_) | Self::Phyllotaxis { .. }, _) => {
                 pick == Pick::Scalar(ScalarField::Radius)
@@ -1117,7 +1123,7 @@ impl Initializer {
                 .union(bounds[0].reads())
                 .union(bounds[1].reads()),
             Self::VelocityNoise { local_to, .. } => local_to.map_or(CpMask::EMPTY, CpMask::of),
-            Self::ObjectRadius(cp) => CpMask::of(*cp),
+            Self::ObjectRadius(cp) | Self::PointAngles(cp) => CpMask::of(*cp),
             Self::Ground(ground) => ground.reads(),
             Self::Set { input, .. } => input.reads(),
             Self::SetVector { input, .. } => input.reads(),
@@ -1785,6 +1791,10 @@ impl Initializer {
                 if rng.unit() < percent {
                     particle.yaw += std::f32::consts::PI;
                 }
+            }
+            Self::PointAngles(cp) => {
+                let angles = points[cp].angles();
+                [particle.pitch, particle.yaw, particle.rotation] = angles.to_array();
             }
             Self::SecondSequence(range) => particle.second_sequence = rng.sequence(range),
             Self::NamedSequence {
@@ -2714,6 +2724,13 @@ pub enum Operator {
         offset: f32,
         strength: f32,
     },
+    /// The first sequence of each of `pairs` becomes the second once its particle is `after` seconds
+    /// old (`C_OP_RemapNamedModelSequenceOnceTimed`).
+    SwitchSequence {
+        after: f32,
+        pairs: Arc<[(u32, u32)]>,
+        secondary: bool,
+    },
     /// Pitch, yaw and roll from a control point's own, each with its part of `offset` added
     /// (`C_OP_RemapCPOrientationToRotations`).
     PointAngles {
@@ -3344,6 +3361,7 @@ impl Operator {
             Self::Percentage { start, end, .. } => CpMask::of(*start).with(*end),
             Self::ControlDistance { start, end, .. } => CpMask::of(*start).with(*end),
             Self::ScalePreviousDistance { .. }
+            | Self::SwitchSequence { .. }
             | Self::RotateVector { .. }
             | Self::Visibility { .. } => CpMask::EMPTY,
             Self::PositionLock { cp, .. }
@@ -4108,6 +4126,7 @@ impl Operator {
             | Self::RampScalar { .. }
             | Self::PointYaw { .. }
             | Self::PointAngles { .. }
+            | Self::SwitchSequence { .. }
             | Self::DrawAtEndCap { .. }
             | Self::LerpToInEndCap { .. }
             | Self::LerpToVectorInEndCap { .. } => {
@@ -4212,6 +4231,23 @@ impl Operator {
                 let share = (strength * context.strength).clamp(0.0, 1.0);
                 let current = particle.attributes().get(field);
                 particle.set_scalar(field, lerp([current, facing], share));
+            }
+            Self::SwitchSequence {
+                after,
+                ref pairs,
+                secondary,
+            } => {
+                let pool = &mut particle.pool;
+                let sequence = if secondary {
+                    &mut pool.second_sequence[index]
+                } else {
+                    &mut pool.sequence[index]
+                };
+                if pool.age[index] >= after
+                    && let Some((_, next)) = pairs.iter().find(|(from, _)| from == sequence)
+                {
+                    *sequence = *next;
+                }
             }
             Self::PointAngles { cp, offset } => {
                 let angles = context.points[cp].angles() + offset;
