@@ -172,6 +172,14 @@ impl SystemDefinition {
         })
     }
 
+    /// Whether something may kill its particles once it has ended. Those of the others are for who
+    /// has it to take away.
+    pub(crate) fn dies_in_end_cap(&self) -> bool {
+        self.operators.iter().any(|stage| {
+            stage.phase.runs(true) && matches!(&stage.function, Update::Particle(op) if op.kills())
+        })
+    }
+
     /// Whether some of its particles, or of the systems below it, sit on the model at a point.
     #[must_use]
     pub fn covers_model(&self, point: CpIndex) -> bool {

@@ -187,7 +187,7 @@ columns!(
     bone_cp: Option<CpIndex>, bone_index: Option<u16>, bone_local_pos: Vec3, bone_local_normal: Vec3,
     start_radius: f32, start_alpha: f32, start_rotation: f32, start_rot_speed: f32,
     start_yaw: f32, start_pitch: f32, start_spec_exp: f32,
-    start_lifetime: f32, start_trail_length: f32, start_color: Vec3, unfaded_alpha: f32,
+    start_lifetime: f32, start_trail_length: f32, start_color: Vec3, unfaded_alpha: f32, faded_alpha: f32,
     start_alpha2: f32, previous_given: bool, previous_offset: Vec3, start_scratch: [f32; SCRATCH_FIELDS],
     birth_place: Place, second_number: f32, start_second_number: f32,
     scratch_vectors: [Vec3; 2], start_scratch_vectors: [Vec3; 2], start_pos: Vec3,
@@ -289,6 +289,7 @@ impl Particle {
             self.prev_pos = self.pos - self.vel * flown + self.previous_offset;
         }
         self.unfaded_alpha = self.alpha;
+        self.faded_alpha = self.alpha;
         self.start_alpha = self.alpha;
         self.start_alpha2 = self.alpha2;
         self.start_radius = self.radius;
@@ -396,12 +397,19 @@ impl ParticlePool {
         if moves {
             self.prev_pos.copy_from_slice(&self.pos);
         }
+        self.faded_alpha.copy_from_slice(&self.alpha);
         self.alpha.copy_from_slice(&self.unfaded_alpha);
         self.fade.fill(1.0);
         self.step_time.fill(dt);
         for (age, birth) in self.age.iter_mut().zip(&self.birth) {
             *age = (at - birth).max(0.) as f32;
         }
+    }
+
+    /// What is only being born has not begun to fade in or to grow, and is not to die of it.
+    pub(crate) fn has_begun(&self, index: usize) -> bool {
+        const MOMENT: f32 = 1e-6;
+        self.age[index] > self.step_time[index] + MOMENT
     }
 
     pub(crate) fn is_valid(&self, index: usize) -> bool {

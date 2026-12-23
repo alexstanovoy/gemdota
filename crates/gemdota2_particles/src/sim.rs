@@ -82,6 +82,9 @@ pub struct SystemInstance {
     restarts: BTreeMap<usize, (u64, u64)>,
     phase: Phase,
     held: bool,
+    /// Whether it is, or is below, a child that waits for the end of its parent. The end is all it
+    /// ever sees: it is in its end cap from its birth, and counts it from there.
+    begins_at_the_end: bool,
     pub(crate) children: Vec<SystemInstance>,
     #[cfg(feature = "compute")]
     pub(crate) deferred: Option<crate::gpu::compute::Deferred>,
@@ -154,7 +157,7 @@ impl CpuParticleSim {
         // Not of the id, which tells how much a viewer has seen before.
         let seed = particle_random(start.variation, 0, 0).next();
         let mut step_limit = u64::MAX;
-        let mut root = SystemInstance::new(program, seed, &mut step_limit);
+        let mut root = SystemInstance::new(program, seed, false, &mut step_limit);
         configure(&mut root);
         root.held = start.held;
         root.points.sample_frame(points, 1.);
@@ -225,6 +228,7 @@ impl CpuParticleSim {
                 } else {
                     self.root.finish(None);
                 }
+                self.root.clear_what_cannot_die();
             }
             Action::Destroy => self.root.destroy(),
             Action::EndCap => self.root.stop(Phase::EndCap, None),
@@ -257,14 +261,20 @@ impl<T> Stage<T> {
 }
 
 impl SystemInstance {
-    fn new(definition: Arc<SystemDefinition>, seed: u64, step_limit: &mut u64) -> Self {
+    fn new(
+        definition: Arc<SystemDefinition>,
+        seed: u64,
+        begins_at_the_end: bool,
+        step_limit: &mut u64,
+    ) -> Self {
         *step_limit = (*step_limit).min(definition.max_step_us);
         let children = definition
             .children
             .iter()
             .map(|child| {
                 let seed = particle_random(seed, child.ordinal as u64, 1).next();
-                Self::new(child.definition.clone(), seed, step_limit)
+                let at_the_end = begins_at_the_end || child.end_cap;
+                Self::new(child.definition.clone(), seed, at_the_end, step_limit)
             })
             .collect();
         let mut pool = ParticlePool::new(definition.room);
@@ -284,11 +294,12 @@ impl SystemInstance {
             seed,
             elapsed: 0,
             previous_step: STEP_BEFORE_THE_FIRST,
-            end_time: None,
+            end_time: begins_at_the_end.then_some(0),
             emitting_since: 0,
             restarts: BTreeMap::new(),
             phase: Phase::Pending,
             held: false,
+            begins_at_the_end,
             pre: vec![PreState::default(); definition.pre_emission.len()],
             emitters: (definition.emitters.iter())
                 .map(|stage| EmitterState::new(&stage.function))
@@ -345,6 +356,19 @@ impl SystemInstance {
         }
     }
 
+    /// Takes away what has ended and would stay for good: nobody has it any more.
+    fn clear_what_cannot_die(&mut self) {
+        for child in &mut self.children {
+            child.clear_what_cannot_die();
+        }
+        let has_ended = matches!(self.phase, Phase::EndCap | Phase::Draining);
+        if has_ended && !self.definition.dies_in_end_cap() {
+            self.counts.culled += self.pool.len() as u64;
+            self.pool.truncate(0);
+            self.finish(None);
+        }
+    }
+
     /// Has the emitters begin again, here and below, or only below in the children of a group. What
     /// lives stays, and what has died starts over.
     fn restart(&mut self, group: Option<i32>) {
@@ -377,7 +401,7 @@ impl SystemInstance {
 
     fn revive(&mut self) {
         self.elapsed = 0;
-        self.end_time = None;
+        self.end_time = self.begins_at_the_end.then_some(0);
         self.phase = Phase::Pending;
         self.previous_step = STEP_BEFORE_THE_FIRST;
         self.restarts.clear();
@@ -416,11 +440,20 @@ impl SystemInstance {
         self.finish(parent);
     }
 
-    fn pending_emission(&self, cap: bool) -> bool {
+    /// Whether an emitter is one of those before the stop, or of those that begin with it.
+    fn emits(&self, phase: EndCapPhase, stopped: bool) -> bool {
+        if stopped {
+            !self.begins_at_the_end && phase == EndCapPhase::InEndCap
+        } else {
+            phase.runs(self.begins_at_the_end)
+        }
+    }
+
+    fn pending_emission(&self, stopped: bool) -> bool {
         self.emitters
             .iter()
             .zip(&self.definition.emitters)
-            .any(|(state, stage)| !state.finished && (stage.phase == EndCapPhase::InEndCap) == cap)
+            .any(|(state, stage)| !state.finished && self.emits(stage.phase, stopped))
     }
 
     fn finish(&mut self, parent: Option<&ParticlePool>) {
@@ -608,7 +641,7 @@ impl SystemInstance {
         }
         for i in 0..self.emitters.len() {
             let stage = &self.definition.emitters[i];
-            if (stage.phase == EndCapPhase::InEndCap) != cap || self.emitters[i].finished {
+            if !self.emits(stage.phase, cap) || self.emitters[i].finished {
                 continue;
             }
             if stage.once && !first {
@@ -641,7 +674,11 @@ impl SystemInstance {
 
     fn births(&mut self, requested: u64, [start, end]: [f64; 2], parent: Option<&ParticlePool>) {
         let first = self.pool.len();
-        let since = seconds(self.emitting_since);
+        let stopped = self.phase == Phase::EndCap;
+        let since = seconds(match self.end_time {
+            Some(end) if stopped => end,
+            _ => self.emitting_since,
+        });
         let births = requested.min((self.pool.capacity() - first) as u64);
         self.counts.dropped = self.counts.dropped.saturating_add(requested - births);
         if births == 0 {
@@ -700,18 +737,14 @@ impl SystemInstance {
             particle.step_time = (end - birth).max(0.) as f32;
             particle.draw_key = draw_key;
             // The end cap counts its own time.
-            let clock = if self.end_time.is_some() {
-                birth
-            } else {
-                since + birth
-            };
+            let clock = if stopped { birth } else { since + birth };
             particle.birth_place = Place {
                 slot: first as u32 + slot as u32,
                 count: first as u32 + births as u32,
                 last_is_one: self.definition.defaults.last_slot_is_one,
             };
             for stage in &self.definition.initializers {
-                if !stage.enabled(end == 0., clock as f32, self.phase == Phase::EndCap) {
+                if !stage.enabled(end == 0., clock as f32, self.end_time.is_some()) {
                     continue;
                 }
                 let strength = stage.gate.strength_at(clock as f32, &self.points);
@@ -737,7 +770,7 @@ impl SystemInstance {
                 );
                 self.counts.invocations += 1;
             }
-            particle.birth = seconds(self.end_time.unwrap_or(self.emitting_since)) + birth;
+            particle.birth = since + birth;
             particle.record_birth(particle.step_time, flown);
             self.pool.push(particle);
             self.counts.emitted += 1;

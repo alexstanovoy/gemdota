@@ -226,6 +226,80 @@ fn an_even_ring_closes_with_all_of_its_particles() {
     }
 }
 
+/// Particles that nothing else kills fade by the second of their alphas when their effect ends, and
+/// are to be gone with it.
+#[test]
+fn a_particle_dies_when_its_two_alphas_together_have_faded() {
+    let mut f = fixture();
+    let ramp = [
+        ("m_nField", Value::Int(16)),
+        ("m_Rate", Value::Float(-4.)),
+        ("m_flEndTime", Value::Float(9999.)),
+    ];
+    let ramp = from_keys("m_Operators", "C_OP_RampScalarLinearSimple", &ramp);
+    let decay = from_keys("m_Operators", "C_OP_AlphaDecay", &[]);
+    f.0.operators = [ramp.operators, decay.operators].concat();
+    f.0.emitters.push(burst(3., 0.));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    let mut left = |millis: i64| {
+        sim.advance(GameTime::from_micros(millis * 1000), &points)
+            .unwrap();
+        sim.root().particles().len()
+    };
+    assert_eq!([left(200), left(300)], [3, 0]);
+}
+
+/// The game looks at the alpha a particle has when the rule comes to it. A fade further down the
+/// list is that of the step before, and no particle dies of the moment it only begins to fade in.
+#[test]
+fn a_particle_dies_once_it_has_faded_out_wherever_the_rule_stands() {
+    let of = |class, keys: &[(&'static str, Value)]| {
+        from_keys("m_Operators", class, keys).operators.remove(0)
+    };
+    let decay = of("C_OP_AlphaDecay", &[]);
+    let fades = [of("C_OP_FadeInSimple", &[]), of("C_OP_FadeOutSimple", &[])];
+    for place in 0..=fades.len() {
+        let mut f = fixture();
+        f.0.emitters.push(burst(3., 0.));
+        f.0.operators = fades.to_vec();
+        f.0.operators.insert(place, decay.clone());
+        let points = ControlPoints::default();
+        let mut sim = f.start(&points);
+        let seen = [10, 500, 990, 1050, 1100].map(|millis: i64| {
+            sim.advance(GameTime::from_micros(millis * 1000), &points)
+                .unwrap();
+            sim.root().particles().len()
+        });
+        let late = if place == fades.len() { 0 } else { 3 };
+        assert_eq!(seen, [3, 3, 3, late, 0], "at place {place}");
+    }
+}
+
+/// A missile's head shrinks to nothing at its end, by a rule whose limit is nothing.
+#[test]
+fn a_particle_dies_once_it_has_shrunk_to_the_limit() {
+    let mut f = fixture();
+    let ramp = [
+        ("m_Rate", Value::Float(-40.)),
+        ("m_flEndTime", Value::Float(9999.)),
+    ];
+    let ramp = from_keys("m_Operators", "C_OP_RampScalarLinearSimple", &ramp);
+    let limit = [("m_flMinRadius", Value::Float(0.))];
+    let decay = from_keys("m_Operators", "C_OP_RadiusDecay", &limit);
+    f.0.operators = [ramp.operators, decay.operators].concat();
+    f.0.constants.radius = 10.;
+    f.0.emitters.push(burst(1., 0.));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    let seen = [200, 300].map(|millis: i64| {
+        sim.advance(GameTime::from_micros(millis * 1000), &points)
+            .unwrap();
+        sim.root().particles().len()
+    });
+    assert_eq!(seen, [1, 0]);
+}
+
 /// Build 7029 hands on what a control point moved since the last step, which is nothing yet for
 /// particles born with their system. The sparks of a launch burst where they are and do not run
 /// ahead of the missile.
@@ -334,6 +408,64 @@ fn end_cap_only_emitter_runs_once_from_stop_and_never_from_drain() {
     sim.advance(GameTime::from_micros(1_500_000), &points)
         .unwrap();
     assert_eq!(sim.root().counts().emitted, 2);
+}
+
+/// A blast at the end of a missile throws pieces that decay by a rule of the end alone.
+#[test]
+fn what_begins_at_the_end_of_an_effect_is_in_its_end_cap_from_birth_and_all_below_it_too() {
+    struct Family;
+    impl bridge::Resources for Family {
+        fn system(&self, path: &str) -> Result<bridge::Decoded, String> {
+            let mut system = fixture().0;
+            let at = |end_cap, count| {
+                let mut emitter = burst(count, 0.);
+                emitter.timing.end_cap = end_cap;
+                emitter
+            };
+            let mut decay = stage(source::Operator::Decay { rope: false });
+            decay.timing.end_cap = EndCap::On;
+            let child = |path: &str, end_cap| source::Child {
+                path: path.into(),
+                delay: 0.,
+                end_cap,
+            };
+            system.children = match path {
+                "missile" => vec![child("blast", true)],
+                "blast" => vec![child("pieces", false)],
+                _ => vec![],
+            };
+            if path != "missile" {
+                // Were it still before the end, there would be four of them.
+                system.emitters = vec![at(EndCap::Off, 4.), at(EndCap::On, 1.), burst(2., 0.)];
+                system.operators = vec![decay];
+            }
+            Ok(system.into())
+        }
+        fn resolve(&self, _: bridge::AssetKind, _: &str) -> Option<bridge::AssetId> {
+            None
+        }
+    }
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(1).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    let points = ControlPoints::default();
+    let missile = bridge::compile("missile", &Family).unwrap();
+    let mut sim = CpuParticleSim::new(missile.definition, start, &points);
+    let mut seen = |millis: i64, end: bool| {
+        let at = GameTime::from_micros(millis * 1000);
+        sim.advance(at, &points).unwrap();
+        if end {
+            sim.apply(Action::EndCap);
+        }
+        let blast = &sim.root().children()[0];
+        [blast, &blast.children()[0]].map(|system| system.particles().len())
+    };
+    assert_eq!(seen(5000, true), [3, 3]);
+    assert_eq!(seen(5900, false), [3, 3]);
+    assert_eq!(seen(6100, false), [0, 0]);
 }
 
 #[test]

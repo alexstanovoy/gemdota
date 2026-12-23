@@ -1282,7 +1282,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         },
         S::PositionLock(lock) => position_lock(lock)?,
         S::EndCapTimedDecay { decay_time } => Operator::EndCapTimedDecay {
-            decay: scalar(decay_time)?.max(0.0),
+            decay: scalar_input(decay_time)?,
         },
         S::LerpEndCapScalar {
             field: source::Field::ALPHA,

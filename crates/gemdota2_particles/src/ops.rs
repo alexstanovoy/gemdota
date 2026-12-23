@@ -2792,11 +2792,11 @@ pub enum Operator {
         /// The pull and the drag where they change, in place of those.
         driven: Option<Box<(VectorInput, ScalarInput)>>,
     },
-    /// Kills a particle whose alpha falls to the threshold (`C_OP_AlphaDecay`).
+    /// Kills a particle once its two alphas together fall to the threshold (`C_OP_AlphaDecay`).
     AlphaDecay {
         threshold: f32,
     },
-    /// Kills a particle whose radius falls below the threshold (`C_OP_RadiusDecay`): how a
+    /// Kills a particle whose radius falls to the threshold (`C_OP_RadiusDecay`): how a
     /// projectile's model, shrunk by its end cap, leaves.
     RadiusDecay {
         threshold: f32,
@@ -3099,7 +3099,7 @@ pub enum Operator {
     ShiftColor(Box<[ScalarInput; 3]>),
     /// Kills every particle this long into the end cap.
     EndCapTimedDecay {
-        decay: f32,
+        decay: ScalarInput,
     },
     /// Lerps particle alpha from its initial value to `target` over `duration` seconds in end-cap.
     LerpEndCapAlpha {
@@ -3533,14 +3533,38 @@ impl<'a> ParticleStep<'a> {
 }
 
 impl Operator {
+    /// Whether particles may die of it.
+    pub(crate) fn kills(&self) -> bool {
+        matches!(
+            self,
+            Self::Decay
+                | Self::RopeDecay
+                | Self::AlphaDecay { .. }
+                | Self::RadiusDecay { .. }
+                | Self::FadeAndKill { .. }
+                | Self::EndCapDecay
+                | Self::EndCapTimedDecay { .. }
+                | Self::DistanceCull { .. }
+                | Self::Relation(crate::Relation::Behind { .. })
+                | Self::InheritFromParentParticlesV2 {
+                    orphans_die: true,
+                    ..
+                }
+        )
+    }
+
     /// Whether a timing that ramps may stand: it scales what it does by the strength that gives,
-    /// or is known to run whole at any, as the plain alpha fades do. The others run at full
-    /// strength or not at all.
+    /// or is known to run whole at any, as the plain alpha fades and what kills do. The others run
+    /// at full strength or not at all.
     pub(crate) fn scales_with_strength(&self) -> bool {
         matches!(
             self,
             Self::FadeIn { .. }
                 | Self::FadeOut { .. }
+                | Self::Decay
+                | Self::AlphaDecay { .. }
+                | Self::RadiusDecay { .. }
+                | Self::EndCapTimedDecay { .. }
                 | Self::PointYaw { .. }
                 | Self::DrawAtEndCap { .. }
                 | Self::CountAtEndCap { .. }
@@ -3713,6 +3737,7 @@ impl Operator {
                 .union(value.offset.reads())
                 .union(value.rate_scale.reads()),
             Self::InterpolateRadius { scale, .. } => reads_of(scale),
+            Self::EndCapTimedDecay { decay } => decay.reads(),
             Self::BasicMovement { driven, .. } => driven.as_ref().map_or(CpMask::EMPTY, |driven| {
                 driven.0.reads().union(driven.1.reads())
             }),
@@ -3736,7 +3761,6 @@ impl Operator {
             | Self::Decay
             | Self::VectorNoise { .. }
             | Self::Spin { .. }
-            | Self::EndCapTimedDecay { .. }
             | Self::RemapVelocityToVector { .. }
             | Self::LerpEndCapAlpha { .. }
             | Self::InheritFromParentParticlesV2 { .. }
@@ -4364,10 +4388,11 @@ impl Operator {
                 };
                 *roll += rate * pool.step_time[index] * context.strength;
             }
-            Self::EndCapTimedDecay { decay } => {
-                if context.end_cap_age.is_some_and(|age| age >= decay) {
-                    particle.pool.dead[index] = true;
-                }
+            Self::EndCapTimedDecay { ref decay } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, 0, ordinal);
+                let decay = decay.eval(&at, &mut rng);
+                particle.pool.dead[index] |= context.end_cap_age.is_some_and(|age| age > decay);
             }
             Self::LerpEndCapAlpha { target, duration } => {
                 if let Some(age) = context.end_cap_age {
@@ -4519,10 +4544,14 @@ impl Operator {
         let (index, seed) = (particle.index, context.seed);
         match *self {
             Self::AlphaDecay { threshold } => {
-                particle.pool.dead[index] |= particle.pool.alpha[index] <= threshold;
+                // Before the fades of this step, a particle is as faint as the last one left it.
+                let pool = &mut particle.pool;
+                let alpha = pool.alpha[index].min(pool.faded_alpha[index]) * pool.alpha2[index];
+                pool.dead[index] |= pool.has_begun(index) && alpha <= threshold + f32::EPSILON;
             }
             Self::RadiusDecay { threshold } => {
-                particle.pool.dead[index] |= particle.pool.radius[index] < threshold;
+                let pool = &mut particle.pool;
+                pool.dead[index] |= pool.has_begun(index) && pool.radius[index] <= threshold;
             }
             Self::FadeIn { duration } => {
                 let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);

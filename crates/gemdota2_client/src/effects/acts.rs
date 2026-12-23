@@ -283,7 +283,7 @@ impl EffectStage {
             }
         }
         for &cause in before.iter().filter(|cause| !present.contains_key(cause)) {
-            self.end_cause(cause, figures);
+            self.end_cause(cause, figures, micros);
             self.wear_off(cause, figures, micros);
         }
     }
@@ -372,13 +372,13 @@ impl EffectStage {
         }
     }
 
-    fn end_cause(&mut self, cause: Cause, figures: Figures<'_>) {
+    fn end_cause(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
         let there = |unit| figures.around.frame.unit(unit).is_some();
         // What a unit always has ends when the unit is gone or out of view.
         let is_seen = !matches!(cause, Cause::Standing(_)) && cause.unit().is_none_or(there);
         for effect in &mut self.active {
             if effect.tie().is_some_and(|tie| tie.cause == Some(cause)) {
-                effect.let_go(if is_seen { FADE } else { CUT });
+                effect.let_go(if is_seen { FADE } else { CUT }, micros);
             }
         }
     }
@@ -550,12 +550,13 @@ impl LiveEffect {
         tie.end.is_some_and(|end| micros - end >= LONGEST_MICROS)
     }
 
-    /// Has it stop, once.
-    fn let_go(&mut self, actions: [FxAction; 2]) {
+    /// Has it stop, once. A few would never be over by themselves.
+    fn let_go(&mut self, actions: [FxAction; 2], micros: i64) {
         let Some(tie) = self.tie() else {
             return;
         };
         if !std::mem::replace(&mut tie.ended, true) {
+            tie.end = Some(tie.end.map_or(micros, |end| end.min(micros)));
             self.pending_actions.extend(actions);
         }
     }
@@ -580,7 +581,7 @@ impl LiveEffect {
             }
         }
         if is_over {
-            self.let_go(FADE);
+            self.let_go(FADE, micros);
         }
         true
     }

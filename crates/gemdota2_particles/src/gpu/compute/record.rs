@@ -123,7 +123,10 @@ impl Feedback {
                 | Update::OrientToTravel { .. }
                 | Update::Restart { .. } => {}
                 Update::Particle(op) => match **op {
-                    Op::AlphaDecay { .. } => f.alpha = true,
+                    Op::AlphaDecay { .. } => {
+                        f.alpha = true;
+                        f.alternate = true;
+                    }
                     Op::RadiusDecay { .. } => f.radius = true,
                     Op::LockToBone { .. } => f.motion = true,
                     Op::Visibility { .. } | Op::Ground(_) => {

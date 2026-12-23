@@ -1,6 +1,9 @@
 use crate::support::install;
 use gemdota2_particles::bridge;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[test]
 fn authored_trees_include_repeated_delayed_and_end_cap_declarations() {
@@ -777,6 +780,70 @@ fn no_system_has_more_particles_than_it_has_room_for() {
     }
     assert_eq!(found, BTreeSet::new());
     assert!(kept * 3 < declared * 2, "{kept} of {declared}");
+}
+
+/// Systems still there a minute after they are told to end, and what of them is.
+fn left_over<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    points: impl Fn(i64) -> ControlPoints,
+) -> BTreeMap<&'a str, Vec<String>> {
+    fn living(system: &gemdota2_particles::SystemInstance, found: &mut Vec<String>) {
+        if !system.particles().is_empty() {
+            found.push(system.definition().path.to_string());
+        }
+        for child in system.children() {
+            living(child, found);
+        }
+    }
+    let mut left = BTreeMap::new();
+    for path in paths {
+        let effect = bridge::compile(path, install()).unwrap();
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(5).unwrap(),
+            variation: 7,
+            held: true,
+        };
+        let mut sim = CpuParticleSim::new(effect.definition, start, &points(0));
+        for micros in (1..=62 * 30).map(|frame: i64| frame * 33_333) {
+            sim.advance(GameTime::from_micros(micros), &points(micros))
+                .unwrap();
+            if micros == 60 * 33_333 {
+                sim.apply(Action::EndCap);
+                sim.apply(Action::Release);
+            }
+        }
+        let mut found = Vec::new();
+        living(sim.root(), &mut found);
+        if !found.is_empty() {
+            left.insert(path, found);
+        }
+    }
+    left
+}
+
+/// What never dies takes the place of what comes after it, until nothing more is shown.
+#[test]
+fn every_effect_is_gone_after_it_is_told_to_end() {
+    let missiles = attack_missiles();
+    let mut left = left_over(missiles.iter().map(String::as_str), attack_points);
+    // Where a missile has its velocity or where it lands, others read how long they last.
+    let points = |micros| {
+        let mut points = attack_points(micros);
+        for index in [1, 2] {
+            points.set_transform(CpIndex::new(index).unwrap(), Vec3::ONE, Quat::IDENTITY);
+        }
+        points
+    };
+    left.append(&mut left_over(bound_effects(), points));
+    let left: Vec<_> = left.into_keys().collect();
+    let endless = [
+        // Its fade ends half way.
+        "particles/status_fx/status_effect_thirst_vision.vpcf",
+        // Its particles are to live for eleven days.
+        "particles/units/heroes/hero_grimstroke/grimstroke_ink_footsteps.vpcf",
+    ];
+    assert_eq!(left, endless);
 }
 
 /// The missiles of every attack the unit scripts give one, hero or not.
