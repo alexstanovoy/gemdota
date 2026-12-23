@@ -222,9 +222,10 @@ cargo build -p gemdota2_web --offline --release --target wasm32-unknown-unknown 
 python3 -B crates/gemdota2_web/audio/probe/check.py
 ```
 
-Set `AUDIO_TARGET` to the workspace target directory when integrated. The
-browser probe requires Chromium and matching wasm-bindgen. It serves temporary
-media over loopback and deletes it on exit.
+`tools/gate extended` runs the last three. Set `AUDIO_TARGET` to the target
+directory if it is not that of the workspace. The browser probe requires
+Chromium and matching wasm-bindgen. It serves temporary media over loopback and
+deletes it on exit.
 
 The initial release acceptance run passed 47 checks. The cooldown fixture had
 incorrectly reset its audience to public. Preserving its player recipient made

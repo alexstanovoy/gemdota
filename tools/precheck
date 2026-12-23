@@ -1,22 +1,3 @@
-#!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")/.."
-if [[ ${1:-} != --inside ]]; then
-    export HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-24G} HEAVY_VRAM_EST=${HEAVY_VRAM_EST:-14G}
-    exec "${HEAVY:?source the unit environment first}" "$PWD/tools/precheck" --inside
-fi
-python3 -B tools/test_gates.py
-python3 -B tools/test_bench_replay.py
-tools/check-product
-python3 tools/gates.py
-cargo deny check
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- -D warnings
-# Build fresh wasm32 capture module before tests so Chromium gates never run stale WASM.
-cargo build --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown \
-    --features snapshot,deterministic-render --quiet
-# Run workspace tests in parallel; heavy GPU/Chromium E2E scenarios self-bound concurrency.
-cargo test --no-fail-fast --locked --workspace --all-features --profile test-release --quiet -- \
-    --include-ignored --skip cost_of_projected_fight_and_full_vmix_at_240_hz
-# Reuse test-release target dir for default-feature wasm32 check (profile package overrides apply to deps too).
-cargo check --locked --profile test-release -p gemdota2_web --target wasm32-unknown-unknown --quiet
+#!/bin/sh
+# The old name of the checks before a merge. The scenarios in a browser are in `tools/gate extended`.
+exec "$(dirname "$0")/gate" standard "$@"
