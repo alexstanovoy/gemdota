@@ -2,6 +2,7 @@
 //! the engine. Activations carry the revision of the displayed controls.
 mod boot_loading;
 mod dashboard;
+mod lobby;
 pub(crate) mod markup;
 mod pick;
 mod settings;
@@ -9,10 +10,12 @@ use crate::{ActionId, Error, PanelId, Target, Ui};
 pub use boot_loading::BootLoading;
 pub use dashboard::{
     ActiveMatchDock, Dashboard, DashboardState, HERO_ABILITY_SLOTS, HeroShowcaseTab, LadderFilter,
-    LadderRow, LobbiesTab, Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard,
-    RecordingRow, Seat,
+    LadderRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
 };
 use heatel::panorama::Panel as Xml;
+pub use lobby::{
+    LOBBY_MAPS, LOBBY_MODES, Lobby, LobbyChoice, LobbyForm, LobbyRow, LobbySummary, Seat,
+};
 pub use pick::{
     Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroFilter, HeroInspectStats,
     HeroPick, HeroRole, PickAction, PickSlot, PickView,

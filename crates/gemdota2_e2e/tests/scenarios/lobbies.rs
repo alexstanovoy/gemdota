@@ -1,0 +1,450 @@
+//! A lobby that a player makes in the menu, from the button to the match, as they click through it.
+use super::{
+    deterministic_capture::{native_harness, playable_showcase_pack_dir},
+    gpu_permit,
+    menu_screens::menu_pack_dir,
+    screen::{Screen, at},
+};
+use dotaoss_proto::{HeroId, SlotId};
+use gemdota2_engine::api::Phase;
+use gemdota2_present::{Modifiers, api::HostCommand};
+use gemdota2_testkit::{Expected, capture::decode_png, expect, hero_card};
+use gemdota2_ui::{Panel, PanelId};
+
+const SCREEN: [u32; 2] = [1920, 1080];
+const NOWHERE: [u32; 2] = [960, 1070];
+
+/// The lobbies of the menu, with nothing under the pointer.
+fn lobbies(pack: &std::path::Path) -> Screen {
+    let mut screen = Screen::with_menu(pack, SCREEN);
+    screen.click(&["TopBarCollection"], 30);
+    rest(&mut screen);
+    screen
+}
+
+/// Take the pointer away and let everything come to a stop.
+fn rest(screen: &mut Screen) {
+    screen.hand(gemdota2_engine::api::Gesture::Move, NOWHERE);
+    for _ in 0..40 {
+        screen.settle();
+    }
+}
+
+fn find(screen: &Screen, path: &[&str]) -> PanelId {
+    let ui = screen.ui();
+    let found = path
+        .iter()
+        .try_fold(ui.root(), |parent, name| ui.resolve(parent, name));
+    found.unwrap_or_else(|error| panic!("{path:?}: {error}"))
+}
+
+fn panel<'a>(screen: &'a Screen, path: &[&str]) -> &'a Panel {
+    let id = find(screen, path);
+    screen.ui().panel(id).expect("a panel that was found")
+}
+
+fn is_shown(screen: &Screen, path: &[&str]) -> bool {
+    panel(screen, path).geometry.visible
+}
+
+/// All that one can read within a panel.
+fn letters(screen: &Screen, path: &[&str]) -> String {
+    let within = screen.ui().descendants(find(screen, path));
+    let within = within.expect("what is in the panel").iter();
+    let all = std::iter::once(panel(screen, path)).chain(within);
+    let shown = all.filter(|panel| panel.geometry.visible);
+    let texts = shown.filter_map(|panel| panel.text.as_deref());
+    texts.collect::<Vec<_>>().join(" ")
+}
+
+fn write(screen: &mut Screen, text: &str) {
+    for letter in text.chars() {
+        let code = match letter {
+            ' ' => "Space".to_owned(),
+            '0'..='9' => format!("Digit{letter}"),
+            _ => format!("Key{}", letter.to_ascii_uppercase()),
+        };
+        let modifiers = Modifiers {
+            shift: letter.is_ascii_uppercase(),
+            ..Modifiers::default()
+        };
+        screen.key(&code, modifiers, true);
+        screen.key(&code, modifiers, false);
+    }
+    screen.settle();
+}
+
+/// The seats of the room that somebody has, with their names.
+fn seated(screen: &Screen) -> Vec<(usize, String)> {
+    let row = |n| format!("LobbySlot{n}");
+    let taken = (0..10).filter(|&n| {
+        let classes = &panel(screen, &["Lobby", &row(n)]).classes;
+        classes.iter().any(|class| class == "PlayerInSlot")
+    });
+    let name = |n| letters(screen, &["Lobby", &row(n), "LobbyPlayerName"]);
+    taken.map(|n| (n, name(n))).collect()
+}
+
+/// Open the dialog of a new lobby and give it a name.
+fn name_lobby(screen: &mut Screen, name: &str) {
+    screen.click(&["CreateLobbyButton"], 0);
+    rest(screen);
+    screen.click(&["LobbySettings", "GameNameTextEntry"], 0);
+    write(screen, name);
+}
+
+fn summary(screen: &Screen) -> String {
+    letters(screen, &["Lobby", "SettingsContainer"])
+}
+
+#[test]
+fn a_lobby_is_made_changed_and_played() {
+    let _gpu = gpu_permit();
+    let mut screen = lobbies(playable_showcase_pack_dir(native_harness()));
+    name_lobby(&mut screen, "Friday Mid");
+    screen.click(&["LobbySettings", "PasswordTextEntry"], 0);
+    write(&mut screen, "secret");
+    screen.click(&["LobbySettings", "LobbyModeDropdown"], 20);
+    screen.click(&["LobbyMode1"], 20);
+    screen.click(&["LobbySettings", "CheatsToggleButton"], 5);
+    screen.click(&["LobbySettings", "AdvancedSettingsTitle"], 20);
+    screen.click(&["LobbySettings", "FillWithBotsToggleButton"], 5);
+    screen.click(&["LobbySettings", "CreateButton"], 0);
+    rest(&mut screen);
+    let title = letters(&screen, &["Lobby", "LobbyTitle"]);
+    expect(
+        (screen.presenter.phase(), title, seated(&screen)),
+        Expected::contract(
+            "the player has the first seat of the lobby",
+            (
+                Phase::Lobby,
+                "Friday Mid".to_owned(),
+                vec![(0, "Player".to_owned())],
+            ),
+        ),
+    );
+    expect(
+        summary(&screen),
+        Expected::contract(
+            "it is as they asked for",
+            [
+                "LOBBY SETTINGS EDIT",
+                "GAME MODE 1V1 SOLO MID BOTS PASSIVE / PASSIVE PASSWORD YES SPECTATORS NO",
+                "SERVER LOCAL HOST CHEATS YES VISIBILITY UNLISTED MAP DOTA",
+            ]
+            .join(" "),
+        ),
+    );
+
+    screen.click(&["Lobby", "SettingsEditButton"], 0);
+    rest(&mut screen);
+    screen.click(&["LobbySettings", "AdvancedSettingsTitle"], 20);
+    screen.click(&["LobbySettings", "FillWithBotsToggleButton"], 5);
+    screen.click(&["LobbySettings", "OKButton"], 0);
+    rest(&mut screen);
+    expect(
+        summary(&screen).contains("BOTS NONE / NONE"),
+        Expected::contract("no bots after all", true),
+    );
+
+    screen.click(&["Lobby", "LobbySlot5", "LobbySlotBackground"], 20);
+    let moved = seated(&screen);
+    screen.click(&["Lobby", "SwapTeamsButton"], 20);
+    expect(
+        [moved, seated(&screen)],
+        Expected::contract(
+            "they go over to the Dire and back",
+            [5, 0].map(|seat| vec![(seat, "Player".to_owned())]),
+        ),
+    );
+
+    screen.click(&["LobbyPlayButton"], 60);
+    expect(
+        screen.presenter.phase(),
+        Expected::contract("the draft is on", Phase::Selecting),
+    );
+    screen.click(&[&hero_card(HeroId::SHADOW_FIEND)], 20);
+    screen.click(&["LockInButton"], 60);
+    for _ in 0..400 {
+        screen.settle();
+        if screen.presenter.phase() == Phase::Playing {
+            break;
+        }
+    }
+    for _ in 0..30 {
+        screen.settle();
+    }
+    screen.save("lobbies_playing");
+    let shown = screen.presenter.match_snapshot(at(screen.now));
+    let hero = shown.frame.as_ref().and_then(|frame| {
+        let hero = frame.hero(SlotId(0))?;
+        hero.observation().hero
+    });
+    expect(
+        (screen.presenter.phase(), hero),
+        Expected::contract(
+            "the match is on with the hero they chose",
+            (Phase::Playing, Some(HeroId::SHADOW_FIEND)),
+        ),
+    );
+}
+
+#[test]
+fn a_lobby_needs_a_name_and_is_left_without_a_trace() {
+    let _gpu = gpu_permit();
+    let mut screen = lobbies(menu_pack_dir(native_harness()));
+    let is_asking = |screen: &Screen| is_shown(screen, &["LobbySettings"]);
+    screen.click(&["JoinServer"], 5);
+    screen.presenter.drain_host_commands();
+    let joining = screen.presenter.phase();
+    screen.click(&["CreateLobbyButton"], 20);
+    let commands = screen.presenter.drain_host_commands();
+    expect(
+        (joining, commands.contains(&HostCommand::Disconnect)),
+        Expected::contract(
+            "nobody waits for a server while they make a lobby",
+            (Phase::Connecting, true),
+        ),
+    );
+    screen.click(&["LobbySettings", "CreateButton"], 20);
+    let without_name = (is_asking(&screen), screen.presenter.phase());
+    screen.key("Escape", Modifiers::default(), true);
+    screen.key("Escape", Modifiers::default(), false);
+    rest(&mut screen);
+    expect(
+        (without_name, is_asking(&screen)),
+        Expected::contract(
+            "the dialog stays until it has a name or is closed",
+            ((true, Phase::Offline), false),
+        ),
+    );
+    for leave in ["LeaveLobbyButton", "DestroyLobbyButton"] {
+        name_lobby(&mut screen, "short");
+        screen.click(&["LobbySettings", "CreateButton"], 30);
+        let made = screen.presenter.phase();
+        screen.click(&["Lobby", leave], 0);
+        rest(&mut screen);
+        expect(
+            (
+                made,
+                screen.presenter.phase(),
+                is_shown(&screen, &["LobbyBrowser"]),
+                is_shown(&screen, &["Lobby"]),
+            ),
+            Expected::contract(
+                "the lobbies are there again",
+                (Phase::Lobby, Phase::Offline, true, false),
+            ),
+        );
+    }
+}
+
+/// A pixel, and its colour in build 7029 (the browser and the dialog) or in build 6997, which has the
+/// same sheets for the room, but without a connection does not let one in.
+type Spot = ([usize; 2], [u8; 3]);
+
+/// The ground of the drawer, the bar over the list, the edge of the list, two lists to choose from
+/// with an arrow, the field, and the buttons.
+const BROWSER: [Spot; 13] = [
+    ([1205, 150], [27, 29, 33]),
+    ([1205, 400], [16, 18, 20]),
+    ([1205, 800], [5, 6, 6]),
+    ([1400, 124], [0, 0, 0]),
+    ([1866, 400], [0, 0, 0]),
+    ([1230, 400], [23, 25, 29]),
+    ([1400, 732], [39, 44, 44]),
+    ([1514, 747], [255, 255, 255]),
+    ([1700, 806], [0, 0, 0]),
+    ([1700, 864], [29, 34, 34]),
+    ([1550, 960], [15, 26, 54]),
+    ([1550, 998], [22, 39, 74]),
+    ([1550, 1020], [20, 22, 25]),
+];
+/// The ground of the dialog, what is right behind its heading, its fields, the arrow of a list, a
+/// ticked box, the mark of what is missing, and the buttons, of which one cannot be used yet.
+const DIALOG: [Spot; 12] = [
+    ([310, 300], [35, 35, 38]),
+    ([679, 331], [34, 34, 37]),
+    ([310, 780], [29, 30, 33]),
+    ([500, 415], [20, 20, 20]),
+    ([500, 445], [33, 33, 33]),
+    ([1000, 415], [40, 45, 45]),
+    ([1112, 434], [255, 255, 255]),
+    ([1179, 469], [198, 230, 230]),
+    ([560, 391], [52, 0, 0]),
+    ([820, 725], [31, 33, 36]),
+    ([1000, 755], [43, 47, 52]),
+    ([1500, 755], [65, 73, 79]),
+];
+/// The end of the open list of modes, which is not as wide as its button, and what is behind it.
+const MODES: [Spot; 2] = [([1080, 480], [62, 69, 73]), ([1100, 480], [29, 30, 33])];
+/// The ground of the room, the edges of the seats and of who has none, the settings, and the buttons
+/// to leave and to start.
+const ROOM: [Spot; 12] = [
+    ([1205, 150], [27, 30, 33]),
+    ([1205, 800], [7, 7, 8]),
+    ([1217, 420], [0, 0, 0]),
+    ([1220, 420], [8, 9, 11]),
+    ([1240, 480], [24, 26, 30]),
+    ([1552, 250], [32, 35, 39]),
+    ([1221, 585], [7, 8, 10]),
+    ([1240, 690], [18, 18, 19]),
+    ([1240, 780], [22, 24, 26]),
+    ([1550, 985], [68, 44, 45]),
+    ([1545, 1012], [42, 66, 116]),
+    ([1545, 1055], [55, 83, 130]),
+];
+
+/// The spots of a picture that are not of the colour that they have in the game.
+fn off_spots(picture: &[u8], spots: &[Spot]) -> Vec<String> {
+    const NEAR: u8 = 4;
+    let seen = |[x, y]: [usize; 2]| {
+        let at = 4 * (y * SCREEN[0] as usize + x);
+        [picture[at], picture[at + 1], picture[at + 2]]
+    };
+    let is_off = |seen: [u8; 3], wanted: [u8; 3]| {
+        let mut pairs = seen.into_iter().zip(wanted);
+        pairs.any(|(a, b)| a.abs_diff(b) > NEAR)
+    };
+    let off = spots
+        .iter()
+        .map(|&(spot, wanted)| (spot, seen(spot), wanted));
+    let off = off.filter(|&(_, seen, wanted)| is_off(seen, wanted));
+    off.map(|(spot, seen, wanted)| format!("{spot:?} is {seen:?} and not {wanted:?}"))
+        .collect()
+}
+
+#[test]
+fn the_lobbies_look_as_in_the_game() {
+    let _gpu = gpu_permit();
+    let mut screen = lobbies(menu_pack_dir(native_harness()));
+    screen.save("lobbies_browser");
+    let mut off = off_spots(&screen.picture(), &BROWSER);
+    screen.click(&["CreateLobbyButton"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_create");
+    off.extend(off_spots(&screen.picture(), &DIALOG));
+    screen.click(&["LobbySettings", "GameNameTextEntry"], 0);
+    write(&mut screen, "oracle");
+    screen.click(&["LobbySettings", "PasswordTextEntry"], 0);
+    write(&mut screen, "secret");
+    screen.click(&["LobbySettings", "LobbyModeDropdown"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_create_modes");
+    off.extend(off_spots(&screen.picture(), &MODES));
+    screen.click(&["LobbyMode1"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_create_named");
+    screen.click(&["LobbySettings", "AdvancedSettingsTitle"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_create_advanced");
+    screen.click(&["LobbySettings", "CreateButton"], 0);
+    rest(&mut screen);
+    screen.save("lobbies_room");
+    off.extend(off_spots(&screen.picture(), &ROOM));
+    expect(
+        off,
+        Expected::contract(
+            "every spot has the colour of the game",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+    use crate::scenarios::deterministic_capture::capture_out_dir;
+    use gemdota2_testkit::capture::PlayedPage;
+    use std::fs;
+
+    /// The page and a twin of it that knows where everything is.
+    struct Pair {
+        page: PlayedPage,
+        twin: Screen,
+    }
+
+    impl Pair {
+        fn click(&mut self, path: &[&str]) {
+            let pixel = self.twin.middle_of(path);
+            self.twin.click(path, 40);
+            self.page.click(pixel).expect("click");
+            self.page.frames(40).expect("let the page change");
+        }
+
+        fn write(&mut self, text: &str) {
+            write(&mut self.twin, text);
+            for letter in text.chars() {
+                let code = format!("Key{}", letter.to_ascii_uppercase());
+                let key = self.page.key(&code, &letter.to_string());
+                key.expect("press a key");
+            }
+        }
+
+        fn rest(&mut self) {
+            rest(&mut self.twin);
+            self.page.point(NOWHERE).expect("move the pointer away");
+            self.page.frames(40).expect("let the page come to a stop");
+        }
+
+        /// The spots that are off on the page, whose picture is kept.
+        fn off_spots(&mut self, name: &str, spots: &[Spot]) -> Vec<String> {
+            let file = self.page.picture().expect("a picture of the page");
+            if let Some(out) = capture_out_dir() {
+                let out = out.join("chromium");
+                fs::create_dir_all(&out).expect("a directory for pictures");
+                let kept = fs::write(out.join(format!("{name}.png")), &file);
+                kept.expect("write the picture");
+            }
+            off_spots(&decode_png(&file).expect("a sound picture"), spots)
+        }
+    }
+
+    #[test]
+    fn a_page_makes_a_lobby_and_plays_in_it() {
+        let _gpu = gpu_permit();
+        let pack = playable_showcase_pack_dir(native_harness());
+        let mut pair = Pair {
+            page: PlayedPage::open(pack, "", SCREEN).expect("open the menu"),
+            twin: Screen::with_menu(pack, SCREEN),
+        };
+        pair.click(&["TopBarCollection"]);
+        pair.rest();
+        let mut off = pair.off_spots("lobbies_browser", &BROWSER);
+        pair.click(&["CreateLobbyButton"]);
+        pair.rest();
+        off.extend(pair.off_spots("lobbies_create", &DIALOG));
+        pair.click(&["LobbySettings", "GameNameTextEntry"]);
+        pair.write("oracle");
+        pair.click(&["LobbySettings", "PasswordTextEntry"]);
+        pair.write("secret");
+        pair.click(&["LobbySettings", "LobbyModeDropdown"]);
+        off.extend(pair.off_spots("lobbies_create_modes", &MODES));
+        pair.click(&["LobbyMode1"]);
+        pair.click(&["LobbySettings", "CreateButton"]);
+        pair.rest();
+        off.extend(pair.off_spots("lobbies_room", &ROOM));
+        let made = pair.page.phase().expect("the phase");
+        pair.click(&["Lobby", "LobbySlot5", "LobbySlotBackground"]);
+        pair.click(&["LobbyPlayButton"]);
+        let started = pair.page.phase().expect("the phase");
+        pair.click(&[&hero_card(HeroId::SHADOW_FIEND)]);
+        pair.click(&["LockInButton"]);
+        let ready = "window.__client.phase() === 'Playing' && window.__client.is_screen_ready()";
+        pair.page.wait_for(ready).expect("the match begins");
+        pair.page.frames(20).expect("draw it");
+        pair.off_spots("lobbies_playing", &[]);
+        expect(
+            (made, started, off, pair.page.errors().expect("the console")),
+            Expected::contract(
+                "a lobby, a draft, and the colours of the game on the way",
+                (
+                    "Lobby".to_owned(),
+                    "Selecting".to_owned(),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            ),
+        );
+    }
+}

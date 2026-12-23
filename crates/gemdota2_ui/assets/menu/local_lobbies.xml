@@ -5,49 +5,36 @@
         <include src="s2r://panorama/styles/popups/popups_shared.vcss" />
         <include src="s2r://panorama/styles/gemdota/pages.vcss" />
     </styles>
-    <Panel id="LobbiesPage" class="CustomMenuPage Narrow">
-        <Panel class="PageHeading">
-            <Label class="PageTitle" text="#DotaOSS_Lobbies_Title" />
-        </Panel>
-        <Panel class="PageTabs">
-            <Panel class="TabGroupContainer">
-                <TabButton id="ServiceTab" class="TabItem" text="#DotaOSS_Lobbies_Service" />
-                <TabButton id="LocalTab" class="TabItem" text="#DotaOSS_Lobbies_Local" />
-                <TabButton id="AddressTab" class="TabItem" text="#DotaOSS_Lobbies_Direct" />
+    <Panel id="LobbiesPage">
+        <Panel class="CustomMenuPage">
+            <Panel class="PageHeading">
+                <Label class="PageTitle" text="#DotaOSS_Lobbies_Title" />
+            </Panel>
+            <Panel id="DirectJoinPane" class="Column DashboardCard DirectJoin Spaced">
+                <Label class="SectionTitle" text="#DotaOSS_Lobbies_Direct" />
+                <Label class="Caption FormLabel Spaced" text="#DotaOSS_Lobbies_ServerAddress" />
+                <TextEntry id="ServerAddress" class="Field" placeholder="127.0.0.1:7420" />
+                <Label id="DirectJoinStatus" class="Hint Spaced" />
+                <Panel class="Row Spaced">
+                    <TextButton id="JoinLocalServer" class="ButtonBevel FormAction" text="#DotaOSS_Lobbies_JoinLocal" />
+                    <Panel class="Grow" />
+                    <TextButton id="JoinServer" class="ButtonBevel Green FormAction" text="#DotaOSS_Lobbies_Join" />
+                </Panel>
             </Panel>
         </Panel>
-        <Panel id="ServiceLobbiesPane" class="Column Remaining Spaced">
-            <Panel id="ServiceBrowserHost" class="Column Remaining">
+        <Panel id="LobbyDrawer" hittest="false">
+            <Panel id="LobbySelectorContent">
                 <DOTALobbyBrowser id="LobbyBrowser" />
+                <Panel id="CreateLobby">
+                    <Button id="CreateLobbyButton" class="PlayButton">
+                        <Label id="CreateLobbyText" text="#DOTA_Create_Lobby" />
+                    </Button>
+                </Panel>
             </Panel>
-            <Panel id="ServiceRoomHost" class="Column Remaining">
-                <DOTALobby id="Lobby" />
-            </Panel>
+            <DOTALobby id="Lobby" hittest="false" />
         </Panel>
-        <Panel id="LocalLobbyPane" class="Column DashboardCard DirectJoin Spaced">
-            <Label class="SectionTitle" text="#DotaOSS_Lobbies_Local" />
-            <Label id="LocalServerInfo" class="Hint Spaced" />
-            <Panel class="Row Spaced">
-                <TabButton id="LocalModeSolo" class="TabItem" text="#DotaOSS_Mode_SoloMid" />
-                <TabButton id="LocalModeAllPick" class="TabItem Inset" text="#DotaOSS_Mode_AllPick" />
-            </Panel>
-            <Panel class="Row Spaced">
-                <Panel class="Grow" />
-                <TextButton id="LaunchLocalButton" class="ButtonBevel Green FormAction" text="#DotaOSS_Lobbies_StartLocal" />
-            </Panel>
-            <Label id="LocalLobbyStatus" class="Hint Negative Spaced" />
-        </Panel>
-        <Panel id="DirectJoinPane" class="Column DashboardCard DirectJoin Spaced">
-            <Label class="SectionTitle" text="#DotaOSS_Lobbies_Direct" />
-            <Label class="Caption FormLabel Spaced" text="#DotaOSS_Lobbies_ServerAddress" />
-            <TextEntry id="ServerAddress" class="Field" placeholder="127.0.0.1:7420" />
-            <Label class="Caption FormLabel Spaced" text="#DotaOSS_Lobbies_InviteKey" />
-            <TextEntry id="JoinKey" class="Field" placeholder="Optional invite key" />
-            <Label id="DirectJoinStatus" class="Hint Spaced" />
-            <Panel class="Row Spaced">
-                <Panel class="Grow" />
-                <TextButton id="JoinLobby" class="ButtonBevel Green FormAction" text="#DotaOSS_Lobbies_Join" />
-            </Panel>
-        </Panel>
+        <Button id="LobbyPlayButton" class="PlayButton">
+            <Label id="LobbyPlayText" />
+        </Button>
     </Panel>
 </root>

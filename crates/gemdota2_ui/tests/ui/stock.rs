@@ -524,8 +524,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         PlayerText, Pointer, PointerEvent,
         menu::{
             ActiveMatchDock, Attribute, Dashboard, DashboardState, Hero, LadderFilter, LadderRow,
-            LobbiesTab, Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
-            Seat,
+            Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow, Seat,
         },
     };
     let at = UiTime::from_micros;
@@ -780,8 +779,9 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         status_message: None,
         status_is_error: false,
         active_match: ActiveMatchDock::Running,
-        lobbies_tab: LobbiesTab::Service,
-        local_mode_all_pick: false,
+        lobby_search: "",
+        lobby_form: None,
+        lobby_maps: &[],
         lobbies: &[],
         room: None,
         profile_tab: ProfileTab::History,
@@ -931,13 +931,12 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     );
     let mut lobby = Lobby {
         title: PlayerText::new("Draft room").unwrap(),
-        host: PlayerText::new("Alex").unwrap(),
+        host: Some(PlayerText::new("Alex").unwrap()),
         seats: Default::default(),
-        can_start: true,
-        can_edit: true,
+        hosted: None,
     };
     lobby.seats[0] = Seat {
-        player: Some(lobby.host.clone()),
+        player: lobby.host.clone(),
         local: true,
         ..Seat::default()
     };

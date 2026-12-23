@@ -1,11 +1,13 @@
 #![deny(clippy::float_arithmetic)]
 //! Adapter for dotaoss's session and replay APIs. Socket and replay code in that
 //! dependency must stay out of the engine's feature graph.
+mod lobby;
 mod local;
 mod replay;
 #[cfg(feature = "snapshot")]
 pub mod synthetic;
 
+pub use lobby::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 pub use local::{LocalConfig, PreparedLocalMatch};
 
 use dotaoss_client::{
@@ -525,6 +527,7 @@ enum Link {
     },
     Recording(Box<replay::Recording>),
     Local(Box<local::LocalSession>),
+    Lobby(Box<lobby::HostedLobby>),
 }
 
 /// Non-generic unified live & recorded match transport feeding one `ClientApp<Session>`.
@@ -612,6 +615,75 @@ impl Match {
         Ok(())
     }
 
+    /// Open a lobby that this client hosts, with its player in the first seat.
+    pub fn host_lobby(
+        &mut self,
+        settings: LobbySettings,
+        player_name: String,
+        at: Instant,
+    ) -> Result<(), MatchError> {
+        let app = &mut self.app;
+        let lobby = lobby::HostedLobby::open(app, settings, player_name, at, &mut |_| {})?;
+        self.link = Link::Lobby(Box::new(lobby));
+        Ok(())
+    }
+
+    /// The settings of the lobby that this client hosts.
+    #[must_use]
+    pub fn hosted_lobby(&self) -> Option<&LobbySettings> {
+        match &self.link {
+            Link::Lobby(lobby) => Some(lobby.settings()),
+            _ => None,
+        }
+    }
+
+    pub fn change_lobby(&mut self, settings: LobbySettings, at: Instant) -> Result<(), MatchError> {
+        match &mut self.link {
+            Link::Lobby(lobby) => lobby.change(&mut self.app, settings, at, &mut |_| {}),
+            _ => Err(MatchError::WrongLink),
+        }
+    }
+
+    /// Move the player of a hosted lobby to another seat.
+    pub fn take_seat(&mut self, seat: SlotId, at: Instant) -> Result<(), MatchError> {
+        match &mut self.link {
+            Link::Lobby(lobby) => lobby.take_seat(&mut self.app, seat, at, &mut |_| {}),
+            _ => Err(MatchError::WrongLink),
+        }
+    }
+
+    /// Have the sides of the hosted lobby change places.
+    pub fn swap_teams(&mut self, at: Instant) -> Result<(), MatchError> {
+        match &mut self.link {
+            Link::Lobby(lobby) => {
+                let seat = lobby.opposite_seat();
+                lobby.take_seat(&mut self.app, seat, at, &mut |_| {})
+            }
+            _ => Err(MatchError::WrongLink),
+        }
+    }
+
+    /// Let everybody in the hosted lobby pick their heroes.
+    pub fn start_lobby(&mut self, at: Instant) -> Result<(), MatchError> {
+        match &mut self.link {
+            Link::Lobby(lobby) => lobby.start(at),
+            _ => Err(MatchError::WrongLink),
+        }
+    }
+
+    /// The match that the hosted lobby has drafted, once.
+    pub fn take_drafted(&mut self) -> Option<LocalConfig> {
+        match &mut self.link {
+            Link::Lobby(lobby) => lobby.take_drafted(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        matches!(self.link, Link::Recording(_))
+    }
+
     pub fn input(&mut self, at: Instant, input: Input) -> Result<(), MatchError> {
         self.input_with(at, input, |_| {})
     }
@@ -622,7 +694,7 @@ impl Match {
         input: Input,
         mut on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        if matches!(self.link, Link::Recording(_))
+        if self.is_recording()
             && matches!(
                 input,
                 Input::Transport(Control::Pause | Control::Resume | Control::Rate(_))
@@ -630,14 +702,16 @@ impl Match {
         {
             self.advance(at, &mut on_tick)?;
         }
-        if matches!(self.link, Link::Local(_)) && matches!(input, Input::Leave) {
+        if matches!(self.link, Link::Local(_) | Link::Lobby(_)) && matches!(input, Input::Leave) {
             self.reset_network();
             return Ok(());
         }
         self.app.push_input(at, input)?;
         self.app.advance_to(at, &mut on_tick)?;
-        if let Link::Local(local) = &mut self.link {
-            local.drain_outgoing(&mut self.app, at, &mut on_tick)?;
+        match &mut self.link {
+            Link::Local(local) => local.drain_outgoing(&mut self.app, at, &mut on_tick)?,
+            Link::Lobby(lobby) => lobby.drain_outgoing(&mut self.app),
+            Link::Network { .. } | Link::Recording(_) => {}
         }
         self.service_reposition(at, &mut on_tick)
     }
@@ -719,13 +793,14 @@ impl Match {
             Link::Local(local) => {
                 local.advance(&mut self.app, at, &mut on_tick)?;
             }
+            Link::Lobby(lobby) => lobby.advance(&mut self.app, at, &mut on_tick)?,
             Link::Network { .. } => {}
         }
         Ok(())
     }
 
     pub fn next_outgoing_frame(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
-        if matches!(self.link, Link::Local(_)) {
+        if matches!(self.link, Link::Local(_) | Link::Lobby(_)) {
             return Ok(None);
         }
         if let Link::Network { preamble_sent, .. } = &mut self.link

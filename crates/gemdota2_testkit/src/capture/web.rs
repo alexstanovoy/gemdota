@@ -1029,7 +1029,7 @@ fn verify_pkg_dir(dir: &Path) -> Result<(), CaptureError> {
     Ok(())
 }
 
-fn resolve_web_pkg() -> Result<PathBuf, CaptureError> {
+pub(super) fn resolve_web_pkg() -> Result<PathBuf, CaptureError> {
     if let Some(env_dir) = env::var_os("GEMDOTA_WEB_CAPTURE_PKG") {
         let dir = PathBuf::from(env_dir);
         verify_pkg_dir(&dir)?;
@@ -1761,7 +1761,7 @@ const E2E_CANVAS_READBACK_SCRIPT: &str = r#"<script>
 </script>"#;
 
 #[derive(Clone, Copy)]
-enum EndUserFaultMode {
+pub(super) enum EndUserFaultMode {
     Menu404,
     Menu503ExhaustThenRecover,
     BrokenWorker404,
@@ -2094,7 +2094,7 @@ struct EndUserCaseResult {
     menu_503_hits: u64,
 }
 
-struct EndUserServer {
+pub(super) struct EndUserServer {
     port: u16,
     state: Arc<EndUserServerState>,
     stop: Arc<AtomicBool>,
@@ -2102,7 +2102,11 @@ struct EndUserServer {
 }
 
 impl EndUserServer {
-    fn spawn(
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(super) fn spawn(
         pack_dir: &Path,
         pkg_dir: &Path,
         menu_blob_rel: &str,

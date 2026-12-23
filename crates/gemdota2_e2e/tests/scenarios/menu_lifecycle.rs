@@ -784,7 +784,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
 fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_commands() {
     use gemdota2_client::menu::{MAX_HOST_COMMANDS, MenuStage};
     use gemdota2_feed::{RecordingCompatibility, inspect_recording_preamble};
-    use gemdota2_ui::menu::{LobbiesTab, ProfileTab};
+    use gemdota2_ui::menu::ProfileTab;
 
     let mut clock = Clock::new(Manual::default());
     let t0 = clock.now().unwrap();
@@ -877,8 +877,8 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
             topbar_bg_has(&menu, "TopBarCollection"),
         ),
         Expected::contract(
-            "TopBarCollection (LOBBIES) navigates to Lobbies(Service) page with TopBarBackground.TopBarCollection",
-            (DashboardView::Lobbies(LobbiesTab::Service), true),
+            "TopBarCollection (LOBBIES) navigates to the Lobbies page with TopBarBackground.TopBarCollection",
+            (DashboardView::Lobbies, true),
         ),
     );
     click_dash(&mut menu, &mut clock, "TopBarLearn");
@@ -1411,8 +1411,6 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
     // 4. Typing into focused #ServerAddress updates Direct Join connect target.
     click_panel(&mut client, &mut clock, "TopBarCollection");
     refresh_frame(&mut client, &mut clock);
-    click_panel(&mut client, &mut clock, "AddressTab");
-    refresh_frame(&mut client, &mut clock);
     click_panel(&mut client, &mut clock, "ServerAddress");
     for _ in 0..4 {
         clock.port_mut().nanos += 1_000_000;
@@ -1439,7 +1437,7 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
             .expect("type digit");
     }
     refresh_frame(&mut client, &mut clock);
-    click_panel(&mut client, &mut clock, "JoinLobby");
+    click_panel(&mut client, &mut clock, "JoinServer");
     let cmds_direct = client.drain_host_commands();
 
     expect(

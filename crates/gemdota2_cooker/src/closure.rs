@@ -162,6 +162,7 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
     ("DOTALobbyBrowserInstance", "Lobbies browser row"),
     ("DOTALobby", "Lobby room page"),
     ("DOTALobbyPlayerRow", "Lobby room player row"),
+    ("PopupLobbySettings", "Lobby settings dialog"),
 ];
 
 /// Checked-in tag -> layout path aliases for tags whose compiled layout has a
@@ -463,7 +464,8 @@ fn dynamic_tag_mask(tag: &str) -> u8 {
         "DOTAHeroesPage"
         | "DOTAHeroPageNewV2"
         | "DOTAProfileBattleStatsPage"
-        | "DOTAAvatarImage" => ROOT_DASHBOARD,
+        | "DOTAAvatarImage"
+        | "PopupLobbySettings" => ROOT_DASHBOARD,
         "DOTATooltipAbility" | "DOTAAbilityDetails" => ROOT_HUD | ROOT_TOOLTIPS,
         "DOTALobbyBrowser"
         | "DOTALobbyBrowserInstance"

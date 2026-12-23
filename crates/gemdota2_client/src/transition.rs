@@ -308,10 +308,9 @@ impl Client {
         };
         // The first tick already belongs to the new match and to the seat taken in it.
         self.audio.clear();
-        self.observe_session_from(
-            Some(gemdota2_feed::PreparedLocalMatch::SEAT),
-            |session, obs| session.start_local_prepared(prepared, at, obs),
-        )?;
+        self.observe_session_from(Some(prepared.seat()), |session, obs| {
+            session.start_local_prepared(prepared, at, obs)
+        })?;
         self.reset_session_state(at, false);
         self.hud.reset_match_state();
         self.last_epoch = None;

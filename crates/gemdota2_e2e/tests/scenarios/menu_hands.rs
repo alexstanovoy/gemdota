@@ -451,7 +451,10 @@ fn letters_stand_in_the_middle_of_the_controls_they_are_on() {
     let _gpu = super::gpu_permit();
     let mut screen = menu();
     screen.click(&["TopBarCollection"], 30);
-    let mut off = off_controls(&screen, &["LocalTab", "AddressTab", "SubmitButton"]);
+    let mut off = off_controls(
+        &screen,
+        &["JoinServer", "CreateLobbyButton", "SubmitButton"],
+    );
     screen.click(&["TopBarLearn"], 30);
     let ladder = ["LadderMode1", "BotsTab", "LadderPrevious", "LadderNext"];
     off.extend(off_controls(&screen, &ladder));

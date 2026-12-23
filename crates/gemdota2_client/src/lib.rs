@@ -389,7 +389,8 @@ pub struct Client {
     pending_evictions: Vec<gemdota2_assets::BucketId>,
     readmitted: BTreeSet<gemdota2_assets::BucketId>,
     pending_cache_drops: Vec<gemdota2_assets::BucketId>,
-    last_glyph_check_rev: u64,
+    /// The scene and the menu that were last looked through for letters without a font.
+    last_glyph_check: (u64, Option<u64>),
     initial_camera_framed: bool,
     scene_revision: u64,
     #[cfg(feature = "snapshot")]
@@ -476,7 +477,7 @@ impl Client {
             pending_evictions: Vec::new(),
             readmitted: BTreeSet::new(),
             pending_cache_drops: Vec::new(),
-            last_glyph_check_rev: 0,
+            last_glyph_check: (0, None),
             initial_camera_framed: false,
             scene_revision: 1,
             #[cfg(feature = "snapshot")]
@@ -1101,7 +1102,7 @@ impl Client {
             phase: app.phase(),
             active_map_id: self.active_map_id,
             pending_map_id: self.pending_transition.as_ref().map(|p| p.cfg.map),
-            pending_hero: self.pending_transition.as_ref().map(|p| p.cfg.hero),
+            pending_hero: self.pending_transition.as_ref().map(|p| p.cfg.hero()),
             showcase_hero: self.menu.selected_dashboard_hero_id(),
             requested_templates_rev: self.requested_templates_rev,
             lobby_heroes_hash: lobby_hash,
@@ -2419,12 +2420,11 @@ impl Client {
     }
 
     fn check_missing_glyphs(&mut self) {
-        if self.hydrated.fallback_fonts_requested
-            || self.last_glyph_check_rev == self.scene_revision
-        {
+        let shown = (self.scene_revision, self.menu.bound_revision());
+        if self.hydrated.fallback_fonts_requested || self.last_glyph_check == shown {
             return;
         }
-        self.last_glyph_check_rev = self.scene_revision;
+        self.last_glyph_check = shown;
         if self.menu.has_missing_glyphs()
             || self.hud.has_missing_glyphs()
             || self.world_overlay.has_missing_glyphs()
@@ -4260,9 +4260,17 @@ impl Client {
                 menu::DashboardOutcome::LaunchDemo { hero } if !match_locked => {
                     self.launch_demo(at, hero)?;
                 }
-                menu::DashboardOutcome::LaunchPractice { hero } if !match_locked => {
-                    self.launch_practice(at, hero)?;
+                menu::DashboardOutcome::HostLobby(settings) if !match_locked => {
+                    self.reset_network(at);
+                    let name = self.menu.player_name().to_owned();
+                    self.session.host_lobby(settings, name, at)?;
                 }
+                menu::DashboardOutcome::ChangeLobby(settings) => {
+                    self.session.change_lobby(settings, at)?;
+                }
+                menu::DashboardOutcome::TakeSeat(seat) => self.session.take_seat(seat, at)?,
+                menu::DashboardOutcome::SwapTeams => self.session.swap_teams(at)?,
+                menu::DashboardOutcome::StartLobby => self.session.start_lobby(at)?,
                 menu::DashboardOutcome::LeaveAndDisconnect => {
                     if matches!(self.phase(), Phase::Starting | Phase::Playing) {
                         self.leave_to_dashboard(at);
@@ -4273,7 +4281,7 @@ impl Client {
                 menu::DashboardOutcome::ResetOffline
                 | menu::DashboardOutcome::ResetAndConnect { .. }
                 | menu::DashboardOutcome::LaunchDemo { .. }
-                | menu::DashboardOutcome::LaunchPractice { .. } => {}
+                | menu::DashboardOutcome::HostLobby(_) => {}
             }
             return Ok(None);
         }
@@ -4658,6 +4666,14 @@ impl Client {
         }
 
         self.observe_session(|session, obs| session.advance(at, obs))?;
+        if let Some(drafted) = self.session.take_drafted()
+            && let Err(error) = self.launch_local(at, drafted)
+        {
+            self.reset_network(at);
+            self.menu.report_host_error(error.to_string());
+        }
+        let maps = menu::lobby::MAPS.map(|map| self.pack_supports_map(map));
+        self.menu.set_lobbies(self.session.hosted_lobby(), maps);
         if self.router.aims()
             && let Some(frame) = &self.session.snapshot(at).frame
         {

@@ -12,6 +12,7 @@ mod chromium;
 pub mod compare;
 pub mod menus;
 pub mod native;
+mod page;
 mod process_group;
 pub mod transitions;
 pub mod web;
@@ -46,6 +47,7 @@ pub use gemdota2_present::capture::{
     ViewSnapshot, WorldPlateSnapshot, WorldSnapshot,
 };
 pub use native::NativeHarness;
+pub use page::PlayedPage;
 pub use web::{
     EndUserWebAudioReport, EndUserWebBootReport, EndUserWebEdgePanReport,
     EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebAudioPathReport, WebAudioStretch,
@@ -339,6 +341,20 @@ pub fn render_and_readback(
     }
     drop(mapped);
     staging.unmap();
+    Ok(pixels)
+}
+
+/// The pixels of a PNG file, four bytes each, row by row.
+pub fn decode_png(file: &[u8]) -> Result<Vec<u8>, CaptureError> {
+    let broken = |error: png::DecodingError| CaptureError::Web(format!("not a picture: {error}"));
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(file));
+    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(broken)?;
+    let size = reader.output_buffer_size();
+    let size = size.ok_or_else(|| CaptureError::Web("a picture without a size".into()))?;
+    let mut pixels = vec![0; size];
+    let read = reader.next_frame(&mut pixels).map_err(broken)?;
+    pixels.truncate(read.buffer_size());
     Ok(pixels)
 }
 

@@ -5,6 +5,7 @@
 //! Zero Valve side Play drawer.
 use super::{
     Controls, keep,
+    lobby::{self, Lobby, LobbyChoice, LobbyForm, LobbyPanels, LobbyRow},
     markup::parse_layout_xml,
     pick::{
         self, Attribute, FILTER_BUTTONS, Hero, HeroFilter, HeroInspectStats, HeroRole,
@@ -117,14 +118,6 @@ pub enum MenuPage {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LobbiesTab {
-    #[default]
-    Service,
-    Local,
-    Direct,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProfileTab {
     #[default]
     History,
@@ -153,33 +146,6 @@ pub enum ActiveMatchDock {
     Idle,
     Running,
     Disconnected,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Seat {
-    pub player: Option<PlayerText>,
-    pub avatar: Option<Image>,
-    pub local: bool,
-    pub selectable: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lobby {
-    pub title: PlayerText,
-    pub host: PlayerText,
-    pub seats: [Seat; 10],
-    pub can_start: bool,
-    pub can_edit: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LobbyRow {
-    pub name: PlayerText,
-    pub players: u16,
-    pub capacity: u16,
-    pub mode: LocKey,
-    pub region: LocKey,
-    pub locked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,9 +183,12 @@ pub struct DashboardState<'a> {
     pub status_message: Option<PlayerText>,
     pub status_is_error: bool,
     pub active_match: ActiveMatchDock,
-    pub lobbies_tab: LobbiesTab,
-    pub local_mode_all_pick: bool,
     pub lobbies: &'a [LobbyRow],
+    /// What is typed to look for a lobby.
+    pub lobby_search: &'a str,
+    /// The settings dialog while it is up, and the maps it can offer.
+    pub lobby_form: Option<LobbyForm<'a>>,
+    pub lobby_maps: &'a [usize],
     pub room: Option<&'a Lobby>,
     pub profile_tab: ProfileTab,
     pub recordings: &'a [RecordingRow],
@@ -249,17 +218,22 @@ pub enum MenuAction {
     HeroShowcasePrev,
     HeroShowcaseNext,
     DemoHero,
-    LobbiesTab(LobbiesTab),
-    SelectLocalMode(bool),
-    LaunchLocal,
     RefreshLobbies,
     CreateLobby,
     JoinLobbyRow(u16),
     DirectJoin,
+    JoinLocalServer,
     Seat(u8),
+    SwapTeams,
     Leave,
-    Edit,
-    Start,
+    EditLobby,
+    StartLobby,
+    HidePassword,
+    ToggleCheats,
+    ToggleBots,
+    ToggleAdvanced,
+    SubmitLobby,
+    CloseLobbyForm,
     ProfileTab(ProfileTab),
     RefreshRecordings,
     WatchRecording(u16),
@@ -403,14 +377,7 @@ pub struct Dashboard {
     tooltips: crate::hud::tooltip::Tooltips,
     heroes: Vec<MountedHero>,
     hero_nav_order: Vec<usize>,
-    lobbies_service_pane: PanelId,
-    lobbies_local_pane: PanelId,
-    lobbies_direct_pane: PanelId,
-    service_browser_host: PanelId,
-    service_room_host: PanelId,
-    lobby_browser: PanelId,
-    lobby_room: PanelId,
-    lobby_entries: Vec<PanelId>,
+    lobby: LobbyPanels,
     profile_history_pane: PanelId,
     profile_services_pane: PanelId,
     profile_account_pane: PanelId,
@@ -419,14 +386,19 @@ pub struct Dashboard {
     revision: Option<u64>,
 }
 
-fn attr(name: &str, value: &str) -> XmlAttr {
+pub(super) fn attr(name: &str, value: &str) -> XmlAttr {
     XmlAttr {
         name: name.to_owned(),
         value: value.to_owned(),
     }
 }
 
-fn text_panel(kind: &str, id: Option<&str>, classes: &[&str], text: Option<&str>) -> Xml {
+pub(super) fn text_panel(
+    kind: &str,
+    id: Option<&str>,
+    classes: &[&str],
+    text: Option<&str>,
+) -> Xml {
     let mut attributes = Vec::new();
     if let Some(t) = text {
         attributes.push(attr("text", t));
@@ -645,7 +617,7 @@ fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
     Ok((layout.styles, root_xml))
 }
 
-fn remove_by_class(node: &mut Xml, classes: &[&str]) {
+pub(super) fn remove_by_class(node: &mut Xml, classes: &[&str]) {
     node.children
         .retain(|child| !child.classes.iter().any(|c| classes.contains(&c.as_str())));
     for child in &mut node.children {
@@ -842,6 +814,9 @@ fn build_shell(
         path: "s2r://panorama/styles/gemdota/dock.css".into(),
     });
 
+    let (dialog, lobby_settings) = lobby::dialog(stock, &mut layout.styles)?;
+    // Beside the menu, so that what blurs and darkens the menu leaves the dialog alone.
+    root(&mut layout)?.children.push(dialog);
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
     // Keep stock DashboardPages + TopBarSecondaryContainer + SocialControls (#FriendlistBottom)
     // + TopBar; strictly drop Valve's side Play drawer, Friends list, Party, Guilds, and Coaching.
@@ -968,37 +943,8 @@ fn build_shell(
         doc.register(avatar_layout)?;
     }
 
-    // Register stock Lobby Browser & Lobby Room templates for Lobbies -> Service Lobbies.
-    let mut browser = stock.layout("DOTALobbyBrowser")?;
-    let container = element(root(&mut browser)?, "LobbyInstanceContainer")?;
-    for i in 0..browser_capacity {
-        container
-            .children
-            .push(widget("DOTALobbyBrowserInstance", format!("LobbyRow{i}")));
-    }
-    doc.register(browser)?;
-    doc.register(stock.layout("DOTALobbyBrowserInstance")?)?;
-    let mut room = stock.layout("DOTALobby")?;
-    let room_tree = root(&mut room)?;
-    keep(room_tree, &["BackgroundClickCatcher", "LobbyContent"]);
-    remove(
-        room_tree,
-        &[
-            "PlayerButtonsContainer",
-            "RadiantCoachJoinButton",
-            "RadiantCoachLeaveButton",
-            "DireCoachJoinButton",
-            "DireCoachLeaveButton",
-            "ToggleBroadcastersButton",
-            "DestroyLobbyButton",
-        ],
-    );
-    keep(
-        element(room_tree, "SettingsContainer")?,
-        &["SettingsHeaderRow"],
-    );
-    doc.register(room)?;
-    doc.register(stock.layout("DOTALobbyPlayerRow")?)?;
+    lobby::register(stock, &mut doc, browser_capacity)?;
+    doc.register(lobby_settings)?;
 
     // Register stock Hero Grid & Hero Showcase pages + child templates + stock ability/text tooltips.
     doc.register(build_heroes_grid_page(stock)?)?;
@@ -1220,17 +1166,7 @@ impl Dashboard {
         }
         let tooltips = crate::hud::tooltip::Tooltips::new(&mut ui)?;
 
-        let lobbies_service_pane = ui.named("ServiceLobbiesPane")?;
-        let lobbies_local_pane = ui.named("LocalLobbyPane")?;
-        let lobbies_direct_pane = ui.named("DirectJoinPane")?;
-        let service_browser_host = ui.named("ServiceBrowserHost")?;
-        let service_room_host = ui.named("ServiceRoomHost")?;
-        let lobby_browser = ui.named("LobbyBrowser")?;
-        let lobby_room = ui.named("Lobby")?;
-        let mut lobby_entries = Vec::new();
-        for n in 0..browser_capacity {
-            lobby_entries.push(ui.resolve(lobby_browser, &format!("LobbyRow{n}"))?);
-        }
+        let lobby = LobbyPanels::find(&mut ui, &mut controls, browser_capacity)?;
 
         let profile_history_pane = ui.named("ProfileHistory")?;
         let profile_services_pane = ui.named("ProfileServices")?;
@@ -1297,28 +1233,8 @@ impl Dashboard {
                 MenuAction::HeroShowcaseToggleFullscreen,
             ),
             (demo_start_btn, MenuAction::DemoHero),
-            (
-                ui.named("ServiceTab")?,
-                MenuAction::LobbiesTab(LobbiesTab::Service),
-            ),
-            (
-                ui.named("LocalTab")?,
-                MenuAction::LobbiesTab(LobbiesTab::Local),
-            ),
-            (
-                ui.named("AddressTab")?,
-                MenuAction::LobbiesTab(LobbiesTab::Direct),
-            ),
-            (
-                ui.named("LocalModeSolo")?,
-                MenuAction::SelectLocalMode(false),
-            ),
-            (
-                ui.named("LocalModeAllPick")?,
-                MenuAction::SelectLocalMode(true),
-            ),
-            (ui.named("LaunchLocalButton")?, MenuAction::LaunchLocal),
-            (ui.named("JoinLobby")?, MenuAction::DirectJoin),
+            (ui.named("JoinServer")?, MenuAction::DirectJoin),
+            (ui.named("JoinLocalServer")?, MenuAction::JoinLocalServer),
             (
                 ui.named("HistoryTab")?,
                 MenuAction::ProfileTab(ProfileTab::History),
@@ -1368,17 +1284,6 @@ impl Dashboard {
                 0,
             )?;
         }
-        for (name, action) in [
-            ("CreateLobbyButton", MenuAction::CreateLobby),
-            ("RefreshButton", MenuAction::RefreshLobbies),
-            ("LeaveLobbyButton", MenuAction::Leave),
-            ("SettingsEditButton", MenuAction::Edit),
-        ] {
-            if let Ok(id) = ui.named(name) {
-                controls.bind(&mut ui, id, action, 0)?;
-            }
-        }
-
         let hero_nav_order = build_hero_nav_order(&heroes);
         let mut dash = Self {
             ui,
@@ -1445,14 +1350,7 @@ impl Dashboard {
             tooltips,
             heroes,
             hero_nav_order,
-            lobbies_service_pane,
-            lobbies_local_pane,
-            lobbies_direct_pane,
-            service_browser_host,
-            service_room_host,
-            lobby_browser,
-            lobby_room,
-            lobby_entries,
+            lobby,
             profile_history_pane,
             profile_services_pane,
             profile_account_pane,
@@ -1473,9 +1371,10 @@ impl Dashboard {
             status_message: None,
             status_is_error: false,
             active_match: ActiveMatchDock::Idle,
-            lobbies_tab: LobbiesTab::Service,
-            local_mode_all_pick: false,
             lobbies: &[],
+            lobby_search: "",
+            lobby_form: None,
+            lobby_maps: &[],
             room: None,
             profile_tab: ProfileTab::History,
             recordings: &[],
@@ -1514,6 +1413,11 @@ impl Dashboard {
             self.ui.set_visible(hover, can_quit)?;
         }
         Ok(())
+    }
+
+    /// What is chosen in the lists of the settings dialog of a lobby.
+    pub fn lobby_choice(&self) -> Result<LobbyChoice, Error> {
+        self.lobby.choice(&self.ui)
     }
 
     pub fn action(&self, target: Target) -> Option<MenuAction> {
@@ -1557,6 +1461,12 @@ impl Dashboard {
     pub fn toggle_hero_filter(&mut self, filter: HeroFilter) {
         toggle_hero_filter(&mut self.active_hero_filters, filter);
         self.revision = None;
+    }
+
+    /// The revision of the state that is on the screen.
+    #[must_use]
+    pub fn bound_revision(&self) -> Option<u64> {
+        self.revision
     }
 
     #[must_use]
@@ -1818,7 +1728,7 @@ impl Dashboard {
         {
             self.ui.set_enabled(demo_btn, !match_locked)?;
         }
-        if let Ok(join_btn) = self.ui.named("JoinLobby") {
+        if let Ok(join_btn) = self.ui.named("JoinServer") {
             self.ui.set_enabled(join_btn, !match_locked)?;
         }
         if let Ok(create_btn) = self.ui.named("CreateLobbyButton") {
@@ -1879,56 +1789,12 @@ impl Dashboard {
             self.ui.set_scene_unit(self.about_hero_scene, None)?;
         }
 
-        // 5. Lobbies page (Service Lobbies / Local & LAN / Direct Join).
-        self.ui.set_visible(
-            self.lobbies_service_pane,
-            state.lobbies_tab == LobbiesTab::Service,
-        )?;
-        self.ui.set_visible(
-            self.lobbies_local_pane,
-            state.lobbies_tab == LobbiesTab::Local,
-        )?;
-        self.ui.set_visible(
-            self.lobbies_direct_pane,
-            state.lobbies_tab == LobbiesTab::Direct,
-        )?;
-        for (id, sel) in [
-            ("ServiceTab", state.lobbies_tab == LobbiesTab::Service),
-            ("LocalTab", state.lobbies_tab == LobbiesTab::Local),
-            ("AddressTab", state.lobbies_tab == LobbiesTab::Direct),
-            ("LocalModeSolo", !state.local_mode_all_pick),
-            ("LocalModeAllPick", state.local_mode_all_pick),
-        ] {
-            if let Ok(p) = self.ui.named(id) {
-                self.ui.set_selected(p, sel)?;
-            }
-        }
-        if let Ok(info) = self.ui.named("LocalServerInfo") {
-            let msg = match &state.local_server {
-                Some(addr) => format!("Configured local server: {}", addr.as_str()),
-                None => "No local server configured. Start dotaoss_server separately and pass --local-server ADDR.".to_owned(),
-            };
-            if let Ok(pt) = PlayerText::new(&msg) {
-                self.ui.native_text(info, Some(UiText::Player(pt)))?;
-            }
-        }
-        if let Ok(launch_btn) = self.ui.named("LaunchLocalButton") {
-            self.ui
-                .set_enabled(launch_btn, !match_locked && state.local_server.is_some())?;
-        }
-        if let Ok(status) = self.ui.named("LocalLobbyStatus") {
-            let show = state.page == MenuPage::Lobbies && state.lobbies_tab == LobbiesTab::Local;
-            self.ui.native_text(
-                status,
-                if show {
-                    state.status_message.clone().map(UiText::Player)
-                } else {
-                    None
-                },
-            )?;
-        }
+        // 5. Lobbies page.
+        let join_local = self.ui.named("JoinLocalServer")?;
+        self.ui
+            .set_visible(join_local, state.local_server.is_some())?;
         if let Ok(status) = self.ui.named("DirectJoinStatus") {
-            let show = state.page == MenuPage::Lobbies && state.lobbies_tab == LobbiesTab::Direct;
+            let show = state.page == MenuPage::Lobbies;
             let text = if show && state.status_message.is_some() {
                 state.status_message.clone()
             } else {
@@ -1944,15 +1810,15 @@ impl Dashboard {
             };
             self.ui.native_text(p, addr)?;
         }
-        self.ui
-            .set_visible(self.service_room_host, state.room.is_some())?;
-        self.ui
-            .set_visible(self.service_browser_host, state.room.is_none())?;
-        if let Some(room) = state.room {
-            self.bind_room(room, revision)?;
-        } else {
-            self.bind_browser(state.lobbies, revision)?;
+        let (ui, controls) = (&mut self.ui, &mut self.controls);
+        self.lobby.bind_room(ui, controls, state.room, revision)?;
+        if state.room.is_none() {
+            let (rows, search) = (state.lobbies, state.lobby_search);
+            self.lobby
+                .bind_browser(ui, controls, rows, search, revision)?;
         }
+        self.lobby
+            .bind_dialog(ui, state.lobby_form.as_ref(), state.lobby_maps)?;
 
         // 6. Profile & Local Replays page.
         self.ui.set_visible(
@@ -2341,72 +2207,6 @@ impl Dashboard {
             if let Ok(pt) = PlayerText::new(&format!("{}-{}", entry.wins, entry.losses)) {
                 self.ui.native_text(slot.record, Some(UiText::Player(pt)))?;
             }
-        }
-        Ok(())
-    }
-
-    fn bind_room(&mut self, room: &Lobby, revision: u64) -> Result<(), Error> {
-        let ui = &mut self.ui;
-        ui.string(
-            self.lobby_room,
-            "lobby_name",
-            UiText::Player(room.title.clone()),
-        )?;
-        ui.string(
-            self.lobby_room,
-            "lobby_host_name",
-            UiText::Player(room.host.clone()),
-        )?;
-        for (name, team) in [
-            ("team_name_good_guys", "DOTA_GoodGuys"),
-            ("team_name_bad_guys", "DOTA_BadGuys"),
-        ] {
-            ui.string(self.lobby_room, name, UiText::Token(ui.token(team)?))?;
-        }
-        ui.set_enabled(
-            ui.resolve(self.lobby_room, "SettingsEditButton")?,
-            room.can_edit,
-        )?;
-        for (n, slot) in room.seats.iter().enumerate() {
-            let row = ui.resolve(self.lobby_room, &format!("LobbySlot{n}"))?;
-            ui.toggle(row, "PlayerInSlot", slot.player.is_some())?;
-            ui.toggle(row, "LocalPlayerInSlot", slot.local)?;
-            ui.native_text(
-                ui.resolve(row, "LobbyPlayerName")?,
-                slot.player.clone().map(UiText::Player),
-            )?;
-            ui.bind_image(ui.resolve(row, "LobbyPlayerAvatar")?, slot.avatar.clone())?;
-            let key = ui.resolve(row, "LobbySlotBackground")?;
-            ui.set_enabled(key, slot.selectable)?;
-            self.controls
-                .bind(ui, key, MenuAction::Seat(n as u8), revision)?;
-        }
-        Ok(())
-    }
-
-    fn bind_browser(&mut self, rows: &[LobbyRow], revision: u64) -> Result<(), Error> {
-        let ui = &mut self.ui;
-        ui.number(self.lobby_browser, "lobbies_available", rows.len() as i32)?;
-        ui.toggle(self.lobby_browser, "NoSearchMatches", rows.is_empty())?;
-        for (i, &panel) in self.lobby_entries.iter().enumerate() {
-            ui.set_visible(panel, i < rows.len())?;
-            let Some(row) = rows.get(i) else {
-                continue;
-            };
-            ui.string(panel, "game_name", UiText::Player(row.name.clone()))?;
-            ui.string(
-                panel,
-                "slots",
-                UiText::Count {
-                    current: row.players,
-                    total: row.capacity,
-                },
-            )?;
-            ui.string(panel, "game_mode", UiText::Token(row.mode.clone()))?;
-            ui.string(panel, "region", UiText::Token(row.region.clone()))?;
-            ui.toggle(panel, "LobbyPassworded", row.locked)?;
-            self.controls
-                .bind(ui, panel, MenuAction::JoinLobbyRow(i as u16), revision)?;
         }
         Ok(())
     }

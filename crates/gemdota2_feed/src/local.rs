@@ -14,7 +14,7 @@ use gemdota2_engine::api::{Action, ClientApp, Duration, Input, Instant, TickCont
 
 const MAX_STEPS_PER_ADVANCE: usize = 4;
 
-fn splitmix64(mut x: u64) -> u64 {
+pub(crate) fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = x;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -22,9 +22,14 @@ fn splitmix64(mut x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The seed of everything that begins at this moment.
+pub(crate) fn seed_at(at: Instant) -> u64 {
+    splitmix64(at.nanos() ^ 0x444F_5441_4F53_5331)
+}
+
 fn derive_local_seed(cfg: &LocalConfig, at: Instant) -> (u64, [u8; 32], u64) {
     let tag = (u64::from(cfg.map.0) << 48)
-        | (u64::from(cfg.hero.0) << 32)
+        | (u64::from(cfg.hero().0) << 32)
         | (u64::from(matches!(cfg.preset, RulePreset::HeroDemo)) << 24);
     let base = splitmix64(at.nanos() ^ tag ^ 0x444F_5441_4F53_5331);
     let match_id = base.max(1);
@@ -38,14 +43,19 @@ fn derive_local_seed(cfg: &LocalConfig, at: Instant) -> (u64, [u8; 32], u64) {
     (match_id, master_key, stream)
 }
 
-/// Configuration for an embedded in-process match (`Hero Demo`, solo practice, or 5v5 All Pick).
+/// Configuration for an embedded in-process match: `Hero Demo`, solo practice, or what a hosted
+/// lobby has drafted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalConfig {
     pub map: MapId,
     pub preset: RulePreset,
-    pub hero: HeroId,
-    /// Additional occupied slots beyond slot 0 (`(slot, team, hero)`), e.g. slots 1..10 for 5v5.
-    pub extra_picks: Vec<(SlotId, Team, HeroId)>,
+    /// Everybody who plays, by their seats.
+    pub picks: Vec<Pick>,
+    /// The seat of the person at this client.
+    pub seat: SlotId,
+    pub has_cheats: bool,
+    /// What late picks cost of the gold to start with.
+    pub gold_lost: Vec<(SlotId, i32)>,
     pub player_name: String,
 }
 
@@ -53,51 +63,55 @@ impl LocalConfig {
     #[must_use]
     pub fn hero_demo(map: MapId, hero: HeroId, player_name: impl Into<String>) -> Self {
         Self {
-            map,
-            preset: RulePreset::HeroDemo,
-            hero,
-            extra_picks: Vec::new(),
-            player_name: player_name.into(),
+            has_cheats: true,
+            ..Self::alone(map, RulePreset::HeroDemo, hero, player_name.into())
         }
     }
 
     #[must_use]
     pub fn practice(hero: HeroId, player_name: impl Into<String>) -> Self {
-        Self {
-            map: dotaoss_core::DOTA_ID,
-            preset: RulePreset::Default,
-            hero,
-            extra_picks: Vec::new(),
-            player_name: player_name.into(),
-        }
+        let map = dotaoss_core::DOTA_ID;
+        Self::alone(map, RulePreset::Default, hero, player_name.into())
     }
 
     /// Full 5v5 10-hero All Pick match on the full `dota` map (5 Radiant + 5 Dire heroes).
     #[must_use]
     pub fn all_pick_5v5(heroes: [HeroId; 10], player_name: impl Into<String>) -> Self {
-        let mut extra_picks = Vec::with_capacity(9);
-        for (i, &hero) in heroes.iter().enumerate().skip(1) {
-            let team = if i < 5 { Team::Radiant } else { Team::Dire };
-            extra_picks.push((SlotId(i as u8), team, hero));
-        }
+        let picks = heroes.iter().enumerate().map(|(slot, &hero)| Pick {
+            slot: SlotId(slot as u8),
+            team: if slot < 5 { Team::Radiant } else { Team::Dire },
+            hero,
+        });
         Self {
-            map: dotaoss_core::DOTA_ID,
-            preset: RulePreset::Default,
-            hero: heroes[0],
-            extra_picks,
-            player_name: player_name.into(),
+            picks: picks.collect(),
+            ..Self::practice(heroes[0], player_name)
         }
     }
 
-    /// Every hero participating in this local match (primary slot 0 plus any `extra_picks`).
+    fn alone(map: MapId, preset: RulePreset, hero: HeroId, player_name: String) -> Self {
+        let (slot, team) = (SlotId(0), Team::Radiant);
+        Self {
+            map,
+            preset,
+            picks: vec![Pick { slot, team, hero }],
+            seat: slot,
+            has_cheats: false,
+            gold_lost: Vec::new(),
+            player_name,
+        }
+    }
+
+    /// The hero of the person at this client.
+    #[must_use]
+    pub fn hero(&self) -> HeroId {
+        let own = self.picks.iter().find(|pick| pick.slot == self.seat);
+        own.map_or(HeroId(0), |pick| pick.hero)
+    }
+
+    /// Every hero of the match.
     #[must_use]
     pub fn all_heroes(&self) -> Vec<HeroId> {
-        let mut out = Vec::with_capacity(1 + self.extra_picks.len());
-        out.push(self.hero);
-        for &(_, _, hero) in &self.extra_picks {
-            out.push(hero);
-        }
-        out
+        self.picks.iter().map(|pick| pick.hero).collect()
     }
 }
 
@@ -106,6 +120,9 @@ impl LocalConfig {
 pub struct PreparedLocalMatch {
     local: LocalMatch,
     seat_opening: Vec<ServerMsg>,
+    seat: Pick,
+    /// Which of the seats that play it is, in their order.
+    seat_index: usize,
     player_name: String,
     /// What the seat orders before anything else.
     start: Option<Cheat>,
@@ -115,8 +132,6 @@ pub struct PreparedLocalMatch {
 }
 
 impl PreparedLocalMatch {
-    /// The seat the person at this client takes.
-    pub const SEAT: SlotId = SlotId(0);
     /// Unlike in the stock Hero Demo, a hero is tried out in peace until its player asks for creeps.
     const DEMO_START: Cheat = Cheat::DemoCreeps { on: false };
 
@@ -124,29 +139,24 @@ impl PreparedLocalMatch {
         let tick_rate = TickRate::DOTA;
         let step_period_ns = 1_000_000_000_u64 / u64::from(tick_rate.per_second());
         let (match_id, master_key, stream) = derive_local_seed(&cfg, at);
-        let mut picks = Vec::with_capacity(1 + cfg.extra_picks.len());
-        picks.push(Pick {
-            slot: Self::SEAT,
-            team: Team::Radiant,
-            hero: cfg.hero,
-        });
-        for &(slot, team, hero) in &cfg.extra_picks {
-            picks.push(Pick { slot, team, hero });
-        }
-        let seat_count = picks.len();
+        let seat_index = cfg.picks.iter().position(|pick| pick.slot == cfg.seat);
+        let no_seat = || MatchError::Local("nobody has the seat of the player".to_owned());
+        let seat_index = seat_index.ok_or_else(no_seat)?;
+        let seat = cfg.picks[seat_index];
+        let seat_count = cfg.picks.len();
         let match_cfg = MatchConfig {
             match_id,
             master_key,
             stream,
-            picks,
+            picks: cfg.picks,
             map: cfg.map,
             mode: TickMode::Realtime,
             ack_timeout_ticks: 0,
-            cheats: cfg.preset == RulePreset::HeroDemo,
+            cheats: cfg.has_cheats,
             spawn_modifiers: Vec::new(),
             immortal_structures: false,
             immortal_heroes: false,
-            starting_gold_lost: Vec::new(),
+            starting_gold_lost: cfg.gold_lost,
             rules: dotaoss_core::rules_for_rate(cfg.map, cfg.preset, tick_rate),
             catalogue: dotaoss_core::Catalogue::FULL,
             economy_events: Vec::new(),
@@ -157,20 +167,28 @@ impl PreparedLocalMatch {
         };
         let (local, mut opening) =
             LocalMatch::new(&match_cfg, &[]).map_err(|e| MatchError::Local(e.to_string()))?;
-        let seat_opening = if opening.is_empty() {
-            Vec::new()
+        let seat_opening = if seat_index < opening.len() {
+            opening.swap_remove(seat_index)
         } else {
-            opening.remove(0)
+            Vec::new()
         };
         Ok(Self {
             local,
             seat_opening,
+            seat,
+            seat_index,
             player_name: cfg.player_name,
             start: (cfg.preset == RulePreset::HeroDemo).then_some(Self::DEMO_START),
             tick_rate,
             seat_count,
             step_period_ns,
         })
+    }
+
+    /// The seat of the person at this client.
+    #[must_use]
+    pub fn seat(&self) -> SlotId {
+        self.seat.slot
     }
 
     /// Exact authoritative `t = 0` unit template keys spawned by `dotaoss_world` for this match.
@@ -188,6 +206,8 @@ impl PreparedLocalMatch {
 
 pub(crate) struct LocalSession {
     local: LocalMatch,
+    seat: Pick,
+    seat_index: usize,
     seat_count: usize,
     step_period_ns: u64,
     next_step_at: Instant,
@@ -216,6 +236,8 @@ impl LocalSession {
         let PreparedLocalMatch {
             local,
             seat_opening,
+            seat,
+            seat_index,
             player_name,
             start,
             tick_rate,
@@ -239,7 +261,7 @@ impl LocalSession {
             at,
             ServerMsg::Welcome {
                 player_id: PlayerId(1),
-                slot: Some(PreparedLocalMatch::SEAT),
+                slot: Some(seat.slot),
                 tick_rate: tick_rate.per_second(),
                 mode: TickMode::Realtime,
                 rejoin: SeatKey([0; 32]),
@@ -258,6 +280,8 @@ impl LocalSession {
         let next_step_at = at.after(Duration::from_nanos(step_period_ns)).unwrap_or(at);
         Ok(Self {
             local,
+            seat,
+            seat_index,
             seat_count,
             step_period_ns,
             next_step_at,
@@ -309,14 +333,17 @@ impl LocalSession {
         if let Some(want_pause) = pause_req {
             if want_pause {
                 if self.local.machine().pause().is_none()
-                    && self.local.machine_mut().debug_pause(SlotId(0)).is_ok()
+                    && self.local.machine_mut().debug_pause(self.seat.slot).is_ok()
                     && self.local.machine().pause().is_some()
                 {
-                    let (side_rec, _, _) =
-                        self.local.machine_mut().project_side(Side::Radiant, false);
+                    let side = match self.seat.team {
+                        Team::Dire => Side::Dire,
+                        _ => Side::Radiant,
+                    };
+                    let (side_rec, _, _) = self.local.machine_mut().project_side(side, false);
                     let pause_record = SideRecord::new(
                         side_rec.tick,
-                        Team::Radiant,
+                        self.seat.team,
                         side_rec.view.clone(),
                         Vec::new(),
                         Vec::new(),
@@ -345,9 +372,9 @@ impl LocalSession {
         let mut stepped = 0usize;
         while !self.ended && at >= self.next_step_at && stepped < MAX_STEPS_PER_ADVANCE {
             let mut order_slices: [&[OutgoingOrder]; 10] = [&[]; 10];
-            order_slices[0] = &self.pending_orders;
+            order_slices[self.seat_index] = &self.pending_orders;
             let mut line_slices: [&[Line]; 10] = [&[]; 10];
-            line_slices[0] = &self.pending_lines;
+            line_slices[self.seat_index] = &self.pending_lines;
             let seats = self.seat_count.min(order_slices.len());
             let lines_arg: &[&[Line]] = if self.pending_lines.is_empty() {
                 &[]
@@ -361,8 +388,8 @@ impl LocalSession {
             self.pending_lines.clear();
             match result {
                 Ok(mut step) => {
-                    if !step.streams.is_empty() {
-                        for msg in step.streams.remove(0) {
+                    if self.seat_index < step.streams.len() {
+                        for msg in step.streams.swap_remove(self.seat_index) {
                             app.push_server(at, msg)?;
                         }
                     }

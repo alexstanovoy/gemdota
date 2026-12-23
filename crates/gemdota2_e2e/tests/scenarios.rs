@@ -28,6 +28,7 @@ mod scenarios {
     mod glyphs;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod gpu_scene;
+    mod hosted_lobby;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_hands;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -38,6 +39,8 @@ mod scenarios {
     mod keys;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod loader_barrier;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod lobbies;
     mod local_demo;
     mod local_lobby;
     mod match_hud;

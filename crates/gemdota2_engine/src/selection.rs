@@ -601,19 +601,14 @@ fn compute_inspect_stats(
 }
 
 impl LobbyView<'_> {
-    /// An address-based server assigns fixed seats. Metadata comes from the
-    /// host, and dotaoss starts its own clock when all seats are filled.
-    pub fn local_room(
-        self,
-        title: gemdota2_ui::PlayerText,
-        host: gemdota2_ui::PlayerText,
-    ) -> Result<menu::Lobby, Error> {
+    /// The seats as the server tells of them. It assigns them, and starts its own clock when all
+    /// are filled.
+    pub fn local_room(self, title: gemdota2_ui::PlayerText) -> Result<menu::Lobby, Error> {
         let mut room = menu::Lobby {
             title,
-            host,
+            host: None,
             seats: Default::default(),
-            can_start: false,
-            can_edit: false,
+            hosted: None,
         };
         let (left, right) = room
             .seats

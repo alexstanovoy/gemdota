@@ -33,7 +33,7 @@ pub use gemdota2_feed::{
 pub use gemdota2_render::{Batching, RenderDevice, ShaderWarmProgress};
 pub use gemdota2_ui::{
     Pointer,
-    menu::{LobbiesTab, MenuPage, ProfileTab, QueueCard},
+    menu::{MenuPage, ProfileTab, QueueCard},
 };
 
 pub mod audio {

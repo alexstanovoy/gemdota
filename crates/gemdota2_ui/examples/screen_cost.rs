@@ -6,8 +6,8 @@ use gemdota2_ui::{
     DocumentId, PlayerText, Ui, UiTime, Viewport, Work,
     hud::{AbilityId, AbilitySlot, Cooldown, HeroStats, Hud, HudFacts, Resource, ShopView},
     menu::{
-        ActiveMatchDock, Availability, Dashboard, DashboardState, HeroPick, LadderFilter,
-        LobbiesTab, Lobby, MenuPage, PickView, ProfileTab, Settings,
+        ActiveMatchDock, Availability, Dashboard, DashboardState, HeroPick, LadderFilter, Lobby,
+        MenuPage, PickView, ProfileTab, Settings,
     },
 };
 use std::{
@@ -50,11 +50,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     pick.bind(UiTime::ZERO, view(24))?;
     let mut menu = Dashboard::mount(mount(3), 10)?;
     let room = Lobby {
-        host: PlayerText::new("Host")?,
+        host: Some(PlayerText::new("Host")?),
         title: PlayerText::new("Draft")?,
         seats: Default::default(),
-        can_start: true,
-        can_edit: true,
+        hosted: None,
     };
     let home_state = DashboardState {
         page: MenuPage::Home,
@@ -69,8 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         status_message: None,
         status_is_error: false,
         active_match: ActiveMatchDock::default(),
-        lobbies_tab: LobbiesTab::Service,
-        local_mode_all_pick: false,
+        lobby_search: "",
+        lobby_form: None,
+        lobby_maps: &[],
         lobbies: &[],
         room: None,
         profile_tab: ProfileTab::History,
