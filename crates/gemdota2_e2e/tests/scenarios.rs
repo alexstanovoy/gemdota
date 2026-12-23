@@ -13,6 +13,8 @@ mod scenarios {
     mod buyback;
     mod camera;
     mod clock;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod combat_feel;
     mod courier;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod deterministic_capture;

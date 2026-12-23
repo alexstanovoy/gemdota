@@ -1082,6 +1082,7 @@ name = "gemdota2_e2e"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "dotaoss_core",
  "dotaoss_proto",
  "gemdota2_anim",
  "gemdota2_assets",

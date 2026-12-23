@@ -1,6 +1,7 @@
 //! Deterministic, target-independent frame capture specification, execution,
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
+mod duel;
 mod sound;
 
 use crate::{
@@ -11,6 +12,7 @@ use dotaoss_proto::{
     Audience, Body, CaptainsModePhase, CaptainsModeState, Fixed, Heard, Line, LobbySlot, PickPhase,
     PlayerId, Role, SeatKey, ServerMsg, SlotId, Speaker, Team, TickMode, UnitView, Vec2, WorldView,
 };
+pub use duel::{DuelPlace, DuelStep};
 use gemdota2_assets::{Link, Model, Texture, World};
 use gemdota2_client::{
     effects::LiveEffect,
@@ -296,6 +298,11 @@ pub enum CaptureScene {
         compiled: u32,
         total: u32,
     },
+    /// The local demo of a hero, played live by a script of key presses and clicks.
+    Duel {
+        hero_id: u16,
+        script: Vec<DuelStep>,
+    },
 }
 
 impl CaptureScene {
@@ -309,7 +316,11 @@ impl CaptureScene {
 
     #[must_use]
     pub const fn has_world(&self) -> bool {
-        self.is_match() || matches!(self, Self::HeroDemo { .. } | Self::LiveDeathCorpse { .. })
+        self.is_match()
+            || matches!(
+                self,
+                Self::HeroDemo { .. } | Self::LiveDeathCorpse { .. } | Self::Duel { .. }
+            )
     }
 }
 
@@ -785,6 +796,19 @@ pub struct WorldPlateSnapshot {
     pub hp_bar_q6: [i32; 4],
 }
 
+/// A number that rises over the world.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloaterSnapshot {
+    /// What it counts: `physical`, `magical`, `pure` or `gold`.
+    pub kind: String,
+    pub text: String,
+    pub critical: bool,
+    pub scale_q16: i32,
+    pub opacity_q16: i32,
+    /// `[x, y, width, height]` of its label in Q26.6 physical pixels, before it is scaled.
+    pub bounds_q6: [i32; 4],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiSnapshot {
     pub quad_count: usize,
@@ -792,6 +816,9 @@ pub struct UiSnapshot {
     pub world_overlay_quad_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub world_plates: Vec<WorldPlateSnapshot>,
+    /// The numbers over the world.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floaters: Vec<FloaterSnapshot>,
     pub text_count: usize,
     pub clip_count: usize,
     pub draw_list_blake3: String,
@@ -1638,6 +1665,17 @@ fn prepare_capture_scene_cpu(
             }
             t
         }
+        CaptureScene::Duel { hero_id, .. } => {
+            let start = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            presenter.client_mut().set_gpu_upload_barrier(false);
+            presenter.launch_demo(start, dotaoss_proto::HeroId(*hero_id))?;
+            presenter.hydrate_pack(start);
+            start
+        }
         CaptureScene::LiveDeathCorpse {
             hero_id,
             victim_hero_id,
@@ -1860,11 +1898,27 @@ async fn execute_capture_from_prepared(
         at = pause_playback(presenter, at, true)?;
         aim_camera(presenter, at, spec.camera)?;
     }
+    if let CaptureScene::Duel { script, .. } = &spec.scene {
+        let mut ear = Ear::attach(presenter)?;
+        let mut duel = duel::Duel {
+            presenter,
+            draw: &mut |presenter, at| present_once(presenter, at, target_view).map(drop),
+            ear: &mut ear,
+            at,
+            pixel: [0, 0],
+        };
+        duel.play(script)?;
+        at = duel.at;
+        sound = ear.finish();
+    }
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
     if !matches!(
         spec.scene,
-        CaptureScene::Match | CaptureScene::Playback { .. } | CaptureScene::HeroDemo { .. }
+        CaptureScene::Match
+            | CaptureScene::Playback { .. }
+            | CaptureScene::HeroDemo { .. }
+            | CaptureScene::Duel { .. }
     ) {
         let initial = present_once(presenter, at, target_view)?;
         if initial.is_none() {
@@ -2069,6 +2123,7 @@ async fn execute_capture_from_prepared(
         .bars()
         .map(snapshot_world_plates)
         .unwrap_or_default();
+    ui_snapshot.floaters = snapshot_floaters(presenter.client());
     ui_snapshot.clamped_frames = presenter.clamped_frames();
     ui_snapshot.complex_clips = presenter.complex_clips();
     ui_snapshot.complex_clip_fallbacks = presenter.complex_clip_fallbacks();
@@ -2412,6 +2467,24 @@ fn snapshot_world<'a>(
     }
 }
 
+fn snapshot_floaters(client: &gemdota2_client::Client) -> Vec<FloaterSnapshot> {
+    let Some(bars) = client.world_overlay().bars() else {
+        return Vec::new();
+    };
+    let viewport = bars.ui().viewport();
+    let shown = client.floaters().shown().iter().zip(bars.shown_floaters());
+    shown
+        .map(|(floater, label)| FloaterSnapshot {
+            kind: format!("{:?}", floater.kind).to_lowercase(),
+            text: label.text.as_deref().unwrap_or_default().to_owned(),
+            critical: floater.critical,
+            scale_q16: floater.scale.raw(),
+            opacity_q16: floater.opacity.raw(),
+            bounds_q6: viewport.physical(label.geometry.bounds()).map(|p| p.raw()),
+        })
+        .collect()
+}
+
 fn snapshot_world_plates(bars: &WorldBars) -> Vec<WorldPlateSnapshot> {
     let viewport = bars.ui().viewport();
     bars.shown_plates()
@@ -2430,6 +2503,7 @@ fn empty_ui_snapshot() -> UiSnapshot {
         quad_count: 0,
         world_overlay_quad_count: 0,
         world_plates: Vec::new(),
+        floaters: Vec::new(),
         text_count: 0,
         clip_count: 0,
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
@@ -2639,6 +2713,7 @@ fn snapshot_ui(
         quad_count: list.quads().len(),
         world_overlay_quad_count: 0,
         world_plates: Vec::new(),
+        floaters: Vec::new(),
         text_count: list.text().len(),
         clip_count: list.clips().len(),
         draw_list_blake3,

@@ -1,0 +1,384 @@
+//! Items in the hands of a player: the keys and clicks of a host on one side, the simulation of the
+//! local demo on the other.
+use super::super::sounds::ear::Ear;
+use dotaoss_proto::{Cheat, EntityId, HeroId, ItemId, SlotId, Team, UnitKind, UnitView, Vec2};
+use gemdota2_client::{HostCommand, HostEvent, Modifiers};
+use gemdota2_engine::api::{AllyClick, Gesture};
+use gemdota2_testkit::{Expected, expect};
+
+const QUICK_ITEMS: &str = "DefaultItemQuickcastCheckBox";
+
+fn id(key: &str) -> ItemId {
+    let id = dotaoss_core::item_by_key(&format!("item_{key}"));
+    id.unwrap_or_else(|| panic!("no item {key}"))
+}
+
+/// The player's hero in the demo, with these items in its first slots and nothing else.
+struct Player {
+    ear: Ear,
+}
+
+impl Player {
+    fn with(items: &[&str]) -> Self {
+        let mut ear = Ear::in_demo(HeroId::SHADOW_FIEND);
+        ear.cheat(Cheat::Levels { count: 11 });
+        for item in items {
+            ear.cheat(Cheat::Item { item: id(item) });
+        }
+        ear.cheat(Cheat::Refresh);
+        ear.watch(None);
+        ear.frames(10);
+        ear.forget();
+        let mut player = Self { ear };
+        let held = player.hero().items;
+        let held = held.iter().take(items.len());
+        let held = held.map(|slot| slot.as_ref().map(|held| held.id));
+        let given = items.iter().map(|item| Some(id(item)));
+        expect(
+            held.collect::<Vec<_>>(),
+            Expected::self_check("every item is in the slot of its turn", given.collect()),
+        );
+        player
+    }
+
+    fn hero(&mut self) -> UnitView {
+        self.ear.hero()
+    }
+
+    fn key(&mut self, code: &str, alt: bool) {
+        let at = self.ear.now();
+        let modifiers = Modifiers {
+            alt,
+            ..Modifiers::default()
+        };
+        for down in [true, false] {
+            let key = HostEvent::Key {
+                code,
+                modifiers,
+                down,
+                repeat: false,
+            };
+            // An order that is turned down is told to the player, and to the host as an error.
+            drop(self.ear.client.on_event(at, key));
+        }
+        self.ear.frame();
+    }
+
+    /// Put the pointer over this spot of the ground, or over a body that stands there.
+    fn point(&mut self, spot: Vec2, waist: i64) {
+        let at = self.ear.now();
+        let pixel = self.ear.client.pixel_of(at, spot, waist);
+        self.ear.pointer(Gesture::Move, pixel.expect("on screen"));
+    }
+
+    fn click(&mut self, spot: Vec2, waist: i64) {
+        self.point(spot, waist);
+        let at = self.ear.now();
+        let pixel = self.ear.client.pixel_of(at, spot, waist);
+        for gesture in [Gesture::Down, Gesture::Up] {
+            self.ear.pointer(gesture, pixel.expect("on screen"));
+        }
+    }
+
+    fn enemy(&mut self, x: i32, y: i32) -> UnitView {
+        let hero = self.hero();
+        let at = Vec2::from_ints(hero.pos.x.to_int() + x, hero.pos.y.to_int() + y);
+        self.ear.cheat(Cheat::CreateHero {
+            hero: HeroId::LINA,
+            enemy: true,
+            at,
+        });
+        self.ear.frames(15);
+        self.unit(|unit| unit.team == Team::Dire && unit.hero.is_some())
+    }
+
+    fn unit(&mut self, wanted: impl Fn(&UnitView) -> bool) -> UnitView {
+        let at = self.ear.now();
+        let snap = self.ear.client.match_snapshot(at);
+        let frame = snap.frame.as_ref().expect("a match in view");
+        let mut units = frame.units().map(|unit| unit.observation());
+        units.find(|unit| wanted(unit)).expect("the unit").clone()
+    }
+
+    fn nearest_creep(&mut self) -> UnitView {
+        let hero = self.hero();
+        let at = self.ear.now();
+        let snap = self.ear.client.match_snapshot(at);
+        let frame = snap.frame.as_ref().expect("a match in view");
+        let units = frame.units().map(|unit| unit.observation());
+        let creeps =
+            units.filter(|unit| unit.team == Team::Dire && unit.kind == UnitKind::CreepMelee);
+        let nearest = creeps.min_by_key(|unit| unit.pos.distance_squared(hero.pos));
+        nearest.expect("a creep").clone()
+    }
+
+    fn by_id(&mut self, id: EntityId) -> UnitView {
+        self.unit(|unit| unit.id == id)
+    }
+
+    /// How far a unit has got since it was looked at.
+    fn moved(&mut self, before: &UnitView) -> i32 {
+        let now = self.by_id(before.id).pos;
+        let [x, y] = [now.x - before.pos.x, now.y - before.pos.y].map(|v| v.to_int());
+        x.abs().max(y.abs())
+    }
+
+    /// The line in the middle of the screen, while it is there.
+    fn told(&self) -> Option<String> {
+        let ui = self.ear.client.active_ui().expect("an interface");
+        let panel = ui
+            .resolve(ui.root(), "ErrorMessages")
+            .expect("the stock panel");
+        let shown = ui.panel(panel).expect("panel");
+        let label = ui.resolve(panel, "ErrorMsg").expect("its label");
+        let label = ui.panel(label).expect("label");
+        let on = shown.classes.iter().any(|class| class == "ShowErrorMsg");
+        on.then(|| label.text.as_deref().unwrap_or_default().to_owned())
+    }
+
+    fn cues(&self) -> Vec<&str> {
+        let heard = self.ear.heard.iter();
+        let events = heard.map(|(_, sound)| sound.event.as_str());
+        events
+            .filter(|event| event.starts_with("General."))
+            .collect()
+    }
+
+    /// The key written on the button of a slot.
+    fn label(&self, slot: &str) -> Option<String> {
+        let ui = self.ear.client.active_ui().expect("an interface");
+        let slot = ui.resolve(ui.root(), slot).expect("the slot");
+        let key = ui.resolve(slot, "HotkeyContainer").expect("its key");
+        let shown = ui.panel(key).expect("panel").geometry.visible;
+        let inside = ui.descendants(key).expect("its inside");
+        let text = inside.iter().find_map(|panel| panel.text.as_deref());
+        text.filter(|_| shown).map(str::to_owned)
+    }
+}
+
+#[test]
+fn power_treads_change_their_attribute_with_each_press_and_click() {
+    let mut player = Player::with(&["power_treads"]);
+    let mut modes = vec![player.hero().items[0].expect("treads").mode];
+    for _ in 0..2 {
+        player.key("KeyZ", false);
+        player.ear.frames(30);
+        modes.push(player.hero().items[0].expect("treads").mode);
+    }
+    player.ear.click(&["inventory_slot_0", "AbilityButton"]);
+    player.ear.frames(30);
+    modes.push(player.hero().items[0].expect("treads").mode);
+    let turned = modes.windows(2).all(|pair| pair[0] != pair[1]);
+    expect(
+        (turned, modes[0] == modes[3], player.told()),
+        Expected::owner(
+            "three presses, by key and by pointer, go once around",
+            (true, true, None),
+        ),
+    );
+}
+
+#[test]
+fn an_item_without_a_target_works_at_once_and_says_when_it_rests() {
+    let mut player = Player::with(&["phase_boots"]);
+    player.key("KeyZ", false);
+    player.ear.frames(5);
+    let resting = !player.hero().items[0]
+        .expect("boots")
+        .cooldown_left
+        .is_zero();
+    let quiet = player.told();
+    player.ear.forget();
+    player.key("KeyZ", false);
+    player.ear.frames(5);
+    let told = player.told();
+    let cued = player.cues().contains(&"General.CastFail_ItemInCooldown");
+    player.ear.seconds(3);
+    expect(
+        (resting, quiet, told, cued, player.told()),
+        Expected::contract(
+            "dota_hud_error_item_in_cooldown, for as long as it takes to read",
+            (true, None, Some("Recharging...".to_owned()), true, None),
+        ),
+    );
+}
+
+#[test]
+fn a_dagger_jumps_where_the_player_clicks_and_not_after_a_right_click() {
+    let mut player = Player::with(&["blink"]);
+    let before = player.hero();
+    let ahead = Vec2::from_ints(before.pos.x.to_int() + 400, before.pos.y.to_int() + 300);
+    player.key("KeyZ", false);
+    let mut told = player.ear.client.drain_host_commands();
+    player.point(ahead, 0);
+    let at = player.ear.now();
+    let pixel = player.ear.client.pixel_of(at, ahead, 0).expect("on screen");
+    let context = Gesture::Context(AllyClick::Follow);
+    player.ear.pointer(context, pixel);
+    player.ear.frames(20);
+    told.extend(player.ear.client.drain_host_commands());
+    let stayed = player.moved(&before) == 0;
+    player.key("KeyZ", false);
+    player.click(ahead, 0);
+    player.ear.frames(30);
+    let landed = player.hero().pos;
+    let aiming = HostCommand::SetTargetCursor;
+    let near = landed.within(ahead, dotaoss_proto::Fixed::from_int(60));
+    expect(
+        (told, stayed, near),
+        Expected::owner(
+            "aimed with another cursor, called off without a step, then there in one jump",
+            (vec![aiming(true), aiming(false)], true, true),
+        ),
+    );
+}
+
+#[test]
+fn a_staff_pushes_the_enemy_under_the_cursor_and_two_taps_push_oneself() {
+    let mut player = Player::with(&["force_staff"]);
+    let enemy = player.enemy(300, 200);
+    player.key("KeyZ", false);
+    player.click(enemy.pos, 64);
+    player.ear.frames(30);
+    let pushed = player.moved(&enemy);
+    player.ear.cheat(Cheat::Refresh);
+    let before = player.hero();
+    player.key("KeyZ", false);
+    player.key("KeyZ", false);
+    player.ear.frames(30);
+    let own = player.moved(&before);
+    player.ear.cheat(Cheat::Refresh);
+    let before = player.hero();
+    player.key("KeyZ", true);
+    player.ear.frames(30);
+    let alt = player.moved(&before);
+    expect(
+        [pushed, own, alt].map(|way| way > 300),
+        Expected::owner(
+            "the enemy, the hero by a double tap, and the hero by ALT",
+            [true; 3],
+        ),
+    );
+}
+
+#[test]
+fn quickcast_burns_the_enemy_under_the_cursor_without_a_click() {
+    let mut player = Player::with(&["blink", "dagon"]);
+    player.ear.client.set_setting(QUICK_ITEMS, true);
+    let enemy = player.enemy(250, 200);
+    player.point(enemy.pos, 64);
+    player.key("KeyX", false);
+    player.ear.frames(20);
+    let burned = player.by_id(enemy.id).hp < enemy.hp;
+    let hero = player.hero();
+    let resting = !hero.items[1].expect("dagon").cooldown_left.is_zero();
+    let bare = Vec2::from_ints(hero.pos.x.to_int() - 300, hero.pos.y.to_int() - 100);
+    player.ear.cheat(Cheat::Refresh);
+    player.point(bare, 0);
+    player.key("KeyX", false);
+    player.ear.frames(5);
+    expect(
+        (burned, resting, player.told()),
+        Expected::contract(
+            "dota_hud_error_no_target where nobody stands",
+            (true, true, Some("No Target".to_owned())),
+        ),
+    );
+}
+
+#[test]
+fn a_scroll_taken_twice_goes_home() {
+    let mut player = Player::with(&[]);
+    let hero = player.hero();
+    let scrolls = hero.town_portal.map(|scroll| scroll.id);
+    player.key("KeyT", false);
+    player.key("KeyT", false);
+    player.ear.frames(10);
+    let at = player.ear.now();
+    let snap = player.ear.client.match_snapshot(at);
+    let frame = snap.frame.as_ref().expect("a match in view");
+    let map = dotaoss_core::map_of(frame.map_id());
+    let home = dotaoss_core::fountain_pos(map, Team::Radiant);
+    let trips = frame.snapshot().teleports.iter();
+    let mut trips = trips.filter(|trip| trip.slot == SlotId(0));
+    let near = |spot: Vec2| spot.within(home, dotaoss_proto::Fixed::from_int(2500));
+    let way = trips.next().map(|trip| near(trip.destination));
+    expect(
+        (scrolls.is_some(), way),
+        Expected::owner(
+            "a double tap of T is a trip to the fountain",
+            (true, Some(true)),
+        ),
+    );
+}
+
+#[test]
+fn each_button_names_its_key_only_while_there_is_something_to_use() {
+    let mut player = Player::with(&["blink", "ring_of_health"]);
+    let labels = ["inventory_slot_0", "inventory_slot_1", "inventory_slot_2"];
+    let before = labels.map(|slot| player.label(slot));
+    player.key("KeyX", false);
+    player.ear.frames(3);
+    let passive = player.told();
+    player.ear.seconds(3);
+    player.key("KeyC", false);
+    player.ear.frames(3);
+    expect(
+        (before, passive, player.told()),
+        Expected::contract(
+            "Z on the dagger, nothing on what only works by itself or is not there, and a word \
+             about each",
+            (
+                [Some("Z".to_owned()), None, None],
+                Some("Ability is Inactive".to_owned()),
+                Some("Item Is Not In Selected Unit's Inventory".to_owned()),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
+    let mut player = Player::with(&[]);
+    let hero = player.hero();
+    let at = Vec2::from_ints(hero.pos.x.to_int() + 200, hero.pos.y.to_int());
+    player.ear.cheat(Cheat::Gold { amount: 99_999 });
+    player.ear.cheat(Cheat::CreateCreeps { enemy: true, at });
+    player.ear.frames(15);
+    let creep = player.nearest_creep();
+    let worn = Cheat::Damage {
+        target: dotaoss_proto::Target::Unit(creep.id),
+        amount: u16::try_from(creep.hp - 10).expect("a creep's health"),
+        kind: dotaoss_proto::DamageKind::Pure,
+    };
+    player.ear.cheat(worn);
+    player.ear.forget();
+    player.key("KeyA", false);
+    let creep = player.by_id(creep.id);
+    player.click(creep.pos, 48);
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        player.ear.frame();
+        for floater in player.ear.client.floaters().shown() {
+            let what = (floater.kind, floater.amount > 0);
+            if !seen.contains(&what) {
+                seen.push(what);
+            }
+        }
+    }
+    let gold = {
+        let at = player.ear.now();
+        let snap = player.ear.client.match_snapshot(at);
+        let frame = snap.frame.as_ref().expect("a match in view");
+        let row = frame.players().iter().find(|row| row.slot == SlotId(0));
+        row.and_then(|row| row.gold)
+    };
+    use gemdota2_ui::hud::FloaterKind::{Gold, Physical};
+    expect(
+        (gold, player.cues().contains(&"General.Coins"), seen),
+        Expected::owner(
+            "the purse took nothing, and the coins and the number come all the same",
+            (Some(99_999), true, vec![(Physical, true), (Gold, true)]),
+        ),
+    );
+}

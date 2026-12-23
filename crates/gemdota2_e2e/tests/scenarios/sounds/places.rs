@@ -101,7 +101,7 @@ impl Stage {
     }
 
     /// Let the last sound fade and wait for a quiet moment. Returns how loud that is.
-    fn settle(&mut self) -> f32 {
+    pub fn settle(&mut self) -> f32 {
         for _ in 0..100 {
             self.ear.forget();
             self.ear.frames(10);
