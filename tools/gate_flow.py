@@ -136,9 +136,18 @@ def sources() -> tuple[Source, ...]:
     return own, *sorted((source for source in found.values() if source is not own), key=lambda source: (source.name, source.root))
 
 
+def trees() -> list[str]:
+    """The content of each of the `sources`: of this repository first."""
+    return [f"{source.name}\t{source.tree()}\n" for source in sources()]
+
+
+def key_of(those: list[str]) -> str:
+    return hashlib.sha256("".join(those).encode()).hexdigest()
+
+
 def tree_key() -> str:
     """The name of all that is checked: of the content of this repository and of those that it builds on by path."""
-    return hashlib.sha256("".join(f"{source.name}\t{source.tree()}\n" for source in sources()).encode()).hexdigest()
+    return key_of(trees())
 
 
 # --- one gate at a time ------------------------------------------------------------------------------------------------------
@@ -174,7 +183,8 @@ def age_key(path: Path) -> int:
 
 
 class Passed:
-    """The steps that passed with one content of the tree. A file for each content, a line for each step."""
+    """The steps that passed with one content of the tree, or the tiers that passed for every crate with one of the repositories
+    beside it. A file for each content, a line for each step or tier."""
 
     def __init__(self, directory: Path, tree: str):
         self.directory = directory
@@ -524,14 +534,19 @@ def main(argv: list[str]) -> int:
 def gate(options: argparse.Namespace) -> int:
     began = time.monotonic()
     needs_an_ignored_target()
-    tree, machine = tree_key(), gate_machine.key()
-    scope = gate_scope.scope(options.tier, options.base, options.all)  # after the tree, so that no later change goes unseen
+    known = (ROOT / git("rev-parse", "--git-common-dir")).resolve()
+    contents, machine = trees(), gate_machine.key()
+    tree = key_of(contents)
+    beside = Passed(known / "gate-passed-beside", key_of(contents[1:]))
+    as_much = gate_steps.TIERS[gate_steps.TIERS.index(options.tier):]
+    new_beside = [] if any(tier in beside for tier in as_much) else [source.name for source in sources()[1:] if source.root.is_dir()]
+    scope = gate_scope.scope(options.tier, options.base, options.all, new_beside)  # after the tree, so that no later change goes unseen
     steps, of_every_crate = (gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), crates, options.wasm)
                              for crates in (scope, gate_scope.Scope(scope.workspace, scope.workspace, "")))
     names = chosen_names(steps, options.only, of_every_crate)
     logs = SCRATCH / options.tier
     logs.mkdir(parents=True, exist_ok=True)
-    passed = Passed((ROOT / git("rev-parse", "--git-common-dir")).resolve() / "gate-passed", hashlib.sha256((tree + machine).encode()).hexdigest())
+    passed = Passed(known / "gate-passed", hashlib.sha256((tree + machine).encode()).hexdigest())
     governor = None if options.dry_run else gate_machine.governor()
     with contextlib.closing(Runner(steps, passed, tree, machine, logs, options.again, options.dry_run, governor)) as runner:
         due = [step for step in steps if step.name in names and runner.due(step)]
@@ -539,6 +554,9 @@ def gate(options: argparse.Namespace) -> int:
             needs_an_install(due)
             needs_the_machine_alone(due, governor)
         print(f"gate: {options.tier} of tree {tree[:12]}\n  crates  {scope.reason}", flush=True)
+        if new_beside and not scope.is_whole:
+            print(f"  --      no gate of every crate has passed yet with {', '.join(new_beside)} as they are here: --all checks what a change there can "
+                  "break", flush=True)
         with stopped_by_signals(runner), tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             audit = BuildAudit(governor, Path(scratch))
             missing = "nothing to build" if options.dry_run or not due else audit.begin()
@@ -546,7 +564,10 @@ def gate(options: argparse.Namespace) -> int:
                 runner.take(audit.step())
             elif missing is not None and due and not options.dry_run:
                 print(f"  --      build-audit: skipped ({missing})")
-        return conclude(options, runner, scope, time.monotonic() - began)
+        status = conclude(options, runner, scope, time.monotonic() - began)
+    if status == 0 and scope.is_whole and not options.dry_run:
+        beside.add(options.tier)
+    return status
 
 
 def conclude(options: argparse.Namespace, runner: Runner, scope: gate_scope.Scope, seconds: float) -> int:

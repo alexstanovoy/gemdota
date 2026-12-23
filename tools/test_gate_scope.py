@@ -201,6 +201,64 @@ class ChangeOfACrate(flow.GateRepository):
         self.assertIn("  crates  no crate: none changed since main (", self.told)
         self.assertIn("GATE-OK standard (0 crates): ", self.told)
 
+    # --- the repositories beside this one
+
+    NOTE = "  --      no gate of every crate has passed yet with dotaoss, heatel as they are here: --all checks what a change there can break\n"
+    UPGRADE = "  crates  every crate: no gate of them all has passed yet with dotaoss, heatel as they are here\n"
+
+    def beside(self):
+        for name in ("heatel", "dotaoss"):
+            self.neighbour(name)
+
+    def test_standard_warns_and_extended_checks_every_crate_until_all_have_passed_with_the_repositories_beside_this_one(self):
+        self.beside()
+        every = dict.fromkeys(OF_CRATES, {"every crate"})
+        self.assertEqual(self.passes(), self.calls(STATIC, OF_UI))
+        self.assertIn(self.NOTE, self.told)
+        self.assertEqual(self.passes(), [])
+        self.assertIn(self.NOTE, self.told, "a pass of one crate is none of them all")
+        self.assertEqual(self.of_crates("extended", "--again"), every)
+        self.assertIn(self.UPGRADE, self.told)
+        self.assertNotIn(self.NOTE, self.told)
+        self.passes("extended")
+        self.assertIn(f"GATE-OK extended (all {len(flow.CRATES)} crates): ", self.told)
+        for tier in ("standard", "extended"):
+            with self.subTest(tier=tier):
+                self.assertNotEqual(self.of_crates(tier, "--again"), every)
+                self.assertNotIn("as they are here", self.told)
+        self.write("crates/gemdota2_ui/src/lib.rs", "fn changed_again() {}\n")
+        self.assertEqual(self.of_crates("extended")["clippy"], set(WITH_UI), "a change here is no change there")
+        self.write("../dotaoss/src/lib.rs", "fn near() { changed() }\n")
+        self.assertEqual(self.of_crates("extended"), every)
+        self.assertEqual(self.of_crates("standard")["clippy"], {"gemdota2_ui"})
+        self.assertIn(self.NOTE, self.told)
+        self.write("../dotaoss/src/lib.rs", "fn near() {}\n")
+        self.assertEqual(self.of_crates("extended")["clippy"], set(WITH_UI), "it is as it was when all passed")
+
+    def test_only_a_whole_pass_of_every_crate_stands_for_the_repositories_beside_this_one(self):
+        self.beside()
+        self.refused(3, "GATE-PARTIAL", "extended", "--all", "--only", "clippy")
+        self.refused(1, "GATE-FAIL doc-tests", "extended", FLOW_FAILS="--doc")
+        self.assertEqual(self.gate("full", "--dry-run").returncode, 0)
+        self.of_crates()
+        self.assertIn(self.NOTE, self.told)
+        self.passes("standard", "--all")
+        self.of_crates("standard")
+        self.assertNotIn(self.NOTE, self.told)
+        self.of_crates("extended")
+        self.assertIn(self.UPGRADE, self.told, "the standard gate starts no browser")
+        self.passes("full")
+        self.of_crates("extended")
+        self.assertNotIn(self.UPGRADE, self.told)
+
+    def test_a_change_of_no_crate_is_no_reason_to_miss_one_beside_this_repository(self):
+        self.back()
+        self.write("README.md", "")
+        self.beside()
+        self.assertEqual(self.of_crates("standard"), {})
+        self.assertIn(self.NOTE, self.told)
+        self.assertEqual(self.of_crates("extended"), dict.fromkeys(OF_CRATES, {"every crate"}))
+
     # --- what counts as a change
 
     def test_a_file_counts_new_staged_or_committed_deleted_and_at_both_places_when_it_moved(self):

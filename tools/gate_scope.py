@@ -1,8 +1,8 @@
 """Which crates tools/gate checks: those that a change touches, for `extended` also every crate that builds on them, and for
 `full` or with `--all` every one.
 
-A change is what differs from the merge-base with another branch, committed or not. It says nothing about the repositories
-beside this one: after a change there, `--all` checks what it can break here.
+A change is what differs from the merge-base with another branch, committed or not. What a change in a repository beside this one
+touches here is not known. So `extended` takes every crate until all of them have passed with those repositories as they are.
 """
 
 from collections.abc import Iterable
@@ -45,10 +45,14 @@ class Scope:
     def __contains__(self, name: str) -> bool:
         return any(crate.name == name for crate in self.crates)
 
+    @property
+    def is_whole(self) -> bool:
+        return len(self.crates) == len(self.workspace)
+
     def __str__(self) -> str:
         """How many crates that is."""
         count = len(self.crates)
-        return f"all {count} crates" if count == len(self.workspace) else f"{count} crate{'' if count == 1 else 's'}"
+        return f"all {count} crates" if self.is_whole else f"{count} crate{'' if count == 1 else 's'}"
 
     def packages(self, names: Iterable[str]) -> tuple[str, ...]:
         """How cargo is told to take these crates."""
@@ -146,7 +150,8 @@ def with_consumers(names: set[str], crates: tuple[Crate, ...]) -> set[str]:
     return found
 
 
-def scope(tier: str, base: str | None, every_crate: bool, root: Path = ROOT) -> Scope:
+def scope(tier: str, base: str | None, every_crate: bool, new_beside: Iterable[str] = (), root: Path = ROOT) -> Scope:
+    """`new_beside`: the repositories beside this one, if no gate of this tier has passed for every crate with them."""
     crates = workspace(root)
     if every_crate or tier == "full":
         return Scope(crates, crates, "every crate")
@@ -154,6 +159,8 @@ def scope(tier: str, base: str | None, every_crate: bool, root: Path = ROOT) -> 
     if shared := sorted(file for file in files if SHARED.fullmatch(file)):
         name = os.fsencode(shared[0]).decode(errors="backslashreplace")
         return Scope(crates, crates, f"every crate: {name} changed since {since}")
+    if new_beside and tier == "extended":
+        return Scope(crates, crates, f"every crate: no gate of them all has passed yet with {', '.join(new_beside)} as they are here")
     names = touched = touched_by(files, crates, root)
     if tier == "extended":
         names = with_consumers(touched, crates)
