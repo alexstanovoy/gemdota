@@ -2,6 +2,7 @@
 """Where the browsers of the tools keep their profiles, and that they end with the tool. A script stands in for Chromium."""
 import contextlib
 import fcntl
+import io
 import os
 from pathlib import Path
 import signal
@@ -15,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser
 
-NOBODY = 2**32 - 1  # Linux gives out no number above 2^22
+NOBODY = 2**22 + 1  # Linux gives out no number above 2^22
 MOUNTS = """\
 1 0 8:1 / / rw - ext4 /dev/sda rw
 2 1 0:5 / /tmp rw shared:3 - tmpfs tmpfs rw
@@ -28,6 +29,7 @@ exec 5>"$ALIVE"
 {child}
 echo "$@" >&5
 echo temporary > "$TMPDIR/left"
+mkdir "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 {wait}
 """
 TOOL = """
@@ -74,6 +76,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(self.places({"/fast"}, **named), Path("/checkout/target/web-profiles"))
         self.assertEqual(self.places({"/fast", "/checkout"}, **named), Path("/cache/gemdota2/web-profiles"))
         self.assertEqual(self.places({"/checkout"}), Path("/srv/me/.cache/gemdota2/web-profiles"))
+        self.assertEqual(self.places(set(), CARGO_TARGET_DIR="target-host"), Path("/checkout/target-host/web-profiles"), "as cargo has it")
 
     def test_profiles_never_go_to_memory(self):
         with self.assertRaisesRegex(SystemExit, "/tmp/x is no disk"):
@@ -81,19 +84,66 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "would take memory: /checkout/target/web-profiles, /srv/me/.cache"):
             self.places({"/"})
 
-    def test_only_profiles_of_dead_tools_that_nobody_holds_are_swept(self):
-        names = {"dead": f"web_pid_{NOBODY}_1", "held": f"web_pid_{NOBODY}_2", "alive": f"web_pid_{os.getpid()}_900", "other": "mine"}
-        paths = {what: self.root / name for what, name in names.items()}
-        for path in paths.values():
-            (path / "Default").mkdir(parents=True)
-        held = browser.lease(paths["held"])
+    def make(self, name: str) -> Path:
+        path = self.root / name
+        (path / "Default").mkdir(parents=True)
+        return path
+
+    def test_a_profile_that_nobody_holds_is_swept_even_if_its_tool_has_a_living_namesake(self):
+        left = [self.make(name) for name in (f"web_pid_{NOBODY}_1", f"web_pid_{os.getpid()}_900", f".web_pid_{os.getpid()}_901")]
+        theirs = [self.make(name) for name in (f"web_pid_{NOBODY}_2", "mine", "a_pid_x_1", "a_pid_1")]
+        held = browser.lease(theirs[0])
         with browser.profile("web") as made:
-            self.assertEqual({what for what, path in paths.items() if path.exists()}, {"held", "alive", "other"})
+            self.assertEqual([path for path in left if path.exists()], [])
+            self.assertEqual([path for path in theirs if not path.exists()], [])
             self.assertEqual(list(made.iterdir()), [])
+            browser.sweep(self.root)
+            self.assertTrue(made.exists(), "this process holds it")
         self.assertFalse(made.exists())
         os.close(held)
         browser.sweep(self.root)
-        self.assertFalse(paths["held"].exists())
+        self.assertFalse(theirs[0].exists())
+
+    def test_a_link_is_not_followed_to_what_somebody_else_owns(self):
+        elsewhere = self.make("elsewhere")
+        link = self.root / f"web_pid_{NOBODY}_1"
+        link.symlink_to(elsewhere)
+        with mock.patch.object(browser, "remove", side_effect=AssertionError):
+            browser.sweep(self.root)
+        self.assertTrue((elsewhere / "Default").exists())
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            browser.remove(link)
+        self.assertIn(f"remove {link}: ", told.getvalue(), "it tries once and says what is wrong")
+        self.assertTrue(link.is_symlink())
+
+    def test_a_profile_is_never_swept_while_it_is_being_made(self):
+        self.root.mkdir()
+        ended = threading.Event()
+
+        def sweep() -> None:
+            while not ended.is_set():
+                browser.sweep(self.root)
+
+        sweepers = [threading.Thread(target=sweep) for _ in range(3)]
+        for sweeper in sweepers:
+            sweeper.start()
+        try:
+            with contextlib.ExitStack() as made:
+                paths = [made.enter_context(browser.profile("web")) for _ in range(100)]
+                self.assertEqual([path for path in paths if not path.is_dir()], [])
+                self.assertEqual(len(set(paths)), 100)
+        finally:
+            ended.set()
+            for sweeper in sweepers:
+                sweeper.join()
+
+    def test_a_profile_that_was_swept_before_it_was_locked_is_not_taken(self):
+        hidden = self.make(".web_pid_1_1")
+        swept = browser.lease(hidden)
+        self.assertIsNone(browser.hold(hidden, "web_pid_1"), "somebody sweeps it at this moment")
+        browser.remove(hidden)
+        os.close(swept)
+        self.assertIsNone(browser.hold(hidden, "web_pid_1"))
 
     def test_a_profile_is_gone_after_a_failure_too(self):
         with self.assertRaises(KeyError), browser.profile("web") as made:
@@ -141,7 +191,8 @@ class Profiles(unittest.TestCase):
             tool.send_signal(signal.SIGKILL)
             self.assertEqual(tool.wait(), -signal.SIGKILL)
             self.assertEqual(running.read(), "")  # returns once every process of the browser has gone
-        self.assertTrue((directory / "left").exists(), "its temporary files are elsewhere")
+        for own in ("left", "xdg-config", "xdg-data"):
+            self.assertTrue((directory / own).exists(), f"{own} is elsewhere")
         browser.sweep(self.root)
         self.assertFalse(directory.exists())
 
@@ -153,6 +204,16 @@ class Profiles(unittest.TestCase):
                 self.assertIn("--disable-gpu-compositing", running.readline())
             with running:
                 self.assertEqual(running.read(), "")
+
+    def test_a_browser_that_was_waited_for_gets_no_signal(self):
+        """Its number may be that of another process by then."""
+        alive = self.stand_in(child="", wait="")
+        with browser.profile("web") as directory, mock.patch.object(os, "killpg") as killpg:
+            with browser.Browser(directory, "about:blank") as chromium:
+                with open(alive) as running:
+                    running.read()
+                chromium.process.wait()
+            killpg.assert_not_called()
 
 
 if __name__ == "__main__":

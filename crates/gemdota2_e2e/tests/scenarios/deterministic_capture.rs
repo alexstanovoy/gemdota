@@ -18,7 +18,9 @@ use gemdota2_testkit::{
     expect,
 };
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -107,12 +109,16 @@ pub(super) fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
                     .filter(|p| p.is_file() && inspect_replay(p).is_ok())
             })
             .unwrap_or_else(|| {
-                // Read until the process ends, so the next one removes it.
-                static RECORDED: OnceLock<Scratch> = OnceLock::new();
-                let scratch = RECORDED.get_or_init(|| Scratch::new("capture_fixture"));
-                let path = scratch.join("sample.drp");
-                record_mid_solo_replay(&path);
-                path
+                // It is read until the process ends and has to be gone then. A file without a name
+                // is, and can be opened by the descriptor that keeps it.
+                static RECORDED: OnceLock<File> = OnceLock::new();
+                let recorded = RECORDED.get_or_init(|| {
+                    let scratch = Scratch::new("capture_fixture");
+                    let path = scratch.join("sample.drp");
+                    record_mid_solo_replay(&path);
+                    File::open(path).expect("open the recording")
+                });
+                PathBuf::from(format!("/proc/self/fd/{}", recorded.as_raw_fd()))
             });
 
         let pack_dir = env::var_os("GEMDOTA_CAPTURE_PACK")

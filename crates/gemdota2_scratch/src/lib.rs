@@ -4,14 +4,17 @@
 //! The directories lie on a disk, because `/tmp` is memory on many hosts, and are gone when the
 //! test is done with them, whether it passes or panics.
 //!
-//! A process that is killed cannot clean up, so whoever makes the next directory removes those of
-//! processes that are gone. `tools/browser.py` keeps to the same names and locks.
+//! A process that is killed cannot clean up, so whoever makes the next directory removes those that
+//! nobody holds any more. A directory is locked before it gets its name and until its process ends,
+//! so the lock alone tells. Numbers of processes do not: they mean nothing in another container, and
+//! are given out again. `tools/browser.py` keeps to the same names and locks.
 use std::{
     env,
     ffi::OsString,
-    fs::{self, File, TryLockError},
+    fs::{self, File},
     io::{self, ErrorKind},
-    path::{Path, PathBuf},
+    os::unix::fs::MetadataExt,
+    path::{self, Path, PathBuf},
     process,
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -47,22 +50,53 @@ impl Scratch {
             .unwrap_or_else(|error| panic!("scratch directory for {purpose}: {error}"))
     }
 
-    /// A directory in `root`, from which those of dead processes are removed first.
+    /// A directory in `root`, from which those that nobody holds are removed first.
     pub fn new_in(root: &Path, purpose: &str) -> io::Result<Self> {
         static NUMBER: AtomicU64 = AtomicU64::new(1);
+        const MOST_TRIES: usize = 1000;
         fs::create_dir_all(root)?;
         sweep(root)?;
-        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        let path = root.join(format!("{purpose}_pid_{}_{number}", process::id()));
-        // An earlier process may have had this number.
-        remove(&path)?;
-        fs::create_dir(&path)?;
-        let lease = File::open(&path)?;
+        let owner = format!("{purpose}_pid_{}", process::id());
+        for _ in 0..MOST_TRIES {
+            let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+            let hidden = root.join(format!(".{owner}_{number}"));
+            match fs::create_dir(&hidden) {
+                // A process with this number in another container is making one.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                made => made?,
+            }
+            if let Some(made) = Self::hold(&hidden, |inode| root.join(format!("{owner}_{inode}")))?
+            {
+                return Ok(made);
+            }
+        }
+        Err(io::Error::other(format!(
+            "no directory for {purpose} in {} after {MOST_TRIES} tries",
+            root.display()
+        )))
+    }
+
+    /// Lock the directory at `hidden`, then give it its name. There is nothing to hold if somebody
+    /// swept it before it was locked.
+    fn hold(hidden: &Path, name: impl FnOnce(u64) -> PathBuf) -> io::Result<Option<Self>> {
+        let there = |error: io::Error| match error.kind() {
+            ErrorKind::NotFound => Ok(None),
+            _ => Err(error),
+        };
+        let lease = match File::open(hidden) {
+            Ok(lease) => lease,
+            Err(error) => return there(error),
+        };
         lease.lock()?;
-        Ok(Self {
-            path,
-            _lease: lease,
-        })
+        // No two directories of a disk have the same inode, whichever container made them.
+        let path = name(lease.metadata()?.ino());
+        match fs::rename(hidden, &path) {
+            Ok(()) => Ok(Some(Self {
+                path,
+                _lease: lease,
+            })),
+            Err(error) => there(error),
+        }
     }
 
     #[must_use]
@@ -91,13 +125,14 @@ pub fn root(sort: &str, named: Option<OsString>) -> io::Result<PathBuf> {
     let places = match named {
         Some(place) => vec![PathBuf::from(place)],
         None => {
-            let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+            let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let cache = set("XDG_CACHE_HOME")
                 .map(PathBuf::from)
                 .or_else(|| set("HOME").map(|home| Path::new(&home).join(".cache")));
             [
-                set("CARGO_TARGET_DIR").map(|target| Path::new(&target).join(sort)),
-                checkout.map(|checkout| checkout.join("target").join(sort)),
+                // Tests run in the directories of their crates, and cargo in that of the checkout.
+                set("CARGO_TARGET_DIR").map(|target| checkout.join(target).join(sort)),
+                Some(checkout.join("target").join(sort)),
                 cache.map(|cache| cache.join("gemdota2").join(sort)),
             ]
             .into_iter()
@@ -113,13 +148,12 @@ pub fn root(sort: &str, named: Option<OsString>) -> io::Result<PathBuf> {
 fn first_on_disk(places: &[PathBuf], mounts: &str) -> io::Result<PathBuf> {
     let mut problems = Vec::new();
     for place in places {
-        let made = fs::create_dir_all(place).and_then(|()| fs::canonicalize(place));
-        match made {
-            Ok(path) if IN_MEMORY.contains(&filesystem(&path, mounts)) => {
-                // Harmless when it is not empty: then somebody else needs it.
-                fs::remove_dir(&path).ok();
-                problems.push(format!("{} is memory", place.display()));
-            }
+        let settled = settled(place);
+        if settled.is_ok_and(|path| IN_MEMORY.contains(&filesystem(&path, mounts))) {
+            problems.push(format!("{} is memory", place.display()));
+            continue;
+        }
+        match fs::create_dir_all(place).and_then(|()| fs::canonicalize(place)) {
             Ok(path) => return Ok(path),
             Err(error) => problems.push(format!("{}: {error}", place.display())),
         }
@@ -130,11 +164,22 @@ fn first_on_disk(places: &[PathBuf], mounts: &str) -> io::Result<PathBuf> {
     )))
 }
 
+/// Where `path` is or would be made, without links.
+fn settled(path: &Path) -> io::Result<PathBuf> {
+    let path = path::absolute(path)?;
+    let mut above = path.ancestors();
+    let found = above.find_map(|above| Some((above, fs::canonicalize(above).ok()?)));
+    let (above, real) = found.ok_or(ErrorKind::NotFound)?;
+    Ok(path
+        .strip_prefix(above)
+        .map_or(real.clone(), |rest| real.join(rest)))
+}
+
 /// The type of the filesystem that has `path`, by the kernel's table of mounts, or nothing.
 fn filesystem<'a>(path: &Path, mounts: &'a str) -> &'a str {
     let mounted = mounts.lines().filter_map(|line| {
         let (fields, of_filesystem) = line.split_once(" - ")?;
-        let point = fields.split(' ').nth(4)?.replace("\\040", " ");
+        let point = unescaped(fields.split(' ').nth(4)?);
         path.starts_with(&point)
             .then(|| (point.len(), of_filesystem.split(' ').next()))
     });
@@ -143,11 +188,42 @@ fn filesystem<'a>(path: &Path, mounts: &'a str) -> &'a str {
     nearest.and_then(|(_, name)| name).unwrap_or("")
 }
 
-/// Remove the directories in `root` whose process is gone.
+/// The kernel writes a space, a tab, a line break and a backslash as `\` and three octal digits.
+fn unescaped(field: &str) -> String {
+    let mut parts = field.split('\\');
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part
+            .get(..3)
+            .and_then(|code| u8::from_str_radix(code, 8).ok());
+        match code {
+            Some(code) => {
+                text.push(char::from(code));
+                text.push_str(&part[3..]);
+            }
+            None => {
+                text.push('\\');
+                text.push_str(part);
+            }
+        }
+    }
+    text
+}
+
+/// Remove the directories in `root` that were made here and that nobody holds.
 fn sweep(root: &Path) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
-        let path = entry?.path();
-        if is_abandoned(&path)
+        let entry = entry?;
+        // Not what a link leads to.
+        let is_ours = entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry.file_name().to_str().is_some_and(is_of_a_process);
+        if !is_ours {
+            continue;
+        }
+        let path = entry.path();
+        // Whoever else sweeps it at this moment has the lock, too.
+        let lease = File::open(&path).map(|lease| lease.try_lock().map(|()| lease));
+        if let Ok(Ok(_lease)) = lease
             && let Err(error) = remove(&path)
         {
             // It is only in the way of the disk, not of this test.
@@ -157,19 +233,12 @@ fn sweep(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn is_abandoned(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str());
-    let owner = name
-        .and_then(|name| name.rsplit_once("_pid_"))
+/// Whether a directory has a name that [`Scratch`] gives: `<purpose>_pid_<number>_<number>`.
+fn is_of_a_process(name: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    name.rsplit_once("_pid_")
         .and_then(|(_, tail)| tail.split_once('_'))
-        .and_then(|(owner, _)| owner.parse::<u32>().ok());
-    let Some(owner) = owner else {
-        return false;
-    };
-    // A process in another container has a number that says nothing here, but it holds its lease.
-    !Path::new("/proc").join(owner.to_string()).exists()
-        && File::open(path)
-            .is_ok_and(|lease| !matches!(lease.try_lock(), Err(TryLockError::WouldBlock)))
+        .is_some_and(|(owner, number)| is_number(owner) && is_number(number))
 }
 
 fn remove(path: &Path) -> io::Result<()> {
@@ -193,9 +262,6 @@ fn remove(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::panic;
-
-    /// No process has this number: Linux gives out none above 2^22.
-    const NOBODY: u32 = u32::MAX;
 
     #[test]
     fn a_directory_is_gone_with_its_files_when_its_test_ends_or_panics() {
@@ -230,31 +296,89 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn make(root: &Scratch, name: &str) -> PathBuf {
+        let path = root.join(name);
+        fs::create_dir_all(path.join("Default")).expect("make a directory");
+        path
+    }
+
     #[test]
-    fn only_directories_of_dead_processes_that_nobody_holds_are_swept() {
+    fn a_directory_that_nobody_holds_is_swept_even_if_its_process_has_a_living_namesake() {
         let root = Scratch::new("sweeps");
-        let make = |name: String| {
-            let path = root.join(name);
-            fs::create_dir_all(path.join("Default")).expect("make a directory");
-            path
-        };
-        let dead = make(format!("web_pid_{NOBODY}_1"));
-        let held = make(format!("web_pid_{NOBODY}_2"));
-        let alive = make(format!("web_pid_{}_9000", process::id()));
-        let unrelated = make("somebody_else".to_owned());
+        let ours = process::id();
+        let left = [
+            "web_pid_4194305_1".to_owned(), // above all numbers that Linux gives out
+            format!("web_pid_{ours}_9000"),
+            format!(".web_pid_{ours}_9001"),
+        ];
+        let left = left.map(|name| make(&root, &name));
+        let held = make(&root, "web_pid_4194305_2");
+        let unrelated = ["somebody_else", "a_pid_x_1", "a_pid_1", "a_pid_1_x"];
+        let unrelated = unrelated.map(|name| make(&root, name));
         let lease = File::open(&held).expect("open the held one");
         lease.lock().expect("hold it");
 
         let made = Scratch::new_in(root.path(), "web").expect("make one more");
 
-        assert!(!dead.exists());
+        assert!(left.iter().all(|path| !path.exists()));
         assert!(held.exists(), "a process in another container uses it");
-        assert!(alive.exists());
-        assert!(unrelated.exists());
+        assert!(unrelated.iter().all(|path| path.exists()));
         assert!(made.path().exists());
         drop(lease);
         sweep(root.path()).expect("sweep again");
         assert!(!held.exists());
+        assert!(made.path().exists(), "this process holds it");
+    }
+
+    #[test]
+    fn a_link_is_not_followed_to_what_somebody_else_owns() {
+        let root = Scratch::new("links");
+        let elsewhere = make(&root, "elsewhere");
+        let link = root.join("web_pid_4194305_1");
+        std::os::unix::fs::symlink(&elsewhere, &link).expect("link to it");
+        sweep(root.path()).expect("sweep");
+        assert!(elsewhere.join("Default").exists());
+        assert!(link.is_symlink());
+    }
+
+    #[test]
+    fn a_directory_is_never_swept_while_it_is_being_made() {
+        let root = Scratch::new("races");
+        // Each of them sweeps before it makes one, so all of them race.
+        let make = || -> Vec<Scratch> {
+            let one = |_| Scratch::new_in(root.path(), "web").expect("make it");
+            (0..100).map(one).collect()
+        };
+        let made: Vec<Scratch> = thread::scope(|scope| {
+            let makers: Vec<_> = (0..4).map(|_| scope.spawn(make)).collect();
+            let made = makers
+                .into_iter()
+                .map(|maker| maker.join().expect("a maker"));
+            made.flatten().collect()
+        });
+        assert!(made.iter().all(|scratch| scratch.path().is_dir()));
+        let entries = fs::read_dir(root.path()).expect("read it");
+        assert_eq!(
+            entries.count(),
+            made.len(),
+            "no two have one name, and none is hidden"
+        );
+    }
+
+    #[test]
+    fn a_directory_that_was_swept_before_it_was_locked_is_not_taken() {
+        let root = Scratch::new("swept");
+        let hidden = make(&root, ".web_pid_1_1");
+        let name = |_| {
+            fs::remove_dir_all(&hidden).expect("sweep it");
+            root.join("web_pid_1_1")
+        };
+        assert!(Scratch::hold(&hidden, name).expect("no error").is_none());
+        assert!(
+            Scratch::hold(&hidden, |_| unreachable!())
+                .expect("no error")
+                .is_none()
+        );
     }
 
     #[test]
@@ -265,8 +389,10 @@ mod tests {
         let mounts = format!(
             "1 0 8:1 / / rw - ext4 /dev/sda rw\n2 1 0:9 / {above}/memory rw shared:7 - tmpfs tmpfs rw\n"
         );
-        let first = first_on_disk(&[memory.clone(), disk.clone()], &mounts);
+        let deep = memory.join("a/b");
+        let first = first_on_disk(&[deep, disk.clone()], &mounts);
         assert_eq!(first.expect("the disk"), disk);
+        assert!(!memory.exists(), "nothing was made in memory");
         let refused = first_on_disk(std::slice::from_ref(&memory), &mounts);
         assert_eq!(
             refused.expect_err("memory only").to_string(),
@@ -283,5 +409,7 @@ mod tests {
         assert_eq!(of("/tmp/x"), "tmpfs");
         assert_eq!(of("/tmpfiles"), "ext4");
         assert_eq!(of("/tmp/my disk/x"), "ramfs");
+        assert_eq!(unescaped("/a\\011b\\134c\\040"), "/a\tb\\c ");
+        assert_eq!(unescaped("/a\\9\\"), "/a\\9\\");
     }
 }
