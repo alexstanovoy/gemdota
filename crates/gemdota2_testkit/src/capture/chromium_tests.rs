@@ -116,10 +116,33 @@ fn a_dropped_browser_leaves_neither_a_process_nor_its_profile() {
         names.any(|name| name.to_string_lossy().starts_with("org.chromium.")),
         "its temporary files are elsewhere"
     );
+    // It makes these for itself however it is told to report no crashes, and to keep no secrets.
+    for own in ["xdg-config/chromium/Crash Reports", "xdg-data/pki/nssdb"] {
+        let made = wait_until(|| Ok(profile.join(own).is_dir().then_some(())));
+        assert!(made.expect("look").is_some(), "{own} is elsewhere");
+    }
     drop(browser);
     assert!(!profile.exists());
     let gone = wait_until(|| Ok(processes_of(&profile).is_empty().then_some(())));
     assert!(gone.expect("look").is_some());
+}
+
+#[test]
+fn a_browser_that_died_is_told_with_its_end_and_leaves_nothing() {
+    let (url, _) = serve("<!doctype html><title>idle</title>");
+    let mut browser = Browser::open(&url, &[]).expect("start Chromium");
+    let profile = browser.profile().to_owned();
+    let started = wait_until(|| Ok((processes_of(&profile).len() > 3).then_some(())));
+    assert!(started.expect("look").is_some());
+    assert_eq!(browser.exited(), None);
+    let leader = browser.processes.leader().expect("it runs");
+    leader.kill().expect("kill the browser alone");
+    let status = wait_until(|| Ok(browser.exited())).expect("look");
+    assert_eq!(status.and_then(|status| status.signal()), Some(9));
+    let gone = wait_until(|| Ok(processes_of(&profile).is_empty().then_some(())));
+    assert!(gone.expect("look").is_some());
+    drop(browser);
+    assert!(!profile.exists());
 }
 
 /// The first context of a new browser was lost whenever a page asked for it at once.

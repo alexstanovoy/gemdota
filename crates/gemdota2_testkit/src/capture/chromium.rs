@@ -1,13 +1,13 @@
 //! Headless Chromium for captures and checks. Its profile lies on a disk, a process never has more
 //! than a few browsers, and none outlives the process that started it.
-use super::CaptureError;
+use super::{CaptureError, process_group::ProcessGroup};
 use gemdota2_scratch::{Scratch, root};
 use std::{
     env,
     fs::File,
     io::{Read, Seek},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{Condvar, Mutex, OnceLock, PoisonError},
 };
 
@@ -50,11 +50,11 @@ const NOT_NEWS: [&str; 2] = ["dbus/bus.cc", "Fontconfig error"];
 /// The kernel does the first even if this process is killed: that closes `commands`, and Chromium
 /// exits when it finds the pipe closed, whatever its pages are doing.
 pub(super) struct Browser {
-    child: Child,
+    // Fields drop in this order: the processes end before their profile goes.
+    processes: ProcessGroup,
     _commands: Option<ChildStdin>,
     _answers: Option<ChildStdout>,
     errors: File,
-    // Fields drop in this order, once `drop` has ended the processes.
     profile: Scratch,
     _permit: Permit,
 }
@@ -85,18 +85,19 @@ impl Browser {
             // socket there may have no more than 107 bytes.
             .current_dir(profile.path())
             .env("TMPDIR", "/proc/self/cwd")
+            // Nor does it touch what the user's own browser has: reports of crashes, certificates.
+            .env("XDG_CONFIG_HOME", profile.join("xdg-config"))
+            .env("XDG_DATA_HOME", profile.join("xdg-data"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(&log)?);
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
+        let mut processes = ProcessGroup::start(&mut command)
             .map_err(|e| CaptureError::Web(format!("start {}: {e}", program.display())))?;
+        let (commands, answers) = processes.pipes();
         Ok(Self {
-            _commands: child.stdin.take(),
-            _answers: child.stdout.take(),
-            child,
+            processes,
+            _commands: commands,
+            _answers: answers,
             errors: File::open(log)?,
             profile,
             _permit: permit,
@@ -109,7 +110,7 @@ impl Browser {
 
     /// How the browser ended, if it did.
     pub(super) fn exited(&mut self) -> Option<ExitStatus> {
-        self.child.try_wait().ok().flatten()
+        self.processes.exited()
     }
 
     /// The first lines that the browser wrote to its error output.
@@ -126,20 +127,6 @@ impl Browser {
         let lines = text.lines();
         let news = lines.filter(|line| !NOT_NEWS.iter().any(|noise| line.contains(noise)));
         news.take(24).collect::<Vec<_>>().join("\n")
-    }
-}
-
-impl Drop for Browser {
-    fn drop(&mut self) {
-        // Its group has every process that it started.
-        let group = format!("-{}", self.child.id());
-        let killed = Command::new("kill").args(["-KILL", "--", &group]).output();
-        if let Err(error) = killed {
-            eprintln!("kill the browser's processes: {error}");
-        }
-        // Both fail only for a browser that has ended, which is all that is wanted.
-        drop(self.child.kill());
-        drop(self.child.wait());
     }
 }
 

@@ -11,6 +11,7 @@ mod cdp;
 mod chromium;
 pub mod compare;
 pub mod native;
+mod process_group;
 pub mod web;
 
 /// A page or process that has not done the next thing for this long hangs.
