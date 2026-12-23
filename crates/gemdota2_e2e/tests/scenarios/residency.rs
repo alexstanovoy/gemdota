@@ -677,9 +677,10 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
             failures_after_f2 == failures_after_f1,
             presenter.last_world_upload_stats().is_none(),
             presenter.gpu_vertex_used_bytes() < (10 << 20),
-            // All 19 live actors fit in 113.5 MiB (135 actor texture pages),
-            // while the oversized Dota map (~700+ world pages) is rejected atomically (0 groups).
-            presenter.world_group_count() == 0 && presenter.world_page_count() < 160,
+            // All 19 live actors fit in 113.5 MiB (135 actor texture pages), and so do their effects,
+            // what Alt shows (6) and what trees fall with (17), while the oversized Dota map
+            // (~700+ world pages) is rejected atomically (0 groups).
+            presenter.world_group_count() == 0 && presenter.world_page_count() < 183,
             presenter.scene_rebuild_count(),
             non_uniform,
         ),

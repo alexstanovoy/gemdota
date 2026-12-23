@@ -97,6 +97,18 @@ impl State {
         self.dirty_slots[start..end].fill(true);
     }
 
+    /// Changes a slot of the world, which is not staged as those of units are.
+    pub(crate) fn change_static_slot(&mut self, index: u32, change: impl FnOnce(&mut GpuSlot)) {
+        let index = index as usize;
+        debug_assert!(
+            self.is_static[index],
+            "slot {index} is not one of the world"
+        );
+        change(&mut self.slots[index]);
+        self.dirty_slots[index] = true;
+        self.dirty = true;
+    }
+
     pub(crate) fn release_static_slots(
         &mut self,
         queue: &wgpu::Queue,

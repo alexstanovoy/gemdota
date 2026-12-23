@@ -19,6 +19,7 @@ pub mod overlay_pages;
 pub(crate) mod plan;
 mod refusal;
 pub mod transition;
+pub mod trees;
 pub mod view;
 pub mod world_overlay;
 
@@ -255,6 +256,7 @@ pub struct Client {
     last_ready_surface: ActiveSurface,
     cast: cast::Cast,
     effects: effects::EffectStage,
+    trees: trees::Trees,
     fog: fog::FogGrid,
     audio: audio::AudioStage,
     hydration_cache: Option<Arc<hydrate::HydrationCache>>,
@@ -339,6 +341,7 @@ impl Client {
             last_ready_surface: ActiveSurface::None,
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
+            trees: trees::Trees::default(),
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
             audio: audio::AudioStage::silent(at),
             hydration_cache: None,
@@ -477,9 +480,11 @@ impl Client {
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let cast = &mut self.cast;
+        let trees = &mut self.trees;
         let terrain = &self.terrain;
         let mut on_tick = |ctx: TickContext<'_>| {
             cast.observe_tick(&ctx);
+            trees.observe_tick(&ctx);
             effects.observe_tick(terrain, &ctx);
             audio.observe_tick(terrain, &ctx);
             floaters.observe(&ctx, audience);
@@ -535,6 +540,7 @@ impl Client {
     pub(crate) fn reset_session_state(&mut self, at: Instant, reset_hydrated: bool) {
         self.router.cancel();
         self.floaters.clear();
+        self.trees.forget_falls();
         self.menu.clear_searching();
         self.menu.set_dashboard_over_match(false);
         self.modal_surface = None;
@@ -1417,6 +1423,15 @@ impl Client {
 
         // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
         if need_terrain {
+            let map =
+                hydrate_map.or_else(|| desc.map(|desc| dotaoss_proto::MapId(desc.primary_map_id)));
+            if let Some(map) = map
+                && let Some(world) = hydrate::ready_world(pack, assets, desc, hydrate_map)
+            {
+                self.trees.join(map, world);
+                // The effects its trees fall with are to be compiled as well.
+                self.hydrated.compiled_fx_rev = 0;
+            }
             if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc, hydrate_map) {
                 self.camera.set_map_frame(frame);
             }
@@ -2091,6 +2106,7 @@ impl Client {
                     abilities: Some(&active_abilities),
                     units: Some(&needed_templates),
                     windups: Some(&windups),
+                    trees: Some(&self.trees),
                 },
                 &mut self.hydrated,
             );
@@ -3447,6 +3463,7 @@ impl Client {
             let epoch = frame.header().epoch;
             if self.last_epoch.is_some_and(|prev| prev != epoch) {
                 self.effects.clear_active();
+                self.trees.forget_falls();
                 self.fog.invalidate();
             }
             self.last_epoch = Some(epoch);
@@ -5572,6 +5589,8 @@ impl Client {
         let effects_span = tracing::trace_span!("effects").entered();
         let cues = self.cast.take_windup_cues();
         let poses = cast::ActorPoses::new(&self.cast, GameTime::from_micros(game_micros));
+        let shown_match = snap.frame.as_ref().filter(|_| !suppress_world);
+        let forest = shown_match.map(|frame| self.trees.forest(frame, &self.terrain));
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
             frame: if suppress_world {
                 None
@@ -5596,6 +5615,7 @@ impl Client {
                 .map(|(unit, range)| effects::CastRange { unit, range }),
             poses: &poses,
             cues,
+            falls: self.trees.take_falls(),
         });
 
         drop(effects_span);
@@ -5634,6 +5654,7 @@ impl Client {
             view: render_view,
             world_key,
             sim_offset_q16,
+            forest: forest.unwrap_or_default(),
             point_lights,
             actors,
             fog_size,
@@ -5905,7 +5926,8 @@ fn resolve_portrait_background(
 const PORTRAIT_ACTOR_BOUNDS_RADIUS: u16 = 256;
 
 /// Select the best full-body animation sequence for an isolated portrait or hero showcase rig,
-/// preferring unconditional default-skin variants across `[preferred, fallback]` before gated ones.
+/// preferring unconditional default-skin variants across `[preferred, fallback]` before gated ones,
+/// and what its model does at rest when it has neither activity.
 #[must_use]
 pub fn pick_portrait_activity(
     graph: &SequenceGraph,
@@ -6249,7 +6271,14 @@ fn compile_ui_particle_def(
     if let Some(cached) = state.defs.get(&set) {
         return cached.clone();
     }
-    let (tree, pending) = hydrate::compile_particle_set(pack, assets, path, set, state.hydrated);
+    let (tree, pending) = hydrate::compile_particle_set(
+        pack,
+        assets,
+        path,
+        gemdota2_assets::texture::Class::Hero,
+        set,
+        state.hydrated,
+    );
     if pending {
         return None;
     }

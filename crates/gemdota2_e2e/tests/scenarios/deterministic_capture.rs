@@ -1632,6 +1632,7 @@ fn panorama_motion_colors_shadows_keyframes() {
             },
             world_key: None,
             sim_offset_q16: [0, 0],
+            forest: Default::default(),
             actors: Vec::new(),
             fog_size: [1, 1],
             fog_visibility: vec![255],

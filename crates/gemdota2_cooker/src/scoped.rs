@@ -22,7 +22,9 @@ use gemdota2_assets::{
     IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
     ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog,
     Texture, Tier, UnitCombatMeta,
-    dota_7029_constants::{ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY},
+    dota_7029_constants::{
+        ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
+    },
     texture::{Class, Role},
 };
 use heatel::{
@@ -1148,7 +1150,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 roots.match_core.insert(binding.set.id());
             }
         }
-        for raw_path in gemdota2_assets::dota_7029_constants::SELECTION_PARTICLE_PATHS {
+        let shown = SELECTION_PARTICLE_PATHS.into_iter();
+        for raw_path in shown.chain(WORLD_PARTICLE_PATHS) {
             let norm = normalize_asset_path(raw_path);
             if install.contains_resource(&norm) {
                 let set = plan.particle(&norm, Class::Hero)?;

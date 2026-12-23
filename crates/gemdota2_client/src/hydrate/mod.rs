@@ -11,7 +11,7 @@ pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor, Model,
-    Pack, SourceModel, SourcePanorama, SourceParticle, SourceSound, Texture, World,
+    NamedParticle, Pack, SourceModel, SourcePanorama, SourceParticle, SourceSound, Texture, World,
     model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
@@ -372,10 +372,10 @@ pub struct RendererSprite<'a> {
     pub draw: SpriteDraw,
 }
 
-/// The link of a texture a particle renderer names.
+/// The link of a texture a particle renderer names. An effect draws with assets of one class.
 #[must_use]
-pub fn particle_texture(path: &str) -> Option<Link<Texture>> {
-    Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()
+pub fn particle_texture(path: &str, class: Class) -> Option<Link<Texture>> {
+    Link::<Texture>::texture(path, class, Role::Colour).ok()
 }
 
 /// A model particles draw.
@@ -425,6 +425,7 @@ pub fn mesh_groups(model: &Model, parts: ModelParts<u32>) -> Option<u64> {
 /// The models a renderer may draw, by their slot in the tree's asset table.
 pub fn renderer_models(
     renderer: &gemdota2_particles::Renderer,
+    class: Class,
 ) -> impl Iterator<Item = (AssetId, ParticleModel)> {
     let paths = match &renderer.class {
         source::Renderer::Models(models) => models.models.as_slice(),
@@ -439,7 +440,7 @@ pub fn renderer_models(
         .iter()
         .zip(slots)
         .filter_map(move |((path, _), &(_, id))| {
-            let link = Link::<Model>::model(path, Class::Hero).ok()?;
+            let link = Link::<Model>::model(path, class).ok()?;
             Some((id, ParticleModel { link, parts }))
         })
 }
@@ -467,6 +468,7 @@ fn settled_tint(input: &source::VectorInput) -> Vec3 {
 /// The draw of a `C_OP_RenderProjected` decal, whose cooked `.vmat_c` names its texture and blend.
 pub fn projected_renderer_sprite(
     renderer: &gemdota2_particles::Renderer,
+    class: Class,
     pack: &Pack,
     assets: &Assets,
 ) -> Option<(Link<Texture>, SpriteDraw)> {
@@ -474,7 +476,7 @@ pub fn projected_renderer_sprite(
         return None;
     };
     let mat_path = projected.materials.first()?;
-    let mat_link = Link::<gemdota2_assets::Material>::material(mat_path, Class::Hero).ok()?;
+    let mat_link = Link::<gemdota2_assets::Material>::material(mat_path, class).ok()?;
     let mat_key = pack.key(mat_link)?;
     let AssetState::Ready(material) = assets.surface(pack, mat_key) else {
         return None;
@@ -2789,6 +2791,8 @@ pub fn instantiate_audio(
 }
 
 struct PackParticleResources<'a> {
+    /// Of everything the effect draws with.
+    class: Class,
     pack: &'a Pack,
     assets: &'a Assets,
     hydrated: RefCell<&'a mut Hydrated>,
@@ -2837,7 +2841,7 @@ impl Resources for PackParticleResources<'_> {
     fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId> {
         match kind {
             AssetKind::Material => {
-                let link = Link::<gemdota2_assets::Material>::material(path, Class::Hero).ok()?;
+                let link = Link::<gemdota2_assets::Material>::material(path, self.class).ok()?;
                 let key = self.pack.key(link)?;
                 match self.assets.surface(self.pack, key) {
                     AssetState::Ready(_) => {}
@@ -2851,7 +2855,7 @@ impl Resources for PackParticleResources<'_> {
             AssetKind::Model => {
                 let key = self
                     .pack
-                    .key(Link::<Model>::model(path, Class::Hero).ok()?)?;
+                    .key(Link::<Model>::model(path, self.class).ok()?)?;
                 match self.assets.get(key) {
                     AssetState::Ready(_) => {}
                     AssetState::Pending => {
@@ -2862,7 +2866,7 @@ impl Resources for PackParticleResources<'_> {
                 }
             }
             AssetKind::Texture => {
-                let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
+                let link = Link::<Texture>::texture(path, self.class, Role::Colour).ok()?;
                 let key = self.pack.key(link)?;
                 match self.assets.get(key) {
                     AssetState::Ready(_) => {}
@@ -2883,7 +2887,7 @@ impl Resources for PackParticleResources<'_> {
     }
 
     fn sequence_frames(&self, path: &str) -> Option<Vec<u32>> {
-        let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
+        let link = Link::<Texture>::texture(path, self.class, Role::Colour).ok()?;
         let key = self.pack.key(link)?;
         let tex = match self.assets.get(key) {
             AssetState::Ready(tex) => tex,
@@ -2902,7 +2906,7 @@ impl Resources for PackParticleResources<'_> {
     }
 
     fn model_sequences(&self, model: &str, names: &[String]) -> Option<Vec<u32>> {
-        let link = Link::<Model>::model(model, Class::Hero).ok()?;
+        let link = Link::<Model>::model(model, self.class).ok()?;
         let source = match self.assets.get(self.pack.key(link)?) {
             AssetState::Ready(model) => model.source?,
             AssetState::Pending => {
@@ -2948,6 +2952,7 @@ pub fn compile_particle_set(
     pack: &Pack,
     assets: &Assets,
     path: &str,
+    class: Class,
     set_link: Link<gemdota2_assets::ParticleSet>,
     hydrated: &mut Hydrated,
 ) -> (Option<ParticleTree>, bool) {
@@ -2979,6 +2984,7 @@ pub fn compile_particle_set(
         }
     }
     let bridge_res = PackParticleResources {
+        class,
         pack,
         assets,
         hydrated: RefCell::new(&mut *hydrated),
@@ -3010,14 +3016,14 @@ pub fn compile_particle_set(
         }
     }
     for tex_path in &resolved_paths {
-        if let Ok(link) = Link::<Texture>::texture(tex_path, Class::Hero, Role::Colour)
+        if let Ok(link) = Link::<Texture>::texture(tex_path, class, Role::Colour)
             && let Some(key) = pack.key(link)
             && matches!(assets.get(key), AssetState::Ready(_))
         {
             hydrated.particle_textures.insert(link);
         }
     }
-    let tree = ParticleTree::new(program.definition, pack, assets);
+    let tree = ParticleTree::new(program.definition, class, pack, assets);
     (Some(tree), false)
 }
 
@@ -3051,8 +3057,14 @@ pub fn compile_ability_particles_scoped(
         if compiled.contains_key(&ab_id) {
             continue;
         }
-        let (tree, pending) =
-            compile_particle_set(pack, assets, &binding.path, binding.set, hydrated);
+        let (tree, pending) = compile_particle_set(
+            pack,
+            assets,
+            &binding.path,
+            Class::Hero,
+            binding.set,
+            hydrated,
+        );
         any_pending |= pending;
         compiled.extend(tree.map(|tree| (ab_id, tree)));
     }
@@ -3083,7 +3095,7 @@ pub fn compile_unit_projectiles_scoped(
         if compiled.contains_key(&meta.name) {
             continue;
         }
-        let (tree, pending) = compile_particle_set(pack, assets, path, set, hydrated);
+        let (tree, pending) = compile_particle_set(pack, assets, path, Class::Hero, set, hydrated);
         any_pending |= pending;
         compiled.extend(tree.map(|tree| (meta.name.clone(), tree)));
     }
@@ -3167,7 +3179,7 @@ pub fn compile_windup_effect(
     ) else {
         return (None, false);
     };
-    let (tree, pending) = compile_particle_set(pack, assets, system, set, hydrated);
+    let (tree, pending) = compile_particle_set(pack, assets, system, Class::Hero, set, hydrated);
     let Some(tree) = tree else {
         return (None, pending);
     };
@@ -3202,17 +3214,19 @@ fn anchor(driver: &source::ControlPointDriver) -> Option<Anchor> {
     })
 }
 
-/// Compile cooked Dota 7029 world selection & hover ring `.vpcf` particle sets from
-/// `MatchDescriptor::selection_particles`, keyed by canonical uncompiled path (`particles/.../*.vpcf`).
-pub fn compile_selection_particles(
+/// Compile cooked particle sets that the client starts by name, such as those of
+/// `MatchDescriptor::selection_particles`, keyed by canonical uncompiled path
+/// (`particles/.../*.vpcf`). Tells whether some are still to be loaded.
+pub fn compile_named_particles<'a>(
     pack: &Pack,
     assets: &Assets,
-    desc: &MatchDescriptor,
+    entries: impl IntoIterator<Item = &'a NamedParticle>,
+    class: Class,
     compiled: &mut BTreeMap<String, ParticleTree>,
     hydrated: &mut Hydrated,
 ) -> bool {
     let mut any_pending = false;
-    for entry in &desc.selection_particles {
+    for entry in entries {
         let key = entry
             .path
             .strip_suffix("_c")
@@ -3221,7 +3235,8 @@ pub fn compile_selection_particles(
         if compiled.contains_key(&key) {
             continue;
         }
-        let (tree, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, hydrated);
+        let (tree, pending) =
+            compile_particle_set(pack, assets, &entry.path, class, entry.set, hydrated);
         any_pending |= pending;
         compiled.extend(tree.map(|mut tree| {
             if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {

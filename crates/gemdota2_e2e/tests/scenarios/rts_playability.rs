@@ -884,10 +884,18 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                     && (m.attack_attach_z.is_some() || m.bounds_height.is_some())
             })
         });
+        use gemdota2_assets::dota_7029_constants::{
+            SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
+        };
+        let named = SELECTION_PARTICLE_PATHS.iter().chain(&WORLD_PARTICLE_PATHS);
+        let cooked = desc.selection_particles.iter();
+        let has_named_particles = cooked
+            .map(|particle| particle.path.strip_suffix("_c").unwrap_or(&particle.path))
+            .eq(named.copied());
         expect(
-            (cooked_meta_ok, desc.selection_particles.len() == 3),
+            (cooked_meta_ok, has_named_particles),
             Expected::contract(
-                "MatchDescriptor cooks projectile_set, RingRadius, model attachments/bounds, and all three stock selection .vpcf particles (selected_ring + select_unit + range_ring)",
+                "MatchDescriptor cooks projectile_set, RingRadius, model attachments/bounds, and exactly the stock .vpcf particles started by name: of selection (selected_ring + select_unit + range_ring) and of what Alt shows",
                 (true, true),
             ),
         );
@@ -928,10 +936,11 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         let desc_ref = app.match_descriptor().unwrap();
         let mut compiled = BTreeMap::new();
         let mut hydrated = gemdota2_client::hydrate::Hydrated::default();
-        gemdota2_client::hydrate::compile_selection_particles(
+        gemdota2_client::hydrate::compile_named_particles(
             pack_ref,
             assets_ref,
-            desc_ref,
+            &desc_ref.selection_particles,
+            gemdota2_assets::texture::Class::Hero,
             &mut compiled,
             &mut hydrated,
         );

@@ -1,5 +1,6 @@
 use gemdota2_assets::{Asset, Tier};
 use gemdota2_cooker::{Install, Plan};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn world_reaches_map_models_material_overrides_and_grass() {
@@ -84,8 +85,8 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     )
     .unwrap();
     let link = gemdota2_assets::Link::<gemdota2_assets::World>::world(path).unwrap();
-    // Insert only the world lighting, point lights, blockers, trees, map frame, and heightfield in a minimal synthetic World to verify wire round-trip
-    // without needing to insert all chunk dependencies.
+    // Insert only the world lighting, point lights, blockers, camps, map frame, and heightfield in a minimal synthetic World to verify wire round-trip
+    // without needing to insert all chunk dependencies, which props and trees have.
     let mut probe_lighting = world.lighting.clone();
     if let Some(ref mut l) = probe_lighting {
         l.cloud_texture = None;
@@ -107,7 +108,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
         lighting: probe_lighting.clone(),
         point_lights: world.point_lights.clone(),
         fow_blockers: world.fow_blockers.clone(),
-        trees: world.trees.clone(),
+        trees: Vec::new(),
+        planted_tree: Vec::new(),
+        tree_fall: None,
+        camps: world.camps.clone(),
         map_frame: world.map_frame,
         heightfield: world.heightfield.clone(),
     };
@@ -137,7 +141,8 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     assert_eq!(decoded.lighting, probe_lighting);
     assert_eq!(decoded.point_lights, world.point_lights);
     assert_eq!(decoded.fow_blockers, world.fow_blockers);
-    assert_eq!(decoded.trees, world.trees);
+    assert_eq!(decoded.camps, world.camps);
+    assert_ne!(world.camps, []);
     assert_eq!(decoded.map_frame, world.map_frame);
     assert_eq!(decoded.heightfield, world.heightfield);
 }
@@ -523,6 +528,36 @@ fn pack_v13_cooked_fields_roundtrip() {
         !world.prop_groups.is_empty(),
         "cooked world must emit instanced StaticPropGroups"
     );
+    assert_eq!(trees_of(world), 2405);
+    // The pieces of a felled tree wear what the trees of the map do, and bring nothing else.
+    let mut worn: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
+    for fall in world.trees.iter().filter_map(|tree| tree.fall.as_ref()) {
+        let AssetState::Ready(set) = assets.get(pack.key(fall.effect.set).unwrap()) else {
+            panic!("the effect {} must be ready", fall.effect.path);
+        };
+        let stem = fall.effect.path.rsplit('/').next().unwrap();
+        let pieces = format!(
+            "models/props_tree/{}.vmdl",
+            stem.trim_end_matches(".vpcf_c")
+        );
+        let pieces = gemdota2_assets::Link::<gemdota2_assets::Model>::model(
+            &pieces,
+            gemdota2_assets::texture::Class::World,
+        );
+        if let Some(pieces) = pieces.ok().filter(|pieces| set.models.contains(pieces)) {
+            worn.entry(pieces).or_default().insert(fall.skin as usize);
+        }
+    }
+    assert!(worn.len() >= 5, "{} species break up", worn.len());
+    for (pieces, worn) in worn {
+        let AssetState::Ready(model) = assets.get(pack.key(pieces).unwrap()) else {
+            panic!("the pieces must be ready");
+        };
+        let dressed = model.skins.iter().zip(0..);
+        let dressed = dressed.filter(|(skin, _)| !skin.materials.is_empty());
+        let dressed: BTreeSet<usize> = dressed.map(|(_, skin)| skin).collect();
+        assert_eq!(dressed, &worn | &BTreeSet::from([0]));
+    }
     assert!(
         world.water_z.is_some_and(|z| (z - 16.0).abs() < 1.0),
         "expected Dota river water_z near 16.0, got {:?}",
@@ -689,7 +724,7 @@ fn pack_v13_cooked_fields_roundtrip() {
         "Dire mid brazier point light missing"
     );
     assert_eq!(world.fow_blockers.len(), 393);
-    assert_eq!(world.trees.len(), 2405);
+    assert_eq!(trees_of(world), 2405);
 
     // Cooked multiblend specular maps and water_generic_000_slope fog override parameters.
     let mut multiblend_total = 0usize;
@@ -772,4 +807,114 @@ fn pack_v13_cooked_fields_roundtrip() {
         found_slope_water,
         "water_generic_000_slope fog override missing"
     );
+}
+
+fn trees_of(world: &gemdota2_assets::World) -> usize {
+    let groups = world.trees.iter();
+    groups.map(|group| group.standing.instances.len()).sum()
+}
+
+/// The world of a map, cooked once for every test that looks at it.
+fn worlds() -> &'static [(&'static str, dotaoss_proto::MapId, gemdota2_assets::World)] {
+    static WORLDS: std::sync::OnceLock<Vec<(&str, dotaoss_proto::MapId, gemdota2_assets::World)>> =
+        std::sync::OnceLock::new();
+    WORLDS.get_or_init(|| {
+        let dota = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+        let demo = dota.parent().unwrap().join("dota_addons/hero_demo");
+        let open = || Install::open(&dota).unwrap();
+        let demo_install = open().overlay_at(&demo, "maps/hero_demo_main.vpk").unwrap();
+        let maps = [
+            (
+                "maps/dota/world.vwrld_c",
+                dotaoss_core::DOTA_ID,
+                open().overlay("maps/dota.vpk").unwrap(),
+            ),
+            (
+                "maps/hero_demo_main/world.vwrld_c",
+                dotaoss_core::DEMO_ID,
+                demo_install.overlay_dir(&demo).unwrap(),
+            ),
+        ];
+        let cooked = maps.into_iter().map(|(path, map, install)| {
+            let world = Plan::new(Tier::Bc, 0).place_world(&install, path);
+            (path, map, world.unwrap())
+        });
+        cooked.collect()
+    })
+}
+
+#[test]
+fn every_tree_of_a_match_is_one_tree_of_its_map_and_the_other_way_round() {
+    for (path, map, world) in worlds() {
+        let shift = world.map_frame.unwrap().sim_offset;
+        let instances = world.trees.iter().flat_map(|tree| &tree.standing.instances);
+        let mut drawn: Vec<_> = instances
+            .map(|tree| [0, 1].map(|axis| (tree.origin_q16[axis] >> 16) + shift[axis]))
+            .collect();
+        let forest = dotaoss_core::terrain_of(dotaoss_core::map_of(*map)).tree_positions();
+        let mut simulated: Vec<_> = forest
+            .iter()
+            .map(|at| [at.x.to_int(), at.y.to_int()])
+            .collect();
+        drawn.sort_unstable();
+        simulated.sort_unstable();
+        assert_eq!(drawn.len(), simulated.len(), "{path}");
+        let apart = drawn.iter().zip(&simulated);
+        let apart = apart.filter(|(drawn, simulated)| {
+            drawn[0].abs_diff(simulated[0]) > 1 || drawn[1].abs_diff(simulated[1]) > 1
+        });
+        assert_eq!(apart.count(), 0, "{path}");
+    }
+}
+
+#[test]
+fn a_tree_is_drawn_by_the_tree_stream_alone_and_leaves_a_stump() {
+    for (path, _, world) in worlds() {
+        let trees: BTreeSet<_> = world
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.standing.instances)
+            .map(|tree| tree.origin_q16)
+            .collect();
+        let props = world.prop_groups.iter().flat_map(|group| &group.instances);
+        let twice = props
+            .filter(|prop| trees.contains(&prop.origin_q16))
+            .count();
+        assert_eq!(twice, 0, "{path}");
+        let bare = world
+            .trees
+            .iter()
+            .filter(|tree| tree.stump.is_empty())
+            .count();
+        assert!(bare < world.trees.len(), "{path}: {bare} without a stump");
+        assert!(!world.planted_tree.is_empty(), "{path}");
+    }
+}
+
+/// The corners of the camps while build 7029 runs, 9216 further along both axes: the origin of
+/// each `neutralcamp_` trigger and its GetBoundingMins and GetBoundingMaxs.
+const CAMPS: &str = "
+    571,8401,1339,9169 859,7043,1608,7824 2421,16600,3131,17304 3867,8624,4971,9601
+    4004,12916,4625,13614 4549,17040,5259,17744 4848,9751,5520,10471
+    4956,13766,5586,14459 6293,12759,7003,13387 6360,448,7112,1184 6912,4128,7597,4823
+    7180,5335,8228,6182 8000,13736,8900,14520 8148,1197,8747,1866 8965,3684,9852,4440
+    9176,16574,9870,17278 9853,11358,10755,12147 9999,12988,10737,13636
+    10674,4768,11422,5598 10845,16740,11747,17484 12224,7680,12992,8320
+    12744,8814,13886,9744 12957,3778,13659,4468 13360,502,14015,1189
+    13595,4903,14338,5721 15520,1334,16175,2021 16833,8807,17473,9511
+    17408,10112,17920,10752";
+
+#[test]
+fn camps_of_neutrals_are_the_boxes_the_game_spawns_them_in() {
+    let (_, _, world) = &worlds()[0];
+    let expected: Vec<Vec<i32>> = CAMPS
+        .split_whitespace()
+        .map(|camp| camp.split(',').map(|edge| edge.parse().unwrap()).collect())
+        .collect();
+    assert_eq!(world.camps.len(), expected.len());
+    for (camp, expected) in world.camps.iter().zip(&expected) {
+        let edges = [camp.min, camp.max].concat();
+        let near = edges.iter().zip(expected).all(|(a, b)| a.abs_diff(*b) <= 1);
+        assert!(near, "{edges:?} is not {expected:?}");
+    }
 }

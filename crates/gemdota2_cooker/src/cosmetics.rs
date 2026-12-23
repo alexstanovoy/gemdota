@@ -22,6 +22,8 @@ pub struct Cosmetics {
     portraits: Vec<u8>,
     portrait_default_activity: Option<String>,
     portrait_extras: BTreeMap<String, PortraitExtra>,
+    /// Whether every portrait does what the table says, whatever its own entry does.
+    portrait_activity_is_fixed: bool,
     loadout_portraits: LoadoutPortraitTable,
 }
 
@@ -56,7 +58,7 @@ struct RawLoadoutEntry {
     hero_rotation: Option<[f32; 3]>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct PortraitExtra {
     activity: Option<String>,
     specular: Option<[f32; 3]>,
@@ -144,7 +146,7 @@ const LOADOUT_PORTRAITS_PATH: &str = "scripts/npc/portraits_full_body_loadout.tx
 impl Cosmetics {
     pub fn read(install: &Install) -> Result<Self> {
         let portraits = install.read("scripts/npc/portraits.txt")?;
-        let (portrait_default_activity, portrait_extras) = scan_portrait_extras(&portraits);
+        let portrait_extras = scan_portrait_extras(&portraits);
         let loadout_bytes =
             install
                 .read(LOADOUT_PORTRAITS_PATH)
@@ -155,8 +157,9 @@ impl Cosmetics {
         let loadout_portraits = parse_full_body_loadout_table(&loadout_bytes)?;
         let mut registry = Self {
             portraits,
-            portrait_default_activity,
-            portrait_extras,
+            portrait_default_activity: portrait_extras.default_activity,
+            portrait_extras: portrait_extras.entries,
+            portrait_activity_is_fixed: portrait_extras.activity_is_fixed,
             loadout_portraits,
             ..Self::default()
         };
@@ -454,6 +457,7 @@ impl Cosmetics {
                 far,
                 hide_particles,
                 activity,
+                fallback_activity: self.portrait_default_activity.clone().unwrap_or_default(),
                 background: None,
                 light: Light {
                     position: req_vec3(|e| e.light_position, "PortraitLightPosition")?,
@@ -483,17 +487,24 @@ impl Cosmetics {
         let lower = model.to_ascii_lowercase();
         let default_extra = self.portrait_extras.get("default");
         let own_extra = self.portrait_extras.get(&lower);
-        let activity = own_extra
-            .and_then(|e| e.activity.as_deref())
-            .or(self.portrait_default_activity.as_deref())
-            .or_else(|| default_extra.and_then(|e| e.activity.as_deref()))
-            .unwrap_or_default()
-            .to_owned();
+        let activity = |extra: Option<&PortraitExtra>| extra?.activity.clone();
+        let own = activity(own_extra);
+        let default = self.portrait_default_activity.clone();
+        // Most entries still name the activity their camera was moved away from.
+        let mut order = if self.portrait_activity_is_fixed {
+            [default, own]
+        } else {
+            [own, default]
+        }
+        .into_iter()
+        .chain([activity(default_extra)])
+        .flatten();
+        let activities = [(); 2].map(|()| order.next().unwrap_or_default());
         let specular = own_extra
             .and_then(|e| e.specular)
             .or_else(|| default_extra.and_then(|e| e.specular))
             .unwrap_or([0.0; 3]);
-        portrait(&self.portraits, model, activity, specular, plan)
+        portrait(&self.portraits, model, activities, specular, plan)
     }
 }
 
@@ -736,29 +747,40 @@ fn parse_full_body_loadout_table(bytes: &[u8]) -> Result<LoadoutPortraitTable> {
     Ok(table)
 }
 
-fn scan_portrait_extras(bytes: &[u8]) -> (Option<String>, BTreeMap<String, PortraitExtra>) {
+/// What `portraits.txt` says besides its cameras and lights.
+#[derive(Debug, Default)]
+struct PortraitExtras {
+    default_activity: Option<String>,
+    activity_is_fixed: bool,
+    entries: BTreeMap<String, PortraitExtra>,
+}
+
+fn scan_portrait_extras(bytes: &[u8]) -> PortraitExtras {
     let Ok(text) = std::str::from_utf8(bytes) else {
-        return (None, BTreeMap::new());
+        return PortraitExtras::default();
     };
     let Ok(tree) = parse_ordered(text.trim_start_matches('\u{feff}')) else {
-        return (None, BTreeMap::new());
+        return PortraitExtras::default();
     };
     let Some((_, root)) = tree
         .children()
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("Portraits"))
     else {
-        return (None, BTreeMap::new());
+        return PortraitExtras::default();
     };
-    let mut default_activity = None;
-    let mut out: BTreeMap<String, PortraitExtra> = BTreeMap::new();
+    let mut out = PortraitExtras::default();
     for (key, value) in root.children() {
         if key.eq_ignore_ascii_case("DefaultActivity")
             && let Some(act) = value.as_str()
             && !act.is_empty()
             && act.len() <= 128
         {
-            default_activity = Some(act.to_owned());
+            out.default_activity = Some(act.to_owned());
+            continue;
+        }
+        if key.eq_ignore_ascii_case("CannotChangeActivity") {
+            out.activity_is_fixed = value.as_str().is_some_and(|text| text != "0");
             continue;
         }
         let mut extra = PortraitExtra::default();
@@ -776,16 +798,16 @@ fn scan_portrait_extras(bytes: &[u8]) -> (Option<String>, BTreeMap<String, Portr
             }
         }
         if extra.activity.is_some() || extra.specular.is_some() {
-            out.insert(key.to_ascii_lowercase(), extra);
+            out.entries.insert(key.to_ascii_lowercase(), extra);
         }
     }
-    (default_activity, out)
+    out
 }
 
 fn portrait(
     bytes: &[u8],
     model: &str,
-    activity: String,
+    [activity, fallback_activity]: [String; 2],
     specular: [f32; 3],
     plan: &mut Plan,
 ) -> Result<Option<Portrait>> {
@@ -814,6 +836,7 @@ fn portrait(
         far: camera.far,
         hide_particles: frame.hide_particles,
         activity,
+        fallback_activity,
         background,
         light: Light {
             position: light.position,

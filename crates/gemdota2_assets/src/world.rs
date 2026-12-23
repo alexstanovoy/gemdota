@@ -1,7 +1,7 @@
 //! Author order and placement-specific draw selection survive batching.
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
-    Error, Link, Material, ParticleSet, Result, SourceMap, Texture, Tier,
+    Error, Link, Material, NamedParticle, ParticleSet, Result, SourceMap, Texture, Tier,
     aligned::{BulkSlice, bundle_wire},
     schema::Id,
     wire::wire,
@@ -239,6 +239,71 @@ pub struct StaticPropGroup {
 }
 wire!(StaticPropGroup { parts, instances });
 
+impl StaticPropGroup {
+    fn validate(&self) -> Result<()> {
+        if self.parts.is_empty()
+            || self.parts.len() > 256
+            || self.instances.is_empty()
+            || self.instances.len() > 1 << 18
+        {
+            return Err(Error::Invalid("world prop group"));
+        }
+        for instance in &self.instances {
+            if !finite(&instance.rotation)
+                || !finite(&instance.tint)
+                || !instance.scale.is_finite()
+                || instance.scale <= 0.0
+                || instance.radius == 0
+                || instance.radius > 32767
+            {
+                return Err(Error::Invalid("world prop instance"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How the trees of a species break up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeFall {
+    pub effect: NamedParticle,
+    /// The skin of the pieces, which is that of the tree.
+    pub skin: u32,
+}
+wire!(TreeFall { effect, skin });
+
+/// The trees of a map that look alike but for where they stand. A match fells them and has them
+/// grow back, so they are not among its [`StaticPropGroup`]s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeGroup {
+    pub standing: StaticPropGroup,
+    /// What a felled one leaves in its place, if anything.
+    pub stump: Vec<Link<WorldChunk>>,
+    /// None for one that falls by [`World::tree_fall`].
+    pub fall: Option<TreeFall>,
+}
+wire!(TreeGroup {
+    standing,
+    stump,
+    fall
+});
+
+/// One tree of [`World::trees`]: its group, and its place among the instances of that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TreeSpot {
+    pub group: u32,
+    pub tree: u32,
+}
+
+/// Where the neutral units of a camp do not appear while somebody is about: a box along the axes,
+/// in whole simulation units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CampBox {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+wire!(CampBox { min, max });
+
 /// Cook-time accounting for static world chunking, instancing, and skipped/truncated records.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldCookStats {
@@ -361,12 +426,16 @@ pub struct HeightField {
     pub size: [u32; 2],
     /// Row-major Q16.16 Z heights (`size[0] * size[1]`), `i32::MIN` where the map has no ground.
     pub heights: Vec<i32>,
+    /// How high the water lies over the square that starts at each sample, `i32::MIN` where there
+    /// is none. Dry where empty.
+    pub water: Vec<i32>,
 }
 wire!(HeightField {
     min_xy,
     cell_q16,
     size,
-    heights
+    heights,
+    water
 });
 
 impl HeightField {
@@ -384,6 +453,9 @@ impl HeightField {
             .map_err(|_| Error::Limit("world heightfield"))?;
         if self.heights.len() != expected {
             return Err(Error::Invalid("world heightfield samples"));
+        }
+        if !self.water.is_empty() && self.water.len() != expected {
+            return Err(Error::Invalid("water of the world heightfield"));
         }
         Ok(())
     }
@@ -492,7 +564,12 @@ pub struct World {
     pub lighting: Option<WorldLighting>,
     pub point_lights: Vec<PointLight>,
     pub fow_blockers: Vec<FowBlocker>,
-    pub trees: Vec<[f32; 2]>,
+    pub trees: Vec<TreeGroup>,
+    /// What a tree put up during a match is drawn with. Empty if the game has no such model.
+    pub planted_tree: Vec<Link<WorldChunk>>,
+    /// The effect that trees without one of their own, such as those put up, fall apart with.
+    pub tree_fall: Option<NamedParticle>,
+    pub camps: Vec<CampBox>,
     pub map_frame: Option<MapFrame>,
     pub heightfield: Option<HeightField>,
 }
@@ -509,6 +586,9 @@ wire!(World {
     point_lights,
     fow_blockers,
     trees,
+    planted_tree,
+    tree_fall,
+    camps,
     map_frame,
     heightfield
 });
@@ -714,6 +794,14 @@ pub struct Point {
 wire!(Point { index, value });
 
 impl World {
+    /// Every part of its props and trees.
+    pub fn instanced_parts(&self) -> impl Iterator<Item = Link<WorldChunk>> + '_ {
+        let props = self.prop_groups.iter().flat_map(|group| &group.parts);
+        let trees = self.trees.iter();
+        let trees = trees.flat_map(|tree| tree.standing.parts.iter().chain(&tree.stump));
+        props.chain(trees).chain(&self.planted_tree).copied()
+    }
+
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
         if self.chunks.len() > 65536
             || self.prop_groups.len() > 16384
@@ -721,7 +809,9 @@ impl World {
             || self.grass.len() > 4096
             || self.point_lights.len() > 4096
             || self.fow_blockers.len() > 4096
-            || self.trees.len() > 16384
+            || self.trees.len() > 1024
+            || self.planted_tree.len() > 256
+            || self.camps.len() > 256
         {
             return Err(Error::Limit("world records"));
         }
@@ -748,8 +838,10 @@ impl World {
                 return Err(Error::Invalid("world fow blocker"));
             }
         }
-        if self.trees.iter().any(|t| !finite(t)) {
-            return Err(Error::Invalid("world tree position"));
+        for camp in &self.camps {
+            if camp.min[0] >= camp.max[0] || camp.min[1] >= camp.max[1] {
+                return Err(Error::Invalid("world camp box"));
+            }
         }
         if let Some(lighting) = &self.lighting {
             lighting.validate()?;
@@ -771,27 +863,21 @@ impl World {
             refs.extend(lighting.height_fog_flow_map.map(Link::id));
         }
         refs.extend(self.chunks.iter().map(|c| c.id()));
-        for group in &self.prop_groups {
-            if group.parts.is_empty()
-                || group.parts.len() > 256
-                || group.instances.is_empty()
-                || group.instances.len() > 1 << 18
-            {
-                return Err(Error::Invalid("world prop group"));
-            }
-            for inst in &group.instances {
-                if !finite(&inst.rotation)
-                    || !finite(&inst.tint)
-                    || !inst.scale.is_finite()
-                    || inst.scale <= 0.0
-                    || inst.radius == 0
-                    || inst.radius > 32767
-                {
-                    return Err(Error::Invalid("world prop instance"));
-                }
-            }
+        let trees = self.trees.iter().map(|tree| &tree.standing);
+        for group in self.prop_groups.iter().chain(trees) {
+            group.validate()?;
             refs.extend(group.parts.iter().map(|p| p.id()));
         }
+        for tree in &self.trees {
+            let fall = tree.fall.as_ref();
+            if tree.stump.len() > 256 || fall.is_some_and(|fall| fall.effect.path.len() > 512) {
+                return Err(Error::Limit("world tree group"));
+            }
+            refs.extend(tree.stump.iter().map(|part| part.id()));
+            refs.extend(fall.map(|fall| fall.effect.set.id()));
+        }
+        refs.extend(self.planted_tree.iter().map(|part| part.id()));
+        refs.extend(self.tree_fall.as_ref().map(|fall| fall.set.id()));
         for layer in &self.grass {
             if layer.materials.len() > 64 {
                 return Err(Error::Limit("grass channels"));

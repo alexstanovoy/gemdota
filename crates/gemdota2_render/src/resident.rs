@@ -39,6 +39,7 @@ pub struct ResidencyBudget {
 #[derive(Clone, Debug, Default)]
 pub struct StaticWorldHandle {
     pub(crate) slot_ranges: Vec<Range<u32>>,
+    pub forest: crate::ForestSlots,
     pub group_keys: Vec<ResidencyKey>,
     pub stats: crate::WorldUploadStats,
 }

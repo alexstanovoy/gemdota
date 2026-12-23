@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 19 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 20 — run gemdota2_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,7 +63,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 19 — run gemdota2_cooker cook"
+        "pack schema 99 ≠ client 20 — run gemdota2_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -81,7 +81,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 19) — run gemdota2_cooker cook"
+        "pack format 14 ≠ client 13 (schema 20) — run gemdota2_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -93,7 +93,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 19 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 20 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota2_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "0c3d9d418a759e1808246746b434c7e80acb7bbac1867f536ed6402b5ab06c64",
+        shape_hex, "77a15dfb32e56b9b2e66012923fd1ccc8925ee3aace90db7acca2b0de1a80e3b",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -390,6 +390,7 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
         cell_q16: 65536,
         size: [2, 2],
         heights: vec![0, 128 << 16, 128 << 16, 256 << 16],
+        water: vec![16 << 16, i32::MIN, i32::MIN, i32::MIN],
     };
     let shade = ZoneShade {
         sun_direction: [0.0, 0.0, 1.0],
@@ -562,6 +563,9 @@ fn pack_v13_zero_copy_world_model_and_split_descriptors_roundtrip() {
         point_lights: Vec::new(),
         fow_blockers: Vec::new(),
         trees: Vec::new(),
+        planted_tree: Vec::new(),
+        tree_fall: None,
+        camps: Vec::new(),
         map_frame: Some(map_frame),
         heightfield: Some(heightfield.clone()),
     };
@@ -1171,6 +1175,9 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
         point_lights: Vec::new(),
         fow_blockers: Vec::new(),
         trees: Vec::new(),
+        planted_tree: Vec::new(),
+        tree_fall: None,
+        camps: Vec::new(),
         map_frame: None,
         heightfield: None,
     };
@@ -1315,7 +1322,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "05853b2bbce9d41e41db3ae9662b11ce1253a946d20a748c698de5fe0fbaa91b",
+        sample_digest, "4a09b35d43bdb2557d88d05cc7747f2bf8c40e03b6a6edd299b230cffd8c28d6",
         "16-Kind golden sample encoding changed!"
     );
 

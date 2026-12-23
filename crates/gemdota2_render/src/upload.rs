@@ -1,5 +1,6 @@
 //! Cold conversion of validated pack records. A missing shader input excludes
 //! the model. No registry paths, archive reads or texture decoding at draw time.
+use crate::forest::{ForestSlots, PLANTED_TREES, planted_slot};
 use crate::{
     Epoch, Error, Image, MaterialId, Model, ModelId, Part, ResidencyKey, Scene, StaticWorldHandle,
     Vertex, VertexFamily,
@@ -111,6 +112,7 @@ pub struct WorldUploadCursor {
     budget_verified_resident_bytes: Option<u64>,
     budget_upper_bound: Option<WorldBudgetUpperBound>,
     slot_ranges: Vec<std::ops::Range<u32>>,
+    forest: ForestSlots,
     admitted_groups: Vec<ResidencyKey>,
     last_step_bytes: u64,
     stats: WorldUploadStats,
@@ -146,6 +148,7 @@ impl WorldUploadCursor {
             budget_verified_resident_bytes: None,
             budget_upper_bound: None,
             slot_ranges: Vec::with_capacity(cap),
+            forest: ForestSlots::new(world.trees.len()),
             admitted_groups: Vec::with_capacity(cap),
             last_step_bytes: 0,
             stats,
@@ -179,9 +182,69 @@ struct SliceChunk<'b> {
     group_key: ResidencyKey,
 }
 
+/// What an instanced group of a world is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Prop,
+    /// Trees of the group with this place among those of the world.
+    Standing(usize),
+    /// The same trees felled.
+    Stump(usize),
+    Planted,
+}
+
+#[derive(Clone, Copy)]
+struct InstancedGroup<'b> {
+    role: Role,
+    parts: &'b [Link<asset::WorldChunk>],
+    /// None of trees put up during a match, which are nowhere yet.
+    instances: &'b [asset::StaticPropInstance],
+}
+
+impl InstancedGroup<'_> {
+    fn slots(&self) -> usize {
+        match self.role {
+            Role::Planted => PLANTED_TREES,
+            _ => self.instances.len(),
+        }
+    }
+}
+
+/// Every instanced group of a world, in the order it is admitted. The trees put up during a match
+/// have room in that of a match alone.
+fn instanced_groups(world: &asset::World, offscreen: bool) -> Vec<InstancedGroup<'_>> {
+    let props = world.prop_groups.iter().map(|group| InstancedGroup {
+        role: Role::Prop,
+        parts: &group.parts,
+        instances: &group.instances,
+    });
+    let trees = world.trees.iter().enumerate().flat_map(|(index, tree)| {
+        let standing = (Role::Standing(index), &tree.standing.parts);
+        [standing, (Role::Stump(index), &tree.stump)].map(|(role, parts)| InstancedGroup {
+            role,
+            parts,
+            instances: &tree.standing.instances,
+        })
+    });
+    let planted = InstancedGroup {
+        role: Role::Planted,
+        parts: &world.planted_tree,
+        instances: &[],
+    };
+    let is_drawn = |group: &InstancedGroup<'_>| match group.role {
+        Role::Prop | Role::Standing(_) => true,
+        Role::Stump(_) | Role::Planted => !offscreen && !group.parts.is_empty(),
+    };
+    props
+        .chain(trees)
+        .chain([planted])
+        .filter(is_drawn)
+        .collect()
+}
+
 struct SliceGroup<'b> {
     parts: Vec<(&'b asset::WorldChunk, MaterialId, bool)>,
-    instances: &'b [asset::StaticPropInstance],
+    group: InstancedGroup<'b>,
     group_key: ResidencyKey,
 }
 
@@ -293,7 +356,7 @@ impl<'a> Upload<'a> {
                 step_total_bytes = step_total_bytes.saturating_add(chunk.byte_len() as u64);
             }
             step_total_bytes = step_total_bytes.saturating_add(
-                (item.instances.len() as u64).saturating_mul(size_of::<GpuSlot>() as u64),
+                (item.group.slots() as u64).saturating_mul(size_of::<GpuSlot>() as u64),
             );
         }
         if step_total_bytes > renderer.available_budget().remaining_payload_bytes {
@@ -313,7 +376,8 @@ impl<'a> Upload<'a> {
         commit_world_slice(renderer, spec, cursor, &mat_map, slice_chunks, slice_groups)?;
         cursor.budget_verified_resident_bytes = Some(renderer.resident_bytes());
 
-        if cursor.next_chunk < world.chunks.len() || cursor.next_group < world.prop_groups.len() {
+        let groups = instanced_groups(world, spec.offscreen).len();
+        if cursor.next_chunk < world.chunks.len() || cursor.next_group < groups {
             return Ok(None);
         }
 
@@ -327,6 +391,7 @@ impl<'a> Upload<'a> {
         cursor.stats.prop_materials = cursor.prop_mats.len();
         Ok(Some(StaticWorldHandle {
             slot_ranges: std::mem::take(&mut cursor.slot_ranges),
+            forest: std::mem::take(&mut cursor.forest),
             group_keys: std::mem::take(&mut cursor.admitted_groups),
             stats: cursor.stats,
         }))
@@ -407,20 +472,21 @@ impl<'a> Upload<'a> {
             });
         }
 
+        let groups = instanced_groups(world, spec.offscreen);
         while cursor.next_chunk >= world.chunks.len()
-            && cursor.next_group < world.prop_groups.len()
+            && cursor.next_group < groups.len()
             && step_items < max_items
             && (step_items == 0 || step_bytes < max_bytes)
         {
             let group_idx = cursor.next_group;
-            let group = &world.prop_groups[group_idx];
+            let group = groups[group_idx];
             cursor.next_group += 1;
             let before_group = self.surfaces.checkpoint();
             let before_pages = self.surfaces.page_count();
             let before_cubes = self.surfaces.cube_count();
             let mut parts = Vec::with_capacity(group.parts.len());
             let mut ok = true;
-            for &part_link in &group.parts {
+            for &part_link in group.parts {
                 let Some(pk) = pack.key(part_link) else {
                     ok = false;
                     break;
@@ -467,7 +533,7 @@ impl<'a> Upload<'a> {
             step_items += 1;
             slice_groups.push(SliceGroup {
                 parts,
-                instances: &group.instances,
+                group,
                 group_key,
             });
         }
@@ -833,7 +899,8 @@ fn precheck_remaining_world_budget(
         }
     }
 
-    for (offset, group) in world.prop_groups[cursor.next_group..].iter().enumerate() {
+    let groups = instanced_groups(world, spec.offscreen);
+    for (offset, group) in groups[cursor.next_group..].iter().enumerate() {
         let group_idx = cursor.next_group + offset;
         if group.parts.is_empty() {
             continue;
@@ -847,9 +914,9 @@ fn precheck_remaining_world_budget(
             spec.offscreen,
         );
         if !renderer.has_world_group(group_key) && seen_groups.insert(group_key) {
-            let inst_count = group.instances.len() as u64;
+            let inst_count = group.slots() as u64;
             let mut group_buckets = 0usize;
-            for &part_link in &group.parts {
+            for &part_link in group.parts {
                 let Some(pk) = pack.key(part_link) else {
                     continue;
                 };
@@ -1017,33 +1084,48 @@ fn commit_world_slice(
                 }
             })
             .collect();
-        let slots: Vec<GpuSlot> = item
-            .instances
-            .iter()
-            .map(|inst| {
-                let origin = [
-                    inst.origin_q16[0].saturating_add(spec.sim_offset_q16[0]),
-                    inst.origin_q16[1].saturating_add(spec.sim_offset_q16[1]),
-                    inst.origin_q16[2],
-                ];
-                static_slot(
-                    origin,
-                    inst.rotation,
-                    inst.scale,
-                    inst.radius,
-                    inst.tint,
-                    spec.offscreen,
-                )
-            })
-            .collect();
+        let role = item.group.role;
+        let placed = item.group.instances.iter().map(|inst| {
+            let origin = [
+                inst.origin_q16[0].saturating_add(spec.sim_offset_q16[0]),
+                inst.origin_q16[1].saturating_add(spec.sim_offset_q16[1]),
+                inst.origin_q16[2],
+            ];
+            let slot = static_slot(
+                origin,
+                inst.rotation,
+                inst.scale,
+                inst.radius,
+                inst.tint,
+                spec.offscreen,
+            );
+            GpuSlot {
+                live: if matches!(role, Role::Stump(_)) {
+                    0
+                } else {
+                    slot.live
+                },
+                ..slot
+            }
+        });
+        let mut slots: Vec<GpuSlot> = placed.collect();
+        slots.resize(item.group.slots(), planted_slot(None));
         let (range, added) =
             renderer.admit_world_group(item.group_key, &part_inputs, &slots, !spec.offscreen)?;
+        match role {
+            Role::Prop => {}
+            Role::Standing(group) => cursor.forest.standing[group] = range.clone(),
+            Role::Stump(group) => cursor.forest.stumps[group] = range.clone(),
+            Role::Planted => cursor.forest.planted = range.clone(),
+        }
         cursor.slot_ranges.push(range);
         if added {
             cursor.admitted_groups.push(item.group_key);
         }
         cursor.stats.instanced_models += 1;
-        cursor.stats.instanced_placements += item.instances.len();
+        if matches!(role, Role::Prop | Role::Standing(_)) {
+            cursor.stats.instanced_placements += item.group.instances.len();
+        }
         for &(chunk, _, casts_shadow) in &item.parts {
             let cost = 1 + usize::from(casts_shadow);
             cursor.stats.instanced_buckets += cost;
@@ -1116,7 +1198,7 @@ fn admit_world_environment(
     Ok(())
 }
 
-fn static_slot(
+pub(crate) fn static_slot(
     origin: [i32; 3],
     rotation: [f32; 4],
     scale: f32,

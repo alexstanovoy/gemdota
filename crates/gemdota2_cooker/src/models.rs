@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{
     Install, Plan,
     fields::Fields,
@@ -21,7 +23,7 @@ pub fn model(install: &Install, path: &str, class: Class) -> Result<Model> {
     let mut plan = Plan::new(Tier::Bc, 0);
     let source = Some(plan.source_model(path)?);
     install.resource(path, |resource| {
-        read(install, resource, source, class, &mut plan)
+        read(install, resource, source, class, None, &mut plan)
     })
 }
 
@@ -30,6 +32,7 @@ pub(super) fn read(
     resource: &Resource<'_>,
     source: Option<Link<SourceModel>>,
     class: Class,
+    worn: Option<&BTreeSet<usize>>,
     plan: &mut Plan,
 ) -> Result<Model> {
     let mut budget = Budget::with_limit("model cook", 256 << 20);
@@ -89,10 +92,13 @@ pub(super) fn read(
     let skins = data
         .rows("m_materialGroups")
         .iter()
-        .map(|group| {
+        .enumerate()
+        .map(|(skin, group)| {
+            let is_worn = worn.is_none_or(|worn| worn.contains(&skin));
             let materials = group
                 .rows("m_materials")
                 .iter()
+                .filter(|_| is_worn || skin == 0)
                 .map(|v| plan.material(v.as_str().ok_or(Error::Invalid("skin material"))?, class))
                 .collect::<Result<_>>()?;
             Ok(Skin {

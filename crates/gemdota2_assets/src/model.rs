@@ -451,7 +451,9 @@ impl Model {
         own.map_or(mask, |own| self.turned(mask, own.body, own.choice))
     }
 
-    fn turned(&self, mask: u64, body: &str, choice: u64) -> u64 {
+    /// `mask` with the body group of this name at `choice`. Unchanged when it has no such choice.
+    #[must_use]
+    pub fn turned(&self, mask: u64, body: &str, choice: u64) -> u64 {
         let (mut every, mut chosen) = (0, None);
         for own in self.selectors().flatten().filter(|own| own.body == body) {
             every |= own.bit;

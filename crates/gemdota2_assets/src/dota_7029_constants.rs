@@ -325,6 +325,29 @@ pub const MINIMAP_PING_RGBA: [u8; 4] = [255, 224, 64, 255];
 /// Minimap camera frustum outline RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
 pub const MINIMAP_FRUSTUM_RGBA: [u8; 4] = [255, 255, 255, 220];
 
+// --- Trees and what Alt shows ---
+
+/// What every tree put up during a match looks like. [source: vpk:models/props_tree/tree_oak_00.vmdl_c]
+pub const PLANTED_TREE_MODEL: &str = "models/props_tree/tree_oak_00.vmdl";
+
+/// Plays where any tree falls, by itself or within the effect of its species. [source: vpk:particles/world_destruction_fx/tree_destroy.vpcf_c]
+pub const TREE_FALL_PARTICLE: &str = "particles/world_destruction_fx/tree_destroy.vpcf";
+
+/// How far a tower reaches, shown while Alt is held. [source: vpk:particles/ui_mouseactions/tower_range_indicator_alt.vpcf_c]
+pub const TOWER_RANGE_PARTICLE: &str = "particles/ui_mouseactions/tower_range_indicator_alt.vpcf";
+
+/// Where a camp of neutrals spawns, shown while Alt is held. [source: vpk:particles/ui_mouseactions/bounding_area_view.vpcf_c]
+pub const CAMP_BOX_PARTICLE: &str = "particles/ui_mouseactions/bounding_area_view.vpcf";
+
+/// The colour of that box, control point 15, whether or not anybody is in the way of the camp. [source: vpk:particles/ui_mouseactions/bounding_area_view.vpcf_c]
+pub const CAMP_BOX_COLOR: [f32; 3] = [1.0, 1.0, 0.0];
+
+/// How many texels of its picture the portrait of the HUD leaves out on the left, right, top and bottom. [source: binary:dota_hud_portrait_inset_left]
+pub const HUD_PORTRAIT_INSETS: [u8; 4] = [2, 2, 3, 0];
+
+/// What Alt lays over the world. [source: derived:TOWER_RANGE_PARTICLE and CAMP_BOX_PARTICLE]
+pub const WORLD_PARTICLE_PATHS: [&str; 2] = [TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE];
+
 // --- Units ---
 
 /// The classes besides those of the heroes themselves that the game counts as heroes: the class,

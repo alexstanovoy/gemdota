@@ -15,6 +15,9 @@ use std::collections::BTreeSet;
 /// Entity key for Dota's name of the unit an entity is.
 pub(super) const UNIT_NAME_KEY: &str = "MapUnitName";
 
+/// Class of an entity a match can fell.
+pub(super) const TREE_CLASS: &str = "ent_dota_tree";
+
 /// A unit and the model its map gives it, which its definition may not name.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct StandingUnit {
@@ -73,19 +76,36 @@ fn plain(entity: &Value) -> bool {
     !stretched && !dressed
 }
 
-/// Whether a placement of a map is that of one of `units`.
-pub(super) fn stands_for(
-    lumps: &[EntityLump],
-    source: PlacementSource,
-    units: &BTreeSet<String>,
-) -> bool {
-    let PlacementSource::Entity { lump, entity } = source else {
-        return false;
-    };
-    let entity = lumps.get(lump).and_then(|lump| lump.entities.get(entity));
-    entity
-        .and_then(|entity| entity.text(UNIT_NAME_KEY))
-        .is_some_and(|name| units.contains(name))
+/// What a placement of a map is drawn as. Each is drawn as one of these and as no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Placed {
+    /// Part of the map, which nothing in a match changes.
+    Scenery,
+    /// Falls and grows back.
+    Tree,
+    /// Simulated by a match, which draws it itself.
+    Unit,
+}
+
+impl Placed {
+    pub(super) fn at(
+        lumps: &[EntityLump],
+        source: PlacementSource,
+        units: &BTreeSet<String>,
+    ) -> Self {
+        let PlacementSource::Entity { lump, entity } = source else {
+            return Self::Scenery;
+        };
+        let entity = lumps.get(lump).and_then(|lump| lump.entities.get(entity));
+        let text = |key| entity.and_then(|entity| entity.text(key));
+        if text(UNIT_NAME_KEY).is_some_and(|name| units.contains(name)) {
+            Self::Unit
+        } else if text("classname") == Some(TREE_CLASS) {
+            Self::Tree
+        } else {
+            Self::Scenery
+        }
+    }
 }
 
 #[cfg(test)]
@@ -254,7 +274,7 @@ mod tests {
             let shown = install.world(path).unwrap().geometry.placements;
             let shown = shown
                 .iter()
-                .filter(|placed| stands_for(&lumps, placed.source, &names));
+                .filter(|placement| Placed::at(&lumps, placement.source, &names) == Placed::Unit);
             assert_eq!(shown.count(), buildings.len(), "{path}");
         }
     }

@@ -32,6 +32,8 @@ pub struct Plan {
     /// The units a world leaves out because they are drawn as units, by the world's path.
     units: Arc<BTreeMap<String, BTreeSet<String>>>,
     svg_sizes: BTreeMap<Id, [u32; 2]>,
+    /// The skins that models are ever shown in, where it is known. The others bring no materials.
+    worn_skins: BTreeMap<Id, BTreeSet<usize>>,
 }
 
 struct Job {
@@ -81,6 +83,7 @@ impl Plan {
             overviews: Arc::default(),
             units: Arc::default(),
             svg_sizes: BTreeMap::new(),
+            worn_skins: BTreeMap::new(),
         }
     }
 
@@ -341,6 +344,14 @@ impl Plan {
         *widest = [widest[0].max(size[0]), widest[1].max(size[1])];
     }
 
+    /// Tells that a model of a world is shown in this skin, and in no other than was told of. It must
+    /// be before the model is imported.
+    pub(super) fn wear(&mut self, model: &str, skin: usize) -> Result<()> {
+        let (_, link) = logical_link::<Model>(&compiled(model), &[Class::World as u8])?;
+        self.worn_skins.entry(link.id()).or_default().insert(skin);
+        Ok(())
+    }
+
     pub fn material(&mut self, path: &str, class: Class) -> Result<Link<Material>> {
         self.schedule(path, &[class as u8], |key| Task::Material(key, class))
     }
@@ -530,6 +541,12 @@ impl Plan {
                 .map(|&size| (id, size))
                 .into_iter()
                 .collect(),
+            worn_skins: self
+                .worn_skins
+                .get(&id)
+                .map(|skins| (id, skins.clone()))
+                .into_iter()
+                .collect(),
             ..Self::new(self.tier, self.skip)
         };
         let mut made = Prepare {
@@ -561,6 +578,9 @@ impl Plan {
         }
         for (id, size) in children.svg_sizes {
             self.widen_svg(id, size);
+        }
+        for (id, skins) in children.worn_skins {
+            self.worn_skins.entry(id).or_default().extend(skins);
         }
         Ok(())
     }
@@ -673,8 +693,9 @@ impl Plan {
                 } else {
                     None
                 };
+                let worn = self.worn_skins.get(&key.id()).cloned();
                 let model = install.resource(&job.path, |r| {
-                    super::models::read(install, r, source, class, self)
+                    super::models::read(install, r, source, class, worn.as_ref(), self)
                 })?;
                 writer.insert(key, &model)
             }

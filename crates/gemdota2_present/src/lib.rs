@@ -30,7 +30,7 @@ use gemdota2_client::{
     overlay_pages::OverlayPageSource,
 };
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawKey, Instance, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE,
+    ActorDraw, Bone, DrawKey, Forest, Instance, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE,
     OffscreenPasses, OverlayPageId, ResidencyKey, SpriteDraw, TextureLayer,
     Transform as DrawTransform,
 };
@@ -41,13 +41,14 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_render::{
-    Animator, Batching, Body, Config, Delta, Epoch, FrameStats, InstanceId, LiveDispatchOutcome,
-    LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
-    OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
-    OffscreenScenePanel, Page, PageId, Projection, RefusedPose, RenderDevice, Renderer, Scene,
-    ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle, TexturePageMeta, Upload,
-    WearableMerge, WorldAdmissionSpec, WorldUploadBudget, WorldUploadCursor, WorldUploadStats,
-    from_wgpu_format, pack_texture_residency_key, texture_page, texture_page_meta,
+    Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, InstanceId,
+    LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
+    MAX_ANIM_BONES, ModelId, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
+    OffscreenPortraitBg, OffscreenScenePanel, Page, PageId, Projection, RefusedPose, RenderDevice,
+    Renderer, Scene, ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle,
+    TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec, WorldUploadBudget,
+    WorldUploadCursor, WorldUploadStats, from_wgpu_format, pack_texture_residency_key,
+    texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -244,6 +245,9 @@ pub(crate) struct GpuScene {
     world_admitted: bool,
     admitted_world_link: Option<Link<World>>,
     admitted_world_groups: Vec<ResidencyKey>,
+    forest: ForestSlots,
+    /// Warned of once.
+    has_too_many_trees: bool,
     world_upload_cursor: Option<WorldUploadCursor>,
     failed_world: bool,
     last_world_stats: Option<WorldUploadStats>,
@@ -1370,6 +1374,12 @@ impl Presenter {
         self.faces_refused
     }
 
+    /// The trees of the world as it is drawn now.
+    #[must_use]
+    pub fn shown_forest(&self) -> Option<&Forest> {
+        self.scene.as_ref().map(|scene| scene.forest.shown())
+    }
+
     /// How many drawn bodies, wearables and portraits have their faces moved by a line.
     #[must_use]
     pub fn speaking(&self) -> usize {
@@ -1984,6 +1994,13 @@ impl Presenter {
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
         let publish_span = tracing::trace_span!("publish").entered();
+        if scene.world_admitted {
+            let forest = &prepared.draw.forest;
+            let left_out = scene.renderer.show_forest(&mut scene.forest, forest);
+            if left_out > 0 && !std::mem::replace(&mut scene.has_too_many_trees, true) {
+                tracing::warn!(left_out, "more planted trees than there is room for");
+            }
+        }
         let mut deltas = Vec::new();
         let fog_delta = prepared.fog_patch.as_ref().map(|patch| Delta::Fog {
             origin: patch.origin,
@@ -2574,11 +2591,9 @@ impl Presenter {
                         try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
                     }
                 }
-                for group in &world.prop_groups {
-                    for part in &group.parts {
-                        if let Some(slot) = pack.lookup(part.id()) {
-                            try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
-                        }
+                for part in world.instanced_parts() {
+                    if let Some(slot) = pack.lookup(part.id()) {
+                        try_mark(slot, &scene.released_consumed_slots, &mut newly_consumed);
                     }
                 }
             }
@@ -2895,6 +2910,8 @@ impl GpuScene {
             world_admitted: false,
             admitted_world_link: None,
             admitted_world_groups: Vec::new(),
+            forest: ForestSlots::default(),
+            has_too_many_trees: false,
             world_upload_cursor: None,
             failed_world: false,
             last_world_stats: None,
@@ -3078,6 +3095,7 @@ impl GpuScene {
             self.renderer.prepare()?;
         }
         self.world_admitted = false;
+        self.forest = ForestSlots::default();
         self.admitted_world_link = None;
         self.failed_world = false;
         self.last_world_stats = None;
@@ -3221,6 +3239,7 @@ impl GpuScene {
                 self.world_admitted = true;
                 self.admitted_world_link = desc_world;
                 self.admitted_world_groups = handle.group_keys;
+                self.forest = handle.forest;
                 self.world_upload_cursor = None;
                 Ok((true, true))
             }

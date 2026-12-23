@@ -5,7 +5,7 @@ use crate::{
     ClipRegion, DrawError, Environment, FaceOffset, GameTime, Gradient, Instance, OverlayPageId,
     ParticleRow, PointLightDraw, Quad, SheetRate, SpriteDraw, SpriteShape, View,
 };
-use gemdota2_assets::{Asset, Link, Model, Texture, World};
+use gemdota2_assets::{Asset, Link, Model, StaticPropInstance, Texture, TreeSpot, World};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
 
 const DIGEST_DOMAIN: &[u8] = b"gemdota2.draw_frame.v1";
@@ -211,6 +211,15 @@ pub struct OverlayFrame {
     pub offscreen: OffscreenPasses,
 }
 
+/// What a match has changed about the trees of its map.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Forest {
+    /// The trees of the map that are down, ascending.
+    pub felled: Vec<TreeSpot>,
+    /// Those put up during the match, in the coordinates of the match.
+    pub planted: Vec<StaticPropInstance>,
+}
+
 /// Complete, deterministic, GPU-independent CPU→GPU frame description.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawFrame {
@@ -219,6 +228,7 @@ pub struct DrawFrame {
     pub view: View,
     pub world_key: Option<ResidencyKey>,
     pub sim_offset_q16: [i32; 2],
+    pub forest: Forest,
     /// Visible local deferred point lights sorted canonically by `PointLightDraw::id`.
     pub point_lights: Vec<PointLightDraw>,
     /// Sorted strictly by `ActorDraw::draw_key`.
@@ -654,6 +664,7 @@ impl CanonicalHasher {
         }
         self.i32(frame.sim_offset_q16[0]);
         self.i32(frame.sim_offset_q16[1]);
+        self.forest(&frame.forest)?;
         self.u64(frame.point_lights.len() as u64);
         for light in &frame.point_lights {
             let PointLightDraw {
@@ -668,6 +679,32 @@ impl CanonicalHasher {
             self.f32_slice("point_light.color", color)?;
             self.f32("point_light.radius", *radius)?;
             self.f32("point_light.start_falloff", *start_falloff)?;
+        }
+        Ok(())
+    }
+
+    fn forest(&mut self, forest: &Forest) -> Result<(), DrawError> {
+        self.u64(forest.felled.len() as u64);
+        for TreeSpot { group, tree } in &forest.felled {
+            self.u32(*group);
+            self.u32(*tree);
+        }
+        self.u64(forest.planted.len() as u64);
+        for planted in &forest.planted {
+            let StaticPropInstance {
+                origin_q16,
+                rotation,
+                scale,
+                radius,
+                tint,
+            } = planted;
+            for axis in origin_q16 {
+                self.i32(*axis);
+            }
+            self.f32_slice("planted.rotation", rotation)?;
+            self.f32("planted.scale", *scale)?;
+            self.u32(u32::from(*radius));
+            self.f32_slice("planted.tint", tint)?;
         }
         Ok(())
     }
@@ -1050,6 +1087,7 @@ mod tests {
             },
             world_key: Some(ResidencyKey::from_bytes(b"dota_world")),
             sim_offset_q16: [9216 << 16, 9216 << 16],
+            forest: Forest::default(),
             point_lights: Vec::new(),
             actors: vec![ActorDraw {
                 draw_key: DrawKey {

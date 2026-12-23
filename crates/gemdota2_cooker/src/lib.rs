@@ -6,6 +6,7 @@
 mod audio;
 mod buffers;
 mod cache;
+mod camps;
 mod catalog;
 mod cc;
 mod chunks;

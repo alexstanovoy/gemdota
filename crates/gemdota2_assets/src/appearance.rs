@@ -203,7 +203,9 @@ pub struct Portrait {
     pub light: Light,
     pub background: Option<Background>,
     pub hide_particles: bool,
+    /// What the camera was set up for, and what a body that has no such sequence does instead.
     pub activity: String,
+    pub fallback_activity: String,
 }
 wire!(Portrait {
     position,
@@ -213,7 +215,8 @@ wire!(Portrait {
     light,
     background,
     hide_particles,
-    activity
+    activity,
+    fallback_activity
 });
 
 #[derive(Clone, Debug, PartialEq)]

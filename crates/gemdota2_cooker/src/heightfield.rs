@@ -1,6 +1,6 @@
 //! How high the ground of a map is, from `maps/<map>.vhcg`, which build 7029 stands its units by.
 //! The file keeps the ground apart from the water over it, so who wades through a river stands on
-//! its bed.
+//! its bed while what is marked around them lies on the water.
 use super::{Install, fields::fixed};
 use crate::{Error, Result};
 use gemdota2_assets::{
@@ -26,6 +26,8 @@ struct GroundGrid {
     /// Nodes along the side of a cell, both corners included.
     side: usize,
     cells: Vec<Cell>,
+    /// Over each cell, no lower than its ground unless that is sloped.
+    water: Vec<i32>,
     slopes: Vec<i32>,
 }
 
@@ -76,9 +78,12 @@ impl GroundGrid {
             .and_then(|body| body.split_at_checked(columns * rows * CELL_BYTES))
             .ok_or(Error::Invalid("cells of ground heights"))?;
         let mut sloped = 0;
+        let cells = cells.as_chunks::<CELL_BYTES>().0;
+        let water = cells
+            .iter()
+            .map(|&[_, _, _, _, a, b, c, d, _]| height([a, b, c, d]));
+        let water = water.collect::<Result<_>>()?;
         let cells: Vec<_> = cells
-            .as_chunks::<CELL_BYTES>()
-            .0
             .iter()
             .map(|&[a, b, c, d, .., is_sloped]| {
                 if is_sloped == 0 {
@@ -100,23 +105,27 @@ impl GroundGrid {
             origin: [whole(7)?, whole(8)?],
             side,
             cells,
+            water,
             slopes: slopes.collect::<Result<_>>()?,
         })
     }
 
-    /// The height at a node, counted from the first one.
-    fn node(&self, [x, y]: [i64; 2]) -> i32 {
+    /// The height of the ground at a node, counted from the first one, and that of the water over
+    /// the cell it is in.
+    fn node(&self, [x, y]: [i64; 2]) -> (i32, i32) {
         let gaps = self.side - 1;
         let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
-            return HOLE;
+            return (HOLE, HOLE);
         };
         let (column, row) = (x / gaps, y / gaps);
         if column >= self.columns || row >= self.rows {
-            return HOLE;
+            return (HOLE, HOLE);
         }
-        match self.cells[row * self.columns + column] {
-            Cell::Flat(height) => height,
-            Cell::Sloped(at) => self.slopes[at + y % gaps * self.side + x % gaps],
+        let cell = row * self.columns + column;
+        let water = self.water[cell];
+        match self.cells[cell] {
+            Cell::Flat(ground) => (ground, if water > ground { water } else { HOLE }),
+            Cell::Sloped(at) => (self.slopes[at + y % gaps * self.side + x % gaps], water),
         }
     }
 
@@ -133,10 +142,10 @@ impl GroundGrid {
         let origin = self.origin.map(i64::from);
         let first = [(min_x, 0), (min_y, 1)]
             .map(|(min, axis)| (i64::from(min) - origin[axis]).div_euclid(step));
-        let heights = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| [x, y].map(i64::from)));
-        let heights: Vec<_> = heights
+        let nodes = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| [x, y].map(i64::from)));
+        let (heights, water): (Vec<_>, Vec<_>) = nodes
             .map(|[x, y]| self.node([first[0] + x, first[1] + y]))
-            .collect();
+            .unzip();
         if heights.iter().all(|&height| height == HOLE) {
             return Ok(None);
         }
@@ -149,6 +158,7 @@ impl GroundGrid {
             cell_q16,
             size,
             heights,
+            water,
         };
         field.validate()?;
         Ok(Some(field))
@@ -216,6 +226,7 @@ mod tests {
     fn a_river_is_as_high_as_its_bed_and_not_as_its_water() {
         let field = cooked(&file(1, 1, &[(0.0, 16.0, None)]), 96);
         assert_eq!(field.heights, [0; 8]);
+        assert_eq!(field.water, [16 << 16; 8]);
         assert_eq!((field.min_xy, field.size), ([8960, 8960], [4, 2]));
         assert_eq!(field.cell_q16, 32 << 16);
     }
@@ -226,6 +237,20 @@ mod tests {
         let cells = [(EMPTY, EMPTY, Some(slope)), (128.0, EMPTY, None)];
         let field = cooked(&file(2, 1, &cells), 224);
         assert_eq!(row(&field), [0, 32, 64, 96, 128, 128, 128, 128]);
+        assert_eq!(field.water, [HOLE; 16]);
+    }
+
+    #[test]
+    fn water_reaches_over_the_slope_of_its_shore_and_not_over_dry_land() {
+        let shore = std::array::from_fn(|node| (node % 5) as f32 * 32.0);
+        let cells = [
+            (0.0, 144.0, None),
+            (EMPTY, 144.0, Some(shore)),
+            (128.0, 128.0, None),
+        ];
+        let field = cooked(&file(3, 1, &cells), 352);
+        let water = [[144 << 16; 8].as_slice(), &[HOLE; 4]].concat();
+        assert_eq!(field.water[..12], water);
     }
 
     #[test]
@@ -249,6 +274,7 @@ mod tests {
             origin: [0, 0],
             side: 2,
             cells: vec![Cell::Flat(0)],
+            water: vec![HOLE],
             slopes: Vec::new(),
         }
     }

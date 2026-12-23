@@ -21,6 +21,7 @@ pub const PRODUCT_SAFE: bool = gemdota2_draw::PRODUCT_SAFE
 mod animation;
 mod cull;
 mod device;
+mod forest;
 mod geometry;
 mod gpu {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
@@ -42,6 +43,7 @@ mod upload;
 
 pub use animation::{RefusedPose, WearableMerge};
 pub use device::{RenderDevice, ShaderWarmProgress};
+pub use forest::ForestSlots;
 pub use gemdota2_anim::{Animator, gpu::MAX_BONES as MAX_ANIM_BONES};
 pub use gemdota2_draw::{
     ActorDraw, Batch, Batching, Blend, BlurPass, Bone, ClipRegion, Config, CubePageId, Delta,

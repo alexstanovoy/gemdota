@@ -4,6 +4,7 @@
 use crate::{
     cast::{ActorPoses, AttachmentPose, WindupCue, root_of},
     hydrate::{self, Hydrated, ParticleTree, WindupEffect},
+    trees::{Fall, Trees},
     world_overlay,
 };
 use dotaoss_proto::{
@@ -18,6 +19,7 @@ use gemdota2_assets::{
         SELECTION_RING_HOVER_ENEMY_CP1, SELECTION_RING_HOVER_SELECTED_CP1,
         SELECTION_RING_SECONDARY_CP1, SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE,
     },
+    texture::Class,
 };
 use gemdota2_draw::{
     MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
@@ -54,6 +56,7 @@ const MAX_ACTIVE_CAST_EFFECTS: usize = 48;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
 const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
+const MAX_ACTIVE_BURSTS: usize = 32;
 
 #[derive(Clone, Debug)]
 enum EffectBinding {
@@ -82,6 +85,8 @@ enum EffectBinding {
         unit_id: EntityId,
     },
     CastRange(CastRange),
+    /// Of something that happened to the world itself, over by itself.
+    Burst,
 }
 
 /// Active unit selection/hover inputs used to drive stock Dota 7029 selection ring `.vpcf`s.
@@ -104,6 +109,8 @@ pub struct EffectSyncContext<'a> {
     pub poses: &'a ActorPoses<'a>,
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
+    /// The trees that came down since the last frame.
+    pub falls: Vec<Fall>,
 }
 
 /// One active GPU-evaluated spell/projectile effect managed by `EffectStage`.
@@ -155,6 +162,11 @@ impl LiveEffect {
                 | EffectBinding::SelectionFlash { .. }
                 | EffectBinding::CastRange(_)
         )
+    }
+
+    #[must_use]
+    pub fn is_burst(&self) -> bool {
+        matches!(self.binding, EffectBinding::Burst)
     }
 
     #[must_use]
@@ -284,6 +296,8 @@ pub struct EffectHydrationScope<'a> {
     pub units: Option<&'a BTreeSet<&'a str>>,
     /// The particle systems windups may start. There are none without a list.
     pub windups: Option<&'a BTreeSet<&'a str>>,
+    /// Whose falls have effects of their own.
+    pub trees: Option<&'a Trees>,
 }
 
 impl EffectStage {
@@ -436,13 +450,19 @@ impl EffectStage {
             self.windups
                 .extend(effect.map(|effect| (system.to_owned(), effect)));
         }
-        let sel_pending = hydrate::compile_selection_particles(
-            pack,
-            assets,
-            desc,
-            &mut self.selection_defs,
-            hydrated,
-        );
+        let defs = &mut self.selection_defs;
+        let marks = &desc.selection_particles;
+        let falls = scope.trees.into_iter().flat_map(Trees::effects);
+        let named_pending =
+            hydrate::compile_named_particles(pack, assets, marks, Class::Hero, defs, hydrated)
+                | hydrate::compile_named_particles(
+                    pack,
+                    assets,
+                    falls,
+                    Class::World,
+                    defs,
+                    hydrated,
+                );
         // An effect stays compiled while what it draws with may be given up and loaded again.
         let trees: Vec<_> = self.trees_in(scope).collect();
         let textures = trees.iter().flat_map(|tree| tree.textures());
@@ -452,7 +472,7 @@ impl EffectStage {
         let models = models.map(|&(_, model)| model);
         let models = models.filter(|model| hydrate::is_loaded(pack, assets, model.link));
         hydrated.particle_models = models.collect();
-        saw_pending || proj_pending || windup_pending || sel_pending
+        saw_pending || proj_pending || windup_pending || named_pending
     }
 
     /// The effects in `scope`, of all that were compiled for this and earlier matches.
@@ -500,6 +520,7 @@ impl EffectStage {
             | EffectBinding::CastRange(_) => {
                 (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection)
             }
+            EffectBinding::Burst => (MAX_ACTIVE_BURSTS, LiveEffect::is_burst),
         };
         let count = self.active.iter().filter(|e| same_category(e)).count();
         if count >= cap
@@ -609,6 +630,7 @@ impl EffectStage {
             cast_range,
             poses,
             cues,
+            falls,
         } = ctx;
         let combat_meta = selection.combat_meta;
         if self.terrain_handle.is_none() {
@@ -824,6 +846,8 @@ impl EffectStage {
             }
         }
 
+        self.start_falls(&falls, terrain);
+
         // 2. Refresh unit-anchored CPs, preserve future buffered casts until `start.at <= game_micros`,
         //    retire backward/oversized time jumps, and end expired bindings.
         let mut dropped = Vec::new();
@@ -945,6 +969,7 @@ impl EffectStage {
                     }
                 }
                 EffectBinding::CastRange(_) => {}
+                EffectBinding::Burst => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
                         && let Some(unit) = frame.unit(*unit_id)
@@ -964,6 +989,74 @@ impl EffectStage {
             rows: Vec::new(),
             draws: Vec::new(),
             live_effects_digest,
+        }
+    }
+
+    fn start_falls(&mut self, falls: &[Fall], terrain: &TerrainGrid) {
+        for fall in falls {
+            let place = world_pos(WorldPoint::at(fall.at, terrain.height_at(fall.at)));
+            let mut points = ControlPoints::default();
+            points.set_transform(CpIndex::ORIGIN, place, Quat::IDENTITY);
+            // The way the tree faced, its skin, and a tint that is white all over both maps.
+            if let Some(faces) = CpIndex::new(1) {
+                points.set_transform(faces, place, Quat::from_array(fall.rotation));
+            }
+            let dress = [(2, [fall.skin as f32, 0.0, 0.0]), (3, [255.0; 3])];
+            set_points(&mut points, &dress);
+            let variation = (fall.at.x.raw as u32, fall.at.y.raw as u32);
+            let variation = u64::from(variation.0) << 32 | u64::from(variation.1);
+            let binding = EffectBinding::Burst;
+            self.start_named(&fall.system, fall.when, variation, points, binding);
+        }
+    }
+
+    /// Starts an effect every match has, unless it is not loaded yet.
+    fn start_named(
+        &mut self,
+        system: &str,
+        at: GameTime,
+        variation: u64,
+        points: ControlPoints,
+        binding: EffectBinding,
+    ) {
+        let Some(tree) = self.selection_defs.get(system).cloned() else {
+            return;
+        };
+        self.next_selection_id = self.next_selection_id.saturating_add(1);
+        let Some(id) = FxEffectId::new((1_u64 << 61) | self.next_selection_id) else {
+            return;
+        };
+        self.push_live_effect(LiveEffect {
+            ability: None,
+            template: None,
+            start: FxStart {
+                at,
+                id,
+                variation,
+                held: false,
+            },
+            tree,
+            launch: None,
+            points,
+            binding,
+            // It may be ahead of what is on the screen, and must not pass for shown.
+            last_sync_micros: None,
+            pending_actions: Vec::new(),
+        });
+    }
+}
+
+fn set_points(points: &mut ControlPoints, values: &[(u8, [f32; 3])]) {
+    for &(index, value) in values {
+        if let Some(index) = CpIndex::new(index.into()) {
+            let pos = FxVec3::from_array(value);
+            points.set(
+                index,
+                ControlPoint {
+                    pos,
+                    ..ControlPoint::default()
+                },
+            );
         }
     }
 }
@@ -1330,8 +1423,10 @@ pub(crate) fn render_sim_into(
         if sprite.draw.look.shape != SpriteShape::Card {
             return;
         }
-        let tracked =
-            |path| hydrate::particle_texture(path).filter(|link| tracked_textures.contains(link));
+        let tracked = |path| {
+            hydrate::particle_texture(path, Class::Hero)
+                .filter(|link| tracked_textures.contains(link))
+        };
         let Some(link) = tracked(sprite.texture) else {
             return;
         };

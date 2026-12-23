@@ -154,7 +154,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         .expect("mount cached pack");
 
     // Audit cooked WorldChunks + lighting directly from ClientApp's single residency owner.
-    let (expected_chunks, expected_prop_groups) = {
+    let (expected_chunks, expected_instanced_models) = {
         let app = presenter.session().app();
         let pack = app.pack().expect("mounted pack");
         let assets = app.assets().expect("mounted assets");
@@ -211,7 +211,12 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
                 (true, true, true, true, true, true, true, true, true, true),
             ),
         );
-        (world.chunks.len(), world.prop_groups.len())
+        // Trees are instanced as they stand, as their stumps, and once more for those put up.
+        let stumps = world.trees.iter().filter(|tree| !tree.stump.is_empty());
+        let trees = world.trees.len() + stumps.count();
+        let planted = usize::from(!world.planted_tree.is_empty());
+        let instanced = world.prop_groups.len() + trees + planted;
+        (world.chunks.len(), instanced)
     };
 
     // 2. Attach headless Vulkan GPU, admit cooked WorldChunks, and verify zero dropped materials
@@ -245,7 +250,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
             size_of::<gemdota2_assets::StaticVertex>() == 32,
             size_of::<gemdota2_assets::TerrainVertex>() == 40,
             up_stats.uploaded_chunks == expected_chunks,
-            up_stats.instanced_models == expected_prop_groups,
+            up_stats.instanced_models == expected_instanced_models,
             up_stats.instanced_models >= 10,
             up_stats.instanced_placements >= 2000,
             up_stats.body_selected_placements >= 2000,

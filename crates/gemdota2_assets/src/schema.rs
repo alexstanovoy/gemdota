@@ -250,7 +250,7 @@ macro_rules! assets {
                     Self::World(v) => {
                         256 + (v.chunks.len() as u64) * 24
                             + (v.prop_groups.len() as u64) * 128
-                            + (v.trees.len() as u64) * 24
+                            + (v.trees.len() as u64) * 256
                             + (v.grass.len() as u64) * 64
                             + (v.particles.len() as u64) * 64
                             + v.heightfield

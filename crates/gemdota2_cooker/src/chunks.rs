@@ -19,12 +19,14 @@ use super::{
     fields::wide,
     install::compiled,
     math::{entity_body, fadd, fdiv, fmul, fneg, fsub, srgb_to_linear},
+    standing::Placed,
 };
-use crate::Result;
+use crate::{Error, Result};
 use gemdota2_assets::{
-    Link, Material, Model, StaticPropGroup, StaticPropInstance, StaticVertex, TerrainVertex,
-    WorldChunk, WorldChunkVertices, WorldCookStats,
+    Link, Material, Model, NamedParticle, StaticPropGroup, StaticPropInstance, StaticVertex,
+    TerrainVertex, TreeFall, TreeGroup, WorldChunk, WorldChunkVertices, WorldCookStats,
     descriptor::logical_link,
+    dota_7029_constants::PLANTED_TREE_MODEL,
     model::VertexBuffer,
     texture::Class,
     world::{
@@ -39,6 +41,9 @@ const INV_3: f64 = 1.0 / 3.0;
 const CHUNK_SOFT_BYTES: usize = 12 << 20;
 const MAX_CHUNK_RADIUS: f64 = 8_192.0;
 const MIN_INSTANCED_SAVED_VERTS: usize = 4_000;
+/// The body group with a tree as it stands, and the one with what is left of it.
+const TREE_BODY: &str = "default";
+const TREE_STUMP_BODY: &str = "stump";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MaterialClass {
@@ -65,11 +70,21 @@ struct CachedModel {
 pub(super) struct CookedChunks {
     pub chunks: Vec<Link<WorldChunk>>,
     pub prop_groups: Vec<StaticPropGroup>,
+    pub trees: Vec<TreeGroup>,
     pub stats: WorldCookStats,
     pub water_z: Option<f32>,
 }
 
-type InstKey = (String, Option<u64>, Option<u32>, Option<String>);
+/// Placements with the same key differ by where they are and by their colour alone.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct InstKey {
+    is_tree: bool,
+    model: String,
+    body: Option<u64>,
+    draw: Option<u32>,
+    skin: Option<String>,
+}
+
 type RigidPose = ([i32; 3], [f32; 4], f32);
 
 struct RawTerrainVertex {
@@ -190,6 +205,152 @@ impl WaterZHistogram {
     }
 }
 
+struct LocalPart {
+    mat_path: String,
+    tint: [f32; 4],
+    verts: Vec<StaticVertex>,
+    indices: Vec<u32>,
+}
+
+/// What a model is drawn with, the same wherever it is placed.
+struct RigidParts {
+    parts: Vec<LocalPart>,
+    vertices: usize,
+    /// How far it reaches from where it is placed.
+    reach: f64,
+}
+
+/// None for a model that has nothing to draw or cannot be drawn many times at once.
+fn rigid_parts(
+    install: &Install,
+    mat_classes: &mut BTreeMap<String, Option<MaterialClass>>,
+    cached: &CachedModel,
+    skin: usize,
+    mask: u64,
+    draw: Option<u32>,
+) -> Option<RigidParts> {
+    let model = &cached.model;
+    let lod = model.levels().next()?;
+    let mut rigid = RigidParts {
+        parts: Vec::new(),
+        vertices: 0,
+        reach: 0.0,
+    };
+    for (mi, mesh) in model.meshes.iter().enumerate() {
+        if mesh.lod_mask & (1_u64 << lod.bit()) == 0
+            || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
+        {
+            continue;
+        }
+        for (di, primitive) in mesh.primitives.iter().enumerate() {
+            if draw.is_some_and(|d| mi != 0 || di != d as usize) {
+                continue;
+            }
+            let link = model.material(primitive, skin)?;
+            let mat_path = cached.mat_paths.get(&link)?.clone();
+            if classify_material(install, mat_classes, &mat_path)? != MaterialClass::Static {
+                return None;
+            }
+            let buffer = mesh.buffers.get(usize::from(primitive.vertices))?;
+            let (verts, indices, reach) = compact_local_primitive(buffer, &primitive.indices)?;
+            if indices.is_empty() {
+                continue;
+            }
+            rigid.vertices = rigid.vertices.saturating_add(verts.len());
+            rigid.reach = rigid.reach.max(reach);
+            rigid.parts.push(LocalPart {
+                mat_path,
+                tint: primitive.tint,
+                verts,
+                indices,
+            });
+        }
+    }
+    (!rigid.parts.is_empty()).then_some(rigid)
+}
+
+impl RigidParts {
+    /// None if a part is too large for a chunk.
+    fn link(self, plan: &mut Plan) -> Result<Option<Vec<Link<WorldChunk>>>> {
+        let radius = libm::ceil(self.reach).clamp(1.0, 32_767.0) as u16;
+        let mut links = Vec::with_capacity(self.parts.len());
+        for part in self.parts {
+            let chunk = WorldChunk {
+                priority: MaterialClass::Static.priority(),
+                material: plan.material(&part.mat_path, Class::World)?,
+                tint: part.tint,
+                origin_q16: [0, 0, 0],
+                radius,
+                vertices: WorldChunkVertices::Static(part.verts.into()),
+                indices: part.indices.into(),
+            };
+            if chunk.byte_len() > MAX_WORLD_CHUNK_BYTES {
+                return Ok(None);
+            }
+            links.push(plan.world_chunk(chunk)?);
+        }
+        Ok(Some(links))
+    }
+}
+
+/// What a tree put up during a match is drawn with.
+pub(super) fn cook_planted_tree(
+    install: &Install,
+    plan: &mut Plan,
+) -> Result<Vec<Link<WorldChunk>>> {
+    let Some(cached) = decode_model(install, &compiled(PLANTED_TREE_MODEL)) else {
+        return Ok(Vec::new());
+    };
+    let mask = cached.model.turned(cached.model.default_mask, TREE_BODY, 1);
+    let rigid = rigid_parts(install, &mut BTreeMap::new(), &cached, 0, mask, None);
+    let parts = rigid.map(|rigid| rigid.link(plan)).transpose()?;
+    Ok(parts.flatten().unwrap_or_default())
+}
+
+/// The mesh groups of a tree of which only the stump is left. None for one that leaves nothing.
+fn stump_mask(model: &Model) -> Option<u64> {
+    let felled = model.turned(model.default_mask, TREE_BODY, 0);
+    let stump = model.turned(felled, TREE_STUMP_BODY, 1);
+    (stump != felled).then_some(stump)
+}
+
+/// How a tree of this model breaks up, which the game has under the name of the model.
+fn cook_fall(
+    install: &Install,
+    plan: &mut Plan,
+    model: &str,
+    skin: usize,
+) -> Result<Option<TreeFall>> {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    let stem = name.split('.').next().unwrap_or(name);
+    let path = format!("particles/world_destruction_fx/{stem}_destruction.vpcf");
+    let Some(effect) = cook_world_effect(install, plan, &path)? else {
+        return Ok(None);
+    };
+    let pieces = install.resource(&path, |effect| Ok(effect.external_refs()?))?;
+    for piece in pieces.iter().filter(|piece| piece.name.ends_with(".vmdl")) {
+        plan.wear(&piece.name, skin)?;
+    }
+    Ok(Some(TreeFall {
+        effect,
+        skin: u32::try_from(skin).map_err(|_| Error::Limit("skin of a tree"))?,
+    }))
+}
+
+/// An effect made of what the world is made of. None if the game has none of this name.
+pub(super) fn cook_world_effect(
+    install: &Install,
+    plan: &mut Plan,
+    path: &str,
+) -> Result<Option<NamedParticle>> {
+    if !install.contains_resource(path) {
+        return Ok(None);
+    }
+    let set = plan.particle(path, Class::World)?;
+    let path = compiled(path);
+    Ok(Some(NamedParticle { path, set }))
+}
+
 /// Cook all static world geometry, terrain, water, and repeated rigid props
 /// in a single placement traversal.
 pub(super) fn cook_world_chunks(
@@ -207,6 +368,7 @@ pub(super) fn cook_world_chunks(
         return Ok(CookedChunks {
             chunks: Vec::new(),
             prop_groups: Vec::new(),
+            trees: Vec::new(),
             stats,
             water_z: None,
         });
@@ -243,133 +405,65 @@ pub(super) fn cook_world_chunks(
         if raw.material_overrides.is_empty()
             && let Some(rigid) = rigid_transform(raw.transform)
         {
-            rigid_groups
-                .entry((compiled(&raw.model), body, draw, raw.skin.clone()))
-                .or_default()
-                .push((idx, rigid));
+            let key = InstKey {
+                is_tree: Placed::at(lumps, raw.source, &BTreeSet::new()) == Placed::Tree,
+                model: compiled(&raw.model),
+                body,
+                draw,
+                skin: raw.skin.clone(),
+            };
+            rigid_groups.entry(key).or_default().push((idx, rigid));
         }
     }
 
     let mut instanced_flag = vec![false; raw_placements.len()];
     let mut prop_groups: Vec<StaticPropGroup> = Vec::new();
+    let mut trees: Vec<TreeGroup> = Vec::new();
 
-    for ((model_path, body, draw, skin_name), entries) in rigid_groups {
-        if entries.len() < 2 {
+    for (
+        InstKey {
+            is_tree,
+            model: model_path,
+            body,
+            draw,
+            skin: skin_name,
+        },
+        entries,
+    ) in rigid_groups
+    {
+        if entries.len() < 2 && !is_tree {
             continue;
         }
         let Some(cached) = model_at(&model_path) else {
             continue;
         };
         let model = &cached.model;
-        let Some(lod) = model.levels().next() else {
-            continue;
-        };
         let skin = resolve_skin(model, skin_name.as_deref());
         let mask = model.body_mask(body).unwrap_or(model.default_mask);
         let max_scale = entries
             .iter()
             .map(|(_, (_, _, s))| f64::from(*s))
             .fold(0.0_f64, f64::max);
-
-        struct LocalPart {
-            mat_path: String,
-            tint: [f32; 4],
-            verts: Vec<StaticVertex>,
-            indices: Vec<u32>,
-        }
-        let mut local_parts: Vec<LocalPart> = Vec::new();
-        let mut local_verts = 0usize;
-        let mut max_local_radius = 0.0_f64;
-        let mut eligible = true;
-
-        for (mi, mesh) in model.meshes.iter().enumerate() {
-            if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-            {
-                continue;
-            }
-            for (di, primitive) in mesh.primitives.iter().enumerate() {
-                if draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                    continue;
-                }
-                let Some(mat_link) = model.material(primitive, skin) else {
-                    eligible = false;
-                    break;
-                };
-                let Some(mat_path) = cached.mat_paths.get(&mat_link).cloned() else {
-                    eligible = false;
-                    break;
-                };
-                let Some(class) = classify_material(install, &mut mat_classes, &mat_path) else {
-                    eligible = false;
-                    break;
-                };
-                if class != MaterialClass::Static {
-                    eligible = false;
-                    break;
-                }
-                let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                    eligible = false;
-                    break;
-                };
-                let Some((verts, indices, radius)) =
-                    compact_local_primitive(buffer, &primitive.indices)
-                else {
-                    eligible = false;
-                    break;
-                };
-                if indices.is_empty() {
-                    continue;
-                }
-                local_verts = local_verts.saturating_add(verts.len());
-                max_local_radius = max_local_radius.max(radius);
-                local_parts.push(LocalPart {
-                    mat_path,
-                    tint: primitive.tint,
-                    verts,
-                    indices,
-                });
-            }
-            if !eligible {
-                break;
-            }
-        }
-        if !eligible
-            || local_parts.is_empty()
-            || fmul(max_local_radius, max_scale) > 32_767.0
-            || local_verts.saturating_mul(entries.len() - 1) < MIN_INSTANCED_SAVED_VERTS
+        let mut cook = |mask| rigid_parts(install, &mut mat_classes, cached, skin, mask, draw);
+        let Some(rigid) = cook(mask) else {
+            continue;
+        };
+        if fmul(rigid.reach, max_scale) > 32_767.0
+            || !is_tree
+                && rigid.vertices.saturating_mul(entries.len() - 1) < MIN_INSTANCED_SAVED_VERTS
         {
             continue;
         }
-        let local_radius_u16 = libm::ceil(max_local_radius).clamp(1.0, 32_767.0) as u16;
-        let mut part_links = Vec::with_capacity(local_parts.len());
-        let mut part_ok = true;
-        for part in local_parts {
-            let mat_link = plan.material(&part.mat_path, Class::World)?;
-            let chunk = WorldChunk {
-                priority: MaterialClass::Static.priority(),
-                material: mat_link,
-                tint: part.tint,
-                origin_q16: [0, 0, 0],
-                radius: local_radius_u16,
-                vertices: WorldChunkVertices::Static(part.verts.into()),
-                indices: part.indices.into(),
-            };
-            if chunk.byte_len() > MAX_WORLD_CHUNK_BYTES {
-                part_ok = false;
-                break;
-            }
-            part_links.push(plan.world_chunk(chunk)?);
-        }
-        if !part_ok || part_links.is_empty() {
+        let stump = is_tree.then(|| cook(stump_mask(model)?)).flatten();
+        let reach = rigid.reach;
+        let Some(parts) = rigid.link(plan)? else {
             continue;
-        }
+        };
 
         let mut instances = Vec::with_capacity(entries.len());
         for (p_idx, (origin_q16, rotation, scale)) in entries {
             instanced_flag[p_idx] = true;
-            let radius =
-                libm::ceil(fmul(max_local_radius, f64::from(scale))).clamp(1.0, 32_767.0) as u16;
+            let radius = libm::ceil(fmul(reach, f64::from(scale))).clamp(1.0, 32_767.0) as u16;
             instances.push(StaticPropInstance {
                 origin_q16,
                 rotation,
@@ -382,9 +476,16 @@ pub(super) fn cook_world_chunks(
         stats.instanced_placements = stats
             .instanced_placements
             .saturating_add(u32::try_from(instances.len()).unwrap_or(u32::MAX));
-        prop_groups.push(StaticPropGroup {
-            parts: part_links,
-            instances,
+        let group = StaticPropGroup { parts, instances };
+        if !is_tree {
+            prop_groups.push(group);
+            continue;
+        }
+        let stump = stump.map(|stump| stump.link(plan)).transpose()?.flatten();
+        trees.push(TreeGroup {
+            standing: group,
+            stump: stump.unwrap_or_default(),
+            fall: cook_fall(install, plan, &model_path, skin)?,
         });
     }
 
@@ -527,6 +628,7 @@ pub(super) fn cook_world_chunks(
     Ok(CookedChunks {
         chunks: chunk_links,
         prop_groups,
+        trees,
         stats,
         water_z: water_hist.resolve(),
     })
@@ -716,7 +818,7 @@ fn decode_model(install: &Install, compiled_path: &str) -> Option<CachedModel> {
     let mut scratch = Plan::new(gemdota2_assets::Tier::Bc, 0);
     let model = install
         .resource(compiled_path, |resource| {
-            super::models::read(install, resource, None, Class::World, &mut scratch)
+            super::models::read(install, resource, None, Class::World, None, &mut scratch)
         })
         .ok()?;
     let mut mat_paths = BTreeMap::new();

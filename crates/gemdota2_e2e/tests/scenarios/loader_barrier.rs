@@ -1694,6 +1694,9 @@ fn make_synthetic_multi_screen_pack() -> (
         point_lights: Vec::new(),
         fow_blockers: Vec::new(),
         trees: Vec::new(),
+        planted_tree: Vec::new(),
+        tree_fall: None,
+        camps: Vec::new(),
         map_frame: None,
         heightfield: None,
     };

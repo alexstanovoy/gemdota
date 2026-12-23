@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::{
     Install, Plan,
+    camps::camp_boxes,
     catalog::brads,
     cc::bake_vcc_lut_counted,
     fields::{fixed, wide},
@@ -9,7 +10,7 @@ use super::{
     hud::{MapOverview, parse_overview},
     install::compiled,
     math::{fadd, fmul, fneg, linear_rgb, normalize_255},
-    standing::{UNIT_NAME_KEY, stands_for},
+    standing::{Placed, UNIT_NAME_KEY},
     textures::{cube_from_faces, decode_vtex_mip0},
 };
 use crate::Result;
@@ -124,14 +125,14 @@ fn world_entity_keys() -> EntityKeyTable {
 impl Plan {
     /// Import a map world with its full pre-linearized lighting zones, tonemap exposure,
     /// bloom scale, color-correction 3D LUT, cloud shadows, height fog, deferred point lights,
-    /// FoW blockers, tree positions, cooked `MapFrame`, cooked fixed-point `HeightField`,
+    /// FoW blockers, trees, camps of neutrals, cooked `MapFrame`, cooked fixed-point `HeightField`,
     /// and entity bodygroup selectors. Units drawn as units are left out.
     pub fn place_world(&mut self, install: &Install, path: &str) -> Result<World> {
         let mut data = install.world(path)?;
         let lumps = entity_lumps(install, path)?;
         if let Some(units) = self.units_on(path) {
             let placements = &mut data.geometry.placements;
-            placements.retain(|placed| !stands_for(&lumps, placed.source, units));
+            placements.retain(|placed| Placed::at(&lumps, placed.source, units) != Placed::Unit);
         }
         let env = DotaEnvironment::from_lumps(&lumps)?;
         let (lighting, dropped_unknown_lut_ops) = self.cook_lighting(install, &env, &lumps)?;
@@ -225,10 +226,26 @@ impl Plan {
         let (sky, sky_yaw_deg) = self.cook_world_sky(install, data, lumps, env)?;
         let (point_lights, cut_lights) = extract_point_lights(lumps);
         let (fow_blockers, cut_blockers) = extract_fow_blockers(lumps);
-        let (trees, cut_trees) = extract_trees(lumps);
-        cooked_chunks.stats.truncated_entities = cut_lights
-            .saturating_add(cut_blockers)
-            .saturating_add(cut_trees);
+        cooked_chunks.stats.truncated_entities = cut_lights.saturating_add(cut_blockers);
+        let planted_tree = if cooked_chunks.trees.is_empty() {
+            Vec::new()
+        } else {
+            super::chunks::cook_planted_tree(install, self)?
+        };
+        let tree_fall = if cooked_chunks.trees.is_empty() {
+            None
+        } else {
+            super::chunks::cook_world_effect(
+                install,
+                self,
+                gemdota2_assets::dota_7029_constants::TREE_FALL_PARTICLE,
+            )?
+        };
+        let camps = camp_boxes(
+            install,
+            lumps,
+            map_frame.map_or([0, 0], |frame| frame.sim_offset),
+        )?;
         Ok(World {
             chunks: cooked_chunks.chunks,
             prop_groups: cooked_chunks.prop_groups,
@@ -241,7 +258,10 @@ impl Plan {
             lighting,
             point_lights,
             fow_blockers,
-            trees,
+            trees: cooked_chunks.trees,
+            planted_tree,
+            tree_fall,
+            camps,
             map_frame,
             heightfield,
         })
@@ -883,23 +903,6 @@ fn extract_fow_blockers(lumps: &[EntityLump]) -> (Vec<FowBlocker>, u32) {
         })
         .collect();
     (blockers, truncated)
-}
-
-fn extract_trees(lumps: &[EntityLump]) -> (Vec<[f32; 2]>, u32) {
-    let mut trees: Vec<[f32; 2]> = Vec::new();
-    for entity in lumps.iter().flat_map(|l| &l.entities) {
-        if entity_str(entity, "classname") != Some("ent_dota_tree") {
-            continue;
-        }
-        let Some(origin) = entity_vec3(entity, "origin") else {
-            continue;
-        };
-        trees.push([origin[0] as f32, origin[1] as f32]);
-    }
-    trees.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
-    let truncated = u32::try_from(trees.len().saturating_sub(16384)).unwrap_or(u32::MAX);
-    trees.truncate(16384);
-    (trees, truncated)
 }
 
 /// Convert Source 2 `[pitch, yaw, roll]` light angles into a unit vector pointing

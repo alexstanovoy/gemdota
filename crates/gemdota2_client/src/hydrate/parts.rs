@@ -3,7 +3,7 @@
 use super::{
     ParticleModel, particle_texture, projected_renderer_sprite, renderer_models, renderer_sprite,
 };
-use gemdota2_assets::{Assets, Link, Pack, Texture};
+use gemdota2_assets::{Assets, Link, Pack, Texture, texture::Class};
 use gemdota2_draw::SpriteDraw;
 use gemdota2_particles::{
     Renderer,
@@ -35,8 +35,14 @@ pub struct SystemSprite {
 }
 
 impl ParticleTree {
-    pub(super) fn new(definition: Arc<SystemDefinition>, pack: &Pack, assets: &Assets) -> Self {
+    pub(super) fn new(
+        definition: Arc<SystemDefinition>,
+        class: Class,
+        pack: &Pack,
+        assets: &Assets,
+    ) -> Self {
         let mut parts = Parts {
+            class,
             pack,
             assets,
             systems: 0,
@@ -59,6 +65,7 @@ impl ParticleTree {
 }
 
 struct Parts<'a> {
+    class: Class,
     pack: &'a Pack,
     assets: &'a Assets,
     /// Systems visited so far, which numbers the tree in preorder.
@@ -72,7 +79,7 @@ impl Parts<'_> {
         let system = self.systems;
         self.systems += 1;
         for stage in &definition.renderers {
-            for model in renderer_models(&stage.function) {
+            for model in renderer_models(&stage.function, self.class) {
                 if !self.models.contains(&model) {
                     self.models.push(model);
                 }
@@ -98,12 +105,17 @@ impl Parts<'_> {
     ) -> Option<(Link<Texture>, Option<Link<Texture>>, SpriteDraw)> {
         if let Some(sprite) = renderer_sprite(renderer) {
             let layer = match sprite.layer {
-                Some(path) => Some(particle_texture(path)?),
+                Some(path) => Some(particle_texture(path, self.class)?),
                 None => None,
             };
-            return Some((particle_texture(sprite.texture)?, layer, sprite.draw));
+            return Some((
+                particle_texture(sprite.texture, self.class)?,
+                layer,
+                sprite.draw,
+            ));
         }
-        let (texture, draw) = projected_renderer_sprite(renderer, self.pack, self.assets)?;
+        let (texture, draw) =
+            projected_renderer_sprite(renderer, self.class, self.pack, self.assets)?;
         Some((texture, None, draw))
     }
 }
@@ -177,7 +189,7 @@ mod tests {
             .unwrap();
         let loaded: BTreeSet<_> = loaded
             .iter()
-            .filter_map(|path| particle_texture(path))
+            .filter_map(|path| particle_texture(path, Class::Hero))
             .collect();
         let mut draws = Vec::new();
         render_sim_into(
@@ -197,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_panel_draws_a_card_that_has_a_second_texture() {
-        let [beam, noise] = [BEAM, NOISE].map(|path| particle_texture(path).unwrap());
+        let [beam, noise] = [BEAM, NOISE].map(|path| particle_texture(path, Class::Hero).unwrap());
         assert_eq!(panel_cards(&[BEAM, NOISE]), [(beam, Some(noise))]);
         assert_eq!(panel_cards(&[BEAM]), [(beam, None)]);
     }
