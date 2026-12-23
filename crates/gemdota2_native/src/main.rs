@@ -1,5 +1,7 @@
 include!("../../../tools/product_guard.rs");
 
+mod launch;
+
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use gemdota2_native::{
     NativeDevice,
@@ -18,6 +20,7 @@ use gemdota2_present::api::{
 use std::{
     io,
     path::PathBuf,
+    process::ExitCode,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -30,6 +33,8 @@ use winit::{
     window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowId},
 };
 
+use launch::{Launch, Opening, WindowOptions};
+
 const INITIAL_SIZE: [u32; 2] = [1280, 720];
 
 #[expect(clippy::disallowed_methods, reason = "native monotonic clock port")]
@@ -40,192 +45,6 @@ fn stamp(origin: Instant) -> HostTime {
 fn engine_now(origin: Instant, clock: &mut Clock<HostTime>) -> EngineInstant {
     *clock.port_mut() = stamp(origin);
     clock.now().expect("monotonic host clock")
-}
-
-enum Launch {
-    Probe {
-        address: String,
-        name: String,
-    },
-    Live {
-        address: String,
-        name: String,
-        keymap: Option<String>,
-        pack: Option<String>,
-        recordings_dir: Option<PathBuf>,
-        local_server: Option<String>,
-        windowed: bool,
-    },
-    Recording {
-        path: String,
-        perspective: Perspective,
-        keymap: Option<String>,
-        pack: Option<String>,
-        recordings_dir: Option<PathBuf>,
-        server: Option<String>,
-        local_server: Option<String>,
-        windowed: bool,
-    },
-    Demo {
-        hero: Option<String>,
-        keymap: Option<String>,
-        pack: Option<String>,
-        recordings_dir: Option<PathBuf>,
-        server: Option<String>,
-        local_server: Option<String>,
-        windowed: bool,
-    },
-    Menu {
-        keymap: Option<String>,
-        pack: Option<String>,
-        recordings_dir: Option<PathBuf>,
-        server: Option<String>,
-        local_server: Option<String>,
-        windowed: bool,
-    },
-}
-
-const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keymap TEMPLATE] [--replays-dir DIR] [--server ADDR] [--local-server ADDR] [--windowed|--fullscreen] | --demo [--hero NAME] [--pack DIR] [--keymap TEMPLATE] [--windowed|--fullscreen] | --replay FILE [--pack DIR] [--keymap TEMPLATE] [--perspective radiant|dire|spectator] [--windowed|--fullscreen] | --pack DIR [--keymap TEMPLATE] [--replays-dir DIR] [--server ADDR] [--local-server ADDR] [--windowed|--fullscreen]";
-
-fn parse_args() -> io::Result<Launch> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut i = 0;
-    let mut probe = false;
-    let mut demo = false;
-    let mut hero: Option<String> = None;
-    let mut windowed = false;
-    let mut recording: Option<String> = None;
-    let mut pack: Option<String> = None;
-    let mut recordings_dir: Option<PathBuf> = None;
-    let mut server: Option<String> = None;
-    let mut local_server: Option<String> = None;
-    let mut perspective = Perspective::Spectator;
-    let mut keymap: Option<String> = None;
-    let mut positional: Vec<String> = Vec::new();
-    while i < args.len() {
-        match args[i].as_str() {
-            "--probe" => {
-                probe = true;
-                i += 1;
-            }
-            "--demo" => {
-                demo = true;
-                i += 1;
-            }
-            "--hero" if i + 1 < args.len() => {
-                hero = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--windowed" => {
-                windowed = true;
-                i += 1;
-            }
-            "--fullscreen" => {
-                windowed = false;
-                i += 1;
-            }
-            "--replay" if i + 1 < args.len() => {
-                recording = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--replays-dir" if i + 1 < args.len() => {
-                recordings_dir = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--server" if i + 1 < args.len() => {
-                server = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--local-server" if i + 1 < args.len() => {
-                local_server = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--pack" if i + 1 < args.len() => {
-                pack = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--perspective" if i + 1 < args.len() => {
-                perspective = args[i + 1].parse().map_err(io::Error::other)?;
-                i += 2;
-            }
-            "--keymap" if i + 1 < args.len() => {
-                keymap = Some(args[i + 1].clone());
-                i += 2;
-            }
-            other if other.starts_with("--") => return Err(io::Error::other(USAGE)),
-            _ => {
-                positional.push(args[i].clone());
-                i += 1;
-            }
-        }
-    }
-    if demo {
-        if probe || recording.is_some() || !positional.is_empty() {
-            return Err(io::Error::other(USAGE));
-        }
-        return Ok(Launch::Demo {
-            hero,
-            keymap,
-            pack,
-            recordings_dir,
-            server,
-            local_server,
-            windowed,
-        });
-    }
-    if hero.is_some() {
-        return Err(io::Error::other(USAGE));
-    }
-    if let Some(path) = recording {
-        if probe || !positional.is_empty() {
-            return Err(io::Error::other(USAGE));
-        }
-        return Ok(Launch::Recording {
-            path,
-            perspective,
-            keymap,
-            pack,
-            recordings_dir,
-            server,
-            local_server,
-            windowed,
-        });
-    }
-    if positional.is_empty() && !probe && pack.is_some() {
-        return Ok(Launch::Menu {
-            keymap,
-            pack,
-            recordings_dir,
-            server,
-            local_server,
-            windowed,
-        });
-    }
-    if positional.len() != 2 {
-        return Err(io::Error::other(USAGE));
-    }
-    let address = positional.remove(0);
-    let name = positional.remove(0);
-    if probe {
-        if keymap.is_some()
-            || pack.is_some()
-            || recordings_dir.is_some()
-            || server.is_some()
-            || local_server.is_some()
-        {
-            return Err(io::Error::other(USAGE));
-        }
-        return Ok(Launch::Probe { address, name });
-    }
-    Ok(Launch::Live {
-        address,
-        name,
-        keymap,
-        pack,
-        recordings_dir,
-        local_server,
-        windowed,
-    })
 }
 
 fn run_probe(origin: Instant, address: &str, name: String) -> io::Result<()> {
@@ -278,7 +97,7 @@ struct WindowHost {
     surface: Option<SurfaceState<'static>>,
     modifiers: ModifiersState,
     cursor: [u32; 2],
-    pack_dir: Option<String>,
+    pack_dir: PathBuf,
     initial_demo_hero: Option<HeroId>,
     pack_loader: Option<NativePackLoader>,
     pending_pack_open: Option<PackOpenReceiver>,
@@ -722,10 +541,8 @@ impl ApplicationHandler for WindowHost {
         // Select the Pack v13 texture tier strictly from the attached GPU adapter's
         // advertised compression features (`Bc` -> `Astc` -> `Etc2`), opening the manifest
         // off-thread so `WindowHost` stays free of synchronous filesystem I/O (G44).
-        if self.pack_loader.is_none()
-            && self.pending_pack_open.is_none()
-            && let Some(dir) = self.pack_dir.clone()
-        {
+        if self.pack_loader.is_none() && self.pending_pack_open.is_none() {
+            let dir = self.pack_dir.clone();
             let features = state.device().features();
             let compression = gemdota2_assets::Compression {
                 bc: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
@@ -958,8 +775,53 @@ impl ApplicationHandler for WindowHost {
     }
 }
 
+/// What a window shows first, before it is there.
+fn open_presenter(
+    options: WindowOptions,
+    start: EngineInstant,
+) -> io::Result<(Presenter, Option<Net>, Option<HeroId>)> {
+    let mut target = options.server.map(|address| (address, "Player".to_owned()));
+    let mut net = None;
+    let mut demo_hero = None;
+    let session = match options.opening {
+        Opening::Menu => Match::network(),
+        Opening::Demo { hero } => {
+            demo_hero = Some(match hero {
+                Some(name) => resolve_hero_name(&name)
+                    .ok_or_else(|| io::Error::other(format!("unknown hero: {name}")))?,
+                None => HeroId(0),
+            });
+            Match::network()
+        }
+        Opening::Recording { path, perspective } => read_recording_sync(&path, start, perspective)?,
+        Opening::Match { address, name } => {
+            net = Some(Net::connect_with(&address, Redial::OFF)?);
+            let mut session = Match::network();
+            let connect = Input::Connect {
+                name: name.clone(),
+                role: Role::Player,
+            };
+            session
+                .input(start, connect)
+                .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
+            target = Some((address, name));
+            session
+        }
+    };
+    let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+    if let Some((address, name)) = target {
+        presenter.set_connect_target(address, name);
+    }
+    if let Some(template) = options.keymap {
+        presenter
+            .select_keymap(&template)
+            .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
+    }
+    Ok((presenter, net, demo_hero))
+}
+
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
-fn main() -> io::Result<()> {
+fn run() -> io::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()
@@ -967,150 +829,17 @@ fn main() -> io::Result<()> {
         .with_target(true)
         .init();
     let origin = Instant::now();
-    let launch = parse_args()?;
+    let options = match Launch::from_arguments(std::env::args().skip(1), preflight_pack_dir)? {
+        Launch::Probe { address, name } => return run_probe(origin, &address, name),
+        Launch::Window(options) => options,
+    };
     let mut clock = Clock::new(stamp(origin));
     let start = engine_now(origin, &mut clock);
-    let (presenter, net, pack_dir, initial_demo_hero, recordings_dir, local_server, windowed) =
-        match launch {
-            Launch::Probe { address, name } => return run_probe(origin, &address, name),
-            Launch::Live {
-                address,
-                name,
-                keymap,
-                pack,
-                recordings_dir,
-                local_server,
-                windowed,
-            } => {
-                let net = Net::connect_with(&address, Redial::OFF)?;
-                let mut session = Match::network();
-                session
-                    .input(
-                        start,
-                        Input::Connect {
-                            name,
-                            role: Role::Player,
-                        },
-                    )
-                    .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
-                let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-                if let Some(template) = keymap {
-                    presenter
-                        .select_keymap(&template)
-                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-                }
-                (
-                    presenter,
-                    Some(net),
-                    pack,
-                    None,
-                    recordings_dir,
-                    local_server,
-                    windowed,
-                )
-            }
-            Launch::Recording {
-                path,
-                perspective,
-                keymap,
-                pack,
-                recordings_dir,
-                server,
-                local_server,
-                windowed,
-            } => {
-                let session = read_recording_sync(&path, start, perspective)?;
-                let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-                if let Some(addr) = server {
-                    presenter.set_connect_target(addr, "Player".to_owned());
-                }
-                if let Some(template) = keymap {
-                    presenter
-                        .select_keymap(&template)
-                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-                }
-                (
-                    presenter,
-                    None,
-                    pack,
-                    None,
-                    recordings_dir,
-                    local_server,
-                    windowed,
-                )
-            }
-            Launch::Demo {
-                hero,
-                keymap,
-                pack,
-                recordings_dir,
-                server,
-                local_server,
-                windowed,
-            } => {
-                let hero_id = match hero.as_deref() {
-                    Some(name) => resolve_hero_name(name)
-                        .ok_or_else(|| io::Error::other(format!("unknown hero: {name}")))?,
-                    None => HeroId(0),
-                };
-                let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
-                if let Some(addr) = server {
-                    presenter.set_connect_target(addr, "Player".to_owned());
-                }
-                if pack.is_none() {
-                    presenter
-                        .launch_demo(start, hero_id)
-                        .map_err(|e| io::Error::other(format!("launch demo failed: {e}")))?;
-                }
-                if let Some(template) = keymap {
-                    presenter
-                        .select_keymap(&template)
-                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-                }
-                (
-                    presenter,
-                    None,
-                    pack,
-                    Some(hero_id),
-                    recordings_dir,
-                    local_server,
-                    windowed,
-                )
-            }
-            Launch::Menu {
-                keymap,
-                pack,
-                recordings_dir,
-                server,
-                local_server,
-                windowed,
-            } => {
-                let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
-                if let Some(addr) = server {
-                    presenter.set_connect_target(addr, "Player".to_owned());
-                }
-                if let Some(template) = keymap {
-                    presenter
-                        .select_keymap(&template)
-                        .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
-                }
-                (
-                    presenter,
-                    None,
-                    pack,
-                    None,
-                    recordings_dir,
-                    local_server,
-                    windowed,
-                )
-            }
-        };
-    // Fail fast with a loud non-zero exit if `--pack` points to a missing/corrupt store
-    // before opening a window; GPU-tier selection and manifest decode remain off-thread in
-    // `WindowHost::resumed` (`spawn_pack_open`, G44).
-    if let Some(dir) = &pack_dir {
-        preflight_pack_dir(std::path::Path::new(dir))?;
-    }
+    let pack_dir = options.pack.clone();
+    let recordings_dir = options.recordings_dir.clone();
+    let local_server = options.local_server.clone();
+    let windowed = options.windowed;
+    let (presenter, net, initial_demo_hero) = open_presenter(options, start)?;
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
     let mut host = WindowHost {
         origin,
@@ -1148,6 +877,18 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other(msg));
     }
     Ok(())
+}
+
+/// 2 tells that the command line was refused, 1 that something failed later.
+fn main() -> ExitCode {
+    let Err(err) = run() else {
+        return ExitCode::SUCCESS;
+    };
+    eprintln!("gemdota2_native: {err}");
+    ExitCode::from(match err.kind() {
+        io::ErrorKind::InvalidInput => 2,
+        _ => 1,
+    })
 }
 
 const _: () = assert!(

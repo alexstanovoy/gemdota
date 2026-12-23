@@ -239,6 +239,110 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
     }
 }
 
+/// Start the host as a player does, where there is no display: a window could not open unnoticed.
+fn start_host(arguments: &[&str]) -> (Option<i32>, String) {
+    let output = Process::new(env!("CARGO_BIN_EXE_gemdota2_native"))
+        .args(arguments)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .expect("start gemdota2_native");
+    let stderr = String::from_utf8(output.stderr).expect("messages are UTF-8");
+    (output.status.code(), stderr)
+}
+
+const HOW_TO_COOK: &str = "Cook one from an installed Dota 2:
+    gemdota2_cooker --dota-dir DOTA_DIR --map dota --heroes all --out PACK_DIR
+and start with `gemdota2_native --pack PACK_DIR`. Only --probe runs without one.
+";
+
+/// Every way to open a window.
+const OPENINGS: [&[&str]; 5] = [
+    &[],
+    &["127.0.0.1:1", "Player"],
+    &["--demo"],
+    &["--demo", "--hero", "axe"],
+    &["--replay", "match.drp"],
+];
+
+#[test]
+fn native_host_refuses_to_open_a_window_without_a_pack() {
+    for opening in OPENINGS {
+        let expected = format!(
+            "gemdota2_native: --pack DIR is missing: the game cannot draw anything without its assets.\n{HOW_TO_COOK}"
+        );
+        assert_eq!(start_host(opening), (Some(2), expected), "{opening:?}");
+    }
+}
+
+#[test]
+fn native_host_refuses_a_pack_that_cannot_be_opened_and_tells_what_is_wrong() {
+    let scratch = Scratch::new("refused_packs");
+    let missing = scratch.join("missing");
+    let empty = scratch.join("empty");
+    let corrupt = scratch.join("corrupt");
+    let no_manifest = scratch.join("no_manifest");
+    for dir in [&empty, &corrupt, &no_manifest] {
+        std::fs::create_dir_all(dir).expect("create a pack directory");
+    }
+    std::fs::write(corrupt.join("current.json"), "{not-valid-json").expect("write a bad index");
+    let index = gemdota2_assets::CurrentIndex {
+        abi: gemdota2_assets::CLIENT_ABI,
+        roots: [(gemdota2_assets::Tier::Bc, [7; 32])].into(),
+    };
+    std::fs::write(no_manifest.join("current.json"), index.to_json()).expect("write an index");
+    let manifest = no_manifest
+        .join("roots")
+        .join(format!("{}.gd2m", "07".repeat(32)));
+    for (dir, problem) in [
+        (
+            &missing,
+            "there is no such directory, so it has no current.json".to_owned(),
+        ),
+        (
+            &empty,
+            format!(
+                "cannot read pack index {}: No such file or directory (os error 2)",
+                empty.join("current.json").display()
+            ),
+        ),
+        (
+            &corrupt,
+            format!(
+                "invalid pack index {}: invalid current.json syntax",
+                corrupt.join("current.json").display()
+            ),
+        ),
+        (
+            &no_manifest,
+            format!("its manifest {} is missing", manifest.display()),
+        ),
+    ] {
+        let pack = dir.display().to_string();
+        let expected =
+            format!("gemdota2_native: --pack {pack} cannot be used: {problem}.\n{HOW_TO_COOK}");
+        for opening in OPENINGS {
+            let arguments = [&["--pack", pack.as_str()], opening].concat();
+            assert_eq!(
+                start_host(&arguments),
+                (Some(2), expected.clone()),
+                "{opening:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_host_probes_a_server_without_a_pack() {
+    // Nobody listens there, so it gets as far as the connection.
+    let (code, stderr) = start_host(&["--probe", "127.0.0.1:1", "Player"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(!stderr.contains("--pack"), "{stderr}");
+    let (code, stderr) = start_host(&["--probe", "127.0.0.1:1", "Player", "--pack", "."]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.starts_with("gemdota2_native: usage: "), "{stderr}");
+}
+
 #[test]
 fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
     use gemdota2_assets::{

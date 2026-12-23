@@ -273,24 +273,42 @@ pub fn spawn_recording_load(
     rx
 }
 
-/// Synchronously verify that `dir` exists and has an ABI-compatible Pack v13 `current.json`
-/// before entering the native event loop so invalid `--pack` arguments fail loudly with a
-/// non-zero exit code. Full manifest/tier open still runs off-thread once the GPU
-/// adapter's compression features are known (`spawn_pack_open`, G44).
+/// Check that `dir` holds a pack of this client and the manifest of every tier that its index names.
+/// It is asked before the window opens. The manifest itself is read on a thread of its own once the
+/// texture formats of the GPU are known (`spawn_pack_open`).
 pub fn preflight_pack_dir(dir: &Path) -> io::Result<()> {
-    let index_path = dir.join("current.json");
+    if !dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "there is no such directory, so it has no current.json",
+        ));
+    }
+    let cache = Cache::new(dir);
+    let index_path = cache.current_path();
     let text = fs::read_to_string(&index_path).map_err(|err| {
-        io::Error::new(
-            err.kind(),
-            format!("cannot read pack index {}: {err}", index_path.display()),
-        )
+        let message = format!("cannot read pack index {}: {err}", index_path.display());
+        io::Error::new(err.kind(), message)
     })?;
-    gemdota2_assets::CurrentIndex::from_json(&text).map_err(|err| {
-        io::Error::other(format!(
-            "invalid pack index {}: {err}",
-            index_path.display()
-        ))
+    let index = gemdota2_assets::CurrentIndex::from_json(&text).map_err(|err| {
+        let path = index_path.display();
+        io::Error::other(format!("invalid pack index {path}: {err}"))
     })?;
+    if index.roots.is_empty() {
+        let path = index_path.display();
+        return Err(io::Error::other(format!(
+            "pack index {path} names no manifest"
+        )));
+    }
+    for &root in index.roots.values() {
+        let manifest = cache.manifest_path(root);
+        if !manifest.is_file() {
+            let path = manifest.display();
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("its manifest {path} is missing"),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -299,9 +317,10 @@ pub fn preflight_pack_dir(dir: &Path) -> io::Result<()> {
 /// filesystem I/O (G44).
 #[must_use]
 pub fn spawn_pack_open(
-    dir: String,
+    dir: impl Into<PathBuf>,
     compression: Compression,
 ) -> mpsc::Receiver<Result<(NativePackLoader, Arc<Pack>), String>> {
+    let dir: PathBuf = dir.into();
     let (tx, rx) = mpsc::channel();
     let spawn = thread::Builder::new()
         .name("gemdota-pack-open".to_owned())
@@ -311,12 +330,12 @@ pub fn spawn_pack_open(
             })) {
                 Ok(res) => res,
                 Err(_) => {
-                    tracing::warn!(dir, "pack open thread panicked");
-                    Err(format!("internal error opening pack {dir}"))
+                    tracing::warn!(dir = %dir.display(), "pack open thread panicked");
+                    Err(format!("internal error opening pack {}", dir.display()))
                 }
             };
             if tx.send(outcome).is_err() {
-                tracing::debug!(dir, "pack open receiver dropped before completion");
+                tracing::debug!(dir = %dir.display(), "pack open receiver dropped before completion");
             }
         });
     if let Err(err) = spawn {
