@@ -9,13 +9,18 @@ use dotaoss_proto::{
     TickMode,
 };
 use gemdota2_assets::{Cache, Pack, Request};
+use gemdota2_client::overlay_pages::OverlayPageSource;
 use gemdota2_engine::api::{Action, Clock, Gesture, Input, Instant, Phase};
 use gemdota2_feed::Match;
 use gemdota2_present::{HostEvent, Modifiers, Presenter};
 use gemdota2_render::Batching;
 use gemdota2_testkit::{Expected, Manual, capture::save_png, expect};
 use gemdota2_ui::{Pointer, Ui, draw::Source};
-use std::{collections::VecDeque, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::Path,
+    sync::Arc,
+};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(super) const FRAME_NANOS: u64 = 16_666_667;
@@ -146,6 +151,34 @@ impl Screen {
         self.present();
     }
 
+    /// Lets go of the files of all pictures of the screens, as a host does that is short of memory.
+    pub fn let_go_of_pictures(&mut self) {
+        let client = self.presenter.client();
+        let buckets: BTreeSet<_> = client
+            .overlay_page_entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                OverlayPageSource::Pack(link) => {
+                    self.pack.entry_bucket(self.pack.lookup(link.id())?)
+                }
+                _ => None,
+            })
+            .collect();
+        let now = at(self.now);
+        let client = self.presenter.client_mut();
+        let evicted = client.evict_buckets(now, buckets.into_iter().collect());
+        expect(
+            evicted.is_empty(),
+            Expected::contract("there are pictures to let go of", false),
+        );
+    }
+
+    /// Whether the screen waits for files.
+    pub fn is_waiting(&mut self) -> bool {
+        let (blocking, _) = self.presenter.desired_shard_requests_prioritized();
+        !blocking.is_empty()
+    }
+
     /// Starts the demo of a hero and waits for it.
     pub fn play_demo(&mut self, hero: HeroId) {
         let launched = self.presenter.launch_demo(at(self.now), hero);
@@ -270,14 +303,18 @@ impl Screen {
 
     /// Orders something in a match and waits until it is done.
     pub fn act(&mut self, action: Action) {
+        self.order(action);
+        for _ in 0..12 {
+            self.settle();
+        }
+    }
+
+    pub fn order(&mut self, action: Action) {
         let now = at(self.now);
         let match_now = self.presenter.match_snapshot(now);
         let seen = match_now.frame.as_ref().expect("a match is on").presented();
         let ordered = self.presenter.input(now, Input::Play(seen, action));
         ordered.expect("an order");
-        for _ in 0..12 {
-            self.settle();
-        }
     }
 
     /// Turns the wheel by so many steps, away from the hand when they are positive.

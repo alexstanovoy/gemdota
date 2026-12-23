@@ -197,7 +197,9 @@ fn decode_color(color: vec4f, ycocg: bool) -> vec4f {
     let chroma = (color.rg - 128.0 / 255.0) / scale;
     let rgb = saturate(color.aaa + vec3f(chroma.x - chroma.y, chroma.y, -chroma.x - chroma.y));
     let linear = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    return vec4f(linear, 1.0);
+    // Packed colours are always in the middle of their range at least. Where all is zero there is no
+    // picture yet, and what stands in for it must not show.
+    return vec4f(linear, select(1.0, 0.0, all(color == vec4f(0.0))));
 }
 
 // Dota 2 build 7029 rational filmic tonemapper (`r_dota_tonemap = 1`).

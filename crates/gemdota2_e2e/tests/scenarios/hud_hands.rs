@@ -172,3 +172,44 @@ fn the_headings_of_items_have_the_colours_of_the_game() {
         Expected::contract("headings as filmed in the game", Vec::<String>::new()),
     );
 }
+
+/// An item comes into the hands of a hero while its picture is not loaded, with nothing wrong with the
+/// GPU: the host was short of memory and has let go of it. The slot is as dark as it was until the
+/// picture is there, and shows it then as if it had never been late.
+#[test]
+fn an_item_whose_picture_is_late_leaves_its_slot_empty_until_it_comes() {
+    /// More than a file takes to load.
+    const FRAMES: usize = 40;
+    let _gpu = super::gpu_permit();
+    let [in_time, late] = [false, true].map(|is_late| {
+        let mut screen = demo_of_axe();
+        let [x, y, width, height] = place(&screen, &["inventory_slot_0"]).expect("a slot");
+        // Without the key and the edges of the slot, which change with an item in it.
+        let inside = [x + 24, y + 16, width - 32, height - 24].map(|edge| edge as usize);
+        let empty = screen.colours(inside);
+        if is_late {
+            screen.let_go_of_pictures();
+        }
+        let item = ItemId::from_key("item_radiance").expect("a known item");
+        screen.order(Action::Setup(Cheat::Item { item }));
+        let mut seen = vec![empty];
+        let mut is_late = false;
+        for _ in 0..FRAMES {
+            screen.stream();
+            is_late |= screen.is_waiting();
+            let shown = screen.colours(inside);
+            if seen.last() != Some(&shown) {
+                seen.push(shown);
+            }
+        }
+        (is_late, seen)
+    });
+    expect(
+        [in_time.0, late.0],
+        Expected::contract("only the one waits for a picture", [false, true]),
+    );
+    expect(
+        late.1 == in_time.1,
+        Expected::contract("the slot is empty, and then has the item in it", true),
+    );
+}
