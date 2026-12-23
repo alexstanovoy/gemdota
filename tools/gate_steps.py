@@ -23,7 +23,7 @@ MEASURED = "measured"
 LANES = ("scenarios", "tests", "lint", "wasm", "release")
 WASM = "wasm32-unknown-unknown"
 CAPTURE = ("--features", "snapshot,deterministic-render")
-END_TO_END, AUDIO, WEB = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web"
+END_TO_END, AUDIO, WEB, COOKER = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web", "gemdota2_cooker"
 IN_A_BROWSER = "::chromium::"  # the module that every test which starts a browser is in, all of them among the scenarios
 # What some steps take from the machine that others do not. tools/gate_machine.py tells one from another.
 BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
@@ -51,8 +51,9 @@ class Step:
     builds_for: tuple[str, ...] = ()
     needs_install: bool = False
     takes: tuple[str, ...] = ()  # of BROWSER, BINDGEN, PICTURES: with another one it has to pass again
-    # What the resource governor sets aside for a first run, in memory and on the GPU. Later runs go by what earlier ones took.
-    memory: str = "8G"
+    # What the resource governor sets aside for a first run, in memory and on the GPU. For what takes the most it is what three in
+    # four runs were measured to stay under, by which the governor itself goes later: a step may take more while there is any.
+    memory: str = "4G"
     gpu_memory: str = "0"
     # Whether it fails for taking too long. Then it waits for the processors that the machine keeps for one benchmark at a time,
     # however long another one holds them.
@@ -133,10 +134,12 @@ def crate_steps(scope: "Scope") -> list[Step]:
     documented = tuple(name for name, crate in crates.items() if crate.has_doc_tests)
     return [
         *per_crate("scenarios", "scenarios", (END_TO_END,) if END_TO_END in scope else (), scenarios, environment=NO_BROWSER | FREED_IS_GIVEN_BACK,
-                   needs_install=True, takes=(PICTURES,), memory="18G", gpu_memory="10G"),
-        *per_crate("tests", "tests", tested, tests, environment=NO_BROWSER, needs_install=True, gpu_memory="2G"),
+                   needs_install=True, takes=(PICTURES,), memory="16G", gpu_memory="9G"),
+        # The tests of the cooker hold whole packs. Those of no other crate take more than 3 GiB.
+        *per_crate("tests", "tests", tested, tests, environment=NO_BROWSER, needs_install=True, memory="12G" if COOKER in scope else "4G",
+                   gpu_memory="1G"),
         *per_crate("doc-tests", "tests", documented, doc_tests),
-        *per_crate("clippy", "lint", tuple(crates), clippy),
+        *per_crate("clippy", "lint", tuple(crates), clippy, memory="2G"),
     ]
 
 
@@ -152,7 +155,7 @@ def browser_steps(scope: "Scope") -> list[Step]:
         # After the other scenarios, not beside them: that would take twice the memory.
         Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
         *per_crate("browser-tests", "scenarios", (END_TO_END,), scenarios, environment=FREED_IS_GIVEN_BACK, needs_install=True,
-                   takes=(BROWSER, BINDGEN, PICTURES), memory="18G", gpu_memory="10G"),
+                   takes=(BROWSER, BINDGEN, PICTURES), memory="20G", gpu_memory="14G"),
     ]
 
 
@@ -163,7 +166,7 @@ def audio_probe_steps() -> list[Step]:
     return [
         probe("probe-media", "-p", AUDIO, "--example", "probe_media"),
         probe("probe-page", "-p", WEB, "--target", WASM, *CAPTURE, "--example", "browser_probe"),
-        Step("audio-probe", "release", ("python3", "-B", "crates/gemdota2_web/audio/probe/check.py"), takes=(BROWSER, BINDGEN)),
+        Step("audio-probe", "release", ("python3", "-B", "crates/gemdota2_web/audio/probe/check.py"), takes=(BROWSER, BINDGEN), memory="2G"),
     ]
 
 
@@ -184,17 +187,19 @@ def full_steps(scope: "Scope", target: Path) -> list[Step]:
     return [
         Step("product-native", "release", ("tools/product", "native")),
         Step("product-web", "release", ("tools/product", "web"), builds_for=("product-page", *transitions)),
-        Step("product-page", "release", ("wasm-bindgen", "--target", "web", "--out-dir", str(target / "web-pkg"), str(module)), builds_for=transitions),
+        Step("product-page", "release", ("wasm-bindgen", "--target", "web", "--out-dir", str(target / "web-pkg"), str(module)), builds_for=transitions,
+             memory="1G"),
         Step("transitions", MEASURED, ("python3", "-B", "tools/bench_transitions.py", "--runs", "3", "--assert-budgets"), needs_install=True,
-             takes=(BROWSER, BINDGEN), gpu_memory="8G", judges_time=True),
-        Step("sound-cost", MEASURED, cost, needs_install=True, judges_time=True),
+             takes=(BROWSER, BINDGEN), memory="5G", gpu_memory="3G", judges_time=True),
+        # It prints what the sound costs and fails only for what it plays, so it does not wait for the processors of the benchmarks.
+        Step("sound-cost", MEASURED, cost, needs_install=True, memory="1G"),
     ]
 
 
 def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool = False) -> list[Step]:
     chosen = static_steps(root) + crate_steps(scope)
     if wasm or tier == "full":
-        chosen.append(Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM)))
+        chosen.append(Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM), memory="2G"))
     if tier != "standard":
         chosen += extended_steps(scope, dota_directory)
     if tier == "full":

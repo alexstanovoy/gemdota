@@ -258,6 +258,12 @@ class ThisRepository(unittest.TestCase):
             if within and not source.is_relative_to(scenarios):
                 self.assertNotRegex(text, r"#\[(?:\w+::)?test\]", f"{source.relative_to(ROOT)}: move it to {gate_steps.END_TO_END}")
 
+    def test_the_tests_ask_for_the_memory_of_the_cooker_only_with_the_cooker(self):
+        for name, memory in (("gemdota2_ui", "4G"), ("gemdota2_cooker", "12G")):
+            with self.subTest(name=name):
+                scope = gate_scope.Scope(tuple(crate for crate in self.crates if crate.name == name), self.crates, "")
+                self.assertEqual({step.memory for step in gate_steps.crate_steps(scope) if step.name == "tests"}, {memory})
+
 
 if __name__ == "__main__":
     unittest.main()

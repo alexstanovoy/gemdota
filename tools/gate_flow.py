@@ -357,11 +357,14 @@ class Runner:
         if self.was_idle(step):
             return f" ({step.idle})"
         output = self.log(step).read_text(errors="replace")
+        # The seconds of a step count its wait for the governor, which may be most of them: say what it waited for.
+        waits = re.findall(r"^heavy: queued \(#\d+\): (.+)", output, re.MULTILINE)
+        waited = f", after a wait in the queue ({waits[-1]})" if waits else ""
         if step.summary and (said := re.search(step.summary, output)):
-            return f" ({said[1]})"
+            return f" ({said[1]}){waited}"
         results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", output, re.MULTILINE)
         passed, failed, ignored = (sum(int(row[column]) for row in results) for column in range(3))
-        return f" ({passed} passed, {failed} failed, {ignored} ignored)" if results else ""
+        return (f" ({passed} passed, {failed} failed, {ignored} ignored)" if results else "") + waited
 
     def time_step(self, step: Step, seconds: float, problem: str | None) -> None:
         with self.lock, open(self.logs / "steps.tsv", "a") as file:

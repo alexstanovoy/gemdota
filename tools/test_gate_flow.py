@@ -513,8 +513,8 @@ class GateFlow(GateRepository):
 
     # --- the governor and the audit of the builds
 
-    def governor(self, audit: str = STAND_IN) -> Path:
-        runs = 'sys.stdout.flush()\ncommand = arguments[arguments.index("--") + 1:]\nos.execvp(command[0], command)\n'
+    def governor(self, audit: str = STAND_IN, before: str = "") -> Path:
+        runs = before + 'sys.stdout.flush()\ncommand = arguments[arguments.index("--") + 1:]\nos.execvp(command[0], command)\n'
         self.write("../governor/heavy.py", f"{STAND_IN}\n{runs}", executable=True)
         self.write("../governor/build_audit.py", audit)
         return self.root / "governor/heavy.py"
@@ -525,10 +525,18 @@ class GateFlow(GateRepository):
         asked = {call.split(" -- ", 1)[1]: call.split(" -- ")[0] for call in calls if call.startswith("heavy.py")}
         static = [name for name in STANDARD | EXTENDED if name.startswith(("test-", "gates", "no-", "check-", "deny", "fmt", "provenance"))]
         self.assertEqual(len(asked), len(STANDARD | EXTENDED | FULL) - len(static))
-        self.assertEqual(asked[STANDARD["scenarios"]], "heavy.py --mem 18G --vram 10G")
-        self.assertEqual(asked[FULL["sound-cost"]], "heavy.py --bench --mem 8G --vram 0")
+        self.assertEqual(asked[STANDARD["scenarios"]], "heavy.py --mem 16G --vram 9G")
+        self.assertEqual([call for call, how in asked.items() if "--bench" in how], [f"python3 -B tools/{FULL['transitions']}"], "nothing else judges time")
+        self.assertEqual(asked[FULL["sound-cost"]], "heavy.py --mem 1G --vram 0")
         self.assertEqual([call for call in calls if not call.startswith(("heavy.py", "build_audit.py"))], self.calls(STANDARD, EXTENDED, FULL))
         self.assertEqual(self.passes("full", HEAVY=heavy), [], "what passed needs no room on the machine")
+
+    def test_a_step_that_waited_in_the_queue_says_for_what(self):
+        waits = 'print("heavy: queued (#1): bench: another benchmark is running")\n'
+        self.governor(before=waits)
+        self.passes("full", HEAVY=str(self.root / "governor/heavy.py"))
+        self.assertRegex(self.told, r"ok      transitions \S+ s, after a wait in the queue \(bench: another benchmark is running\)")
+        self.assertRegex(self.told, r"ok      sound-cost \S+ s \(3 passed, 0 failed, 1 ignored\), after a wait in the queue \(")
 
     def test_the_governor_is_found_where_its_home_is_named_and_beside_the_repository(self):
         self.governor()
@@ -537,7 +545,7 @@ class GateFlow(GateRepository):
                 if not environment:
                     (self.root / "governor").rename(self.root / "heavy")
                 calls = self.passes("full", "--again", FLOW_GOVERNED="1", **environment)
-                self.assertIn(f"heavy.py --bench --mem 8G --vram 8G -- python3 -B tools/{FULL['transitions']}", calls)
+                self.assertIn(f"heavy.py --bench --mem 5G --vram 3G -- python3 -B tools/{FULL['transitions']}", calls)
                 self.assertTrue([call for call in calls if call.startswith("build_audit.py check")])
 
     def test_a_governor_that_is_not_where_it_is_said_to_be_is_refused(self):
@@ -550,12 +558,12 @@ class GateFlow(GateRepository):
 
     def test_nothing_is_measured_without_processors_of_its_own_unsaid(self):
         heavy = str(self.governor())
-        told = self.refused(2, "transitions, sound-cost cannot be measured inside heavy.py: run tools/gate full directly", "full", HEAVY=heavy,
+        told = self.refused(2, "transitions cannot be measured inside heavy.py: run tools/gate full directly", "full", HEAVY=heavy,
                             HEAVY_ACTIVE="1")
         self.assertEqual((self.trace.read_text(), told.count("\n")), ("", 1))
         self.assertEqual(len(self.due_of("full", HEAVY=heavy, HEAVY_ACTIVE="1")), len(STANDARD | EXTENDED | FULL))
         self.passes("full")
-        self.assertIn("no resource governor (HEAVY, HEAVY_HOME, ../heavy): transitions, sound-cost will be measured beside whatever else", self.told)
+        self.assertIn("no resource governor (HEAVY, HEAVY_HOME, ../heavy): transitions will be measured beside whatever else", self.told)
         self.passes("full", HEAVY=heavy, HEAVY_ACTIVE="1")  # they have passed
 
     def test_the_builds_are_audited_where_the_governor_is_there(self):
