@@ -158,6 +158,7 @@ impl EffectStage {
             points,
             binding: EffectBinding::Aim,
             last_sync_micros: Some(game_micros),
+            rests: false,
             pending_actions: Vec::new(),
         });
     }

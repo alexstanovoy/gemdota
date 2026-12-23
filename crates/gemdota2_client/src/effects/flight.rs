@@ -19,7 +19,7 @@ const VELOCITY: CpIndex = control_point(1);
 /// to the point it homes on by itself.
 const SPEED: CpIndex = control_point(2);
 /// The missile itself.
-const BODY: CpIndex = control_point(3);
+pub(super) const BODY: CpIndex = control_point(3);
 /// The hand that let it go, wherever that has moved since.
 pub(super) const HAND: CpIndex = control_point(9);
 

@@ -32,7 +32,7 @@ use std::{
 };
 
 /// How far into an effect one that comes into view starts at most: what is older looks the same.
-const MOST_MISSED_MICROS: i64 = 2_000_000;
+pub(super) const MOST_MISSED_MICROS: i64 = 2_000_000;
 /// How long a missile may take to show after the act that lets it go.
 const LAUNCH_MICROS: i64 = 150_000;
 /// How long something goes on that nothing tells the end of.
@@ -247,6 +247,7 @@ impl EffectStage {
                 ended: false,
             })),
             last_sync_micros: None,
+            rests: false,
             pending_actions: Vec::new(),
         });
     }
@@ -588,6 +589,20 @@ impl LiveEffect {
 }
 
 impl Tie {
+    /// Its points that are places, as others are numbers.
+    pub(super) fn places(&self) -> impl Iterator<Item = CpIndex> {
+        let cue = &self.entry.cue;
+        let own = cue.points.iter().chain(&cue.caught);
+        let places =
+            own.filter(|point| matches!(point.source, Source::Place(_) | Source::Ahead(_)));
+        let places = places.filter_map(|point| CpIndex::new(point.index.into()));
+        core::iter::once(CpIndex::ORIGIN).chain(places)
+    }
+
+    pub(super) fn flies(&self) -> bool {
+        self.entry.cue.until == Until::Flight
+    }
+
     /// Whether the missile its caster let go is still there. One that has caught a unit has it
     /// for target.
     fn follow_missile(&mut self, figures: Figures<'_>) -> bool {

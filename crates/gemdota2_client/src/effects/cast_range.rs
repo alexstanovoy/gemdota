@@ -124,6 +124,7 @@ impl EffectStage {
             points,
             binding: EffectBinding::CastRange(marks),
             last_sync_micros: Some(game_micros),
+            rests: false,
             pending_actions: Vec::new(),
         });
     }

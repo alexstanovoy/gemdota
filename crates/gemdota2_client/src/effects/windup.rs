@@ -84,6 +84,7 @@ impl EffectStage {
                 points,
                 binding: EffectBinding::Windup(windup),
                 last_sync_micros: None,
+                rests: false,
                 pending_actions: Vec::new(),
             });
         }

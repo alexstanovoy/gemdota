@@ -129,6 +129,7 @@ impl EffectStage {
                 ending_sent: false,
             },
             last_sync_micros: Some(seen.micros),
+            rests: false,
             pending_actions: Vec::new(),
         });
     }

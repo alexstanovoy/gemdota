@@ -45,6 +45,7 @@ mod book;
 mod cast_range;
 mod flight;
 mod missile;
+mod rest;
 mod windup;
 
 use acts::{Aims, Causes, Tie};
@@ -60,6 +61,9 @@ use windup::{Surroundings, Windup};
 const MAX_ACTIVE_ACT_EFFECTS: usize = 48;
 /// What ten heroes and their creeps wear in a fight.
 const MAX_ACTIVE_LASTING_EFFECTS: usize = 128;
+/// What everything on a map may wear, most of it out of view: a glyph is on every building and creep
+/// of a side.
+const MAX_FOLLOWED_LASTING_EFFECTS: usize = 1024;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
 const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
@@ -162,6 +166,8 @@ pub struct LiveEffect {
     pub points: ControlPoints,
     binding: EffectBinding,
     last_sync_micros: Option<i64>,
+    /// It is far from the view, and nothing of it is worked out until the view comes near.
+    rests: bool,
     pending_actions: Vec<FxAction>,
 }
 
@@ -490,9 +496,9 @@ impl EffectStage {
         self.active.len()
     }
 
-    /// Borrow all currently active GPU-evaluated effects for `LiveParticleEngine` dispatch.
+    /// The effects to evaluate and draw: all but those that rest out of view.
     pub fn live_effects(&self) -> impl Iterator<Item = &LiveEffect> {
-        self.active.iter()
+        self.active.iter().filter(|effect| !effect.rests)
     }
 
     /// Drain queued lifecycle actions (`EndCap`, `Release`, etc.) for effects whose start time
@@ -606,15 +612,17 @@ impl EffectStage {
         }
         let (cap, same_category): (usize, fn(&LiveEffect) -> bool) = match effect.binding {
             EffectBinding::Act(_) if effect.is_lasting() => {
-                (MAX_ACTIVE_LASTING_EFFECTS, LiveEffect::is_lasting)
+                (MAX_FOLLOWED_LASTING_EFFECTS, LiveEffect::is_lasting)
             }
             EffectBinding::Act(_) => (MAX_ACTIVE_ACT_EFFECTS, |item| {
-                item.is_act() && !item.is_lasting()
+                item.is_act() && !item.is_lasting() && !item.rests
             }),
-            EffectBinding::Projectile { .. } => {
-                (MAX_ACTIVE_PROJECTILE_EFFECTS, LiveEffect::is_projectile)
-            }
-            EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, LiveEffect::is_windup),
+            EffectBinding::Projectile { .. } => (MAX_ACTIVE_PROJECTILE_EFFECTS, |item| {
+                item.is_projectile() && !item.rests
+            }),
+            EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, |item| {
+                item.is_windup() && !item.rests
+            }),
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
             | EffectBinding::CastRange(_)
@@ -623,14 +631,23 @@ impl EffectStage {
             EffectBinding::Ambient { .. } => (MAX_ACTIVE_AMBIENT, LiveEffect::is_ambient),
             EffectBinding::Burst => (MAX_ACTIVE_BURSTS, LiveEffect::is_burst),
         };
-        let count = self.active.iter().filter(|e| same_category(e)).count();
-        if count >= cap
-            && let Some(idx) = self.active.iter().position(same_category)
-            && self.active.remove(idx).is_some()
-        {
-            self.evicted_effects = self.evicted_effects.saturating_add(1);
-        }
+        self.keep_newest(cap - 1, same_category);
         self.active.push_back(effect);
+    }
+
+    /// Drops the oldest effects of a kind that are over so many.
+    fn keep_newest(&mut self, most: usize, is_one: fn(&LiveEffect) -> bool) {
+        let count = self.active.iter().filter(|item| is_one(item)).count();
+        let mut over = count.saturating_sub(most);
+        if over == 0 {
+            return;
+        }
+        self.evicted_effects = self.evicted_effects.saturating_add(over as u64);
+        self.active.retain(|item| {
+            let goes = over > 0 && is_one(item);
+            over -= usize::from(goes);
+            !goes
+        });
     }
 
     pub fn observe_tick(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {
@@ -804,6 +821,7 @@ impl EffectStage {
                                 ending_sent: false,
                             },
                             last_sync_micros: Some(game_micros),
+                            rests: false,
                             pending_actions: Vec::new(),
                         });
                     }
@@ -875,6 +893,7 @@ impl EffectStage {
                             points,
                             binding: EffectBinding::SelectionFlash { unit_id: uid },
                             last_sync_micros: Some(game_micros),
+                            rests: false,
                             pending_actions: Vec::new(),
                         });
                     }
@@ -967,7 +986,14 @@ impl EffectStage {
             }
             true
         });
-        let live_effects_digest = hash_live_effects(&self.active, game_micros);
+        if frame.is_some() {
+            self.active
+                .retain_mut(|item| item.follow_view(view, game_micros));
+            self.keep_newest(MAX_ACTIVE_LASTING_EFFECTS, |item| {
+                item.is_lasting() && !item.rests
+            });
+        }
+        let live_effects_digest = hash_live_effects(self.live_effects(), game_micros);
         ParticleFrame {
             rows: Vec::new(),
             draws: Vec::new(),
@@ -1056,6 +1082,7 @@ impl EffectStage {
             binding,
             // It may be ahead of what is on the screen, and must not pass for shown.
             last_sync_micros: None,
+            rests: false,
             pending_actions: Vec::new(),
         });
     }
@@ -1174,9 +1201,11 @@ fn hash_f32(h: &mut blake3::Hasher, v: f32) {
 
 /// History-independent digest over started effects (omits session-counter `EffectId`). What the
 /// map sets going is left out: when it started depends on where the camera has been.
-fn hash_live_effects(active: &VecDeque<LiveEffect>, game_micros: i64) -> ResidencyKey {
+fn hash_live_effects<'a>(
+    active: impl Iterator<Item = &'a LiveEffect>,
+    game_micros: i64,
+) -> ResidencyKey {
     let mut visible: Vec<&LiveEffect> = active
-        .iter()
         .filter(|item| item.start.at.micros() <= game_micros && !item.is_ambient())
         .collect();
     if visible.is_empty() {

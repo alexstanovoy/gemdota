@@ -717,6 +717,47 @@ fn what_a_map_sets_going_runs_only_near_the_camera() {
     );
 }
 
+/// Most of a match goes on out of view, and to work that out too took almost half of the time of a
+/// frame.
+#[test]
+fn what_goes_on_far_from_the_view_rests_until_somebody_looks() {
+    let native = native_harness();
+    let pack = attack_pack_dir(native);
+    let _gpu = super::gpu_permit();
+    let mut places = PLACES.iter();
+    let (_, away) = places.find(|(id, _)| *id == "grass_dire").expect("away");
+    let shown = |viewer: &Viewer, stage| {
+        let running = running(viewer, &roots_of(stage)).into_iter();
+        running.map(|(root, ..)| root).collect::<BTreeSet<_>>()
+    };
+    let stages = ["pudge_rot", "riki_smoke_screen"].map(SpellStage::named);
+    let seen = stages.map(|stage| {
+        let recording = stage.recording();
+        let moment = stage.moments.last().expect("a moment");
+        let spec = stage.spec(moment, pack);
+        let mut viewer = Viewer::of(native, &spec, *away);
+        let mut play = |place, looked_at| {
+            viewer.seek(recording.ordered - 2);
+            viewer.look_at(place);
+            viewer.play_to(spec.tick - 1, false);
+            let before = shown(&viewer, stage);
+            viewer.look_at(looked_at);
+            viewer.play_to(spec.tick, false);
+            (before, shown(&viewer, stage))
+        };
+        let (unseen, found) = play(*away, STAGE);
+        let (_, watched) = play(STAGE, STAGE);
+        (unseen, !found.is_empty(), found == watched)
+    });
+    expect(
+        seen,
+        Expected::contract(
+            "nothing of a spell runs while the camera is elsewhere, and all of it once it is back",
+            [(BTreeSet::new(), true, true), (BTreeSet::new(), true, true)],
+        ),
+    );
+}
+
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use super::*;
