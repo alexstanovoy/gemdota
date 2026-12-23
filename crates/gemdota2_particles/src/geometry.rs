@@ -384,6 +384,11 @@ fn shell(pos: Vec3, center: Vec3, min: f32, max: f32) -> Vec3 {
 /// Missing geometry is distinct from a trace which reached its end.
 pub trait Terrain: std::fmt::Debug + Send + Sync {
     fn trace(&self, start: Vec3, end: Vec3) -> Trace;
+
+    /// The same for a trace that water stops as well.
+    fn trace_to_water(&self, start: Vec3, end: Vec3) -> Trace {
+        self.trace(start, end)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -409,6 +414,7 @@ pub struct Ground {
     pub tolerance: f32,
     pub lerp_cp: Option<CpIndex>,
     pub preserve_offset: Option<CpIndex>,
+    pub stops_at_water: bool,
 }
 
 /// Per ground operator and birth. Preserve only the disclosed trace, never
@@ -500,7 +506,11 @@ impl Ground {
                 sample.trace
             }
         } else {
-            let trace = terrain.trace(start, end);
+            let trace = if self.stops_at_water {
+                terrain.trace_to_water(start, end)
+            } else {
+                terrain.trace(start, end)
+            };
             if !matches!(trace, Trace::Unavailable) {
                 *cache = Some(GroundSample {
                     anchors,

@@ -3175,16 +3175,17 @@ impl<'a> ParticleStep<'a> {
             Projection::Kill => pool.dead[index] = true,
             Projection::Keep => {}
             Projection::Place(position, normal) => {
-                let share = if let Some(cp) = ground.lerp_cp
-                    && !first
-                    && ground.tolerance > 0.
-                    && !at.points.is_cut(cp)
-                {
-                    (at.points.displacement(cp).length() / ground.tolerance).min(1.)
-                } else if ground.lerp > 0. {
-                    (pool.step_time[index] / ground.lerp).clamp(0., 1.)
-                } else {
-                    1.
+                let carried = ground
+                    .lerp_cp
+                    .filter(|cp| !first && ground.tolerance > 0. && !at.points.is_cut(*cp))
+                    .map(|cp| (at.points.displacement(cp).length() / ground.tolerance).min(1.));
+                let glided =
+                    (ground.lerp > 0.).then(|| (pool.step_time[index] / ground.lerp).clamp(0., 1.));
+                // Travel only hurries the glide: what stands still comes to the ground as well.
+                let share = match (carried, glided) {
+                    (Some(carried), Some(glided)) => carried.max(glided),
+                    (Some(share), None) | (None, Some(share)) => share,
+                    (None, None) => 1.,
                 };
                 let delta = (position - pool.pos[index]) * share;
                 pool.pos[index] += delta;

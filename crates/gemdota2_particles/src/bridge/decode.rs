@@ -146,6 +146,14 @@ impl Decoded {
             {
                 decoded.initializers.insert(ordinal, init);
             }
+            if includes_water(item)
+                && let Some(Initializer::Ground(mut ground)) =
+                    attributes::initializer(&stage.class, false)
+            {
+                ground.stops_at_water = true;
+                let init = Initializer::Ground(ground);
+                decoded.initializers.insert(ordinal, init);
+            }
         }
         for (ordinal, (stage, item)) in decoded
             .system
@@ -180,6 +188,13 @@ impl Decoded {
                     decoded.operators.insert(ordinal, op);
                 }
             }
+            if includes_water(item)
+                && let Some(Operator::Ground(mut ground)) =
+                    attributes::operator(&stage.class, false)
+            {
+                ground.stops_at_water = true;
+                decoded.operators.insert(ordinal, Operator::Ground(ground));
+            }
         }
         for (ordinal, (stage, item)) in decoded
             .system
@@ -207,6 +222,12 @@ impl Decoded {
         }
         Ok(decoded)
     }
+}
+
+/// Whether what it puts on the ground lies on the water where there is some. It does not unless
+/// told to.
+fn includes_water(item: &Value) -> bool {
+    item.get("m_bIncludeWater").and_then(Value::as_bool) == Some(true)
 }
 
 fn extras(item: &Value) -> RendererExtras {

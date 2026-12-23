@@ -504,6 +504,7 @@ pub(super) fn initializer(
                 tolerance: 0.,
                 lerp_cp: None,
                 preserve_offset: p.preserve_offset.map(cp),
+                stops_at_water: false,
             })))
         }
         S::CreateSequentialPath(value) => Some(Initializer::CreateSequentialPath {
@@ -1071,6 +1072,7 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             tolerance: p.tolerance,
             lerp_cp: p.lerp_control_point.map(cp),
             preserve_offset: p.preserve_offset.map(cp),
+            stops_at_water: false,
         })),
         S::LockToSavedSequentialPath { pairs, path } => Operator::LockPath {
             pairs: *pairs,

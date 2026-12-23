@@ -1558,3 +1558,71 @@ fn an_impact_flash_is_measured_where_the_missile_lands() {
     assert_eq!((inputs.radius, inputs.share), (4., [0., 0.1]));
     assert_eq!((inputs.alpha, inputs.size), ([0., 1.], [1., 1.]));
 }
+
+/// The light of the ring is born sixty units above a unit, which need not move for it to come down:
+/// 0.1 s after the click the game has it on the water the unit wades through, over its shadow.
+#[test]
+fn a_selection_ring_comes_down_to_the_water_around_a_unit_that_stands_still() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    const WATER: f32 = 16.0;
+    #[derive(Debug)]
+    struct River;
+    fn plane(height: f32, start: Vec3, end: Vec3) -> Trace {
+        if start.z < height || end.z > height {
+            return Trace::Miss;
+        }
+        Trace::Hit {
+            position: Vec3::new(start.x, start.y, height),
+            normal: Vec3::Z,
+        }
+    }
+    impl Terrain for River {
+        fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+            plane(0.0, start, end)
+        }
+        fn trace_to_water(&self, start: Vec3, end: Vec3) -> Trace {
+            plane(WATER, start, end)
+        }
+    }
+    let mut points = ControlPoints::default();
+    points.set_terrain(Arc::new(River));
+    let place = [0.0; 3];
+    for (index, at) in [
+        (0, place),
+        (1, [255.0; 3]),
+        (2, [70.0, 255.0, 1.0]),
+        (4, place),
+        (5, place),
+    ] {
+        let index = CpIndex::new(index).unwrap();
+        points.set_transform(index, Vec3::from_array(at), Quat::IDENTITY);
+    }
+    let path = "particles/ui_mouseactions/selected_ring.vpcf";
+    let effect = bridge::compile(path, install()).unwrap();
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(1).unwrap(),
+        variation: 0,
+        held: true,
+    };
+    let mut sim = CpuParticleSim::new(effect.definition, start, &points);
+    let mut heights = |millis: i64| -> Vec<f32> {
+        let now = GameTime::from_micros(millis * 1000);
+        sim.advance(now, &points).unwrap();
+        let layers = sim.root().children().iter();
+        let layers = layers.map(|layer| layer.particles().pos().iter().map(|at| at.z));
+        layers.filter_map(|layer| layer.reduce(f32::max)).collect()
+    };
+    let [shadow, light] = heights(1)[..] else {
+        panic!("a selection ring is light over a shadow");
+    };
+    assert!(shadow < 3.0, "{shadow}");
+    assert!(light > 50.0, "{light}");
+    for millis in (17..=160).step_by(16) {
+        heights(millis);
+    }
+    let landed = heights(170);
+    for (height, above) in landed.iter().zip([2.0, 8.0]) {
+        assert!((height - WATER - above).abs() < 2.0, "{landed:?}");
+    }
+}

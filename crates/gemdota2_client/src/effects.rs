@@ -219,48 +219,51 @@ impl TerrainGridTrace {
         }
     }
 
-    fn height(&self, x: f32, y: f32) -> f32 {
+    fn ground(&self, x: f32, y: f32) -> f32 {
         self.0.height_at(Self::fixed_xy(x, y)).raw as f32 / 65536.0
     }
 
-    fn normal(&self, x: f32, y: f32) -> FxVec3 {
+    fn surface(&self, x: f32, y: f32) -> f32 {
+        self.0.surface_at(Self::fixed_xy(x, y)).raw as f32 / 65536.0
+    }
+
+    fn normal(height: impl Fn(f32, f32) -> f32, x: f32, y: f32) -> FxVec3 {
         const STEP: f32 = 16.0;
         const INV_2STEP: f32 = 1.0 / (2.0 * STEP);
-        let dz_dx = (self.height(x + STEP, y) - self.height(x - STEP, y)) * INV_2STEP;
-        let dz_dy = (self.height(x, y + STEP) - self.height(x, y - STEP)) * INV_2STEP;
+        let dz_dx = (height(x + STEP, y) - height(x - STEP, y)) * INV_2STEP;
+        let dz_dy = (height(x, y + STEP) - height(x, y - STEP)) * INV_2STEP;
         let nx = -dz_dx;
         let ny = -dz_dy;
         let inv_len = 1.0 / libm::sqrtf(nx * nx + ny * ny + 1.0);
         FxVec3::new(nx * inv_len, ny * inv_len, inv_len)
     }
-}
 
-impl FxTerrain for TerrainGridTrace {
-    fn trace(&self, start: FxVec3, end: FxVec3) -> FxTrace {
+    /// Where the way from `start` to `end` first meets a surface this high.
+    fn meet(height: impl Fn(f32, f32) -> f32, start: FxVec3, end: FxVec3) -> FxTrace {
         if !start.is_finite() || !end.is_finite() {
             return FxTrace::Miss;
         }
         let delta = end - start;
         let horiz_sq = delta.x * delta.x + delta.y * delta.y;
         if horiz_sq < 1e-6 {
-            let z_ground = self.height(start.x, start.y);
+            let z_ground = height(start.x, start.y);
             let z_lo = start.z.min(end.z) - 1e-2;
             let z_hi = start.z.max(end.z) + 1e-2;
             if z_ground >= z_lo && z_ground <= z_hi {
                 return FxTrace::Hit {
                     position: FxVec3::new(start.x, start.y, z_ground),
-                    normal: self.normal(start.x, start.y),
+                    normal: Self::normal(&height, start.x, start.y),
                 };
             }
             return FxTrace::Miss;
         }
         let steps = (libm::ceilf(libm::sqrtf(horiz_sq) / 32.0) as usize).clamp(1, 64);
         let mut prev_t = 0.0_f32;
-        let mut prev_diff = start.z - self.height(start.x, start.y);
+        let mut prev_diff = start.z - height(start.x, start.y);
         for step in 1..=steps {
             let t = step as f32 / steps as f32;
             let p = start + delta * t;
-            let diff = p.z - self.height(p.x, p.y);
+            let diff = p.z - height(p.x, p.y);
             let crossed =
                 (prev_diff >= -1e-2 && diff <= 1e-2) || (prev_diff <= 1e-2 && diff >= -1e-2);
             if crossed {
@@ -270,7 +273,7 @@ impl FxTerrain for TerrainGridTrace {
                 for _ in 0..6 {
                     let mid = 0.5 * (lo + hi);
                     let mp = start + delta * mid;
-                    let mid_diff = mp.z - self.height(mp.x, mp.y);
+                    let mid_diff = mp.z - height(mp.x, mp.y);
                     if (lo_diff >= 0.0 && mid_diff <= 0.0) || (lo_diff <= 0.0 && mid_diff >= 0.0) {
                         hi = mid;
                     } else {
@@ -280,16 +283,26 @@ impl FxTerrain for TerrainGridTrace {
                 }
                 let hit_t = 0.5 * (lo + hi);
                 let hp = start + delta * hit_t;
-                let z = self.height(hp.x, hp.y);
+                let z = height(hp.x, hp.y);
                 return FxTrace::Hit {
                     position: FxVec3::new(hp.x, hp.y, z),
-                    normal: self.normal(hp.x, hp.y),
+                    normal: Self::normal(&height, hp.x, hp.y),
                 };
             }
             prev_t = t;
             prev_diff = diff;
         }
         FxTrace::Miss
+    }
+}
+
+impl FxTerrain for TerrainGridTrace {
+    fn trace(&self, start: FxVec3, end: FxVec3) -> FxTrace {
+        Self::meet(|x, y| self.ground(x, y), start, end)
+    }
+
+    fn trace_to_water(&self, start: FxVec3, end: FxVec3) -> FxTrace {
+        Self::meet(|x, y| self.surface(x, y), start, end)
     }
 }
 
@@ -662,8 +675,8 @@ impl EffectStage {
         if self.terrain_handle.is_none() {
             self.set_terrain(terrain);
         }
-        // While the match stands still no mark would fade in, so what is marked then is shown as
-        // if it had been all along.
+        // While the match stands still no mark would fade in or come down to the ground, so what
+        // is marked then is shown as if it had been all along.
         let is_frozen = self.last_sync == Some(game_micros);
         let head_start = if is_frozen { MARK_SETTLES_MICROS } else { 0 };
         let marked_at = GameTime::from_micros(game_micros - head_start);
@@ -780,7 +793,7 @@ impl EffectStage {
                     let raw_id = (1_u64 << 61) | self.next_selection_id;
                     if let Some(id) = FxEffectId::new(raw_id) {
                         let start = FxStart {
-                            at: GameTime::from_micros(game_micros),
+                            at: marked_at,
                             id,
                             variation: (u64::from(uid.generation()) << 32) | u64::from(uid.index()),
                             held: true,
@@ -830,7 +843,7 @@ impl EffectStage {
                     let raw_id = (1_u64 << 61) | self.next_selection_id;
                     if let Some(id) = FxEffectId::new(raw_id) {
                         let start = FxStart {
-                            at: GameTime::from_micros(game_micros),
+                            at: marked_at,
                             id,
                             variation: (1_u64 << 63)
                                 | (u64::from(uid.generation()) << 32)
@@ -1763,5 +1776,35 @@ mod tests {
             }
             other => panic!("expected sloped ground hit, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn water_stops_only_what_is_to_lie_on_it() {
+        const DRY: i32 = i32::MIN;
+        let [bed, shore, level] = [0, 64, 16].map(|height: i32| height << 16);
+        let field = gemdota2_assets::HeightField {
+            min_xy: [0, 0],
+            cell_q16: 32 << 16,
+            size: [3, 2],
+            heights: [[bed, bed, shore]; 2].concat(),
+            water: [[level, level, DRY]; 2].concat(),
+        };
+        let river = TerrainGridTrace(TerrainGrid::from_heightfield(&field).unwrap());
+        let height = |x: f32, is_marked: bool| {
+            let [above, below] = [400.0, -400.0].map(|z| FxVec3::new(x, 16.0, z));
+            let hit = if is_marked {
+                river.trace_to_water(above, below)
+            } else {
+                river.trace(above, below)
+            };
+            match hit {
+                FxTrace::Hit { position, .. } => position.z.round() as i32,
+                other => panic!("nothing under {x}: {other:?}"),
+            }
+        };
+        // In the river, where the shore is still under water, where it is not, and on land.
+        let places = [16.0, 36.0, 48.0, 64.0];
+        assert_eq!(places.map(|x| height(x, false)), [0, 8, 32, 64]);
+        assert_eq!(places.map(|x| height(x, true)), [16, 16, 32, 64]);
     }
 }

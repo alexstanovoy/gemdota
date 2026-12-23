@@ -110,6 +110,8 @@ pub enum TerrainGrid {
         /// The same with every hole as high as the ground nearest to it, for all that has to
         /// stand somewhere.
         ground: Vec<i32>,
+        /// Over the square that starts at each sample, and empty where the map has none.
+        water: Vec<i32>,
     },
 }
 
@@ -127,12 +129,18 @@ impl TerrainGrid {
 
     /// Construct a height grid from a cooked Pack v8 `HeightField`.
     pub fn from_heightfield(hf: &gemdota2_assets::HeightField) -> Result<Self, PickError> {
-        Self::from_heights(
+        let mut grid = Self::from_heights(
             Vec2::from_ints(hf.min_xy[0], hf.min_xy[1]),
             Fixed { raw: hf.cell_q16 },
             hf.size,
             hf.heights.clone(),
-        )
+        )?;
+        if let Self::Grid { heights, water, .. } = &mut grid
+            && hf.water.len() == heights.len()
+        {
+            water.clone_from(&hf.water);
+        }
+        Ok(grid)
     }
 
     /// Construct a height grid from row-major Q16.16 Z heights (`size[0] * size[1]`).
@@ -153,6 +161,7 @@ impl TerrainGrid {
             size,
             ground: without_holes(&heights, size[0] as usize),
             heights,
+            water: Vec::new(),
         })
     }
 
@@ -160,6 +169,32 @@ impl TerrainGrid {
     #[must_use]
     pub fn height_at(&self, pos: Vec2) -> Fixed {
         self.sample_height(pos, false).unwrap_or(Fixed::ZERO)
+    }
+
+    /// The height of what is seen from above: the ground, or the water where it is higher.
+    #[must_use]
+    pub fn surface_at(&self, pos: Vec2) -> Fixed {
+        let ground = self.height_at(pos);
+        let Self::Grid {
+            min_xy,
+            cell_q16,
+            size,
+            water,
+            ..
+        } = self
+        else {
+            return ground;
+        };
+        let square = |raw: i32, axis: usize| {
+            let square = (i64::from(raw) - min_xy[axis]).div_euclid(*cell_q16);
+            usize::try_from(square)
+                .ok()
+                .filter(|square| *square < size[axis] as usize)
+        };
+        let level = square(pos.x.raw, 0)
+            .zip(square(pos.y.raw, 1))
+            .and_then(|(x, y)| water.get(y * size[0] as usize + x));
+        level.map_or(ground, |&raw| ground.max(Fixed { raw }))
     }
 
     /// Sample height, or none where any bilinear corner is a hole and holes are rejected.
@@ -172,6 +207,7 @@ impl TerrainGrid {
                 size,
                 heights,
                 ground,
+                ..
             } => {
                 let heights = if reject_holes { heights } else { ground };
                 let [w, h] = *size;
