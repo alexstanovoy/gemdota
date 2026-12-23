@@ -1,18 +1,14 @@
 use dotaoss_proto::{AbilityId, ItemId, RuneKind, UnitTemplateId};
 use gemdota2_assets::{
-    AssetState, Assets, BootDescriptor, BucketRole, Cache, EncodedBundle, Epoch, Link,
-    MatchDescriptor, Pack, SoundBank, SourceSound, Tier, texture::Class,
+    AssetState, Assets, BootDescriptor, BucketRole, Cache, Epoch, Link, MatchDescriptor, Pack,
+    SoundBank, SourceSound, Tier, texture::Class,
 };
 use gemdota2_audio::{CONCEPTS, Cast, ClipId, Trigger, VoiceBank};
 use gemdota2_cooker::{
-    CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits,
-    cook_cache_key_hex, cook_pack, model,
+    CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits, model,
+    pack_cache::{Limits, PackCache, default_root},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_icons() {
@@ -172,85 +168,25 @@ fn all_128_heroes_and_core_units_pass_catalog_models_wearables_portraits_and_ico
     );
 }
 
-fn open_or_cook_audit_pack(
-    opts: &CookOptions,
-) -> (
-    BootDescriptor,
-    MatchDescriptor,
-    Pack,
-    Option<Cache>,
-    Option<Vec<EncodedBundle>>,
-) {
-    if let Some(cache_root) = std::env::var_os("GEMDOTA_PACK_CACHE").filter(|v| !v.is_empty())
-        && let Ok(key_hex) = cook_cache_key_hex(opts)
-    {
-        let entry_dir = PathBuf::from(&cache_root).join(".audit").join(&key_hex);
-        let ready = entry_dir.join(".ready");
-        if ready.is_file() {
-            let cache = Cache::new(&entry_dir);
-            if let Ok(pack) = cache.open_current() {
-                let mut assets = Assets::new(&pack, Epoch::new(1));
-                let mut ok = true;
-                for key_opt in [
-                    pack.boot_descriptor_key()
-                        .map(|k| pack.request(k, assets.epoch())),
-                    pack.match_descriptor_key()
-                        .map(|k| pack.request(k, assets.epoch())),
-                ] {
-                    if let Some(Some(req)) = key_opt {
-                        if let Ok(comp) = cache.load(&pack, req) {
-                            if assets.publish(comp).is_err() {
-                                ok = false;
-                            }
-                        } else {
-                            ok = false;
-                        }
-                    }
-                }
-                if ok
-                    && let (Some(bd), Some(md)) = (
-                        assets.boot_descriptor(&pack),
-                        assets.match_descriptor(&pack),
-                    )
-                {
-                    return (bd.clone(), md.clone(), pack, Some(cache), None);
-                }
-            }
-        }
-        let report = cook_pack(opts).expect("cook_pack for all 128 heroes");
-        let tmp_dir = PathBuf::from(&cache_root)
-            .join(".audit")
-            .join(format!(".tmp-{key_hex}-{}", std::process::id()));
-        drop(fs::remove_dir_all(&tmp_dir));
-        if fs::create_dir_all(&tmp_dir).is_ok() {
-            let tmp_cache = Cache::new(&tmp_dir);
-            if tmp_cache.store_encoded(&report.cooked.store).is_ok()
-                && fs::write(tmp_dir.join(".ready"), format!("{key_hex}\n")).is_ok()
-            {
-                drop(fs::rename(&tmp_dir, &entry_dir));
-            }
-            drop(fs::remove_dir_all(&tmp_dir));
-        }
-        let pack =
-            Pack::open(&report.cooked.store.manifest, report.cooked.identity).expect("open pack");
-        return (
-            report.boot_descriptor,
-            report.match_descriptor,
-            pack,
-            None,
-            Some(report.cooked.store.bundles),
-        );
+fn audit_pack(opts: &CookOptions) -> (BootDescriptor, MatchDescriptor, Pack, Cache) {
+    let packs = PackCache::new(default_root().join(".audit"), Limits::full());
+    let cache = Cache::new(packs.pack(opts).expect("cook a pack of all 128 heroes"));
+    let pack = cache.open_current().expect("open the pack");
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let descriptors = [
+        pack.boot_descriptor_key()
+            .and_then(|key| pack.request(key, assets.epoch())),
+        pack.match_descriptor_key()
+            .and_then(|key| pack.request(key, assets.epoch())),
+    ];
+    for request in descriptors {
+        let request = request.expect("the pack has both descriptors");
+        let loaded = cache.load(&pack, request).expect("load a descriptor");
+        assets.publish(loaded).expect("publish a descriptor");
     }
-    let report = cook_pack(opts).expect("cook_pack for all 128 heroes");
-    let pack =
-        Pack::open(&report.cooked.store.manifest, report.cooked.identity).expect("open pack");
-    (
-        report.boot_descriptor,
-        report.match_descriptor,
-        pack,
-        None,
-        Some(report.cooked.store.bundles),
-    )
+    let boot = assets.boot_descriptor(&pack).expect("boot descriptor");
+    let of_match = assets.match_descriptor(&pack).expect("match descriptor");
+    (boot.clone(), of_match.clone(), pack, cache)
 }
 
 fn within_one_edit(a: &str, b: &str) -> bool {
@@ -290,7 +226,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     opts.include_particles = true;
     opts.include_audio = true;
 
-    let (boot_desc, match_desc, pack, cache, mem_bundles) = open_or_cook_audit_pack(&opts);
+    let (boot_desc, match_desc, pack, cache) = audit_pack(&opts);
     assert_eq!(
         boot_desc.hero_art.len(),
         128,
@@ -442,13 +378,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         let key = pack.key(link).expect("bank key");
         let req = pack.request(key, assets.epoch()).expect("bank req");
         if assets.is_request_pending(req) {
-            let completion = match (&cache, &mem_bundles) {
-                (Some(c), _) => c.load(&pack, req).expect("load cached SoundBank bundle"),
-                (_, Some(bundles)) => pack
-                    .decode(req, &bundles[req.ordinal()].bytes)
-                    .expect("decode SoundBank bundle"),
-                _ => unreachable!(),
-            };
+            let completion = cache.load(&pack, req).expect("load SoundBank bundle");
             assets
                 .publish(completion)
                 .expect("publish SoundBank bundle");

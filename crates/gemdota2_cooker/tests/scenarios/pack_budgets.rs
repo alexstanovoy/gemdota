@@ -1,7 +1,11 @@
 //! Gate `G45` (`pack_budgets`): synthetic partition invariant test + real Dota 7.42a
 //! 128-hero + `dota` + `demo` Pack v13 bucket byte budget enforcement. Sounds are fetched when
 //! first needed, so they are accounted for and have no ceiling.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use gemdota2_assets::{
     BootDescriptor, BucketId, BucketRole, Cache, Codec, Epoch, Identity, Link, MatchDescriptor,
@@ -14,7 +18,9 @@ use gemdota2_cooker::{
     CookOptions, HeroSelection, MapChoice, audit_partition,
     codec::encode_frame,
     cook_cache_key_hex, cook_pack,
+    pack_cache::{FULL_PACKS, Limits, PackCache, default_root, is_ready_pack},
     partition::{HeroPartitionInput, PartitionRoots, ScenePartitionInput, build_partition_layout},
+    store_pack,
 };
 
 const MIB: u64 = 1 << 20;
@@ -397,83 +403,34 @@ fn g45_real_install_pack_budgets() {
     opts.include_particles = true;
     opts.include_audio = true;
 
-    let (pack, audit) = if let Some(cache_root) =
-        std::env::var_os("GEMDOTA_PACK_CACHE").filter(|v| !v.is_empty())
-        && let Ok(key_hex) = cook_cache_key_hex(&opts)
-    {
-        let store_dir = std::path::PathBuf::from(&cache_root)
-            .join("v14-g45")
-            .join(&key_hex);
-        let ready = store_dir.join(".ready");
-        let audit_file = store_dir.join("g45_audit.json");
-        let cache = Cache::new(&store_dir);
-        let parse_json_u64 = |json: &str, key: &str| -> Option<u64> {
-            let needle = format!("\"{key}\":");
-            let rest = json.split_once(&needle)?.1.trim_start();
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits.parse().ok()
-        };
-        if ready.is_file()
-            && audit_file.is_file()
-            && let Ok(pack) = cache.open_current()
-            && let Ok(saved_json) = std::fs::read_to_string(&audit_file)
-            && let Some(saved_uncovered) = parse_json_u64(&saved_json, "uncovered_lookup_roots")
-        {
-            let synthetic_store = gemdota2_assets::EncodedStore {
-                identity: pack.identity(),
-                root_b3: pack.graph(),
-                manifest: Vec::new(),
-                bundles: Vec::new(),
-            };
-            let mut audit = audit_partition(&pack, &synthetic_store, None);
-            audit.uncovered_lookup_roots = saved_uncovered as usize;
-            (pack, audit)
-        } else {
-            let report = cook_pack(&opts).expect("cook full 128-hero Pack v14 store");
-            let tmp_dir = std::path::PathBuf::from(&cache_root)
-                .join("v14-g45")
-                .join(format!(".tmp-{key_hex}-{}", std::process::id()));
-            drop(std::fs::remove_dir_all(&tmp_dir));
-            if std::fs::create_dir_all(&tmp_dir).is_ok() {
-                let tmp_cache = Cache::new(&tmp_dir);
-                let audit_json = format!(
-                    "{{\"unreachable_buckets\":{},\"cross_hero_dep_edges\":{},\"cross_map_bleed_buckets\":{},\"hero_map_bleed_buckets\":{},\"menu_match_bleed_edges\":{},\"unclosed_plan_buckets\":{},\"uncovered_lookup_roots\":{},\"extra_duplicated_bytes\":{}}}\n",
-                    report.audit.unreachable_buckets,
-                    report.audit.cross_hero_dep_edges,
-                    report.audit.cross_map_bleed_buckets,
-                    report.audit.hero_map_bleed_buckets,
-                    report.audit.menu_match_bleed_edges,
-                    report.audit.unclosed_plan_buckets,
-                    report.audit.uncovered_lookup_roots,
-                    report.audit.extra_duplicated_bytes,
-                );
-                if tmp_cache.store_encoded(&report.cooked.store).is_ok()
-                    && std::fs::write(tmp_dir.join("g45_audit.json"), &audit_json).is_ok()
-                    && std::fs::write(tmp_dir.join(".ready"), format!("{key_hex}\n")).is_ok()
-                {
-                    drop(std::fs::remove_dir_all(&store_dir));
-                    drop(std::fs::rename(&tmp_dir, &store_dir));
-                }
-                drop(std::fs::remove_dir_all(&tmp_dir));
-            }
-            let pack = Pack::open_manifest(
-                &report.cooked.store.manifest,
-                Some(report.cooked.store.root_b3),
-                Some(report.cooked.identity),
-            )
-            .expect("open cooked pack");
-            (pack, report.audit)
-        }
-    } else {
-        let report = cook_pack(&opts).expect("cook full 128-hero Pack v13 store");
-        let pack = Pack::open_manifest(
-            &report.cooked.store.manifest,
-            Some(report.cooked.store.root_b3),
-            Some(report.cooked.identity),
-        )
-        .expect("open cooked pack");
-        (pack, report.audit)
+    // What is known only while a pack is cooked is kept beside it.
+    const UNCOVERED: &str = "uncovered_lookup_roots";
+    let read_uncovered = |directory: &Path| -> Option<usize> {
+        let text = fs::read_to_string(directory.join(UNCOVERED)).ok()?;
+        text.trim().parse().ok()
     };
+    let packs = PackCache::new(default_root().join(FULL_PACKS), Limits::full());
+    let key = cook_cache_key_hex(&opts).expect("key of the full pack");
+    let store = packs.entry(
+        &key,
+        |directory| is_ready_pack(directory) && read_uncovered(directory).is_some(),
+        |stage| {
+            let report = cook_pack(&opts)?;
+            store_pack(&Cache::new(stage), &report.cooked.store)?;
+            let uncovered = report.audit.uncovered_lookup_roots.to_string();
+            Ok(fs::write(stage.join(UNCOVERED), uncovered)?)
+        },
+    );
+    let store = store.expect("cook the full 128-hero pack");
+    let pack = Cache::new(&store).open_current().expect("open the pack");
+    let manifest_only = gemdota2_assets::EncodedStore {
+        identity: pack.identity(),
+        root_b3: pack.graph(),
+        manifest: Vec::new(),
+        bundles: Vec::new(),
+    };
+    let mut audit = audit_partition(&pack, &manifest_only, None);
+    audit.uncovered_lookup_roots = read_uncovered(&store).expect("validated above");
 
     let stored = |role: BucketRole| audit.role_stored_bytes.get(&role).copied().unwrap_or(0);
     let raw = |role: BucketRole| audit.role_raw_bytes.get(&role).copied().unwrap_or(0);

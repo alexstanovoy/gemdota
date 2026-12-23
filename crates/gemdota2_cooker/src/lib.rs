@@ -23,6 +23,7 @@ mod materials;
 mod math;
 mod mesh;
 mod models;
+pub mod pack_cache;
 mod panorama;
 mod parallel;
 mod particle;
@@ -77,6 +78,8 @@ pub enum Error {
     MissingPanorama { path: String, origin: String },
     #[error("replay stream: {0}")]
     Replay(String),
+    #[error("pack cache: {0}")]
+    PackCache(String),
     #[error("duplicate asset or completion")]
     Duplicate,
     #[error("unresolved dependency")]

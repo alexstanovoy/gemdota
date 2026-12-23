@@ -8,14 +8,17 @@
 //!   - `verify <STORE_DIR> [--root <B3_HEX>]`
 //!   - `abi`
 //!   - `gc --store DIR [--keep <B3_HEX>...]`
+//!   - `prune-cache [DIR] [--keep N] [--max-gib N] [--spare-minutes N] [--dry-run]`
 #[cfg(not(target_arch = "wasm32"))]
 mod cli {
     use gemdota2_assets::{Cache, Codec, Pack, Tier};
     use gemdota2_cooker::{
         CookOptions, Error, HeroSelection, MapChoice, Result, cook_abi_hex, cook_pack,
-        inspect_replay, options_from_replay, store_pack,
+        inspect_replay, options_from_replay,
+        pack_cache::{FULL_PACKS, Limits, PackCache, default_root},
+        store_pack,
     };
-    use std::{env, path::PathBuf, process::ExitCode};
+    use std::{env, path::PathBuf, process::ExitCode, time::Duration};
 
     enum Command {
         Cook(CookArgs),
@@ -33,6 +36,11 @@ mod cli {
         Gc {
             store: PathBuf,
             keep: Vec<[u8; 32]>,
+        },
+        PruneCache {
+            cache: PathBuf,
+            limits: Limits,
+            dry_run: bool,
         },
     }
 
@@ -56,7 +64,9 @@ mod cli {
          gemdota2_cooker inspect <STORE_DIR> [--root <B3_HEX>]\n  \
          gemdota2_cooker verify <STORE_DIR> [--root <B3_HEX>]\n  \
          gemdota2_cooker abi [--shape]\n  \
-         gemdota2_cooker gc --store DIR [--keep <B3_HEX>...]"
+         gemdota2_cooker gc --store DIR [--keep <B3_HEX>...]\n  \
+         gemdota2_cooker prune-cache [DIR] [--keep N] [--max-gib N] [--spare-minutes N] [--dry-run]\n    \
+         DIR holds one pack per directory; by default that of the full packs in $GEMDOTA_PACK_CACHE"
     }
 
     fn parse_hex32(raw: &str) -> std::result::Result<[u8; 32], String> {
@@ -88,6 +98,7 @@ mod cli {
             }
             "verify" => parse_store_root(args).map(|(store, root)| Command::Verify { store, root }),
             "gc" => parse_gc(args),
+            "prune-cache" => parse_prune_cache(args),
             "--help" | "-h" | "help" => Err(usage().to_owned()),
             other => Err(format!("unknown subcommand {other:?}\n{}", usage())),
         }
@@ -234,6 +245,37 @@ mod cli {
         Ok(Command::Gc { store, keep })
     }
 
+    fn parse_prune_cache(args: Vec<String>) -> std::result::Result<Command, String> {
+        let mut it = args.into_iter();
+        let mut cache = None;
+        let mut limits = Limits::full();
+        let mut dry_run = false;
+        while let Some(arg) = it.next() {
+            let mut number = || -> std::result::Result<u64, String> {
+                let value = it.next().and_then(|value| value.parse::<u32>().ok());
+                value
+                    .map(u64::from)
+                    .ok_or_else(|| format!("{arg} takes a number\n{}", usage()))
+            };
+            match arg.as_str() {
+                "--keep" => limits.packs = number()? as usize,
+                "--max-gib" => limits.bytes = number()? << 30,
+                "--spare-minutes" => limits.spared = Duration::from_secs(number()? * 60),
+                "--dry-run" => dry_run = true,
+                "--help" | "-h" => return Err(usage().to_owned()),
+                other if !other.starts_with('-') && cache.is_none() => {
+                    cache = Some(PathBuf::from(other));
+                }
+                other => return Err(format!("unexpected argument {other:?}\n{}", usage())),
+            }
+        }
+        Ok(Command::PruneCache {
+            cache: cache.unwrap_or_else(|| default_root().join(FULL_PACKS)),
+            limits,
+            dry_run,
+        })
+    }
+
     fn open_target_pack(cache: &Cache, root: Option<[u8; 32]>) -> Result<Pack> {
         match root {
             Some(r) => Ok(cache.open_root(r)?),
@@ -300,6 +342,29 @@ mod cli {
                 println!(
                     "gc removed {} roots and {} blobs",
                     removed.removed_roots, removed.removed_blobs
+                );
+                Ok(())
+            }
+            Command::PruneCache {
+                cache,
+                limits,
+                dry_run,
+            } => {
+                let packs = PackCache::new(&cache, limits);
+                let (did, gone) = if dry_run {
+                    ("would remove", packs.rehearse()?)
+                } else {
+                    ("removed", packs.evict()?)
+                };
+                for pack in &gone {
+                    println!("{did} {} ({} MiB)", pack.key, pack.bytes >> 20);
+                }
+                let bytes: u64 = gone.iter().map(|pack| pack.bytes).sum();
+                println!(
+                    "{did} {} packs from {}, {} MiB",
+                    gone.len(),
+                    cache.display(),
+                    bytes >> 20
                 );
                 Ok(())
             }

@@ -137,12 +137,4 @@ mod scenarios {
             panic!("failed to remove {}: {err}", path.display());
         }
     }
-
-    pub(crate) fn remove_dir_if_exists(path: &std::path::Path) {
-        if let Err(err) = std::fs::remove_dir_all(path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            panic!("failed to remove dir {}: {err}", path.display());
-        }
-    }
 }
