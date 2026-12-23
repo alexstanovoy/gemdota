@@ -1370,6 +1370,13 @@ impl Presenter {
         self.faces_refused
     }
 
+    /// The units that stand still now because their poses were refused.
+    #[must_use]
+    pub fn refused_poses(&self) -> &[RefusedPose] {
+        let scene = self.scene.as_ref();
+        scene.map_or(&[], |scene| scene.refused_poses.as_slice())
+    }
+
     /// The trees of the world as it is drawn now.
     #[must_use]
     pub fn shown_forest(&self) -> Option<&Forest> {

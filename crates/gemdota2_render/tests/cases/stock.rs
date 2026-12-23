@@ -318,18 +318,32 @@ impl Axes {
 
     fn animate(&self, renderer: &mut Renderer, activities: &[&str]) -> Result<(), Error> {
         let players: Vec<_> = activities.iter().map(|name| self.playing(name)).collect();
-        let actor = |slot| InstanceId {
+        Self::play(renderer, &players)
+    }
+
+    fn actor(slot: u32) -> InstanceId {
+        InstanceId {
             model: ModelId::new(1),
             slot,
             generation: 1,
-        };
-        let actors: Vec<_> = (0..).map(actor).zip(&players).collect();
+        }
+    }
+
+    fn play(
+        renderer: &mut Renderer,
+        players: &[gemdota2_anim::Animator<'static>],
+    ) -> Result<(), Error> {
+        let actors: Vec<_> = (0..).map(Self::actor).zip(players).collect();
         renderer.set_animation(Epoch::new(1), Self::TIME, &actors)
     }
 
     /// The palettes of all units on the GPU, with one axe for each of `activities`.
     fn pose(&self, renderer: &mut Renderer, activities: &[&str]) -> Vec<Bone> {
         self.animate(renderer, activities).unwrap();
+        self.palettes(renderer)
+    }
+
+    fn palettes(&self, renderer: &mut Renderer) -> Vec<Bone> {
         let output = gpu::output(&self.device, self.config);
         let target = output.create_view(&Default::default());
         let view = view(self.count, Sample::START);
@@ -338,6 +352,37 @@ impl Axes {
             .unwrap()
             .palettes
     }
+}
+
+#[cfg(feature = "deterministic-render")]
+#[test]
+fn a_unit_whose_pose_is_refused_stands_still_while_the_one_beside_it_moves() {
+    use gemdota2_anim as a;
+    let axes = Axes::new(2);
+    let bones = axes.graph.bind_pose().len();
+    // Those of the units come after those of all else.
+    let split = |palettes: Vec<Bone>| {
+        let (first, second) = palettes[palettes.len() - 2 * bones..].split_at(bones);
+        (first.to_vec(), second.to_vec())
+    };
+    let mut renderer = axes.renderer();
+    let (resting, _) = split(axes.palettes(&mut renderer));
+    let (_, attacking) = split(axes.pose(&mut renderer, &["ACT_DOTA_ATTACK"; 2]));
+
+    let mut of_later = axes.playing("ACT_DOTA_IDLE");
+    of_later.suspend(a::GameTime(1 << 48)).unwrap();
+    let players = [of_later, axes.playing("ACT_DOTA_ATTACK")];
+    Axes::play(&mut renderer, &players).unwrap();
+    let refused = gemdota2_render::RefusedPose {
+        instance: Axes::actor(0),
+        error: a::gpu::Error::Stale,
+    };
+    assert_eq!(renderer.refused_poses(), [refused]);
+    assert_eq!(split(axes.palettes(&mut renderer)), (resting, attacking));
+
+    axes.animate(&mut renderer, &["ACT_DOTA_ATTACK"; 2])
+        .unwrap();
+    assert_eq!(renderer.refused_poses(), []);
 }
 
 #[cfg(feature = "deterministic-render")]

@@ -442,6 +442,8 @@ impl LastPresent {
                 panel_slot: sp.panel_id,
                 panel_id: String::new(),
                 atlas_rect: sp.atlas_rect,
+                eye_q16: sp.view.eye,
+                activities: Vec::new(),
             })
             .collect();
 
@@ -688,6 +690,9 @@ pub struct UnitSnapshot {
     pub drawn: bool,
     /// The height it stands at, in Q16.16 world units.
     pub ground_q16: i32,
+    /// How large its body is drawn, in Q16.16 of its model. Zero for one without a body.
+    #[serde(default)]
+    pub scale_q16: i32,
     /// The sequence its body plays, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<String>,
@@ -709,6 +714,12 @@ pub struct WorldSnapshot {
     /// Ground point each active corpse fell on, in Q16.16 world units.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corpse_ground_q16: Vec<[i32; 3]>,
+    /// Trees of the map drawn as the stump they leave.
+    #[serde(default)]
+    pub felled_trees: usize,
+    /// Trees put up during the match, in whole world units.
+    #[serde(default)]
+    pub planted_trees: Vec<[i32; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -786,6 +797,12 @@ pub struct ScenePanelRegionSnapshot {
     #[serde(default)]
     pub panel_id: String,
     pub atlas_rect: [u32; 4],
+    /// Where its camera is, in Q16.16 units of the space of the model.
+    #[serde(default)]
+    pub eye_q16: [i32; 3],
+    /// The activities of the sequence that the body in it plays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activities: Vec<String>,
 }
 
 /// Overhead healthbar on screen.
@@ -871,6 +888,9 @@ pub struct GpuSnapshot {
     pub palette_count: usize,
     #[serde(default)]
     pub non_identity_bones: usize,
+    /// Units drawn without their animation, which was refused.
+    #[serde(default)]
+    pub refused_poses: usize,
     pub particle_count: usize,
     #[serde(default)]
     pub active_selection_effects: usize,
@@ -2085,6 +2105,7 @@ async fn execute_capture_from_prepared(
         .corpse_positions()
         .map(|at| [at.x.raw, at.y.raw, terrain.height_at(at).raw])
         .collect();
+    let around = surroundings(presenter);
     let world = match presenter.world_view(at) {
         Some(view) => snapshot_world(
             &view,
@@ -2094,12 +2115,18 @@ async fn execute_capture_from_prepared(
                 Some(Standing {
                     drawn: slot.is_some_and(|slot| drawn_visible_slots.contains(&slot)),
                     ground: sample.ground(terrain),
+                    scale: presenter
+                        .client()
+                        .cast()
+                        .drawn_scale(unit.id)
+                        .unwrap_or(0.0),
                     sequence: presenter.client().cast().sequence(unit.id),
                 })
             },
             auto_attack_projectile_sources,
             active_corpses,
             corpse_ground_q16,
+            around,
         ),
         None if !spec.scene.has_world() => WorldSnapshot {
             tick: 0,
@@ -2108,6 +2135,8 @@ async fn execute_capture_from_prepared(
             auto_attack_projectile_sources: Vec::new(),
             active_corpses,
             corpse_ground_q16,
+            felled_trees: 0,
+            planted_trees: Vec::new(),
         },
         None => {
             return Err(PresentError::Capture(
@@ -2147,6 +2176,11 @@ async fn execute_capture_from_prepared(
     }
     let mut blur_regions = last.blur_regions;
     let mut scene_panel_regions = last.scene_panel_regions;
+    for region in &mut scene_panel_regions {
+        let mut bodies = presenter.client().portrait_animators();
+        let body = bodies.find(|body| body.instance_key.slot == region.panel_slot);
+        region.activities = body.map_or_else(Vec::new, played_activities);
+    }
     let ui_layers: Vec<&gemdota2_ui::Ui> = presenter
         .base_ui()
         .into_iter()
@@ -2186,6 +2220,7 @@ async fn execute_capture_from_prepared(
     let mut gpu = snapshot_gpu(&snap, last.frame_stats);
     gpu.active_selection_effects = presenter.active_selection_effect_count();
     gpu.active_projectile_effects = presenter.active_projectile_effect_count();
+    gpu.refused_poses = presenter.refused_poses().len();
     let rgba8 = normalize_rgba8(snap.color, format);
     let rgba_blake3 = blake3::hash(&rgba8).to_hex().to_string();
 
@@ -2365,7 +2400,25 @@ fn hash_depth(depth: &[u32]) -> String {
 struct Standing<'a> {
     drawn: bool,
     ground: Fixed,
+    scale: f32,
     sequence: Option<&'a str>,
+}
+
+/// What a frame has of the world besides its units.
+#[derive(Default)]
+struct Surroundings {
+    felled_trees: usize,
+    planted_trees: Vec<[i32; 3]>,
+}
+
+fn surroundings(presenter: &Presenter) -> Surroundings {
+    let forest = presenter.shown_forest().cloned().unwrap_or_default();
+    let whole = |place: [i32; 3]| place.map(|axis| axis >> 16);
+    let planted = forest.planted.iter().map(|tree| whole(tree.origin_q16));
+    Surroundings {
+        felled_trees: forest.felled.len(),
+        planted_trees: planted.collect(),
+    }
 }
 
 fn snapshot_world<'a>(
@@ -2374,6 +2427,7 @@ fn snapshot_world<'a>(
     auto_attack_projectile_sources: Vec<String>,
     active_corpses: usize,
     corpse_ground_q16: Vec<[i32; 3]>,
+    around: Surroundings,
 ) -> WorldSnapshot {
     let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
     for p in &view.players {
@@ -2442,6 +2496,7 @@ fn snapshot_world<'a>(
             let Standing {
                 drawn,
                 ground,
+                scale,
                 sequence,
             } = standing(u).unwrap_or_default();
             UnitSnapshot {
@@ -2462,6 +2517,7 @@ fn snapshot_world<'a>(
                 buffs,
                 drawn,
                 ground_q16: ground.raw,
+                scale_q16: (scale * 65536.0).round() as i32,
                 sequence: sequence.map(str::to_owned),
             }
         })
@@ -2473,6 +2529,8 @@ fn snapshot_world<'a>(
         auto_attack_projectile_sources,
         active_corpses,
         corpse_ground_q16,
+        felled_trees: around.felled_trees,
+        planted_trees: around.planted_trees,
     }
 }
 
@@ -2825,6 +2883,18 @@ fn extract_css_url(value: &str) -> Option<&str> {
     Some(path.strip_prefix("s2r://").unwrap_or(path))
 }
 
+/// The activities the sequence of a portrait may be drawn for.
+fn played_activities(portrait: &gemdota2_client::PortraitAnim) -> Vec<String> {
+    let graph = portrait.animator.graph();
+    let plays = |id| {
+        let variants = graph.variants(id).unwrap_or_default();
+        let mut sequences = variants.iter().map(|variant| variant.sequence);
+        sequences.any(|sequence| sequence == portrait.sequence)
+    };
+    let played = graph.activities().filter(|&(_, id)| plays(id));
+    played.map(|(name, _)| name.to_owned()).collect()
+}
+
 fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot {
     let mut draw_count = 0usize;
     let mut shadow_draw_count = 0usize;
@@ -2859,6 +2929,7 @@ fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot
         visible_triangles,
         palette_count: snap.palettes.len(),
         non_identity_bones,
+        refused_poses: 0,
         particle_count: snap.particles.len(),
         active_selection_effects: 0,
         active_projectile_effects: 0,

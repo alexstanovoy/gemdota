@@ -65,6 +65,8 @@ mod scenarios {
     mod voices;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod world_actors;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod world_parity;
 
     pub(crate) fn load_keys(template: &str) -> gemdota2_engine::api::Keys {

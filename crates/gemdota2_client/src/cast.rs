@@ -1916,6 +1916,13 @@ impl Cast {
         Some(&rig.graph.sequence(playing)?.name)
     }
 
+    /// How many times the size of its model the body of a unit is drawn.
+    #[must_use]
+    pub fn drawn_scale(&self, unit: EntityId) -> Option<f32> {
+        let anim = self.anims.get(&unit)?;
+        Some(self.rigs.get(&anim.template)?.scale)
+    }
+
     /// The attachment a unit's last swing throws from.
     #[must_use]
     pub fn attack_attachment(&self, unit: EntityId) -> &'static str {

@@ -13,7 +13,7 @@ use gemdota2_testkit::{
             ATTACK_STAGES, AttackMoment, AttackStage, Fighter, Interruption, MEASURED_STAGES,
             staged_heroes,
         },
-        buildings, compare_captures, save_comparison_artifacts,
+        buildings, compare_captures, save_comparison_artifacts, world_actors,
     },
     expect,
 };
@@ -26,8 +26,9 @@ fn stages() -> impl Iterator<Item = &'static AttackStage> {
     ATTACK_STAGES.iter().chain(&MEASURED_STAGES)
 }
 
-/// One pack for every stage, those of buildings as well, since each pack of a map stays in memory
-/// until all tests are done: the staged heroes, and all that is in sight on the stages.
+/// One pack for every stage, those of buildings and of the world as well, since each pack of a map
+/// stays in memory until all tests are done: the staged heroes, and all that is in sight on the
+/// stages.
 pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
@@ -36,7 +37,11 @@ pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
         let mut options = options_from_replay(gemdota2_testkit::resolve_dota_dir(), &attack);
         let buildings = summary("buildings", buildings::replay());
         options.extra_templates.extend(buildings.templates);
-        options.heroes = HeroSelection::List(staged_heroes());
+        let world = summary("world_actors", world_actors::replay());
+        options.extra_templates.extend(world.templates);
+        let heroes = staged_heroes().into_iter();
+        let heroes: BTreeSet<_> = heroes.chain(world_actors::staged_heroes()).collect();
+        options.heroes = HeroSelection::List(heroes.into_iter().collect());
         options.include_audio = false;
         options.tier = native.asset_tier();
         super::pack_cache::ensure_dual_pack(&options)
