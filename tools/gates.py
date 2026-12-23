@@ -83,6 +83,7 @@ ASSETS_LAYER_DENY = {
     "gemdota2_anim",
     "gemdota2_ui",
     "gemdota2_particles",
+    "gemdota2_video",
     "serde_json",
     "dotadem",
     "wgpu",

@@ -1277,6 +1277,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota2_video"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "gemdota2_web"
 version = "0.1.0"
 dependencies = [
