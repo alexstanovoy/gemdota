@@ -1,6 +1,6 @@
 //! Build-time fingerprint of everything that decides what a cook makes: the code of the cooker and
-//! of the crates in this workspace and beside it that it builds on, the versions of all others, and
-//! the compiler. Packs are cached under it (`src/cache.rs`), so what cannot change a pack must not
+//! of the crates in this workspace and beside it that it builds on, the versions and features of all
+//! others, and the compiler. Packs are cached under it (`src/cache.rs`), so what cannot change a pack must not
 //! change it: comments, tests, and packages that the cooker does not build on.
 mod sources;
 
@@ -24,7 +24,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     ]))?;
     let metadata: serde_json::Value = serde_json::from_slice(&metadata)?;
     let workspace = metadata["workspace_root"].as_str().ok_or("no workspace")?;
+    // Which versions, and which features for every crate here, the packages below are built with.
     println!("cargo:rerun-if-changed={workspace}/Cargo.lock");
+    println!("cargo:rerun-if-changed={workspace}/Cargo.toml");
     for package in sources::built_on(&metadata, env!("CARGO_PKG_NAME"))? {
         hash.update(package.identity.as_bytes()).update(&[0]);
         if let Some(root) = package.root {
