@@ -46,7 +46,7 @@ class BenchReplay(unittest.TestCase):
                 return {"keyframes": [bench_replay.store_frame(args, "native", 0, drawn)]}
 
             with (mock.patch.object(bench_replay, "run_native", side_effect=run_native) as run,
-                  mock.patch.object(bench_replay, "discover_pack_dir"),
+                  mock.patch.object(bench_replay, "discover_pack_dir", return_value=Path(scratch)),
                   contextlib.redirect_stderr(io.StringIO()) as said):
                 try:
                     return bench_replay.main(argv), said.getvalue()

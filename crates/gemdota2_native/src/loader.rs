@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn open_missing_directory_returns_specific_error() {
-        let missing = std::env::temp_dir().join("gemdota2_nonexistent_pack_dir_test");
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("no such directory");
         let err = NativePackLoader::open(&missing)
             .err()
             .expect("missing pack directory must fail");

@@ -1,18 +1,17 @@
 //! Minimal synchronous Chrome DevTools Protocol (CDP) WebSocket client used by headless
 //! Chromium end-user E2E checks (Web Audio unlock/playback and trusted edge-pan input).
-use super::CaptureError;
+use super::{CaptureError, HANG_GUARD, wait_until};
 use std::{
     fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::TcpStream,
     path::Path,
-    thread,
     time::Duration,
 };
 
 /// Longest wait for one reply. On a busy host the page's main thread can compile shaders for many
 /// seconds before it answers, so this only catches a page that hangs.
-const REPLY_LIMIT: Duration = Duration::from_secs(60);
+const REPLY_LIMIT: Duration = HANG_GUARD;
 
 /// Name the call behind a read timeout, which the plain I/O error does not.
 fn unanswered(method: &str, error: CaptureError) -> CaptureError {
@@ -36,21 +35,13 @@ pub(super) struct CdpClient {
 impl CdpClient {
     fn read_active_port(profile_dir: &Path) -> Result<(u16, String), CaptureError> {
         let port_file = profile_dir.join("DevToolsActivePort");
-        for _ in 0..200 {
-            if let Ok(text) = fs::read_to_string(&port_file) {
-                let mut lines = text.lines();
-                if let Some(first) = lines.next()
-                    && let Ok(parsed) = first.trim().parse::<u16>()
-                {
-                    let browser_path = lines.next().unwrap_or("").trim().to_owned();
-                    return Ok((parsed, browser_path));
-                }
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        Err(CaptureError::Web(
-            "Chromium DevToolsActivePort not created".into(),
-        ))
+        let found = wait_until(|| {
+            let text = fs::read_to_string(&port_file).unwrap_or_default();
+            let mut lines = text.lines().map(str::trim);
+            let port = lines.next().and_then(|port| port.parse::<u16>().ok());
+            Ok(port.map(|port| (port, lines.next().unwrap_or("").to_owned())))
+        })?;
+        found.ok_or_else(|| CaptureError::Web("Chromium DevToolsActivePort not created".into()))
     }
 
     fn connect_ws(cdp_port: u16, ws_path: &str) -> Result<Self, CaptureError> {
@@ -119,33 +110,18 @@ impl CdpClient {
     ) -> Result<Self, CaptureError> {
         let (cdp_port, _) = Self::read_active_port(profile_dir)?;
 
-        let mut ws_path = None;
-        let mut target_id = None;
-        for _ in 0..200 {
-            if let Ok(targets) = Self::http_get_json(cdp_port, "/json/list")
-                && let Some(arr) = targets.as_array()
-            {
-                for target in arr {
-                    let is_page = target.get("type").and_then(|v| v.as_str()) == Some("page");
-                    let url = target.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                    if is_page
-                        && url.contains(expected_url_substr)
-                        && let Some(ws_url) =
-                            target.get("webSocketDebuggerUrl").and_then(|v| v.as_str())
-                        && let Some(idx) = ws_url.find("/devtools/")
-                    {
-                        ws_path = Some(ws_url[idx..].to_owned());
-                        target_id = target.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-                        break;
-                    }
-                }
-            }
-            if ws_path.is_some() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let ws_path = ws_path.ok_or_else(|| {
+        let page = wait_until(|| {
+            let targets = Self::http_get_json(cdp_port, "/json/list").unwrap_or_default();
+            let found = targets.as_array().into_iter().flatten().find_map(|target| {
+                let text = |key: &str| target.get(key).and_then(|value| value.as_str());
+                let ws_url = text("webSocketDebuggerUrl")?;
+                let path = &ws_url[ws_url.find("/devtools/")?..];
+                let wanted = text("type")? == "page" && text("url")?.contains(expected_url_substr);
+                wanted.then(|| (path.to_owned(), text("id").map(str::to_owned)))
+            });
+            Ok(found)
+        })?;
+        let (ws_path, target_id) = page.ok_or_else(|| {
             CaptureError::Web(format!(
                 "CDP page target matching {expected_url_substr:?} not found"
             ))
@@ -157,7 +133,7 @@ impl CdpClient {
 
     fn http_get_json(port: u16, path: &str) -> Result<serde_json::Value, CaptureError> {
         let mut stream = TcpStream::connect(("127.0.0.1", port))?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(REPLY_LIMIT))?;
         write!(
             stream,
             "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
@@ -393,7 +369,7 @@ mod tests {
             let error = unanswered("Runtime.evaluate", CaptureError::Io(kind.into()));
             assert_eq!(
                 error.to_string(),
-                "browser WebGPU harness error: Chromium did not answer Runtime.evaluate within 60 s"
+                "browser WebGPU harness error: Chromium did not answer Runtime.evaluate within 180 s"
             );
         }
         let reset = CaptureError::Io(ErrorKind::ConnectionReset.into());

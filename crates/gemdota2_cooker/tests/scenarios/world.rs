@@ -302,13 +302,8 @@ fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
         frame.minimap_bounds
     );
 
-    let dir = std::env::temp_dir().join(format!("gemdota2_demo_minimap_{}", std::process::id()));
-    if let Err(err) = std::fs::remove_dir_all(&dir)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        panic!("clear temp dir: {err}");
-    }
-    let cache = Cache::new(&dir);
+    let scratch = gemdota2_scratch::Scratch::new("demo_minimap");
+    let cache = Cache::new(scratch.path());
     cache.store_encoded(&report.cooked.store).unwrap();
     let pack = cache.open_current().unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));
@@ -329,7 +324,6 @@ fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
         .match_descriptor(&pack)
         .expect("match descriptor resident");
     assert_eq!(match_desc.minimap, Some(minimap_link));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -352,16 +346,8 @@ fn pack_v13_cooked_fields_roundtrip() {
     options.include_particles = false;
     let report = cook_pack(&options).expect("cook scoped Pack v13");
 
-    let dir = std::env::temp_dir().join(format!(
-        "gemdota2_pack_v13_roundtrip_{}",
-        std::process::id()
-    ));
-    if let Err(err) = std::fs::remove_dir_all(&dir)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
-        panic!("clear temp pack dir {}: {err}", dir.display());
-    }
-    let cache = Cache::new(&dir);
+    let scratch = gemdota2_scratch::Scratch::new("pack_roundtrip");
+    let cache = Cache::new(scratch.path());
     cache
         .store_encoded(&report.cooked.store)
         .expect("store pack v13");
@@ -775,6 +761,4 @@ fn pack_v13_cooked_fields_roundtrip() {
         found_slope_water,
         "water_generic_000_slope fog override missing"
     );
-
-    std::fs::remove_dir_all(&dir).expect("cleanup temp pack dir");
 }

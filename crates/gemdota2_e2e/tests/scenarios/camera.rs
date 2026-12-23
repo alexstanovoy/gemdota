@@ -732,29 +732,33 @@ fn camera_edge_pan_works_over_hud_borders_suppresses_during_drags_and_tracks_cur
     );
 }
 
-#[cfg(feature = "render")]
-#[test]
-fn web_end_user_index_html_edge_pan_handles_fast_exit_hud_border_and_blur() {
-    let native = super::deterministic_capture::native_harness();
-    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    let _web = super::web_permit();
-    let report = gemdota2_testkit::capture::run_end_user_web_edge_pan_check(pack_dir)
-        .expect("real Chromium index.html edge-pan E2E");
-    eprintln!("EDGE_PAN {report:?}");
-    expect(
-        (
-            report.console_errors.is_empty(),
-            report.page_errors.is_empty(),
-            report.right_exit_diff > 4.0,
-            report.interior_hold_diff < 1.5,
-            report.hud_border_exit_diff > 4.0,
-            report.minimap_drag_hold_diff < 1.5,
-            report.paused_edge_pan_diff > 4.0,
-            report.blur_hold_diff < 1.5,
-        ),
-        Expected::contract(
-            "real Chromium index.html pans on right edge, top HUD border, and during pause; stops on interior return, minimap drag, and window blur, with zero errors",
-            (true, true, true, true, true, true, true, true),
-        ),
-    );
+/// These start a browser. Gates find them by the name of this module.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn web_end_user_index_html_edge_pan_handles_fast_exit_hud_border_and_blur() {
+        let native = super::super::deterministic_capture::native_harness();
+        let pack_dir = super::super::deterministic_capture::playable_showcase_pack_dir(native);
+        let report = gemdota2_testkit::capture::run_end_user_web_edge_pan_check(pack_dir)
+            .expect("real Chromium index.html edge-pan E2E");
+        eprintln!("EDGE_PAN {report:?}");
+        expect(
+            (
+                report.console_errors.is_empty(),
+                report.page_errors.is_empty(),
+                report.right_exit_diff > 4.0,
+                report.interior_hold_diff < 1.5,
+                report.hud_border_exit_diff > 4.0,
+                report.minimap_drag_hold_diff < 1.5,
+                report.paused_edge_pan_diff > 4.0,
+                report.blur_hold_diff < 1.5,
+            ),
+            Expected::contract(
+                "real Chromium index.html pans on right edge, top HUD border, and during pause; stops on interior return, minimap drag, and window blur, with zero errors",
+                (true, true, true, true, true, true, true, true),
+            ),
+        );
+    }
 }

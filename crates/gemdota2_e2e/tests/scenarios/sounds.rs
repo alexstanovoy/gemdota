@@ -827,50 +827,55 @@ fn a_recording_sounds_as_the_match_did_to_the_same_side() {
     );
 }
 
-#[test]
-fn both_hosts_play_the_same_samples_of_the_duel() {
-    let native = super::deterministic_capture::native_harness();
-    let pack = super::deterministic_capture::playable_showcase_pack_dir(native);
-    let spec = FrameSpec {
-        id: "duel_heard".to_owned(),
-        scene: Default::default(),
-        replay_path: None,
-        replay_bytes: Some(duel().recording.clone()),
-        pack_dir: pack.clone(),
-        tick: chapter("creeps").start,
-        play_from_tick: Some(chapter("meeting").start),
-        fraction_q16: 0,
-        perspective: CapturePerspective::Radiant,
-        viewport: [640, 360],
-        camera: CameraTarget::FocusSeat(0),
-        zoom_steps: 0,
-        key_steps: Vec::new(),
-        pointer_steps: Vec::new(),
-        batching: Default::default(),
-    };
-    let specs = [spec];
-    let (_gpu, _web) = super::gpu_and_web_permit();
-    let web = WebHarness::discover().expect("Chromium WebGPU harness");
-    let sound = |captures: Vec<gemdota2_testkit::capture::FrameCapture>| -> SoundSnapshot {
-        let capture = captures.into_iter().next();
-        capture.expect("one capture").sound
-    };
-    let (native, web) = std::thread::scope(|scope| {
-        let web = scope.spawn(|| web.capture_batch(&specs).expect("browser capture"));
-        let native = native.capture_batch(&specs).expect("native capture");
-        (sound(native), sound(web.join().expect("browser thread")))
-    });
-    expect(
-        (native.started.len() > 30, native.peak_millionths > 50_000),
-        Expected::self_check("the fight is loud and full of sounds", (true, true)),
-    );
-    expect(
-        web,
-        Expected::owner(
-            "the browser starts the same sounds on the same samples and plays the same signal",
-            native,
-        ),
-    );
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn both_hosts_play_the_same_samples_of_the_duel() {
+        let native = super::super::deterministic_capture::native_harness();
+        let pack = super::super::deterministic_capture::playable_showcase_pack_dir(native);
+        let spec = FrameSpec {
+            id: "duel_heard".to_owned(),
+            scene: Default::default(),
+            replay_path: None,
+            replay_bytes: Some(duel().recording.clone()),
+            pack_dir: pack.clone(),
+            tick: chapter("creeps").start,
+            play_from_tick: Some(chapter("meeting").start),
+            fraction_q16: 0,
+            perspective: CapturePerspective::Radiant,
+            viewport: [640, 360],
+            camera: CameraTarget::FocusSeat(0),
+            zoom_steps: 0,
+            key_steps: Vec::new(),
+            pointer_steps: Vec::new(),
+            batching: Default::default(),
+        };
+        let specs = [spec];
+        let _gpu = super::super::gpu_permit();
+        let web = WebHarness::discover().expect("Chromium WebGPU harness");
+        let sound = |captures: Vec<gemdota2_testkit::capture::FrameCapture>| -> SoundSnapshot {
+            let capture = captures.into_iter().next();
+            capture.expect("one capture").sound
+        };
+        let (native, web) = std::thread::scope(|scope| {
+            let web = scope.spawn(|| web.capture_batch(&specs).expect("browser capture"));
+            let native = native.capture_batch(&specs).expect("native capture");
+            (sound(native), sound(web.join().expect("browser thread")))
+        });
+        expect(
+            (native.started.len() > 30, native.peak_millionths > 50_000),
+            Expected::self_check("the fight is loud and full of sounds", (true, true)),
+        );
+        expect(
+            web,
+            Expected::owner(
+                "the browser starts the same sounds on the same samples and plays the same signal",
+                native,
+            ),
+        );
+    }
 }
 
 /// How often the Radiant were told of something, and the ticks they were told it on.

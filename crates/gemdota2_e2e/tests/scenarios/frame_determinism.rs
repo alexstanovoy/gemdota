@@ -10,6 +10,7 @@ use gemdota2_engine::api::{
     Action, Clock, Control, Duration, Input, Instant, Perspective, Phase, Tick,
 };
 use gemdota2_feed::Match;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::{env, fs, path::PathBuf, sync::Arc};
 
@@ -64,9 +65,8 @@ pub(super) fn find_exact_tick_boundary(
 
 #[test]
 fn live_and_recorded_links_produce_identical_draw_frames() {
-    let replay_path =
-        env::temp_dir().join(format!("gemdota2_live_vs_rec_{}.drp", std::process::id()));
-    super::remove_if_exists(&replay_path);
+    let scratch = Scratch::new("live_vs_rec");
+    let replay_path = scratch.join("match.drp");
 
     let trace = {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
@@ -134,7 +134,6 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
 
     let (cache, pack) = cook_full_scoped_pack(&replay_path);
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
-    super::remove_if_exists(&replay_path);
 
     let viewport = [1280, 720];
     let mut clock = Clock::new(Manual::default());
@@ -407,9 +406,8 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
 
 #[test]
 fn shard_arrival_order_and_remount_are_deterministic() {
-    let replay_path =
-        env::temp_dir().join(format!("gemdota2_shard_order_{}.drp", std::process::id()));
-    super::remove_if_exists(&replay_path);
+    let scratch = Scratch::new("shard_order");
+    let replay_path = scratch.join("match.drp");
 
     let cast_tick;
     {
@@ -440,7 +438,6 @@ fn shard_arrival_order_and_remount_are_deterministic() {
     let (cache, pack) = cook_full_scoped_pack(&replay_path);
 
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
-    super::remove_if_exists(&replay_path);
 
     let viewport = [1280, 720];
     let mut clock = Clock::new(Manual::default());

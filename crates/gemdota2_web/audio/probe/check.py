@@ -1,6 +1,6 @@
 """Run the WebAudio path in a new, silent headless Chromium profile.
 
-Build the two probe examples first. Run from the crate under the resource wrapper.
+Build the two probe examples first. Run under the resource wrapper.
 Temporary files are served on loopback and deleted when Chromium exits.
 """
 import json
@@ -9,14 +9,18 @@ from pathlib import Path
 import select
 import shutil
 import subprocess
-import tempfile
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+import browser
+
 TARGET = Path(os.environ.get("AUDIO_TARGET", ROOT / "target")).resolve()
+HANG_GUARD = 600  # seconds: a busy host may take long, and only a page that hangs takes longer
 
 
 class Pipe:
@@ -25,7 +29,7 @@ class Pipe:
         self.response = downstream
         self.pending = b""
         self.next_id = 0
-        self.deadline = time.monotonic() + 40
+        self.deadline = time.monotonic() + HANG_GUARD
 
     def call(self, method, session=None, **params):
         self.next_id += 1
@@ -64,7 +68,7 @@ def exercise(pipe, url):
                 const r=window.result;
                 if (r && (r.error || (PREDICATE))) {clearInterval(id);resolve(r);}
             },20);
-            setTimeout(()=>{clearInterval(id);reject(JSON.stringify(window.result));},12000);
+            setTimeout(()=>{clearInterval(id);reject(JSON.stringify(window.result));},300000);
         })""".replace("PREDICATE", predicate)
         try:
             response = pipe.call("Runtime.evaluate",session,expression=script,awaitPromise=True,returnByValue=True)
@@ -132,32 +136,17 @@ def run(tmp):
     with ThreadingHTTPServer(("127.0.0.1",0),Files) as server:
         thread = threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
-        incoming,upstream = os.pipe()
-        downstream,outgoing = os.pipe()
-        args=["chromium","--headless=new","--disable-gpu","--disable-dev-shm-usage",
-              "--mute-audio","--disable-background-networking","--no-first-run",
-              "--autoplay-policy=user-gesture-required","--remote-debugging-pipe",
-              "--user-data-dir="+str(tmp/"profile"),"about:blank"]
-        browser=subprocess.Popen(["bash","-c",f'exec 3<&{incoming} 4>&{outgoing}; exec "$@"',"browser",*args],
-            pass_fds=(incoming,outgoing),stdout=subprocess.DEVNULL,stderr=tmp.joinpath("chrome.log").open("wb"))
-        os.close(incoming)
-        os.close(outgoing)
-        pipe=Pipe(upstream,downstream)
+        flags = ("--disable-gpu","--disable-dev-shm-usage","--mute-audio","--disable-background-networking",
+                 "--autoplay-policy=user-gesture-required")
         try:
-            exercise(pipe,f"http://127.0.0.1:{server.server_port}/index.html")
+            with browser.Browser(tmp,"about:blank",flags) as chromium:
+                pipe = Pipe(chromium.commands.fileno(),chromium.answers.fileno())
+                exercise(pipe,f"http://127.0.0.1:{server.server_port}/index.html")
         finally:
-            try:
-                pipe.call("Browser.close")
-                browser.wait(timeout=4)
-            except (OSError,RuntimeError):
-                browser.terminate()
-                browser.wait(timeout=4)
-            os.close(upstream)
-            os.close(downstream)
             server.shutdown()
             thread.join()
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="audio-browser-",dir=TARGET) as directory:
-        run(Path(directory))
+    with browser.profile("audio_probe") as directory:
+        run(directory)

@@ -3,6 +3,7 @@
 use super::deterministic_capture::{capture_out_dir, native_harness};
 use dotaoss_proto::Team;
 use gemdota2_cooker::{HeroSelection, ReplaySummary, inspect_replay, options_from_replay};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{
     Expected,
     capture::{
@@ -43,11 +44,10 @@ pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
 }
 
 fn summary(name: &str, replay: &[u8]) -> ReplaySummary {
-    let path = env::temp_dir().join(format!("gemdota2_{name}_pack_{}.drp", std::process::id()));
+    let scratch = Scratch::new(name);
+    let path = scratch.join("match.drp");
     fs::write(&path, replay).expect("write the stage replay");
-    let summary = inspect_replay(&path).expect("inspect the stage replay");
-    super::remove_if_exists(&path);
-    summary
+    inspect_replay(&path).expect("inspect the stage replay")
 }
 
 pub(super) fn stage(id: &str) -> &'static AttackStage {
@@ -969,55 +969,60 @@ fn every_staged_moment_has_a_picture_of_the_game() {
     );
 }
 
-#[test]
-fn attacks_look_alike_on_native_vulkan_and_chromium_webgpu() {
-    let native = native_harness();
-    let out = capture_out_dir();
-    let filmed = || moments().take(3 * ATTACK_STAGES.len());
-    let mut specs = specs(native);
-    specs.truncate(filmed().count());
-    let mut exported = Vec::new();
-    let frames = if out.is_some() {
-        let pack = attack_pack_dir(native);
-        specs = filmed()
-            .map(|(stage, moment)| stage.spec_as_filmed(moment, pack))
-            .collect();
-        let _gpu = super::gpu_permit();
-        let drawn = native.capture_batch(&specs);
-        exported.extend(drawn.expect("capture the attack stages"));
-        &exported
-    } else {
-        frames()
-    };
-    let (_gpu, _web) = super::gpu_and_web_permit();
-    let web = WebHarness::discover().expect("Chromium WebGPU harness");
-    let web = web
-        .capture_batch(&specs)
-        .expect("capture the attack stages in the browser");
-    let policy = ParityPolicy::native_vs_web();
-    let mut failures = Vec::new();
-    let pictures = filmed().map(|(stage, moment)| stage.picture(moment));
-    for (((spec, native), web), picture) in specs.iter().zip(frames).zip(&web).zip(pictures) {
-        let compared = compare_captures(native, web, &policy);
-        if let Some(out) = &out {
-            let folder = save_comparison_artifacts(out, &spec.id, native, web, &compared)
-                .expect("write the comparison");
-            if let (Some(game), Some(picture)) = (game_pictures(), picture) {
-                fs::copy(game.join(picture), folder.join("game.png"))
-                    .expect("put the game's picture beside them");
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn attacks_look_alike_on_native_vulkan_and_chromium_webgpu() {
+        let native = native_harness();
+        let out = capture_out_dir();
+        let filmed = || moments().take(3 * ATTACK_STAGES.len());
+        let mut specs = specs(native);
+        specs.truncate(filmed().count());
+        let mut exported = Vec::new();
+        let frames = if out.is_some() {
+            let pack = attack_pack_dir(native);
+            specs = filmed()
+                .map(|(stage, moment)| stage.spec_as_filmed(moment, pack))
+                .collect();
+            let _gpu = super::super::gpu_permit();
+            let drawn = native.capture_batch(&specs);
+            exported.extend(drawn.expect("capture the attack stages"));
+            &exported
+        } else {
+            frames()
+        };
+        let _gpu = super::super::gpu_permit();
+        let web = WebHarness::discover().expect("Chromium WebGPU harness");
+        let web = web
+            .capture_batch(&specs)
+            .expect("capture the attack stages in the browser");
+        let policy = ParityPolicy::native_vs_web();
+        let mut failures = Vec::new();
+        let pictures = filmed().map(|(stage, moment)| stage.picture(moment));
+        for (((spec, native), web), picture) in specs.iter().zip(frames).zip(&web).zip(pictures) {
+            let compared = compare_captures(native, web, &policy);
+            if let Some(out) = &out {
+                let folder = save_comparison_artifacts(out, &spec.id, native, web, &compared)
+                    .expect("write the comparison");
+                if let (Some(game), Some(picture)) = (game_pictures(), picture) {
+                    fs::copy(game.join(picture), folder.join("game.png"))
+                        .expect("put the game's picture beside them");
+                }
+            }
+            let told = compared.failures.iter();
+            failures.extend(told.map(|why| format!("{}: {why}", spec.id)));
+            if native.effects != web.effects {
+                failures.push(format!("{}: other effects", spec.id));
             }
         }
-        let told = compared.failures.iter();
-        failures.extend(told.map(|why| format!("{}: {why}", spec.id)));
-        if native.effects != web.effects {
-            failures.push(format!("{}: other effects", spec.id));
-        }
+        expect(
+            failures,
+            Expected::contract(
+                "the browser draws the same effects, points, counts and pixels as the desktop",
+                Vec::<String>::new(),
+            ),
+        );
     }
-    expect(
-        failures,
-        Expected::contract(
-            "the browser draws the same effects, points, counts and pixels as the desktop",
-            Vec::<String>::new(),
-        ),
-    );
 }

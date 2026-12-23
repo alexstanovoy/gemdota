@@ -7,8 +7,9 @@ use super::{
 use crate::{Client, Server, capture::cases::MID_CENTER};
 use dotaoss_proto::{Cheat, EntityId, HeroId, Team, UnitView, Vec2, WorldView};
 use gemdota2_engine::api::{Action, Input, Phase};
+use gemdota2_scratch::Scratch;
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -176,13 +177,10 @@ impl BuildingStage {
 }
 
 fn record() -> BuildingRecording {
-    let path = env::temp_dir().join(format!("gemdota2_buildings_{}.drp", std::process::id()));
-    if path.exists() {
-        fs::remove_file(&path).expect("clear a stale recording of buildings");
-    }
+    let scratch = Scratch::new("buildings");
+    let path = scratch.join("match.drp");
     let ticks = play(&path);
     let replay = fs::read(&path).expect("read the recording of buildings");
-    fs::remove_file(&path).expect("remove the recording of buildings");
     BuildingRecording { replay, ticks }
 }
 

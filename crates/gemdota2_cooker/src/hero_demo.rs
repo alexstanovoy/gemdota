@@ -657,8 +657,7 @@ mod tests {
             (HUD_HERO_DEMO_VJS, b"DATA\0function Shield() {}\0"),
             (MODIFIER_LUA, b"return { MODIFIER_PROPERTY_SHIELD }"),
         ];
-        let root =
-            std::env::temp_dir().join(format!("gemdota2_hero_demo_scripts_{}", std::process::id()));
+        let root = gemdota2_scratch::Scratch::new("hero_demo_scripts");
         let mut broken = vec![(HUD_HERO_DEMO_VJS, &b"DATA"[..], "invalid JS source block")];
         broken.extend(scripts.map(|(path, _)| (path, BAD_TEXT, "invalid UTF-8 script text")));
 
@@ -674,7 +673,9 @@ mod tests {
                 std::fs::write(file, bytes).expect("write script");
             }
             let mut install = Install::open(dota_dir()).expect("open install");
-            install.push_fallback_dir(&root).expect("mount scripts");
+            install
+                .push_fallback_dir(root.path())
+                .expect("mount scripts");
             let mut plan = Plan::new(gemdota2_assets::Tier::Bc, 0);
             let error = cook_hero_demo_addon(&install, &mut plan, &mut BTreeSet::new())
                 .expect_err("a broken script must not cook into an empty panel");
@@ -683,7 +684,6 @@ mod tests {
                 format!("import of {broken_path} failed: {reason}")
             );
         }
-        std::fs::remove_dir_all(&root).expect("remove scripts");
     }
 
     #[test]

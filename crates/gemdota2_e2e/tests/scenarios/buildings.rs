@@ -200,37 +200,42 @@ fn policy(stage: &BuildingStage) -> ParityPolicy {
     }
 }
 
-#[test]
-fn buildings_look_alike_on_native_vulkan_and_chromium_webgpu() {
-    let native = native_harness();
-    let specs = specs(native);
-    let frames = frames();
-    let out = capture_out_dir();
-    let (_gpu, _web) = super::gpu_and_web_permit();
-    let web = WebHarness::discover().expect("Chromium WebGPU harness");
-    let web = web
-        .capture_batch(&specs)
-        .expect("capture the buildings in the browser");
-    let mut failures = Vec::new();
-    for ((stage, native), web) in BUILDING_STAGES.iter().zip(frames).zip(&web) {
-        let compared = compare_captures(native, web, &policy(stage));
-        if let Some(out) = &out {
-            let id = format!("building_{}", stage.id);
-            let folder = save_comparison_artifacts(out, &id, native, web, &compared)
-                .expect("write the comparison");
-            if let Some(game) = game_pictures() {
-                fs::copy(game.join(stage.picture()), folder.join("game.png"))
-                    .expect("put the game's picture beside them");
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn buildings_look_alike_on_native_vulkan_and_chromium_webgpu() {
+        let native = native_harness();
+        let specs = specs(native);
+        let frames = frames();
+        let out = capture_out_dir();
+        let _gpu = super::super::gpu_permit();
+        let web = WebHarness::discover().expect("Chromium WebGPU harness");
+        let web = web
+            .capture_batch(&specs)
+            .expect("capture the buildings in the browser");
+        let mut failures = Vec::new();
+        for ((stage, native), web) in BUILDING_STAGES.iter().zip(frames).zip(&web) {
+            let compared = compare_captures(native, web, &policy(stage));
+            if let Some(out) = &out {
+                let id = format!("building_{}", stage.id);
+                let folder = save_comparison_artifacts(out, &id, native, web, &compared)
+                    .expect("write the comparison");
+                if let Some(game) = game_pictures() {
+                    fs::copy(game.join(stage.picture()), folder.join("game.png"))
+                        .expect("put the game's picture beside them");
+                }
             }
+            let told = compared.failures.iter();
+            failures.extend(told.map(|why| format!("{}: {why}", stage.id)));
         }
-        let told = compared.failures.iter();
-        failures.extend(told.map(|why| format!("{}: {why}", stage.id)));
+        expect(
+            failures,
+            Expected::contract(
+                "the browser draws the same buildings, poses and pixels as the desktop",
+                Vec::<String>::new(),
+            ),
+        );
     }
-    expect(
-        failures,
-        Expected::contract(
-            "the browser draws the same buildings, poses and pixels as the desktop",
-            Vec::<String>::new(),
-        ),
-    );
 }

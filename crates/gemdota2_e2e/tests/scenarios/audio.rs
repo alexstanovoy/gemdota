@@ -11,6 +11,7 @@ use gemdota2_engine::api::{
     Action as Order, Clock, Input, Marker, Soundtrack, Speed, TerrainGrid, TickRate,
 };
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1121,7 +1122,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         Client, Manual, Server,
         capture::{cases, native::mount_pack_any},
     };
-    use std::{env, fs};
+    use std::fs;
 
     let native = super::deterministic_capture::native_harness();
     let fx = super::deterministic_capture::fixture(native);
@@ -1185,11 +1186,8 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
 
     // Part B: a missing/uncooked clip triggers `decode_failed`, leaves 0 stuck waiting clips,
     // does not retry endlessly, and does not block subsequent valid clips from playing.
-    let path = env::temp_dir().join(format!(
-        "gemdota2_audio_missing_clip_{}.drp",
-        std::process::id()
-    ));
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new("audio_missing_clip");
+    let path = scratch.join("match.drp");
     {
         let server = Server::solo_cheats_recording(path.clone());
         let [mut lina, mut axe] = server.playing([HeroId::LINA, HeroId::AXE]);
@@ -1242,7 +1240,6 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         });
     }
     let part_b_replay = fs::read(&path).expect("read Lina+Axe replay");
-    super::remove_if_exists(&path);
 
     let install = gemdota2_testkit::Install::open();
     let mut read_install = |p: &str| install.read(p);
@@ -1549,237 +1546,240 @@ fn cooked_pack_v14_qoa_clips_preserve_metadata_and_snr_across_sound_bank() {
     );
 }
 
-/// The one Hero Demo played in Chromium that the tests below ask about.
+/// These start a browser. Gates find them by the name of this module.
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-fn end_user_web_audio() -> &'static gemdota2_testkit::capture::EndUserWebAudioReport {
-    static REPORT: std::sync::OnceLock<gemdota2_testkit::capture::EndUserWebAudioReport> =
-        std::sync::OnceLock::new();
-    REPORT.get_or_init(|| {
-        let native = super::deterministic_capture::native_harness();
-        let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-        let _web = super::web_permit();
-        gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
-            .expect("run real headless Chromium index.html audio check")
-    })
-}
+mod chromium {
+    use super::*;
 
-/// What the page plays of sounds that are known to the sample, for the tests below.
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-fn web_audio_path() -> &'static gemdota2_testkit::capture::WebAudioPathReport {
-    use gemdota2_testkit::capture::{WebAudioPathReport, run_web_audio_path_check};
-    static REPORT: std::sync::OnceLock<WebAudioPathReport> = std::sync::OnceLock::new();
-    REPORT.get_or_init(|| {
-        let _web = super::web_permit();
-        run_web_audio_path_check().expect("run the audio path in headless Chromium")
-    })
-}
+    /// The one Hero Demo played in Chromium that the tests below ask about.
+    fn end_user_web_audio() -> &'static gemdota2_testkit::capture::EndUserWebAudioReport {
+        static REPORT: std::sync::OnceLock<gemdota2_testkit::capture::EndUserWebAudioReport> =
+            std::sync::OnceLock::new();
+        REPORT.get_or_init(|| {
+            let native = super::super::deterministic_capture::native_harness();
+            let pack_dir = super::super::deterministic_capture::playable_showcase_pack_dir(native);
+            gemdota2_testkit::capture::run_end_user_web_audio_check(pack_dir)
+                .expect("run real headless Chromium index.html audio check")
+        })
+    }
 
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-#[test]
-fn a_page_plays_every_frame_when_the_mixer_meant_it_and_nothing_before() {
-    let report = web_audio_path();
-    expect(
-        (
-            report.off < 1e-6,
-            report.not_a_number,
-            report.early,
-            report.on_time,
-            report.returned,
-        ),
-        Expected::owner(
-            "the mixer and the page count the same frames, and memory goes round",
-            (true, 0, 0, 0.5, 5),
-        ),
-    );
-}
+    /// What the page plays of sounds that are known to the sample, for the tests below.
+    fn web_audio_path() -> &'static gemdota2_testkit::capture::WebAudioPathReport {
+        use gemdota2_testkit::capture::{WebAudioPathReport, run_web_audio_path_check};
+        static REPORT: std::sync::OnceLock<WebAudioPathReport> = std::sync::OnceLock::new();
+        REPORT.get_or_init(|| {
+            run_web_audio_path_check().expect("run the audio path in headless Chromium")
+        })
+    }
 
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-#[test]
-fn a_page_turns_from_sound_to_sound_without_a_step_even_amid_a_turn() {
-    let step = web_audio_path().step;
-    expect(
-        (step < 0.01, step),
-        Expected::owner("no change of what is to be heard clicks", (true, step)),
-    );
-}
-
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-#[test]
-fn a_browser_that_does_not_run_at_the_rate_of_the_mixer_is_refused_with_a_reason() {
-    let report = web_audio_path();
-    expect(
-        (
-            report.connected_at_another_rate,
-            report.rate_errors.join(", "),
-        ),
-        Expected::owner(
-            "sound at the wrong pitch and time is no sound",
+    #[test]
+    fn a_page_plays_every_frame_when_the_mixer_meant_it_and_nothing_before() {
+        let report = web_audio_path();
+        expect(
             (
-                0,
-                "Error: AudioContext runs at 44100 Hz instead of 48000 Hz".to_owned(),
+                report.off < 1e-6,
+                report.not_a_number,
+                report.early,
+                report.on_time,
+                report.returned,
             ),
-        ),
-    );
-}
+            Expected::owner(
+                "the mixer and the page count the same frames, and memory goes round",
+                (true, 0, 0, 0.5, 5),
+            ),
+        );
+    }
 
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-#[test]
-fn a_sound_that_cannot_be_sent_costs_neither_the_frame_at_work_nor_the_sounds_to_come() {
-    let report = web_audio_path();
-    expect(
-        (
-            report.thrown.clone(),
-            report.told_amid,
-            report.send_errors.join(", "),
-            report.let_go,
-            report.sounds_again,
-        ),
-        Expected::owner(
-            "the page is told once the frame is over, and connects again",
-            (None, 0, "Error: out of memory".to_owned(), true, 0.5),
-        ),
-    );
-}
+    #[test]
+    fn a_page_turns_from_sound_to_sound_without_a_step_even_amid_a_turn() {
+        let step = web_audio_path().step;
+        expect(
+            (step < 0.01, step),
+            Expected::owner("no change of what is to be heard clicks", (true, step)),
+        );
+    }
 
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-#[test]
-fn web_frames_that_come_late_are_not_heard_and_a_freeze_costs_only_what_nobody_could_mix() {
-    let report = end_user_web_audio();
-    let played = [&report.uneven, &report.frozen, &report.thawed];
-    let missing: Vec<_> = played
-        .into_iter()
-        .filter(|stretch| stretch.starved_ms > stretch.excused_ms)
-        .collect();
-    expect(
-        (missing, report.frozen.longest_ms >= 400.),
-        Expected::owner(
-            "uneven frames play on, and so does all but the length of a freeze",
-            (Vec::new(), true),
-        ),
-    );
-}
+    #[test]
+    fn a_browser_that_does_not_run_at_the_rate_of_the_mixer_is_refused_with_a_reason() {
+        let report = web_audio_path();
+        expect(
+            (
+                report.connected_at_another_rate,
+                report.rate_errors.join(", "),
+            ),
+            Expected::owner(
+                "sound at the wrong pitch and time is no sound",
+                (
+                    0,
+                    "Error: AudioContext runs at 44100 Hz instead of 48000 Hz".to_owned(),
+                ),
+            ),
+        );
+    }
 
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-#[test]
-fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
-    use std::{
-        io::{Read, Write},
-        net::{TcpListener, TcpStream},
-        path::Path,
-        process::{Command, Stdio},
-        thread,
-        time::Duration,
-    };
+    #[test]
+    fn a_sound_that_cannot_be_sent_costs_neither_the_frame_at_work_nor_the_sounds_to_come() {
+        let report = web_audio_path();
+        expect(
+            (
+                report.thrown.clone(),
+                report.told_amid,
+                report.send_errors.join(", "),
+                report.let_go,
+                report.sounds_again,
+            ),
+            Expected::owner(
+                "the page is told once the frame is over, and connects again",
+                (None, 0, "Error: out of memory".to_owned(), true, 0.5),
+            ),
+        );
+    }
 
-    // 1. Verify tools/serve_web.py serves /audio/device.js and /audio/worklet.js with
-    //    text/javascript MIME and rejects path traversal and probe/ files with 404.
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root");
-    let probe_listener = TcpListener::bind(("127.0.0.1", 0)).expect("pick free port");
-    let srv_port = probe_listener.local_addr().expect("local addr").port();
-    drop(probe_listener);
+    #[test]
+    fn web_frames_that_come_late_are_not_heard_and_a_freeze_costs_only_what_nobody_could_mix() {
+        let report = end_user_web_audio();
+        let played = [&report.uneven, &report.frozen, &report.thawed];
+        let missing: Vec<_> = played
+            .into_iter()
+            .filter(|stretch| stretch.starved_ms > stretch.excused_ms)
+            .collect();
+        expect(
+            (missing, report.frozen.longest_ms >= 400.),
+            Expected::owner(
+                "uneven frames play on, and so does all but the length of a freeze",
+                (Vec::new(), true),
+            ),
+        );
+    }
 
-    let mut srv = Command::new("python3")
-        .arg(repo_root.join("tools/serve_web.py"))
-        .arg("--pkg")
-        .arg(repo_root.join("crates/gemdota2_web"))
-        .arg("--bind")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(srv_port.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn serve_web.py");
+    #[test]
+    fn web_end_user_index_html_audio_attaches_on_gesture_and_delivers_live_pcm() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpStream,
+            path::Path,
+            process::{Child, Command, Stdio},
+        };
 
-    let http_get = |path: &str| -> (u16, String, String) {
-        let mut stream = None;
-        for _ in 0..40 {
-            if let Ok(s) = TcpStream::connect(("127.0.0.1", srv_port)) {
-                stream = Some(s);
-                break;
+        struct Running(Child);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                drop(self.0.kill());
+                drop(self.0.wait());
             }
-            thread::sleep(Duration::from_millis(25));
         }
-        let mut s = stream.expect("connect to serve_web.py");
-        s.set_read_timeout(Some(Duration::from_secs(5))).ok();
-        write!(
-            s,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{srv_port}\r\nConnection: close\r\n\r\n"
-        )
-        .expect("write HTTP request");
-        let mut raw = Vec::new();
-        s.read_to_end(&mut raw).expect("read HTTP response");
-        let text = String::from_utf8_lossy(&raw).into_owned();
-        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-        let status = head
-            .lines()
+
+        // 1. Verify tools/serve_web.py serves /audio/device.js and /audio/worklet.js with
+        //    text/javascript MIME and rejects path traversal and probe/ files with 404.
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root");
+        let server = Command::new("python3")
+            .arg(repo_root.join("tools/serve_web.py"))
+            .arg("--pkg")
+            .arg(repo_root.join("crates/gemdota2_web"))
+            .arg("--bind")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg("0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn serve_web.py");
+        let mut server = Running(server);
+        // It tells its address once it listens.
+        let mut told = String::new();
+        let mut output = BufReader::new(server.0.stdout.take().expect("piped"));
+        output.read_line(&mut told).expect("read its first line");
+        let srv_port: u16 = told
+            .trim_end()
+            .trim_end_matches('/')
+            .rsplit(':')
             .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|c| c.parse::<u16>().ok())
-            .unwrap_or(0);
-        let content_type = head
-            .lines()
-            .find(|l| l.to_ascii_lowercase().starts_with("content-type:"))
-            .map(|l| l.split_once(':').map_or("", |(_, v)| v.trim()).to_owned())
-            .unwrap_or_default();
-        (status, content_type, body.to_owned())
-    };
+            .and_then(|port| port.parse().ok())
+            .unwrap_or_else(|| panic!("serve_web.py told no port: {told:?}"));
 
-    let (dev_status, dev_ctype, dev_body) = http_get("/audio/device.js");
-    let (wrk_status, wrk_ctype, wrk_body) = http_get("/audio/worklet.js");
-    let (trav_status, _, _) = http_get("/audio/../client.js");
-    let (enc_trav_status, _, _) = http_get("/audio/%2e%2e/client.js");
-    let (probe_status, _, _) = http_get("/audio/probe/check.py");
-    drop(srv.kill());
-    drop(srv.wait());
+        let http_get = |path: &str| -> (u16, String, String) {
+            let mut s =
+                TcpStream::connect(("127.0.0.1", srv_port)).expect("connect to serve_web.py");
+            s.set_read_timeout(Some(gemdota2_scratch::hang_guard()))
+                .expect("limit the wait");
+            write!(
+                s,
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{srv_port}\r\nConnection: close\r\n\r\n"
+            )
+            .expect("write HTTP request");
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).expect("read HTTP response");
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+            let status = head
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|c| c.parse::<u16>().ok())
+                .unwrap_or(0);
+            let content_type = head
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("content-type:"))
+                .map(|l| l.split_once(':').map_or("", |(_, v)| v.trim()).to_owned())
+                .unwrap_or_default();
+            (status, content_type, body.to_owned())
+        };
 
-    expect(
-        (
-            dev_status,
-            dev_ctype.starts_with("text/javascript"),
-            dev_body.contains("export function audioDevice"),
-            wrk_status,
-            wrk_ctype.starts_with("text/javascript"),
-            wrk_body.contains("registerProcessor(\"gemdota2-stereo\""),
-            trav_status,
-            enc_trav_status,
-            probe_status,
-        ),
-        Expected::contract(
-            "serve_web.py serves /audio/device.js and /audio/worklet.js with text/javascript MIME and rejects traversal and probe paths with 404",
-            (200, true, true, 200, true, true, 404, 404, 404),
-        ),
-    );
+        let (dev_status, dev_ctype, dev_body) = http_get("/audio/device.js");
+        let (wrk_status, wrk_ctype, wrk_body) = http_get("/audio/worklet.js");
+        let (trav_status, _, _) = http_get("/audio/../client.js");
+        let (enc_trav_status, _, _) = http_get("/audio/%2e%2e/client.js");
+        let (probe_status, _, _) = http_get("/audio/probe/check.py");
+        drop(server);
 
-    // 2. Boot REAL index.html in headless Chromium Hero Demo, perform a trusted user gesture,
-    //    cast Shadowraze, and assert AudioContext + AudioWorklet attach with zero errors and
-    //    non-zero stereo PCM samples delivered.
-    let report = end_user_web_audio();
-    expect(
-        (
-            report.before_gesture_contexts,
-            report.contexts_created >= 1,
-            report.context_state == "running",
-            report.sample_rate >= 8_000,
-            report.worklet_loaded,
-            report.worklet_node_created,
-            report.worklet_started,
-            report.blocks_delivered >= 4,
-            report.non_zero_samples > 0 && report.peak_abs > 1e-4,
-            report.console_errors.is_empty(),
-            report.page_errors.is_empty(),
-        ),
-        Expected::contract(
-            "Real index.html in headless Chromium respects autoplay before gesture, unlocks AudioContext + AudioWorklet on trusted click, incurs 0 console/page errors, and delivers non-zero stereo PCM samples on Hero Demo cast",
+        expect(
             (
-                0, true, true, true, true, true, true, true, true, true, true,
+                dev_status,
+                dev_ctype.starts_with("text/javascript"),
+                dev_body.contains("export function audioDevice"),
+                wrk_status,
+                wrk_ctype.starts_with("text/javascript"),
+                wrk_body.contains("registerProcessor(\"gemdota2-stereo\""),
+                trav_status,
+                enc_trav_status,
+                probe_status,
             ),
-        ),
-    );
+            Expected::contract(
+                "serve_web.py serves /audio/device.js and /audio/worklet.js with text/javascript MIME and rejects traversal and probe paths with 404",
+                (200, true, true, 200, true, true, 404, 404, 404),
+            ),
+        );
+
+        // 2. Boot REAL index.html in headless Chromium Hero Demo, perform a trusted user gesture,
+        //    cast Shadowraze, and assert AudioContext + AudioWorklet attach with zero errors and
+        //    non-zero stereo PCM samples delivered.
+        let report = end_user_web_audio();
+        expect(
+            (
+                report.before_gesture_contexts,
+                report.contexts_created >= 1,
+                report.context_state == "running",
+                report.sample_rate >= 8_000,
+                report.worklet_loaded,
+                report.worklet_node_created,
+                report.worklet_started,
+                report.blocks_delivered >= 4,
+                report.non_zero_samples > 0 && report.peak_abs > 1e-4,
+                report.console_errors.is_empty(),
+                report.page_errors.is_empty(),
+            ),
+            Expected::contract(
+                "Real index.html in headless Chromium respects autoplay before gesture, unlocks AudioContext + AudioWorklet on trusted click, incurs 0 console/page errors, and delivers non-zero stereo PCM samples on Hero Demo cast",
+                (
+                    0, true, true, true, true, true, true, true, true, true, true,
+                ),
+            ),
+        );
+    }
 }
 
 #[test]
@@ -1793,11 +1793,8 @@ fn audio_output_prefetch_lead_recovers_and_honors_master_mute() {
     use gemdota2_present::Presenter;
     use gemdota2_testkit::{Client, Manual, Server};
 
-    let path = std::env::temp_dir().join(format!(
-        "gemdota2_audio_prefetch_lead_{}.drp",
-        std::process::id()
-    ));
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new("audio_prefetch_lead");
+    let path = scratch.join("match.drp");
     let actor;
     let rate;
     {
@@ -1822,7 +1819,6 @@ fn audio_output_prefetch_lead_recovers_and_honors_master_mute() {
         }
     }
     let replay_bytes = std::fs::read(&path).expect("read replay");
-    super::remove_if_exists(&path);
 
     let (track, catalog, media, _, _) = local_call(actor, rate);
     let routing = catalog.routing().clone();

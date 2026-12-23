@@ -98,7 +98,7 @@ def main() -> None:
     parser.add_argument("--replay", type=Path, help="optional .drp replay mounted at /replay.drp")
     parser.add_argument("--store", "--pack", dest="store", type=Path, help="optional Pack v13 CAS store mounted at /store/ and /pack/")
     parser.add_argument("--bind", default="127.0.0.1", help="bind host (default 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
+    parser.add_argument("--port", type=int, default=8080, help="TCP port (default 8080; 0 takes a free one)")
     args = parser.parse_args()
 
     server = ThreadingHTTPServer((args.bind, args.port), StoreHandler)
@@ -108,7 +108,7 @@ def main() -> None:
     server.replay_file = args.replay.resolve(strict=True) if args.replay else None
     server.store_dir = args.store.resolve(strict=True) if args.store else None
 
-    url = f"http://{args.bind}:{args.port}/"
+    url = f"http://{args.bind}:{server.server_address[1]}/"
     query = []
     if server.replay_file is not None:
         query.append("replay=/replay.drp")

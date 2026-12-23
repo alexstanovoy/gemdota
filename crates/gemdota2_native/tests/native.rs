@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 use gemdota2_audio::*;
 use gemdota2_native::NativeDevice;
+use gemdota2_scratch::Scratch;
 use std::{process::Command as Process, sync::Arc};
 
 #[test]
@@ -109,9 +110,8 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
         .finish_partitioned(layout, compress_frame_lz4)
         .expect("encode store");
 
-    let store_dir =
-        std::env::temp_dir().join(format!("gemdota2-native-boot-e2e-{}", std::process::id()));
-    drop(std::fs::remove_dir_all(&store_dir));
+    let scratch = Scratch::new("native_boot");
+    let store_dir = scratch.join("pack");
     let cache = Cache::new(&store_dir);
     cache.store_encoded(&encoded).expect("store encoded pack");
 
@@ -237,8 +237,6 @@ fn native_cold_boot_missing_and_corrupt_blobs_surface_boot_error_and_recover_via
         assert!(presenter.is_screen_ready());
         assert!(presenter.desired_shard_requests().is_empty());
     }
-
-    drop(std::fs::remove_dir_all(&store_dir));
 }
 
 #[test]
@@ -253,11 +251,8 @@ fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
     let bin = env!("CARGO_BIN_EXE_gemdota2_native");
 
     // 1. Missing --pack directory MUST exit non-zero with explicit error on stderr.
-    let missing_dir = std::env::temp_dir().join(format!(
-        "gemdota2-native-missing-pack-{}",
-        std::process::id()
-    ));
-    drop(std::fs::remove_dir_all(&missing_dir));
+    let scratch = Scratch::new("bad_packs");
+    let missing_dir = scratch.join("missing");
     let out_missing = Process::new(bin)
         .args(["--pack", &missing_dir.display().to_string()])
         .output()
@@ -274,11 +269,7 @@ fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
     );
 
     // 2. Corrupt current.json with `--demo --hero axe --pack BAD` MUST exit non-zero (never silently drop --demo!).
-    let corrupt_dir = std::env::temp_dir().join(format!(
-        "gemdota2-native-corrupt-pack-{}",
-        std::process::id()
-    ));
-    drop(std::fs::remove_dir_all(&corrupt_dir));
+    let corrupt_dir = scratch.join("corrupt");
     std::fs::create_dir_all(&corrupt_dir).expect("create corrupt dir");
     std::fs::write(corrupt_dir.join("current.json"), "{not-valid-json").expect("write corrupt");
     let out_demo = Process::new(bin)
@@ -300,7 +291,6 @@ fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
         stderr_demo.contains("invalid pack index"),
         "corrupt --pack stderr must report invalid pack index (got {stderr_demo:?})"
     );
-    drop(std::fs::remove_dir_all(&corrupt_dir));
 
     // 3. BC-only store opened for an ASTC-only GPU adapter MUST fail loudly (zero silent BC fallback).
     let id = Identity::new([31; 32], [32; 32], [33; 32], Tier::Bc);
@@ -330,11 +320,7 @@ fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
             compress_frame_lz4,
         )
         .expect("encode bc-only pack");
-    let tier_dir = std::env::temp_dir().join(format!(
-        "gemdota2-native-bc-only-pack-{}",
-        std::process::id()
-    ));
-    drop(std::fs::remove_dir_all(&tier_dir));
+    let tier_dir = scratch.join("bc_only");
     Cache::new(&tier_dir)
         .store_encoded(&encoded)
         .expect("store bc-only pack");
@@ -354,5 +340,4 @@ fn native_host_exits_nonzero_on_bad_pack_and_missing_tier() {
         spawned_res.is_err(),
         "spawn_pack_open must surface missing-tier error so WindowHost exits non-zero"
     );
-    drop(std::fs::remove_dir_all(&tier_dir));
 }

@@ -14,6 +14,7 @@ use gemdota2_engine::api::{
     SelectionAction, SelectionScreen,
 };
 use gemdota2_feed::Match;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Expected, Manual, RawWire, Server, all_hero_ids, expect, panorama};
 use gemdota2_ui::{
     DocumentId, Pointer, PointerEvent, UiTime, Viewport,
@@ -979,12 +980,11 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     good_head[8..40].copy_from_slice(&gemdota2_feed::WIRE_BUILD_ID);
     let mut wrong_head = good_head;
     wrong_head[8] ^= 0xFF;
-    let tmp_bad =
-        std::env::temp_dir().join(format!("gemdota2_bad_preamble_{}.drp", std::process::id()));
+    let scratch = Scratch::new("bad_preamble");
+    let tmp_bad = scratch.join("match.drp");
     std::fs::write(&tmp_bad, wrong_head).expect("write temp mismatch recording");
     let replay_err = gemdota2_cooker::inspect_replay(&tmp_bad)
         .expect_err("wrong BUILD_ID replay must fail inspect_replay");
-    std::fs::remove_file(&tmp_bad).expect("remove temp mismatch recording");
     expect(
         (
             inspect_recording_preamble(&good_head),

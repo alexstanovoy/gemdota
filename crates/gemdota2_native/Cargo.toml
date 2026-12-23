@@ -26,3 +26,4 @@ winit = { workspace = true, features = ["rwh_06", "x11", "wayland", "wayland-dlo
 
 [dev-dependencies]
 gemdota2_audio.workspace = true
+gemdota2_scratch.workspace = true

@@ -8,6 +8,7 @@ use gemdota2_engine::api::{Action, Clock, Control, Input, Instant, Perspective, 
 use gemdota2_feed::Match;
 use gemdota2_present::{HostEvent, Modifiers, Presenter, feed_all_shards, gpu};
 use gemdota2_render::Batching;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, capture::render_and_readback, expect};
 use std::collections::BTreeMap;
 
@@ -16,11 +17,8 @@ fn at(nanos: u64) -> Instant {
 }
 
 fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
-    let path = std::env::temp_dir().join(format!(
-        "gemdota2_gpu_scene_{tag}_{}.drp",
-        std::process::id()
-    ));
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new(tag);
+    let path = scratch.join("match.drp");
     let action_tick;
     {
         let server = Server::demo_recording(path.clone());
@@ -57,7 +55,6 @@ fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
     let bytes = std::fs::read(&path).expect("server wrote .drp replay");
-    super::remove_if_exists(&path);
     (bytes, action_tick)
 }
 

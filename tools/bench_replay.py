@@ -24,7 +24,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import statistics
 import struct
 import subprocess
@@ -34,13 +33,14 @@ import threading
 import urllib.parse
 import zlib
 
+import browser
 from bench_transitions import (
     ROOT,
     BenchServerState,
     ReusableTCPServer,
     discover_pack_dir,
     discover_web_pkg,
-    find_chromium,
+    in_use,
     make_handler,
     run_chromium_scenario,
     target_dir,
@@ -331,7 +331,8 @@ def run_native(args, pack_dir: Path) -> dict:
         package = ["-p", "gemdota2_native", "--example", "replay_frame_time"]
         subprocess.run(["cargo", "build", "--locked", "--release", *package], cwd=ROOT, check=True)
         binary = target_dir() / "release" / "examples" / "replay_frame_time"
-    with tempfile.TemporaryDirectory(prefix="gd2-bench-replay-") as scratch:
+    # On the disk: the frames are of some megabytes each.
+    with tempfile.TemporaryDirectory(prefix="bench-replay-", dir=target_dir()) as scratch:
         options = {
             "--replay": args.replay,
             "--pack": pack_dir,
@@ -412,15 +413,12 @@ def run_web(args, pack_dir: Path) -> dict:
     keyframes: dict[int, bytes] = {}
     server = ReusableTCPServer(("127.0.0.1", 0), make_replay_handler(args, state, keyframes))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    profile = Path(tempfile.mkdtemp(prefix="gd2-bench-replay-web-"))
     try:
-        raw = run_chromium_scenario(
-            find_chromium(), profile, server.server_address[1], state, "replay", False, args.timeout
-        )
+        with browser.profile("bench_replay") as profile:
+            raw = run_chromium_scenario(profile, server.server_address[1], state, "replay", False, args.timeout)
     finally:
         server.shutdown()
         server.server_close()
-        shutil.rmtree(profile, ignore_errors=True)
     raw.pop("blob_network_fetches")
     result = summarize(raw)
     if len(keyframes) != len(args.keyframes):
@@ -500,10 +498,11 @@ def main(argv: list[str] | None = None) -> int:
         "resolution": args.resolution,
         "fps": args.fps,
     }
-    if args.backend != "web":
-        report["native"] = run_native(args, pack_dir)
-    if args.backend != "native":
-        report["web"] = run_web(args, pack_dir)
+    with in_use(pack_dir):
+        if args.backend != "web":
+            report["native"] = run_native(args, pack_dir)
+        if args.backend != "native":
+            report["web"] = run_web(args, pack_dir)
     changed = changed_frames(report)
     if changed:
         print(f"frames changed: {', '.join(changed)}", file=sys.stderr)

@@ -37,6 +37,7 @@ capture = [
 [dependencies]
 gemdota2_audio.workspace = true
 gemdota2_particles.workspace = true
+gemdota2_scratch.workspace = true
 gemdota2_ui.workspace = true
 heatel_dota.workspace = true
 heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "locate"] }

@@ -8,9 +8,27 @@ pub mod attacks;
 pub mod buildings;
 pub mod cases;
 mod cdp;
+mod chromium;
 pub mod compare;
 pub mod native;
 pub mod web;
+
+/// A page or process that has not done the next thing for this long hangs.
+const HANG_GUARD: Duration = gemdota2_scratch::hang_guard();
+
+/// Look again and again until there is something, or nothing for as long as [`HANG_GUARD`].
+fn wait_until<T>(
+    mut look: impl FnMut() -> Result<Option<T>, CaptureError>,
+) -> Result<Option<T>, CaptureError> {
+    const PAUSE: Duration = Duration::from_millis(25);
+    for _ in 0..HANG_GUARD.as_millis() / PAUSE.as_millis() {
+        if let Some(found) = look()? {
+            return Ok(Some(found));
+        }
+        thread::sleep(PAUSE);
+    }
+    Ok(None)
+}
 
 pub use compare::{
     CaptureComparison, ParityPolicy, PixelMetrics, StructuralMismatch, compare_captures,
@@ -28,8 +46,8 @@ pub use web::{
     EndUserWebAudioReport, EndUserWebBootReport, EndUserWebEdgePanReport,
     EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebAudioPathReport, WebAudioStretch,
     WebHarness, run_end_user_web_audio_check, run_end_user_web_boot_checks,
-    run_end_user_web_boot_checks_with_gate, run_end_user_web_edge_pan_check,
-    run_end_user_web_late_spawn_check, run_end_user_web_lifecycle_check, run_web_audio_path_check,
+    run_end_user_web_edge_pan_check, run_end_user_web_late_spawn_check,
+    run_end_user_web_lifecycle_check, run_web_audio_path_check,
 };
 
 use serde::{Deserialize, Serialize};
@@ -38,6 +56,8 @@ use std::{
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
 };
 
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -433,18 +453,11 @@ pub fn luma_rgb(rgb: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemdota2_scratch::Scratch;
 
     #[test]
     fn atomic_writers_create_valid_png_and_clean_temp_files_on_error() {
-        let dir = std::env::temp_dir().join(format!(
-            "gemdota2_testkit_atomic_{}_{}",
-            std::process::id(),
-            ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        if let Err(err) = fs::remove_dir_all(&dir) {
-            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-        }
-        fs::create_dir_all(&dir).expect("create temp dir");
+        let dir = Scratch::new("atomic_writers");
 
         let png_path = dir.join("ok.png");
         save_png(&png_path, 2, 2, &[255u8; 16]).expect("save valid 2x2 png");
@@ -461,7 +474,7 @@ mod tests {
         assert!(save_png(&blocking_dir, 2, 2, &[0u8; 16]).is_err());
         assert!(write_bytes_atomic(&blocking_dir, b"{}").is_err());
 
-        let leftover_temps: Vec<_> = fs::read_dir(&dir)
+        let leftover_temps: Vec<_> = fs::read_dir(dir.path())
             .expect("read temp dir")
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
@@ -470,6 +483,5 @@ mod tests {
             leftover_temps.is_empty(),
             "temp files leaked on error: {leftover_temps:?}"
         );
-        fs::remove_dir_all(&dir).expect("remove temp dir");
     }
 }

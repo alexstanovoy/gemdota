@@ -2375,15 +2375,13 @@ mod tests {
 
     #[test]
     fn a_model_that_cannot_be_read_fails_by_name_and_does_not_pass_for_one_without_effects() {
-        let name = format!("gemdota2_broken_model_{}", std::process::id());
-        let loose = std::env::temp_dir().join(name);
+        let loose = gemdota2_scratch::Scratch::new("broken_model");
         std::fs::create_dir_all(loose.join("models")).expect("make a directory");
         std::fs::write(loose.join("models/broken.vmdl_c"), b"no model").expect("write a file");
         let install = Install::open(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"))
-            .and_then(|install| install.overlay_dir(&loose))
+            .and_then(|install| install.overlay_dir(loose.path()))
             .expect("open install");
         let started = attack_animation_particles(&install, "models/broken.vmdl");
-        std::fs::remove_dir_all(&loose).expect("clean up");
         let error = started.expect_err("it is no model").to_string();
         assert!(error.contains("models/broken.vmdl"), "{error}");
     }

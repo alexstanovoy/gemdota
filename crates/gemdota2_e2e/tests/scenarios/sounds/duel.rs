@@ -7,6 +7,7 @@ use dotaoss_proto::{
 use gemdota2_audio::Decision;
 use gemdota2_client::audio::{Sounded, Unheard};
 use gemdota2_engine::api::{Action, Duration, Input, Perspective, Phase, Purchase};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client as Seat, ScriptedNetwork, Server};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +16,7 @@ use std::{
     sync::OnceLock,
 };
 
-use super::super::{gpu_permit, remove_if_exists};
+use super::super::gpu_permit;
 
 /// The duel as it was recorded, and as it was told to the Radiant seat from lobby to result.
 pub struct Duel {
@@ -146,8 +147,8 @@ pub fn duel() -> &'static Duel {
 }
 
 fn record_duel() -> Duel {
-    let path = std::env::temp_dir().join(format!("gemdota2_sounds_{}.drp", std::process::id()));
-    remove_if_exists(&path);
+    let scratch = Scratch::new("sounds");
+    let path = scratch.join("match.drp");
     let server = Server::match_cheats_recording(path.clone());
     let mut play = Play::begin(&server);
     let is = |hero| move |unit: &UnitView| unit.hero == Some(hero);
@@ -304,7 +305,6 @@ fn record_duel() -> Duel {
     let Play { told, chapters, .. } = play;
     drop(server);
     let recording = fs::read(&path).expect("read the recording");
-    remove_if_exists(&path);
     Duel {
         recording,
         seat,

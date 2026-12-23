@@ -10,12 +10,13 @@ use gemdota2_engine::api::{
     Phase, Speed, Tick,
 };
 use gemdota2_feed::Match;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect, panorama};
 use gemdota2_ui::{
     DocumentId, Image, LayoutUnit, PanelId, Pointer, PointerEvent, Ratio, Ui, UiTime, Viewport,
     hud::ShopTab,
 };
-use std::{env, fs};
+use std::fs;
 
 fn mount_full_hud() -> MatchHud {
     let fixture = panorama::install();
@@ -178,9 +179,8 @@ fn scoreboard_respects_fow_privacy_and_discloses_under_spectator() {
 
 #[test]
 fn transport_bar_follows_authority_matrix_and_drives_controls() {
-    let replay_path =
-        env::temp_dir().join(format!("gemdota2_hud_transport_{}.drp", std::process::id()));
-    super::remove_if_exists(&replay_path);
+    let scratch = Scratch::new("hud_transport");
+    let replay_path = scratch.join("match.drp");
 
     let (
         lp_auth,
@@ -293,7 +293,6 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
 
     // 3. Recorded replay: local pause + seek + rate + 3 perspectives -> full Transport Bar visible & interactive.
     let bytes = fs::read(&replay_path).unwrap();
-    super::remove_if_exists(&replay_path);
     let mut clock = Clock::new(Manual::default());
     let base = clock.now().unwrap();
     let mut rec = Match::recording(bytes, base, Perspective::Spectator).unwrap();
@@ -1120,9 +1119,8 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
     use gemdota2_client::{Client as PureClient, Modifiers};
     use gemdota2_engine::api::collect_perspective_sight;
 
-    let replay_path =
-        env::temp_dir().join(format!("gemdota2_hud_fow_scrub_{}.drp", std::process::id()));
-    super::remove_if_exists(&replay_path);
+    let scratch = Scratch::new("hud_fow_scrub");
+    let replay_path = scratch.join("match.drp");
 
     let (live_spec_chat_ok, minimap_matches_shared_sight) = {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
@@ -1207,7 +1205,6 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
 
     // 3. Replay: Enter does NOT open chat; open Shop occludes scrubber; rapid Move drags coalesce to ONE seek per frame.
     let bytes = fs::read(&replay_path).unwrap();
-    super::remove_if_exists(&replay_path);
     let mut clock = Clock::new(Manual::default());
     let base = clock.now().unwrap();
     let rec = Match::recording(bytes, base, Perspective::Spectator).unwrap();

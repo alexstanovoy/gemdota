@@ -10,6 +10,7 @@ use gemdota2_engine::api::{
 use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, view};
 use gemdota2_render::{Batching, MAX_GEOMETRY_CHUNK_BYTES, Sample};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{
     Client, Expected, Manual, Server,
     capture::{render_and_readback, save_png},
@@ -118,13 +119,9 @@ fn luma(rgb: [f64; 3]) -> f64 {
 fn cooked_dota_world_lighting_upload_and_fow_parity() {
     let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let capture_dir = std::env::var_os("GEMDOTA2_CAPTURE_DIR").map(PathBuf::from);
-    let temp_work =
-        std::env::temp_dir().join(format!("gemdota2_world_parity_{}", std::process::id()));
-    let work = capture_dir.clone().unwrap_or_else(|| {
-        super::remove_dir_if_exists(&temp_work);
-        fs::create_dir_all(&temp_work).expect("temp workdir");
-        temp_work.clone()
-    });
+    let scratch = Scratch::new("world_parity");
+    let work = capture_dir.clone();
+    let work = work.unwrap_or_else(|| scratch.path().to_owned());
     let drp_path = if capture_dir.is_some() {
         work.join("sample-fresh.drp")
     } else {
@@ -385,8 +382,4 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
             (true, true),
         ),
     );
-
-    if capture_dir.is_none() {
-        super::remove_dir_if_exists(&temp_work);
-    }
 }

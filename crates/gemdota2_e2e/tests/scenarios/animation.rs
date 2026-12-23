@@ -2,6 +2,7 @@ use dotaoss_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
 use gemdota2_anim::{GameTime, OccurrenceId, SequenceGraph};
 use gemdota2_engine::api::{Clock, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Expected, Install, Manual, expect};
 
 #[test]
@@ -782,10 +783,8 @@ fn death_animation_corpse_live_replay_parity_unpickable_decay_and_respawn() {
         use dotaoss_proto::Role;
         use gemdota2_engine::api::Phase;
 
-        let parity_path = std::env::temp_dir().join(format!(
-            "gemdota2_corpse_live_replay_parity_{}.drp",
-            std::process::id()
-        ));
+        let scratch = Scratch::new("corpse_live_replay_parity");
+        let parity_path = scratch.join("match.drp");
         drop(std::fs::remove_file(&parity_path));
 
         let send_all = |client: &mut Client, wire: &mut gemdota2_testkit::RawWire| {

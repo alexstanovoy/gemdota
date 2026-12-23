@@ -16,6 +16,7 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use gemdota2_ui::{Pointer, PointerEvent};
 
@@ -24,11 +25,8 @@ fn at(nanos: u64) -> Instant {
 }
 
 fn record_cast_replay(tag: &str) -> (Vec<u8>, u32) {
-    let path = std::env::temp_dir().join(format!(
-        "gemdota2_presentation_streams_{tag}_{}.drp",
-        std::process::id()
-    ));
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new(tag);
+    let path = scratch.join("match.drp");
     let cast_tick;
     {
         let server = Server::demo_recording(path.clone());
@@ -52,7 +50,6 @@ fn record_cast_replay(tag: &str) -> (Vec<u8>, u32) {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
     let bytes = std::fs::read(&path).expect("server wrote .drp replay");
-    super::remove_if_exists(&path);
     (bytes, cast_tick)
 }
 
@@ -396,8 +393,8 @@ fn identical_hud_digest_live_vs_recording() {
             .unwrap()
     }
 
-    let path = std::env::temp_dir().join(format!("gemdota2_hud_parity_{}.drp", std::process::id()));
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new("hud_parity");
+    let path = scratch.join("match.drp");
 
     let target_tick;
     let ability_count;
@@ -487,7 +484,6 @@ fn identical_hud_digest_live_vs_recording() {
     }
 
     let bytes = std::fs::read(&path).expect("recorded .drp bytes");
-    super::remove_if_exists(&path);
 
     let mut rec_feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
     let rec_at = at(1_000_000);

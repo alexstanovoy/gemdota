@@ -15,6 +15,7 @@ use gemdota2_engine::api::{Action, Clock, Control, Input, Instant, Perspective, 
 use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, gpu};
 use gemdota2_render::{Batching, Config, Epoch, Renderer, Scene, View};
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, capture::attacks::AttackMoment, expect};
 use std::{
     env, fs,
@@ -48,10 +49,8 @@ fn to_asset_tier(tier: gemdota2_render::Tier) -> gemdota2_assets::Tier {
 
 fn residency_fixture(tier: gemdota2_render::Tier) -> &'static ResidencyFixture {
     FIXTURE.get_or_init(|| {
-        let dir = env::temp_dir().join(format!("gemdota2_residency_fix_{}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create residency fixture dir");
-        let replay_path = dir.join("residency.drp");
-        super::remove_if_exists(&replay_path);
+        let scratch = Scratch::new("residency");
+        let replay_path = scratch.join("match.drp");
 
         let (target_tick, moved_tick) = {
             let server = Server::demo_recording(replay_path.clone());
@@ -86,7 +85,6 @@ fn residency_fixture(tier: gemdota2_render::Tier) -> &'static ResidencyFixture {
         options.skip_mips = 0;
         options.include_all_units = false;
         let pack_dir = super::pack_cache::ensure_dual_pack(&options);
-        super::remove_if_exists(&replay_path);
 
         ResidencyFixture {
             replay_bytes,

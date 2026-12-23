@@ -26,21 +26,23 @@ Usage:
 """
 
 import argparse
+import contextlib
+import fcntl
 import http.server
 import json
 import math
 import os
 from pathlib import Path
-import shutil
-import signal
 import socketserver
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import browser
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "crates" / "gemdota2_web"
@@ -224,6 +226,19 @@ def discover_pack_dir(explicit: str | None) -> Path:
     return best[1]
 
 
+@contextlib.contextmanager
+def in_use(pack_dir: Path):
+    """Keeps a pack of the cache where it is: others remove those that nobody has used for longest, but no locked one."""
+    ready = pack_dir / ".ready"
+    if not ready.is_file():
+        yield
+        return
+    with open(pack_dir.with_name(pack_dir.name + ".lock"), "a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        ready.touch()
+        yield
+
+
 def discover_web_pkg(explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit)
@@ -242,26 +257,6 @@ def discover_web_pkg(explicit: str | None) -> Path:
         if (cand / "gemdota2_web.js").is_file() and (cand / "gemdota2_web_bg.wasm").is_file():
             return cand
     raise SystemExit("built web pkg not found (run `tools/product web` first or pass --web-pkg)")
-
-
-def find_chromium() -> Path:
-    candidates = []
-    if os.environ.get("GEMDOTA_CHROMIUM"):
-        candidates.append(Path(os.environ["GEMDOTA_CHROMIUM"]))
-    candidates.extend([
-        Path("/usr/lib/chromium/chromium"),
-        Path("/usr/bin/chromium"),
-        Path("/usr/bin/chromium-browser"),
-        Path("/usr/bin/google-chrome"),
-    ])
-    for name in ("chromium", "chromium-browser", "google-chrome"):
-        found = shutil.which(name)
-        if found:
-            candidates.append(Path(found))
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    raise SystemExit("headless Chromium not found (set GEMDOTA_CHROMIUM)")
 
 
 BENCH_HTML = f"""<!doctype html>
@@ -1103,7 +1098,6 @@ class ReusableTCPServer(socketserver.ThreadingTCPServer):
 
 
 def run_chromium_scenario(
-    chromium: Path,
     profile_dir: Path,
     port: int,
     state: BenchServerState,
@@ -1113,44 +1107,14 @@ def run_chromium_scenario(
 ) -> dict:
     state.reset_result()
     state.block_blob_network = block_blob_network
-    url = f"http://127.0.0.1:{port}/bench.html?scenario={scenario}"
-    cmd = [
-        str(chromium),
-        "--headless=new",
-        "--no-sandbox",
-        "--disable-gpu-sandbox",
-        "--enable-unsafe-webgpu",
-        "--use-angle=vulkan",
-        "--enable-features=Vulkan",
-        "--disable-vulkan-surface",
-        "--ignore-gpu-blocklist",
-        f"--user-data-dir={profile_dir}",
-        url,
-    ]
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-    try:
+    with browser.Browser(profile_dir, f"http://127.0.0.1:{port}/bench.html?scenario={scenario}") as chromium:
         if not state.result_event.wait(timeout=timeout_secs):
-            raise RuntimeError(f"Chromium scenario {scenario!r} timed out after {timeout_secs}s")
+            raise RuntimeError(f"Chromium scenario {scenario!r} timed out after {timeout_secs}s\n{chromium.last_words()}")
         if state.error_payload is not None:
             raise RuntimeError(f"Chromium scenario {scenario!r} failed: {state.error_payload}")
         out = dict(state.result_payload)
         out["blob_network_fetches"] = state.blob_network_hits
         return out
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
 
 
 def aggregate_samples(samples: list[dict]) -> dict:
@@ -1274,53 +1238,48 @@ def run_native_bench(pack_dir: Path, runs: int) -> dict:
 
 
 def run_web_bench(pack_dir: Path, web_pkg: Path, runs: int, run_worker_tests: bool) -> dict:
-    chromium = find_chromium()
     state = BenchServerState(pack_dir, web_pkg)
-    profile_dir = Path(tempfile.mkdtemp(prefix="gd2-bench-web-"))
     server = ReusableTCPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # Warm OPFS with Boot + Menu + Demo + 10-Hero All Pick (transcodeLz4=true).
-        run_chromium_scenario(chromium, profile_dir, port, state, "warmup", block_blob_network=False, timeout_secs=180.0)
-        # Measure all 3 isolated fresh-start scenarios `runs` times from warm OPFS (0 network blobs!).
-        boot_samples = []
-        demo_samples = []
-        all_pick_samples = []
-        for _ in range(runs):
-            boot_samples.append(run_chromium_scenario(chromium, profile_dir, port, state, "boot_to_menu", block_blob_network=True))
-            demo_samples.append(run_chromium_scenario(chromium, profile_dir, port, state, "menu_to_demo", block_blob_network=True))
-            all_pick_samples.append(run_chromium_scenario(chromium, profile_dir, port, state, "menu_to_all_pick", block_blob_network=True))
-        result = {
-            "backend": "chromium-webgpu-opfs",
-            "runs": runs,
-            "boot_to_menu": aggregate_boot_samples(boot_samples),
-            "menu_to_demo": aggregate_samples(demo_samples),
-            "menu_to_all_pick": aggregate_samples(all_pick_samples),
-        }
-        if run_worker_tests:
-            test_profile = Path(tempfile.mkdtemp(prefix="gd2-bench-pool-"))
-            try:
-                pool_res = run_chromium_scenario(
-                    chromium, test_profile, port, state, "worker_pool_tests", block_blob_network=False, timeout_secs=180.0
-                )
-                pool_res["flaky_429_503_exercised"] = any(v >= 3 for v in state.flaky_counts.values())
-                pool_res["crash_fault_injected"] = state.crash_injected >= 1
-                pool_res["hang_fault_injected"] = state.hang_injected >= 1
-                pool_res["respawn_storm_hits_bounded"] = 2 <= state.broken_worker_hits <= 8
-                pool_res["stream_stall_and_slow_exercised"] = (
-                    state.stream_stall_aborted >= 1 and state.stream_slow_completed >= 1
-                )
-                pool_res["cancel_abort_observed_on_server"] = state.cancel_aborts_observed >= 1
-                result["worker_pool_tests"] = pool_res
-            finally:
-                shutil.rmtree(test_profile, ignore_errors=True)
-        return result
+        with browser.profile("bench_web") as profile_dir:
+            # Warm OPFS with Boot + Menu + Demo + 10-Hero All Pick (transcodeLz4=true).
+            run_chromium_scenario(profile_dir, port, state, "warmup", block_blob_network=False, timeout_secs=180.0)
+            # Measure all 3 isolated fresh-start scenarios `runs` times from warm OPFS (0 network blobs!).
+            boot_samples = []
+            demo_samples = []
+            all_pick_samples = []
+            for _ in range(runs):
+                boot_samples.append(run_chromium_scenario(profile_dir, port, state, "boot_to_menu", block_blob_network=True))
+                demo_samples.append(run_chromium_scenario(profile_dir, port, state, "menu_to_demo", block_blob_network=True))
+                all_pick_samples.append(run_chromium_scenario(profile_dir, port, state, "menu_to_all_pick", block_blob_network=True))
+            result = {
+                "backend": "chromium-webgpu-opfs",
+                "runs": runs,
+                "boot_to_menu": aggregate_boot_samples(boot_samples),
+                "menu_to_demo": aggregate_samples(demo_samples),
+                "menu_to_all_pick": aggregate_samples(all_pick_samples),
+            }
+            if run_worker_tests:
+                with browser.profile("bench_pool") as test_profile:
+                    pool_res = run_chromium_scenario(
+                        test_profile, port, state, "worker_pool_tests", block_blob_network=False, timeout_secs=180.0
+                    )
+                    pool_res["flaky_429_503_exercised"] = any(v >= 3 for v in state.flaky_counts.values())
+                    pool_res["crash_fault_injected"] = state.crash_injected >= 1
+                    pool_res["hang_fault_injected"] = state.hang_injected >= 1
+                    pool_res["respawn_storm_hits_bounded"] = 2 <= state.broken_worker_hits <= 8
+                    pool_res["stream_stall_and_slow_exercised"] = (
+                        state.stream_stall_aborted >= 1 and state.stream_slow_completed >= 1
+                    )
+                    pool_res["cancel_abort_observed_on_server"] = state.cancel_aborts_observed >= 1
+                    result["worker_pool_tests"] = pool_res
+            return result
     finally:
         server.shutdown()
         server.server_close()
-        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def _lookup(obj, keys: tuple[str, ...]):
@@ -1461,11 +1420,12 @@ def main() -> int:
     pack_dir = discover_pack_dir(args.pack_dir)
     report = {"pack_dir": str(pack_dir), "runs": args.runs, "budgets": BUDGETS}
 
-    if not args.web_only:
-        report["native"] = run_native_bench(pack_dir, args.runs)
-    if not args.native_only:
-        web_pkg = discover_web_pkg(args.web_pkg)
-        report["web"] = run_web_bench(pack_dir, web_pkg, args.runs, run_worker_tests=not args.skip_worker_tests)
+    with in_use(pack_dir):
+        if not args.web_only:
+            report["native"] = run_native_bench(pack_dir, args.runs)
+        if not args.native_only:
+            web_pkg = discover_web_pkg(args.web_pkg)
+            report["web"] = run_web_bench(pack_dir, web_pkg, args.runs, run_worker_tests=not args.skip_worker_tests)
 
     if args.json:
         print(json.dumps(report, indent=2))

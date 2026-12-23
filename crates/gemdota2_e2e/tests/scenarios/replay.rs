@@ -8,20 +8,16 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::Match;
 use gemdota2_present::api::Presenter;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 fn at(nanos: u64) -> Instant {
     Clock::new(Manual { nanos }).now().unwrap()
 }
 
 fn record_real_solo_replay() -> Vec<u8> {
-    // Tests of one process record at the same time.
-    static RECORDINGS: AtomicU32 = AtomicU32::new(0);
-    let recording = RECORDINGS.fetch_add(1, Ordering::Relaxed);
-    let name = format!("gemdota2_e2e_replay_{}_{recording}.drp", std::process::id());
-    let path = std::env::temp_dir().join(name);
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new("solo_replay");
+    let path = scratch.join("match.drp");
     {
         let server = Server::solo_recording(path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -42,9 +38,7 @@ fn record_real_solo_replay() -> Vec<u8> {
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
-    let bytes = std::fs::read(&path).expect("server wrote .drp replay");
-    super::remove_if_exists(&path);
-    bytes
+    std::fs::read(&path).expect("server wrote .drp replay")
 }
 
 #[test]
@@ -225,11 +219,8 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
     use dotaoss_proto::{Audience, Body, Cheat, Speaker};
     use gemdota2_engine::api::Outcome;
 
-    let path = std::env::temp_dir().join(format!(
-        "gemdota2_e2e_replay_full_msgs_{}.drp",
-        std::process::id()
-    ));
-    super::remove_if_exists(&path);
+    let scratch = Scratch::new("e2e_replay_full_msgs");
+    let path = scratch.join("match.drp");
     {
         let server = Server::demo_recording(path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -255,7 +246,6 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
     let bytes = std::fs::read(&path).expect("server wrote .drp replay");
-    super::remove_if_exists(&path);
 
     let mut feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
     let step_ns: u64 = 100_000_000;
@@ -403,10 +393,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
 
     let dota_dir =
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
-    let work =
-        std::env::temp_dir().join(format!("gemdota2_e2e_pack_replay_{}", std::process::id()));
-    super::remove_dir_if_exists(&work);
-    std::fs::create_dir_all(&work).expect("temp workdir");
+    let work = Scratch::new("pack_replay");
     let drp_path = work.join("match.drp");
 
     // 1. Record a real SoloMid .drp replay with movement, combat, creeps, and spell casts.
@@ -702,8 +689,6 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
             (true, true, true, true, true, true, true),
         ),
     );
-
-    super::remove_dir_if_exists(&work);
 }
 
 #[test]

@@ -11,6 +11,7 @@ use gemdota2_engine::api::{
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{
     Client, Expected, Manual, Server,
     capture::{render_and_readback, save_png},
@@ -121,10 +122,7 @@ fn record_hud_replay(path: &Path) {
 fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let dota_dir =
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
-    let work =
-        std::env::temp_dir().join(format!("gemdota2_e2e_panorama_hud_{}", std::process::id()));
-    super::remove_dir_if_exists(&work);
-    std::fs::create_dir_all(&work).expect("temp workdir");
+    let work = Scratch::new("panorama_hud");
     let drp_path = work.join("hud.drp");
 
     record_hud_replay(&drp_path);
@@ -603,6 +601,4 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
             (true, true, true, true),
         ),
     );
-
-    super::remove_dir_if_exists(&work);
 }

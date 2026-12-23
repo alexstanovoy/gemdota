@@ -39,6 +39,7 @@ PRODUCT_DENY = {
     "gemdota2_cooker",
     "gemdota2_testkit",
     "gemdota2_e2e",
+    "gemdota2_scratch",
     "png",
     "texture2ddecoder",
     "meshoptimizer-rs",

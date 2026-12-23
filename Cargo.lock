@@ -1021,6 +1021,7 @@ dependencies = [
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_particles",
+ "gemdota2_scratch",
  "gemdota2_wire",
  "heatel",
  "heatel_dota",
@@ -1066,6 +1067,7 @@ dependencies = [
  "gemdota2_particles",
  "gemdota2_present",
  "gemdota2_render",
+ "gemdota2_scratch",
  "gemdota2_testkit",
  "gemdota2_ui",
  "gemdota2_web",
@@ -1115,6 +1117,7 @@ dependencies = [
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_present",
+ "gemdota2_scratch",
  "pollster",
  "tracing",
  "tracing-subscriber",
@@ -1194,6 +1197,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota2_scratch"
+version = "0.1.0"
+
+[[package]]
 name = "gemdota2_testkit"
 version = "0.1.0"
 dependencies = [
@@ -1209,6 +1216,7 @@ dependencies = [
  "gemdota2_particles",
  "gemdota2_present",
  "gemdota2_render",
+ "gemdota2_scratch",
  "gemdota2_ui",
  "heatel",
  "heatel_dota",

@@ -2,7 +2,10 @@
 //! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `pack_worker.js`,
 //! `.drp` replays, and unified Pack v13 CAS stores over an in-process localhost
 //! HTTP/1.1 keep-alive server driving a persistent headless Chromium WebGPU worker.
-use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec, cdp::CdpClient};
+use super::{
+    CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec, HANG_GUARD, cdp::CdpClient,
+    chromium::Browser, wait_until,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -11,7 +14,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Command,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -22,12 +25,10 @@ use std::{
 };
 
 const MAX_POST_BYTES: usize = 64 << 20;
-const CHROMIUM_TIMEOUT_MS: u64 = 180_000;
-const CHROMIUM_PER_JOB_TIMEOUT_MS: u64 = 12_000;
-const CHROMIUM_STALL_TIMEOUT_MS: u64 = 60_000;
-const POLL_STEP_MS: u64 = 200;
-
-static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
+/// How often a wait looks whether the browser is still there.
+const POLL_STEP: Duration = Duration::from_millis(200);
+/// How long a page that has given up must request nothing.
+const QUIET_PAUSE: Duration = Duration::from_millis(550);
 
 const PACK_WORKER_JS: &str = include_str!("../../../gemdota2_web/pack_worker.js");
 const CLIENT_JS: &str = include_str!("../../../gemdota2_web/client.js");
@@ -196,7 +197,6 @@ try {
 /// Reuses one persistent Chromium WebGPU worker across batches and shuts it down cleanly on `Drop`.
 pub struct WebHarness {
     pkg_dir: PathBuf,
-    chromium_path: PathBuf,
     worker: Mutex<Option<PersistentWorker>>,
 }
 
@@ -204,10 +204,8 @@ impl WebHarness {
     /// Construct a `WebHarness` using an explicit wasm-bindgen package directory.
     pub fn new(pkg_dir: PathBuf) -> Result<Self, CaptureError> {
         verify_pkg_dir(&pkg_dir)?;
-        let chromium_path = find_chromium()?;
         Ok(Self {
             pkg_dir,
-            chromium_path,
             worker: Mutex::new(None),
         })
     }
@@ -222,11 +220,6 @@ impl WebHarness {
     #[must_use]
     pub fn pkg_dir(&self) -> &Path {
         &self.pkg_dir
-    }
-
-    #[must_use]
-    pub fn chromium_path(&self) -> &Path {
-        &self.chromium_path
     }
 
     /// Execute one cold, uncached single-frame capture inside Chromium WebGPU
@@ -251,7 +244,7 @@ impl WebHarness {
             .lock()
             .map_err(|_| CaptureError::Web("web worker lock poisoned".into()))?;
         if worker_slot.is_none() {
-            *worker_slot = Some(PersistentWorker::spawn(&self.pkg_dir, &self.chromium_path)?);
+            *worker_slot = Some(PersistentWorker::spawn(&self.pkg_dir)?);
         }
         let worker = worker_slot.as_mut().expect("worker spawned above");
         let res = worker.execute_batch(specs, cold);
@@ -373,13 +366,13 @@ struct PersistentWorker {
     port: u16,
     state: Arc<ServerState>,
     stop: Arc<AtomicBool>,
-    child: ChildGuard,
+    /// None once it is closed.
+    browser: Option<Browser>,
     server_thread: Option<thread::JoinHandle<()>>,
-    profile_dir: PathBuf,
 }
 
 impl PersistentWorker {
-    fn spawn(pkg_dir: &Path, chromium_path: &Path) -> Result<Self, CaptureError> {
+    fn spawn(pkg_dir: &Path) -> Result<Self, CaptureError> {
         let state = Arc::new(ServerState {
             pkg_dir: pkg_dir.to_path_buf(),
             packs: Mutex::new((BTreeMap::new(), Vec::new())),
@@ -398,28 +391,22 @@ impl PersistentWorker {
         let stop = Arc::new(AtomicBool::new(false));
         let server_thread = spawn_http_server(listener, state.clone(), stop.clone());
 
-        let profile_dir = env::temp_dir().join(format!(
-            "gemdota2_web_capture_{}_{}",
-            std::process::id(),
-            PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        if let Err(err) = fs::remove_dir_all(&profile_dir)
-            && err.kind() != ErrorKind::NotFound
-        {
-            return Err(err.into());
-        }
-        fs::create_dir_all(&profile_dir)?;
-
-        let url = format!("http://127.0.0.1:{port}/");
-        let child = ChildGuard::spawn(chromium_path, &profile_dir, &url)?;
-        Ok(Self {
+        // Its server ends with it, whether or not the browser starts.
+        let mut worker = Self {
             port,
             state,
             stop,
-            child,
+            browser: None,
             server_thread: Some(server_thread),
-            profile_dir,
-        })
+        };
+        worker.browser = Some(Browser::open(&format!("http://127.0.0.1:{port}/"), &[])?);
+        Ok(worker)
+    }
+
+    /// Say what went wrong, with what the browser has to say about it.
+    fn failure(&mut self, what: &str) -> CaptureError {
+        let said = self.browser.as_mut().map(Browser::said);
+        CaptureError::Web(format!("{what}\nstderr: {}", said.unwrap_or_default()))
     }
 
     fn execute_batch(
@@ -469,83 +456,11 @@ impl PersistentWorker {
             id
         };
 
-        let total_timeout_ms = CHROMIUM_TIMEOUT_MS
-            .saturating_add((specs.len() as u64).saturating_mul(CHROMIUM_PER_JOB_TIMEOUT_MS));
-        let max_polls = total_timeout_ms / POLL_STEP_MS;
-        let max_stall_polls = CHROMIUM_STALL_TIMEOUT_MS / POLL_STEP_MS;
-        let mut last_completed = 0usize;
-        let mut stalled_polls = 0u64;
-        let mut outcome: Option<Result<(), CaptureError>> = None;
-        for _ in 0..max_polls {
-            match rx.recv_timeout(Duration::from_millis(POLL_STEP_MS)) {
-                Ok(ServerEvent::BatchDone(done_id)) if done_id == batch_id => {
-                    outcome = Some(Ok(()));
-                    break;
-                }
-                Ok(ServerEvent::BatchDone(_)) => {}
-                Ok(ServerEvent::Error(msg)) => {
-                    let stderr_tail = self.child.stop_and_read_stderr();
-                    outcome = Some(Err(CaptureError::Web(format!(
-                        "browser capture failed: {msg}\nstderr: {stderr_tail}"
-                    ))));
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(status) = self.child.try_exited() {
-                        let stderr_tail = self.child.stop_and_read_stderr();
-                        outcome = Some(Err(CaptureError::Web(format!(
-                            "browser exited prematurely ({status})\nstderr: {stderr_tail}"
-                        ))));
-                        break;
-                    }
-                    let completed = self
-                        .state
-                        .results
-                        .lock()
-                        .map(|g| g.keys().filter(|(b, _)| *b == batch_id).count())
-                        .unwrap_or(last_completed);
-                    if completed > last_completed {
-                        last_completed = completed;
-                        stalled_polls = 0;
-                    } else {
-                        stalled_polls += 1;
-                        if stalled_polls >= max_stall_polls {
-                            let next_id = specs.get(completed).map_or("<done>", |s| s.id.as_str());
-                            let stderr_tail = self.child.stop_and_read_stderr();
-                            outcome = Some(Err(CaptureError::Web(format!(
-                                "browser capture stalled for {}s after {completed}/{} jobs (next={next_id})\nstderr: {stderr_tail}",
-                                CHROMIUM_STALL_TIMEOUT_MS / 1000,
-                                specs.len()
-                            ))));
-                            break;
-                        }
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let stderr_tail = self.child.stop_and_read_stderr();
-                    outcome = Some(Err(CaptureError::Web(format!(
-                        "browser event channel closed\nstderr: {stderr_tail}"
-                    ))));
-                    break;
-                }
-            }
-        }
+        let outcome = self.await_batch(batch_id, specs, &rx);
         if let Ok(mut events) = self.state.events.lock() {
             *events = None;
         }
-
-        match outcome {
-            Some(Ok(())) => {}
-            Some(Err(err)) => return Err(err),
-            None => {
-                let stderr_tail = self.child.stop_and_read_stderr();
-                return Err(CaptureError::Web(format!(
-                    "browser capture timed out after {}s (completed {last_completed}/{})\nstderr: {stderr_tail}",
-                    total_timeout_ms / 1000,
-                    specs.len()
-                )));
-            }
-        }
+        outcome?;
 
         let mut map = self
             .state
@@ -565,6 +480,58 @@ impl PersistentWorker {
     }
 }
 
+impl PersistentWorker {
+    /// Wait until the page has delivered the batch, for as long as it goes on delivering frames.
+    fn await_batch(
+        &mut self,
+        batch_id: u64,
+        specs: &[FrameSpec],
+        events: &mpsc::Receiver<ServerEvent>,
+    ) -> Result<(), CaptureError> {
+        let mut completed = 0;
+        let mut stalled = Duration::ZERO;
+        while stalled < HANG_GUARD {
+            match events.recv_timeout(POLL_STEP) {
+                Ok(ServerEvent::BatchDone(done)) if done == batch_id => return Ok(()),
+                Ok(ServerEvent::BatchDone(_)) => {}
+                Ok(ServerEvent::Error(error)) => {
+                    return Err(self.failure(&format!("browser capture failed: {error}")));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(self.failure("browser event channel closed"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(status) = self.browser.as_mut().and_then(Browser::exited) {
+                        let ended = format!("browser exited prematurely ({status})");
+                        return Err(self.failure(&ended));
+                    }
+                    let results = self.state.results.lock();
+                    let count = results
+                        .map(|frames| {
+                            frames
+                                .keys()
+                                .filter(|(batch, _)| *batch == batch_id)
+                                .count()
+                        })
+                        .unwrap_or(completed);
+                    if count > completed {
+                        completed = count;
+                        stalled = Duration::ZERO;
+                    } else {
+                        stalled += POLL_STEP;
+                    }
+                }
+            }
+        }
+        let next = specs.get(completed).map_or("<done>", |spec| &spec.id);
+        Err(self.failure(&format!(
+            "browser capture stalled for {} s after {completed}/{} jobs (next={next})",
+            HANG_GUARD.as_secs(),
+            specs.len()
+        )))
+    }
+}
+
 impl Drop for PersistentWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -572,116 +539,13 @@ impl Drop for PersistentWorker {
             pending.shutdown = true;
             self.state.batch_cv.notify_all();
         }
-        let _ = self.child.stop_and_read_stderr();
+        self.browser = None;
         // Best-effort wake for blocking accept(); listener may already have closed.
         drop(TcpStream::connect(("127.0.0.1", self.port)));
         if let Some(handle) = self.server_thread.take()
             && let Err(err) = handle.join()
         {
             eprintln!("capture http server thread panicked: {err:?}");
-        }
-        if let Err(err) = fs::remove_dir_all(&self.profile_dir)
-            && err.kind() != ErrorKind::NotFound
-        {
-            eprintln!("cleanup temp profile {}: {err}", self.profile_dir.display());
-        }
-    }
-}
-
-struct ChildGuard {
-    child: Option<Child>,
-}
-
-impl ChildGuard {
-    fn spawn_with_args(
-        chromium: &Path,
-        profile_dir: &Path,
-        url: &str,
-        extra_args: &[&str],
-    ) -> Result<Self, CaptureError> {
-        let mut cmd = Command::new(chromium);
-        cmd.arg("--headless=new")
-            .arg("--no-sandbox")
-            .arg("--disable-gpu-sandbox")
-            .arg("--enable-unsafe-webgpu")
-            .arg("--use-angle=vulkan")
-            .arg("--enable-features=Vulkan")
-            .arg("--disable-vulkan-surface")
-            .arg("--ignore-gpu-blocklist");
-        for arg in extra_args {
-            cmd.arg(arg);
-        }
-        cmd.arg(format!("--user-data-dir={}", profile_dir.display()))
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        let child = cmd
-            .spawn()
-            .map_err(|e| CaptureError::Web(format!("spawn {}: {e}", chromium.display())))?;
-        Ok(Self { child: Some(child) })
-    }
-
-    fn spawn(chromium: &Path, profile_dir: &Path, url: &str) -> Result<Self, CaptureError> {
-        Self::spawn_with_args(chromium, profile_dir, url, &[])
-    }
-
-    fn kill_tree(child: &mut Child) {
-        #[cfg(unix)]
-        {
-            let pgid = child.id();
-            if pgid > 0 {
-                drop(
-                    Command::new("kill")
-                        .args(["-KILL", &format!("-{pgid}")])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status(),
-                );
-            }
-        }
-        drop(child.kill());
-        drop(child.wait());
-    }
-
-    fn try_exited(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.as_mut()?.try_wait().ok().flatten()
-    }
-
-    fn stop_and_read_stderr(&mut self) -> String {
-        let Some(mut child) = self.child.take() else {
-            return String::new();
-        };
-        // Child may already have exited cleanly before teardown.
-        Self::kill_tree(&mut child);
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stderr.take() {
-            let mut buf = Vec::new();
-            if let Err(err) = pipe.read_to_end(&mut buf) {
-                eprintln!("read chromium stderr: {err}");
-            }
-            let raw = String::from_utf8_lossy(&buf);
-            let filtered: Vec<&str> = raw
-                .lines()
-                .filter(|line| !line.contains("dbus/bus.cc") && !line.contains("Fontconfig error"))
-                .take(24)
-                .collect();
-            stderr = filtered.join("\n");
-        }
-        stderr
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            Self::kill_tree(&mut child);
         }
     }
 }
@@ -732,26 +596,32 @@ fn is_expected_disconnect(err: &std::io::Error) -> bool {
     )
 }
 
+/// Wait for the first byte of the next request. There is none once the browser has closed the
+/// connection or the server stops.
+fn next_request(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> std::io::Result<bool> {
+    reader.get_ref().set_read_timeout(Some(POLL_STEP))?;
+    while !stop.load(Ordering::Relaxed) {
+        match reader.fill_buf().map(|begun| !begun.is_empty()) {
+            Ok(begun) => {
+                reader.get_ref().set_read_timeout(Some(HANG_GUARD))?;
+                return Ok(begun);
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     state: &ServerState,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
+    while next_request(&mut reader, stop)? {
         let mut request_line = String::new();
-        match reader.read_line(&mut request_line) {
-            Ok(0) => return Ok(()),
-            Ok(_) => {}
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                continue;
-            }
-            Err(err) => return Err(err),
-        }
+        reader.read_line(&mut request_line)?;
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or("");
         let raw_target = parts.next().unwrap_or("/");
@@ -819,6 +689,7 @@ fn handle_connection(
             return Ok(());
         }
     }
+    Ok(())
 }
 
 fn serve_get(
@@ -1243,40 +1114,6 @@ fn find_wasm_bindgen() -> Result<PathBuf, CaptureError> {
     ))
 }
 
-fn find_chromium() -> Result<PathBuf, CaptureError> {
-    let mut candidates = Vec::new();
-    if let Some(env_bin) = env::var_os("GEMDOTA_CHROMIUM") {
-        candidates.push(PathBuf::from(env_bin));
-    }
-    candidates.push(PathBuf::from("/usr/lib/chromium/chromium"));
-    candidates.push(PathBuf::from("/usr/bin/chromium"));
-    candidates.push(PathBuf::from("/usr/bin/chromium-browser"));
-    candidates.push(PathBuf::from("/usr/bin/google-chrome"));
-    if let Some(paths) = env::var_os("PATH") {
-        for dir in env::split_paths(&paths) {
-            for name in ["chromium", "chromium-browser", "google-chrome"] {
-                candidates.push(dir.join(name));
-            }
-        }
-    }
-    for candidate in candidates {
-        if candidate.is_file()
-            && Command::new(&candidate)
-                .arg("--version")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        {
-            return Ok(candidate);
-        }
-    }
-    Err(CaptureError::Web(
-        "working Chromium binary not found (set GEMDOTA_CHROMIUM)".into(),
-    ))
-}
-
 /// Results of real end-user headless Chromium E2E tests against unmodified `index.html` +
 /// `client.js` + `pack_worker.js` + built `gemdota2_web` WASM.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1435,7 +1272,7 @@ const report = async (payload) => {
 
         let peakBytes = 0;
         let ready = false;
-        for (let i = 0; i < 1200; i++) {
+        for (let i = 0; i < 20000; i++) {
             loader.pumpNeeded(true);
             sim.ms += 16;
             client.present(toMicros(sim.ms));
@@ -1521,7 +1358,7 @@ const report = async (payload) => {
 };
 
 async function waitForReadyMenu(client, loader, sim) {
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 20000; i++) {
         loader.pumpNeeded(false);
         sim.ms += 16;
         client.present(toMicros(sim.ms));
@@ -1537,7 +1374,7 @@ async function driveToMatch(client, loader, sim) {
     let popIn = 0;
     let peakBytes = 0;
     let committed = false;
-    for (let i = 0; i < 1200; i++) {
+    for (let i = 0; i < 20000; i++) {
         loader.pumpNeeded(false);
         sim.ms += 16;
         client.present(toMicros(sim.ms));
@@ -1939,23 +1776,10 @@ fn handle_end_user_conn(
     state: &EndUserServerState,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
+    while next_request(&mut reader, stop)? {
         let mut req_line = String::new();
-        let read = match reader.read_line(&mut req_line) {
-            Ok(n) => n,
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-        if read == 0 {
-            return Ok(());
-        }
+        reader.read_line(&mut req_line)?;
         let parts: Vec<&str> = req_line.split_whitespace().collect();
         if parts.len() < 2 {
             return Ok(());
@@ -2227,10 +2051,10 @@ fn handle_end_user_conn(
             return Ok(());
         }
     }
+    Ok(())
 }
 
 struct EndUserCaseCtx<'a> {
-    chromium: &'a Path,
     pack_dir: &'a Path,
     pkg_dir: &'a Path,
     menu_blob_rel: &'a str,
@@ -2240,6 +2064,7 @@ struct EndUserCaseCtx<'a> {
 struct EndUserCaseResult {
     events: Vec<(bool, String)>,
     worker_hits: u64,
+    worker_hits_after_pause: u64,
     menu_503_hits: u64,
 }
 
@@ -2259,7 +2084,6 @@ impl EndUserServer {
         mode: EndUserFaultMode,
     ) -> Result<Self, CaptureError> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let state = Arc::new(EndUserServerState {
             pack_dir: pack_dir.to_path_buf(),
@@ -2278,23 +2102,20 @@ impl EndUserServer {
         let srv_stop = Arc::clone(&stop);
         let handle = thread::spawn(move || {
             let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
-            while !srv_stop.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        drop(stream.set_nonblocking(false));
-                        drop(stream.set_nodelay(true));
-                        workers.retain(|h| !h.is_finished());
-                        let s = Arc::clone(&srv_state);
-                        let st = Arc::clone(&srv_stop);
-                        workers.push(thread::spawn(move || {
-                            drop(handle_end_user_conn(stream, &s, &st));
-                        }));
-                    }
-                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
+            for stream in listener.incoming() {
+                if srv_stop.load(Ordering::Relaxed) {
+                    break;
                 }
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                drop(stream.set_nodelay(true));
+                workers.retain(|h| !h.is_finished());
+                let s = Arc::clone(&srv_state);
+                let st = Arc::clone(&srv_stop);
+                workers.push(thread::spawn(move || {
+                    drop(handle_end_user_conn(stream, &s, &st));
+                }));
             }
             for w in workers {
                 drop(w.join());
@@ -2307,48 +2128,41 @@ impl EndUserServer {
             handle: Some(handle),
         })
     }
+
+    /// All that the page has told once it is `done`, or once it hangs.
+    fn wait_for(
+        &self,
+        done: impl Fn(&[(bool, String)]) -> bool,
+    ) -> Result<Vec<(bool, String)>, CaptureError> {
+        let poisoned = || CaptureError::Web("end-user event mutex poisoned".into());
+        let events = self.state.events.lock().map_err(|_| poisoned())?;
+        let waiting = |events: &mut Vec<(bool, String)>| !done(events);
+        let waited = self
+            .state
+            .cv
+            .wait_timeout_while(events, HANG_GUARD, waiting);
+        let (events, _) = waited.map_err(|_| poisoned())?;
+        Ok(events.clone())
+    }
 }
 
 impl Drop for EndUserServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Wake the thread that waits for a connection.
+        drop(TcpStream::connect(("127.0.0.1", self.port)));
         if let Some(h) = self.handle.take() {
             drop(h.join());
         }
     }
 }
 
-struct TempProfile(PathBuf);
-
-impl TempProfile {
-    fn create(tag: &str) -> Result<Self, CaptureError> {
-        let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!(
-            "gemdota2-end-user-{tag}-{}-{seq}",
-            std::process::id()
-        ));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempProfile {
-    fn drop(&mut self) {
-        drop(fs::remove_dir_all(&self.0));
-    }
-}
-
+/// Open the page and wait until what it tells is `done`, or it hangs.
 fn run_one_end_user_case(
     ctx: &EndUserCaseCtx<'_>,
     mode: EndUserFaultMode,
     query: &str,
-    timeout: Duration,
-    mut done: impl FnMut(&[(bool, String)], &EndUserServerState, u64) -> bool,
+    done: impl Fn(&[(bool, String)]) -> bool,
 ) -> Result<EndUserCaseResult, CaptureError> {
     let server = EndUserServer::spawn(
         ctx.pack_dir,
@@ -2357,77 +2171,19 @@ fn run_one_end_user_case(
         ctx.replay_bytes,
         mode,
     )?;
-
-    // Measure real wall-clock elapsed time on a dedicated 50ms ticker thread so frequent
-    // `/e2e_notice` wakeups never accelerate timeouts or the post-fatal stability pause.
-    let elapsed_ms = Arc::new(AtomicU64::new(0));
-    let tick_elapsed = Arc::clone(&elapsed_ms);
-    let tick_state = Arc::clone(&server.state);
-    let tick_stop = Arc::clone(&server.stop);
-    let ticker_handle = thread::spawn(move || {
-        while !tick_stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(50));
-            tick_elapsed.fetch_add(50, Ordering::Relaxed);
-            tick_state.cv.notify_all();
-        }
-    });
-
-    let profile = TempProfile::create("web")?;
     let url = format!("http://127.0.0.1:{}/index.html{query}", server.port);
-    let mut child = ChildGuard::spawn(ctx.chromium, profile.path(), &url)?;
-    let timeout_ms = timeout.as_millis() as u64;
-    let events_out = loop {
-        let now_ms = elapsed_ms.load(Ordering::Relaxed);
-        let guard = server
-            .state
-            .events
-            .lock()
-            .map_err(|_| CaptureError::Web("end-user event mutex poisoned".into()))?;
-        if done(&guard, &server.state, now_ms) || now_ms >= timeout_ms {
-            break guard.clone();
-        }
-        drop(
-            server
-                .state
-                .cv
-                .wait_timeout(guard, Duration::from_millis(50)),
-        );
-    };
+    let _browser = Browser::open(&url, &[])?;
+    let events = server.wait_for(done)?;
     let worker_hits = server.state.worker_404_hits.load(Ordering::Relaxed);
-    let menu_503_hits = server.state.menu_503_hits.load(Ordering::Relaxed);
-    let _ = child.stop_and_read_stderr();
-    server.stop.store(true, Ordering::Relaxed);
-    drop(ticker_handle.join());
-    drop(server);
+    if matches!(mode, EndUserFaultMode::BrokenWorker404) {
+        // That nothing more comes can only be seen by waiting. A slow host sends less, not more.
+        thread::sleep(QUIET_PAUSE);
+    }
     Ok(EndUserCaseResult {
-        events: events_out,
+        events,
         worker_hits,
-        menu_503_hits,
-    })
-}
-
-/// Run real end-user headless Chromium failure & recovery E2E scenarios against the real
-/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + fresh `gemdota2_web` WASM,
-/// bounding concurrent headless browsers to at most 2.
-pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootReport, CaptureError> {
-    struct SlotGuard<'a> {
-        state: &'a (Mutex<usize>, Condvar),
-    }
-    impl Drop for SlotGuard<'_> {
-        fn drop(&mut self) {
-            let mut avail = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
-            *avail += 1;
-            self.state.1.notify_one();
-        }
-    }
-    let cap = (Mutex::new(2usize), Condvar::new());
-    run_end_user_web_boot_checks_with_gate(pack_dir, || {
-        let mut avail = cap.0.lock().unwrap_or_else(|e| e.into_inner());
-        while *avail == 0 {
-            avail = cap.1.wait(avail).unwrap_or_else(|e| e.into_inner());
-        }
-        *avail -= 1;
-        SlotGuard { state: &cap }
+        worker_hits_after_pause: server.state.worker_404_hits.load(Ordering::Relaxed),
+        menu_503_hits: server.state.menu_503_hits.load(Ordering::Relaxed),
     })
 }
 
@@ -2440,17 +2196,10 @@ fn join_case<T>(
         .map_err(|_| CaptureError::Web(format!("end-user {label} thread panicked")))?
 }
 
-/// Run the 5 isolated headless Chromium end-user boot failure/recovery checks, calling
-/// `acquire_browser_slot` around each individual browser launch so callers can enforce
-/// a process-wide live-browser budget without holding a nested outer permit.
-pub fn run_end_user_web_boot_checks_with_gate<G, F>(
-    pack_dir: &Path,
-    acquire_browser_slot: F,
-) -> Result<EndUserWebBootReport, CaptureError>
-where
-    F: Fn() -> G + Sync,
-{
-    let chromium = find_chromium()?;
+/// Run real end-user headless Chromium failure & recovery E2E scenarios against the real
+/// `crates/gemdota2_web/index.html` + `client.js` + `pack_worker.js` + fresh `gemdota2_web` WASM,
+/// as many at once as there may be browsers.
+pub fn run_end_user_web_boot_checks(pack_dir: &Path) -> Result<EndUserWebBootReport, CaptureError> {
     // Always use mtime-checked `resolve_web_pkg()` instead of a potentially stale `web-pkg`.
     let pkg_dir = resolve_web_pkg()?;
     let cache = gemdota2_assets::Cache::new(pack_dir);
@@ -2464,42 +2213,30 @@ where
         .ok_or_else(|| CaptureError::Pack("playable pack missing Menu bucket".into()))?;
     let menu_blob_rel = format!("blobs/{}.gd2b", blake3::Hash::from(menu_bucket.bundle_b3));
     let ctx = EndUserCaseCtx {
-        chromium: &chromium,
         pack_dir,
         pkg_dir: &pkg_dir,
         menu_blob_rel: &menu_blob_rel,
         replay_bytes: &[],
     };
-    let gate = &acquire_browser_slot;
 
-    // Each case owns its own ephemeral TCP port, profile directory, and browser process,
-    // acquiring a browser slot immediately before launching Chromium and releasing it on exit.
-    let (case_404, case_503, (case_worker, observed_fatal), case_xorig, case_audio_404) =
+    // Each case owns its own ephemeral TCP port and browser.
+    let (case_404, case_503, case_worker, case_xorig, case_audio_404) =
         std::thread::scope(|scope| {
             let h_404 = scope.spawn(|| {
-                let _slot = gate();
                 // Case 1: Cold boot with HTTP 404 menu bucket MUST surface error notice (no hang).
-                run_one_end_user_case(
-                    &ctx,
-                    EndUserFaultMode::Menu404,
-                    "?pack=/pack",
-                    Duration::from_secs(20),
-                    |evs, _, _| {
-                        evs.iter()
-                            .any(|(vis, txt)| *vis && txt.contains("Asset load error"))
-                    },
-                )
+                run_one_end_user_case(&ctx, EndUserFaultMode::Menu404, "?pack=/pack", |evs| {
+                    evs.iter()
+                        .any(|(vis, txt)| *vis && txt.contains("Asset load error"))
+                })
             });
             let h_503 = scope.spawn(|| {
-                let _slot = gate();
                 // Case 2: Cold boot with HTTP 503 exhaustion (9 hits) + 1st backoff retry fail (10..=12)
                 // MUST surface error notice, then recover cleanly on hit 13 and hide `#notice`!
                 run_one_end_user_case(
                     &ctx,
                     EndUserFaultMode::Menu503ExhaustThenRecover,
                     "?pack=/pack",
-                    Duration::from_secs(30),
-                    |evs, _, _| {
+                    |evs| {
                         let saw_err_idx = evs
                             .iter()
                             .position(|(vis, txt)| *vis && txt.contains("Asset load error"));
@@ -2508,48 +2245,31 @@ where
                 )
             });
             let h_worker = scope.spawn(|| {
-                let _slot = gate();
                 // Case 3: Broken 404 `/pack_worker.js` MUST stop respawning at 3 failures/slot
                 // and surface visible fatal error in `#notice` (zero unbounded respawn storm!).
-                let mut observed_fatal: Option<(u64, u64)> = None;
-                let res = run_one_end_user_case(
+                run_one_end_user_case(
                     &ctx,
                     EndUserFaultMode::BrokenWorker404,
                     "?pack=/pack",
-                    Duration::from_secs(20),
-                    |evs, st, now_ms| {
-                        let has_fatal = evs
-                            .iter()
-                            .any(|(vis, txt)| *vis && txt.contains("3 consecutive failures"));
-                        if has_fatal {
-                            let (fatal_ms, _) = *observed_fatal.get_or_insert_with(|| {
-                                (now_ms, st.worker_404_hits.load(Ordering::Relaxed))
-                            });
-                            // Wait >= 500ms of true wall-clock time after the fatal notice to prove zero further spawns.
-                            now_ms.saturating_sub(fatal_ms) >= 550
-                        } else {
-                            false
-                        }
+                    |evs| {
+                        evs.iter()
+                            .any(|(vis, txt)| *vis && txt.contains("3 consecutive failures"))
                     },
-                )?;
-                Ok::<_, CaptureError>((res, observed_fatal))
+                )
             });
             let h_xorig = scope.spawn(|| {
-                let _slot = gate();
                 // Case 4: Cross-origin `?pack=https://evil.example/pack` rejected in real `index.html`.
                 run_one_end_user_case(
                     &ctx,
                     EndUserFaultMode::CrossOriginReject,
                     "?pack=https://evil.example/pack",
-                    Duration::from_secs(15),
-                    |evs, _, _| {
+                    |evs| {
                         evs.iter()
                             .any(|(vis, txt)| *vis && txt.contains("cross-origin"))
                     },
                 )
             });
             let h_audio_404 = scope.spawn(|| {
-                let _slot = gate();
                 // Case 5: Missing `/audio/device.js` (HTTP 404) only costs the sound: Main Menu
                 // boots, a click reports the loss on screen, and the menu keeps working.
                 run_missing_audio_case(&ctx)
@@ -2577,7 +2297,7 @@ where
     let cold_boot_503_recovered_hidden =
         err_pos.is_some_and(|idx| case_503.events[idx + 1..].iter().any(|(vis, _)| !*vis));
     let cold_boot_503_hits = case_503.menu_503_hits;
-    let broken_worker_hits = case_worker.worker_hits;
+    let broken_worker_hits = case_worker.worker_hits_after_pause;
     let broken_worker_notice = case_worker
         .events
         .iter()
@@ -2585,7 +2305,7 @@ where
         .find(|(vis, txt)| *vis && txt.contains("3 consecutive failures"))
         .map(|(_, txt)| txt.clone());
     let broken_worker_hits_stable_after_pause =
-        observed_fatal.is_some_and(|(_, at_fatal)| broken_worker_hits == at_fatal);
+        broken_worker_notice.is_some() && broken_worker_hits == case_worker.worker_hits;
     let cross_origin_notice = case_xorig
         .events
         .iter()
@@ -2641,14 +2361,10 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
         ctx.replay_bytes,
         EndUserFaultMode::AudioDeviceJs404,
     )?;
-    let profile = TempProfile::create("audio-404")?;
     let page = format!("127.0.0.1:{}/index.html", server.port);
-    let mut child = ChildGuard::spawn_with_args(
-        ctx.chromium,
-        profile.path(),
+    let mut browser = Browser::open(
         &format!("http://{page}?pack=/pack"),
         &[
-            "--mute-audio",
             "--remote-debugging-port=0",
             "--remote-allow-origins=*",
             "--window-size=1280,720",
@@ -2657,12 +2373,11 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
     let requests = || server.state.audio_404_hits.load(Ordering::Relaxed);
 
     let outcome = (|| -> Result<MissingAudioCase, CaptureError> {
-        let mut cdp = CdpClient::connect_page(profile.path(), &page)?;
+        let mut cdp = CdpClient::connect_page(browser.profile(), &page)?;
         cdp_wait_for(
             &mut cdp,
             "document.body?.dataset.screenReady === '1' \
              && !document.getElementById('notice').classList.contains('visible') || null",
-            Duration::from_secs(45),
         )?
         .ok_or_else(|| CaptureError::Web("Main Menu did not open without audio".into()))?;
         let home = cdp_capture_world_grid(&mut cdp)?;
@@ -2685,7 +2400,6 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
             "(() => { const t = document.getElementById('toast'); const s = getComputedStyle(t); \
              return s.display !== 'none' && s.visibility === 'visible' && s.opacity > 0.5 \
              ? t.textContent : null; })()",
-            Duration::from_secs(9),
         )?
         .and_then(|text| text.as_str().map(str::to_owned));
         let requested_by_click = requests_before_click == 0 && requests() > 0;
@@ -2708,7 +2422,7 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
         })
     })();
 
-    let stderr = child.stop_and_read_stderr();
+    let stderr = browser.said();
     outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
 }
 
@@ -2719,22 +2433,16 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
 pub fn run_end_user_web_lifecycle_check(
     pack_dir: &Path,
 ) -> Result<EndUserWebLifecycleReport, CaptureError> {
-    let chromium = find_chromium()?;
     let pkg_dir = resolve_web_pkg()?;
     let ctx = EndUserCaseCtx {
-        chromium: &chromium,
         pack_dir,
         pkg_dir: &pkg_dir,
         menu_blob_rel: "",
         replay_bytes: &[],
     };
-    let result = run_one_end_user_case(
-        &ctx,
-        EndUserFaultMode::LifecycleCycle,
-        "",
-        Duration::from_secs(90),
-        |evs, _, _| !evs.is_empty(),
-    )?;
+    let result = run_one_end_user_case(&ctx, EndUserFaultMode::LifecycleCycle, "", |evs| {
+        !evs.is_empty()
+    })?;
     let (_, raw_json) = result.events.last().ok_or_else(|| {
         CaptureError::Web("headless Chromium lifecycle check timed out without reporting".into())
     })?;
@@ -2750,22 +2458,16 @@ pub fn run_end_user_web_late_spawn_check(
     pack_dir: &Path,
     replay_bytes: &[u8],
 ) -> Result<EndUserWebLateSpawnReport, CaptureError> {
-    let chromium = find_chromium()?;
     let pkg_dir = resolve_web_pkg()?;
     let ctx = EndUserCaseCtx {
-        chromium: &chromium,
         pack_dir,
         pkg_dir: &pkg_dir,
         menu_blob_rel: "",
         replay_bytes,
     };
-    let result = run_one_end_user_case(
-        &ctx,
-        EndUserFaultMode::LateSpawnReplay,
-        "",
-        Duration::from_secs(90),
-        |evs, _, _| !evs.is_empty(),
-    )?;
+    let result = run_one_end_user_case(&ctx, EndUserFaultMode::LateSpawnReplay, "", |evs| {
+        !evs.is_empty()
+    })?;
     let (_, raw_json) = result.events.last().ok_or_else(|| {
         CaptureError::Web("headless Chromium late-spawn check timed out without reporting".into())
     })?;
@@ -2778,61 +2480,46 @@ pub fn run_end_user_web_late_spawn_check(
 pub fn run_web_audio_path_check() -> Result<WebAudioPathReport, CaptureError> {
     let nothing = Path::new("");
     let ctx = EndUserCaseCtx {
-        chromium: &find_chromium()?,
         pack_dir: nothing,
         pkg_dir: nothing,
         menu_blob_rel: "",
         replay_bytes: &[],
     };
     let mode = EndUserFaultMode::AudioPath;
-    let limit = Duration::from_secs(60);
-    let result = run_one_end_user_case(&ctx, mode, "", limit, |told, _, _| !told.is_empty())?;
+    let result = run_one_end_user_case(&ctx, mode, "", |told| !told.is_empty())?;
     let told = result.events.last();
     let (_, raw) = told.ok_or_else(|| CaptureError::Web("the audio path never reported".into()))?;
     serde_json::from_str(raw)
         .map_err(|e| CaptureError::Web(format!("audio path report {raw}: {e}")))
 }
 
-/// Poll `expr` until it is neither `null` nor `undefined`, for at most `limit`.
+/// Poll `expr` until it is neither `null` nor `undefined`.
 fn cdp_wait_for(
     cdp: &mut CdpClient,
     expr: &str,
-    limit: Duration,
 ) -> Result<Option<serde_json::Value>, CaptureError> {
-    const PAUSE: Duration = Duration::from_millis(50);
-    for _ in 0..limit.as_millis() / PAUSE.as_millis() {
-        let value = cdp.eval_json(expr)?;
-        if !value.is_null() {
-            return Ok(Some(value));
-        }
-        thread::sleep(PAUSE);
-    }
-    Ok(None)
+    wait_until(|| Ok(Some(cdp.eval_json(expr)?).filter(|value| !value.is_null())))
 }
 
-/// Wait until the page `#pump` counter advances by at least `min_delta` ticks, bounded by
-/// `max_polls` (25ms each) so end-user Chromium checks synchronize to live present ticks
-/// instead of blind wall-clock sleeps.
+/// Wait until the page `#pump` counter advances by at least `min_delta` ticks, so end-user
+/// Chromium checks synchronize to live present ticks instead of blind wall-clock sleeps.
 fn cdp_wait_pump_ticks(
     cdp: &mut CdpClient,
     spy_var: &str,
     min_delta: u64,
-    max_polls: u32,
 ) -> Result<u64, CaptureError> {
     let expr = format!("window.{spy_var} ? window.{spy_var}.pumpTicks : 0");
     let start = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
-    let target = start.saturating_add(min_delta);
-    for _ in 0..max_polls {
-        let cur = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
-        if cur >= target {
-            return Ok(cur);
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    let last = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
-    Err(CaptureError::Web(format!(
-        "{spy_var}.pumpTicks did not advance by {min_delta} (start={start}, last={last})"
-    )))
+    let mut last = start;
+    let reached = wait_until(|| {
+        last = cdp.eval_json(&expr)?.as_u64().unwrap_or(0);
+        Ok((last >= start.saturating_add(min_delta)).then_some(last))
+    })?;
+    reached.ok_or_else(|| {
+        CaptureError::Web(format!(
+            "{spy_var}.pumpTicks did not advance by {min_delta} (start={start}, last={last})"
+        ))
+    })
 }
 
 /// Repeatedly read back rendered WebGPU frames until the central 3D world mean RGB diff
@@ -2868,7 +2555,6 @@ fn cdp_poll_world_diff_above(
 pub fn run_end_user_web_audio_check(
     pack_dir: &Path,
 ) -> Result<EndUserWebAudioReport, CaptureError> {
-    let chromium = find_chromium()?;
     let pkg_dir = resolve_web_pkg()?;
     let server = EndUserServer::spawn(
         pack_dir,
@@ -2877,18 +2563,14 @@ pub fn run_end_user_web_audio_check(
         &[],
         EndUserFaultMode::IndexHtmlAudio,
     )?;
-    let profile = TempProfile::create("audio")?;
 
     let url = format!(
         "http://127.0.0.1:{}/index.html?pack=/pack&mode=demo&hero=nevermore",
         server.port
     );
-    let mut child = ChildGuard::spawn_with_args(
-        &chromium,
-        profile.path(),
+    let mut browser = Browser::open(
         &url,
         &[
-            "--mute-audio",
             "--autoplay-policy=user-gesture-required",
             "--remote-debugging-port=0",
             "--remote-allow-origins=*",
@@ -2898,33 +2580,18 @@ pub fn run_end_user_web_audio_check(
 
     let outcome = (|| -> Result<EndUserWebAudioReport, CaptureError> {
         // Wait for Hero Demo to finish booting (`#notice` shown during load, then hidden once ready).
-        let mut booted = false;
-        for _ in 0..900 {
-            let guard = server
-                .state
-                .events
-                .lock()
-                .map_err(|_| CaptureError::Web("audio event mutex poisoned".into()))?;
-            let shown = guard.iter().position(|(vis, _)| *vis);
-            if shown.is_some_and(|idx| guard[idx + 1..].iter().any(|(vis, _)| !*vis)) {
-                booted = true;
-                break;
-            }
-            drop(
-                server
-                    .state
-                    .cv
-                    .wait_timeout(guard, Duration::from_millis(50)),
-            );
-        }
-        if !booted {
+        let booted = |events: &[(bool, String)]| {
+            let shown = events.iter().position(|(visible, _)| *visible);
+            shown.is_some_and(|at| events[at..].iter().any(|(visible, _)| !*visible))
+        };
+        if !booted(&server.wait_for(booted)?) {
             return Err(CaptureError::Web(
-                "index.html Hero Demo did not hide #notice within 45s".into(),
+                "index.html Hero Demo did not hide #notice".into(),
             ));
         }
 
         let mut cdp = CdpClient::connect_page(
-            profile.path(),
+            browser.profile(),
             &format!("127.0.0.1:{}/index.html", server.port),
         )
         .map_err(|e| CaptureError::Web(format!("cdp connect_page: {e}")))?;
@@ -2932,27 +2599,14 @@ pub fn run_end_user_web_audio_check(
         // Wait for boot shader precompilation + Hero Demo GPU upload + transition commit
         // (`document.body.dataset.screenReady === "1"` and >= 20 live present ticks)
         // before sending gameplay keys so Hero Demo is actively in Playing phase.
-        let mut screen_ready = false;
-        for _ in 0..400 {
-            let st = cdp
-                .eval_json(
-                    "({ ready: document.body?.dataset.screenReady === '1', \
-                     ticks: window.__gemdotaAudioSpy ? window.__gemdotaAudioSpy.pumpTicks : 0 })",
-                )
-                .map_err(|e| CaptureError::Web(format!("cdp wait screenReady: {e}")))?;
-            let ready = st.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-            let ticks = st.get("ticks").and_then(|v| v.as_u64()).unwrap_or(0);
-            if ready && ticks >= 20 {
-                screen_ready = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        if !screen_ready {
-            return Err(CaptureError::Web(
-                "index.html Hero Demo did not reach screenReady=1 within 20s".into(),
-            ));
-        }
+        cdp_wait_for(
+            &mut cdp,
+            "document.body?.dataset.screenReady === '1' \
+             && window.__gemdotaAudioSpy?.pumpTicks >= 20 || null",
+        )?
+        .ok_or_else(|| {
+            CaptureError::Web("index.html Hero Demo did not reach screenReady=1".into())
+        })?;
 
         // Before any user gesture, AudioContext must NOT have been created.
         let before_gesture_contexts = cdp
@@ -2967,20 +2621,11 @@ pub fn run_end_user_web_audio_check(
         cdp.dispatch_mouse("mouseReleased", 640.0, 360.0, "left", 0, 1)
             .map_err(|e| CaptureError::Web(format!("cdp mouseReleased: {e}")))?;
 
-        let mut started = false;
-        for _ in 0..200 {
-            let val = cdp
-                .eval_json(
-                    "window.__gemdotaAudioSpy && window.__gemdotaAudioSpy.workletStarted === true",
-                )
-                .map_err(|e| CaptureError::Web(format!("cdp poll started: {e}")))?;
-            if val.as_bool() == Some(true) {
-                started = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        if !started {
+        let started = cdp_wait_for(
+            &mut cdp,
+            "window.__gemdotaAudioSpy?.workletStarted === true || null",
+        )?;
+        if started.is_none() {
             let snap = cdp
                 .eval_json("JSON.stringify(window.__gemdotaAudioSpy)")
                 .map_err(|e| CaptureError::Web(format!("cdp started snap: {e}")))?;
@@ -2994,36 +2639,29 @@ pub fn run_end_user_web_audio_check(
         let learn_and_cast = |cdp: &mut CdpClient| -> Result<(), CaptureError> {
             cdp.dispatch_key("keyDown", "KeyO", "o", 79, 0)?;
             cdp.dispatch_key("keyUp", "KeyO", "o", 79, 0)?;
-            let _ = cdp_wait_pump_ticks(cdp, "__gemdotaAudioSpy", 3, 120)?;
+            let _ = cdp_wait_pump_ticks(cdp, "__gemdotaAudioSpy", 3)?;
             cdp.dispatch_key("keyDown", "KeyQ", "q", 81, 0)?;
             cdp.dispatch_key("keyUp", "KeyQ", "q", 81, 0)?;
-            let _ = cdp_wait_pump_ticks(cdp, "__gemdotaAudioSpy", 6, 120)?;
+            let _ = cdp_wait_pump_ticks(cdp, "__gemdotaAudioSpy", 6)?;
             cdp.dispatch_key("keyDown", "KeyQ", "q", 81, 0)?;
             cdp.dispatch_key("keyUp", "KeyQ", "q", 81, 0)?;
             Ok(())
         };
-        learn_and_cast(&mut cdp).map_err(|e| CaptureError::Web(format!("cdp learn+cast: {e}")))?;
-
-        for step in 0..120 {
-            let non_zero = cdp
-                .eval_json("window.__gemdotaAudioSpy.nonZeroSamples")
-                .map_err(|e| CaptureError::Web(format!("cdp poll nonZero ({step}): {e}")))?
-                .as_u64()
-                .unwrap_or(0);
-            let blocks = cdp
-                .eval_json("window.__gemdotaAudioSpy.blocksDelivered")
-                .map_err(|e| CaptureError::Web(format!("cdp poll blocks ({step}): {e}")))?
-                .as_u64()
-                .unwrap_or(0);
-            if non_zero > 0 && blocks >= 4 {
-                break;
-            }
-            if step == 25 {
+        // A cast that comes before the ability is learned is lost, so it is repeated now and then.
+        let mut looks = 0_u32;
+        wait_until(|| {
+            if looks.is_multiple_of(80) {
                 learn_and_cast(&mut cdp)
-                    .map_err(|e| CaptureError::Web(format!("cdp retry learn+cast: {e}")))?;
+                    .map_err(|e| CaptureError::Web(format!("cdp learn+cast: {e}")))?;
             }
-            thread::sleep(Duration::from_millis(80));
-        }
+            looks += 1;
+            let heard = "(s => s.nonZeroSamples > 0 && s.blocksDelivered >= 4 || null)\
+                         (window.__gemdotaAudioSpy)";
+            let heard = cdp
+                .eval_json(heard)
+                .map_err(|e| CaptureError::Web(format!("cdp poll samples: {e}")))?;
+            Ok((!heard.is_null()).then_some(()))
+        })?;
 
         // Extra milliseconds of each frame. The demo itself takes some 15 more.
         let mut stretch = |frames: u32, load: &str| {
@@ -3060,9 +2698,7 @@ pub fn run_end_user_web_audio_check(
         Ok(report)
     })();
 
-    let stderr = child.stop_and_read_stderr();
-    drop(server);
-    drop(profile);
+    let stderr = browser.said();
     outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
 }
 
@@ -3111,7 +2747,6 @@ fn center_world_rgb_diff(a: &[u8], b: &[u8]) -> f64 {
 pub fn run_end_user_web_edge_pan_check(
     pack_dir: &Path,
 ) -> Result<EndUserWebEdgePanReport, CaptureError> {
-    let chromium = find_chromium()?;
     let pkg_dir = resolve_web_pkg()?;
     let server = EndUserServer::spawn(
         pack_dir,
@@ -3120,18 +2755,14 @@ pub fn run_end_user_web_edge_pan_check(
         &[],
         EndUserFaultMode::IndexHtmlCanvas,
     )?;
-    let profile = TempProfile::create("edge-pan")?;
 
     let url = format!(
         "http://127.0.0.1:{}/index.html?pack=/pack&mode=demo&hero=nevermore",
         server.port
     );
-    let mut child = ChildGuard::spawn_with_args(
-        &chromium,
-        profile.path(),
+    let mut browser = Browser::open(
         &url,
         &[
-            "--mute-audio",
             "--remote-debugging-port=0",
             "--remote-allow-origins=*",
             "--window-size=1280,720",
@@ -3140,7 +2771,7 @@ pub fn run_end_user_web_edge_pan_check(
 
     let outcome = (|| -> Result<EndUserWebEdgePanReport, CaptureError> {
         let mut cdp = CdpClient::connect_page(
-            profile.path(),
+            browser.profile(),
             &format!("127.0.0.1:{}/index.html", server.port),
         )
         .map_err(|e| CaptureError::Web(format!("cdp connect_page: {e}")))?;
@@ -3149,9 +2780,8 @@ pub fn run_end_user_web_edge_pan_check(
             serde_json::json!({ "enabled": true }),
         ));
 
-        let mut booted = false;
         let mut last_boot_state = serde_json::Value::Null;
-        for _ in 0..450 {
+        let booted = wait_until(|| {
             let st = cdp
                 .eval_json(
                     "(() => { const n = document.getElementById('notice'); \
@@ -3175,15 +2805,11 @@ pub fn run_end_user_web_edge_pan_check(
                 .unwrap_or(false);
             let ticks = st.get("ticks").and_then(|v| v.as_u64()).unwrap_or(0);
             last_boot_state = st;
-            if !vis && screen_ready && ticks >= 25 {
-                booted = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        if !booted {
+            Ok((!vis && screen_ready && ticks >= 25).then_some(()))
+        })?;
+        if booted.is_none() {
             return Err(CaptureError::Web(format!(
-                "index.html Hero Demo did not finish booting within 45s (state={last_boot_state})"
+                "index.html Hero Demo did not finish booting (state={last_boot_state})"
             )));
         }
 
@@ -3200,22 +2826,22 @@ pub fn run_end_user_web_edge_pan_check(
         let rh = canvas_geom["height"].as_f64().unwrap_or(720.0);
         cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)
             .map_err(|e| CaptureError::Web(format!("park cursor: {e}")))?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4, 120)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4)?;
         let s0 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture s0: {e}")))?;
 
         // 1. Trusted fast exit straight from center across the right edge of `<canvas>`.
         cdp.dispatch_mouse("mouseMoved", rw + 12.0, cy, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20, 160)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20)?;
         let (_s1, right_exit_diff) = cdp_poll_world_diff_above(&mut cdp, &s0, 10.0, 20)
             .map_err(|e| CaptureError::Web(format!("poll right_exit_diff: {e}")))?;
 
         // 2. Trusted move back into interior -> edge-pan must stop immediately.
         cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10, 120)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10)?;
         let s2 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture s2: {e}")))?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18, 160)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18)?;
         let s3 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture s3: {e}")))?;
         let interior_hold_diff = center_world_rgb_diff(&s2, &s3);
@@ -3228,7 +2854,7 @@ pub fn run_end_user_web_edge_pan_check(
             cdp.dispatch_mouse("mousePressed", x, y, "left", 1, 1)?;
             cdp.dispatch_mouse("mouseReleased", x, y, "left", 0, 1)?;
             cdp.dispatch_mouse("mouseMoved", cx, cy, "none", 0, 0)?;
-            cdp_wait_pump_ticks(cdp, "__gemdotaCanvasSpy", 6, 120).map(drop)
+            cdp_wait_pump_ticks(cdp, "__gemdotaCanvasSpy", 6).map(drop)
         };
 
         // 3. Trusted move onto the top border (over the TopBar HUD) -> camera must pan north.
@@ -3236,7 +2862,7 @@ pub fn run_end_user_web_edge_pan_check(
         let mid_lane = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture mid_lane: {e}")))?;
         cdp.dispatch_mouse("mouseMoved", cx, 2.0, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20, 160)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 20)?;
         let (_s4, hud_border_exit_diff) = cdp_poll_world_diff_above(&mut cdp, &mid_lane, 10.0, 20)
             .map_err(|e| CaptureError::Web(format!("poll hud_border_exit_diff: {e}")))?;
 
@@ -3246,10 +2872,10 @@ pub fn run_end_user_web_edge_pan_check(
         cdp.dispatch_mouse("mouseMoved", mm_x, mm_y, "none", 0, 0)?;
         cdp.dispatch_mouse("mousePressed", mm_x, mm_y, "left", 1, 1)?;
         cdp.dispatch_mouse("mouseMoved", rw - 2.0, cy, "left", 1, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10, 120)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 10)?;
         let sm0 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture sm0: {e}")))?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18, 160)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18)?;
         let sm1 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture sm1: {e}")))?;
         let minimap_drag_hold_diff = center_world_rgb_diff(&sm0, &sm1);
@@ -3260,11 +2886,11 @@ pub fn run_end_user_web_edge_pan_check(
         recenter(&mut cdp)?;
         cdp.dispatch_key("keyDown", "F9", "F9", 120, 0)?;
         cdp.dispatch_key("keyUp", "F9", "F9", 120, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4, 120)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 4)?;
         let sp0 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture sp0: {e}")))?;
         cdp.dispatch_mouse("mouseMoved", rw - 2.0, cy, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 16, 160)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 16)?;
         let (_sp1, paused_edge_pan_diff) = cdp_poll_world_diff_above(&mut cdp, &sp0, 10.0, 20)
             .map_err(|e| CaptureError::Web(format!("poll paused_edge_pan_diff: {e}")))?;
         cdp.dispatch_key("keyDown", "F9", "F9", 120, 0)?;
@@ -3275,7 +2901,7 @@ pub fn run_end_user_web_edge_pan_check(
         //    `visibilitychange` and must clear edge-pan so returning to the tab with the cursor
         //    still outside the viewport does not stay stuck panning.
         cdp.dispatch_mouse("mouseMoved", cx, -12.0, "none", 0, 0)?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 12, 120)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 12)?;
         let _ = cdp.call(
             "Emulation.setFocusEmulationEnabled",
             serde_json::json!({ "enabled": false }),
@@ -3284,7 +2910,7 @@ pub fn run_end_user_web_edge_pan_check(
             .target_id()
             .ok_or_else(|| CaptureError::Web("CDP page target missing id".into()))?
             .to_owned();
-        let mut browser_cdp = CdpClient::connect_browser(profile.path())
+        let mut browser_cdp = CdpClient::connect_browser(browser.profile())
             .map_err(|e| CaptureError::Web(format!("cdp connect_browser: {e}")))?;
         let new_tab = browser_cdp
             .call(
@@ -3292,19 +2918,11 @@ pub fn run_end_user_web_edge_pan_check(
                 serde_json::json!({ "url": "about:blank" }),
             )
             .map_err(|e| CaptureError::Web(format!("cdp Target.createTarget: {e}")))?;
-        let mut saw_blur = false;
-        for _ in 0..80 {
-            let cnt = cdp
-                .eval_json("window.__gemdotaCanvasSpy ? window.__gemdotaCanvasSpy.blurCount : 0")?
-                .as_u64()
-                .unwrap_or(0);
-            if cnt >= 1 {
-                saw_blur = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        if !saw_blur {
+        let saw_blur = cdp_wait_for(
+            &mut cdp,
+            "window.__gemdotaCanvasSpy?.blurCount >= 1 || null",
+        )?;
+        if saw_blur.is_none() {
             return Err(CaptureError::Web(
                 "opening foreground tab via CDP did not trigger window blur".into(),
             ));
@@ -3319,10 +2937,10 @@ pub fn run_end_user_web_edge_pan_check(
                 serde_json::json!({ "targetId": tab_id }),
             ));
         }
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 8, 120)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 8)?;
         let s5 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture s5: {e}")))?;
-        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18, 160)?;
+        let _ = cdp_wait_pump_ticks(&mut cdp, "__gemdotaCanvasSpy", 18)?;
         let s6 = cdp_capture_world_grid(&mut cdp)
             .map_err(|e| CaptureError::Web(format!("capture s6: {e}")))?;
         let blur_hold_diff = center_world_rgb_diff(&s5, &s6);
@@ -3351,8 +2969,6 @@ pub fn run_end_user_web_edge_pan_check(
         })
     })();
 
-    let stderr = child.stop_and_read_stderr();
-    drop(server);
-    drop(profile);
+    let stderr = browser.said();
     outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
 }

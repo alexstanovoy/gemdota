@@ -10,8 +10,9 @@ use dotaoss_proto::{
     WorldView,
 };
 use gemdota2_engine::api::{Action, Input, Phase};
+use gemdota2_scratch::Scratch;
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -416,17 +417,10 @@ impl AttackStage {
         take: &str,
         watch: impl FnOnce(&mut Client, &mut Client, EntityId) -> (u32, u32, u32),
     ) -> AttackRecording {
-        let path = env::temp_dir().join(format!(
-            "gemdota2_attack_{}_{take}_{}.drp",
-            self.id,
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_file(&path).expect("clear a stale attack recording");
-        }
+        let scratch = Scratch::new(&format!("attack_{}_{take}", self.id));
+        let path = scratch.join("match.drp");
         let ([from, to], [windup_tick, launch_tick, impact_tick]) = self.play(&path, watch);
         let replay = fs::read(&path).expect("read the attack recording");
-        fs::remove_file(&path).expect("remove the attack recording");
         AttackRecording {
             replay,
             from,

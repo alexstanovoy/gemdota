@@ -13,6 +13,7 @@ use gemdota2_engine::api::{
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
+use gemdota2_scratch::Scratch;
 use gemdota2_testkit::{Expected, Manual, Server, expect};
 use gemdota2_ui::{Image, ImageSource, Pointer};
 use std::{collections::BTreeSet, sync::Arc};
@@ -1356,11 +1357,8 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
     let pack = Arc::new(pack);
 
     // Record a real short server match into a `.drp` byte buffer.
-    let replay_path = std::env::temp_dir().join(format!(
-        "gemdota2_menu_to_replay_{}.drp",
-        std::process::id()
-    ));
-    super::remove_if_exists(&replay_path);
+    let scratch = Scratch::new("menu_to_replay");
+    let replay_path = scratch.join("match.drp");
     {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
         let [mut rad, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::LINA]);
@@ -1372,7 +1370,6 @@ fn menu_to_replay_same_pack_preserves_overlays_holds_dashboard_and_matches_fresh
         rad.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
     let replay_bytes = std::fs::read(&replay_path).expect("read recorded .drp");
-    super::remove_if_exists(&replay_path);
     let target_tick = Tick::new(4);
 
     // 1. Menu -> Replay inside ONE Presenter reusing the same Arc<Pack> (Native host sequence).
@@ -2227,51 +2224,114 @@ fn post_boot_settings_bucket_reject_preserves_dashboard_without_boot_error() {
     );
 }
 
-#[test]
-fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors() {
-    let native = super::deterministic_capture::native_harness();
-    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    // Each fault case acquires one browser permit around its own Chromium launch.
-    let report = gemdota2_testkit::capture::run_end_user_web_boot_checks_with_gate(
-        pack_dir,
-        super::web_permit,
-    )
-    .expect("run real headless Chromium end-user index.html boot checks");
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
 
-    expect(
-        (
-            report.cold_boot_404_notice.is_some(),
-            report.cold_boot_503_exhaust_notice.is_some(),
-            report.cold_boot_503_recovered_hidden,
-            report.cold_boot_503_hits >= 13,
-            report.broken_worker_notice.is_some(),
-            (4..=12).contains(&report.broken_worker_hits),
-            report.broken_worker_hits_stable_after_pause,
-            report.cross_origin_notice.is_some(),
-            report.audio_device_404_booted_cleanly,
-        ),
-        Expected::contract(
-            "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (>=13 hits, then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, stable across >=500ms wall-clock pause), cross-origin ?pack=, and still boots cleanly to Main Menu when /audio/device.js returns HTTP 404",
-            (true, true, true, true, true, true, true, true, true),
-        ),
-    );
-    expect(
-        (
-            report.audio_404_requested_by_click,
-            report.audio_404_notice.as_deref(),
-            report.audio_404_menu_still_navigates,
-            report.audio_404_page_errors,
-        ),
-        Expected::contract(
-            "when /audio/device.js returns HTTP 404, the first click requests it and shows a sound notice, and the menu keeps responding",
+    #[test]
+    fn web_end_user_index_html_cold_boot_failures_and_broken_worker_deploy_surface_visible_errors()
+    {
+        let native = super::super::deterministic_capture::native_harness();
+        let pack_dir = super::super::deterministic_capture::playable_showcase_pack_dir(native);
+        let report = gemdota2_testkit::capture::run_end_user_web_boot_checks(pack_dir)
+            .expect("run real headless Chromium end-user index.html boot checks");
+
+        expect(
             (
-                true,
-                Some("Sound is unavailable. Reload the page to try again."),
-                true,
-                Vec::<String>::new(),
+                report.cold_boot_404_notice.is_some(),
+                report.cold_boot_503_exhaust_notice.is_some(),
+                report.cold_boot_503_recovered_hidden,
+                report.cold_boot_503_hits >= 13,
+                report.broken_worker_notice.is_some(),
+                (4..=12).contains(&report.broken_worker_hits),
+                report.broken_worker_hits_stable_after_pause,
+                report.cross_origin_notice.is_some(),
+                report.audio_device_404_booted_cleanly,
             ),
-        ),
-    );
+            Expected::contract(
+                "End-user index.html in headless Chromium surfaces visible errors on 404 menu bucket, 503 exhaustion (>=13 hits, then recovers via host-time backoff and hides #notice), broken 404 pack_worker.js (capped <= 12 hits, stable across >=500ms wall-clock pause), cross-origin ?pack=, and still boots cleanly to Main Menu when /audio/device.js returns HTTP 404",
+                (true, true, true, true, true, true, true, true, true),
+            ),
+        );
+        expect(
+            (
+                report.audio_404_requested_by_click,
+                report.audio_404_notice.as_deref(),
+                report.audio_404_menu_still_navigates,
+                report.audio_404_page_errors,
+            ),
+            Expected::contract(
+                "when /audio/device.js returns HTTP 404, the first click requests it and shows a sound notice, and the menu keeps responding",
+                (
+                    true,
+                    Some("Sound is unavailable. Reload the page to try again."),
+                    true,
+                    Vec::<String>::new(),
+                ),
+            ),
+        );
+    }
+
+    #[test]
+    fn web_end_user_release_blobs_and_lru_multi_transition_cycle() {
+        let native = super::super::deterministic_capture::native_harness();
+        let pack_dir = super::super::deterministic_capture::playable_showcase_pack_dir(native);
+        let report = gemdota2_testkit::capture::run_end_user_web_lifecycle_check(pack_dir)
+            .expect("run real headless Chromium WebGPU lifecycle check");
+
+        let demo1_dropped = report.demo1_peak_resident_bytes > 0
+            && report.demo1_steady_resident_bytes * 2 < report.demo1_peak_resident_bytes;
+        let practice_dropped = report.practice_peak_resident_bytes > 0
+            && report.practice_steady_resident_bytes * 2 < report.practice_peak_resident_bytes;
+        let steady_bounded = report.demo2_steady_resident_bytes
+            <= report.demo1_steady_resident_bytes.saturating_add(16 << 20);
+
+        expect(
+            (
+                report.ok,
+                report.error.is_none(),
+                demo1_dropped,
+                practice_dropped,
+                steady_bounded,
+                report.total_pop_in,
+                report.rebuilds,
+                report.residency_failures,
+            ),
+            Expected::contract(
+                "Headless Chromium WebGPU Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), keeps steady RAM bounded across map switch & re-entry, 0 pop-in, 1 GpuScene init, and 0 residency failures",
+                (true, true, true, true, true, 0_u32, 1_u64, 0_u64),
+            ),
+        );
+    }
+
+    #[test]
+    fn web_end_user_late_spawn_summons_and_neutrals_after_blob_release() {
+        let native = super::super::deterministic_capture::native_harness();
+        let (drp_bytes, pack_dir) = late_spawn_summons_and_neutrals_replay_and_pack(native);
+        let report =
+            gemdota2_testkit::capture::run_end_user_web_late_spawn_check(pack_dir, drp_bytes)
+                .expect("run headless Chromium WebGPU late-spawn check");
+
+        let dropped_cpu_ram = report.peak_resident_bytes > 0
+            && report.steady_resident_bytes * 2 < report.peak_resident_bytes;
+        let built_late_actors = report.actors_after >= report.actors_before.saturating_add(4);
+
+        expect(
+            (
+                report.ok,
+                report.error.is_none(),
+                dropped_cpu_ram,
+                built_late_actors,
+                report.rig_errors,
+                report.residency_failures,
+                report.missing,
+            ),
+            Expected::contract(
+                "Headless Chromium WebGPU replay drops >50% CPU RAM after >=64 steady frames and cleanly builds rigs & GPU models for late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps with 0 rig errors and 0 residency failures",
+                (true, true, true, true, 0_u64, 0_u64, 0_u64),
+            ),
+        );
+    }
 }
 
 #[test]
@@ -2519,39 +2579,6 @@ fn tiered_idle_menu_prefetch_triggers_after_idle_and_preempts_on_launch() {
     );
 }
 
-#[test]
-fn web_end_user_release_blobs_and_lru_multi_transition_cycle() {
-    let native = super::deterministic_capture::native_harness();
-    let pack_dir = super::deterministic_capture::playable_showcase_pack_dir(native);
-    let _web = super::web_permit();
-    let report = gemdota2_testkit::capture::run_end_user_web_lifecycle_check(pack_dir)
-        .expect("run real headless Chromium WebGPU lifecycle check");
-
-    let demo1_dropped = report.demo1_peak_resident_bytes > 0
-        && report.demo1_steady_resident_bytes * 2 < report.demo1_peak_resident_bytes;
-    let practice_dropped = report.practice_peak_resident_bytes > 0
-        && report.practice_steady_resident_bytes * 2 < report.practice_peak_resident_bytes;
-    let steady_bounded = report.demo2_steady_resident_bytes
-        <= report.demo1_steady_resident_bytes.saturating_add(16 << 20);
-
-    expect(
-        (
-            report.ok,
-            report.error.is_none(),
-            demo1_dropped,
-            practice_dropped,
-            steady_bounded,
-            report.total_pop_in,
-            report.rebuilds,
-            report.residency_failures,
-        ),
-        Expected::contract(
-            "Headless Chromium WebGPU Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >50% CPU RAM via Assets::release_blobs(), keeps steady RAM bounded across map switch & re-entry, 0 pop-in, 1 GpuScene init, and 0 residency failures",
-            (true, true, true, true, true, 0_u32, 1_u64, 0_u64),
-        ),
-    );
-}
-
 pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
     native: &gemdota2_testkit::capture::NativeHarness,
 ) -> (&'static [u8], &'static std::path::PathBuf) {
@@ -2562,9 +2589,8 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
 
     static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
-        let path =
-            std::env::temp_dir().join(format!("gemdota2_late_spawn_{}.drp", std::process::id()));
-        super::remove_if_exists(&path);
+        let scratch = Scratch::new("late_spawn");
+        let path = scratch.join("match.drp");
         {
             let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
             let [mut radiant, mut dire] = server.playing([HeroId::LYCAN, HeroId::BEASTMASTER]);
@@ -2605,7 +2631,6 @@ pub(super) fn late_spawn_summons_and_neutrals_replay_and_pack(
         }
         let bytes = std::fs::read(&path).expect("read late-spawn replay");
         let summary = inspect_replay(&path).expect("inspect late-spawn replay");
-        super::remove_if_exists(&path);
         let dota_dir = gemdota2_testkit::resolve_dota_dir();
         let mut options = options_from_replay(dota_dir, &summary);
         options.tier = native.asset_tier();
@@ -2810,35 +2835,6 @@ fn late_spawn_summons_and_neutrals_after_blob_release_render_cleanly() {
     );
 }
 
-#[test]
-fn web_end_user_late_spawn_summons_and_neutrals_after_blob_release() {
-    let native = super::deterministic_capture::native_harness();
-    let (drp_bytes, pack_dir) = late_spawn_summons_and_neutrals_replay_and_pack(native);
-    let _web = super::web_permit();
-    let report = gemdota2_testkit::capture::run_end_user_web_late_spawn_check(pack_dir, drp_bytes)
-        .expect("run headless Chromium WebGPU late-spawn check");
-
-    let dropped_cpu_ram = report.peak_resident_bytes > 0
-        && report.steady_resident_bytes * 2 < report.peak_resident_bytes;
-    let built_late_actors = report.actors_after >= report.actors_before.saturating_add(4);
-
-    expect(
-        (
-            report.ok,
-            report.error.is_none(),
-            dropped_cpu_ram,
-            built_late_actors,
-            report.rig_errors,
-            report.residency_failures,
-            report.missing,
-        ),
-        Expected::contract(
-            "Headless Chromium WebGPU replay drops >50% CPU RAM after >=64 steady frames and cleanly builds rigs & GPU models for late-spawned Lycan wolves, Beastmaster boar, and 1:00 neutral creeps with 0 rig errors and 0 residency failures",
-            (true, true, true, true, 0_u64, 0_u64, 0_u64),
-        ),
-    );
-}
-
 fn shared_cubemap_summons_replay_and_pack(
     native: &gemdota2_testkit::capture::NativeHarness,
 ) -> (&'static [u8], &'static std::path::PathBuf) {
@@ -2849,11 +2845,8 @@ fn shared_cubemap_summons_replay_and_pack(
 
     static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!(
-            "gemdota2_shared_cube_summons_{}.drp",
-            std::process::id()
-        ));
-        super::remove_if_exists(&path);
+        let scratch = Scratch::new("shared_cube_summons");
+        let path = scratch.join("match.drp");
         {
             let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
             let [mut radiant, mut dire] = server.playing([HeroId::ELDER_TITAN, HeroId::GYROCOPTER]);
@@ -2918,7 +2911,6 @@ fn shared_cubemap_summons_replay_and_pack(
         }
         let bytes = std::fs::read(&path).expect("read shared-cubemap summons replay");
         let summary = inspect_replay(&path).expect("inspect shared-cubemap summons replay");
-        super::remove_if_exists(&path);
         let dota_dir = gemdota2_testkit::resolve_dota_dir();
         let mut options = options_from_replay(dota_dir, &summary);
         options.tier = native.asset_tier();
@@ -3078,11 +3070,8 @@ fn sequential_frog_tiers_replay_and_pack(
 
     static FIXTURE: OnceLock<(Vec<u8>, std::path::PathBuf)> = OnceLock::new();
     let (bytes, pack_dir) = FIXTURE.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!(
-            "gemdota2_frog_tiers_cube_{}.drp",
-            std::process::id()
-        ));
-        super::remove_if_exists(&path);
+        let scratch = Scratch::new("frog_tiers_cube");
+        let path = scratch.join("match.drp");
         {
             let server = gemdota2_testkit::Server::solo_cheats_recording(path.clone());
             let [mut radiant, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::LINA]);
@@ -3137,7 +3126,6 @@ fn sequential_frog_tiers_replay_and_pack(
         }
         let bytes = std::fs::read(&path).expect("read frog-tiers replay");
         let summary = inspect_replay(&path).expect("inspect frog-tiers replay");
-        super::remove_if_exists(&path);
         let dota_dir = gemdota2_testkit::resolve_dota_dir();
         let mut options = options_from_replay(dota_dir, &summary);
         options.tier = native.asset_tier();

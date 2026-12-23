@@ -9,7 +9,8 @@ use super::{
 };
 use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemId, Target, Team, UnitKind, Vec2};
 use gemdota2_engine::api::{Action, Input, Phase};
-use std::{env, fs, path::Path, sync::OnceLock};
+use gemdota2_scratch::Scratch;
+use std::{fs, path::Path, sync::OnceLock};
 
 pub const DEFAULT_VIEWPORT: [u32; 2] = [1280, 720];
 pub const MID_CENTER: i32 = 9216;
@@ -2936,11 +2937,8 @@ static RICH_HUD_REPLAY: OnceLock<(Vec<u8>, u32)> = OnceLock::new();
 
 fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
     RICH_HUD_REPLAY.get_or_init(|| {
-        let path = env::temp_dir().join(format!(
-            "gemdota2_rich_hud_capture_{}.drp",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path).ok();
+        let scratch = Scratch::new("rich_hud_capture");
+        let path = scratch.join("match.drp");
         let capture_tick;
         {
             let server = crate::Server::solo_cheats_recording(path.clone());
@@ -3051,7 +3049,6 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
             });
         }
         let bytes = fs::read(&path).expect("read rich HUD replay");
-        let _ = fs::remove_file(&path).ok();
         (bytes, capture_tick)
     })
 }
@@ -4191,11 +4188,8 @@ static FIVE_V_FIVE_REPLAY: OnceLock<(Vec<u8>, u32, u32)> = OnceLock::new();
 /// Returns `(replay_bytes, teamfight_start_tick, showcase_tick)`.
 pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
     FIVE_V_FIVE_REPLAY.get_or_init(|| {
-        let path = env::temp_dir().join(format!(
-            "gemdota2_5v5_showcase_capture_{}.drp",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path).ok();
+        let scratch = Scratch::new("5v5_showcase_capture");
+        let path = scratch.join("match.drp");
         let teamfight_start_tick;
         let showcase_tick;
         {
@@ -4354,7 +4348,6 @@ pub fn five_v_five_replay() -> &'static (Vec<u8>, u32, u32) {
             });
         }
         let bytes = fs::read(&path).expect("read 5v5 showcase replay");
-        let _ = fs::remove_file(&path).ok();
         (bytes, teamfight_start_tick, showcase_tick)
     })
 }
@@ -4452,11 +4445,8 @@ pub struct PlayableCombatReplay {
 pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
     static PLAYABLE_REPLAY: OnceLock<PlayableCombatReplay> = OnceLock::new();
     PLAYABLE_REPLAY.get_or_init(|| {
-        let path = env::temp_dir().join(format!(
-            "gemdota2_playable_combat_capture_{}.drp",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path).ok();
+        let scratch = Scratch::new("playable_combat_capture");
+        let path = scratch.join("match.drp");
         let focus_xy;
         let selection_tick;
         let attack_start_tick;
@@ -4617,7 +4607,6 @@ pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
             radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
         }
         let bytes = fs::read(&path).expect("read playable combat replay");
-        let _ = fs::remove_file(&path).ok();
         PlayableCombatReplay {
             bytes,
             focus_xy,
@@ -5746,11 +5735,8 @@ pub struct SniperSightConeReplay {
 pub fn sniper_sight_cone_replay() -> &'static SniperSightConeReplay {
     static SNIPER_REPLAY: OnceLock<SniperSightConeReplay> = OnceLock::new();
     SNIPER_REPLAY.get_or_init(|| {
-        let path = env::temp_dir().join(format!(
-            "gemdota2_sniper_sight_cone_capture_{}.drp",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path).ok();
+        let scratch = Scratch::new("sniper_sight_cone_capture");
+        let path = scratch.join("match.drp");
         let focus_xy;
         let off_tick;
         let alone_tick;
@@ -5904,7 +5890,6 @@ pub fn sniper_sight_cone_replay() -> &'static SniperSightConeReplay {
             radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
         }
         let bytes = fs::read(&path).expect("read recorded sniper sight cone replay");
-        let _ = fs::remove_file(&path).ok();
         SniperSightConeReplay {
             bytes,
             focus_xy,
@@ -6184,11 +6169,8 @@ pub struct DeathCorpseReplay {
 pub fn death_corpse_replay() -> &'static DeathCorpseReplay {
     static DEATH_REPLAY: OnceLock<DeathCorpseReplay> = OnceLock::new();
     DEATH_REPLAY.get_or_init(|| {
-        let path = env::temp_dir().join(format!(
-            "gemdota2_death_corpse_capture_{}.drp",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path).ok();
+        let scratch = Scratch::new("death_corpse_capture");
+        let path = scratch.join("match.drp");
         let focus_xy;
         let alive_tick;
         let death_tick;
@@ -6322,7 +6304,6 @@ pub fn death_corpse_replay() -> &'static DeathCorpseReplay {
             radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
         }
         let bytes = fs::read(&path).expect("read recorded death corpse replay");
-        let _ = fs::remove_file(&path).ok();
         DeathCorpseReplay {
             bytes,
             focus_xy,
