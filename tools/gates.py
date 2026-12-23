@@ -166,7 +166,7 @@ ALLOWED_SHADERS = {
 # G41: Every custom Panorama asset under crates/gemdota2_ui/assets/ must be explicitly
 # reviewed. Stock VPK layouts/styles are preferred everywhere.
 ALLOWED_CUSTOM_UI_ASSETS = {
-    "crates/gemdota2_ui/assets/hud/floaters.css": "Floating damage & gold numbers over units: Radiance with four dark edge copies, the colour of each damage kind & the stock gold icon",
+    "crates/gemdota2_ui/assets/hud/floaters.css": "Floating damage & gold numbers over units: Radiance with four dark edge copies and the colour of each damage kind",
     "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, tooltips, replay transport, courier)",
     "crates/gemdota2_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs)",
     "crates/gemdota2_ui/assets/hud/world_bars.xml": "World-space overhead healthbar overlay root shell hosting pooled native Dota 7029 healthbar plates & stock selection_box marquee",
