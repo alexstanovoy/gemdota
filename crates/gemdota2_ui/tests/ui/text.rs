@@ -309,6 +309,57 @@ fn a_line_is_as_high_and_its_baseline_as_deep_as_in_the_game() {
     }
 }
 
+/// The biographies of heroes are written with a line break of the file and tabs before each `<br>`.
+/// In the game (build 7029) one empty line stands between their paragraphs, not two.
+#[test]
+fn a_line_break_of_the_file_beside_a_break_is_not_one_of_the_text() {
+    let read = |text: &str| {
+        let label = Panel {
+            kind: "Label".into(),
+            attributes: [("text", text), ("html", "true")]
+                .map(|(name, value)| Attribute {
+                    name: name.into(),
+                    value: value.into(),
+                })
+                .into(),
+            ..Panel::default()
+        };
+        let layout = Layout {
+            root: Some(label),
+            ..Layout::default()
+        };
+        let viewport = Viewport::new(1920, 1080).unwrap();
+        let mut ui = Ui::new(DocumentId::new(7).unwrap(), viewport, layout, |_| None).unwrap();
+        ui.flush();
+        ui.panels()[0]
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(read("One<br><br>Two"), "One\n\nTwo");
+    assert_eq!(read("One\r\n\t\t<br><br>Two"), "One\n\nTwo");
+    assert_eq!(read("One<br>\r\n\t<br>Two"), "One\n\nTwo");
+    assert_eq!(read("One <br>Two"), "One \nTwo");
+    assert_eq!(read("One\nTwo"), "One\nTwo");
+}
+
+/// How far down the game (build 7029) puts what follows the headings of the hero page and those of the
+/// settings: a line without a `line-height` is a pixel higher than its glyphs, which are a pixel
+/// smaller than declared.
+#[test]
+fn a_heading_takes_as_many_pixels_as_in_the_game() {
+    for (face, size, height) in [("radiance-semibold", 19, 23), ("radiance-light", 24, 29)] {
+        let mut fonts = Fonts::default();
+        fonts.add("Face", 400, false, font(face)).unwrap();
+        let mut ui = label("Roles", &format!("font-family: Face; font-size: {size}px;"));
+        ui.set_fonts(Arc::new(fonts));
+        ui.flush();
+        let taken = ui.panels()[0].geometry.rect.size[1];
+        assert_eq!(taken, U::px(height), "{face} at {size}");
+    }
+}
+
 /// Where the last letter of a line starts in the game (build 7029), in pixels from the first. These
 /// are lines of a biography in 1080p, where each letter takes a whole number of pixels: with exact
 /// advances the letters would be 345.3 and 349.9 pixels in.

@@ -402,9 +402,10 @@ impl Binding {
                 let Some((tag, after)) = tail.split_once('>') else {
                     break;
                 };
-                self.fragments(before, true);
                 self.rich = true;
                 let tag = tag.trim().trim_end_matches('/').trim();
+                let [before, after] = around_tag(tag, before, after);
+                self.fragments(before, true);
                 match tag
                     .split_ascii_whitespace()
                     .next()
@@ -1293,8 +1294,9 @@ impl HtmlWriter<'_> {
             let Some((raw_tag, after)) = tail.split_once('>') else {
                 break;
             };
-            self.emit_literal(before)?;
             let tag = raw_tag.trim().trim_end_matches('/').trim();
+            let [before, after] = around_tag(tag, before, after);
+            self.emit_literal(before)?;
             match tag
                 .split_ascii_whitespace()
                 .next()
@@ -1325,6 +1327,28 @@ impl HtmlWriter<'_> {
         self.stack.truncate(base_depth);
         Some(())
     }
+}
+
+/// The text on both sides of a tag. The files of texts have line breaks of their own beside a `<br>`,
+/// which are no more of the text than the tabs after them.
+fn around_tag<'a>(tag: &str, before: &'a str, after: &'a str) -> [&'a str; 2] {
+    if !tag.eq_ignore_ascii_case("br") {
+        return [before, after];
+    }
+    let is_space = |c: char| c.is_ascii_whitespace();
+    let text = before.trim_end_matches(is_space);
+    let before = if before[text.len()..].contains("\r\n") {
+        text
+    } else {
+        before
+    };
+    let text = after.trim_start_matches(is_space);
+    let after = if after[..after.len() - text.len()].contains("\r\n") {
+        text
+    } else {
+        after
+    };
+    [before, after]
 }
 
 fn decode_entities(source: &str) -> String {

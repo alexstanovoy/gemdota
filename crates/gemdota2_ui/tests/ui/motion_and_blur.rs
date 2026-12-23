@@ -321,6 +321,33 @@ fn per_panel_layer_blur_isolates_subtrees_and_skips_empty_panels() {
     assert!(l0.bounds_q6[2] >= (160 + 18) * 64);
 }
 
+/// The ground of the settings fades 600 pixels down, however long their list is.
+#[test]
+fn a_gradient_is_as_long_as_its_pixels_tell_whatever_the_size_of_the_panel() {
+    let css = "
+        Panel { width: 200px; background-color: gradient( radial, 0% 0%, 50% 30px, 100% 600px,
+            from( #ffffff11 ), to( #ffffff00 ) ); }
+        #Short { height: 300px; }
+        #Long { height: 600px; }
+    ";
+    let mut shapes = Vec::new();
+    for name in ["Short", "Long"] {
+        let ui = mount(css, panel("Panel", name, &[], vec![]));
+        let list = ui.draw_list();
+        let gradient = list.quads()[0].gradient.expect("a gradient");
+        shapes.push((gradient.points_q16, gradient.radii_q16));
+    }
+    let share = |percent: i32| (percent * 65536 + 50) / 100;
+    assert_eq!(
+        shapes[0],
+        ([0, 0, share(50), share(10)], [share(100), share(200)])
+    );
+    assert_eq!(
+        shapes[1],
+        ([0, 0, share(50), share(5)], [share(100), share(100)])
+    );
+}
+
 /// The game filters a panel with all that is in it as one: a card of the hero grid that is filtered
 /// out is dark and grey although its picture is a panel of its own.
 #[test]

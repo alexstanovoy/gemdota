@@ -2,12 +2,12 @@
 //! may use even when they have no layout semantics, e.g. gradients and masks.
 use std::{collections::BTreeMap, sync::Arc};
 
-use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
+use gemdota2_gpu_types::overlay::{BlendMode, ShadowMode};
 
 use crate::{
     LayoutUnit as U, Viewport,
     geometry::div_round,
-    gradient::parse_gradient,
+    gradient::{Gradient, parse_gradient},
     hud::Edge,
 };
 
@@ -251,7 +251,7 @@ pub enum BorderStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brush {
     Solid(Color),
-    Gradient(OverlayGradient),
+    Gradient(Gradient),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -387,7 +387,7 @@ pub struct TextStyle {
     pub paragraph_spacing: U,
     pub case: Case,
     pub color: Color,
-    pub color_gradient: Option<OverlayGradient>,
+    pub color_gradient: Option<Gradient>,
     pub align: Align,
     pub wrap: bool,
     pub shrink: bool,
@@ -467,7 +467,7 @@ pub struct Style {
     pub(crate) animation: AnimationStyle,
     pub blend: BlendMode,
     pub background: Option<Color>,
-    pub background_gradient: Option<OverlayGradient>,
+    pub background_gradient: Option<Gradient>,
     pub background_size: BackgroundSize,
     pub background_position: [BackgroundPos; 2],
     pub background_repeat: [bool; 2],
@@ -968,7 +968,7 @@ impl Style {
             "color" => {
                 if let Some(grad) = parse_gradient(v) {
                     self.text.color_gradient = Some(grad);
-                    self.text.color = grad.stops[0].srgb;
+                    self.text.color = grad.first();
                 } else if let Some(c) = color(v) {
                     self.text.color = c;
                     self.text.color_gradient = None;

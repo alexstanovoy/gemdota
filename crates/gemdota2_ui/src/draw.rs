@@ -8,7 +8,6 @@ use crate::{
     Overflow, Panel, PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport,
     filters::{Filters, washed},
     geometry::div_round,
-    gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
     BLUR_MAX_ATLAS_SIZE, BlendMode, BlurShelves, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS,
@@ -594,8 +593,8 @@ fn count_unique_gradients(stream: &Stream) -> usize {
         }
     };
     for q in &stream.quads {
-        if let Source::Gradient(expr) = &q.source
-            && let Some(grad) = q.gradient.or_else(|| parse_gradient(expr))
+        if let Source::Gradient(_) = &q.source
+            && let Some(grad) = q.gradient
         {
             push(grad);
         }
@@ -964,7 +963,7 @@ fn emit_blur_composite(
             }
             None
         }
-        Some(Brush::Gradient(grad)) => Some(grad),
+        Some(Brush::Gradient(grad)) => Some(grad.on(panel)),
         None => None,
     };
     tint[3] = div_round(i64::from(tint[3]) * i64::from(g.opacity.raw()), 65536) as u8;
@@ -1399,7 +1398,7 @@ fn emit(
             .property("background-color")
             .filter(|s| s.starts_with("gradient("))
         {
-            let grad = style.background_gradient.or_else(|| parse_gradient(value));
+            let grad = style.background_gradient.map(|grad| grad.on(panel));
             w.fill(
                 g.rect,
                 Source::Gradient(value.into()),
@@ -1962,7 +1961,7 @@ impl Writer<'_> {
                             shadow_blur: 0,
                             shadow_mode: ShadowMode::None,
                             silhouette: false,
-                            gradient: Some(grad),
+                            gradient: Some(grad.on(self.panel)),
                             mask_rect: rect,
                         },
                     );
@@ -2045,7 +2044,7 @@ impl Writer<'_> {
                     }
                     text_gradient
                 }
-                Some(Brush::Gradient(g)) => Some(g),
+                Some(Brush::Gradient(g)) => Some(g.on(self.panel)),
                 None => text_gradient,
             }
         };
@@ -2288,8 +2287,9 @@ impl Writer<'_> {
                     continue;
                 }
                 let color = run.map_or(p.style.text.color, |r| r.style.color);
-                let text_gradient =
-                    run.map_or(p.style.text.color_gradient, |r| r.style.color_gradient);
+                let text_gradient = run
+                    .map_or(p.style.text.color_gradient, |r| r.style.color_gradient)
+                    .map(|grad| grad.on(p));
                 let glyph_tint = if text_gradient.is_some() {
                     [255, 255, 255, 255]
                 } else {

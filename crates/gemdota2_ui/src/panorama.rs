@@ -4,7 +4,6 @@
 use crate::{
     DocumentId, Fonts, ImageSource, RasterKey,
     draw::{self, DrawList, Op, Source},
-    gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
     MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, MAX_COMPLEX_CLIPS, OverlayClip, OverlayGradient,
@@ -363,8 +362,8 @@ impl Panorama {
             {
                 *slot = Some(i);
             }
-            if let Source::Gradient(expr) = &q.source
-                && let Some(grad) = q.gradient.or_else(|| parse_gradient(expr))
+            if let Source::Gradient(_) = &q.source
+                && let Some(grad) = q.gradient
             {
                 intern_gradient(&mut cut.gradients, grad)?;
             }
@@ -768,8 +767,8 @@ impl Panorama {
                 let (origin, size) = self.glyph_into(*key, masks)?;
                 PaintSource::Glyph { origin, size }
             }
-            Source::Gradient(expr) => {
-                if let Some(grad) = q.gradient.or_else(|| parse_gradient(expr)) {
+            Source::Gradient(_) => {
+                if let Some(grad) = q.gradient {
                     let idx = intern_gradient(gradients, grad)?;
                     PaintSource::Gradient(idx)
                 } else if let Some(region) = resolve(&q.source) {

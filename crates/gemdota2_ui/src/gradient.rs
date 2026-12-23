@@ -1,12 +1,53 @@
 //! Fixed-point parser for Valve Panorama CSS `gradient(linear, ...)` and `gradient(radial, ...)`.
-use crate::style::{Ratio, color};
+use crate::{
+    Color, LayoutUnit as U, Length, Panel,
+    geometry::div_round,
+    style::{Ratio, color},
+};
 use gemdota2_gpu_types::overlay::{GradientStop, MAX_GRADIENT_STOPS, OverlayGradient};
 
-/// Parse a Panorama `gradient(...)` expression into pure Q16.16 GPU stops.
+/// A gradient as a sheet tells it. A place in it may be so many pixels from the corner, which is a
+/// share of a panel only once the panel has a size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gradient {
+    /// What it is on a panel without a size.
+    pub shares: OverlayGradient,
+    /// What each of the points and radii has in pixels.
+    pixels: [Place; 3],
+}
+
+/// A place across and down a panel, in pixels or as Q16.16 shares.
+type Place<T = U> = [T; 2];
+
+impl Gradient {
+    /// The colour it starts with.
+    pub(crate) fn first(&self) -> Color {
+        self.shares.stops[0].srgb
+    }
+
+    /// The gradient on a panel, all of it in shares.
+    pub(crate) fn on(&self, panel: &Panel) -> OverlayGradient {
+        let mut shares = self.shares;
+        let places = shares
+            .points_q16
+            .iter_mut()
+            .chain(&mut shares.radii_q16)
+            .zip(self.pixels.as_flattened());
+        for (index, (share, pixels)) in places.enumerate() {
+            let axis = index % 2;
+            let pixels = i64::from(panel.style.scale[axis].apply(*pixels).raw());
+            let side = i64::from(panel.geometry.rect.size[axis].raw()).max(1);
+            *share = share.saturating_add(div_round(pixels << 16, side));
+        }
+        shares
+    }
+}
+
+/// Parse a Panorama `gradient(...)` expression.
 /// Handles Valve `.vcss_c` quirks including negative coordinates, space before `(`,
 /// leading-dot decimals, `color-stop`-only radial gradients, `&XX` alpha suffixes,
 /// and occasional missing closing parentheses in stock stylesheets.
-pub fn parse_gradient(raw: &str) -> Option<OverlayGradient> {
+pub fn parse_gradient(raw: &str) -> Option<Gradient> {
     let s = raw.trim();
     let rest = strip_ci_prefix(s, "gradient")?.trim_start();
     let inner = rest.strip_prefix('(')?;
@@ -27,20 +68,25 @@ pub fn parse_gradient(raw: &str) -> Option<OverlayGradient> {
         return None;
     };
 
-    let (points_q16, radii_q16) = if !radial {
-        let p0 = parse_point(parts.next()?)?;
-        let p1 = parse_point(parts.next()?)?;
-        ([p0[0], p0[1], p1[0], p1[1]], [0, 0])
-    } else {
-        let p0 = parse_point(parts.next()?)?;
-        let p1 = parse_point(parts.next()?)?;
-        if let Some(p2_str) = parts.next() {
-            let p2 = parse_point(p2_str)?;
-            ([p0[0], p0[1], p1[0], p1[1]], p2)
-        } else {
-            ([p0[0], p0[1], 0, 0], p1)
-        }
+    let from = parse_point(parts.next()?)?;
+    let to = parse_point(parts.next()?)?;
+    let places = match parts.next() {
+        _ if !radial => [from, to, [Length::ZERO; 2]],
+        Some(radii) => [from, to, parse_point(radii)?],
+        None => [from, [Length::ZERO; 2], to],
     };
+    let shares = places.map(|place| {
+        place.map(|along| match along {
+            Length::Percent(share) => share.raw(),
+            _ => 0,
+        })
+    });
+    let pixels = places.map(|place| {
+        place.map(|along| match along {
+            Length::Px(pixels) => pixels,
+            _ => U::ZERO,
+        })
+    });
 
     let mut stops = parse_stops(stops_src);
     if stops.is_empty() {
@@ -70,12 +116,15 @@ pub fn parse_gradient(raw: &str) -> Option<OverlayGradient> {
         MAX_GRADIENT_STOPS
     };
 
-    Some(OverlayGradient {
-        radial,
-        points_q16,
-        radii_q16,
-        stop_count: count as u8,
-        stops: fixed_stops,
+    Some(Gradient {
+        shares: OverlayGradient {
+            radial,
+            points_q16: [shares[0][0], shares[0][1], shares[1][0], shares[1][1]],
+            radii_q16: shares[2],
+            stop_count: count as u8,
+            stops: fixed_stops,
+        },
+        pixels,
     })
 }
 
@@ -85,19 +134,15 @@ fn strip_ci_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
         .then_some(&s[prefix.len()..])
 }
 
-fn parse_coord(token: &str) -> Option<i32> {
-    let token = token.trim();
-    if let Some(pct) = token.strip_suffix('%') {
-        Ratio::parse(&format!("{pct}%")).map(Ratio::raw)
-    } else if let Some(px) = token.strip_suffix("px") {
-        // Rare pixel coordinate in a gradient; normalize against 100px basis if non-zero.
-        Ratio::parse(&format!("{px}%")).map(Ratio::raw)
-    } else {
-        Ratio::parse(token).map(Ratio::raw)
+/// A number without a unit is a share.
+fn parse_coord(token: &str) -> Option<Length> {
+    if token.ends_with("px") {
+        return Length::parse(token);
     }
+    Ratio::parse(token).map(Length::Percent)
 }
 
-fn parse_point(s: &str) -> Option<[i32; 2]> {
+fn parse_point(s: &str) -> Option<[Length; 2]> {
     let mut words = s.split_ascii_whitespace();
     let x = parse_coord(words.next()?)?;
     let y = words.next().map_or(Some(x), parse_coord)?;

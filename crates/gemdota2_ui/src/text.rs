@@ -248,8 +248,11 @@ struct ShapingRun<'a> {
 }
 
 impl Face {
-    fn natural_height(&self, em: U) -> U {
-        em.scaled(self.height, self.em)
+    /// The height of a line whose sheet tells none: that of its glyphs in whole device pixels, and
+    /// what they are smaller than declared.
+    fn natural_height(&self, em: U, grid: Grid) -> U {
+        let shrink = grid.shrink();
+        grid.nearest((em - shrink).scaled(self.height, self.em)) + shrink
     }
 }
 
@@ -636,7 +639,7 @@ impl Ui {
         let em = [x.apply(style.size), y.apply(style.size)];
         let order = self.fonts.priority(style);
         let face = &self.fonts.0[usize::from(order[0].0)];
-        let natural_height = face.natural_height(em[1]);
+        let natural_height = face.natural_height(em[1], grid);
         let given_height = match style.line_height {
             crate::Length::Percent(ratio) => {
                 Some(ratio.apply(em[1])).filter(|height| *height > natural_height)
@@ -644,7 +647,7 @@ impl Ui {
             other => other.scaled(y).absolute(em[1]),
         }
         .map(|height| height.max(U::ZERO));
-        let line_height = given_height.unwrap_or_else(|| grid.whole(natural_height));
+        let line_height = given_height.unwrap_or(natural_height);
         let ascent = given_height.map_or_else(
             || em[1].scaled(face.ascent, face.em),
             |height| height.scaled(4, 5),

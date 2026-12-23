@@ -379,6 +379,29 @@ fn the_biography_of_a_hero_scrolls_by_the_wheel_and_by_dragging_it() {
     );
 }
 
+/// Five steps of the wheel bring the biography of Batrider to where it was filmed in the game.
+#[test]
+fn five_steps_of_the_wheel_bring_a_biography_where_the_game_has_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = menu();
+    screen.click(&["TopBarHeroes"], 30);
+    screen.click(&["HeroGrid", &hero_card(HeroId::BATRIDER)], 30);
+    screen.click(&["HeroesSecondaryNav", "HeroesAbout"], 60);
+    let pixel = screen.middle_of(&["AboutTabContents", "HeroOverview"]);
+    screen.hand(Gesture::Move, pixel);
+    screen.wheel(-5);
+    screen.hand(Gesture::Move, [960, 1070]);
+    for _ in 0..20 {
+        screen.settle();
+    }
+    screen.save("about_batrider");
+    let [_, top, ..] = rect(&screen, &["AboutTabContents", "HeroLore"]);
+    expect(
+        (top - 343.0).abs() <= 1.0,
+        Expected::contract("it starts 343 pixels down", true),
+    );
+}
+
 /// The rows of pixels with ink of a label, from the first to the one after the last.
 fn ink(screen: &Screen, label: &Panel) -> [f32; 2] {
     const IS_INK: f32 = 210.0;

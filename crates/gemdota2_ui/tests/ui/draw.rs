@@ -259,7 +259,8 @@ fn text_color_gradient_parses_and_emits_gradient_glyph_quads() {
         .style
         .text
         .color_gradient
-        .expect("CSS color: gradient(...) must populate TextStyle::color_gradient");
+        .expect("CSS color: gradient(...) must populate TextStyle::color_gradient")
+        .shares;
     assert!(!grad.radial);
     assert_eq!(grad.stop_count, 2);
     assert_eq!(grad.stops[0].srgb, [255, 255, 255, 255]);
