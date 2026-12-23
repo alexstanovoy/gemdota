@@ -5951,10 +5951,7 @@ fn resolve_portrait_background(
     };
     let second = match material.texture("g_tColor2") {
         Some(texture) => {
-            let vector = |name, or| {
-                let [u, v, ..] = expression::vector_at(material, name, seconds).unwrap_or([or; 4]);
-                [u, v]
-            };
+            let vector = |name, or| expression::pair_at(material, name, seconds).unwrap_or([or; 2]);
             let place = [
                 vector("g_vTexCoord2Scale", 1.0),
                 vector("g_vTexCoord2Offset", 0.0),
