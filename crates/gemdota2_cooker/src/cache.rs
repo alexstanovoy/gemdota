@@ -1,16 +1,17 @@
 //! Content-addressed cache key and stable ABI key derivation for Pack v13 stores.
 //!
-//! Combines `COOK_FINGERPRINT` (build-time BLAKE3 of cooker sources, dependency closure,
-//! and toolchain), `dotaoss_core::BUILD_ID` (rules/registry/data identity), `FORMAT_VERSION`,
-//! `SCHEMA_VERSION`, `SCHEMA_SHAPE`, canonicalized `CookOptions` (including `codec`), and
-//! `DOTA_DIR` source archive metadata so cached stores are reused across runs and invalidated
-//! automatically on any cooker, rules, schema, codec, option, or Dota installation change.
+//! Combines `COOK_FINGERPRINT` (build-time BLAKE3 of the code of the cooker and its dependency
+//! closure, and of the toolchain), `dotaoss_core::BUILD_ID` (rules/registry/data identity),
+//! `FORMAT_VERSION`, `SCHEMA_VERSION`, `SCHEMA_SHAPE`, canonicalized `CookOptions` (including
+//! `codec`), and the content of the archive directories in `DOTA_DIR`, so cached stores are reused
+//! across runs and invalidated automatically on any cooker, rules, schema, codec, option, or Dota
+//! installation change. A file that is written again with the same content changes nothing.
 use super::scoped::{CookOptions, HeroSelection, MapChoice};
-use crate::{COOK_FINGERPRINT, Result};
+use crate::{COOK_FINGERPRINT, Error, Result};
 use gemdota2_assets::{Codec, FORMAT_VERSION, SCHEMA_SHAPE, SCHEMA_VERSION, Tier};
-use std::{collections::BTreeSet, fs, path::Path, time::UNIX_EPOCH};
+use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 
-const KEY_DOMAIN: &str = "gemdota2 pack cache key v13";
+const KEY_DOMAIN: &str = "gemdota2 pack cache key v14";
 const ABI_DOMAIN: &str = "gemdota2 pack abi key v13";
 
 /// Compute the stable 32-byte ABI digest for `gemdota2_cooker abi` (`stand.py` cache keying).
@@ -129,14 +130,16 @@ pub fn cook_cache_key_with(
         u8::from(*include_audio),
     ]);
 
-    hash_file_fingerprint(&mut hasher, &dota_dir.join("steam.inf"), true, false)?;
-    hash_file_fingerprint(&mut hasher, &dota_dir.join("pak01_dir.vpk"), false, true)?;
-    hash_file_fingerprint(
-        &mut hasher,
-        &dota_dir.join("../core/pak01_dir.vpk"),
-        false,
-        false,
-    )?;
+    // An archive directory has the checksum of every file in its archive.
+    hash_file(&mut hasher, &dota_dir.join("pak01_dir.vpk"))?;
+    for optional in ["steam.inf", "../core/pak01_dir.vpk"] {
+        match hash_file(&mut hasher, &dota_dir.join(optional)) {
+            Err(Error::Io(missing)) if missing.kind() == ErrorKind::NotFound => {
+                hasher.update(&[0]);
+            }
+            other => other?,
+        }
+    }
 
     Ok(*hasher.finalize().as_bytes())
 }
@@ -149,52 +152,20 @@ fn hash_str_set<'a>(hasher: &mut blake3::Hasher, items: impl ExactSizeIterator<I
     }
 }
 
-fn hash_file_fingerprint(
-    hasher: &mut blake3::Hasher,
-    path: &Path,
-    include_bytes: bool,
-    required: bool,
-) -> Result<()> {
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(err) if !required && err.kind() == std::io::ErrorKind::NotFound => {
-            hasher.update(&[0]);
-            return Ok(());
-        }
-        Err(err) => return Err(err.into()),
-    };
-    hasher.update(&[1]);
-    hasher.update(&meta.len().to_le_bytes());
-    let modified = meta.modified()?;
-    let (neg, dur) = match modified.duration_since(UNIX_EPOCH) {
-        Ok(d) => (0u8, d),
-        Err(err) => (1u8, err.duration()),
-    };
-    hasher.update(&[neg]);
-    hasher.update(&dur.as_secs().to_le_bytes());
-    hasher.update(&dur.subsec_nanos().to_le_bytes());
-    if include_bytes {
-        let bytes = fs::read(path)?;
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
-    }
+fn hash_file(hasher: &mut blake3::Hasher, path: &Path) -> Result<()> {
+    let digest = blake3::hash(&fs::read(path)?);
+    hasher.update(&[1]).update(digest.as_bytes());
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use gemdota2_scratch::Scratch;
+    use std::time::{Duration, UNIX_EPOCH};
 
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-
-    fn temp_dota_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gemdota2_cooker_cache_key_test_{}_{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir).expect("create temp dota dir");
+    fn temp_dota_dir() -> Scratch {
+        let dir = Scratch::new("cache_key");
         fs::write(dir.join("steam.inf"), b"ClientVersion=7029\n").expect("write steam.inf");
         fs::write(dir.join("pak01_dir.vpk"), b"synthetic-vpk-header").expect("write pak01_dir.vpk");
         dir
@@ -204,7 +175,7 @@ mod tests {
     fn cook_cache_key_is_deterministic_and_invalidates_on_any_input_change() {
         let dir = temp_dota_dir();
         let base_opts = CookOptions::for_map(
-            dir.clone(),
+            dir.path().to_owned(),
             MapChoice::Dota,
             HeroSelection::List(vec!["hero_a".into(), "hero_b".into()]),
         );
@@ -332,9 +303,22 @@ mod tests {
         let after_vpk =
             cook_cache_key_with(&base_opts, 13, 13, shape, fp, rules_id).expect("after vpk");
         assert_ne!(after_vpk, after_inf);
+    }
 
-        if let Err(err) = fs::remove_dir_all(&dir) {
-            panic!("cleanup {}: {err}", dir.display());
+    #[test]
+    fn game_files_written_again_with_the_same_content_keep_the_key() {
+        let dir = temp_dota_dir();
+        let everyone = HeroSelection::All;
+        let options = CookOptions::for_map(dir.path().to_owned(), MapChoice::Dota, everyone);
+        let before = cook_cache_key(&options).expect("key");
+        for (days, name) in [(1, "steam.inf"), (2, "pak01_dir.vpk")] {
+            let path = dir.join(name);
+            fs::write(&path, fs::read(&path).expect("read it")).expect("write it again");
+            let file = fs::File::options().append(true).open(&path);
+            let date = UNIX_EPOCH + Duration::from_secs(days * 86_400);
+            file.and_then(|file| file.set_modified(date))
+                .expect("date it differently");
         }
+        assert_eq!(cook_cache_key(&options).expect("key"), before);
     }
 }

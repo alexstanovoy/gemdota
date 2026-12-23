@@ -1053,6 +1053,7 @@ dependencies = [
  "libm",
  "lz4_flex",
  "png",
+ "proc-macro2",
  "rayon",
  "resvg",
  "ruzstd",

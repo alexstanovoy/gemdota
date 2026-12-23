@@ -5,6 +5,7 @@ mod authored;
 mod cache;
 mod deformations;
 mod effects;
+mod fingerprint;
 mod geometry;
 mod loadouts;
 mod material;
