@@ -526,7 +526,8 @@ class GateFlow(GateRepository):
     def test_every_step_that_builds_or_measures_waits_for_the_governor_by_itself(self):
         heavy = str(self.governor())
         calls = self.passes("full", HEAVY=heavy)
-        asked = {call.split(" -- ", 1)[1]: call.split(" -- ")[0] for call in calls if call.startswith("heavy.py")}
+        # `env -v` says when it starts the command, which may say nothing for minutes. The governor looks past it.
+        asked = {call.split(" -- env -v ", 1)[1]: call.split(" -- ")[0] for call in calls if call.startswith("heavy.py")}
         static = [name for name in STANDARD | EXTENDED if name.startswith(("test-", "gates", "no-", "check-", "deny", "fmt", "provenance"))]
         self.assertEqual(len(asked), len(STANDARD | EXTENDED | FULL) - len(static))
         self.assertEqual(asked[STANDARD["scenarios"]], "heavy.py --mem 16G --vram 9G")
@@ -535,12 +536,11 @@ class GateFlow(GateRepository):
         self.assertEqual([call for call in calls if not call.startswith(("heavy.py", "build_audit.py"))], self.calls(STANDARD, EXTENDED, FULL))
         self.assertEqual(self.passes("full", HEAVY=heavy), [], "what passed needs no room on the machine")
 
-    def test_a_step_that_waited_in_the_queue_says_for_what(self):
-        waits = 'print("heavy: queued (#1): bench: another benchmark is running")\n'
-        self.governor(before=waits)
-        self.passes("full", HEAVY=str(self.root / "governor/heavy.py"))
-        self.assertRegex(self.told, r"ok      transitions \S+ s, after a wait in the queue \(bench: another benchmark is running\)")
-        self.assertRegex(self.told, r"ok      sound-cost \S+ s \(3 passed, 0 failed, 1 ignored\), after a wait in the queue \(")
+    def test_a_step_that_waited_in_the_queue_says_for_what_and_how_long(self):
+        waits = 'if "--bench" in arguments:\n    print("heavy: queued (#1): bench: another benchmark is running")\n'
+        self.passes("full", HEAVY=str(self.governor(before=waits)))
+        self.assertRegex(self.told, r"ok      transitions \S+ s, of that \d+\.\d s in the queue \(bench: another benchmark is running\)\n")
+        self.assertRegex(self.told, r"ok      sound-cost \S+ s \(3 passed, 0 failed, 1 ignored\)\n")
 
     def test_the_governor_is_found_where_its_home_is_named_and_beside_the_repository(self):
         self.governor()
@@ -549,7 +549,7 @@ class GateFlow(GateRepository):
                 if not environment:
                     (self.root / "governor").rename(self.root / "heavy")
                 calls = self.passes("full", "--again", FLOW_GOVERNED="1", **environment)
-                self.assertIn(f"heavy.py --bench --mem 5G --vram 3G -- python3 -B tools/{FULL['transitions']}", calls)
+                self.assertIn(f"heavy.py --bench --mem 5G --vram 3G -- env -v python3 -B tools/{FULL['transitions']}", calls)
                 self.assertTrue([call for call in calls if call.startswith("build_audit.py check")])
 
     def test_a_governor_that_is_not_where_it_is_said_to_be_is_refused(self):
@@ -639,6 +639,30 @@ class RunnerAlone(unittest.TestCase):
             runner.take(runner.steps["tests"])
             runner.take(runner.steps["tests"])
             self.assertEqual((runner.tally.ran, runner.tally.reused), (["tests"], ["tests"]))
+
+    def test_the_wait_in_the_queue_ends_with_the_first_word_that_is_not_of_the_governor(self):
+        log, now = self.directory / "step.log", iter((100, 401.1))
+        with open(log, "w", buffering=1) as said:
+            queue = gate_flow.Queue(log, clock=lambda: next(now))
+            for line in ("", "heavy: queued (#2): ram: 3 GiB short\n", "heavy: queued (#1): bench: another one is running\n", "heavy: ignored RUSTFLAGS\n", "execut"):
+                said.write(line)
+                said.flush()
+                self.assertFalse(queue.is_over(), line)
+            said.write("ing: cargo\n")
+            self.assertTrue(queue.is_over())
+            said.write("test result: ok.\n")
+            self.assertTrue(queue.is_over(), "and asks for no other time")
+        self.assertEqual(str(queue), ", of that 301.1 s in the queue (bench: another one is running)")
+
+    def test_a_step_that_did_not_wait_in_the_queue_says_nothing_of_it(self):
+        log = self.directory / "step.log"
+        log.write_bytes(b"heavy: ignored RUSTFLAGS\nexecuting: cargo\n\xff\n")
+        queue = gate_flow.Queue(log, clock=lambda: 0)
+        self.assertTrue(queue.is_over())
+        self.assertEqual(str(queue), "")
+        queue = gate_flow.Queue(self.directory / "cleaned meanwhile.log")
+        self.assertFalse(queue.is_over())
+        self.assertEqual(str(queue), "")
 
     def test_what_another_gate_pruned_first_is_no_failure(self):
         passed = gate_flow.Passed(self.directory, "tree")

@@ -44,7 +44,7 @@ class Step:
     lane: str
     command: tuple[str, ...]
     environment: dict[str, str] = field(default_factory=dict)
-    # The crates that it checks, each remembered by itself, and the command for any of them. None: it is remembered as a whole.
+    # The crates that it checks, each remembered by itself, and the command for any of them. Without any it is remembered as a whole.
     crates: tuple[str, ...] = ()
     command_for: Callable[[tuple[str, ...]], tuple[str, ...]] | None = None
     # The steps that take the files this one builds. It runs whenever one of them does, and is never remembered: another tree

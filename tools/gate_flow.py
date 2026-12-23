@@ -8,6 +8,7 @@ in a worktree at a time.
 """
 
 import argparse
+from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass, field
 import fcntl
@@ -41,6 +42,7 @@ STATIC_AT_ONCE = 8
 SHOWN_LINES = 40
 STOP_SECONDS = 10
 STEP_SECONDS = 3 * 3600  # a hang guard
+QUEUE_SECONDS = 0.25  # how often a step that waits for the governor is looked at
 
 
 def git_path(name: str, cwd: Path = ROOT) -> Path:
@@ -221,6 +223,35 @@ class Tally:
 # --- running -----------------------------------------------------------------------------------------------------------------
 
 
+class Queue:
+    """How long a step waits for the governor: from its start to the first line in its log that is not of the governor."""
+
+    def __init__(self, log: Path, clock: Callable[[], float] = time.monotonic):
+        self.log = log
+        self.clock = clock
+        self.began = clock()
+        self.waited: float | None = None
+
+    def said(self) -> str:
+        """The log so far: nothing if somebody has cleaned the target directory. The step still has to be waited for."""
+        try:
+            return self.log.read_text(errors="replace")
+        except FileNotFoundError:
+            return ""
+
+    def is_over(self) -> bool:
+        if self.waited is None:
+            lines = self.said().splitlines(keepends=True)
+            if any(line.endswith("\n") and not line.startswith("heavy: ") for line in lines):
+                self.waited = self.clock() - self.began
+        return self.waited is not None
+
+    def __str__(self) -> str:
+        """What part of the seconds of the step that was, and for what it waited last, if it had to."""
+        reasons = re.findall(r"^heavy: queued \(#\S+\): (.+)", self.said(), re.MULTILINE)
+        return f", of that {self.waited:.1f} s in the queue ({reasons[-1]})" if reasons and self.is_over() else ""
+
+
 class Runner:
     """Runs the steps of one gate; the first failure stops the others."""
 
@@ -286,7 +317,8 @@ class Runner:
         if self.governor is None or step.lane == STATIC or gate_machine.is_governed():
             return [*step.command]
         alone = ["--bench"] if step.judges_time else []
-        return [str(self.governor), *alone, "--mem", step.memory, "--vram", step.gpu_memory, "--", *step.command]
+        # `env -v` tells when the command starts: cargo itself says nothing while it compiles. The governor looks past it for what it has learned.
+        return [str(self.governor), *alone, "--mem", step.memory, "--vram", step.gpu_memory, "--", "env", "-v", *step.command]
 
     def take(self, step: Step) -> None:
         if self.failure is not None or self.signalled is not None:
@@ -303,8 +335,8 @@ class Runner:
             self.count(self.tally.ran, step)
             self.say(f"  would   {step.name}: {shlex.join(step.command)}")
             return
-        began = time.monotonic()
-        problem = self.execute(step)
+        queue, began = Queue(self.log(step)), time.monotonic()
+        problem = self.execute(step, queue)
         seconds = time.monotonic() - began
         self.time_step(step, seconds, problem)
         if problem is not None:
@@ -316,9 +348,9 @@ class Runner:
         if step.remembered and not step.builds_for:
             for crate in step.crates or ("",):
                 self.passed.add(gate_machine.remembered_as(step, crate))
-        self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted(step)}")
+        self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted(step)}{queue}")
 
-    def execute(self, step: Step) -> str | None:
+    def execute(self, step: Step, queue: Queue) -> str | None:
         """Runs one step to its end; what is wrong, if anything."""
         environment = gate_machine.environment() | ({"HEAVY": str(self.governor)} if self.governor else {}) | step.environment
         with open(self.log(step), "wb") as log:
@@ -327,7 +359,7 @@ class Runner:
                                            stderr=subprocess.STDOUT, start_new_session=True)
             except OSError as error:
                 return str(error)
-            status = self.wait(process)
+            status = self.wait(process, queue)
         if status is None:
             return "stopped" if self.failure is not None or self.signalled is not None else f"no end after {STEP_SECONDS} s"
         if status != 0 and not (status == 2 and self.was_idle(step)):
@@ -339,13 +371,17 @@ class Runner:
             return f"{', '.join(('the compiler', 'the game', *step.takes))}: one of them changed while it ran, so what it checked is not known"
         return None
 
-    def wait(self, process: subprocess.Popen) -> int | None:
+    def wait(self, process: subprocess.Popen, queue: Queue | None = None) -> int | None:
         """The exit status of a step, or none when it was stopped: by a failure elsewhere or after STEP_SECONDS. Nothing of
         its process group outlives it. The group is signalled before its leader is reaped: until then its number is its own."""
-        ending = os.pidfd_open(process.pid)
+        ending, last, ready = os.pidfd_open(process.pid), time.monotonic() + STEP_SECONDS, []
         try:
-            ready, _, _ = select.select([ending, self.stopped], [], [], STEP_SECONDS)
+            while not ready and (left := last - time.monotonic()) > 0:
+                started = queue is None or queue.is_over()
+                ready, _, _ = select.select([ending, self.stopped], [], [], left if started else min(left, QUEUE_SECONDS))
             ended = ending in ready
+            if queue is not None:
+                queue.is_over()  # as of now: what follows is not of the step
             if not ended:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGTERM)
@@ -367,14 +403,11 @@ class Runner:
         if self.was_idle(step):
             return f" ({step.idle})"
         output = self.log(step).read_text(errors="replace")
-        # The seconds of a step count its wait for the governor, which may be most of them: say what it waited for.
-        waits = re.findall(r"^heavy: queued \(#\d+\): (.+)", output, re.MULTILINE)
-        waited = f", after a wait in the queue ({waits[-1]})" if waits else ""
         if step.summary and (said := re.search(step.summary, output)):
-            return f" ({said[1]}){waited}"
+            return f" ({said[1]})"
         results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", output, re.MULTILINE)
         passed, failed, ignored = (sum(int(row[column]) for row in results) for column in range(3))
-        return (f" ({passed} passed, {failed} failed, {ignored} ignored)" if results else "") + waited
+        return f" ({passed} passed, {failed} failed, {ignored} ignored)" if results else ""
 
     def time_step(self, step: Step, seconds: float, problem: str | None) -> None:
         with self.lock, open(self.logs / "steps.tsv", "a") as file:
