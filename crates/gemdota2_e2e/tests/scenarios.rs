@@ -30,9 +30,13 @@ mod scenarios {
     mod gpu_scene;
     mod hosted_lobby;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_gameplay;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_hands;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_interactions;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_match;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;

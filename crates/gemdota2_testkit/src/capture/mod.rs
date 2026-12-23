@@ -10,6 +10,7 @@ pub mod cases;
 mod cdp;
 mod chromium;
 pub mod compare;
+pub mod hud_match;
 pub mod menus;
 pub mod native;
 mod page;

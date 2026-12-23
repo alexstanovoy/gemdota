@@ -1,0 +1,222 @@
+//! One recorded match with a unit of each kind that the HUD marks, for the bars over them, the
+//! icons of the minimap and the feed of kills. Its open ground is where build 7029 was filmed.
+use super::{
+    CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec,
+    attacks::{order, settle, setup, teleport},
+    world_actors::{hero, on_map},
+};
+use crate::{Client, Server};
+use dotaoss_proto::{
+    AbilitySlot, Cheat, HeroId, ItemId, ItemSlot, Target, UnitKind, Vec2, WorldView,
+};
+use gemdota2_engine::api::{Action, Input, Phase};
+use gemdota2_scratch::Scratch;
+use std::{fs, path::Path, sync::OnceLock};
+
+const LONE_DRUID: &str = "npc_dota_hero_lone_druid";
+const UNDYING: &str = "npc_dota_hero_undying";
+const VIEWPORT: [u32; 2] = [1920, 1080];
+/// Between the lanes of Radiant, where nothing stands.
+const OPEN_GROUND: [i32; 2] = on_map([-3900, -3500]);
+/// Ticks in which a cast is done and what it made stands.
+const CAST_TICKS: u32 = 45;
+/// Ticks played before the ones looked at, so that what happens in them is told.
+const LEAD_TICKS: u32 = 8;
+const MAX_WAIT_TICKS: u32 = 300;
+
+struct Recording {
+    replay: Vec<u8>,
+    /// Everything stands and nobody fights.
+    calm: u32,
+    /// A hero has just killed the other.
+    killed: u32,
+    roshan: [i32; 2],
+    courier: [i32; 2],
+}
+
+/// A place and a moment of the match that is looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudStage {
+    /// The heroes, a bear, a tombstone and a ward.
+    Units,
+    Roshan,
+    /// The base of Radiant, where nothing can be hurt yet, with a courier.
+    Base,
+    /// The feed after a kill.
+    Feed,
+}
+
+impl HudStage {
+    pub const ALL: [Self; 4] = [Self::Units, Self::Roshan, Self::Base, Self::Feed];
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Units => "hud_units",
+            Self::Roshan => "hud_roshan",
+            Self::Base => "hud_base",
+            Self::Feed => "hud_feed",
+        }
+    }
+
+    #[must_use]
+    pub fn spec(self, pack: &Path) -> FrameSpec {
+        let recording = recording();
+        let (tick, at) = match self {
+            Self::Units => (recording.calm, OPEN_GROUND),
+            Self::Roshan => (recording.calm, recording.roshan),
+            Self::Base => (recording.calm, recording.courier),
+            Self::Feed => (recording.killed + LEAD_TICKS, OPEN_GROUND),
+        };
+        FrameSpec {
+            id: self.id().to_owned(),
+            scene: CaptureScene::Playback { frames_per_tick: 1 },
+            replay_path: None,
+            replay_bytes: Some(recording.replay.clone()),
+            pack_dir: pack.to_path_buf(),
+            tick,
+            play_from_tick: Some(tick - 2 * LEAD_TICKS),
+            fraction_q16: 0,
+            perspective: if self == Self::Roshan {
+                CapturePerspective::Spectator
+            } else {
+                CapturePerspective::Radiant
+            },
+            viewport: VIEWPORT,
+            camera: CameraTarget::FocusPoint(at),
+            zoom_steps: 0,
+            key_steps: Vec::new(),
+            pointer_steps: Vec::new(),
+            batching: CaptureBatching::Indirect,
+        }
+    }
+}
+
+/// The whole match, as its server recorded it.
+#[must_use]
+pub fn replay() -> &'static [u8] {
+    &recording().replay
+}
+
+fn recording() -> &'static Recording {
+    static RECORDING: OnceLock<Recording> = OnceLock::new();
+    RECORDING.get_or_init(|| {
+        let scratch = Scratch::new("hud_match");
+        let path = scratch.join("match.drp");
+        let mut recording = play(&path);
+        recording.replay = fs::read(&path).expect("read the recording");
+        recording
+    })
+}
+
+fn beside([x, y]: [i32; 2], across: i32, up: i32) -> Vec2 {
+    Vec2::from_ints(x + across, y + up)
+}
+
+/// Where the ability with this key is among those of a hero in sight.
+fn ability(view: &WorldView, who: HeroId, key: &str) -> AbilitySlot {
+    let mut units = view.units.iter();
+    let unit = units.find(|unit| unit.hero == Some(who)).expect(key);
+    let is_it = |id| dotaoss_core::ability_def(id).is_some_and(|def| def.key == key);
+    let place = unit.abilities.iter().position(|ability| is_it(ability.id));
+    AbilitySlot(place.expect(key) as u8)
+}
+
+fn cast(client: &mut Client, who: &str, key: &str, target: Target) {
+    let slot = ability(client.frame().snapshot(), hero(who), key);
+    order(client, Action::Cast(slot, target));
+}
+
+fn wait([radiant, dire]: &mut [Client; 2], ticks: u32) -> u32 {
+    for _ in 0..ticks {
+        Client::step(radiant, dire);
+    }
+    radiant.frame().header().tick
+}
+
+/// The recording is whole once the server is gone.
+fn play(path: &Path) -> Recording {
+    let server = Server::match_cheats_recording(path.to_path_buf());
+    let mut players = server.playing([hero(LONE_DRUID), hero(UNDYING)]);
+    let [radiant, dire] = &mut players;
+    setup(radiant, Cheat::StartGame);
+    setup(radiant, Cheat::CreepSpawning { on: false });
+    for player in [&mut *radiant, &mut *dire] {
+        setup(player, Cheat::Levels { count: 24 });
+        setup(player, Cheat::MaxAbilities);
+    }
+    let [x, y] = OPEN_GROUND;
+    setup(radiant, teleport([x - 200, y]));
+    setup(dire, teleport([x + 250, y + 250]));
+    let ward = ItemId::OBSERVER_WARD;
+    setup(radiant, Cheat::Item { item: ward });
+    settle(radiant, dire);
+
+    cast(radiant, LONE_DRUID, "lone_druid_spirit_bear", Target::None);
+    let grave = Target::Pos(beside(OPEN_GROUND, 100, 250));
+    cast(dire, UNDYING, "undying_tombstone", grave);
+    wait(&mut players, CAST_TICKS);
+    let bag = |view: &WorldView| {
+        let mut units = view.units.iter();
+        let unit = units.find(|unit| unit.hero == Some(hero(LONE_DRUID)));
+        let items = &unit.expect("the druid").items;
+        let slot = items
+            .iter()
+            .position(|item| item.is_some_and(|item| item.id == ward));
+        ItemSlot(slot.expect("a ward") as u8)
+    };
+    let slot = bag(players[0].frame().snapshot());
+    let spot = Target::Pos(beside(OPEN_GROUND, 0, -200));
+    order(&mut players[0], Action::Use(slot, spot));
+    let calm = wait(&mut players, 2 * CAST_TICKS);
+
+    let place = |view: &WorldView, kind: UnitKind| {
+        let unit = view.units.iter().find(|unit| unit.kind == kind);
+        unit.map(|unit| [unit.pos.x.to_int(), unit.pos.y.to_int()])
+    };
+    let courier = place(players[0].frame().snapshot(), UnitKind::Courier).expect("a courier");
+    let pit = dotaoss_core::ROSHAN_DAY_PIT;
+
+    setup(
+        &mut players[1],
+        Cheat::SetPools {
+            health: 1,
+            mana: 100,
+        },
+    );
+    wait(&mut players, 2);
+    let foe = {
+        let view = players[0].frame().snapshot();
+        let foe = view
+            .units
+            .iter()
+            .find(|unit| unit.hero == Some(hero(UNDYING)));
+        foe.expect("the foe in sight").id
+    };
+    order(&mut players[0], Action::Attack(Target::Unit(foe)));
+    let mut killed = None;
+    for _ in 0..MAX_WAIT_TICKS {
+        let tick = wait(&mut players, 1);
+        let view = players[0].frame().snapshot();
+        if view
+            .players
+            .iter()
+            .any(|player| !player.respawn_left.is_zero())
+        {
+            killed = Some(tick);
+            break;
+        }
+    }
+    wait(&mut players, 4 * LEAD_TICKS);
+    let [radiant, dire] = &mut players;
+    radiant.act(Input::Leave);
+    dire.act(Input::EndTurn);
+    radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    Recording {
+        replay: Vec::new(),
+        calm,
+        killed: killed.expect("a kill"),
+        roshan: [pit.x.to_int(), pit.y.to_int()],
+        courier,
+    }
+}

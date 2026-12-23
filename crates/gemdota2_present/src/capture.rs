@@ -809,6 +809,9 @@ pub struct WorldPlateSnapshot {
     pub name: Option<String>,
     /// `[x, y, width, height]` of the HP bar in Q26.6 physical pixels.
     pub hp_bar_q6: [i32; 4],
+    /// The same of all of the bar, with its frame.
+    #[serde(default)]
+    pub frame_q6: [i32; 4],
 }
 
 /// A number that rises over the world.
@@ -2559,6 +2562,9 @@ fn snapshot_world_plates(bars: &WorldBars) -> Vec<WorldPlateSnapshot> {
             name: plate.name.map(str::to_owned),
             hp_bar_q6: viewport
                 .physical(plate.hp_bar.geometry.bounds())
+                .map(|p| p.raw()),
+            frame_q6: viewport
+                .physical(plate.frame.geometry.bounds())
                 .map(|p| p.raw()),
         })
         .collect()
