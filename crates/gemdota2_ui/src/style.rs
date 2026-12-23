@@ -1666,6 +1666,7 @@ fn color_base(s: &str) -> Option<Color> {
         "lightgray" | "lightgrey" => [211, 211, 211, 255],
         "lightgreen" => [144, 238, 144, 255],
         "limegreen" => [50, 205, 50, 255],
+        "mediumturquoise" => [72, 209, 204, 255],
         "midnightblue" => [25, 25, 112, 255],
         "orangered" => [255, 69, 0, 255],
         "orchid" => [218, 112, 214, 255],
