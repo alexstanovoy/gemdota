@@ -43,7 +43,8 @@ pub mod api {
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::router::{
-        CastPreferences, Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput,
+        AimShape, CastAim, CastPreferences, Gesture, Hover, InputRouter, KeyRoute, PointerError,
+        PointerInput,
     };
     pub use super::selection::{
         HeroMeta, SelectionAction, SelectionScreen, compute_hero_inspect_stats,
@@ -52,9 +53,10 @@ pub mod api {
     pub use super::sound::{Marker, Order as VoiceOrder, Soundtrack, Stage as SoundStage};
     pub use super::ui::{
         AbilityPress, BuffIcons, ChatLine, DemoContext, DemoHostCommand, HeroBonusContext,
-        HeroDemoArt, HudPress, MatchHud, MinimapSprites, Purchase, PurchaseAvailability, Quote,
-        QuoteParts, ResolvedDemoEvent, ability_specials_from_core, hero_ability_tooltip,
-        item_specials_from_core, talent_specials_from_core, upgrade_specials_from_core,
+        HeroDemoArt, HeroMark, HeroMarks, HudPress, MatchHud, MinimapIcons, Purchase,
+        PurchaseAvailability, Quote, QuoteParts, ResolvedDemoEvent, StatParts,
+        ability_specials_from_core, hero_ability_tooltip, item_specials_from_core,
+        talent_specials_from_core, upgrade_specials_from_core,
     };
     #[cfg(any(test, feature = "snapshot"))]
     pub use super::ui::{TooltipAuditEntry, all_tooltip_audit_entries};

@@ -49,6 +49,12 @@ impl FromStr for Chord {
 }
 
 impl Chord {
+    /// Whether both are of one key, whatever is held with it.
+    #[must_use]
+    pub fn is_same_key(self, other: Self) -> bool {
+        self.name == other.name
+    }
+
     /// Convert a standardized W3C `KeyboardEvent.code` string and modifier state
     /// into a canonical `Chord` without platform-specific host lookup tables.
     #[must_use]

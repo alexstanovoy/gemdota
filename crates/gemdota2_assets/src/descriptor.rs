@@ -293,6 +293,14 @@ pub struct UnitCombatMeta {
     pub health_bar_offset: Option<i16>,
     /// Selection ring world radius (`RingRadius` KV; `None` if absent).
     pub ring_radius: Option<i16>,
+    /// Which icon of the minimap's sheet marks it (`MinimapIcon` KV).
+    pub minimap_icon: Option<String>,
+    /// How many world units that icon is wide (`MinimapIconSize` KV).
+    pub minimap_icon_size: Option<i16>,
+    /// The level its script gives it (`Level` KV), of a tower the tier.
+    pub level: Option<i16>,
+    /// Whether the game treats it as a hero (`ConsideredHero` KV).
+    pub considered_hero: bool,
     /// World-space Z height of `attach_attack1` (or `attach_attack2`) scaled by `ModelScale`.
     pub attack_attach_z: Option<i16>,
     /// World-space Z height of `attach_hitloc` scaled by `ModelScale`.
@@ -317,6 +325,10 @@ wire!(UnitCombatMeta {
     name,
     health_bar_offset,
     ring_radius,
+    minimap_icon,
+    minimap_icon_size,
+    level,
+    considered_hero,
     attack_attach_z,
     hitloc_z,
     bounds_height,
@@ -837,6 +849,8 @@ impl HeroDemoAddon {
 pub struct MatchDescriptor {
     pub minimap: Option<Link<Texture>>,
     pub minimap_art: MinimapArt,
+    /// The faces of units that are no heroes but are shown as one, by the name of the unit.
+    pub unit_icons: MinimapArt,
     pub ability_icons: Vec<IconArt>,
     pub item_icons: Vec<IconArt>,
     pub shop_catalog: ShopCatalog,
@@ -848,6 +862,7 @@ pub struct MatchDescriptor {
 wire!(MatchDescriptor {
     minimap,
     minimap_art,
+    unit_icons,
     ability_icons,
     item_icons,
     shop_catalog,
@@ -865,22 +880,8 @@ impl MatchDescriptor {
         if let Some(mm) = self.minimap {
             out.push(mm.id());
         }
-        for opt in [
-            self.minimap_art.tower,
-            self.minimap_art.barracks,
-            self.minimap_art.ancient,
-            self.minimap_art.building,
-            self.minimap_art.ward_obs,
-            self.minimap_art.ward_sentry,
-            self.minimap_art.courier,
-            self.minimap_art.rune,
-            self.minimap_art.ping,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            out.push(opt.id());
-        }
+        let sheets = [&self.minimap_art, &self.unit_icons].map(|art| art.sheet);
+        out.extend(sheets.into_iter().flatten().map(|sheet| sheet.id()));
         for icon in &self.ability_icons {
             out.push(icon.texture.id());
         }

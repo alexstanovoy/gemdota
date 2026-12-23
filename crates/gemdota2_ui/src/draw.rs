@@ -4,8 +4,8 @@
 mod retained;
 use crate::{
     Affine, BackgroundAxis, BackgroundPos, BackgroundSize, BorderStyle, Brush, Color, CssClip,
-    DocumentId, DropShadow, FontId, Fonts, Glyph, ImageScaling, ImageSource, LayoutUnit as U,
-    Overflow, Panel, PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport,
+    DocumentId, DropShadow, FontId, Fonts, Glyph, HealthPips, ImageScaling, ImageSource,
+    LayoutUnit as U, Overflow, Panel, PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport,
     filters::{Filters, washed},
     geometry::div_round,
 };
@@ -1280,6 +1280,22 @@ struct QuadSpec {
     mask_rect: Rect,
 }
 
+impl QuadSpec {
+    /// A part of a picture and nothing else.
+    const fn picture(rect: Rect, part: [u32; 4]) -> Self {
+        Self {
+            uv_q16: part,
+            radii: [0; 4],
+            border: [0; 4],
+            shadow_blur: 0,
+            shadow_mode: ShadowMode::None,
+            silhouette: false,
+            gradient: None,
+            mask_rect: rect,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct BlurCapture {
     root_index: usize,
@@ -1657,7 +1673,11 @@ fn emit(
             }
         }
 
-        // 6. Minimap sight, FoW tinting, markers, pings, and camera frustum trapezoid.
+        if let Some(pips) = &panel.health_pips {
+            w.health_pips(panel, pips);
+        }
+
+        // 6. Minimap sight, FoW tinting, camera frustum trapezoid, markers, and pings.
         if let Some(map) = &panel.map {
             if let Some(sight) = &map.sight {
                 w.rect(
@@ -1668,50 +1688,39 @@ fn emit(
                 );
             }
             w.clip = scissor(viewport, g.clip.intersect(g.bounds()));
-            if let Some(fog) = &map.fog
-                && fog.cols > 0
-                && fog.rows > 0
-                && fog.alpha.len() == usize::from(fog.cols) * usize::from(fog.rows)
-            {
-                let cols = i32::from(fog.cols);
-                let rows = i32::from(fog.rows);
+            if let Some(fog) = &map.fog {
                 let map_box = g.content_box;
-                for row in 0..rows {
-                    let y0 = map_box.origin[1] + map_box.size[1].scaled(row, rows);
-                    let y1 = map_box.origin[1] + map_box.size[1].scaled(row + 1, rows);
-                    let mut col = 0;
-                    while col < cols {
-                        let a = fog.alpha[(row * cols + col) as usize];
-                        if a == 0 {
-                            col += 1;
-                            continue;
-                        }
-                        let start = col;
-                        while col < cols && fog.alpha[(row * cols + col) as usize] == a {
-                            col += 1;
-                        }
-                        let x0 = map_box.origin[0] + map_box.size[0].scaled(start, cols);
-                        let x1 = map_box.origin[0] + map_box.size[0].scaled(col, cols);
-                        w.rect(
-                            Rect {
-                                origin: [x0, y0],
-                                size: [(x1 - x0).max(U::ZERO), (y1 - y0).max(U::ZERO)],
-                            },
-                            Source::Solid,
-                            [0, 0, 0, a],
-                            [0; 4],
-                        );
-                    }
+                let cells = [fog.cols, fog.rows].map(i32::from);
+                let edge = |axis: usize, cell: u16| {
+                    map_box.origin[axis] + map_box.size[axis].scaled(i32::from(cell), cells[axis])
+                };
+                for block in fog.blocks() {
+                    let [left, top] = [edge(0, block.from[0]), edge(1, block.from[1])];
+                    let size = [edge(0, block.to[0]) - left, edge(1, block.to[1]) - top];
+                    let origin = [left, top];
+                    w.rect(
+                        Rect { origin, size },
+                        Source::Solid,
+                        [0, 0, 0, block.alpha],
+                        [0; 4],
+                    );
                 }
+            }
+            // Under the marks: nothing of theirs is lit by it.
+            if let (Some(frustum), Some(picture)) = (map.frustum, &map.frustum_image) {
+                let points = frustum.map(|point| {
+                    let at = |axis: usize| {
+                        g.content_box.origin[axis] + point[axis].apply(g.content_box.size[axis])
+                    };
+                    physical(viewport, g.transform.map([at(0), at(1)]))
+                });
+                let part = picture.uv_q16().unwrap_or(PaintRegion::FULL_UV);
+                w.light(points, picture.source().clone(), part, g.content_box);
             }
             for marker in &map.markers {
                 if let Some(rect) = marker.rect(panel) {
-                    w.rect(
-                        rect,
-                        Source::Image(marker.image.source().clone()),
-                        marker.tint,
-                        [0; 4],
-                    );
+                    let part = marker.image.uv_q16().unwrap_or(PaintRegion::FULL_UV);
+                    w.turned_picture(rect, marker, part);
                 }
             }
             let map_box = g.content_box;
@@ -1733,7 +1742,8 @@ fn emit(
                 let rect = Rect { origin, size };
                 let color = [ping.color[0], ping.color[1], ping.color[2], alpha];
                 if let Some(icon) = &ping.icon {
-                    w.rect(rect, Source::Image(icon.source().clone()), color, [0; 4]);
+                    let part = icon.uv_q16().unwrap_or(PaintRegion::FULL_UV);
+                    w.picture(rect, icon.source().clone(), part, color);
                 } else {
                     let r = viewport.scale(size[0].scaled(1, 2)).raw().max(64);
                     let thick = viewport.scale(U::px(2)).raw().max(64);
@@ -1750,50 +1760,6 @@ fn emit(
                             silhouette: false,
                             gradient: None,
                             mask_rect: rect,
-                        },
-                    );
-                }
-            }
-            if let Some(frustum) = map.frustum {
-                let pts: [[i32; 2]; 4] = std::array::from_fn(|k| {
-                    let local = [
-                        map_box.origin[0] + frustum[k][0].apply(map_box.size[0]),
-                        map_box.origin[1] + frustum[k][1].apply(map_box.size[1]),
-                    ];
-                    physical(viewport, g.transform.map(local))
-                });
-                let half_w = viewport.scale(U::px(1)).raw().clamp(48, 192);
-                for edge in 0..4 {
-                    let a = pts[edge];
-                    let b = pts[(edge + 1) % 4];
-                    let dx = i64::from(b[0]) - i64::from(a[0]);
-                    let dy = i64::from(b[1]) - i64::from(a[1]);
-                    let dist2 = (dx as i128 * dx as i128 + dy as i128 * dy as i128) as u128;
-                    let len = dist2.isqrt() as i64;
-                    if len == 0 {
-                        continue;
-                    }
-                    let nx = ((-dy * i64::from(half_w)) / len) as i32;
-                    let ny = ((dx * i64::from(half_w)) / len) as i32;
-                    let quad_corners = [
-                        [a[0] + nx, a[1] + ny],
-                        [b[0] + nx, b[1] + ny],
-                        [b[0] - nx, b[1] - ny],
-                        [a[0] - nx, a[1] - ny],
-                    ];
-                    w.emit_quad(
-                        quad_corners,
-                        Source::Solid,
-                        map.frustum_color,
-                        QuadSpec {
-                            uv_q16: PaintRegion::FULL_UV,
-                            radii: [0; 4],
-                            border: [0; 4],
-                            shadow_blur: 0,
-                            shadow_mode: ShadowMode::None,
-                            silhouette: false,
-                            gradient: None,
-                            mask_rect: map_box,
                         },
                     );
                 }
@@ -2209,21 +2175,82 @@ impl Writer<'_> {
     }
 
     fn rect(&mut self, rect: Rect, source: Source, tint: Color, radii: [i32; 4]) {
-        self.emit_rect(
-            rect,
-            source,
-            tint,
-            QuadSpec {
-                uv_q16: PaintRegion::FULL_UV,
-                radii,
-                border: [0; 4],
-                shadow_blur: 0,
-                shadow_mode: ShadowMode::None,
-                silhouette: false,
-                gradient: None,
-                mask_rect: rect,
-            },
-        );
+        self.part(rect, source, PaintRegion::FULL_UV, tint, radii);
+    }
+
+    /// Health that is counted in hits: the empty parts, and over them what is left.
+    fn health_pips(&mut self, panel: &Panel, pips: &HealthPips) {
+        let geometry = &panel.geometry;
+        let (inside, tint) = (geometry.content_box, panel.style.text.color);
+        let gap = inside.origin[0] - geometry.rect.origin[0];
+        let count = i32::from(pips.count.max(1));
+        let left = i64::from(pips.left.raw()) * i64::from(count);
+        for n in 0..count {
+            let from = (inside.size[0] + gap).scaled(n, count);
+            let to = (inside.size[0] + gap).scaled(n + 1, count) - gap;
+            let part = Rect {
+                origin: [inside.origin[0] + from, inside.origin[1]],
+                size: [to - from, inside.size[1]],
+            };
+            let share = (left - (i64::from(n) << 16)).clamp(0, 1 << 16);
+            let share = Ratio::from_raw(share as i32);
+            let full = pips.full.with_cropped_width(share);
+            if share < Ratio::ONE {
+                let uv = pips.empty.uv_q16().unwrap_or(PaintRegion::FULL_UV);
+                self.picture(part, pips.empty.source().clone(), uv, tint);
+            }
+            if let Some(full) = full {
+                let size = [share.apply(part.size[0]), part.size[1]];
+                let uv = full.uv_q16().unwrap_or(PaintRegion::FULL_UV);
+                self.picture(Rect { size, ..part }, full.source().clone(), uv, tint);
+            }
+        }
+    }
+
+    /// A part of a picture, as an icon of a sheet is.
+    fn picture(&mut self, rect: Rect, source: ImageSource, part: [u32; 4], tint: Color) {
+        self.part(rect, Source::Image(source), part, tint, [0; 4]);
+    }
+
+    /// The picture of a mark on the minimap, turned about its middle.
+    fn turned_picture(&mut self, rect: Rect, marker: &crate::hud::Marker, part: [u32; 4]) {
+        let source = marker.image.source().clone();
+        if marker.turn == 0 {
+            return self.picture(rect, source, part, marker.tint);
+        }
+        let (sin, cos) = crate::transform::sin_cos(i32::from(marker.turn));
+        let half = rect.size.map(|side| side.scaled(1, 2));
+        let middle: [U; 2] = std::array::from_fn(|axis| rect.origin[axis] + half[axis]);
+        let corner = |[x, y]: [U; 2]| {
+            let turned = [
+                middle[0] + cos.apply(x) + sin.apply(y),
+                middle[1] + cos.apply(y) - sin.apply(x),
+            ];
+            physical(self.viewport, self.panel.geometry.transform.map(turned))
+        };
+        let [right, down] = half;
+        let [left, up] = half.map(|side| U::ZERO - side);
+        let corners = [[left, up], [right, up], [right, down], [left, down]].map(corner);
+        let spec = QuadSpec::picture(rect, part);
+        self.emit_quad(corners, Source::Image(source), marker.tint, spec);
+    }
+
+    /// A picture that brightens what is under it, stretched between four points.
+    fn light(&mut self, points: Corners, source: ImageSource, part: [u32; 4], within: Rect) {
+        let before = self.stream.quads.len();
+        let spec = QuadSpec::picture(within, part);
+        self.emit_quad(points, Source::Image(source), [255; 4], spec);
+        for quad in &mut self.stream.quads[before..] {
+            quad.blend = BlendMode::Screen;
+        }
+    }
+
+    fn part(&mut self, rect: Rect, source: Source, part: [u32; 4], tint: Color, radii: [i32; 4]) {
+        let spec = QuadSpec {
+            radii,
+            ..QuadSpec::picture(rect, part)
+        };
+        self.emit_rect(rect, source, tint, spec);
     }
 
     fn text(&mut self) {

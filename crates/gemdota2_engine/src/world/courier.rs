@@ -12,6 +12,7 @@ pub enum CourierCommand {
     Deliver,
     Retrieve,
     Return,
+    SecretShop,
     SpeedBurst,
     Shield,
 }
@@ -21,13 +22,22 @@ impl CourierCommand {
         self,
         actor: &UnitView,
     ) -> Option<(AbilitySlot, &dotaoss_proto::AbilityView)> {
+        self.place(actor)
+            .filter(|(_, button)| button.level.unwrap_or(0) > 0)
+    }
+
+    /// The same, also before the courier has learned it.
+    pub(crate) fn place(
+        self,
+        actor: &UnitView,
+    ) -> Option<(AbilitySlot, &dotaoss_proto::AbilityView)> {
         let mut matches = actor
             .abilities
             .iter()
             .enumerate()
             .filter(|(_, a)| dotaoss_core::courier_ability_role(a.id) == Some(self.role()));
         let (index, button) = matches.next()?;
-        if matches.next().is_some() || button.level.unwrap_or(0) == 0 {
+        if matches.next().is_some() {
             return None;
         }
         Some((AbilitySlot(u8::try_from(index).ok()?), button))
@@ -38,6 +48,7 @@ impl CourierCommand {
             Self::Deliver => Role::Deliver,
             Self::Retrieve => Role::RetrieveAndDeliver,
             Self::Return => Role::ReturnToBase,
+            Self::SecretShop => Role::GoToSecretShop,
             Self::SpeedBurst => Role::SpeedBurst,
             Self::Shield => Role::Shield,
         }

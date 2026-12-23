@@ -5,13 +5,17 @@
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 mod face;
 
-use crate::{effects::lay_on_ground, overlay_pages::OverlayPageRegistry};
+use crate::{
+    effects::{face_the_ends, lay_on_ground},
+    overlay_pages::OverlayPageRegistry,
+};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor, Model,
-    NamedParticle, Pack, SourceModel, SourcePanorama, SourceParticle, SourceSound, Texture, World,
+    Asset, AssetState, Assets, BootDescriptor, HeightField, Link, MapFrame, MatchDescriptor,
+    MinimapIcon, Model, NamedParticle, Pack, SourceModel, SourcePanorama, SourceParticle,
+    SourceSound, Texture, World,
     model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
@@ -25,8 +29,8 @@ use gemdota2_draw::{
     SpriteOrientation, SpriteShape, TextureLayer, TextureMix, TrailShape, VisibilityProxy,
 };
 use gemdota2_engine::api::{
-    HeroMeta, Instant, MatchHud, MinimapSprites, PaintRegion, PickMesh, SelectionScreen,
-    Soundtrack, TickRate, compute_hero_inspect_stats,
+    HeroMeta, Instant, MatchHud, MinimapIcons, PaintRegion, PickMesh, SelectionScreen, Soundtrack,
+    TickRate, compute_hero_inspect_stats,
 };
 use gemdota2_particles::{
     CpIndex, Hitbox, Hitboxes, ModelParts, Pick, Quat, Vec3,
@@ -774,6 +778,22 @@ pub fn ready_lighting<'a>(
         .as_ref()
 }
 
+/// The icons of a sheet, each a part of its picture.
+fn sheet_icons(sheet: Option<&UiImage>, icons: &[MinimapIcon]) -> BTreeMap<String, UiImage> {
+    let part = |icon: &MinimapIcon| {
+        let gemdota2_ui::ImageSource::Texture(texture) = sheet?.source() else {
+            return None;
+        };
+        let whole = sheet?.dimensions()?.map(u32::from);
+        let [x, y, width, height] = icon.region.map(u32::from);
+        let at = |edge: u32, axis: usize| (edge << 16) / whole[axis].max(1);
+        let corners = [at(x, 0), at(y, 1), at(x + width, 0), at(y + height, 1)];
+        let image = UiImage::loaded_region(*texture, [icon.region[2], icon.region[3]], corners)?;
+        Some((icon.name.clone(), image))
+    };
+    icons.iter().filter_map(part).collect()
+}
+
 #[must_use]
 pub fn ready_map_frame(
     pack: &Pack,
@@ -1302,23 +1322,20 @@ pub fn build_hud_with_shared(
         }
     };
     let minimap_ready = !world_frame_pending && !minimap_tex_pending;
-    let ma = match_desc.minimap_art;
-    let mut reg_opt = |opt: Option<Link<Texture>>| -> Option<Option<UiImage>> {
-        match opt {
-            Some(link) => register_texture(link).ok(),
-            None => Some(None),
-        }
+    let sheet = match match_desc.minimap_art.sheet {
+        Some(link) => register_texture(link).ok()?,
+        None => None,
     };
-    let minimap_sprites = MinimapSprites {
-        tower: reg_opt(ma.tower)?,
-        barracks: reg_opt(ma.barracks)?,
-        ancient: reg_opt(ma.ancient)?,
-        building: reg_opt(ma.building)?,
-        ward_obs: reg_opt(ma.ward_obs)?,
-        ward_sentry: reg_opt(ma.ward_sentry)?,
-        courier: reg_opt(ma.courier)?,
-        rune: reg_opt(ma.rune)?,
-        ping: reg_opt(ma.ping)?,
+    let camera = match match_desc.minimap_art.camera {
+        Some(link) => register_texture(link).ok()?,
+        None => None,
+    };
+    let marks = MinimapIcons {
+        camera,
+        icons: sheet_icons(sheet.as_ref(), &match_desc.minimap_art.icons),
+        units: (match_desc.unit_combat_meta.iter())
+            .map(|unit| (unit.name.clone(), unit.clone()))
+            .collect(),
     };
 
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
@@ -1376,19 +1393,7 @@ pub fn build_hud_with_shared(
         }
     };
     record_ui_image(minimap.as_ref());
-    for opt in [
-        minimap_sprites.tower.as_ref(),
-        minimap_sprites.barracks.as_ref(),
-        minimap_sprites.ancient.as_ref(),
-        minimap_sprites.building.as_ref(),
-        minimap_sprites.ward_obs.as_ref(),
-        minimap_sprites.ward_sentry.as_ref(),
-        minimap_sprites.courier.as_ref(),
-        minimap_sprites.rune.as_ref(),
-        minimap_sprites.ping.as_ref(),
-    ] {
-        record_ui_image(opt);
-    }
+    record_ui_image(sheet.as_ref());
     for &hero in heroes {
         record_ui_image(hero_portraits.get(&hero));
         record_ui_image(hud_portraits.get(&hero));
@@ -1407,7 +1412,8 @@ pub fn build_hud_with_shared(
         ready_map_frame(pack, assets, Some(boot), active_map).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
-    match_hud.set_minimap_sprites(minimap_sprites);
+    match_hud.set_minimap_marks(marks);
+    match_hud.set_stat_parts(crate::stats::parts);
     let mut reg_path = |path: &str| -> Option<Option<UiImage>> {
         let Ok(link) = Link::<Texture>::interface_texture(path) else {
             return Some(None);
@@ -1955,9 +1961,7 @@ pub fn build_boot_loading_with_shared(
 /// `healthbar_sheet.vtex` tick UV swatch, and stock creep SVG links.
 pub struct BuiltWorldBars {
     pub bars: gemdota2_ui::hud::WorldBars,
-    pub hero_icons: BTreeMap<HeroId, UiImage>,
-    pub tick_sheet: Option<gemdota2_ui::HealthTickSheet>,
-    pub tower_sprites: Option<gemdota2_ui::hud::TowerBarSprites>,
+    pub art: crate::world_overlay::WorldOverlayArt,
     pub texture_links: Vec<Link<Texture>>,
     pub image_links: BTreeMap<String, Link<Texture>>,
 }
@@ -1972,6 +1976,7 @@ pub fn build_world_bars_with_shared(
     pack: &Pack,
     assets: &Assets,
     desc: &BootDescriptor,
+    match_desc: &MatchDescriptor,
     shared: &PanoramaShared,
     viewport: [u32; 2],
     at: Instant,
@@ -2000,8 +2005,15 @@ pub fn build_world_bars_with_shared(
         }
     }
 
-    let mut tick_sheet = None;
-    let mut tower_sprites = None;
+    let faces = match match_desc.unit_icons.sheet {
+        Some(link) => register_texture(link).ok()?,
+        None => None,
+    };
+    let mut art = crate::world_overlay::WorldOverlayArt {
+        hero_icons,
+        unit_icons: sheet_icons(faces.as_ref(), &match_desc.unit_icons.icons),
+        ..Default::default()
+    };
     if let Ok(sheet_link) = Link::<Texture>::interface_texture(
         gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
     ) && let Some(sheet_key) = pack.key(sheet_link)
@@ -2030,7 +2042,7 @@ pub fn build_world_bars_with_shared(
                         let u_q16 = (mid_u * 65536.0 + 0.5) as u32;
                         let v_q16 = (mid_v * 65536.0 + 0.5) as u32;
                         let uv = [u_q16, v_q16, u_q16, v_q16];
-                        tick_sheet = Some(gemdota2_ui::HealthTickSheet {
+                        art.tick_sheet = Some(gemdota2_ui::HealthTickSheet {
                             texture: tex_id,
                             minor_uv_q16: uv,
                             major_uv_q16: uv,
@@ -2049,23 +2061,33 @@ pub fn build_world_bars_with_shared(
                             (((c[3] - c[1]).clamp(0.0, 1.0) * sheet_h as f32 + 0.5) as u16).max(1);
                         UiImage::loaded_region(tex_id, [w, h], [u0, v0, u1, v1])
                     };
-                    if let (Some(frame), Some(empty), Some(fill)) = (
-                        seq_image(
-                            gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_FORT_BG_SEQUENCE,
-                        ),
-                        seq_image(
-                            gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_LARGE_EMPTY_SEQUENCE,
-                        ),
-                        seq_image(
-                            gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_LARGE_FULL_SEQUENCE,
-                        ),
-                    ) {
-                        tower_sprites = Some(gemdota2_ui::hud::TowerBarSprites {
-                            frame,
-                            empty,
-                            fill,
-                        });
-                    }
+                    use gemdota2_assets::dota_7029_constants::*;
+                    let bar = |[frame, empty, fill]: [&str; 3]| {
+                        Some(gemdota2_ui::hud::BarSprites {
+                            frame: seq_image(frame)?,
+                            empty: seq_image(empty)?,
+                            fill: seq_image(fill)?,
+                        })
+                    };
+                    art.bars = gemdota2_ui::hud::BarArt {
+                        tower: bar([
+                            WORLD_HEALTHBAR_TOWER_BG_SEQUENCE,
+                            WORLD_HEALTHBAR_TOWER_EMPTY_SEQUENCE,
+                            WORLD_HEALTHBAR_TOWER_FULL_SEQUENCE,
+                        ]),
+                        boss: bar([
+                            WORLD_HEALTHBAR_LARGE_BG_SEQUENCE,
+                            WORLD_HEALTHBAR_LARGE_EMPTY_SEQUENCE,
+                            WORLD_HEALTHBAR_LARGE_FULL_SEQUENCE,
+                        ]),
+                        ancient: bar([
+                            WORLD_HEALTHBAR_FORT_BG_SEQUENCE,
+                            WORLD_HEALTHBAR_LARGE_EMPTY_SEQUENCE,
+                            WORLD_HEALTHBAR_LARGE_FULL_SEQUENCE,
+                        ]),
+                    };
+                    art.pips = seq_image(WORLD_HEALTHBAR_PIP_SEQUENCE)
+                        .zip(seq_image(WORLD_HEALTHBAR_PIP_EMPTY_SEQUENCE));
                 }
             }
             AssetState::Missing(_) => {}
@@ -2113,9 +2135,7 @@ pub fn build_world_bars_with_shared(
     }
     Some(Some(BuiltWorldBars {
         bars,
-        hero_icons,
-        tick_sheet,
-        tower_sprites,
+        art,
         texture_links,
         image_links,
     }))
@@ -3275,6 +3295,7 @@ pub fn compile_named_particles<'a>(
             if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {
                 lay_on_ground(&mut tree);
             }
+            face_the_ends(&key, &mut tree);
             (key, tree)
         }));
     }

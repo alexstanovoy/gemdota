@@ -19,9 +19,9 @@ use dotaoss_replay::reader::ReplayPlayer;
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     Appearance, AppearanceBinding, BootDescriptor, Codec, DefaultKeymap, HeroArt, HeroScriptMeta,
-    IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, NamedParticle, NamedPath, Pack,
-    ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog,
-    SourcePanorama, Texture, Tier, UnitCombatMeta,
+    IconArt, Kind, Link, MapAssets, MatchDescriptor, MinimapArt, MinimapIcon, NamedParticle,
+    NamedPath, Pack, ParticleBinding, PlacedUnit, SceneCamera, SceneParticleEmitter,
+    SceneWorldEntry, ShopCatalog, SourcePanorama, Texture, Tier, UnitCombatMeta,
     dota_7029_constants::{
         ATTACK_ACTIVITY, SECOND_ATTACK_ACTIVITY, SELECTION_PARTICLE_PATHS, WORLD_PARTICLE_PATHS,
     },
@@ -723,6 +723,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut hero_art: Vec<HeroArt> = Vec::new();
     let mut minimap: Option<Link<Texture>> = None;
     let mut minimap_art = MinimapArt::default();
+    let mut unit_icons = MinimapArt::default();
     let mut ability_icons: Vec<IconArt> = Vec::new();
     let mut item_icons: Vec<IconArt> = Vec::new();
     let mut shop_catalog = ShopCatalog::default();
@@ -959,22 +960,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .iter()
             .find(|m| m.map_id == primary_map_id)
             .and_then(|m| m.minimap);
-        minimap_art = schedule_minimap_art(&install, &mut plan)?;
-        for tex in [
-            minimap_art.tower,
-            minimap_art.barracks,
-            minimap_art.ancient,
-            minimap_art.building,
-            minimap_art.ward_obs,
-            minimap_art.ward_sentry,
-            minimap_art.courier,
-            minimap_art.rune,
-            minimap_art.ping,
-        ]
-        .into_iter()
-        .flatten()
+        minimap_art = schedule_sheet(&install, "materials/vgui/hud/minimap_sheet.vmat", &mut plan)?;
+        let camera = compiled("materials/vgui/hud/minimap_camerabounds.vmat");
+        if install.contains(&camera)
+            && let Some(colour) = material_colour(&install, &camera)?
         {
-            roots.hud_icons.insert(tex.id());
+            let camera = plan.texture(&colour, Class::Interface, Role::Colour)?;
+            roots.hud_icons.insert(camera.id());
+            minimap_art.camera = Some(camera);
+        }
+        let faces = "materials/vgui/hud/minimap_hero_sheet.vmat";
+        unit_icons = schedule_sheet(&install, faces, &mut plan)?;
+        unit_icons.icons = unit_faces(&unit_icons.icons, catalog.iter());
+        let sheets = [&minimap_art, &unit_icons].map(|art| art.sheet);
+        for sheet in sheets.into_iter().flatten() {
+            roots.hud_icons.insert(sheet.id());
         }
 
         // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons
@@ -1291,6 +1291,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let bounds_radius = scaled_i16(geom.bounds_radius);
         if template.health_bar_offset.is_some()
             || template.ring_radius.is_some()
+            || template.minimap_icon.is_some()
+            || template.level.is_some()
+            || template.considered_hero
             || attack_attach_z.is_some()
             || hitloc_z.is_some()
             || bounds_height.is_some()
@@ -1304,6 +1307,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 name: template.name.clone(),
                 health_bar_offset: template.health_bar_offset,
                 ring_radius: template.ring_radius,
+                minimap_icon: template.minimap_icon.clone(),
+                minimap_icon_size: template.minimap_icon_size,
+                level: template.level,
+                considered_hero: template.considered_hero,
                 attack_attach_z,
                 hitloc_z,
                 bounds_height,
@@ -1379,6 +1386,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let match_descriptor = MatchDescriptor {
         minimap,
         minimap_art,
+        unit_icons,
         ability_icons,
         item_icons,
         shop_catalog,
@@ -1510,33 +1518,46 @@ fn resolve_heroes(catalog: &Catalog, selection: &HeroSelection) -> Result<Vec<St
     }
 }
 
-fn schedule_minimap_art(install: &Install, plan: &mut Plan) -> Result<MinimapArt> {
-    let mut hud_textures: Vec<(String, String)> = install
-        .entries()
-        .filter(|e| e.dir() == "materials/vgui/hud" && e.ext() == "vtex_c")
-        .map(|e| (e.name().to_owned(), e.path()))
-        .collect();
-    hud_textures.sort();
-    let mut pick = |prefix: &str| -> Result<Option<Link<Texture>>> {
-        let Some((_, path)) = hud_textures
-            .iter()
-            .find(|(name, _)| name.starts_with(prefix))
-        else {
-            return Ok(None);
-        };
-        Ok(Some(plan.texture(path, Class::Interface, Role::Colour)?))
+/// The stock icons of a sheet, and where `mod_textures.txt` finds each of them on it.
+fn schedule_sheet(install: &Install, sheet: &str, plan: &mut Plan) -> Result<MinimapArt> {
+    let (material, regions) = (compiled(sheet), "scripts/mod_textures.txt");
+    if !install.contains(&material) || !install.contains(regions) {
+        return Ok(MinimapArt::default());
+    }
+    let Some(colour) = material_colour(install, &material)? else {
+        return Ok(MinimapArt::default());
     };
     Ok(MinimapArt {
-        tower: pick("minimap_tower_psd_")?,
-        barracks: pick("minimap_racks90_psd_")?,
-        ancient: pick("minimap_ancient_psd_")?,
-        building: pick("minimap_miscbuilding_psd_")?,
-        ward_obs: pick("minimap_ward_obs_psd_")?,
-        ward_sentry: pick("minimap_ward_invis_psd_")?,
-        courier: pick("minimap_courier_psd_")?,
-        rune: pick("minimap_plaincircle_psd_")?,
-        ping: pick("ping_minimap_psd_")?,
+        sheet: Some(plan.texture(&colour, Class::Interface, Role::Colour)?),
+        icons: super::hud::sheet_icons(&install.read(regions)?, sheet)?,
+        camera: None,
     })
+}
+
+/// The icon of each unit whose class has one among those of the heroes, by the name of the unit.
+fn unit_faces<'a>(
+    icons: &[MinimapIcon],
+    units: impl Iterator<Item = &'a super::catalog::UnitTemplate>,
+) -> Vec<MinimapIcon> {
+    let face = |unit: &super::catalog::UnitTemplate| {
+        let class = unit.base_class.as_ref().filter(|_| unit.considered_hero)?;
+        let name = format!("minimap_heroicon_{class}");
+        let icon = icons.iter().find(|icon| icon.name == name)?;
+        Some(MinimapIcon {
+            name: unit.name.clone(),
+            region: icon.region,
+        })
+    };
+    units.filter_map(face).collect()
+}
+
+/// The texture with the colours of a compiled material.
+fn material_colour(install: &Install, material: &str) -> Result<Option<String>> {
+    let bytes = install.read(material)?;
+    let resource = Resource::parse(&bytes)?;
+    let read = heatel::material::Source2Material::read(&resource, &mut Budget::new(1 << 20))?;
+    let colour = read.texture("g_tColor").map(str::to_owned);
+    Ok(colour.filter(|colour| install.contains_resource(colour)))
 }
 
 fn schedule_minimap(
@@ -1554,19 +1575,18 @@ fn schedule_minimap(
         if !install.contains(&vmat_path) {
             continue;
         }
-        let bytes = install.read(&vmat_path)?;
-        let resource = Resource::parse(&bytes)?;
-        let mat = heatel::material::Source2Material::read(&resource, &mut Budget::new(1 << 20))?;
-        let Some(color) = mat.texture("g_tColor") else {
+        let Some(colour) = material_colour(install, &vmat_path)? else {
             continue;
         };
-        if install.contains_resource(color) {
-            let compiled_tex = compiled(color);
-            if let Some(loose) = install.loose_file(&compiled_tex) {
-                digest_files.push((format!("loose/{compiled_tex}"), loose));
-            }
-            return Ok(Some(plan.texture(color, Class::Interface, Role::Colour)?));
+        let compiled_tex = compiled(&colour);
+        if let Some(loose) = install.loose_file(&compiled_tex) {
+            digest_files.push((format!("loose/{compiled_tex}"), loose));
         }
+        return Ok(Some(plan.texture(
+            &colour,
+            Class::Interface,
+            Role::Colour,
+        )?));
     }
     Ok(None)
 }

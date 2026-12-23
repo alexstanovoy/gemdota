@@ -216,7 +216,6 @@ pub(crate) fn is_permanently_collapsed_in_game_overlay(kind: &str) -> bool {
             | "DOTAHudHeroDemo"
             | "DOTAHudNeutralItemPicker"
             | "DOTAHudAghsUpgradePicker"
-            | "DOTAStash"
             | "DOTAHudStash"
             | "DOTAHudCursorCooldown"
     )
@@ -294,8 +293,6 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
                         | "BountyControls"
                         | "ArcanaContent"
                         | "PreGame"
-                        | "stash"
-                        | "stash_bg"
                         | "GridMainShop"
                         | "SearchResults"
                 )

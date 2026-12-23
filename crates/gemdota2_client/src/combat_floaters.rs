@@ -25,6 +25,13 @@ const PUNCH_MICROS: i64 = 220_000;
 /// shrinks for as long as it is shown.
 const GOLD_GROW_MICROS: i64 = 450_000;
 const GOLD_RISE_MICROS: i64 = 550_000;
+/// How fast a mend rises from the health bar, in pixels a second, and how long it is shown whole
+/// and in all.
+const HEAL_SPEED: i64 = 71;
+const HEAL_WHOLE_MICROS: i64 = 800_000;
+const HEAL_MICROS: i64 = 1_300_000;
+/// How far under the health bar mana given back is.
+const UNDER_BAR: i64 = 16;
 /// The most that is told ahead of the picture.
 const MAX_AHEAD: usize = 512;
 
@@ -44,7 +51,8 @@ const SPREAD: [i64; 2] = [5, 3];
 /// Whose numbers are shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Audience {
-    /// The seat whose damage alone counts. Without one all that is seen does.
+    /// The seat whose units alone count, by the damage they deal and take. Without one all that is
+    /// seen does.
     pub hitter: Option<SlotId>,
     /// The seat whose gold is shown.
     pub earner: Option<SlotId>,
@@ -153,6 +161,35 @@ fn ratio(raw: i64) -> Ratio {
     Ratio::from_raw(raw.clamp(0, 4 * 65536) as i32)
 }
 
+/// Whether something between `source` and `target` is about the units of the player who looks on.
+fn concerns(
+    audience: Audience,
+    [source, target]: [Option<EntityId>; 2],
+    known: impl Fn(EntityId) -> Option<(Option<SlotId>, Team)>,
+) -> bool {
+    audience.hitter.is_none_or(|seat| {
+        let owner = |unit: Option<EntityId>| unit.and_then(&known).and_then(|(owner, _)| owner);
+        owner(source) == Some(seat) || owner(target) == Some(seat)
+    })
+}
+
+/// What a mend gives back of health and of mana. It is shown over any unit in sight, whoever's
+/// that is and whoever mends it.
+fn mend(event: &EventKind) -> Option<(EntityId, [(FloaterKind, u32); 2])> {
+    let &EventKind::Healed {
+        target,
+        amount,
+        mana,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let given = [(FloaterKind::Heal, amount), (FloaterKind::Mana, mana)];
+    let given = given.map(|(kind, amount)| (kind, amount.max(0).unsigned_abs()));
+    Some((target, given))
+}
+
 /// Whose damage a hit is, and how much of which kind, if `audience` is shown it.
 fn hit(
     event: &EventKind,
@@ -172,10 +209,7 @@ fn hit(
     };
     // What a unit does to itself is a cost and no hit.
     let foreign = source != Some(target);
-    let own = audience.hitter.is_none_or(|seat| {
-        let owner = source.and_then(&known).and_then(|(owner, _)| owner);
-        owner == Some(seat)
-    });
+    let own = concerns(audience, [source, Some(target)], known);
     let shown = audience.damage && foreign && own;
     shown.then_some((target, colour(kind), amount as u32, critical))
 }
@@ -215,13 +249,22 @@ impl Strike {
 }
 
 impl Number {
-    /// Whether nothing more can add to it.
+    /// Whether nothing more can add to it. Each mend has a number of its own.
     fn closed(&self, now: i64) -> bool {
-        now - self.last.at > STACK_MICROS
+        now - self.last.at > STACK_MICROS || self.is_mend()
+    }
+
+    fn is_mend(&self) -> bool {
+        matches!(self.last.kind, FloaterKind::Heal | FloaterKind::Mana)
     }
 
     fn gone(&self, now: i64) -> bool {
-        now - self.last.at >= STACK_MICROS + LEAVE_MICROS
+        let shown = if self.is_mend() {
+            HEAL_MICROS
+        } else {
+            STACK_MICROS + LEAVE_MICROS
+        };
+        now - self.last.at >= shown
     }
 
     fn count(&mut self, strike: Strike) {
@@ -247,6 +290,9 @@ impl Number {
     /// How much larger it is drawn than its type. Damage jumps at each strike; gold grows from half
     /// its size and then shrinks to less than that, slowly at first.
     fn scale(&self, now: i64) -> i64 {
+        if self.is_mend() {
+            return 65536;
+        }
         if self.last.kind == FloaterKind::Gold {
             let grown = settle(share(now - self.born, GOLD_GROW_MICROS));
             let spent = now - self.last.at - GOLD_RISE_MICROS;
@@ -275,6 +321,10 @@ impl Number {
 
     /// How much of its way off the screen is behind it, from zero to one.
     fn leaving(&self, now: i64) -> i64 {
+        if self.is_mend() {
+            let faded = now - self.last.at - HEAL_WHOLE_MICROS;
+            return share(faded, HEAL_MICROS - HEAL_WHOLE_MICROS);
+        }
         share(now - self.last.at - STACK_MICROS, LEAVE_MICROS)
     }
 
@@ -314,11 +364,24 @@ impl Number {
 
     /// Where it is drawn, around the damage over the same target that has this `reach`.
     fn pose(&self, now: i64, damage: Option<[i64; 2]>) -> Pose {
+        if self.is_mend() {
+            let risen = (now - self.born) * HEAL_SPEED / 1_000_000;
+            let y = match self.last.kind {
+                FloaterKind::Mana => UNDER_BAR,
+                _ => -risen,
+            };
+            return Pose {
+                offset: [0, y],
+                scale: ratio(65536),
+                opacity: ratio(65536 - self.leaving(now)),
+            };
+        }
         let [x, y] = self.spread();
         // Each kind of damage has a column of its own over the target.
         let aside = self.clearance(now, damage, 0).max(KIND_APART);
         let column = match self.last.kind {
             FloaterKind::Physical | FloaterKind::Gold => 0,
+            FloaterKind::Heal | FloaterKind::Mana => 0,
             FloaterKind::Magical => aside,
             FloaterKind::Pure => -aside,
         };
@@ -368,6 +431,19 @@ impl CombatFloaters {
                     critical,
                     earner: None,
                 });
+            }
+            if audience.damage
+                && let Some((target, given)) = mend(event)
+            {
+                let given = given.into_iter().filter(|&(_, amount)| amount > 0);
+                told.extend(given.map(|(kind, amount)| Strike {
+                    at: at.micros(),
+                    target,
+                    kind,
+                    amount,
+                    critical: false,
+                    earner: None,
+                }));
             }
             if let Some(player) = earner
                 && let gold @ 1.. = gold_earned(event, (player.slot, player.team), known)
@@ -450,7 +526,9 @@ impl CombatFloaters {
             return;
         }
         let open = |number: &&mut Number| {
-            number.last.same_number(&strike) && strike.at - number.last.at <= STACK_MICROS
+            number.last.same_number(&strike)
+                && !number.is_mend()
+                && strike.at - number.last.at <= STACK_MICROS
         };
         if let Some(number) = self.numbers.iter_mut().rev().find(open) {
             number.count(strike);
@@ -549,7 +627,7 @@ impl CombatFloaters {
             let white = over.rfind(|other| other.last.kind == FloaterKind::Physical);
             return white.map(|white| white.reach(self.now));
         }
-        let damage = over.filter(|other| other.last.kind != FloaterKind::Gold);
+        let damage = over.filter(|other| other.last.kind.is_damage());
         let reach = damage.map(|damage| damage.reach(self.now));
         reach.reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
     }
@@ -646,6 +724,66 @@ mod tests {
             let target = EntityId::new(100 + target, 1);
             self.0.land(Strike { target, ..strike }, |_, _| Some(spot));
         }
+    }
+
+    const OWN: EntityId = EntityId::new(3, 0);
+    const SEAT: SlotId = SlotId(2);
+
+    fn owner_of(id: EntityId) -> Option<(Option<SlotId>, Team)> {
+        Some(if id == OWN {
+            (Some(SEAT), Team::Radiant)
+        } else {
+            (None, Team::Dire)
+        })
+    }
+
+    fn damage(source: EntityId, target: EntityId) -> EventKind {
+        EventKind::Damaged {
+            source: Some(source),
+            inflictor: None,
+            target,
+            amount: 40,
+            kind: DamageKind::Physical,
+            removal: false,
+            critical: false,
+        }
+    }
+
+    #[test]
+    fn a_player_is_shown_damage_that_the_units_of_the_player_deal_and_take() {
+        let audience = Audience {
+            hitter: Some(SEAT),
+            damage: true,
+            ..Audience::default()
+        };
+        let other = EntityId::new(9, 0);
+        let shown = |source, target| hit(&damage(source, target), audience, owner_of).is_some();
+        assert!(shown(OWN, TARGET), "dealt");
+        assert!(shown(TARGET, OWN), "taken");
+        assert!(!shown(TARGET, other), "between others");
+    }
+
+    #[test]
+    fn a_mend_has_a_number_of_its_own_and_mana_another() {
+        let healed = EventKind::Healed {
+            source: Some(TARGET),
+            target: TARGET,
+            amount: 250,
+            mana: 150,
+            inflictor: None,
+        };
+        let given = [(FloaterKind::Heal, 250), (FloaterKind::Mana, 150)];
+        assert_eq!(mend(&healed), Some((TARGET, given)));
+        let mut bench = Bench::new();
+        bench.land(strike(0, FloaterKind::Heal, 250));
+        bench.land(strike(100, FloaterKind::Heal, 100));
+        let shown = [
+            (FloaterKind::Heal, 250, false),
+            (FloaterKind::Heal, 100, false),
+        ];
+        assert_eq!(bench.at(200), shown);
+        assert_eq!(bench.at(1350), shown[1..]);
+        assert_eq!(bench.at(1500), []);
     }
 
     #[test]

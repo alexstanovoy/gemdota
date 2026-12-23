@@ -25,7 +25,7 @@ use gemdota2_draw::{
     MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
 };
 use gemdota2_engine::api::{
-    EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint,
+    CastAim, EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint,
 };
 use gemdota2_particles::{
     Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpMask, CpuParticleSim,
@@ -42,11 +42,13 @@ use std::{
     sync::Arc,
 };
 
+mod aim;
 mod cast_range;
 mod flight;
 mod missile;
 mod windup;
 
+pub(crate) use aim::face_the_ends;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_on_ground;
 use missile::{Figures, Homing};
@@ -89,6 +91,8 @@ enum EffectBinding {
         unit_id: EntityId,
     },
     CastRange(CastRange),
+    /// What a cast that is aimed by a drag covers.
+    Aim,
     Marker {
         key: (&'static str, u64),
         ending_sent: bool,
@@ -124,6 +128,7 @@ pub struct EffectSyncContext<'a> {
     pub game_micros: i64,
     pub selection: SelectionRingInputs<'a>,
     pub cast_range: Option<CastRange>,
+    pub cast_aim: Option<CastAim>,
     pub poses: &'a ActorPoses<'a>,
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
@@ -180,6 +185,7 @@ impl LiveEffect {
             EffectBinding::Selection { .. }
                 | EffectBinding::SelectionFlash { .. }
                 | EffectBinding::CastRange(_)
+                | EffectBinding::Aim
         )
     }
 
@@ -554,9 +560,8 @@ impl EffectStage {
             EffectBinding::Windup(_) => (MAX_ACTIVE_WINDUP_EFFECTS, LiveEffect::is_windup),
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
-            | EffectBinding::CastRange(_) => {
-                (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection)
-            }
+            | EffectBinding::CastRange(_)
+            | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection),
             EffectBinding::Marker { .. } => (MAX_ACTIVE_MARKERS, LiveEffect::is_marker),
             EffectBinding::Burst => (MAX_ACTIVE_BURSTS, LiveEffect::is_burst),
         };
@@ -666,6 +671,7 @@ impl EffectStage {
             game_micros,
             selection,
             cast_range,
+            cast_aim,
             poses,
             cues,
             markers,
@@ -700,6 +706,7 @@ impl EffectStage {
             figures.map(|figures| figures.around),
             game_micros,
         );
+        self.sync_cast_aim(cast_aim.filter(|_| frame.is_some()), terrain, game_micros);
 
         // 1b. Spawn / update stock Dota 7029 steady selection & hover rings (`selected_ring.vpcf`)
         //     plus one-shot click flashes (`select_unit.vpcf`) on explicit selection clicks.
@@ -1013,7 +1020,7 @@ impl EffectStage {
                         *ending_sent = true;
                     }
                 }
-                EffectBinding::CastRange(_) => {}
+                EffectBinding::CastRange(_) | EffectBinding::Aim => {}
                 EffectBinding::Marker { key, ending_sent } => {
                     if !*ending_sent && !live_markers.contains(key) {
                         item.pending_actions.push(FxAction::Destroy);

@@ -32,6 +32,12 @@ pub struct UnitTemplate {
     pub health_bar_offset: Option<i16>,
     /// Selection ring world radius from Dota KV `RingRadius`.
     pub ring_radius: Option<i16>,
+    /// Which icon marks it on the minimap, and how many world units that is wide.
+    pub minimap_icon: Option<String>,
+    pub minimap_icon_size: Option<i16>,
+    pub level: Option<i16>,
+    /// From Dota KV `ConsideredHero`.
+    pub considered_hero: bool,
     /// How near a missile homing on it gets, from Dota KV `ProjectileCollisionSize`.
     pub projectile_collision_size: Option<i16>,
     /// `.vpcf` systems its class starts with every windup.
@@ -147,6 +153,13 @@ impl Catalog {
                 hero_meta,
                 health_bar_offset: length("HealthBarOffset")?,
                 ring_radius: length("RingRadius")?,
+                minimap_icon: inherit(&definitions, name, "MinimapIcon")?
+                    .map(str::trim)
+                    .filter(|icon| !icon.is_empty())
+                    .map(str::to_owned),
+                minimap_icon_size: length("MinimapIconSize")?,
+                level: length("Level")?,
+                considered_hero: length("ConsideredHero")?.is_some(),
                 projectile_collision_size: length("ProjectileCollisionSize")?,
                 windup_particles: class_windup_particles(entry.nonempty("BaseClass"), team),
                 objective_poses: class_objective_poses(entry.nonempty("BaseClass")),
@@ -216,6 +229,10 @@ impl Catalog {
                     hero_meta: None,
                     health_bar_offset: None,
                     ring_radius: None,
+                    minimap_icon: None,
+                    minimap_icon_size: None,
+                    level: None,
+                    considered_hero: false,
                     projectile_collision_size: None,
                     windup_particles: Vec::new(),
                     objective_poses: Vec::new(),

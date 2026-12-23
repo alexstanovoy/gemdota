@@ -14,6 +14,15 @@ pub struct Cooldown {
 
 const MAX_LEVEL_PIPS: usize = 7;
 
+/// What a right click on an ability switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Automatic {
+    /// Whether it is cast by itself.
+    Cast,
+    /// Which of its two ways it is cast in.
+    Alternate,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot<T> {
     pub content: Option<T>,
@@ -32,6 +41,8 @@ pub struct Slot<T> {
     pub charges: Option<u16>,
     pub hotkey: Option<UiText>,
     pub selected: bool,
+    /// What can be switched about how it is cast, and whether it is on.
+    pub automatic: Option<(Automatic, bool)>,
 }
 
 impl<T> Default for Slot<T> {
@@ -53,6 +64,7 @@ impl<T> Default for Slot<T> {
             charges: None,
             hotkey: None,
             selected: false,
+            automatic: None,
         }
     }
 }
@@ -65,6 +77,7 @@ pub type ItemSlot = Slot<ItemId>;
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Inventory {
     pub items: [ItemSlot; 9],
+    pub stash: [ItemSlot; 6],
     pub teleport: ItemSlot,
     pub neutral: ItemSlot,
 }
@@ -220,6 +233,13 @@ impl<T: Clone + Eq> Cell<T> {
                 )?;
             }
         }
+        let is_on = |kind| value.automatic == Some((kind, true));
+        let automatic = value
+            .automatic
+            .is_some_and(|(kind, _)| kind == Automatic::Cast);
+        ui.toggle(id, "auto_castable", automatic)?;
+        ui.toggle(id, "auto_cast_enabled", is_on(Automatic::Cast))?;
+        ui.toggle(id, "alt_cast_enabled", is_on(Automatic::Alternate))?;
         ui.toggle(id, "insufficient_mana", value.insufficient_mana)?;
         ui.toggle(id, "in_cooldown", cooldown.is_some())?;
         ui.toggle(id, "no_mana_cost", value.mana_cost == 0)?;
@@ -287,6 +307,7 @@ pub(super) struct Slots {
     hud_elements: PanelId,
     abilities: Vec<Cell<AbilityId>>,
     items: Vec<Cell<ItemId>>,
+    stash: Vec<Cell<ItemId>>,
     count: Option<usize>,
 }
 
@@ -315,10 +336,15 @@ impl Slots {
             cell.external = ui.panel(cell.host)?.parent;
             items.push(cell);
         }
+        let mut stash = Vec::new();
+        for n in 0..6 {
+            stash.push(Cell::new(ui, ui.named(&format!("stash_slot_{n}"))?, true)?);
+        }
         Ok(Self {
             hud_elements,
             abilities,
             items,
+            stash,
             count: None,
         })
     }
@@ -362,7 +388,16 @@ impl Slots {
         ) {
             cell.bind(ui, fact)?;
         }
+        for (cell, fact) in self.stash.iter_mut().zip(&inventory.stash) {
+            cell.bind(ui, fact)?;
+        }
         Ok(())
+    }
+
+    /// The panels of the inventory, the backpack and the stash, as their slots are numbered.
+    pub fn held_item_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        let bag = self.items.iter().take(9);
+        bag.chain(&self.stash).map(|cell| cell.host)
     }
 
     pub fn buttons(&self) -> impl Iterator<Item = PanelId> + '_ {

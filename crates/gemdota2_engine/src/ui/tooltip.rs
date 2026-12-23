@@ -70,6 +70,16 @@ impl HeroBonusContext {
         }
     }
 
+    /// What `unit` and its player have learned and hold.
+    pub(crate) fn of_unit(frame: &WorldFrame<'_>, unit: &UnitView) -> Self {
+        Self::from_views(frame, None, Some(unit))
+    }
+
+    /// A value of an ability of a unit with these bonuses, at a level counted from zero.
+    pub(crate) fn value(&self, value: &AbilityValue, level: usize) -> Dec {
+        eval_ability_value_at(value, level, self)
+    }
+
     fn holds_bonus(&self, key: &str) -> bool {
         if key == HERO_LEVELUP {
             return false;

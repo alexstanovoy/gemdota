@@ -3,7 +3,9 @@
 //! pits, flying vision, felled trees, and planted trees), shared with the Minimap FoW overlay.
 use dotaoss_core::{PitZone, SightBlock, Terrain};
 use dotaoss_proto::{Fixed, MapId, Vec2};
-use gemdota2_assets::dota_7029_constants::{FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE};
+use gemdota2_assets::dota_7029_constants::{
+    FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE, MINIMAP_FOG_ALPHA,
+};
 use gemdota2_engine::api::{
     GameTime, SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight,
 };
@@ -13,7 +15,8 @@ use gemdota2_ui::hud::MinimapFog;
 pub const FOG_GRID_SIZE: u32 = 256;
 
 const Q16_INV: f32 = 1.0 / 65536.0;
-const MINIMAP_FOG_GRID: u8 = 16;
+/// Shades between seen and not seen on the minimap, while a cell goes from one to the other.
+const MINIMAP_SHADES: u32 = 15;
 
 /// Dirty sub-rectangle patch ready for `gemdota2_draw::Delta::Fog`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,8 +233,7 @@ impl FogGrid {
         }
     }
 
-    /// Downsample the current 3D Fog-of-War mask into the `16x16` Minimap FoW overlay so the
-    /// minimap and 3D world never disagree on cliffs, trees, blockers, pits, or flying vision.
+    /// The fog of the world as the minimap has it, cell by cell, so that both always agree.
     #[must_use]
     pub fn minimap_fog(
         &self,
@@ -239,42 +241,35 @@ impl FogGrid {
         map_bounds: [i32; 4],
         fog_bounds: [f32; 4],
     ) -> Option<MinimapFog> {
-        let frame = frame?;
-        if frame.all_vision() {
-            return None;
-        }
         let side = self.size as usize;
-        let [fx, fy, fw, fh] = fog_bounds;
-        if side == 0 || !(fw > 0.0 && fh > 0.0) || !fog_bounds.iter().all(|v| v.is_finite()) {
+        let [left, bottom, width, height] = map_bounds.map(|edge| edge as f32);
+        let is_flat = |[_, _, width, height]: [f32; 4]| !(width > 0.0 && height > 0.0);
+        let is_clear = frame?.all_vision();
+        if is_clear || side == 0 || is_flat(fog_bounds) || is_flat([left, bottom, width, height]) {
             return None;
         }
-        let [mx, my, mw, mh] = map_bounds;
-        if mw <= 0 || mh <= 0 {
-            return None;
-        }
-        let grid = usize::from(MINIMAP_FOG_GRID);
-        let mut alpha = vec![135u8; grid * grid];
-        let inv_fw = fw.recip();
-        let inv_fh = fh.recip();
-        for row in 0..grid {
-            let wy = my as f32 + mh as f32 * (1.0 - (row as f32 + 0.5) / grid as f32);
-            let fy_norm = (wy - fy) * inv_fh;
-            let ty =
-                (libm::floorf(fy_norm * side as f32) as isize).clamp(0, side as isize - 1) as usize;
-            for col in 0..grid {
-                let wx = mx as f32 + mw as f32 * ((col as f32 + 0.5) / grid as f32);
-                let fx_norm = (wx - fx) * inv_fw;
-                let tx = (libm::floorf(fx_norm * side as f32) as isize).clamp(0, side as isize - 1)
-                    as usize;
-                if self.current[ty * side + tx] >= 128 {
-                    alpha[row * grid + col] = 0;
-                }
-            }
-        }
+        // The cell of the world's grid under the middle of each cell of the map's, along an axis.
+        let under = |axis: usize, start: f32, step: f32| -> Vec<usize> {
+            let cell = |at: usize| {
+                let place = start + step * (at as f32 + 0.5) / side as f32;
+                let share = (place - fog_bounds[axis]) / fog_bounds[axis + 2];
+                (libm::floorf(share * side as f32) as isize).clamp(0, side as isize - 1) as usize
+            };
+            (0..side).map(cell).collect()
+        };
+        let columns = under(0, left, width);
+        let rows = under(1, bottom + height, -height);
+        let dark = |sight: u8| {
+            let shade = (u32::from(255 - sight) * MINIMAP_SHADES + 127) / 255;
+            (shade * u32::from(MINIMAP_FOG_ALPHA) / MINIMAP_SHADES) as u8
+        };
+        let cells = rows
+            .iter()
+            .flat_map(|row| columns.iter().map(move |column| row * side + column));
         Some(MinimapFog {
-            cols: MINIMAP_FOG_GRID,
-            rows: MINIMAP_FOG_GRID,
-            alpha,
+            cols: side as u16,
+            rows: side as u16,
+            alpha: cells.map(|cell| dark(self.current[cell])).collect(),
         })
     }
 }

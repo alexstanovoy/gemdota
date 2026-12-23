@@ -104,29 +104,27 @@ pub struct IconArt {
 }
 wire!(IconArt { id, texture });
 
-/// Cooked stock Dota minimap marker textures (`materials/vgui/hud/minimap_*`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// One icon of the minimap, by its name in `scripts/mod_textures.txt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MinimapIcon {
+    pub name: String,
+    /// Left, top, width and height on the sheet, in its pixels.
+    pub region: [u16; 4],
+}
+wire!(MinimapIcon { name, region });
+
+/// The sheet with the icons of the minimap (`materials/vgui/hud/minimap_sheet.vmat`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MinimapArt {
-    pub tower: Option<Link<Texture>>,
-    pub barracks: Option<Link<Texture>>,
-    pub ancient: Option<Link<Texture>>,
-    pub building: Option<Link<Texture>>,
-    pub ward_obs: Option<Link<Texture>>,
-    pub ward_sentry: Option<Link<Texture>>,
-    pub courier: Option<Link<Texture>>,
-    pub rune: Option<Link<Texture>>,
-    pub ping: Option<Link<Texture>>,
+    pub sheet: Option<Link<Texture>>,
+    pub icons: Vec<MinimapIcon>,
+    /// What lies over the part of the map that the camera shows.
+    pub camera: Option<Link<Texture>>,
 }
 wire!(MinimapArt {
-    tower,
-    barracks,
-    ancient,
-    building,
-    ward_obs,
-    ward_sentry,
-    courier,
-    rune,
-    ping
+    sheet,
+    icons,
+    camera
 });
 
 /// One resolved hotkey binding from `cfg/dotakeys.lst` (direct or dependency-derived).

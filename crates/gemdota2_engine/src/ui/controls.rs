@@ -22,7 +22,23 @@ struct Control {
 
 #[derive(Default)]
 pub(super) struct Controls {
-    controls: [Control; 7],
+    controls: [Control; 9],
+    /// Whether the player has asked for the other places the courier can go to.
+    pub courier_menu: bool,
+}
+
+/// The controls of the courier and its menu.
+const OF_COURIER: [usize; 6] = [0, 1, 2, 3, 7, 8];
+
+/// A key of the courier that cannot be pressed: dim before the courier has learned it.
+fn shown_key(role: CourierCommand, body: &UnitView, hz: u32) -> Option<hud::CourierAbility> {
+    let (_, ability) = role.place(body)?;
+    let seconds = ability.cooldown_left.count().div_ceil(hz);
+    Some(hud::CourierAbility {
+        action: None,
+        learned: ability.level.unwrap_or(0) > 0,
+        cooldown_seconds: seconds.min(u32::from(u16::MAX)) as u16,
+    })
 }
 
 impl Controls {
@@ -58,6 +74,13 @@ impl Controls {
         }
     }
 
+    fn drop_courier(&mut self) {
+        for control in OF_COURIER {
+            self.controls[control].command = None;
+        }
+        self.courier_menu = false;
+    }
+
     fn courier_key(
         &mut self,
         index: usize,
@@ -67,7 +90,7 @@ impl Controls {
     ) -> Result<Option<hud::CourierAbility>, Error> {
         let Some((slot, ability)) = role.button(body) else {
             self.controls[index].command = None;
-            return Ok(None);
+            return Ok(shown_key(role, body, hz));
         };
         let cooldown_seconds = ability
             .cooldown_left
@@ -86,6 +109,7 @@ impl Controls {
         };
         Ok(Some(hud::CourierAbility {
             action,
+            learned: true,
             cooldown_seconds,
         }))
     }
@@ -188,9 +212,7 @@ impl Controls {
         let shield_hotkey = key_for("CourierShield");
 
         let Some(body) = frame.courier(player.slot) else {
-            for slot in &mut self.controls[..4] {
-                slot.command = None;
-            }
+            self.drop_courier();
             let Some(left) = player.courier_respawn_left else {
                 return Ok(None);
             };
@@ -229,34 +251,15 @@ impl Controls {
             })
         );
         if !can_command {
-            for slot in &mut self.controls[..4] {
-                slot.command = None;
-            }
-            let burst =
-                CourierCommand::SpeedBurst
-                    .button(body)
-                    .map(|(_, ab)| hud::CourierAbility {
-                        action: None,
-                        cooldown_seconds: ab
-                            .cooldown_left
-                            .count()
-                            .div_ceil(hz)
-                            .min(u32::from(u16::MAX))
-                            as u16,
-                    });
-            let shield = CourierCommand::Shield
-                .button(body)
-                .map(|(_, ab)| hud::CourierAbility {
-                    action: None,
-                    cooldown_seconds: ab
-                        .cooldown_left
-                        .count()
-                        .div_ceil(hz)
-                        .min(u32::from(u16::MAX)) as u16,
-                });
+            self.drop_courier();
+            let burst = shown_key(CourierCommand::SpeedBurst, body, hz);
+            let shield = shown_key(CourierCommand::Shield, body, hz);
             return Ok(Some(hud::Courier {
                 select: None,
                 deliver: None,
+                menu: false,
+                home: None,
+                secret_shop: None,
                 burst,
                 shield,
                 select_hotkey,
@@ -278,6 +281,13 @@ impl Controls {
             select: Some(self.bind(0, Command::Select(body.id))?),
             deliver: self
                 .courier_key(1, body, CourierCommand::Deliver, hz)?
+                .and_then(|a| a.action),
+            menu: self.courier_menu,
+            home: self
+                .courier_key(7, body, CourierCommand::Return, hz)?
+                .and_then(|a| a.action),
+            secret_shop: self
+                .courier_key(8, body, CourierCommand::SecretShop, hz)?
                 .and_then(|a| a.action),
             burst: self.courier_key(2, body, CourierCommand::SpeedBurst, hz)?,
             shield: self.courier_key(3, body, CourierCommand::Shield, hz)?,

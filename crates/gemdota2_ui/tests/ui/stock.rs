@@ -328,6 +328,7 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
     };
     let at = UiTime::from_micros;
     let participant = |s| Participant {
+        seat: None,
         team_prefix: None,
         name: UiText::Player(PlayerText::new(s).unwrap()),
         icon: None,
@@ -387,6 +388,7 @@ fn each_kill_is_heard_once_as_it_arrives_whatever_row_shows_it() {
         at: second(at),
         killer: None,
         victim: Participant {
+            seat: None,
             team_prefix: None,
             name: UiText::Player(PlayerText::new("B").unwrap()),
             icon: None,
@@ -433,6 +435,7 @@ fn a_tower_falls_in_the_feed_without_the_chime_of_a_kill() {
         at,
         killer: None,
         victim: Participant {
+            seat: None,
             team_prefix: None,
             name: UiText::Player(PlayerText::new("Tower").unwrap()),
             icon: None,
@@ -497,6 +500,7 @@ fn a_kill_from_before_the_viewer_came_is_listed_in_silence() {
         at: UiTime::from_micros(1_000_000),
         killer: None,
         victim: Participant {
+            seat: None,
             team_prefix: None,
             name: UiText::Player(PlayerText::new("B").unwrap()),
             icon: None,
@@ -1646,9 +1650,11 @@ fn stock_command_buttons_death_and_victory_follow_disclosed_actions() {
         deliver: action(3),
         burst: Some(CourierAbility {
             action: action(4),
+            learned: true,
             cooldown_seconds: 0,
         }),
         shield: Some(CourierAbility {
+            learned: true,
             cooldown_seconds: 7,
             action: None,
         }),
@@ -1732,7 +1738,8 @@ fn minimap_composes_authorized_markers_in_order_and_revokes_the_old_hit() {
         image: tex(n, 16),
         center: [Ratio::fraction(1, 2).unwrap(); 2],
         tint: [255; 4],
-        size_px: None,
+        width: None,
+        turn: 0,
         action: Some(ActionId::new(n, 1)),
     };
     let mut facts = HudFacts {
@@ -1743,7 +1750,7 @@ fn minimap_composes_authorized_markers_in_order_and_revokes_the_old_hit() {
             markers: vec![marker(3), marker(4)],
             pings: Vec::new(),
             frustum: None,
-            frustum_color: [255; 4],
+            frustum_image: None,
         })),
         ..Default::default()
     };
@@ -1914,12 +1921,13 @@ fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
             image: image(13, 16),
             center: [Ratio::fraction(1, 2).unwrap(); 2],
             tint: [255; 4],
-            size_px: None,
+            width: None,
+            turn: 0,
             action: None,
         }],
         pings: Vec::new(),
         frustum: None,
-        frustum_color: [255; 4],
+        frustum_image: None,
     };
     let slots = vec![AbilitySlot::default(); 4];
     let mut facts = HudFacts {
@@ -4217,10 +4225,12 @@ fn innate_icon_centered_stragiint_visible_damage_armor_tooltip_and_courier_hotke
         deliver: Some(ActionId::new(2, 1)),
         burst: Some(CourierAbility {
             action: Some(ActionId::new(3, 1)),
+            learned: true,
             cooldown_seconds: 0,
         }),
         shield: Some(CourierAbility {
             action: Some(ActionId::new(4, 1)),
+            learned: true,
             cooldown_seconds: 0,
         }),
         select_hotkey: Some("F2".into()),

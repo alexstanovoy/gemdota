@@ -18,10 +18,25 @@ pub enum FloaterKind {
     Magical,
     Pure,
     Gold,
+    Heal,
+    Mana,
 }
 
 impl FloaterKind {
-    const ALL: [Self; 4] = [Self::Physical, Self::Magical, Self::Pure, Self::Gold];
+    const ALL: [Self; 6] = [
+        Self::Physical,
+        Self::Magical,
+        Self::Pure,
+        Self::Gold,
+        Self::Heal,
+        Self::Mana,
+    ];
+
+    /// Whether it takes something from its unit, and is written without a plus.
+    #[must_use]
+    pub const fn is_damage(self) -> bool {
+        matches!(self, Self::Physical | Self::Magical | Self::Pure)
+    }
 
     const fn class(self) -> &'static str {
         match self {
@@ -29,6 +44,8 @@ impl FloaterKind {
             Self::Magical => "FloaterMagical",
             Self::Pure => "FloaterPure",
             Self::Gold => "FloaterGold",
+            Self::Heal => "FloaterHeal",
+            Self::Mana => "FloaterMana",
         }
     }
 }
@@ -128,10 +145,7 @@ impl Slot {
     fn bind(&mut self, ui: &mut Ui, floater: &Floater) -> Result<(), Error> {
         let written = (floater.kind, floater.amount);
         if self.written != Some(written) {
-            let sign = match floater.kind {
-                FloaterKind::Gold => "+",
-                _ => "",
-            };
+            let sign = if floater.kind.is_damage() { "" } else { "+" };
             let text = PlayerText::new(&format!("{sign}{}", floater.amount))?;
             for label in self.labels {
                 ui.set_synth_native_text(label, Some(UiText::Player(text.clone())))?;

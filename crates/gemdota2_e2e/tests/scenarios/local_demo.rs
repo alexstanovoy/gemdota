@@ -480,17 +480,22 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
     let _ = client
         .prepare_frame(t_learned)
         .expect("prepare learned Q frame");
-    // Verify real cooked `healthbar_sheet.vtex_c` hydrated `hbuv_healthbar_fort_bg` tower sprites.
-    let tower_sheet_ok = client.world_overlay().tower_sprites().is_some_and(|s| {
-        s.frame.uv_q16().is_some()
-            && s.empty.uv_q16().is_some()
-            && s.fill.uv_q16().is_some()
-            && s.frame.dimensions().is_some_and(|[w, h]| w > 500 && h > 20)
-    });
+    // Verify real cooked `healthbar_sheet.vtex_c` hydrated the `hbuv_healthbar_fort_bg` sprites.
+    let tower_sheet_ok = client
+        .world_overlay()
+        .bar_art()
+        .ancient
+        .as_ref()
+        .is_some_and(|s| {
+            s.frame.uv_q16().is_some()
+                && s.empty.uv_q16().is_some()
+                && s.fill.uv_q16().is_some()
+                && s.frame.dimensions().is_some_and(|[w, h]| w > 500 && h > 20)
+        });
     expect(
         tower_sheet_ok,
         Expected::contract(
-            "real cooked Dota 7029 healthbar_sheet.vtex_c hydrates stock hbuv_healthbar_fort_bg and tintable_large_* tower sprites",
+            "real cooked Dota 7029 healthbar_sheet.vtex_c hydrates stock hbuv_healthbar_fort_bg and tintable_large_* sprites",
             true,
         ),
     );

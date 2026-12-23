@@ -124,6 +124,48 @@ fn hits_add_up_by_kind_over_their_target_and_the_text_follows() {
     );
 }
 
+/// An enemy that mends itself, as Abaddon does with what hits it in Borrowed Time, shows it like
+/// any other unit. So does what an enemy does to the player's own hero.
+#[test]
+fn mends_of_any_unit_and_blows_on_the_own_hero_have_numbers_too() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
+    stage.raised([], 3);
+    let mend = |unit, amount, mana| EventKind::Healed {
+        source: Some(unit),
+        target: unit,
+        amount,
+        mana,
+        inflictor: None,
+    };
+    stage.raised([mend(body, 120, 0)], 3);
+    let of_enemy = read(&stage);
+    stage.raised([], 90);
+    stage.raised(
+        [
+            mend(hero, 0, 150),
+            hit(body, hero, 40, DamageKind::Physical),
+        ],
+        3,
+    );
+    let of_own = read(&stage);
+    let said = |kind, text: &str| (kind, text.to_owned());
+    expect(
+        (of_enemy, of_own),
+        Expected::contract(
+            "green over the enemy; blue and white over the own hero",
+            (
+                vec![said(FloaterKind::Heal, "+120")],
+                vec![
+                    said(FloaterKind::Mana, "+150"),
+                    said(FloaterKind::Physical, "40"),
+                ],
+            ),
+        ),
+    );
+}
+
 #[test]
 fn the_killing_blow_and_its_gold_stay_where_the_target_fell() {
     let mut stage = Stage::open();
@@ -160,7 +202,7 @@ fn the_killing_blow_and_its_gold_stay_where_the_target_fell() {
 }
 
 #[test]
-fn only_the_players_own_blows_are_counted_and_none_if_they_are_hidden() {
+fn only_blows_by_and_on_the_players_units_are_counted_and_none_if_they_are_hidden() {
     let mut stage = Stage::open();
     let hero = stage.hero.id;
     let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
@@ -173,6 +215,7 @@ fn only_the_players_own_blows_are_counted_and_none_if_they_are_hidden() {
         3,
     );
     let others = read(&stage);
+    stage.raised([], 90);
     let hide = "dota_hud_disable_damage_numbers";
     stage.ear.client.set_setting(hide, true);
     stage.raised([hit(hero, body, 33, DamageKind::Physical)], 3);
@@ -181,7 +224,10 @@ fn only_the_players_own_blows_are_counted_and_none_if_they_are_hidden() {
     stage.raised([hit(hero, body, 33, DamageKind::Physical)], 3);
     expect(
         (others.len(), hidden.len(), read(&stage).len()),
-        Expected::owner("the tower's and the enemy's do not show", (0, 0, 1)),
+        Expected::owner(
+            "the one on the own hero shows, the tower's on another does not",
+            (1, 0, 1),
+        ),
     );
 }
 

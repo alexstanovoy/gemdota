@@ -392,6 +392,18 @@ impl Shop {
         Some(offer.can_purchase)
     }
 
+    /// Whether the shop has an item at all.
+    pub fn has(&self, item: ItemId) -> bool {
+        self.ids.contains(&item)
+    }
+
+    /// Open the shop at an item.
+    pub fn show(&mut self, item: ItemId) {
+        self.open = true;
+        self.selected = Some(item);
+        self.last = None;
+    }
+
     pub fn offer_cost(&self, item: ItemId) -> Option<u32> {
         let target = handle(item);
         if let Some(o) = self.offers.iter().find(|o| o.item == target) {

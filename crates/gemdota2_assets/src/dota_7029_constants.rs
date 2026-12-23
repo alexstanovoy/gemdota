@@ -123,6 +123,24 @@ pub const WORLD_HEALTHBAR_LARGE_EMPTY_SEQUENCE: &str = "tintable_large_empty";
 /// Named sequence inside `healthbar_sheet.vtex_c` for the notched tower/fort HP fill. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_large_full]
 pub const WORLD_HEALTHBAR_LARGE_FULL_SEQUENCE: &str = "tintable_large_full";
 
+/// Named sequence inside `healthbar_sheet.vtex_c` behind the bar of Roshan and a Tormentor. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=hbuv_healthbar_large_bg]
+pub const WORLD_HEALTHBAR_LARGE_BG_SEQUENCE: &str = "hbuv_healthbar_large_bg";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` behind the bar of a tower and barracks. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=hbuv_tower_bg]
+pub const WORLD_HEALTHBAR_TOWER_BG_SEQUENCE: &str = "hbuv_tower_bg";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` for the empty track of a tower. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_tower_empty]
+pub const WORLD_HEALTHBAR_TOWER_EMPTY_SEQUENCE: &str = "tintable_tower_empty";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` for the HP fill of a tower. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_tower_full]
+pub const WORLD_HEALTHBAR_TOWER_FULL_SEQUENCE: &str = "tintable_tower_full";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` for a hit that is left. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_pip]
+pub const WORLD_HEALTHBAR_PIP_SEQUENCE: &str = "tintable_pip";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` for a hit that was taken. [source: vpk_payload:materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c=tintable_pip_bg]
+pub const WORLD_HEALTHBAR_PIP_EMPTY_SEQUENCE: &str = "tintable_pip_bg";
+
 // --- Stock HUD Buff & Innate Icons (`pak01_dir.vpk`, Dota 2 7.42a build 7029) ---
 
 /// Fountain rejuvenation aura buff icon. [source: vpk:panorama/images/spellicons/fountain_heal_png.vtex_c]
@@ -155,11 +173,34 @@ pub const SELECTION_UNIT_PARTICLE: &str = "particles/ui_mouseactions/select_unit
 /// Stock ring of a range: CP1.x is its radius, CP1.y its opacity. [source: vpk:particles/ui_mouseactions/range_ring.vpcf_c]
 pub const CAST_RANGE_PARTICLE: &str = "particles/ui_mouseactions/range_ring.vpcf";
 
-/// Stock unit selection, hover & cast range `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE and CAST_RANGE_PARTICLE]
-pub const SELECTION_PARTICLE_PATHS: [&str; 3] = [
+/// Stock preview of a cast along a drag: CP1 and CP2 are its ends, CP3.xy its radii there, CP4 its colour, which CP6.x turns on. [source: vpk:particles/ui_mouseactions/range_finder_cone.vpcf_c]
+pub const AIM_CONE_PARTICLE: &str = "particles/ui_mouseactions/range_finder_cone.vpcf";
+
+/// The same with a longer picture, for a cast at least [`AIM_CONE_LONG_FROM`] long. [source: vpk:particles/ui_mouseactions/range_finder_cone_long.vpcf_c]
+pub const AIM_CONE_LONG_PARTICLE: &str = "particles/ui_mouseactions/range_finder_cone_long.vpcf";
+
+/// The length at which one picture of the shorter cone ends, `m_flTextureVWorldSize` of its rope. [source: vpk:particles/ui_mouseactions/range_finder_cone_body.vpcf_c]
+pub const AIM_CONE_LONG_FROM: i32 = 1500;
+
+/// Stock preview of a cast across a drag: two cones from CP1 to CP7 and CP8. [source: vpk:particles/ui_mouseactions/range_finder_cone_dual.vpcf_c]
+pub const AIM_WALL_PARTICLE: &str = "particles/ui_mouseactions/range_finder_cone_dual.vpcf";
+
+/// Stock preview of where a leap lands: CP0 is the caster, CP1 where it goes from, CP2 the middle of the landing and CP3.x its radius. [source: vpk:particles/ui_mouseactions/range_finder_generic_aoe_nocenter.vpcf_c]
+pub const AIM_LANDING_PARTICLE: &str =
+    "particles/ui_mouseactions/range_finder_generic_aoe_nocenter.vpcf";
+
+/// CP4 of the previews, their colour by 255: the one that they are authored with. [source: vpk:particles/ui_mouseactions/range_finder_cone.vpcf_c]
+pub const AIM_CONE_CP4: [f32; 3] = [0.0, 255.0, 0.0];
+
+/// Stock unit selection, hover, cast range & aim `.vpcf` particle systems cooked into packs. [source: derived:SELECTION_SELECTED_RING_PARTICLE, SELECTION_UNIT_PARTICLE, CAST_RANGE_PARTICLE, AIM_CONE_PARTICLE, AIM_CONE_LONG_PARTICLE, AIM_WALL_PARTICLE and AIM_LANDING_PARTICLE]
+pub const SELECTION_PARTICLE_PATHS: [&str; 7] = [
     SELECTION_SELECTED_RING_PARTICLE,
     SELECTION_UNIT_PARTICLE,
     CAST_RANGE_PARTICLE,
+    AIM_CONE_PARTICLE,
+    AIM_CONE_LONG_PARTICLE,
+    AIM_WALL_PARTICLE,
+    AIM_LANDING_PARTICLE,
 ];
 
 /// Steady `selected_ring.vpcf` CP1 RGB (0..255) for active selected unit. [source: binary:particles/ui_mouseactions/selected_ring.vpcf]
@@ -315,14 +356,37 @@ pub const MINIMAP_DIRE_RGBA: [u8; 4] = [255, 0, 0, 255];
 /// Default minimap neutral marker RGBA (`255, 255, 255, 255`). [source: convar:dota_neutral_color=255,255,255,255]
 pub const MINIMAP_NEUTRAL_RGBA: [u8; 4] = [255, 255, 255, 255];
 
-/// Observer ward minimap icon tint RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
-pub const MINIMAP_OBSERVER_WARD_RGBA: [u8; 4] = [255, 224, 96, 255];
+/// How dark the fog of war is on the minimap: it leaves 0.27 of the light. [source: UNVERIFIED:measured on pictures of the same place seen and not seen]
+pub const MINIMAP_FOG_ALPHA: u8 = 186;
 
-/// Sentry ward minimap icon tint RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
-pub const MINIMAP_SENTRY_WARD_RGBA: [u8; 4] = [96, 188, 255, 255];
+/// How large a rune is on the minimap (`325`). [source: convar:dota_minimap_rune_size=325]
+pub const MINIMAP_RUNE_SIZE: i32 = 325;
 
-/// Rune minimap icon tint RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
-pub const MINIMAP_RUNE_RGBA: [u8; 4] = [255, 215, 64, 255];
+/// How much larger a power rune is, as a fraction (`1.5`). [source: derived:dota_minimap_power_rune_scale]
+pub const MINIMAP_POWER_RUNE_SCALE: (i32, i32) = (3, 2);
+
+/// The size of an icon that is as wide as the minimap, whatever the map. [source: UNVERIFIED:fitted to icons of sizes 320 to 500 on a picture of the game]
+pub const MINIMAP_ICON_SPAN: i32 = 6_554;
+
+/// How much larger the mark of a hero is than an icon of the size `dota_minimap_hero_size`, as a fraction. [source: UNVERIFIED:fitted to a picture of the game]
+pub const MINIMAP_HERO_SCALE: (i32, i32) = (9, 7);
+
+/// The colours of the ten players, Radiant first: `HeroSlot0Color` to `HeroSlot9Color`. [source: vpk:panorama/styles/dotastyles.vcss_c]
+pub const PLAYER_RGBA: [[u8; 4]; 10] = [
+    [0x33, 0x75, 0xFF, 255],
+    [0x66, 0xFF, 0xBF, 255],
+    [0xBF, 0x00, 0xBF, 255],
+    [0xF3, 0xF0, 0x0B, 255],
+    [0xFF, 0x6B, 0x00, 255],
+    [0xFE, 0x86, 0xC2, 255],
+    [0xA1, 0xB4, 0x47, 255],
+    [0x65, 0xD9, 0xF7, 255],
+    [0x00, 0x83, 0x21, 255],
+    [0xA4, 0x69, 0x00, 255],
+];
+
+/// How large the icon of a unit is without a `MinimapIconSize`. [source: UNVERIFIED:fitted to creeps on a picture of the game]
+pub const MINIMAP_UNIT_SIZE: i32 = 170;
 
 /// Scan radar enemy-detected minimap pulse tint RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
 pub const MINIMAP_RADAR_FOUND_RGBA: [u8; 4] = [255, 64, 64, 255];
@@ -335,9 +399,6 @@ pub const MINIMAP_TELEPORT_RGBA: [u8; 4] = [160, 210, 255, 255];
 
 /// Default map ping pulse tint RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
 pub const MINIMAP_PING_RGBA: [u8; 4] = [255, 224, 64, 255];
-
-/// Minimap camera frustum outline RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
-pub const MINIMAP_FRUSTUM_RGBA: [u8; 4] = [255, 255, 255, 220];
 
 // --- Trees and what Alt shows ---
 

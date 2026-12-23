@@ -62,3 +62,16 @@
 .FloaterCritical .FloaterStack Label {
     font-size: 25px;
 }
+
+.FloaterHeal .FloaterStack .FloaterNumber {
+    color: #46fb3a;
+}
+
+.FloaterMana .FloaterStack .FloaterNumber {
+    color: #69dcff;
+}
+
+.FloaterHeal .FloaterStack Label,
+.FloaterMana .FloaterStack Label {
+    color: #00000099;
+}

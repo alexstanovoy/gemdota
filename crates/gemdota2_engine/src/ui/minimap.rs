@@ -1,0 +1,460 @@
+//! What marks the units, camps and runes on the minimap: icons of the game's own sheet, chosen and
+//! sized by the unit's script.
+use crate::api::WorldFrame;
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use dotaoss_core::{RuneSpot, RuneSpotKind};
+use dotaoss_proto::{
+    Fixed, ObjectiveKind, PlayerView, RuneKind, RuneView, SlotId, Team, UnitKind, UnitView, Vec2,
+    WorldView,
+};
+use gemdota2_assets::{
+    UnitCombatMeta,
+    dota_7029_constants::{
+        MINIMAP_DIRE_RGBA, MINIMAP_HERO_SCALE, MINIMAP_ICON_SPAN, MINIMAP_NEUTRAL_RGBA,
+        MINIMAP_POWER_RUNE_SCALE, MINIMAP_RADIANT_RGBA, MINIMAP_RUNE_SIZE, MINIMAP_UNIT_SIZE,
+        PLAYER_RGBA,
+    },
+};
+use gemdota2_ui::{Image, Ratio, hud};
+
+/// The icons of the sheet by name, and the scripts that choose among them.
+#[derive(Clone, Debug, Default)]
+pub struct MinimapIcons {
+    pub icons: BTreeMap<String, Image>,
+    pub units: BTreeMap<String, UnitCombatMeta>,
+    /// What is laid over the part of the map that the camera shows.
+    pub camera: Option<Image>,
+}
+
+/// What stands for a hero: the choices of `dota_minimap_primary_option`, and of
+/// `dota_minimap_secondary_option` while Alt is held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeroMark {
+    FaceWithArrow,
+    #[default]
+    ArrowOfPlayer,
+    ArrowOfTeam,
+    Face,
+}
+
+/// How heroes are marked on the minimap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeroMarks {
+    pub usual: HeroMark,
+    /// While Alt is held.
+    pub alternate: HeroMark,
+    /// How large they are, as `dota_minimap_hero_size` counts it.
+    pub size: i32,
+}
+
+/// A hero in sight, for its mark.
+pub(super) struct ShownHero<'a> {
+    pub unit: &'a UnitView,
+    /// Its place among the ten players.
+    pub place: usize,
+    pub is_own: bool,
+    pub face: Option<Image>,
+}
+
+/// The place of a seat among the ten players of a match: those of Radiant come first.
+pub(super) fn place_of(players: &[PlayerView], seat: SlotId) -> Option<usize> {
+    let team = players.iter().find(|player| player.slot == seat)?.team;
+    let first = match team {
+        Team::Radiant => 0,
+        Team::Dire => PLAYER_RGBA.len() / 2,
+        Team::Neutral | Team::Demo => return None,
+    };
+    let mut side = players.iter().filter(|player| player.team == team);
+    let place = first + side.position(|player| player.slot == seat)?;
+    (place < PLAYER_RGBA.len()).then_some(place)
+}
+
+/// The icon and the size of what no script gives one to, by pictures of the game.
+const fn of_kind(kind: UnitKind) -> Option<(&'static str, i32)> {
+    Some(match kind {
+        UnitKind::CreepSiege => ("minimap_siege", MINIMAP_UNIT_SIZE),
+        UnitKind::CreepMelee
+        | UnitKind::CreepFlagbearer
+        | UnitKind::CreepRanged
+        | UnitKind::CreepNeutral
+        | UnitKind::CreepHero
+        | UnitKind::Summon => ("minimap_creep", MINIMAP_UNIT_SIZE),
+        UnitKind::Roshan => ("minimap_roshancamp", 500),
+        UnitKind::Tormentor => ("minimap_tormentor", 400),
+        UnitKind::Watcher => ("minimap_watcher", 225),
+        UnitKind::Shrine => (
+            "minimap_rune_xp",
+            MINIMAP_RUNE_SIZE * MINIMAP_POWER_RUNE_SCALE.0 / MINIMAP_POWER_RUNE_SCALE.1,
+        ),
+        _ => return None,
+    })
+}
+
+const fn of_rune(kind: RuneKind) -> &'static str {
+    match kind {
+        RuneKind::Haste => "minimap_rune_haste",
+        RuneKind::AmplifyDamage => "minimap_rune_dd",
+        RuneKind::Regeneration => "minimap_rune_regen",
+        RuneKind::Invisibility => "minimap_rune_invis",
+        RuneKind::Illusion => "minimap_rune_illusion",
+        RuneKind::Arcane => "minimap_rune_arcane",
+        RuneKind::Shield => "minimap_rune_shield",
+        RuneKind::Bounty => "minimap_rune_bounty",
+        RuneKind::Water => "minimap_rune_water",
+    }
+}
+
+impl MinimapIcons {
+    pub fn script(&self, unit: &UnitView) -> Option<&UnitCombatMeta> {
+        self.units.get(unit.template?.key()?)
+    }
+
+    /// An icon of the size `size` in the units of the scripts.
+    fn marker(
+        &self,
+        name: &str,
+        size: i32,
+        center: [Ratio; 2],
+        tint: [u8; 4],
+    ) -> Option<hud::Marker> {
+        let image = self.icons.get(name)?.clone();
+        Some(hud::Marker {
+            center,
+            image,
+            tint,
+            width: Ratio::fraction(size.max(0).unsigned_abs(), MINIMAP_ICON_SPAN.unsigned_abs()),
+            turn: 0,
+            action: None,
+        })
+    }
+
+    /// The marks of a hero, back to front. The ring of an arrow is the player's own, white around
+    /// the colour, or all of a colour.
+    pub(super) fn hero(
+        &self,
+        hero: ShownHero<'_>,
+        viewer: Option<Team>,
+        (mark, size): (HeroMark, i32),
+        center: [Ratio; 2],
+    ) -> Vec<hud::Marker> {
+        let ring_size = size.saturating_mul(MINIMAP_HERO_SCALE.0) / MINIMAP_HERO_SCALE.1;
+        let arrow = |name: &str, size, tint| {
+            let marker = self.marker(name, size, center, tint)?;
+            let turn = hero.unit.facing.brads;
+            Some(hud::Marker { turn, ..marker })
+        };
+        let ring = |tint| {
+            if hero.is_own {
+                let light = arrow(
+                    "minimap_herocircle_self_highlight",
+                    ring_size,
+                    MINIMAP_NEUTRAL_RGBA,
+                );
+                [arrow("minimap_herocircle_self", ring_size, tint), light]
+            } else {
+                [arrow("minimap_herocircle", ring_size, tint), None]
+            }
+        };
+        let face = || {
+            Some(hud::Marker {
+                center,
+                image: hero.face.clone()?,
+                tint: MINIMAP_NEUTRAL_RGBA,
+                width: Ratio::fraction(
+                    size.max(0).unsigned_abs(),
+                    MINIMAP_ICON_SPAN.unsigned_abs(),
+                ),
+                turn: 0,
+                action: None,
+            })
+        };
+        let marks = match mark {
+            HeroMark::ArrowOfPlayer => ring(PLAYER_RGBA[hero.place]),
+            HeroMark::ArrowOfTeam => ring(side(hero.unit.team, viewer)),
+            HeroMark::Face => [face(), None],
+            HeroMark::FaceWithArrow => {
+                // The arrow is an arc at the edge of a picture twice as wide.
+                let tint = side(hero.unit.team, viewer);
+                let arc = arrow("minimap_heroicon_arrow_large", ring_size * 4 / 3, tint);
+                [arc, face()]
+            }
+        };
+        marks.into_iter().flatten().collect()
+    }
+
+    fn unit(
+        &self,
+        unit: &UnitView,
+        viewer: Option<Team>,
+        center: [Ratio; 2],
+        is_dark: impl Fn([Ratio; 2]) -> bool,
+    ) -> Option<hud::Marker> {
+        let script = self.script(unit);
+        let own = script.and_then(|script| {
+            let icon = script.minimap_icon.as_deref()?;
+            let size = script
+                .minimap_icon_size
+                .map_or(MINIMAP_UNIT_SIZE, i32::from);
+            self.icons.contains_key(icon).then_some((icon, size))
+        });
+        let (icon, size) = own.or_else(|| match unit.kind {
+            UnitKind::Courier => Some(self.courier(unit, viewer)),
+            kind => of_kind(kind),
+        })?;
+        let tint = match unit.kind {
+            // Its picture has colours of its own.
+            UnitKind::Courier | UnitKind::Shrine => MINIMAP_NEUTRAL_RGBA,
+            // He is nobody's friend.
+            UnitKind::Roshan => MINIMAP_DIRE_RGBA,
+            UnitKind::Watcher | UnitKind::Tormentor if is_dark(center) => dim(),
+            _ => side(unit.team, viewer),
+        };
+        self.marker(icon, size, center, tint)
+    }
+
+    fn courier(&self, unit: &UnitView, viewer: Option<Team>) -> (&'static str, i32) {
+        let is_foe = side(unit.team, viewer) == MINIMAP_DIRE_RGBA;
+        let flies = unit.level >= dotaoss_core::rules::COURIER_FLYING_LEVEL;
+        match (flies, is_foe) {
+            (true, true) => ("minimap_courier_dire_flying", 700),
+            (true, false) => ("minimap_courier_flying", 700),
+            (false, true) => ("minimap_courier_dire", 350),
+            (false, false) => ("minimap_courier", 350),
+        }
+    }
+
+    /// All marks but those of heroes, back to front.
+    pub(super) fn markers(
+        &self,
+        view: &WorldView,
+        viewer: Option<Team>,
+        map: &dotaoss_core::MapDef,
+        (clock, expected, bosses): (i64, &[RuneSpot], &[(UnitKind, Vec2)]),
+        project: impl Fn(Vec2) -> Option<[Ratio; 2]>,
+        is_dark: impl Fn([Ratio; 2]) -> bool,
+    ) -> Vec<hud::Marker> {
+        let shop = |name, at| {
+            let center = project(at)?;
+            let tint = if is_dark(center) {
+                dim()
+            } else {
+                MINIMAP_NEUTRAL_RGBA
+            };
+            self.marker(name, SHOP_SIZE, center, tint)
+        };
+        let secret = map.secret_shops.iter();
+        let secret = secret.filter_map(|at| shop("minimap_secretshop", at.pos));
+        let home = home_shops(map).into_iter().flatten();
+        let home = home.filter_map(|at| shop("minimap_shop", at));
+        let bosses = bosses.iter().filter_map(|&(kind, at)| {
+            let (name, size) = of_kind(kind)?;
+            let center = project(at)?;
+            let tint = match kind {
+                UnitKind::Roshan => MINIMAP_DIRE_RGBA,
+                _ if is_dark(center) => dim(),
+                _ => MINIMAP_NEUTRAL_RGBA,
+            };
+            self.marker(name, size, center, tint)
+        });
+        let shops = home.chain(secret);
+        let (more, less) = MINIMAP_POWER_RUNE_SCALE;
+        let large = MINIMAP_RUNE_SIZE * more / less;
+        let known = view.runes.iter().filter_map(|rune| {
+            let is_power = !matches!(rune.kind, RuneKind::Bounty | RuneKind::Water);
+            let size = if is_power { large } else { MINIMAP_RUNE_SIZE };
+            self.marker(
+                of_rune(rune.kind),
+                size,
+                project(rune.pos)?,
+                MINIMAP_NEUTRAL_RGBA,
+            )
+        });
+        let expected = expected.iter().filter_map(|spot| {
+            let (name, size) = match spot.kind {
+                RuneSpotKind::River => ("minimap_rune_unknown", large),
+                RuneSpotKind::Jungle(_) => ("minimap_rune_bounty", MINIMAP_RUNE_SIZE),
+            };
+            self.marker(name, size, project(spot.at)?, MINIMAP_NEUTRAL_RGBA)
+        });
+        let runes = expected.chain(known);
+        let is_shown =
+            |unit: &&UnitView| (unit.hp > 0 || unit.max_hp <= 0) && is_marked(unit, clock);
+        let mut units: Vec<&UnitView> = view.units.iter().filter(is_shown).collect();
+        units.sort_by_key(|unit| (layer(unit.kind), unit.id));
+        let units = units
+            .into_iter()
+            .filter_map(|unit| self.unit(unit, viewer, project(unit.pos)?, &is_dark));
+        shops.chain(runes).chain(bosses).chain(units).collect()
+    }
+}
+
+/// Creeps in their camps are never marked, seen or not. A Shrine of Wisdom is while it holds
+/// something, and out of sight as soon as it may.
+fn is_marked(unit: &UnitView, clock: i64) -> bool {
+    match unit.kind {
+        UnitKind::CreepNeutral => unit.team != Team::Neutral,
+        UnitKind::Shrine => unit.objective_ready.map_or(
+            clock >= i64::from(dotaoss_core::SHRINE_FIRST_AFTER_HORN),
+            |ready| ready.radiant || ready.dire,
+        ),
+        _ => true,
+    }
+}
+
+/// Where the player has seen that no rune is left, and in which round of runes. In the fog every
+/// other spot is marked with the rune that is due there.
+#[derive(Debug, Default)]
+pub(super) struct RuneMemory {
+    empty: Vec<Option<i64>>,
+}
+
+impl RuneMemory {
+    /// Takes in what is seen at `clock`, if the fog tells it yet, in ticks since the horn, and tells the spots where a rune may be.
+    pub(super) fn expected(
+        &mut self,
+        spots: &[RuneSpot],
+        runes: &[RuneView],
+        clock: i64,
+        is_seen: impl Fn(Vec2) -> Option<bool>,
+    ) -> Vec<RuneSpot> {
+        self.empty.resize(spots.len(), None);
+        let known = |spot: &RuneSpot| {
+            let near = i64::from(RUNE_REACH) << Fixed::FRAC_BITS;
+            let is_near = |rune: &RuneView| rune.pos.distance_squared(spot.at) <= near * near;
+            runes.iter().any(is_near)
+        };
+        let mut expected = Vec::new();
+        for (spot, empty) in spots.iter().zip(&mut self.empty) {
+            let cadence = match spot.kind {
+                RuneSpotKind::River => dotaoss_core::WATER_RUNES,
+                RuneSpotKind::Jungle(_) => dotaoss_core::BOUNTY_RUNES,
+            };
+            let round = clock.div_euclid(i64::from(cadence.period));
+            match is_seen(spot.at) {
+                _ if known(spot) => *empty = None,
+                None => {}
+                Some(true) => *empty = Some(round),
+                Some(false) if clock >= 0 && *empty != Some(round) => {
+                    *empty = None;
+                    expected.push(*spot);
+                }
+                Some(false) => {}
+            }
+        }
+        expected
+    }
+}
+
+/// How far from its spot a rune may lie.
+const RUNE_REACH: i32 = 200;
+
+/// The icon of a shop is small within its picture.
+const SHOP_SIZE: i32 = 500;
+
+/// The middle of the home shop by each fountain.
+fn home_shops(map: &dotaoss_core::MapDef) -> [Option<Vec2>; 2] {
+    let [radiant, dire] = map.fountains;
+    [(radiant, dire), (dire, radiant)].map(|(own, other)| {
+        let corners = map.home_shops.iter().flat_map(|zone| zone.corners);
+        let is_own = |at: &&Vec2| at.distance_squared(own) < at.distance_squared(other);
+        let corners: Vec<&Vec2> = corners.filter(is_own).collect();
+        let count = i64::try_from(corners.len())
+            .ok()
+            .filter(|count| *count > 0)?;
+        let middle = |side: fn(&Vec2) -> i32| {
+            let sum: i64 = corners.iter().map(|at| i64::from(side(at))).sum();
+            Fixed {
+                raw: (sum / count) as i32,
+            }
+        };
+        Some(Vec2 {
+            x: middle(|at| at.x.raw),
+            y: middle(|at| at.y.raw),
+        })
+    })
+}
+
+/// Where Roshan and the Tormentor are while nobody sees them, unless they are known to be gone.
+/// The Tormentor is marked at its place before it has come, too.
+pub(super) fn unseen_bosses(frame: &WorldFrame<'_>) -> Vec<(UnitKind, Vec2)> {
+    let map = dotaoss_core::map_of(frame.map_id());
+    let known = super::controls::compute_boss_timers(frame);
+    let schedule = dotaoss_core::rules::Schedule::of(frame.pregame_ticks());
+    let is_unseen = |kind| {
+        let mut units = frame.shop_view().units.iter();
+        !units.any(|unit| unit.kind == kind && unit.hp > 0)
+    };
+    let roshan = known
+        .roshan
+        .filter(|timer| timer.status == hud::RoshanStatus::Alive);
+    let lair = map
+        .lairs
+        .iter()
+        .find(|lair| lair.objective == ObjectiveKind::Roshan);
+    let roshan = roshan
+        .and(lair)
+        .map(|lair| lair.home_at(frame.day_tick(), schedule));
+    let tormentor = known.tormentor;
+    let tormentor = tormentor.filter(|timer| timer.status != hud::TormentorStatus::Respawning);
+    let night = dotaoss_core::time_of_day(frame.day_tick(), schedule).night;
+    let tormentor = tormentor.and(map.tormentor_chasms);
+    let tormentor = tormentor.map(|chasms| chasms[usize::from(night)]);
+    let bosses = [(UnitKind::Roshan, roshan), (UnitKind::Tormentor, tormentor)];
+    let bosses = bosses.into_iter().filter(|&(kind, _)| is_unseen(kind));
+    bosses.filter_map(|(kind, at)| Some((kind, at?))).collect()
+}
+
+/// The white of what is out of sight, half as bright.
+fn dim() -> [u8; 4] {
+    let [red, green, blue, cover] = MINIMAP_NEUTRAL_RGBA;
+    [red / 2, green / 2, blue / 2, cover]
+}
+
+/// What lies over what: what moves is above what stands.
+const fn layer(kind: UnitKind) -> u8 {
+    match kind {
+        UnitKind::Courier => 3,
+        UnitKind::Roshan | UnitKind::Tormentor | UnitKind::Ward | UnitKind::WardSentry => 2,
+        UnitKind::CreepMelee
+        | UnitKind::CreepFlagbearer
+        | UnitKind::CreepRanged
+        | UnitKind::CreepSiege
+        | UnitKind::CreepNeutral
+        | UnitKind::CreepHero
+        | UnitKind::Summon => 1,
+        _ => 0,
+    }
+}
+
+/// The colour of a side for who looks at the map. Without a side of one's own Radiant is the friend.
+fn side(team: Team, viewer: Option<Team>) -> [u8; 4] {
+    match team {
+        Team::Neutral | Team::Demo => MINIMAP_NEUTRAL_RGBA,
+        team if team == viewer.unwrap_or(Team::Radiant) => MINIMAP_RADIANT_RGBA,
+        _ => MINIMAP_DIRE_RGBA,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A spot that was seen empty stays without a mark until the next rune may have come there.
+    #[test]
+    fn a_rune_is_expected_in_the_fog_until_its_spot_is_seen_empty() {
+        let spot = |kind| RuneSpot {
+            at: Vec2::from_ints(100, 100),
+            kind,
+        };
+        let spots = [spot(RuneSpotKind::Jungle(Team::Radiant))];
+        let round = i64::from(dotaoss_core::BOUNTY_RUNES.period);
+        let mut memory = RuneMemory::default();
+        let mut told = |clock, seen| memory.expected(&spots, &[], clock, |_| Some(seen)).len();
+        assert_eq!(told(-1, false), 0, "before the horn");
+        assert_eq!(told(10, false), 1, "in the fog");
+        assert_eq!(told(20, true), 0, "seen empty");
+        assert_eq!(told(round - 1, false), 0, "in the fog again");
+        assert_eq!(told(round, false), 1, "the next may be there");
+        assert_eq!(told(10, false), 1, "a recording went back");
+    }
+}

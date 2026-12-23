@@ -33,6 +33,10 @@ fn mount_full_hud() -> MatchHud {
     .unwrap();
     let mut hud = MatchHud::with_shop(stock, 8, 16, &catalog, |_| None).unwrap();
     let dummy_map = Image::loaded(gemdota2_ui::TextureId::new(1).unwrap(), [512, 512]).unwrap();
+    hud.set_minimap_marks(gemdota2_engine::api::MinimapIcons {
+        camera: Some(dummy_map.clone()),
+        ..Default::default()
+    });
     hud.set_art(Default::default(), Default::default(), Some(dummy_map));
     hud.set_extra_art(
         Default::default(),
@@ -1165,7 +1169,16 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
         let rad_snap = radiant.app().snapshot(t_rad);
         let rad_frame = rad_snap.frame.as_ref().unwrap();
         let shared = collect_perspective_sight(rad_frame, Perspective::Team(Team::Radiant));
+        // The map shows the grid of sight that the world is darkened by.
+        let fog_of = |frame: &gemdota2_engine::api::WorldFrame<'_>| {
+            use gemdota2_client::fog::{FOG_GRID_SIZE, FogGrid};
+            let whole = [-256, -256, 18944, 18944];
+            let mut grid = FogGrid::new(FOG_GRID_SIZE);
+            grid.update(Some(frame), Some(whole.map(|side| side as f32)));
+            grid.minimap_fog(Some(frame), whole, whole.map(|side| side as f32))
+        };
         let mut hud = mount_full_hud();
+        hud.set_minimap_fog(fog_of(rad_frame));
         hud.bind(&rad_snap, MatchHud::NO_QUOTES).unwrap();
         let rad_fog = hud
             .ui()
@@ -1176,6 +1189,7 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
             .and_then(|m| m.fog.as_ref())
             .cloned();
         let mut spec_hud = mount_full_hud();
+        spec_hud.set_minimap_fog(fog_of(spec_snap.frame.as_ref().unwrap()));
         spec_hud.bind(&spec_snap, MatchHud::NO_QUOTES).unwrap();
         let spec_fog = spec_hud
             .ui()

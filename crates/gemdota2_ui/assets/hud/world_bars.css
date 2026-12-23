@@ -112,8 +112,7 @@
     background-color: #0d160d;
 }
 
-.EnemyTeam #HPBar .ProgressBarRight,
-.PlateRoshan #HPBar .ProgressBarRight {
+.EnemyTeam #HPBar .ProgressBarRight {
     background-color: #1c0c0c;
 }
 
@@ -138,8 +137,9 @@
     visibility: collapse;
 }
 
+/* Mana begins half a pixel down: its first row is half as bright, the rest are all alike. */
 #ManaBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #5389f5 ), to( #2f55b9 ) );
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #273e87 ), color-stop( 0.24, #273e87 ), color-stop( 0.26, #4f78fa ), to( #4f78fa ) );
 }
 
 #ManaBar .ProgressBarRight {
@@ -224,11 +224,11 @@
 
 .PlateAllyHero #ManaBar {
     height: 5.5px;
-    border-top: 2px solid #000000;
+    border-top: 1px solid #000000;
 }
 
 .PlateAllyHero #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #75e538 ), to( #5eba2c ) );
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #77e938 ), color-stop( 0.33, #69d132 ), color-stop( 0.42, #60c02d ), to( #55a727 ) );
 }
 
 /* --- Enemy Hero: 102 x 16 (HP 8, mana 3.5), backing #331717 -> #5f2f30 --- */
@@ -258,11 +258,11 @@
 
 .PlateEnemyHero #ManaBar {
     height: 5px;
-    border-top: 1.5px solid #000000;
+    border-top: 1px solid #000000;
 }
 
 .PlateEnemyHero #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e63900 ), color-stop( 0.33, #cd3200 ), color-stop( 0.42, #bc2d00 ), to( #a82700 ) );
 }
 
 /* --- Creeps: stock 84x14 notched SVG art (79x7 frame, 5px fill), no mana/ticks --- */
@@ -301,77 +301,220 @@
     wash-color: #781c10;
 }
 
-/* --- Towers / Structures: stock healthbar_sheet.vtex notched silhouette (106x15), zero ticks --- */
-.PlateTowerAlly #HealthBarFG,
-.PlateTowerEnemy #HealthBarFG {
-    width: 106px;
-    height: 15px;
-    border: 1.5px solid #000000;
-}
-
-.PlateTowerAlly #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #75e538 ), to( #5eba2c ) );
-}
-
-.PlateTowerEnemy #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
-}
-
-.HasTowerSheet #HealthBarFG {
+/* --- Notched bars of the stock sheet (`healthbar_sheet.vtex`), each in the colour of its side --- */
+.HasSheet #HealthBarFG {
     border-width: 0px;
     background-color: #00000000;
 }
 
-.HasTowerSheet #TowerEmpty,
-.HasTowerSheet #TowerFrame {
+.HasSheet #TowerEmpty,
+.HasSheet #TowerFrame {
     visibility: visible;
 }
 
-.HasTowerSheet #TowerEmpty,
-.HasTowerSheet #HPBar {
-    margin: 1px 2px 1px 2px;
-}
-
-.HasTowerSheet #HPBar .ProgressBarLeft,
-.HasTowerSheet #HPBar .ProgressBarRight {
+.HasSheet #HPBar .ProgressBarLeft,
+.HasSheet #HPBar .ProgressBarRight {
     background-color: #00000000;
 }
 
-.PlateTowerAlly.HasTowerSheet #HPBar .ProgressBarLeft {
-    wash-color: #1cdc07;
+/* Towers 112 x 11.5, barracks as high and 181 wide. */
+.PlateTowerAlly #HealthBarFG,
+.PlateTowerEnemy #HealthBarFG {
+    width: 112px;
+    height: 11.5px;
 }
 
-.PlateTowerEnemy.HasTowerSheet #HPBar .ProgressBarLeft {
-    wash-color: #f60d00;
+.PlateBarracksAlly #HealthBarFG,
+.PlateBarracksEnemy #HealthBarFG {
+    width: 181px;
+    height: 11.5px;
 }
 
-/* --- Roshan: 120x12 bar with 250/1000 HP ticks --- */
-.PlateRoshan #HPTicks {
+.PlateTowerAlly #TowerEmpty,
+.PlateTowerAlly #HPBar,
+.PlateTowerEnemy #TowerEmpty,
+.PlateTowerEnemy #HPBar,
+.PlateBarracksAlly #TowerEmpty,
+.PlateBarracksAlly #HPBar,
+.PlateBarracksEnemy #TowerEmpty,
+.PlateBarracksEnemy #HPBar {
+    margin: 2px 2px 1.5px 2px;
+}
+
+.PlateTowerAlly #TowerEmpty,
+.PlateTowerAlly #HPBar .ProgressBarLeft,
+.PlateBarracksAlly #TowerEmpty,
+.PlateBarracksAlly #HPBar .ProgressBarLeft {
+    wash-color: #21cf31;
+}
+
+.PlateTowerEnemy #TowerEmpty,
+.PlateTowerEnemy #HPBar .ProgressBarLeft,
+.PlateBarracksEnemy #TowerEmpty,
+.PlateBarracksEnemy #HPBar .ProgressBarLeft {
+    wash-color: #ce5f36;
+}
+
+/* Roshan and a Tormentor: 221 x 9, without marks. */
+.PlateBoss #HealthBarFG {
+    width: 221px;
+    height: 9px;
+}
+
+.PlateBoss #HPBarContainer {
+    height: 9px;
+}
+
+.PlateBoss #TowerEmpty,
+.PlateBoss #HPBar .ProgressBarLeft {
+    wash-color: #ff4b03;
+}
+
+/* An Ancient: 441 wide in a frame that glows into 447 x 22. */
+.PlateAncientAlly #HealthBarFG,
+.PlateAncientEnemy #HealthBarFG {
+    width: 447px;
+    height: 22px;
+}
+
+.PlateAncientAlly #TowerEmpty,
+.PlateAncientAlly #HPBar,
+.PlateAncientEnemy #TowerEmpty,
+.PlateAncientEnemy #HPBar {
+    margin: 5px 7px 5.5px 7px;
+}
+
+.PlateAncientAlly #TowerEmpty,
+.PlateAncientAlly #HPBar .ProgressBarLeft {
+    wash-color: #64da08;
+}
+
+.PlateAncientEnemy #TowerEmpty,
+.PlateAncientEnemy #HPBar .ProgressBarLeft {
+    wash-color: #df3308;
+}
+
+/* --- Health in hits: parts of 12 x 3 with 2 between them, as wide as there are hits --- */
+.PlatePipsAlly #HealthBarFG,
+.PlatePipsEnemy #HealthBarFG {
+    height: 7px;
+    border-width: 0px;
+    background-color: #000000;
+}
+
+.PlatePipsAlly #HPBar,
+.PlatePipsEnemy #HPBar {
+    visibility: collapse;
+}
+
+#HPPips {
+    width: 100%;
+    height: 100%;
+    border: 2px solid #000000;
+    visibility: collapse;
+}
+
+.PlatePipsAlly #HPPips {
+    visibility: visible;
+    color: #92ff6b;
+}
+
+.PlatePipsEnemy #HPPips {
+    visibility: visible;
+    color: #f26041;
+}
+
+/* --- Units treated as heroes, without a face: 104 x 14 in a grey frame, mana if it has any --- */
+.PlateHeroUnitAlly #HPTicks,
+.PlateHeroUnitEnemy #HPTicks {
     visibility: visible;
 }
 
-.PlateRoshan #HealthBarFG {
-    width: 120px;
-    height: 12px;
-    border: 1.5px solid #000000;
+.PlateHeroUnitAlly #HealthBarFG,
+.PlateHeroUnitEnemy #HealthBarFG {
+    width: 104px;
+    height: 14px;
+    border: 1.5px solid #747674;
 }
 
-.PlateRoshan #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+.PlateHeroUnitAlly #HPBarContainer,
+.PlateHeroUnitEnemy #HPBarContainer {
+    height: 7px;
+    margin: 0.5px 2px 0px 1px;
 }
 
-/* --- Courier: 27.5 x 6 compact bar, no mana/ticks --- */
-.PlateCourierAlly #HealthBarFG,
-.PlateCourierEnemy #HealthBarFG {
-    width: 27.5px;
-    height: 6px;
+.PlateHeroUnitAlly #ManaBar,
+.PlateHeroUnitEnemy #ManaBar {
+    height: 2.5px;
+    margin: 1px 2px 0px 1px;
+    border-top: 0px solid #000000;
+}
+
+.PlateHeroUnitAlly #ManaBar .ProgressBarLeft,
+.PlateHeroUnitEnemy #ManaBar .ProgressBarLeft {
+    background-color: #4f78fa;
+}
+
+.PlateHeroUnitAlly #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #55a827 ), to( #3d7d19 ) );
+}
+
+.PlateHeroUnitEnemy #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #b32900 ), to( #831c00 ) );
+}
+
+/* --- A barrier against all damage: over the health of a hero, over the bar of a Tormentor --- */
+#BarrierContainer {
+    width: 100%;
+    height: 5.5px;
+    border-bottom: 1.5px solid #000000;
+    visibility: collapse;
+}
+
+.HasBarrier #BarrierContainer {
+    visibility: visible;
+}
+
+#BarrierBar,
+#BarrierTicks {
+    width: 100%;
+    height: 100%;
+}
+
+#BarrierBar .ProgressBarLeft {
+    background-color: #d8ae53;
+}
+
+#BarrierBar .ProgressBarRight {
+    background-color: #000000;
+}
+
+#BarrierTicks {
+    color: #000000a0;
+}
+
+.HasBarrier.PlateOwnHero #PlateBody { height: 27.5px; }
+.HasBarrier.PlateOwnHero #HealthBarFG { height: 24px; }
+.HasBarrier.PlateAllyHero #PlateBody { height: 24px; }
+.HasBarrier.PlateAllyHero #HealthBarFG { height: 23px; }
+.HasBarrier.PlateEnemyHero #PlateBody { height: 23.5px; }
+.HasBarrier.PlateEnemyHero #HealthBarFG { height: 21.5px; }
+
+.HasBarrier.PlateBoss #HealthBarFG {
+    width: 225px;
+    height: 16px;
+}
+
+.HasBarrier.PlateBoss #BarrierContainer {
+    height: 5px;
+    margin-bottom: 2px;
     border: 1px solid #000000;
+    border-left: 2px solid #000000;
+    border-right: 2px solid #000000;
+    border-bottom: 0px solid #000000;
 }
 
-.PlateCourierAlly #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #75e538 ), to( #5eba2c ) );
-}
-
-.PlateCourierEnemy #HPBar .ProgressBarLeft {
-    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+.HasBarrier.PlateBoss #HPBarContainer {
+    width: 221px;
+    horizontal-align: center;
 }

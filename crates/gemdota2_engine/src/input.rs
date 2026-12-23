@@ -198,6 +198,16 @@ pub enum Action {
     Cast(AbilitySlot, Target),
     Use(ItemSlot, Target),
     SwitchWard(ItemSlot),
+    /// Lay an item on the ground, or hand it to a unit.
+    Put(ItemSlot, Target),
+    /// Move an item to another slot. What lies there comes back in its place.
+    MoveItem(ItemSlot, ItemSlot),
+    /// Sell an item, or away from a shop mark it to be sold there, or take the mark off.
+    Sell(ItemSlot),
+    Disassemble(ItemSlot),
+    /// Keep an item from being built into another, or no longer.
+    LockCombining(ItemSlot, bool),
+    DropFromStash(ItemSlot),
 }
 
 impl Action {
@@ -233,6 +243,12 @@ impl Action {
             Self::Cast(slot, target) => Order::Cast { slot, target },
             Self::Use(slot, target) => Order::Use { slot, target },
             Self::SwitchWard(slot) => Order::SwitchWard { slot },
+            Self::Put(slot, target) => Order::Put { slot, target },
+            Self::MoveItem(from, to) => Order::Swap { from, to },
+            Self::Sell(slot) => Order::Sell { slot },
+            Self::Disassemble(slot) => Order::Disassemble { slot },
+            Self::LockCombining(slot, locked) => Order::SetCombineLock { slot, locked },
+            Self::DropFromStash(slot) => Order::EjectFromStash { slot },
         }
     }
 
@@ -253,7 +269,10 @@ impl Action {
     pub fn target(self) -> Option<EntityId> {
         match self {
             Self::Follow(unit) => Some(unit),
-            Self::Attack(target) | Self::Cast(_, target) | Self::Use(_, target) => match target {
+            Self::Attack(target)
+            | Self::Cast(_, target)
+            | Self::Use(_, target)
+            | Self::Put(_, target) => match target {
                 Target::Unit(unit) | Target::VectorUnit { unit, .. } => Some(unit),
                 _ => None,
             },

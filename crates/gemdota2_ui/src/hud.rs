@@ -3,7 +3,7 @@
 mod chat;
 mod minimap;
 pub use chat::{Channel, ChatView, Message};
-pub use minimap::{Marker, Minimap, MinimapFog, MinimapPing};
+pub use minimap::{FogBlock, Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
 pub use controls::{
     BossTimers, Buyback, Courier, CourierAbility, CourierState, Death, GameEnd, HudControls,
@@ -13,6 +13,7 @@ pub use controls::{
 mod feed;
 mod floaters;
 mod hero_demo;
+mod items;
 mod scoreboard;
 pub use hero_demo::{
     DEMO_HERO_PICKER_CAPACITY, DEMO_LANE_CREEP_CAPACITY, DEMO_NEUTRAL_CAMP_CAPACITY,
@@ -38,16 +39,17 @@ mod world_bars;
 pub use crate::SpecialValue;
 use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root};
 use heatel::panorama::StyleInclude;
+pub use items::{CarriedItem, ItemEntry, ItemHandling, ItemMenu, StashView};
 use slots::Slots;
 pub use world_bars::{
-    MAX_WORLD_PLATES, PlateKind, ShownPlate, TowerBarSprites, WorldBars, WorldOverlayView,
+    BarArt, BarSprites, MAX_WORLD_PLATES, PlateKind, ShownPlate, WorldBars, WorldOverlayView,
     WorldPlate,
 };
 
 const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
 pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css";
 const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
-pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
+pub use slots::{AbilitySlot, Automatic, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{
     BuffSlot, HeroStats, PrimaryAttribute, QuickStats, Resource, Stats, TopBar, TopPlayer,
     UltStatus,
@@ -88,11 +90,16 @@ pub struct HudFacts<'a> {
     pub kills: &'a [Kill],
     pub abilities: &'a [AbilitySlot],
     pub inventory: Inventory,
+    /// What the hand does with items.
+    pub handling: ItemHandling,
+    pub stash: StashView,
     pub hero: Option<HeroStats>,
     pub portrait: Option<crate::Image>,
     pub unit_name: Option<crate::UiText>,
     pub quick_stats: Option<QuickStats>,
     pub hero_class: Option<&'a str>,
+    /// Whether what is shown is another unit than a hero.
+    pub is_no_hero: bool,
     pub scepter: bool,
     pub shard: bool,
     /// Whether the inspected unit has an innate ability (`None` defaults to `hero.is_some()`).
@@ -111,6 +118,7 @@ pub struct HudFacts<'a> {
 pub struct Hud {
     pub ui: Ui,
     slots: Slots,
+    items: items::Items,
     feed: feed::Feed,
     notices: notice::Notices,
     shop: shop::Shop,
@@ -163,6 +171,7 @@ impl Hud {
         shop::compose(&mut stock, &mut doc, catalog)?;
         feed::compose(&mut stock, &mut doc)?;
         controls::compose(&mut stock, &mut doc)?;
+        items::compose(&mut stock, &mut doc)?;
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         talents::compose(&mut stock, &mut doc)?;
@@ -179,6 +188,7 @@ impl Hud {
         let feed = feed::Feed::new(&mut ui)?;
         let notices = notice::Notices::new(&ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
+        let items = items::Items::new(&mut ui, slots.held_item_hosts().collect())?;
         let minimap = ui.named("minimap")?;
         let minimap_frame = ui.named("minimap_block")?;
         let coin = ui.named("GoldLabel")?;
@@ -189,6 +199,7 @@ impl Hud {
         Ok(Self {
             ui,
             slots,
+            items,
             feed,
             notices,
             shop,
@@ -218,6 +229,41 @@ impl Hud {
     }
     pub fn minimap_frame(&self) -> PanelId {
         self.minimap_frame
+    }
+    /// Whether a press at a point of the screen is one on the portrait of the selected unit.
+    pub fn is_on_portrait(&self, point: [LayoutUnit; 2]) -> bool {
+        self.is_within("PortraitGroup", point)
+    }
+    /// Whether what a press at a point would meet is in the panel of this name.
+    fn is_within(&self, name: &str, point: [LayoutUnit; 2]) -> bool {
+        let Ok(group) = self.ui.named(name) else {
+            return false;
+        };
+        let mut over = self.ui.hit_test(point);
+        while let Some(id) = over {
+            if id == group {
+                return true;
+            }
+            over = self.ui.panel(id).ok().and_then(|panel| panel.parent);
+        }
+        false
+    }
+    /// The panels of the inventory, the backpack and the stash, as their slots are numbered.
+    pub fn held_item_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.slots.held_item_hosts()
+    }
+    pub fn is_on_item_menu(&self, point: [LayoutUnit; 2]) -> bool {
+        self.items.is_on_menu(&self.ui, point)
+    }
+    pub fn is_on_courier_menu(&self, point: [LayoutUnit; 2]) -> bool {
+        self.buttons.is_on_courier_menu(&self.ui, point)
+    }
+    pub fn is_on_deliver(&self, point: [LayoutUnit; 2]) -> bool {
+        self.buttons.is_on_deliver(&self.ui, point)
+    }
+    /// Whether a point of the screen is on the open shop.
+    pub fn is_on_shop(&self, point: [LayoutUnit; 2]) -> bool {
+        self.is_within("shop", point)
     }
     pub fn minimap(&self) -> PanelId {
         self.minimap
@@ -317,6 +363,8 @@ impl Hud {
         self.slots
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
         self.ui.set_map(self.minimap, facts.map.as_ref())?;
+        self.items
+            .bind(&mut self.ui, &facts.handling, &facts.stash)?;
         self.chat.bind(&mut self.ui, &facts.chat)?;
         self.buttons
             .bind(&mut self.ui, &facts.controls, facts.shop.open)?;

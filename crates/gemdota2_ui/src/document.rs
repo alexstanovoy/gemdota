@@ -292,6 +292,7 @@ impl Ui {
             value: initial_value,
             map: None,
             health_ticks: None,
+            health_pips: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
             name: panel_name,

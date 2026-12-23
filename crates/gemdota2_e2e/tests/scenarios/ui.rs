@@ -432,6 +432,11 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
     // Cooked Dota 7.42a MapFrame minimap_bounds: [-256, -256, 18944, 18944].
     let bounds = [-256_i32, -256, 18944, 18944];
     hud.set_extra_art(BTreeMap::new(), icons, BTreeMap::new(), Some(bounds));
+    // The only pictures here are the faces.
+    hud.set_hero_marks(gemdota2_engine::api::HeroMarks {
+        usual: gemdota2_engine::api::HeroMark::Face,
+        ..Default::default()
+    });
 
     let quadrants: [(&str, [i32; 2], bool, bool); 4] = [
         ("NW", [3200, 15200], true, true),

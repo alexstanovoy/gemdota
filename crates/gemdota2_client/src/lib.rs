@@ -21,6 +21,7 @@ pub mod menu;
 pub mod overlay_pages;
 pub(crate) mod plan;
 mod refusal;
+mod stats;
 pub mod transition;
 pub mod trees;
 pub mod view;
@@ -34,7 +35,7 @@ pub use menu::{
 };
 pub use transition::{PendingTransitionTarget, ScreenReadiness, TransitionState};
 
-use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
+use dotaoss_proto::{Aim, ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_anim::{
     Age, AnimIntent, Animator, BoneMatrices, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
     MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId, Perspective as AnimPerspective,
@@ -59,9 +60,9 @@ use gemdota2_draw::{
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, FrameHeader,
     Gesture, Hover, Input, InputError, InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud,
-    MatchSnapshot, PaintRegion, PanoramaError, Phase, PickError, PointerError, PointerInput,
-    SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WorldError,
-    WorldFrame,
+    MatchSnapshot, PaintRegion, PanoramaError, Phase, PickError, Picker, PointerError,
+    PointerInput, SelectionScreen, Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate,
+    WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -315,11 +316,25 @@ pub fn resolve_hero_name(input: &str) -> Option<dotaoss_proto::HeroId> {
         .map(|def| def.id)
 }
 
+/// Where the unit is that the camera stays over when it follows one: that whose portrait is held,
+/// else the hero that is played or watched.
+fn subject(
+    frame: &WorldFrame<'_>,
+    watched: Option<SlotId>,
+    held: Option<EntityId>,
+) -> Option<Vec2> {
+    let held = held.and_then(|id| frame.unit(id));
+    held.map(|unit| unit.position())
+        .or_else(|| Some(frame.hero(watched?)?.position()))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct MarqueeDrag {
     start: [u32; 2],
     current: [u32; 2],
     active: bool,
+    /// The unit under the press, which a click selects wherever the mouse is let go.
+    pressed: Option<EntityId>,
 }
 
 /// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
@@ -366,6 +381,8 @@ pub struct Client {
     /// What the cursor tells while it is over the world.
     world_cursor: CursorKind,
     hovered_unit: Option<EntityId>,
+    /// The unit the camera stays over while its portrait is held.
+    held_portrait: Option<EntityId>,
     marquee: Option<MarqueeDrag>,
     floaters: combat_floaters::CombatFloaters,
     last_select_key_tap: Option<(EntityId, Instant)>,
@@ -456,6 +473,7 @@ impl Client {
             pointer_in_world: false,
             world_cursor: CursorKind::Default,
             hovered_unit: None,
+            held_portrait: None,
             marquee: None,
             floaters: combat_floaters::CombatFloaters::default(),
             last_select_key_tap: None,
@@ -643,6 +661,7 @@ impl Client {
         self.pointer_in_world = false;
         self.hovered_unit = None;
         self.marquee = None;
+        self.held_portrait = None;
         self.last_select_key_tap = None;
         self.last_at = at;
         self.fog.invalidate();
@@ -1882,12 +1901,14 @@ impl Client {
         }
         if need_world_overlay
             && let Some(desc) = desc
+            && let Some(match_desc) = match_desc
             && let Some(shared) = &panorama_shared
         {
             match hydrate::build_world_bars_with_shared(
                 pack,
                 assets,
                 desc,
+                match_desc,
                 shared,
                 self.viewport,
                 at,
@@ -1908,11 +1929,7 @@ impl Client {
                         .world_overlay
                         .mount(
                             built.bars,
-                            world_overlay::WorldOverlayArt {
-                                hero_icons: built.hero_icons,
-                                tick_sheet: built.tick_sheet,
-                                tower_sprites: built.tower_sprites,
-                            },
+                            built.art,
                             built.texture_links,
                             texture_regions,
                             regions,
@@ -3741,6 +3758,24 @@ impl Client {
         }
     }
 
+    /// Go to the selected unit and stay over it until its portrait is let go.
+    fn hold_portrait(&mut self, at: Instant, held: bool) {
+        let snap = self.session.snapshot(at);
+        let unit = if held {
+            snap.selected_unit
+        } else {
+            self.held_portrait
+        };
+        let place = (snap.frame.as_ref()).and_then(|frame| Some(frame.unit(unit?)?.position()));
+        self.held_portrait = unit.filter(|_| held && place.is_some());
+        let Some(place) = place else {
+            self.camera.set_follow(at, false, None);
+            return;
+        };
+        self.focus_point(at, place);
+        self.camera.set_follow(at, held, Some(place));
+    }
+
     /// Center the camera on an explicit world coordinate and disable initial auto-framing.
     pub fn focus_point(&mut self, at: Instant, pos: Vec2) {
         self.camera.center_on(at, pos);
@@ -3785,6 +3820,9 @@ impl Client {
         self.marquee = None;
         if let Some((hud, _)) = &mut self.hud.hud {
             self.router.pointer_lost(hud, at, source)?;
+        }
+        if self.held_portrait.is_some() {
+            self.hold_portrait(at, false);
         }
         Ok(())
     }
@@ -3941,6 +3979,11 @@ impl Client {
         if let Some(hud) = self.hud.match_hud_mut() {
             hud.set_alt_held(alt_now);
             hud.set_learn_held(learn_now);
+            if down && code == "Escape" && hud.close_menus() {
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+                return Ok(true);
+            }
         }
         // Intercept text typing when interactive Chat or Shop Search is focused.
         if let Some(hud) = self.hud.match_hud_mut() {
@@ -4044,8 +4087,13 @@ impl Client {
             if !down {
                 let bound = self.router.keys().lookup(chord).is_some()
                     || self.router.keys().lookup_playback(chord).is_some();
-                if let KeyRoute::Scoreboard(show) = self.router.key_up(chord) {
-                    self.hud.show_scores(show);
+                match self.router.key_up(chord) {
+                    KeyRoute::Scoreboard(show) => self.hud.show_scores(show),
+                    KeyRoute::Quick(_) => {
+                        self.quick_cast(at)?;
+                        return Ok(true);
+                    }
+                    _ => {}
                 }
                 if self.router.keys().lookup(chord)
                     == Some(gemdota2_engine::api::Hotkey::SelectHero)
@@ -4182,11 +4230,13 @@ impl Client {
                     self.input(at, input)?;
                 }
             }
-            KeyRoute::Quick(_) if auth.seat.is_some() => match self.resolve_quick_cast(at) {
-                Ok(Some(cmd)) => self.input(at, cmd)?,
-                Ok(None) => {}
-                Err(error) => self.miss(at, error),
-            },
+            // The key that is still held ends the drag when it comes up.
+            KeyRoute::Quick(Aim::Vector) if auth.seat.is_some() => {
+                if let Err(error) = self.at_cursor(at, InputRouter::begin_drag) {
+                    self.miss(at, error);
+                }
+            }
+            KeyRoute::Quick(_) if auth.seat.is_some() => self.quick_cast(at)?,
             KeyRoute::Refused(slot, reason) => self.refuse(at, slot, reason),
             KeyRoute::Quick(_)
             | KeyRoute::Ignored
@@ -4195,18 +4245,35 @@ impl Client {
             | KeyRoute::Learn
             | KeyRoute::Aim(_)
             | KeyRoute::MinimapPing(_)
+            | KeyRoute::Portrait { .. }
             | KeyRoute::HudStateChanged => {}
         }
         Ok(consumed)
     }
 
-    /// Cast what was just pressed at the cursor.
-    fn resolve_quick_cast(&mut self, at: Instant) -> Result<Option<Input>, InputError> {
+    /// Cast what is aimed at the cursor.
+    fn quick_cast(&mut self, at: Instant) -> Result<(), ClientError> {
+        match self.at_cursor(at, InputRouter::release) {
+            Ok(Some(cast)) => self.input(at, cast),
+            Ok(None) => Ok(()),
+            Err(error) => {
+                self.miss(at, error);
+                Ok(())
+            }
+        }
+    }
+
+    /// Do something with what is under the cursor. Without a match there is nothing.
+    fn at_cursor<T: Default>(
+        &mut self,
+        at: Instant,
+        act: impl FnOnce(&mut InputRouter, &Picker<'_, '_>) -> Result<T, InputError>,
+    ) -> Result<T, InputError> {
         let snap = self.session.snapshot(at);
         let (Some(seat), Some(frame)) = (snap.authority.seat, snap.frame) else {
-            return Ok(None);
+            return Ok(T::default());
         };
-        let hero_pos = frame.hero(seat).map(|h| h.position());
+        let hero_pos = subject(&frame, Some(seat), self.held_portrait);
         let camera = self
             .camera
             .camera(at, self.viewport, &self.terrain, hero_pos);
@@ -4222,7 +4289,7 @@ impl Client {
         picker.set_active_unit(snap.selected_unit);
         self.cast
             .consider_posed_units(&mut picker, &frame, &self.terrain, &self.unit_combat_meta);
-        self.router.release(&picker)
+        act(&mut self.router, &picker)
     }
 
     /// Whether native hosts should confine the OS cursor inside the active match viewport
@@ -4366,12 +4433,8 @@ impl Client {
             let Some(frame) = &snap.frame else {
                 return Ok(None);
             };
-            let hero_pos = snap
-                .viewpoint
-                .focus
-                .or(snap.authority.seat)
-                .and_then(|s| frame.hero(s))
-                .map(|h| h.position());
+            let watched = snap.viewpoint.focus.or(snap.authority.seat);
+            let hero_pos = subject(frame, watched, self.held_portrait);
             self.camera.update_height(at, &self.terrain, hero_pos);
             let Ok(cam) = self
                 .camera
@@ -4491,6 +4554,7 @@ impl Client {
                                     start: self.cursor,
                                     current: self.cursor,
                                     active: false,
+                                    pressed: self.hovered_unit,
                                 });
                             } else {
                                 self.marquee = None;
@@ -4507,32 +4571,50 @@ impl Client {
                             }
                         }
                         Gesture::Up => {
-                            if let Some(drag) = self.marquee.take().filter(|d| d.active)
+                            if let Some(drag) = self.marquee.take()
                                 && let Some(seat) = snap.authority.seat
                             {
-                                let mut ids = world_overlay::collect_marquee_units(
-                                    frame,
-                                    &cam,
-                                    &self.terrain,
-                                    &self.unit_combat_meta,
-                                    seat,
-                                    drag.start,
-                                    drag.current,
-                                );
-                                if shift {
-                                    for &prev in snap.selected_units {
-                                        if frame.unit(prev).is_some_and(|u| {
-                                            frame.unit_controllable_by(u.observation(), seat)
-                                        }) {
-                                            ids.push(prev);
-                                        }
-                                    }
-                                }
-                                route = if ids.is_empty() {
-                                    KeyRoute::Ignored
+                                let boxed = if drag.active {
+                                    world_overlay::collect_marquee_units(
+                                        frame,
+                                        &cam,
+                                        &self.terrain,
+                                        &self.unit_combat_meta,
+                                        seat,
+                                        drag.start,
+                                        drag.current,
+                                    )
                                 } else {
-                                    KeyRoute::Issue(Input::SelectGroup(frame.presented(), ids))
+                                    world_overlay::Boxed::Nothing
                                 };
+                                let pressed = drag.pressed.filter(|&id| frame.unit(id).is_some());
+                                let look_at = |id| {
+                                    let stamp = frame.presented();
+                                    KeyRoute::Issue(if shift {
+                                        Input::ToggleSelect(stamp, id)
+                                    } else {
+                                        Input::Select(stamp, id)
+                                    })
+                                };
+                                match (boxed, pressed) {
+                                    (world_overlay::Boxed::Own(mut ids), _) => {
+                                        if shift {
+                                            let kept = snap.selected_units.iter().copied();
+                                            ids.extend(kept.filter(|&id| {
+                                                frame.unit(id).is_some_and(|unit| {
+                                                    let unit = unit.observation();
+                                                    frame.unit_controllable_by(unit, seat)
+                                                })
+                                            }));
+                                        }
+                                        let stamp = frame.presented();
+                                        route = KeyRoute::Issue(Input::SelectGroup(stamp, ids));
+                                    }
+                                    (_, Some(id)) | (world_overlay::Boxed::Other(id), None) => {
+                                        route = look_at(id);
+                                    }
+                                    (world_overlay::Boxed::Nothing, None) => {}
+                                }
                             }
                         }
                         Gesture::Context(_) => {
@@ -4614,6 +4696,11 @@ impl Client {
                     self.hud.bind_snapshot(self.session.app(), &next_snap)?;
                     return Ok(hover);
                 }
+                KeyRoute::Portrait { held } => {
+                    self.flush_pending_scrub_seek(at)?;
+                    self.hold_portrait(at, held);
+                    return Ok(hover);
+                }
                 KeyRoute::FocusWorld(pos) => {
                     if !matches!(gesture, Gesture::Move) {
                         self.flush_pending_scrub_seek(at)?;
@@ -4686,10 +4773,8 @@ impl Client {
             self.initial_camera_framed = true;
         }
         let hero_pos = snap.frame.as_ref().and_then(|frame| {
-            snap.viewpoint
-                .focus
-                .or(snap.authority.seat)
-                .and_then(|s| frame.hero(s).map(|h| h.position()))
+            let watched = snap.viewpoint.focus.or(snap.authority.seat);
+            subject(frame, watched, self.held_portrait)
         });
         self.camera.update_height(at, &self.terrain, hero_pos);
         let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
@@ -4959,11 +5044,8 @@ impl Client {
         let (cut, game_micros, hero_pos) = match &snap.frame {
             Some(frame) => {
                 self.effects.retire_before(frame.game_time());
-                let hero = snap
-                    .viewpoint
-                    .focus
-                    .or(snap.authority.seat)
-                    .and_then(|s| frame.hero(s).map(|h| h.position()));
+                let watched = snap.viewpoint.focus.or(snap.authority.seat);
+                let hero = subject(frame, watched, self.held_portrait);
                 (frame.header(), frame.game_time().micros(), hero)
             }
             None => (
@@ -5147,6 +5229,7 @@ impl Client {
             self.hud.set_minimap_frustum(frustum);
             if let Some(hud) = self.hud.match_hud_mut() {
                 hud.set_keys(self.router.keys());
+                hud.set_hero_marks(self.menu.hero_marks());
             }
             let app = self.session.app();
             if self.hud.bind_snapshot(app, &snap)? {
@@ -5781,6 +5864,7 @@ impl Client {
                 portraits.for_each(|actor| self.faces.speak(&mut speech, shown.id, actor));
             }
         }
+        let mut cast_aim = None;
         if target_surface == ActiveSurface::Hud
             && self.pointer_in_world
             && self.marquee.is_none()
@@ -5797,6 +5881,9 @@ impl Client {
             );
             self.hovered_unit = picker.hit().map(|h| h.id());
             self.world_cursor = self.router.cursor(&picker);
+            if self.menu.shows_cast_range() {
+                cast_aim = self.router.cast_aim(&picker);
+            }
         } else if target_surface != ActiveSurface::Hud {
             self.hovered_unit = None;
         }
@@ -5870,6 +5957,7 @@ impl Client {
                 .filter(|_| self.menu.shows_cast_range())
                 .and_then(|frame| self.router.reach(frame))
                 .map(|(unit, range)| effects::CastRange { unit, range }),
+            cast_aim,
             poses: &poses,
             cues,
             markers,

@@ -465,36 +465,40 @@ fn a_single_blow_that_kills_shows_its_damage_and_its_gold_over_the_kill() {
     let creep = player.worn_creep();
     player.ear.seconds(2);
     player.attack(&creep);
-    let mut told = Vec::new();
+    // Creeps strike the hero meanwhile, and those blows have numbers of their own at the hero.
+    let over_the_creep = |player: &mut Player| {
+        let hero = player.hero();
+        let at = player.ear.now();
+        let across = |spot| {
+            let pixel = player.ear.client.pixel_of(at, spot, 0).expect("on screen");
+            pixel[0] as i32
+        };
+        let [kill, killer] = [across(creep.pos), across(hero.pos)];
+        let numbers = player.ear.client.floaters().shown().iter();
+        let over_it = numbers.filter(|number| {
+            let x = number.center_q6[0] / 64;
+            (x - kill).abs() * 4 < (x - killer).abs()
+        });
+        let kinds: Vec<_> = over_it.map(|number| number.kind).collect();
+        ((kill - killer).abs() > 30, kinds)
+    };
+    let mut told = (false, Vec::new());
     for _ in 0..90 {
-        let numbers = player.ear.client.floaters().shown().to_vec();
-        if numbers.iter().any(|number| number.kind == Gold) {
-            told = numbers;
+        told = over_the_creep(&mut player);
+        if told.1.contains(&Gold) {
             break;
         }
         expect(
-            numbers.len(),
+            told.1.len(),
             Expected::self_check("no blow before the one that kills", 0),
         );
         player.ear.frame();
     }
-    let hero = player.hero();
-    let at = player.ear.now();
-    let across = |spot| {
-        let pixel = player.ear.client.pixel_of(at, spot, 0).expect("on screen");
-        pixel[0] as i32
-    };
-    let [kill, killer] = [across(creep.pos), across(hero.pos)];
-    let places = told.iter().map(|number| {
-        let x = number.center_q6[0] / 64;
-        let over_the_kill = (x - kill).abs() * 4 < (x - killer).abs();
-        (number.kind, over_the_kill)
-    });
     expect(
-        ((kill - killer).abs() > 30, places.collect::<Vec<_>>()),
+        told,
         Expected::owner(
             "the blow and the gold it earned, both over the creep and not over the hero",
-            (true, vec![(Physical, true), (Gold, true)]),
+            (true, vec![Physical, Gold]),
         ),
     );
 }

@@ -42,8 +42,8 @@ pub use descriptor::{
     UnitCombatMeta,
 };
 pub use hud::{
-    DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, ShopCatalog,
-    ShopCategory, ShopItem, ShopTab,
+    DefaultKeymap, HeroArt, IconArt, KeyBinding, KeymapTemplate, MinimapArt, MinimapIcon,
+    ShopCatalog, ShopCategory, ShopItem, ShopTab,
 };
 pub use index::{CurrentIndex, format_hex32, parse_hex32};
 pub use loader::{

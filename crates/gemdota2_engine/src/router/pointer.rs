@@ -1,8 +1,8 @@
 //! The retained UI gets first refusal. A primary press never falls through
 //! to another owner when its panel or unit disappears during capture.
 use super::{InputRouter, KeyRoute};
-use crate::api::{AllyClick, InputError, Instant, MatchHud, PickError, Picker};
-use dotaoss_proto::EntityId;
+use crate::api::{Action, AllyClick, Input, InputError, Instant, MatchHud, PickError, Picker};
+use dotaoss_proto::{EntityId, Target};
 use gemdota2_ui::{PanelId, Pointer, PointerEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,15 @@ pub enum PointerError {
     Ui(gemdota2_ui::Error),
     Order(InputError),
     Pick(PickError),
+}
+
+/// The unit under the cursor that `holder` can hand an item to: another of its own side, with a
+/// bag. Over anything else the item is laid down on the ground there.
+fn item_taker(ray: &Picker<'_, '_>, holder: EntityId) -> Option<EntityId> {
+    let taker = ray.frame().unit(ray.hit()?.id())?.observation();
+    let giver = ray.frame().unit(holder)?.observation();
+    let takes = taker.id != holder && taker.team == giver.team && !taker.items.is_empty();
+    takes.then_some(taker.id)
 }
 
 impl InputRouter {
@@ -109,7 +118,16 @@ impl InputRouter {
                     }
                     Some(crate::api::HudPress::FocusWorld(pos)) => KeyRoute::FocusWorld(pos),
                     Some(crate::api::HudPress::MinimapPing(pos)) => KeyRoute::MinimapPing(pos),
-                    _ => KeyRoute::Ignored,
+                    Some(crate::api::HudPress::Portrait { held }) => KeyRoute::Portrait { held },
+                    _ => {
+                        if !matches!(hover, Hover::Panel(_))
+                            && let Err(error) = self.begin_drag(ray)
+                        {
+                            self.captured = None;
+                            return Err(PointerError::Order(error));
+                        }
+                        KeyRoute::Ignored
+                    }
                 }
             }
             Gesture::Move => match button {
@@ -134,13 +152,23 @@ impl InputRouter {
                         }
                         crate::api::HudPress::FocusWorld(pos) => KeyRoute::FocusWorld(pos),
                         crate::api::HudPress::MinimapPing(pos) => KeyRoute::MinimapPing(pos),
+                        crate::api::HudPress::Portrait { held } => KeyRoute::Portrait { held },
+                        crate::api::HudPress::PutItem { holder, slot } => {
+                            self.cancel();
+                            let unit = item_taker(ray, holder).map(Target::Unit);
+                            let target = unit.or_else(|| ray.ground().ok().map(Target::Pos));
+                            target.map_or(KeyRoute::Ignored, |target| {
+                                let put = Action::Put(slot, target);
+                                KeyRoute::Issue(shift(Input::Play(ray.frame().presented(), put)))
+                            })
+                        }
                         crate::api::HudPress::LeaveMatch => KeyRoute::LeaveMatch,
                         crate::api::HudPress::OpenSettings => KeyRoute::OpenSettings,
                         crate::api::HudPress::ToggleScoreboard => KeyRoute::ToggleScoreboard,
                         crate::api::HudPress::HudStateChanged => KeyRoute::HudStateChanged,
                     })
                 }
-                Some((_, origin)) if !matches!(hover, Hover::Panel(_)) => {
+                Some((_, origin)) if self.drag().is_some() || !matches!(hover, Hover::Panel(_)) => {
                     match self.release(ray).map_err(PointerError::Order)? {
                         Some(command) => KeyRoute::Issue(shift(command)),
                         None if origin == hover => ray.hit().map_or(KeyRoute::Ignored, |hit| {
@@ -155,6 +183,10 @@ impl InputRouter {
                 }
                 _ => KeyRoute::Ignored,
             },
+            Gesture::Context(_) if self.drag().is_some() => {
+                self.cancel();
+                KeyRoute::Cancelled
+            }
             Gesture::Context(allies) if self.captured.is_none() => {
                 if matches!(hover, Hover::Panel(_)) {
                     match hud.context_click(point, input.shift) {
@@ -162,6 +194,7 @@ impl InputRouter {
                             self.cancel();
                             KeyRoute::Issue(cmd)
                         }
+                        Some(crate::api::HudPress::HudStateChanged) => KeyRoute::HudStateChanged,
                         _ => KeyRoute::Ignored,
                     }
                 } else if self.pending.is_some() || self.learn {

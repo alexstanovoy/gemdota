@@ -5,7 +5,7 @@
 //! Mounted on its OWN dedicated Panorama underlay surface (`WorldOverlayStage`) composited
 //! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame.
 use crate::{ClientError, hud};
-use dotaoss_proto::{EntityId, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView};
+use dotaoss_proto::{BarrierKind, EntityId, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView};
 use gemdota2_assets::{
     Link, Texture, UnitCombatMeta,
     dota_7029_constants::{HEALTH_MAJOR_VERTICAL_MARKER, HEALTH_PER_VERTICAL_MARKER},
@@ -13,20 +13,22 @@ use gemdota2_assets::{
 use gemdota2_draw::{OverlayFrame, ResidencyKey};
 use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, WorldFrame};
 use gemdota2_ui::{
-    HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime, Viewport,
-    hud::{
-        Floater, MAX_WORLD_PLATES, PlateKind, TowerBarSprites, WorldBars, WorldOverlayView,
-        WorldPlate,
-    },
+    HealthPips, HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime,
+    Viewport,
+    hud::{BarArt, Floater, MAX_WORLD_PLATES, PlateKind, WorldBars, WorldOverlayView, WorldPlate},
 };
 use std::collections::BTreeMap;
 
-/// Resident stock art bound into `WorldOverlayStage` (hero mini-icons, HP ticks, tower sheet).
+/// Resident stock art bound into `WorldOverlayStage`.
 #[derive(Default)]
 pub struct WorldOverlayArt {
     pub hero_icons: BTreeMap<HeroId, UiImage>,
+    /// The faces of units shown as heroes, by the name of the unit.
+    pub unit_icons: BTreeMap<String, UiImage>,
     pub tick_sheet: Option<HealthTickSheet>,
-    pub tower_sprites: Option<TowerBarSprites>,
+    pub bars: BarArt,
+    /// A hit that is left, and one that was taken.
+    pub pips: Option<(UiImage, UiImage)>,
 }
 
 /// Dedicated Panorama underlay stage for world-space overhead healthbars & RTS marquee.
@@ -73,8 +75,8 @@ impl WorldOverlayStage {
     }
 
     #[must_use]
-    pub fn tower_sprites(&self) -> Option<&TowerBarSprites> {
-        self.art.tower_sprites.as_ref()
+    pub fn bar_art(&self) -> &BarArt {
+        &self.art.bars
     }
 
     #[must_use]
@@ -156,12 +158,7 @@ impl WorldOverlayStage {
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
         bars.present(ui_time)?;
 
-        let plates = build_world_plates(
-            ctx,
-            bars.ui().locale(),
-            &self.art.hero_icons,
-            self.art.tick_sheet,
-        );
+        let plates = build_world_plates(ctx, bars.ui().locale(), &self.art);
         let marquee_q6 = ctx.marquee.and_then(|[p0, p1]| {
             let x0 = (p0[0].min(p1[0]) as i32).saturating_mul(64);
             let y0 = (p0[1].min(p1[1]) as i32).saturating_mul(64);
@@ -172,7 +169,7 @@ impl WorldOverlayStage {
         let view = WorldOverlayView {
             plates: &plates,
             marquee_q6,
-            tower_sprites: self.art.tower_sprites.as_ref(),
+            art: Some(&self.art.bars),
         };
         bars.bind(&view)?;
         let _ = surface.refresh_with_offscreen(bars.ui(), hud::OffscreenAvailability::default())?;
@@ -221,8 +218,18 @@ pub fn unit_ring_radius(unit: &UnitView, combat_meta: &BTreeMap<String, UnitComb
     hull.max(1.0)
 }
 
-/// Collect all visible alive controllable units whose interpolated screen projection lies
-/// inside the marquee box.
+/// What a selection box takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Boxed {
+    /// Units the player commands.
+    Own(Vec<EntityId>),
+    /// The one unit of others to look at, as there is none of the player's own.
+    Other(EntityId),
+    Nothing,
+}
+
+/// What the box from `start` to `end` takes: all units of the player in it or, without any, the one
+/// nearest to where the box began, a hero before anything else.
 #[must_use]
 pub fn collect_marquee_units(
     frame: &WorldFrame<'_>,
@@ -232,17 +239,16 @@ pub fn collect_marquee_units(
     seat: SlotId,
     start: [u32; 2],
     end: [u32; 2],
-) -> Vec<EntityId> {
+) -> Boxed {
+    let from = start.map(|at| i64::from(at) * 64);
     let min_x = i64::from(start[0].min(end[0])) * 64;
     let max_x = i64::from(start[0].max(end[0])) * 64;
     let min_y = i64::from(start[1].min(end[1])) * 64;
     let max_y = i64::from(start[1].max(end[1])) * 64;
-    let mut selected = Vec::new();
+    let mut own = Vec::new();
+    let mut other = None;
     for unit in frame.units() {
         let obs = unit.observation();
-        if !frame.unit_controllable_by(obs, seat) {
-            continue;
-        }
         let xy = unit.position();
         let z = unit.ground(terrain);
         let torso_z = obs
@@ -251,7 +257,7 @@ pub fn collect_marquee_units(
             .and_then(|k| combat_meta.get(k))
             .and_then(|m| m.hitloc_z.or_else(|| m.bounds_height.map(|h| h / 2)))
             .map_or(0_i32, |h| i32::from(h) << 16);
-        let mut inside = false;
+        let mut inside = None;
         for z_off in [0_i32, torso_z] {
             let pt = [
                 i64::from(xy.x.raw),
@@ -262,16 +268,26 @@ pub fn collect_marquee_units(
                 let x = i64::from(sx);
                 let y = i64::from(sy);
                 if x >= min_x && x <= max_x && y >= min_y && y <= max_y {
-                    inside = true;
+                    inside = Some([x - from[0], y - from[1]]);
                     break;
                 }
             }
         }
-        if inside {
-            selected.push(obs.id);
+        let Some([across, down]) = inside else {
+            continue;
+        };
+        if frame.unit_controllable_by(obs, seat) {
+            own.push(obs.id);
+        } else {
+            let rank = (obs.hero.is_none(), across * across + down * down, obs.id);
+            other = Some(other.map_or(rank, |best: (bool, i64, EntityId)| best.min(rank)));
         }
     }
-    selected
+    match (own.is_empty(), other) {
+        (false, _) => Boxed::Own(own),
+        (true, Some((.., id))) => Boxed::Other(id),
+        (true, None) => Boxed::Nothing,
+    }
 }
 
 fn ratio_from_fraction(cur: i32, max: i32) -> Ratio {
@@ -293,49 +309,176 @@ fn is_friendly_team(unit: &UnitView, viewer_team: Option<Team>) -> bool {
     }
 }
 
-/// `own_hero` is the player's assigned hero. Other heroes under the player's control, such as
-/// illusions and Hero Demo spawns, keep the bar of their team, as in Dota 7029.
-fn classify_plate_kind(
-    unit: &UnitView,
-    own_hero: Option<EntityId>,
-    viewer_team: Option<Team>,
-) -> PlateKind {
-    let friendly = is_friendly_team(unit, viewer_team);
-    match unit.kind {
-        UnitKind::Hero => {
-            if own_hero == Some(unit.id) {
-                PlateKind::OwnHero
-            } else if friendly {
-                PlateKind::AllyHero
-            } else {
-                PlateKind::EnemyHero
-            }
-        }
-        UnitKind::Roshan => PlateKind::Roshan,
-        UnitKind::Courier => {
-            if friendly {
-                PlateKind::CourierAlly
-            } else {
-                PlateKind::CourierEnemy
-            }
-        }
-        kind if dotaoss_core::kind_def(kind).structure => {
-            if friendly {
-                PlateKind::TowerAlly
-            } else {
-                PlateKind::TowerEnemy
-            }
-        }
-        _ => {
-            if unit.team == Team::Neutral {
-                PlateKind::CreepNeutral
-            } else if friendly {
-                PlateKind::CreepAlly
-            } else {
-                PlateKind::CreepEnemy
-            }
-        }
+/// The kinds of bars the game has over units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlateClass {
+    Hero,
+    /// A unit the game treats as a hero, with a face of its own (the Spirit Bear).
+    HeroWithFace,
+    /// Such a unit without one (a familiar, a brewling, a golem).
+    HeroUnit,
+    Creep,
+    /// Health counted in hits: a courier, a ward, a tombstone.
+    Pips,
+    Tower,
+    Barracks,
+    Ancient,
+    /// Roshan and a Tormentor.
+    Boss,
+}
+
+/// What a class of bars is drawn as and shows besides health.
+struct PlateStyle {
+    class: PlateClass,
+    ally: PlateKind,
+    enemy: PlateKind,
+    name: bool,
+    level: bool,
+    mana: bool,
+    /// Marks each `HEALTH_PER_VERTICAL_MARKER` of health.
+    marks: bool,
+    barrier: bool,
+}
+
+const BARE: PlateStyle = PlateStyle {
+    class: PlateClass::Creep,
+    ally: PlateKind::CreepAlly,
+    enemy: PlateKind::CreepEnemy,
+    name: false,
+    level: false,
+    mana: false,
+    marks: false,
+    barrier: false,
+};
+
+/// The bars of the game, one row for each class. Sizes and colours are in `world_bars.css`.
+const PLATE_STYLES: [PlateStyle; 9] = [
+    PlateStyle {
+        class: PlateClass::Hero,
+        ally: PlateKind::AllyHero,
+        enemy: PlateKind::EnemyHero,
+        name: true,
+        level: true,
+        mana: true,
+        marks: true,
+        barrier: true,
+    },
+    PlateStyle {
+        class: PlateClass::HeroWithFace,
+        ally: PlateKind::AllyHero,
+        enemy: PlateKind::EnemyHero,
+        name: false,
+        level: true,
+        mana: true,
+        marks: true,
+        barrier: true,
+    },
+    PlateStyle {
+        class: PlateClass::HeroUnit,
+        ally: PlateKind::HeroUnitAlly,
+        enemy: PlateKind::HeroUnitEnemy,
+        name: true,
+        mana: true,
+        marks: true,
+        ..BARE
+    },
+    BARE,
+    PlateStyle {
+        class: PlateClass::Pips,
+        ally: PlateKind::PipsAlly,
+        enemy: PlateKind::PipsEnemy,
+        ..BARE
+    },
+    PlateStyle {
+        class: PlateClass::Tower,
+        ally: PlateKind::TowerAlly,
+        enemy: PlateKind::TowerEnemy,
+        ..BARE
+    },
+    PlateStyle {
+        class: PlateClass::Barracks,
+        ally: PlateKind::BarracksAlly,
+        enemy: PlateKind::BarracksEnemy,
+        ..BARE
+    },
+    PlateStyle {
+        class: PlateClass::Ancient,
+        ally: PlateKind::AncientAlly,
+        enemy: PlateKind::AncientEnemy,
+        ..BARE
+    },
+    PlateStyle {
+        class: PlateClass::Boss,
+        ally: PlateKind::Boss,
+        enemy: PlateKind::Boss,
+        barrier: true,
+        ..BARE
+    },
+];
+
+/// Which bar a unit has, by what the simulator and the scripts of the game say of it.
+fn plate_class(unit: &UnitView, script: Option<&UnitCombatMeta>, has_face: bool) -> PlateClass {
+    if unit.hit_health.is_some() {
+        return PlateClass::Pips;
     }
+    match unit.kind {
+        UnitKind::Hero => PlateClass::Hero,
+        UnitKind::Tower => PlateClass::Tower,
+        UnitKind::Barracks => PlateClass::Barracks,
+        UnitKind::Ancient => PlateClass::Ancient,
+        UnitKind::Roshan | UnitKind::Tormentor => PlateClass::Boss,
+        _ if script.is_some_and(|script| script.considered_hero) => {
+            if has_face {
+                PlateClass::HeroWithFace
+            } else {
+                PlateClass::HeroUnit
+            }
+        }
+        _ => PlateClass::Creep,
+    }
+}
+
+/// A building nobody can hurt has no bar.
+fn is_protected(unit: &UnitView) -> bool {
+    dotaoss_core::kind_def(unit.kind).structure
+        && unit.statuses.bits & StatusFlags::INVULNERABLE != 0
+}
+
+fn marks(max_hp: u32, pip_sheet: Option<HealthTickSheet>) -> HealthTicks {
+    HealthTicks {
+        max_hp,
+        minor_step: HEALTH_PER_VERTICAL_MARKER,
+        major_step: HEALTH_MAJOR_VERTICAL_MARKER,
+        pip_sheet,
+    }
+}
+
+/// How much is left of what a unit wears against damage of every kind.
+fn barrier(unit: &UnitView, sheet: Option<HealthTickSheet>) -> Option<(Ratio, HealthTicks)> {
+    let whole = (unit.barriers.iter()).filter(|barrier| barrier.kind == BarrierKind::All);
+    let (left, most) = whole.fold((0_u32, 0_u32), |(left, most), barrier| {
+        (
+            left.saturating_add(barrier.remaining),
+            most.saturating_add(barrier.maximum),
+        )
+    });
+    let share = ratio_from_fraction(i32::try_from(left).ok()?, i32::try_from(most).ok()?);
+    (left > 0).then(|| (share, marks(most, sheet)))
+}
+
+/// Health counted in hits, of which each holds a few points.
+fn pips(unit: &UnitView, art: &WorldOverlayArt) -> Option<HealthPips> {
+    let left = unit.hit_health?;
+    let (full, empty) = art.pips.clone()?;
+    let count = (unit.max_hp.max(1) as u32).div_ceil(dotaoss_core::QUARTERS_A_PIP as u32);
+    let whole = i64::from(count) * i64::from(dotaoss_core::QUARTERS_A_PIP);
+    let share = i64::from(left.raw.max(0)) / whole;
+    Some(HealthPips {
+        full,
+        empty,
+        count: u16::try_from(count).unwrap_or(u16::MAX),
+        left: Ratio::ONE.min(Ratio::from_raw(share.min(1 << 16) as i32)),
+    })
 }
 
 /// Priority-ordered `(StatusFlags bit, Dota 7029 resource/localization/dota_english.txt token)` table.
@@ -409,27 +552,19 @@ fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
 pub fn build_world_plates(
     ctx: &WorldOverlayContext<'_>,
     locale: &Locale,
-    hero_icons: &BTreeMap<HeroId, UiImage>,
-    tick_sheet: Option<HealthTickSheet>,
+    art: &WorldOverlayArt,
 ) -> Vec<WorldPlate> {
     let WorldOverlayContext {
         frame,
         camera,
         terrain,
         viewport,
-        viewer_team,
         seat,
-        hovered_unit,
         combat_meta,
         ..
     } = *ctx;
     let margin = (viewport[1].max(1) as i32 / 6).saturating_mul(64);
-    let max_x = (viewport[0] as i32)
-        .saturating_mul(64)
-        .saturating_add(margin);
-    let max_y = (viewport[1] as i32)
-        .saturating_mul(64)
-        .saturating_add(margin);
+    let [max_x, max_y] = viewport.map(|side| (side as i32).saturating_mul(64) + margin);
 
     let mut projected: Vec<(i64, [i32; 2], &UnitView)> = Vec::new();
     for unit in frame.units() {
@@ -437,6 +572,7 @@ pub fn build_world_plates(
         if obs.hp <= 0
             || obs.max_hp <= 0
             || matches!(obs.kind, UnitKind::Fountain)
+            || is_protected(obs)
             || (obs.statuses.bits & (StatusFlags::HIDDEN_BODY | StatusFlags::OUT_OF_GAME)) != 0
         {
             continue;
@@ -465,49 +601,68 @@ pub fn build_world_plates(
     }
 
     let own_hero = seat.and_then(|slot| frame.own_hero_entity(slot));
-    projected
-        .into_iter()
-        .map(|(_, anchor_q6, obs)| {
-            let kind = classify_plate_kind(obs, own_hero, viewer_team);
-            let is_hero = kind.is_hero();
-            let show_ticks = is_hero || kind == PlateKind::Roshan;
-            let ticks = (show_ticks && obs.max_hp as u32 > HEALTH_PER_VERTICAL_MARKER).then_some(
-                HealthTicks {
-                    max_hp: obs.max_hp as u32,
-                    minor_step: HEALTH_PER_VERTICAL_MARKER,
-                    major_step: HEALTH_MAJOR_VERTICAL_MARKER,
-                    pip_sheet: tick_sheet,
-                },
-            );
-            let mana_ratio =
-                (is_hero && obs.max_mana > 0).then(|| ratio_from_fraction(obs.mana, obs.max_mana));
-            let status = status_for_unit(obs, locale);
-            let show_name = matches!(kind, PlateKind::AllyHero | PlateKind::EnemyHero);
-            let name = show_name
-                .then(|| {
-                    obs.hero
-                        .and_then(dotaoss_core::hero_def)
-                        .and_then(|d| locale.token(d.key).ok())
-                        .map(UiText::Token)
-                })
-                .flatten();
-            let hero_icon = is_hero
-                .then(|| obs.hero.and_then(|id| hero_icons.get(&id).cloned()))
-                .flatten();
-            let level = is_hero.then(|| u16::from(obs.level.max(1)));
-            WorldPlate {
-                anchor_q6,
-                kind,
-                highlighted: hovered_unit == Some(obs.id),
-                hero_icon,
-                level,
-                show_name,
-                name,
-                hp_ratio: ratio_from_fraction(obs.hp, obs.max_hp),
-                mana_ratio,
-                status,
-                ticks,
-            }
-        })
+    let plates = projected.into_iter();
+    plates
+        .map(|(_, anchor_q6, unit)| world_plate(ctx, locale, art, unit, anchor_q6, own_hero))
         .collect()
+}
+
+/// `own_hero` is the player's assigned hero. Other heroes under the player's control, such as
+/// illusions and Hero Demo spawns, keep the bar of their team, as in Dota 7029.
+fn world_plate(
+    ctx: &WorldOverlayContext<'_>,
+    locale: &Locale,
+    art: &WorldOverlayArt,
+    unit: &UnitView,
+    anchor_q6: [i32; 2],
+    own_hero: Option<EntityId>,
+) -> WorldPlate {
+    let key = unit.template.and_then(|template| template.key());
+    let script = key.and_then(|key| ctx.combat_meta.get(key));
+    let hero_icon = match unit.hero {
+        Some(hero) => art.hero_icons.get(&hero),
+        None => key.and_then(|key| art.unit_icons.get(key)),
+    };
+    let class = plate_class(unit, script, hero_icon.is_some());
+    let style = (PLATE_STYLES.iter()).find(|style| style.class == class);
+    let style = style.unwrap_or(&BARE);
+    let kind = if own_hero == Some(unit.id) {
+        PlateKind::OwnHero
+    } else if is_friendly_team(unit, ctx.viewer_team) {
+        style.ally
+    } else if class == PlateClass::Creep && unit.team == Team::Neutral {
+        PlateKind::CreepNeutral
+    } else {
+        style.enemy
+    };
+    let show_name = style.name && kind != PlateKind::OwnHero;
+    let name = (unit.hero.and_then(dotaoss_core::hero_def))
+        .map(|hero| hero.key)
+        .or(key)
+        .filter(|_| show_name)
+        .and_then(|key| locale.token(key).ok())
+        .map(UiText::Token);
+    let scripted = || script.and_then(|script| u8::try_from(script.level?).ok());
+    let level = match unit.level {
+        0 => scripted().unwrap_or(1),
+        level => level,
+    };
+    let max_hp = unit.max_hp.max(0) as u32;
+    WorldPlate {
+        anchor_q6,
+        kind,
+        highlighted: ctx.hovered_unit == Some(unit.id),
+        hero_icon: hero_icon.filter(|_| style.level).cloned(),
+        level: style.level.then_some(u16::from(level)),
+        show_name,
+        name,
+        hp_ratio: ratio_from_fraction(unit.hp, unit.max_hp),
+        mana_ratio: (style.mana && unit.max_mana > 0)
+            .then(|| ratio_from_fraction(unit.mana, unit.max_mana)),
+        status: status_for_unit(unit, locale),
+        ticks: (style.marks && max_hp > HEALTH_PER_VERTICAL_MARKER)
+            .then(|| marks(max_hp, art.tick_sheet)),
+        pips: pips(unit, art),
+        barrier: barrier(unit, art.tick_sheet).filter(|_| style.barrier),
+    }
 }

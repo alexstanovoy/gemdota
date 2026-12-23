@@ -12,8 +12,9 @@ use gemdota2_assets::{CursorKind, Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
-    CameraRig, CastPreferences, ChatLine, Chord, Duration, Gesture, Input, Instant, Keys,
-    LobbyView, PaintRegion, Perspective, Phase, SelectionAction, SelectionScreen, action_hotkey,
+    CameraRig, CastPreferences, ChatLine, Chord, Duration, Gesture, HeroMark, HeroMarks, Input,
+    Instant, Keys, LobbyView, PaintRegion, Perspective, Phase, SelectionAction, SelectionScreen,
+    action_hotkey,
 };
 use gemdota2_feed::LobbySettings;
 use gemdota2_ui::{
@@ -334,8 +335,8 @@ impl SettingsStore {
         self.set_choice("dota_player_units_auto_attack_mode", "1");
         self.set_choice("dota_force_right_click_attack", "0");
         self.set_choice("dota_summoned_units_auto_attack_mode_2", "-1");
-        self.set_choice("dota_minimap_primary_option", "0");
-        self.set_choice("dota_minimap_secondary_option", "3");
+        self.set_choice("dota_minimap_primary_option", "1");
+        self.set_choice("dota_minimap_secondary_option", "0");
         self.set_choice("dota_minimap_background_option", "2");
         self.set_choice("dota_overlaymap_togglemode", "0");
         self.set_choice("dota_overlaymap_inputmode", "0");
@@ -603,6 +604,23 @@ impl MenuStage {
             double_tap_items: on("dota_item_double_tap_self_cast"),
             alt_double_tap: on("dota_smart_doubletap"),
             double_tap: Duration::from_nanos(millis as u64 * 1_000_000),
+        }
+    }
+
+    /// What stands for heroes on the minimap.
+    pub(crate) fn hero_marks(&self) -> HeroMarks {
+        let store = &self.settings_store;
+        let mark = |option: &str| match store.choices.get(option).map(String::as_str) {
+            Some("0") => HeroMark::FaceWithArrow,
+            Some("2") => HeroMark::ArrowOfTeam,
+            Some("3") => HeroMark::Face,
+            _ => HeroMark::ArrowOfPlayer,
+        };
+        let size = store.sliders.get("dota_minimap_hero_size");
+        HeroMarks {
+            usual: mark("dota_minimap_primary_option"),
+            alternate: mark("dota_minimap_secondary_option"),
+            size: size.map_or(0, |size| size.millis() / 1_000),
         }
     }
 

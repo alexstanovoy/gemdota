@@ -165,6 +165,17 @@ pub struct HealthTicks {
     pub pip_sheet: Option<HealthTickSheet>,
 }
 
+/// Health that is counted in hits, as a row of equal parts: each the stock picture of one, bright
+/// while it is left. Parts lie as far apart as the border of their panel is wide.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthPips {
+    pub full: Image,
+    pub empty: Image,
+    pub count: u16,
+    /// How much of the whole row is left.
+    pub left: Ratio,
+}
+
 /// Stable document order. Repeated anonymous panels are identified by
 /// parent and ordinal, independently of their eventual paint order.
 #[derive(Debug, PartialEq, Eq)]
@@ -180,6 +191,7 @@ pub struct Panel {
     pub value: Option<Ratio>,
     pub map: Option<Arc<hud::Minimap>>,
     pub health_ticks: Option<HealthTicks>,
+    pub health_pips: Option<HealthPips>,
     pub style: Style,
     pub text: Option<String>,
     pub runs: Vec<TextRun>,
@@ -556,6 +568,15 @@ impl Ui {
         let i = self.check(id)?;
         if self.rows[i].health_ticks != ticks {
             self.rows[i].health_ticks = ticks;
+            self.pending.push(id);
+        }
+        Ok(())
+    }
+
+    pub fn set_health_pips(&mut self, id: PanelId, pips: Option<HealthPips>) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.rows[i].health_pips != pips {
+            self.rows[i].health_pips = pips;
             self.pending.push(id);
         }
         Ok(())

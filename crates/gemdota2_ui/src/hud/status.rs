@@ -294,8 +294,9 @@ impl Status {
         let has_body = hero.is_some_and(|h| h.health.is_some());
         ui.toggle(self.health, "ValidUnit", has_body)?;
         ui.toggle(self.stats, "ShowDamageArmorMovement", has_body)?;
-        ui.toggle(self.attrs, "ShowStrAgiInt", has_body)?;
-        ui.set_visible(self.attrs, has_body)?;
+        let has_attributes = has_body && hero.is_some_and(|h| h.stats.primary.is_some());
+        ui.toggle(self.attrs, "ShowStrAgiInt", has_attributes)?;
+        ui.set_visible(self.attrs, has_attributes)?;
         ui.set_visible(self.xp, hero.is_some())?;
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
         ui.toggle(self.xp, "ShowXPBar", show_xp)?;
@@ -497,6 +498,11 @@ impl Status {
                 self.last_quick_stats = Some(key);
             }
         }
+        ui.toggle(
+            self.center_block,
+            "NonHero",
+            facts.hero.is_some() && facts.is_no_hero,
+        )?;
         if self.last_hero_class.as_deref() != hero_class {
             if let Some(old) = self.last_hero_class.take()
                 && let Ok(cls) = ui.class(&old)

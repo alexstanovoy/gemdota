@@ -1,6 +1,7 @@
 use super::HUD_CSS_INCLUDE;
 use crate::{
-    ActionId, Document, Error, Image, PanelId, Ratio, Stock, Ui, UiText,
+    ActionId, Document, Error, Image, LayoutUnit, PanelId, PanelPlacement, Ratio, Stock, Ui,
+    UiText,
     stock::{element, root, widget},
 };
 use heatel::panorama::StyleInclude;
@@ -16,6 +17,8 @@ pub struct TeamAbility {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CourierAbility {
     pub action: Option<ActionId>,
+    /// Whether the courier is of a level that has it. It is dim before.
+    pub learned: bool,
     pub cooldown_seconds: u16,
 }
 
@@ -33,6 +36,10 @@ pub enum CourierState {
 pub struct Courier {
     pub select: Option<ActionId>,
     pub deliver: Option<ActionId>,
+    /// Whether the menu of the other places it can go to is open, and what its entries do.
+    pub menu: bool,
+    pub home: Option<ActionId>,
+    pub secret_shop: Option<ActionId>,
     pub burst: Option<CourierAbility>,
     pub shield: Option<CourierAbility>,
     pub select_hotkey: Option<String>,
@@ -154,6 +161,14 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         path: HUD_CSS_INCLUDE.into(),
     });
     doc.register(courier)?;
+    let mut menu = stock.layout("DOTACourierContextMenu")?;
+    menu.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    doc.register(menu)?;
+    root(&mut doc.layout)?
+        .children
+        .push(widget("DOTACourierContextMenu", "CourierMenu".into()));
     Ok(())
 }
 
@@ -168,6 +183,7 @@ pub(super) struct Controls {
     courier: PanelId,
     courier_select: PanelId,
     courier_hero_image: Option<PanelId>,
+    courier_menu: PanelId,
     glyph: PanelId,
     scan: PanelId,
     roshan_container: Option<PanelId>,
@@ -209,8 +225,13 @@ impl Controls {
         if let Some(log_btn) = menu_bar.and_then(|m| ui.resolve(m, "ToggleCombatLogButton").ok()) {
             ui.set_visible(log_btn, false)?;
         }
+        let courier_menu = ui.named("CourierMenu")?;
+        ui.set_visible(courier_menu, false)?;
+        // Whether couriers go by themselves is not for one player to say here.
+        ui.set_visible(ui.resolve(courier_menu, "ToggleAutoDeliver")?, false)?;
         Ok(Self {
             last: None,
+            courier_menu,
             center: ui.named("center_block")?,
             courier,
             courier_select,
@@ -442,13 +463,15 @@ impl Controls {
             state.respawn_seconds.map(|n| UiText::Clock(i32::from(n))),
         )?;
         command(ui, self.courier_select, state.select)?;
-        command(ui, ui.resolve(id, "DeliverItemsButton")?, state.deliver)?;
+        let deliver = ui.resolve(id, "DeliverItemsButton")?;
+        command(ui, deliver, state.deliver)?;
+        self.courier_menu(ui, deliver, state)?;
         for (name, key, value) in [
             ("Burst", "burst_cooldown", state.burst),
             ("Shield", "shield_cooldown", state.shield),
         ] {
             ui.toggle(id, &format!("Has{name}Ability"), value.is_some())?;
-            let ready = value.is_some_and(|a| a.cooldown_seconds == 0);
+            let ready = value.is_some_and(|a| a.learned && a.cooldown_seconds == 0);
             ui.toggle(id, &format!("{name}Ready"), ready)?;
             ui.toggle(
                 id,
@@ -469,6 +492,48 @@ impl Controls {
             )?;
         }
         Ok(())
+    }
+
+    /// The menu stands over the button that asks for it, wholly on the screen.
+    fn courier_menu(&self, ui: &mut Ui, button: PanelId, state: &Courier) -> Result<(), Error> {
+        let menu = self.courier_menu;
+        ui.set_visible(menu, state.menu)?;
+        for (entry, action) in [("Home", state.home), ("SecretShop", state.secret_shop)] {
+            let entry = ui.resolve(menu, entry)?;
+            ui.set_visible(entry, action.is_some())?;
+            ui.bind_action(entry, action)?;
+        }
+        if !state.menu {
+            return Ok(());
+        }
+        ui.flush();
+        let button = ui.panel(button)?.geometry.bounds();
+        let size = ui.panel(menu)?.geometry.rect.size;
+        let screen = ui.panel(ui.root())?.geometry.rect;
+        let middle = button.origin[0] + button.size[0].scaled(1, 2);
+        let left = middle - size[0].scaled(1, 2);
+        ui.set_panel_placement(
+            menu,
+            PanelPlacement {
+                margin_left: Some(left.min(screen.end(0) - size[0]).max(LayoutUnit::ZERO)),
+                margin_top: Some(button.origin[1] - size[1]),
+                ..PanelPlacement::default()
+            },
+        )
+    }
+
+    /// Whether a point of the screen is on the open menu of the courier.
+    pub fn is_on_courier_menu(&self, ui: &Ui, point: [LayoutUnit; 2]) -> bool {
+        ui.panel(self.courier_menu)
+            .is_ok_and(|menu| menu.geometry.visible && menu.geometry.bounds().contains(point))
+    }
+
+    /// Whether a point of the screen is on the button that sends the courier with the items.
+    pub fn is_on_deliver(&self, ui: &Ui, point: [LayoutUnit; 2]) -> bool {
+        let button = ui.resolve(self.courier, "DeliverItemsButton");
+        let button = button.and_then(|button| ui.panel(button));
+        button
+            .is_ok_and(|button| button.geometry.visible && button.geometry.bounds().contains(point))
     }
 
     fn death(&self, ui: &mut Ui, fact: Option<Death>) -> Result<(), Error> {

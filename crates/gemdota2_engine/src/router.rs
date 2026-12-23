@@ -1,5 +1,6 @@
 //! Key and HUD gestures share one pending aim. Commands retain the displayed
 //! observation. Final admission still runs when the app consumes the input.
+mod aim;
 mod cursor;
 mod pointer;
 use crate::api::{
@@ -8,6 +9,8 @@ use crate::api::{
     WorldFrame,
 };
 use crate::input::{Binding, item_at};
+pub use aim::{AimShape, CastAim};
+use dotaoss_core::{ability_aimed_right, admission::TargetingContext};
 use dotaoss_proto::{
     AbilitySlot, Aim, AlternateAction, Audience, EntityId, RejectReason, SlotId, Target, Vec2,
 };
@@ -28,6 +31,10 @@ pub enum KeyRoute {
     CenterHero,
     FocusWorld(Vec2),
     MinimapPing(Vec2),
+    /// The portrait of the selected unit is held, or was let go.
+    Portrait {
+        held: bool,
+    },
     LeaveMatch,
     OpenSettings,
     ToggleScoreboard,
@@ -86,12 +93,31 @@ enum Intent {
     Spell(Binding),
 }
 
+/// Where a cast that is aimed by a drag begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragStart {
+    Spot(Vec2),
+    Unit(EntityId),
+}
+
 struct Pending {
     first: Presented,
     seat: SlotId,
     actor: Option<EntityId>,
     intent: Intent,
     shift: bool,
+    /// Set once the drag that aims a vector has begun.
+    start: Option<DragStart>,
+}
+
+impl Pending {
+    /// The button of a cast that a drag aims: first where it begins, then which way it goes.
+    fn dragged(&self) -> Option<Binding> {
+        match self.intent {
+            Intent::Spell(binding) if binding.aim == Some(Aim::Vector) => Some(binding),
+            _ => None,
+        }
+    }
 }
 
 pub struct InputRouter {
@@ -100,6 +126,8 @@ pub struct InputRouter {
     pending: Option<Pending>,
     /// The button pressed last, while a second press of it can still be a double tap.
     tap: Option<(Instant, Binding)>,
+    /// The key that is held to aim a quick cast by a drag, and casts when it comes up.
+    held: Option<Chord>,
     learn: bool,
     preferences: CastPreferences,
 }
@@ -111,6 +139,7 @@ impl InputRouter {
             captured: None,
             pending: None,
             tap: None,
+            held: None,
             learn: false,
             preferences: CastPreferences::default(),
         }
@@ -121,9 +150,37 @@ impl InputRouter {
     }
 
     pub fn cancel(&mut self) {
+        // The button that is still held for a drag has nothing left to end when it comes up.
+        if self.drag().is_some() {
+            self.captured = None;
+        }
+        self.held = None;
         self.pending = None;
         self.tap = None;
         self.learn = false;
+    }
+
+    /// Where the drag that aims a cast began, while it goes on.
+    #[must_use]
+    pub fn drag(&self) -> Option<DragStart> {
+        self.pending.as_ref()?.start
+    }
+
+    /// Begin the drag that aims a cast: at the unit under the cursor if the cast starts from one,
+    /// and on the ground otherwise. Any other aim takes no drag, and nothing happens.
+    pub fn begin_drag(&mut self, ray: &Picker<'_, '_>) -> Result<(), InputError> {
+        let Some(binding) = self.pending.as_ref().and_then(Pending::dragged) else {
+            return Ok(());
+        };
+        let start = binding.drag_start(ray);
+        if start.is_err() {
+            self.cancel();
+        }
+        let start = start?;
+        if let Some(pending) = &mut self.pending {
+            pending.start = Some(start);
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -251,7 +308,12 @@ impl InputRouter {
         let Some(frame) = snap.frame.as_ref() else {
             return Ok(KeyRoute::Ignored);
         };
-        self.route_seated_key(key, shift, frame, seat, snap.selected_unit, Some(snap.at))
+        let route =
+            self.route_seated_key(key, shift, frame, seat, snap.selected_unit, Some(snap.at));
+        if let Ok(KeyRoute::Quick(Aim::Vector)) = route {
+            self.held = Some(chord);
+        }
+        route
     }
 
     fn route_pause(&self, snap: &MatchSnapshot<'_>) -> KeyRoute {
@@ -463,11 +525,16 @@ impl InputRouter {
             actor: Some(actor.id),
             intent,
             shift,
+            start: None,
         });
         Ok(KeyRoute::Aim(Aim::Point))
     }
 
-    pub fn key_up(&self, chord: Chord) -> KeyRoute {
+    pub fn key_up(&mut self, chord: Chord) -> KeyRoute {
+        if self.held.is_some_and(|held| held.is_same_key(chord)) {
+            self.held = None;
+            return KeyRoute::Quick(Aim::Vector);
+        }
         if matches!(
             self.keys.lookup(chord),
             Some(Hotkey::Scoreboard | Hotkey::CycleSelected | Hotkey::CycleSelectedPrev)
@@ -486,6 +553,7 @@ impl InputRouter {
             actor: None,
             intent: Intent::Scan,
             shift: false,
+            start: None,
         });
         KeyRoute::Aim(Aim::Point)
     }
@@ -554,6 +622,7 @@ impl InputRouter {
             actor: Some(binding.actor),
             intent: Intent::Spell(binding),
             shift,
+            start: None,
         });
         if press == Press::Quick {
             KeyRoute::Quick(aim)
@@ -607,6 +676,14 @@ impl InputRouter {
                 }
                 let aim = binding.aim.ok_or(InputError::InvalidTarget)?;
                 let aim = match (aim, target) {
+                    (Aim::Vector, _) => {
+                        let start = pending.start.map_or_else(|| binding.drag_start(ray), Ok)?;
+                        let end = ground()?;
+                        match start {
+                            DragStart::Spot(start) => Target::Vector { start, end },
+                            DragStart::Unit(unit) => Target::VectorUnit { unit, end },
+                        }
+                    }
                     (Aim::Unit | Aim::Building, Some(unit)) => unit,
                     (Aim::Point | Aim::Building, _) => Target::Pos(ground()?),
                     (Aim::Tree, unit) => match (ray.tree(), unit) {
@@ -653,6 +730,36 @@ impl CastPreferences {
         };
         let close = at.since(first).is_ok_and(|gap| gap <= self.double_tap);
         wanted && close && pressed == button
+    }
+}
+
+impl Binding {
+    /// Where a drag that begins under the cursor of `ray` starts this cast, by what it takes.
+    fn drag_start(&self, ray: &Picker<'_, '_>) -> Result<DragStart, InputError> {
+        let end = ray.ground().map_err(|_| InputError::InvalidTarget)?;
+        let takes = |target| self.takes(ray.frame(), target);
+        if let Some(unit) = ray.hit().map(|hit| hit.id())
+            && takes(Target::VectorUnit { unit, end })
+        {
+            return Ok(DragStart::Unit(unit));
+        }
+        let spot = takes(Target::Vector { start: end, end }).then_some(DragStart::Spot(end));
+        spot.ok_or(InputError::InvalidTarget)
+    }
+
+    /// Whether the ability in this slot can be given a target of this shape.
+    fn takes(&self, frame: &WorldFrame<'_>, target: Target) -> bool {
+        let (CastSlot::Ability(slot), Some(actor)) = (self.slot, frame.unit(self.actor)) else {
+            return false;
+        };
+        let actor = actor.observation();
+        let ability = actor.abilities.get(usize::from(slot.0));
+        ability.is_some_and(|ability| {
+            dotaoss_core::ability_def(ability.id).is_some_and(|def| {
+                let context = TargetingContext::observed(actor, frame.shop_view());
+                ability_aimed_right(&context.targeting(def, ability.on), &target)
+            })
+        })
     }
 }
 

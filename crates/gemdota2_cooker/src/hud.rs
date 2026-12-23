@@ -3,7 +3,8 @@
 use super::fields::fixed;
 use crate::{Error, Result};
 use gemdota2_assets::{
-    DefaultKeymap, KeyBinding, KeymapTemplate, ShopCatalog, ShopCategory, ShopItem, ShopTab,
+    DefaultKeymap, KeyBinding, KeymapTemplate, MinimapIcon, ShopCatalog, ShopCategory, ShopItem,
+    ShopTab,
 };
 use heatel::keyvalues::{Kv, decode_text, parse_ordered};
 use heatel_dota::shops;
@@ -40,6 +41,36 @@ pub(super) fn parse_overview(bytes: &[u8]) -> Option<MapOverview> {
         simple_material: block.nonempty("simple_material").map(str::to_owned),
         source_bounds: [pos_x, min_y, span, span],
     })
+}
+
+/// The icons that `mod_textures.txt` takes from the sheet of `material`, in the order of names.
+pub(super) fn sheet_icons(mod_textures: &[u8], material: &str) -> Result<Vec<MinimapIcon>> {
+    let text = decode_text(mod_textures)?;
+    let root = parse_ordered(&text)?;
+    let mut icons = BTreeMap::new();
+    let mut blocks: Vec<&Kv> = vec![&root];
+    while let Some(block) = blocks.pop() {
+        for (name, entry) in block.children() {
+            let is_here = entry
+                .trimmed("file")
+                .is_some_and(|file| file.eq_ignore_ascii_case(material));
+            if !is_here {
+                blocks.push(entry);
+                continue;
+            }
+            let side = |key| entry.trimmed(key).and_then(|side| side.parse::<u16>().ok());
+            let sides = [side("x"), side("y"), side("width"), side("height")];
+            let [Some(x), Some(y), Some(width @ 1..), Some(height @ 1..)] = sides else {
+                return Err(Error::Invalid("a region of the minimap's sheet"));
+            };
+            let region = [x, y, width, height];
+            icons.insert(name.to_owned(), region);
+        }
+    }
+    let icons = icons.into_iter();
+    Ok(icons
+        .map(|(name, region)| MinimapIcon { name, region })
+        .collect())
 }
 
 /// Cook `scripts/shops.txt`, `scripts/npc/items.txt`, and `scripts/npc/neutral_items.txt`

@@ -3,9 +3,24 @@ use crate::{
     sound::Reuse,
     stock::{element, root, widget},
 };
+use heatel::panorama::StyleInclude;
 
 /// A kill first listed later than this is history, as after a jump in a replay.
 const NEWS_MICROS: u64 = 1_000_000;
+
+/// The stock classes that give the name of a player the colour of its seat.
+const SEAT_CLASSES: [&str; 10] = [
+    "PlayerSlot0",
+    "PlayerSlot1",
+    "PlayerSlot2",
+    "PlayerSlot3",
+    "PlayerSlot4",
+    "PlayerSlot5",
+    "PlayerSlot6",
+    "PlayerSlot7",
+    "PlayerSlot8",
+    "PlayerSlot9",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -16,6 +31,8 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Participant {
+    /// The place of the player among the ten of a match, whose colour its name takes.
+    pub seat: Option<usize>,
     pub team_prefix: Option<LocKey>,
     pub name: UiText,
     pub icon: Option<Image>,
@@ -49,25 +66,25 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     }
     doc.register(events)?;
     let mut row = stock.layout("DOTACombatEventRow")?;
+    row.styles.push(StyleInclude {
+        path: super::HUD_CSS_INCLUDE.into(),
+    });
     let label = element(root(&mut row)?, "EventLabel")?;
     // Native inline runs inherit the event label's typography. Icons are
     // panels styled by the same VCSS declarations as the real combat row.
-    for (name, class) in [
-        ("KillerIcon", "CombatEventHeroIcon"),
-        ("KillerTeam", ""),
-        ("Killer", ""),
-        ("KillerStreak", ""),
-        ("KillIcon", "CombatEventKillIcon"),
-        ("VictimIcon", "CombatEventHeroIcon"),
-        ("VictimTeam", ""),
-        ("Victim", ""),
-        ("Bounty", ""),
-        ("GoldIcon", "CombatEventGoldIcon"),
+    for (kind, name, class) in [
+        ("Image", "KillerIcon", "CombatEventHeroIcon"),
+        ("TextRun", "KillerTeam", ""),
+        ("TextRun", "Killer", "PlayerColor"),
+        ("TextRun", "KillerStreak", ""),
+        ("Image", "KillIcon", "CombatEventKillIcon"),
+        ("Image", "VictimIcon", "CombatEventHeroIcon"),
+        ("TextRun", "VictimTeam", ""),
+        ("TextRun", "Victim", "PlayerColor"),
+        ("TextRun", "Bounty", "CombatEventGold"),
+        ("Image", "GoldIcon", "CombatEventGoldIcon"),
     ] {
-        let mut child = widget(
-            if class.is_empty() { "TextRun" } else { "Image" },
-            name.into(),
-        );
+        let mut child = widget(kind, name.into());
         if !class.is_empty() {
             child.classes.push(class.into());
         }
@@ -163,6 +180,10 @@ impl Feed {
             ui.native_text(team_run, prefix)?;
             let text = ui.resolve(host, name)?;
             ui.native_text(text, who.map(|p| p.name.clone()))?;
+            let seat = who.and_then(|p| p.seat);
+            for (n, class) in SEAT_CLASSES.iter().enumerate() {
+                ui.toggle(text, class, seat == Some(n))?;
+            }
             let picture = ui.resolve(host, icon)?;
             let source = who.and_then(|p| p.icon.clone());
             ui.set_visible(picture, source.is_some())?;

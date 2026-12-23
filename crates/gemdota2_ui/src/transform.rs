@@ -224,7 +224,7 @@ impl Affine {
 }
 
 // CORDIC, with atan(2^-i) expressed in 32-bit turns and the reciprocal gain in Q30.
-fn sin_cos(turn: i32) -> (Ratio, Ratio) {
+pub(crate) fn sin_cos(turn: i32) -> (Ratio, Ratio) {
     const ANGLES: [i64; 24] = [
         536870912, 316933406, 167458907, 85004756, 42667331, 21354465, 10679838, 5340245, 2670163,
         1335087, 667544, 333772, 166886, 83443, 41722, 20861, 10430, 5215, 2608, 1304, 652, 326,

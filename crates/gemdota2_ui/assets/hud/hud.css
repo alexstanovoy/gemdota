@@ -114,3 +114,31 @@ DOTACourier #CourierControls {
 DOTAQuickBuy:not(.HasBuybackCost) #BuybackHeader {
     visibility: collapse;
 }
+
+/* The gold of a kill, which the game writes into the message after a space, in this colour. */
+.EventListLabel .CombatEventGold {
+    color: #ffd826;
+    margin-left: 5px;
+}
+
+/* The menu of an item stands where it is put, over all else. */
+DOTACourierContextMenu {
+    width: 252px;
+    flow-children: down;
+    z-index: 100;
+}
+
+DOTAContextMenuInventoryItem {
+    width: 202px;
+    flow-children: down;
+    border: 1px solid #000000;
+    z-index: 100;
+}
+
+/* A carried item hangs at the pointer in a light frame. */
+#CarriedItem {
+    width: 72px;
+    height: 53px;
+    border: 1px solid #7c8a86;
+    z-index: 101;
+}

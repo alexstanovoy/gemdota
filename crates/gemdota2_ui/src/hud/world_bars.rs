@@ -5,9 +5,9 @@
 //! Mounted on its own dedicated underlay `Ui` document so `MatchHud` remains strictly incremental.
 use super::floaters::{self, Floater, Floaters};
 use crate::{
-    Document, Error, HealthTicks, Image, LayoutUnit, Panel, PanelId, PanelPlacement, PlayerText,
-    Ratio, Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml, stock::root,
-    text::TextGrid,
+    Document, Error, HealthPips, HealthTicks, Image, LayoutUnit, Panel, PanelId, PanelPlacement,
+    PlayerText, Ratio, Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml,
+    stock::root, text::TextGrid,
 };
 use heatel::panorama::{Attribute, Panel as Xml, StyleInclude};
 
@@ -23,7 +23,7 @@ const FLOATERS_CSS_PATH: &str = "panorama/styles/gemdota/floaters.vcss_c";
 const SELECTION_BOX_CSS: &str = "s2r://panorama/styles/selection_box.css";
 const SELECTION_BOX_CSS_COMPILED: &str = "panorama/styles/selection_box.vcss_c";
 
-/// Native Dota 7029 overhead healthbar plate variant matching `CDotaHealthBarsLayerRenderer`.
+/// The bars the game has, of either side: which rules of `world_bars.css` one follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlateKind {
     OwnHero = 0,
@@ -34,13 +34,22 @@ pub enum PlateKind {
     CreepNeutral = 5,
     TowerAlly = 6,
     TowerEnemy = 7,
-    Roshan = 8,
-    CourierAlly = 9,
-    CourierEnemy = 10,
+    /// Roshan and a Tormentor.
+    Boss = 8,
+    /// Units whose health is counted in hits: couriers, wards and many summons.
+    PipsAlly = 9,
+    PipsEnemy = 10,
+    /// Units the game treats as heroes without a face of their own, as a familiar.
+    HeroUnitAlly = 11,
+    HeroUnitEnemy = 12,
+    BarracksAlly = 13,
+    BarracksEnemy = 14,
+    AncientAlly = 15,
+    AncientEnemy = 16,
 }
 
 impl PlateKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 17] = [
         Self::OwnHero,
         Self::AllyHero,
         Self::EnemyHero,
@@ -49,9 +58,15 @@ impl PlateKind {
         Self::CreepNeutral,
         Self::TowerAlly,
         Self::TowerEnemy,
-        Self::Roshan,
-        Self::CourierAlly,
-        Self::CourierEnemy,
+        Self::Boss,
+        Self::PipsAlly,
+        Self::PipsEnemy,
+        Self::HeroUnitAlly,
+        Self::HeroUnitEnemy,
+        Self::BarracksAlly,
+        Self::BarracksEnemy,
+        Self::AncientAlly,
+        Self::AncientEnemy,
     ];
 
     #[must_use]
@@ -65,9 +80,15 @@ impl PlateKind {
             Self::CreepNeutral => "PlateCreepNeutral",
             Self::TowerAlly => "PlateTowerAlly",
             Self::TowerEnemy => "PlateTowerEnemy",
-            Self::Roshan => "PlateRoshan",
-            Self::CourierAlly => "PlateCourierAlly",
-            Self::CourierEnemy => "PlateCourierEnemy",
+            Self::Boss => "PlateBoss",
+            Self::PipsAlly => "PlatePipsAlly",
+            Self::PipsEnemy => "PlatePipsEnemy",
+            Self::HeroUnitAlly => "PlateHeroUnitAlly",
+            Self::HeroUnitEnemy => "PlateHeroUnitEnemy",
+            Self::BarracksAlly => "PlateBarracksAlly",
+            Self::BarracksEnemy => "PlateBarracksEnemy",
+            Self::AncientAlly => "PlateAncientAlly",
+            Self::AncientEnemy => "PlateAncientEnemy",
         }
     }
 
@@ -76,9 +97,17 @@ impl PlateKind {
         matches!(self, Self::OwnHero | Self::AllyHero | Self::EnemyHero)
     }
 
+    /// Whether its bar can have the name of the unit over it.
     #[must_use]
-    pub const fn is_tower(self) -> bool {
-        matches!(self, Self::TowerAlly | Self::TowerEnemy)
+    pub const fn is_named(self) -> bool {
+        matches!(
+            self,
+            Self::OwnHero
+                | Self::AllyHero
+                | Self::EnemyHero
+                | Self::HeroUnitAlly
+                | Self::HeroUnitEnemy
+        )
     }
 
     #[must_use]
@@ -89,9 +118,24 @@ impl PlateKind {
                 | Self::CreepEnemy
                 | Self::CreepNeutral
                 | Self::TowerEnemy
-                | Self::Roshan
-                | Self::CourierEnemy
+                | Self::Boss
+                | Self::PipsEnemy
+                | Self::HeroUnitEnemy
+                | Self::BarracksEnemy
+                | Self::AncientEnemy
         )
+    }
+
+    /// The pictures its bar is made of, if it is of the stock sheet.
+    fn sprites(self, art: &BarArt) -> Option<&BarSprites> {
+        match self {
+            Self::TowerAlly | Self::TowerEnemy | Self::BarracksAlly | Self::BarracksEnemy => {
+                art.tower.as_ref()
+            }
+            Self::Boss => art.boss.as_ref(),
+            Self::AncientAlly | Self::AncientEnemy => art.ancient.as_ref(),
+            _ => None,
+        }
     }
 }
 
@@ -110,18 +154,35 @@ pub struct WorldPlate {
     pub mana_ratio: Option<Ratio>,
     pub status: Option<(UiText, Ratio)>,
     pub ticks: Option<HealthTicks>,
+    pub pips: Option<HealthPips>,
+    /// How much is left of the barrier it wears against all damage, and its marks.
+    pub barrier: Option<(Ratio, HealthTicks)>,
 }
 
-/// Stock `healthbar_sheet.vtex` sprite regions for notched Dota 7029 tower/fort healthbars.
+/// The pictures of one notched bar, parts of the stock `healthbar_sheet.vtex`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TowerBarSprites {
-    /// Outer notched frame (`hbuv_healthbar_fort_bg`).
+pub struct BarSprites {
+    /// What lies behind the bar and frames it.
     pub frame: Image,
-    /// Empty notched track (`tintable_large_empty`).
     pub empty: Image,
-    /// Tintable notched HP fill (`tintable_large_full`).
+    /// Takes the colour of the side.
     pub fill: Image,
 }
+
+/// The stock pictures of all notched bars.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BarArt {
+    /// Of towers and barracks.
+    pub tower: Option<BarSprites>,
+    /// Of Roshan and a Tormentor.
+    pub boss: Option<BarSprites>,
+    pub ancient: Option<BarSprites>,
+}
+
+/// How far apart hits lie in a bar, in pixels at 1080p, and how long a row of them may be: from
+/// eight on they get narrower.
+const PIP_PITCH: i32 = 14;
+const PIP_ROW: i32 = 88;
 
 /// World-space underlay state for one frame: back-to-front sorted plates + optional marquee box.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -129,8 +190,7 @@ pub struct WorldOverlayView<'a> {
     pub plates: &'a [WorldPlate],
     /// Marquee drag rectangle `[min_x_q6, min_y_q6, max_x_q6, max_y_q6]` in physical Q26.6 pixels.
     pub marquee_q6: Option<[i32; 4]>,
-    /// Stock `healthbar_sheet.vtex` tower/fort sprites (`hbuv_healthbar_fort_bg` / `tintable_large_*`).
-    pub tower_sprites: Option<&'a TowerBarSprites>,
+    pub art: Option<&'a BarArt>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -139,6 +199,7 @@ struct PlateMetrics {
     bar_bottom_plain: LayoutUnit,
     bar_bottom_named: LayoutUnit,
     status_extra_y: LayoutUnit,
+    barrier_extra_y: LayoutUnit,
 }
 
 struct PlateSlot {
@@ -151,6 +212,10 @@ struct PlateSlot {
     hp_bar: PanelId,
     hp_bar_left: PanelId,
     ticks: PanelId,
+    pips: PanelId,
+    foreground: PanelId,
+    barrier: PanelId,
+    barrier_ticks: PanelId,
     tower_frame: PanelId,
     mana_bar: PanelId,
     level_label: PanelId,
@@ -163,6 +228,8 @@ pub struct ShownPlate<'a> {
     pub kind: PlateKind,
     pub name: Option<&'a str>,
     pub hp_bar: &'a Panel,
+    /// All of the bar, with its frame.
+    pub frame: &'a Panel,
 }
 
 /// Retained Panorama document hosting native Dota 7029 world-space unit healthbars and
@@ -171,7 +238,7 @@ pub struct WorldBars {
     ui: Ui,
     plates: Vec<PlateSlot>,
     marquee: PanelId,
-    metrics: [PlateMetrics; 11],
+    metrics: [PlateMetrics; PlateKind::ALL.len()],
     floaters: Floaters,
 }
 
@@ -225,6 +292,10 @@ impl WorldBars {
             let hp_bar = ui.resolve(root_id, "HPBar")?;
             let hp_bar_left = ui.resolve(hp_bar, "HPBar_Left")?;
             let ticks = ui.resolve(root_id, "HPTicks")?;
+            let pips = ui.resolve(root_id, "HPPips")?;
+            let foreground = ui.resolve(root_id, "HealthBarFG")?;
+            let barrier = ui.resolve(root_id, "BarrierBar")?;
+            let barrier_ticks = ui.resolve(root_id, "BarrierTicks")?;
             let tower_frame = ui.resolve(root_id, "TowerFrame")?;
             let mana_bar = ui.resolve(root_id, "ManaBar")?;
             let level_label = ui.resolve(root_id, "LevelLabel")?;
@@ -241,6 +312,10 @@ impl WorldBars {
                 hp_bar,
                 hp_bar_left,
                 ticks,
+                pips,
+                foreground,
+                barrier,
+                barrier_ticks,
                 tower_frame,
                 mana_bar,
                 level_label,
@@ -256,9 +331,9 @@ impl WorldBars {
             ui.set_visible(slot.root, false)?;
         }
         let probe = &plates[0];
-        let probe_fg = ui.resolve(probe.root, "HealthBarFG")?;
+        let probe_fg = probe.foreground;
         let dummy_text = PlayerText::new("X").ok().map(UiText::Player);
-        let mut metrics = [PlateMetrics::default(); 11];
+        let mut metrics = [PlateMetrics::default(); PlateKind::ALL.len()];
         ui.set_visible(probe.root, true)?;
         for kind in PlateKind::ALL {
             for other in PlateKind::ALL {
@@ -275,7 +350,7 @@ impl WorldBars {
             let anchor_x = (fg_rect.origin[0] - root_rect.origin[0]) + fg_rect.size[0].scaled(1, 2);
             let bar_bottom_plain = fg_rect.end(1) - root_rect.origin[1];
 
-            let bar_bottom_named = if kind.is_hero() {
+            let bar_bottom_named = if kind.is_named() {
                 ui.toggle(probe.root, "ShowName", true)?;
                 ui.set_synth_native_text(probe.name_label, dummy_text.clone())?;
                 ui.flush();
@@ -298,11 +373,19 @@ impl WorldBars {
             ui.toggle(probe.root, "StatusShown", false)?;
             ui.set_synth_native_text(probe.status_label, None)?;
 
+            ui.toggle(probe.root, "HasBarrier", true)?;
+            ui.flush();
+            let r_ba = ui.panel(probe.root)?.geometry.rect;
+            let fg_ba = ui.panel(probe_fg)?.geometry.rect;
+            let barrier_extra_y = (fg_ba.end(1) - r_ba.origin[1]) - bar_bottom_plain;
+            ui.toggle(probe.root, "HasBarrier", false)?;
+
             metrics[kind as usize] = PlateMetrics {
                 anchor_x,
                 bar_bottom_plain,
                 bar_bottom_named,
                 status_extra_y,
+                barrier_extra_y,
             };
         }
         for kind in PlateKind::ALL {
@@ -341,7 +424,8 @@ impl WorldBars {
             Some(ShownPlate {
                 kind: slot.active_kind?,
                 name: shown(slot.name_label).and_then(|label| label.text.as_deref()),
-                hp_bar: shown(slot.hp_bar)?,
+                hp_bar: self.ui.panel(slot.hp_bar).ok()?,
+                frame: shown(slot.foreground)?,
             })
         })
     }
@@ -402,63 +486,67 @@ impl WorldBars {
                 self.ui.set_synth_native_text(slot.status_label, None)?;
             }
 
+            self.ui
+                .toggle(slot.root, "HasBarrier", plate.barrier.is_some())?;
+            self.ui
+                .set_progress(slot.barrier, plate.barrier.map(|(left, _)| left))?;
+            self.ui
+                .set_health_ticks(slot.barrier_ticks, plate.barrier.map(|(_, marks)| marks))?;
+
             let m = self.metrics[plate.kind as usize];
+            let row = plate.pips.as_ref().map(|pips| {
+                let count = i32::from(pips.count.max(1));
+                LayoutUnit::px(count * PIP_PITCH.min(PIP_ROW / count).max(1) + 2)
+            });
+            self.ui.set_panel_placement(
+                slot.foreground,
+                PanelPlacement {
+                    width: row,
+                    ..PanelPlacement::default()
+                },
+            )?;
+            self.ui.set_health_pips(slot.pips, plate.pips.clone())?;
+
             let [ax, ay] = viewport.point_q6(plate.anchor_q6[0], plate.anchor_q6[1]);
-            let base_y = if show_name {
+            let mut bottom = if show_name {
                 m.bar_bottom_named
             } else {
                 m.bar_bottom_plain
             };
-            let bottom = if has_status {
-                base_y + m.status_extra_y
-            } else {
-                base_y
-            };
+            if has_status {
+                bottom += m.status_extra_y;
+            }
+            if plate.barrier.is_some() {
+                bottom += m.barrier_extra_y;
+            }
+            let anchor_x = row.map_or(m.anchor_x, |row| row.scaled(1, 2));
             self.ui.set_panel_placement(
                 slot.root,
                 PanelPlacement {
-                    margin_left: Some(ax - m.anchor_x),
+                    margin_left: Some(ax - anchor_x),
                     margin_top: Some(ay - bottom),
                     ..PanelPlacement::default()
                 },
             )?;
 
-            if plate.kind.is_hero() {
-                self.ui
-                    .bind_image(slot.hero_icon, plate.hero_icon.clone())?;
-                self.ui.set_synth_native_text(
-                    slot.level_label,
-                    plate.level.map(|lvl| UiText::Unsigned(u32::from(lvl))),
-                )?;
-            } else {
-                self.ui.bind_image(slot.hero_icon, None)?;
-                self.ui.set_synth_native_text(slot.level_label, None)?;
-            }
+            self.ui
+                .bind_image(slot.hero_icon, plate.hero_icon.clone())?;
+            self.ui.set_synth_native_text(
+                slot.level_label,
+                plate.level.map(|lvl| UiText::Unsigned(u32::from(lvl))),
+            )?;
 
             self.ui.set_progress(slot.hp_bar, Some(plate.hp_ratio))?;
             self.ui.set_health_ticks(slot.ticks, plate.ticks)?;
 
-            let tower_sheet = plate
-                .kind
-                .is_tower()
-                .then_some(view.tower_sprites)
-                .flatten();
+            let sprites = view.art.and_then(|art| plate.kind.sprites(art));
+            self.ui.toggle(slot.root, "HasSheet", sprites.is_some())?;
             self.ui
-                .toggle(slot.root, "HasTowerSheet", tower_sheet.is_some())?;
-            if let Some(sprites) = tower_sheet {
-                self.ui
-                    .bind_image(slot.tower_empty, Some(sprites.empty.clone()))?;
-                self.ui
-                    .bind_image(slot.tower_frame, Some(sprites.frame.clone()))?;
-                self.ui.bind_image(
-                    slot.hp_bar_left,
-                    sprites.fill.with_cropped_width(plate.hp_ratio),
-                )?;
-            } else {
-                self.ui.bind_image(slot.tower_empty, None)?;
-                self.ui.bind_image(slot.tower_frame, None)?;
-                self.ui.bind_image(slot.hp_bar_left, None)?;
-            }
+                .bind_image(slot.tower_empty, sprites.map(|bar| bar.empty.clone()))?;
+            self.ui
+                .bind_image(slot.tower_frame, sprites.map(|bar| bar.frame.clone()))?;
+            let fill = sprites.and_then(|bar| bar.fill.with_cropped_width(plate.hp_ratio));
+            self.ui.bind_image(slot.hp_bar_left, fill)?;
 
             if let Some(ratio) = plate.mana_ratio {
                 self.ui.set_visible(slot.mana_bar, true)?;
@@ -531,10 +619,20 @@ fn plate_xml(idx: usize) -> Xml {
         "HPBarContainer",
         &[],
         vec![
+            tower_frame,
             tower_empty,
             node("ProgressBar", "HPBar", &[], Vec::new()),
             node("DOTAHeroHealthBarTicks", "HPTicks", &[], Vec::new()),
-            tower_frame,
+            node("Panel", "HPPips", &[], Vec::new()),
+        ],
+    );
+    let barrier = node(
+        "Panel",
+        "BarrierContainer",
+        &[],
+        vec![
+            node("ProgressBar", "BarrierBar", &[], Vec::new()),
+            node("DOTAHeroHealthBarTicks", "BarrierTicks", &[], Vec::new()),
         ],
     );
     let fg = node(
@@ -542,6 +640,7 @@ fn plate_xml(idx: usize) -> Xml {
         "HealthBarFG",
         &[],
         vec![
+            barrier,
             hp_container,
             node("ProgressBar", "ManaBar", &[], Vec::new()),
         ],

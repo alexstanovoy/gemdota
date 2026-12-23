@@ -8,7 +8,7 @@
 use dotaoss_proto::{Cheat, HeroId, SlotId, UnitKind, Vec2};
 use gemdota2_client::{
     Client, HostEvent, Modifiers,
-    world_overlay::{WorldOverlayContext, WorldOverlayStage, unit_ring_radius},
+    world_overlay::{WorldOverlayArt, WorldOverlayContext, WorldOverlayStage, unit_ring_radius},
 };
 use gemdota2_cooker::{Catalog, CookOptions, HeroSelection, Install, MapChoice};
 use gemdota2_draw::SpriteShape;
@@ -1391,8 +1391,8 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
 fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     use gemdota2_client::world_overlay::build_world_plates;
     use gemdota2_ui::{
-        HealthTicks, Image, Ratio, TextureId, UiText,
-        hud::{PlateKind, TowerBarSprites, WorldOverlayView, WorldPlate},
+        HealthPips, HealthTicks, Image, Ratio, TextureId, UiText,
+        hud::{BarArt, BarSprites, PlateKind, WorldOverlayView, WorldPlate},
     };
 
     // 1. Mount WorldBars at 1920x1080 (1:1 design pixels) and assert exact measured 1080p
@@ -1448,6 +1448,8 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: Some(half),
             status: None,
             ticks: hero_ticks,
+            pips: None,
+            barrier: None,
         },
         WorldPlate {
             anchor_q6: [600 * 64, 300 * 64],
@@ -1461,6 +1463,8 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: Some(Ratio::ONE),
             status: None,
             ticks: hero_ticks,
+            pips: None,
+            barrier: None,
         },
         WorldPlate {
             anchor_q6: [900 * 64, 300 * 64],
@@ -1474,6 +1478,8 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: Some(half),
             status: Some((UiText::Token(stunned_tok), half)),
             ticks: hero_ticks,
+            pips: None,
+            barrier: None,
         },
         WorldPlate {
             anchor_q6: [1200 * 64, 300 * 64],
@@ -1487,6 +1493,8 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: None,
             status: None,
             ticks: None,
+            pips: None,
+            barrier: None,
         },
         WorldPlate {
             anchor_q6: [1400 * 64, 300 * 64],
@@ -1500,10 +1508,12 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: None,
             status: None,
             ticks: None,
+            pips: None,
+            barrier: None,
         },
         WorldPlate {
             anchor_q6: [1600 * 64, 300 * 64],
-            kind: PlateKind::CourierAlly,
+            kind: PlateKind::PipsAlly,
             highlighted: false,
             hero_icon: None,
             level: None,
@@ -1513,10 +1523,17 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             mana_ratio: None,
             status: None,
             ticks: None,
+            pips: Some(HealthPips {
+                full: fake_icon.clone(),
+                empty: fake_icon.clone(),
+                count: 2,
+                left: Ratio::ONE,
+            }),
+            barrier: None,
         },
     ];
     let sheet_tex = TextureId::new(2).expect("sheet tex id");
-    let tower_sprites = TowerBarSprites {
+    let tower_sprites = BarSprites {
         frame: Image::loaded_region(sheet_tex, [1289, 63], [21168, 8208, 62416, 10224])
             .expect("fort bg region"),
         empty: Image::loaded_region(sheet_tex, [635, 24], [16624, 22672, 36944, 23440])
@@ -1524,10 +1541,14 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         fill: Image::loaded_region(sheet_tex, [635, 24], [37616, 22672, 57936, 23440])
             .expect("large fill region"),
     };
+    let art = BarArt {
+        tower: Some(tower_sprites.clone()),
+        ..BarArt::default()
+    };
     bars.bind(&WorldOverlayView {
         plates: &plates,
         marquee_q6: None,
-        tower_sprites: Some(&tower_sprites),
+        art: Some(&art),
     })
     .expect("bind native plates");
 
@@ -1641,17 +1662,17 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             px_size(5, "ManaBar")[1] == 0.0,
         ),
         Expected::contract(
-            "creep (84x14 SVG), tower (106x15 notched hbuv_healthbar_fort_bg sheet, zero ticks), and courier (27.5x6) bars match Dota 7029 measurements",
+            "creep (84x14 SVG), tower (112x11.5 notched sheet, zero ticks), and courier (two hits, 30x7) bars match Dota 7029 measurements",
             (
                 [84.0, 14.0],
                 true,
                 true,
                 true,
-                [106.0, 15.0],
+                [112.0, 11.5],
                 true,
                 true,
                 true,
-                [27.5, 6.0],
+                [30.0, 7.0],
                 true,
             ),
         ),
@@ -1679,7 +1700,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
     bars.bind(&WorldOverlayView {
         plates: &plates_720,
         marquee_q6: None,
-        tower_sprites: Some(&tower_sprites),
+        art: Some(&art),
     })
     .expect("bind 720p tick plates");
     let list_720 = bars.ui().draw_list();
@@ -1786,8 +1807,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
                 combat_meta: &BTreeMap::new(),
             },
             bars.ui().locale(),
-            &BTreeMap::new(),
-            None,
+            &WorldOverlayArt::default(),
         );
         if let Some(enemy_plate) = built.iter().find(|p| p.kind == PlateKind::EnemyHero) {
             enemy_has_mana_and_name = enemy_plate.mana_ratio.is_some()
@@ -1831,8 +1851,7 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
             combat_meta: &BTreeMap::new(),
         },
         bars.ui().locale(),
-        &BTreeMap::new(),
-        None,
+        &WorldOverlayArt::default(),
     );
     let tower_has_no_ticks = tower_plates
         .iter()
