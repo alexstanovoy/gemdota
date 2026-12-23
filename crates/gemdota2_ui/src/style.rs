@@ -220,7 +220,7 @@ pub enum BackgroundSize {
 pub enum BackgroundPos {
     Percent(Ratio),
     Px(U),
-    /// Offset inward from the right or bottom edge (`right 24px`).
+    /// How far the near edge of the picture is from the far edge of its box (`right 24px`).
     FromEnd(U),
 }
 

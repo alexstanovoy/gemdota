@@ -237,7 +237,8 @@ pub struct Quad {
     /// Per-corner radii `[tl, tr, br, bl]` in Q26.6 physical pixels.
     pub radii: [i32; 4],
     /// Hollow border stroke widths `[top, right, bottom, left]` in Q26.6 (`[0; 4]` = filled).
-    /// For an outer shadow, the insets from this quad to the panel box that casts it instead.
+    /// For an outer shadow, the insets from this quad to the panel box that casts it instead, and for
+    /// an inner one, those to the hole that it leaves.
     pub border: [i32; 4],
     /// Optional clockwise sweep fraction, starting at 12 o'clock.
     pub progress: Option<f32>,

@@ -193,6 +193,8 @@ pub struct DrawList {
     blur_layers: Vec<BlurLayer>,
     in_blur: Vec<bool>,
     ranges: Vec<(Offset, Offset)>,
+    /// What a panel draws over its children.
+    ranges_over: Vec<(Offset, Offset)>,
     updates: Vec<Range<u32>>,
     scratch: Stream,
     stack: Vec<usize>,
@@ -210,6 +212,7 @@ impl Ui {
             blur_layers: Vec::new(),
             in_blur: Vec::new(),
             ranges: Vec::new(),
+            ranges_over: Vec::new(),
             updates: Vec::new(),
             scratch: Stream::default(),
             stack: Vec::new(),
@@ -311,6 +314,7 @@ impl DrawList {
             blur_layers,
             in_blur: Vec::new(),
             ranges: Vec::new(),
+            ranges_over: Vec::new(),
             updates: Vec::new(),
             scratch: Stream::default(),
             stack: Vec::new(),
@@ -345,28 +349,26 @@ impl DrawList {
         }
         for &id in ui.changed() {
             let i = id.index();
-            let (start, len) = self.ranges[i];
-            self.scratch.clear();
-            emit(
-                &mut self.scratch,
-                ui,
-                &ui.rows[i],
-                self.viewport,
-                start,
-                None,
-            );
-            if self.scratch.end() != len {
-                self.rebuild(ui);
-                return;
+            for ((start, len), paint) in [
+                (self.ranges[i], emit as Paint),
+                (self.ranges_over[i], emit_over),
+            ] {
+                self.scratch.clear();
+                let panel = &ui.rows[i];
+                paint(&mut self.scratch, ui, panel, self.viewport, start, None);
+                if self.scratch.end() != len {
+                    self.rebuild(ui);
+                    return;
+                }
+                let range = start.quad..start.quad + len.quad;
+                if !range.is_empty() {
+                    self.updates.push(range);
+                }
+                patch(&mut self.data.quads, &self.scratch.quads, start.quad);
+                patch(&mut self.data.text, &self.scratch.text, start.text);
+                patch(&mut self.data.clips, &self.scratch.clips, start.clip);
+                patch(&mut self.data.ops, &self.scratch.ops, start.op);
             }
-            let range = start.quad..start.quad + len.quad;
-            if !range.is_empty() {
-                self.updates.push(range);
-            }
-            patch(&mut self.data.quads, &self.scratch.quads, start.quad);
-            patch(&mut self.data.text, &self.scratch.text, start.text);
-            patch(&mut self.data.clips, &self.scratch.clips, start.clip);
-            patch(&mut self.data.ops, &self.scratch.ops, start.op);
         }
         self.updates.sort_unstable_by_key(|r| r.start);
         self.updates.dedup_by(|a, b| {
@@ -393,19 +395,16 @@ impl DrawList {
         self.in_blur.resize(ui.rows.len(), false);
         self.ranges.clear();
         self.ranges.resize(ui.rows.len(), Default::default());
+        self.ranges_over.clear();
+        self.ranges_over.resize(ui.rows.len(), Default::default());
         self.stack.clear();
         let order = ui.paint_order();
         let mut blur_budget = BlurBudget::default();
         let mut idx = 0usize;
         while idx < order.len() {
             let i = order[idx].index();
-            while self
-                .stack
-                .last()
-                .is_some_and(|&j| i <= j || i >= ui.nodes[j].end)
-            {
-                self.stack.pop();
-                self.data.ops.push(Op::PopClip);
+            while let Some(done) = self.stack.pop_if(|j| i <= *j || i >= ui.nodes[*j].end) {
+                self.finish(ui, done);
             }
             let panel = &ui.rows[i];
             if panel.geometry.visible
@@ -422,18 +421,23 @@ impl DrawList {
                     root_opacity: panel.geometry.opacity,
                 };
                 let mut layer_stream = Stream::default();
-                let mut layer_stack: Vec<usize> = Vec::new();
+                let mut layer_stack: Vec<(usize, bool)> = Vec::new();
+                let finish = |layer: &mut Stream, (j, is_clipped): (usize, bool)| {
+                    if is_clipped {
+                        layer.ops.push(Op::PopClip);
+                    }
+                    let (panel, base) = (&ui.rows[j], Offset::default());
+                    emit_over(layer, ui, panel, ui.viewport, base, Some(capture));
+                };
                 while idx < order.len() {
                     let k = order[idx].index();
                     if k < i || k >= subtree_end {
                         break;
                     }
-                    while layer_stack
-                        .last()
-                        .is_some_and(|&j| k <= j || k >= ui.nodes[j].end)
+                    while let Some(done) =
+                        layer_stack.pop_if(|(j, _)| k <= *j || k >= ui.nodes[*j].end)
                     {
-                        layer_stack.pop();
-                        layer_stream.ops.push(Op::PopClip);
+                        finish(&mut layer_stream, done);
                     }
                     let sub_start = layer_stream.end();
                     emit(
@@ -444,13 +448,14 @@ impl DrawList {
                         Offset::default(),
                         Some(capture),
                     );
-                    if layer_stream.span(sub_start).clip > 0 {
-                        layer_stack.push(k);
+                    let is_clipped = layer_stream.span(sub_start).clip > 0;
+                    if is_clipped || has_inner_shadow(&ui.rows[k]) {
+                        layer_stack.push((k, is_clipped));
                     }
                     idx += 1;
                 }
-                while layer_stack.pop().is_some() {
-                    layer_stream.ops.push(Op::PopClip);
+                while let Some(done) = layer_stack.pop() {
+                    finish(&mut layer_stream, done);
                 }
                 if layer_stream.quads.is_empty() {
                     continue;
@@ -505,19 +510,32 @@ impl DrawList {
                 None,
             );
             let len = self.data.span(start);
-            if len.clip > 0 {
+            if len.clip > 0 || has_inner_shadow(panel) {
                 self.stack.push(i);
             }
             self.ranges[i] = (start, len);
             idx += 1;
         }
-        while self.stack.pop().is_some() {
-            self.data.ops.push(Op::PopClip);
+        while let Some(done) = self.stack.pop() {
+            self.finish(ui, done);
         }
         let end = self.data.end().quad;
         if end > 0 {
             self.updates.push(0..end);
         }
+    }
+}
+
+impl DrawList {
+    /// Draw what is over the children of a panel, now that they are all there.
+    fn finish(&mut self, ui: &Ui, i: usize) {
+        if self.ranges[i].1.clip > 0 {
+            self.data.ops.push(Op::PopClip);
+        }
+        let start = self.data.end();
+        let (panel, base) = (&ui.rows[i], Offset::default());
+        emit_over(&mut self.data, ui, panel, ui.viewport, base, None);
+        self.ranges_over[i] = (start, self.data.span(start));
     }
 }
 
@@ -1148,7 +1166,7 @@ fn resolve_bg_offset(box_size: U, draw_size: U, pos: BackgroundPos) -> U {
     match pos {
         BackgroundPos::Percent(p) => p.apply(box_size - draw_size),
         BackgroundPos::Px(p) => p,
-        BackgroundPos::FromEnd(p) => box_size - draw_size - p,
+        BackgroundPos::FromEnd(p) => box_size - p,
     }
 }
 
@@ -1282,7 +1300,16 @@ struct Writer<'a> {
     suppress_root_effects: bool,
 }
 
-fn emit(
+/// Draws a part of a panel.
+type Paint = fn(&mut Stream, &Ui, &Panel, Viewport, Offset, Option<BlurCapture>);
+
+fn has_inner_shadow(panel: &Panel) -> bool {
+    let shadow = panel.style.box_shadow;
+    shadow.is_some_and(|shadow| shadow.mode == ShadowMode::Inset)
+}
+
+/// The inner shadow of a panel and the border around it, which lie over the children.
+fn emit_over(
     stream: &mut Stream,
     ui: &Ui,
     panel: &Panel,
@@ -1291,9 +1318,52 @@ fn emit(
     capture: Option<BlurCapture>,
 ) {
     let g = panel.geometry;
-    if !g.visible {
+    let Some(shadow) = panel.style.box_shadow.filter(|_| has_inner_shadow(panel)) else {
+        return;
+    };
+    let is_empty = |clip: [i32; 4]| clip[0] >= clip[2] || clip[1] >= clip[3];
+    if !g.visible || g.rect.size.iter().any(|&side| side <= U::ZERO) {
         return;
     }
+    let mut w = writer(stream, ui, panel, viewport, base, capture);
+    if is_empty(w.clip) {
+        return;
+    }
+    let radii = g.radii.map(|r| viewport.scale(r).raw());
+    let [x, y] = shadow.offset;
+    let hole = [
+        shadow.spread + y,
+        shadow.spread - x,
+        shadow.spread - y,
+        shadow.spread + x,
+    ];
+    w.emit_rect(
+        g.rect,
+        Source::Solid,
+        shadow.color,
+        QuadSpec {
+            uv_q16: PaintRegion::FULL_UV,
+            radii,
+            border: hole.map(|inset| viewport.scale(inset).raw()),
+            shadow_blur: viewport.scale(shadow.blur).raw(),
+            shadow_mode: ShadowMode::Inset,
+            silhouette: false,
+            gradient: None,
+            mask_rect: g.rect,
+        },
+    );
+    w.emit_borders(g.rect, radii);
+}
+
+fn writer<'a>(
+    stream: &'a mut Stream,
+    ui: &Ui,
+    panel: &'a Panel,
+    viewport: Viewport,
+    base: Offset,
+    capture: Option<BlurCapture>,
+) -> Writer<'a> {
+    let g = panel.geometry;
     let mut clip = scissor(viewport, g.clip);
     if let Some(CssClip::Rect([top, right, bottom, left])) = panel.style.clip {
         let s = panel.style.scale;
@@ -1339,7 +1409,7 @@ fn emit(
         Some((mask.path.clone(), owner.geometry.rect, mask.strength))
     });
     let radial_clip = resolve_radial_clip(panel);
-    let mut w = Writer {
+    Writer {
         stream,
         panel,
         viewport,
@@ -1349,7 +1419,23 @@ fn emit(
         active_mask,
         effective_opacity,
         suppress_root_effects,
-    };
+    }
+}
+
+fn emit(
+    stream: &mut Stream,
+    ui: &Ui,
+    panel: &Panel,
+    viewport: Viewport,
+    base: Offset,
+    capture: Option<BlurCapture>,
+) {
+    let g = panel.geometry;
+    if !g.visible {
+        return;
+    }
+    let mut w = writer(stream, ui, panel, viewport, base, capture);
+    let clip = w.clip;
     let radii = g.radii.map(|r| viewport.scale(r).raw());
     let radius = radii[0];
     if g.rect.size.iter().all(|&u| u > U::ZERO) && clip[0] < clip[2] && clip[1] < clip[3] {
@@ -1715,31 +1801,12 @@ fn emit(
             w.clip = clip;
         }
 
-        // 6. Inset CSS box-shadow.
-        if let Some(shadow) = style.box_shadow
-            && shadow.mode == ShadowMode::Inset
-        {
-            w.emit_rect(
-                g.rect,
-                Source::Solid,
-                shadow.color,
-                QuadSpec {
-                    uv_q16: PaintRegion::FULL_UV,
-                    radii,
-                    border: [0; 4],
-                    shadow_blur: viewport.scale(shadow.blur).raw().max(64),
-                    shadow_mode: ShadowMode::Inset,
-                    silhouette: false,
-                    gradient: None,
-                    mask_rect: g.rect,
-                },
-            );
+        // 6. Hollow rounded/per-side borders & border-brush. An inner shadow is under them.
+        if !has_inner_shadow(panel) {
+            w.emit_borders(g.rect, radii);
         }
 
-        // 7. Hollow rounded/per-side borders & border-brush.
-        w.emit_borders(g.rect, radii);
-
-        // 8. Text (with optional text-shadow and underline).
+        // 7. Text (with optional text-shadow and underline).
         w.text();
     }
     let explicit = panel

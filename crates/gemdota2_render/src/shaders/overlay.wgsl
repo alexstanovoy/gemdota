@@ -170,13 +170,20 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
             discard;
         }
     } else if shadow_mode == 3u {
-        let d_out = sd_rounded_box(p, half_size, q.radii);
-        if d_out > 0.0 { discard; }
+        if sd_rounded_box(p, half_size, q.radii) > 0.0 { discard; }
+        // Light comes through the hole. It grows with the square of the way from the edge, all of it
+        // after the blur, and the corners are as round as they were measured in the game.
         let blur = max(q.shadow_mask.x, 1.0);
-        let depth = -d_out;
-        if depth >= blur { discard; }
-        let f = 1.0 - clamp(depth / blur, 0.0, 1.0);
-        coverage *= f * f;
+        let hole_min = q.border.wx - half_size;
+        let hole_max = half_size - q.border.yz;
+        let hole_half = 0.5 * (hole_max - hole_min);
+        if all(hole_half > vec2f(0.0)) {
+            let radii = max(q.radii, vec4f(blur + min(blur, 128.0)));
+            let depth = -sd_rounded_box(p - 0.5 * (hole_min + hole_max), hole_half, radii);
+            let light = clamp(depth / blur, 0.0, 1.0);
+            if light == 1.0 { discard; }
+            coverage *= 1.0 - light * light;
+        }
     } else {
         if any(q.radii > vec4f(0.0)) {
             let d_out = sd_rounded_box(p, half_size, q.radii);

@@ -642,7 +642,9 @@ impl Paint {
                 || (q.border.iter().any(|&b| b < 0)
                     && !matches!(
                         q.shadow_mode,
-                        OverlayShadow::OuterFill | OverlayShadow::OuterHollow
+                        OverlayShadow::OuterFill
+                            | OverlayShadow::OuterHollow
+                            | OverlayShadow::Inset
                     ))
                 || q.shadow_blur < 0
                 || q.clip_node > clips

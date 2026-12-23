@@ -1,3 +1,4 @@
+use gemdota2_gpu_types::overlay::ShadowMode;
 use gemdota2_ui::{
     DocumentId, Fonts, LayoutUnit as U, Ui, Viewport,
     draw::{DrawList, FORMAT_VERSION, Op, Quad, Source},
@@ -610,4 +611,58 @@ fn a_box_of_whole_pixels_is_drawn_on_whole_pixels() {
     assert_eq!(bar.geometry.rect.origin[1], U::from_raw(7 * 64 + 32));
     let drawn = [[0, 8], [30, 8], [30, 17], [0, 17]].map(|p| p.map(|v| v * 64));
     assert_eq!(ui.draw_list().quads()[0].corners, drawn);
+}
+
+/// The list of stock lobbies has `inset #000000 -3px 2px 4px 3px`. The game leaves nothing dark on the
+/// left of it, 5 pixels at the top, 6 on the right and 1 at the bottom, before it starts to fade.
+#[test]
+fn an_inner_shadow_lies_over_the_children_and_leaves_a_hole_moved_by_its_offset() {
+    let css = "#List{position:100px 50px 0;width:200px;height:100px;background-color:white;
+            box-shadow:inset #000000 -3px 2px 4px 3px;border:1px solid #ff0000;}
+        #Row{width:100%;height:100%;background-color:#00ff00;}";
+    let row = styled("Row", "", Vec::new());
+    let mut ui = mount_at(1080, css, vec![styled("List", "", vec![row])]);
+    let list = ui.draw_list();
+    let shadow = list
+        .quads()
+        .iter()
+        .position(|quad| quad.shadow_mode == ShadowMode::Inset);
+    let shadow = shadow.expect("the shadow is drawn");
+    let quad = &list.quads()[shadow];
+    assert_eq!(quad.border, [5, 6, 1, 0].map(|v| v * 64));
+    assert_eq!(quad.shadow_blur, 4 * 64);
+    let colours = list.quads().iter().map(|quad| [quad.tint[0], quad.tint[1]]);
+    let below = colours.clone().position(|colour| colour == [0, 255]);
+    let edge = colours.clone().position(|colour| colour == [255, 0]);
+    assert!(below < Some(shadow), "the row is under the shadow");
+    assert!(edge > Some(shadow), "and the border over it");
+
+    // A change of the panel finds its shadow again, behind everything that its children draw.
+    let panel = ui.resolve(ui.root(), "List").unwrap();
+    ui.set_visible(panel, false).unwrap();
+    ui.flush();
+    ui.set_visible(panel, true).unwrap();
+    ui.flush();
+    let mut patched = list;
+    patched.refresh(&ui);
+    assert_eq!(patched.quads(), ui.draw_list().quads());
+}
+
+/// The arrow of a stock list is 32 pixels wide and `right 38px`: the game has it 6 from the edge.
+#[test]
+fn a_picture_placed_from_the_right_starts_so_far_from_there() {
+    let css = "#List{position:100px 50px 0;width:200px;height:40px;
+        background-image:url(\"s2r://panorama/images/arrow_png.vtex\");background-repeat:no-repeat;
+        background-position:right 38px 50%;background-size:32px 32px;}";
+    let ui = mount_at(1080, css, vec![styled("List", "", Vec::new())]);
+    let drawn = ui.draw_list();
+    let arrow = drawn
+        .quads()
+        .iter()
+        .find(|quad| matches!(quad.source, Source::Image(_)));
+    let [from, _, to, _] = arrow.expect("the arrow is drawn").corners;
+    assert_eq!(
+        [from, to],
+        [[262, 54], [294, 86]].map(|p| p.map(|v| v * 64))
+    );
 }
