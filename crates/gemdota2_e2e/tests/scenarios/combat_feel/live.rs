@@ -338,6 +338,36 @@ fn each_button_names_its_key_only_while_there_is_something_to_use() {
 }
 
 #[test]
+fn the_key_on_a_button_is_written_in_the_middle_of_its_badge() {
+    let player = Player::with(&["blink", "force_staff", "cyclone"]);
+    let ui = player.ear.client.active_ui().expect("an interface");
+    let slots = ["inventory_slot_0", "inventory_slot_1", "inventory_slot_2"];
+    let badges = slots.map(|slot| {
+        let slot = ui.resolve(ui.root(), slot).expect("the slot");
+        let key = ui.resolve(slot, "HotkeyContainer").expect("its key");
+        let inside = ui.descendants(key).expect("its inside");
+        let label = inside.iter().find(|panel| panel.text.is_some());
+        let label = label.expect("the letter");
+        let line = &label.label.as_ref().expect("shaped text").lines[0];
+        let glyphs = &label.label.as_ref().expect("shaped text").glyphs[line.glyphs.clone()];
+        let room = label.geometry.content_box.size[0].raw();
+        let [before, text] = [glyphs[0].origin[0].raw(), line.width.raw()];
+        let after = room - before - text;
+        (
+            label.text.clone().unwrap_or_default(),
+            after > 64 && (before - after).abs() <= 64,
+        )
+    });
+    expect(
+        badges,
+        Expected::contract(
+            "7029 centres the letter in a badge that is wider than it",
+            ["Z", "X", "C"].map(|key| (key.to_owned(), true)),
+        ),
+    );
+}
+
+#[test]
 fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
     let mut player = Player::with(&[]);
     let hero = player.hero();

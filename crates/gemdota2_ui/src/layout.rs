@@ -391,7 +391,9 @@ impl Ui {
         let resolved = if l.visibility == Visibility::Collapse {
             ZERO
         } else if self.rows[i].text.is_some() || self.rows[i].label.is_some() {
-            let text_fit = self.measure_label(i, room, size[0].is_some(), work);
+            let least = l.min[0].resolve(query.room[0]) - inset.total(0);
+            let least = least.max(U::ZERO);
+            let text_fit = self.measure_label(i, room, size[0].is_some(), least, work);
             text_width = Some(clamp(0, text_fit[0] + inset.total(0)));
             if self.nodes[i].children.is_empty() {
                 std::array::from_fn(|a| {

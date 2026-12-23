@@ -456,7 +456,8 @@ impl Shaper<'_> {
 }
 
 impl Label {
-    fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool) {
+    /// `least` is how wide the label is at least, by its `min-width`.
+    fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool, least: U) {
         if style.shrink && self.size[0] > room[0] && room[0] > U::ZERO {
             let shrink = |v: U| v.scaled(room[0].raw(), self.size[0].raw());
             self.em = self.em.map(shrink);
@@ -471,7 +472,11 @@ impl Label {
             }
             self.size = self.size.map(shrink);
         }
-        let width = if fixed_width { room[0] } else { self.size[0] };
+        let width = if fixed_width {
+            room[0]
+        } else {
+            self.size[0].max(least)
+        };
         for line in &self.lines {
             let free = width - line.width;
             let offset = match style.align {
@@ -524,9 +529,10 @@ impl Ui {
         i: usize,
         room: [U; 2],
         fixed_width: bool,
+        least_width: U,
         work: &mut Work,
     ) -> [U; 2] {
-        let key = (room[0], fixed_width);
+        let key = (room[0], fixed_width, least_width);
         let row = &mut self.rows[i];
         if self.nodes[i].shape_key == Some(key) {
             return row.label.as_ref().map_or([U::ZERO; 2], |label| label.size);
@@ -588,7 +594,7 @@ impl Ui {
         if style.ellipsis && room[0] > U::ZERO {
             shaper.apply_ellipsis(room[0], &mut out);
         }
-        out.fit(style, room, fixed_width);
+        out.fit(style, room, fixed_width, least_width);
         out.measure_ink(&self.fonts, &mut self.metrics);
         let size = out.size;
         row.label = Some(out);
