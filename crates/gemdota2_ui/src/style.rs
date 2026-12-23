@@ -4,7 +4,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
 
-use crate::{LayoutUnit as U, geometry::div_round, gradient::parse_gradient, hud::Edge};
+use crate::{
+    LayoutUnit as U, Viewport,
+    geometry::div_round,
+    gradient::parse_gradient,
+    hud::Edge,
+};
 
 pub type Color = [u8; 4];
 
@@ -413,22 +418,32 @@ impl Default for TextStyle {
     }
 }
 
-/// Panorama CSS `blur: gaussian(σx[, σy[, passes]])` specification in 1080p design pixels.
+/// Deviation of the Gaussian blur of `blur: gaussian(σx[, σy[, passes]])`, in 1080p design pixels.
+/// The game blurs both ways alike and only once: all of its numbers just make that one blur stronger.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Blur {
-    pub sigma: [U; 2],
-    pub passes: u8,
-}
+pub struct Blur(pub U);
 
 impl Blur {
-    pub const NONE: Self = Self {
-        sigma: [U::ZERO; 2],
-        passes: 0,
-    };
+    pub const NONE: Self = Self(U::ZERO);
+    /// However strong it is, the game never blurs wider than six pixels of the screen, in Q26.6.
+    const WIDEST_Q6: i32 = 6 * 64;
+
+    fn gaussian(across: U, down: U, passes: u32) -> Self {
+        let both = i64::from(across.raw()) + i64::from(down.raw());
+        Self(U::from_raw(div_round(
+            both.saturating_mul(3 * i64::from(passes)),
+            5,
+        )))
+    }
 
     #[must_use]
     pub fn is_active(self) -> bool {
-        self.passes > 0 && (self.sigma[0] > U::ZERO || self.sigma[1] > U::ZERO)
+        self.0 > U::ZERO
+    }
+
+    /// The deviation in pixels of a screen, in Q26.6.
+    pub(crate) fn on(self, viewport: Viewport) -> i32 {
+        viewport.scale(self.0).raw().min(Self::WIDEST_Q6)
     }
 }
 
@@ -1095,8 +1110,7 @@ impl Style {
             shadow.offset[1] = sy.apply(shadow.offset[1]);
             shadow.blur = sx.apply(shadow.blur);
         }
-        self.blur.sigma[0] = sx.apply(self.blur.sigma[0]);
-        self.blur.sigma[1] = sy.apply(self.blur.sigma[1]);
+        self.blur.0 = sx.apply(self.blur.0);
         self.text.paragraph_spacing = sy.apply(self.text.paragraph_spacing);
     }
 }
@@ -1113,26 +1127,11 @@ pub(crate) fn parse_blur(v: &str) -> Option<Blur> {
         Some(tok) => px(tok)?.max(U::ZERO),
         None => sx,
     };
-    let passes = match tokens.next() {
-        Some(tok) => {
-            let n = parse_iteration_count(tok)?;
-            if n == 0 {
-                return Some(Blur::NONE);
-            }
-            n.clamp(1, 4) as u8
-        }
-        None => 1,
-    };
+    let passes = tokens.next().map_or(Some(1), parse_iteration_count)?;
     if tokens.next().is_some() {
         return None;
     }
-    if sx == U::ZERO && sy == U::ZERO {
-        return Some(Blur::NONE);
-    }
-    Some(Blur {
-        sigma: [sx, sy],
-        passes,
-    })
+    Some(Blur::gaussian(sx, sy, passes))
 }
 
 fn parse_iteration_count(word: &str) -> Option<u32> {
@@ -1694,51 +1693,34 @@ fn color_base(s: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnimationDirection, AnimationFill, Blur, U, parse_animation_shorthand, parse_blur,
+        AnimationDirection, AnimationFill, Blur, U, Viewport, parse_animation_shorthand, parse_blur,
     };
 
     #[test]
-    fn parse_blur_supports_one_two_and_three_args() {
+    fn the_numbers_of_a_blur_add_up_to_one_deviation() {
+        let wide = |tenths: i32| Some(Blur(U::from_raw((tenths * 64 + 5) / 10)));
         assert_eq!(parse_blur("none"), Some(Blur::NONE));
-        assert_eq!(
-            parse_blur("gaussian(5)"),
-            Some(Blur {
-                sigma: [U::px(5), U::px(5)],
-                passes: 1,
-            })
-        );
-        assert_eq!(
-            parse_blur("gaussian(6px)"),
-            Some(Blur {
-                sigma: [U::px(6), U::px(6)],
-                passes: 1,
-            })
-        );
-        assert_eq!(
-            parse_blur("gaussian(3, 2)"),
-            Some(Blur {
-                sigma: [U::px(3), U::px(2)],
-                passes: 1,
-            })
-        );
-        assert_eq!(
-            parse_blur("gaussian(3, 2, 2)"),
-            Some(Blur {
-                sigma: [U::px(3), U::px(2)],
-                passes: 2,
-            })
-        );
-        assert_eq!(
-            parse_blur("gaussian(4, 4, 9)"),
-            Some(Blur {
-                sigma: [U::px(4), U::px(4)],
-                passes: 4,
-            })
-        );
+        assert_eq!(parse_blur("gaussian(5)"), wide(60));
+        assert_eq!(parse_blur("gaussian(6px)"), wide(72));
+        assert_eq!(parse_blur("gaussian(3, 2)"), wide(30));
+        assert_eq!(parse_blur("gaussian(3, 2, 2)"), wide(60));
         assert_eq!(parse_blur("gaussian(0)"), Some(Blur::NONE));
         assert_eq!(parse_blur("gaussian(4, 4, 0)"), Some(Blur::NONE));
         assert_eq!(parse_blur("gaussian(1, 2, 3, 4)"), None);
         assert_eq!(parse_blur("box(4)"), None);
+    }
+
+    #[test]
+    fn a_blur_grows_with_the_screen_but_never_over_six_of_its_pixels() {
+        let on = |css: &str, width, height| {
+            let viewport = Viewport::new(width, height).unwrap();
+            parse_blur(css).unwrap().on(viewport)
+        };
+        assert_eq!(on("gaussian(2)", 1920, 1080), 154);
+        assert_eq!(on("gaussian(2)", 3840, 2160), 308);
+        for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+            assert_eq!(on("gaussian(12px)", width, height), 6 * 64, "{width}");
+        }
     }
 
     #[test]

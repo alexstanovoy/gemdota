@@ -1618,6 +1618,145 @@ fn pictures_masks_and_gradients_have_the_colours_of_the_game() {
     }
 }
 
+/// The number a display holds for so much light.
+fn shown_as(light: f32) -> f32 {
+    let number = if light <= 0.003_130_8 {
+        12.92 * light
+    } else {
+        1.055 * libm::powf(light, 1.0 / 2.4) - 0.055
+    };
+    255.0 * number
+}
+
+const FAINT_WIDTH: usize = 512;
+const FAINT_COVER: f32 = 0.05;
+
+/// The levels of a row of pixels from nothing to a twentieth of white, drawn at once or out of focus.
+fn faint_levels(is_blurred: bool) -> Vec<u8> {
+    use gemdota2_draw::{BlurPass, BlurRegion};
+    use gemdota2_render::{Gradient, GradientStop, OffscreenPlan};
+
+    const HEIGHT: usize = 8;
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([FAINT_WIDTH as u32, HEIGHT as u32], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let blank = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let pages = vec![blank; gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            pages: &pages,
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mut stops = [GradientStop::default(); 8];
+    for (stop, cover) in stops.iter_mut().zip([0.0, 1.0]) {
+        *stop = GradientStop {
+            offset: cover,
+            srgb: [1.0, 1.0, 1.0, cover],
+        };
+    }
+    let nothing_to_white = Gradient {
+        radial: false,
+        points: [0.0, 0.0, 1.0, 0.0],
+        radii: [0.0; 2],
+        stop_count: 2,
+        stops,
+    };
+    let [right, bottom] = [FAINT_WIDTH, HEIGHT].map(|side| side as i32 * 64);
+    let faint = Quad {
+        corners: [[0, 0], [right, 0], [right, bottom], [0, bottom]],
+        clip: [0, 0, right, bottom],
+        tint: [1.0, 1.0, 1.0, FAINT_COVER],
+        gradient: Some(0),
+        ..Quad::default()
+    };
+    let atlas_size = gemdota2_draw::BLUR_ATLAS_SIZE;
+    let shown = if is_blurred {
+        let rect = [0, 0, FAINT_WIDTH as u32, HEIGHT as u32];
+        renderer.set_offscreen(OffscreenPlan {
+            blur: Some(BlurPass {
+                target_page: OverlayPageId::BLUR,
+                atlas_size,
+                quads: vec![faint],
+                clips: Vec::new(),
+                gradients: vec![nothing_to_white],
+                regions: vec![BlurRegion {
+                    atlas_rect: rect,
+                    sigma_texels: 2.0,
+                    quad_range: [0, 1],
+                }],
+            }),
+            ..OffscreenPlan::default()
+        });
+        Quad {
+            page: Some(OverlayPageId::BLUR),
+            uv: [
+                0.0,
+                0.0,
+                FAINT_WIDTH as f32 / atlas_size[0] as f32,
+                HEIGHT as f32 / atlas_size[1] as f32,
+            ],
+            tint: [1.0; 4],
+            gradient: None,
+            ..faint
+        }
+    } else {
+        faint
+    };
+    let deltas = [
+        Delta::Gradients(&[nothing_to_white]),
+        Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &[shown],
+        },
+    ];
+    apply(&mut renderer, 0, &deltas).unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let row = &picture.color.as_chunks::<4>().0[HEIGHT / 2 * FAINT_WIDTH..][..FAINT_WIDTH];
+    row.iter().map(|pixel| pixel[0]).collect()
+}
+
+/// The pixels, but for those of the edges, that are more than one level from where they belong.
+fn missed_levels(levels: &[u8]) -> Vec<(usize, u8, f32)> {
+    const EDGE: usize = 8;
+    let wanted = |x: usize| shown_as(FAINT_COVER * (x as f32 + 0.5) / FAINT_WIDTH as f32);
+    let inner = levels.iter().enumerate().skip(EDGE);
+    inner
+        .take(FAINT_WIDTH - 2 * EDGE)
+        .map(|(x, level)| (x, *level, wanted(x)))
+        .filter(|(_, level, wanted)| (f32::from(*level) - wanted).abs() > 1.0)
+        .collect()
+}
+
+/// What is hardly there adds but a few parts of 255 of the light. A display has more dark levels than
+/// that, and all of them must be there.
+#[test]
+fn a_faint_gradient_has_every_level_between_its_ends() {
+    assert_eq!(missed_levels(&faint_levels(false)), []);
+}
+
+/// A panel out of focus is drawn aside first. Kept there with too few levels, it has contours.
+#[test]
+fn a_faint_gradient_out_of_focus_has_no_contours() {
+    assert_eq!(missed_levels(&faint_levels(true)), []);
+}
+
 #[test]
 fn outer_shadow_surrounds_the_panel_box_without_a_gap_and_never_paints_under_it() {
     use gemdota2_render::OverlayShadow;

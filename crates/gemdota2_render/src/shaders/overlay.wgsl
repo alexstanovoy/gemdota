@@ -290,10 +290,5 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         let add_part = display(max(premul_rgb - vec3f(a), vec3f(0.0)), 1u);
         return vec4f(min(base_part + add_part, vec3f(1.0)), a);
     }
-    let out_rgb = display(rgb, frame.encode_srgb);
-    let screen_blend = ((q.flags.y >> 7u) & 1u) != 0u;
-    if screen_blend {
-        return vec4f(out_rgb * color.a, color.a);
-    }
-    return vec4f(out_rgb, color.a);
+    return vec4f(display(rgb, frame.encode_srgb) * color.a, color.a);
 }

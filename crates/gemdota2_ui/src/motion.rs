@@ -185,32 +185,6 @@ fn lerp_box_shadow(a: Option<BoxShadow>, b: Option<BoxShadow>, f: Ratio) -> Opti
     })
 }
 
-fn lerp_blur(a: Blur, b: Blur, f: Ratio) -> Blur {
-    if f == Ratio::ZERO {
-        return a;
-    }
-    if f == Ratio::ONE {
-        return b;
-    }
-    let sx = lerp_u(a.sigma[0], b.sigma[0], f).max(U::ZERO);
-    let sy = lerp_u(a.sigma[1], b.sigma[1], f).max(U::ZERO);
-    let passes = if a.passes == 0 {
-        b.passes
-    } else if b.passes == 0 || f.0 < 32768 {
-        a.passes
-    } else {
-        b.passes
-    };
-    if passes == 0 || (sx == U::ZERO && sy == U::ZERO) {
-        Blur::NONE
-    } else {
-        Blur {
-            sigma: [sx, sy],
-            passes,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     Width(Length),
@@ -286,7 +260,7 @@ impl Value {
             }
             (Self::HueRotation(a), Self::HueRotation(b)) => s.hue_rotation = lerp(a, b, t),
             (Self::BoxShadow(a), Self::BoxShadow(b)) => s.box_shadow = lerp_box_shadow(a, b, t),
-            (Self::Blur(a), Self::Blur(b)) => s.blur = lerp_blur(a, b, t),
+            (Self::Blur(a), Self::Blur(b)) => s.blur = Blur(lerp_u(a.0, b.0, t)),
             (Self::Transform(a), Self::Transform(b)) => {
                 s.transform = Transform {
                     translation: std::array::from_fn(|i| {
@@ -575,8 +549,9 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::{lerp_blur, lerp_color};
-    use crate::{Blur, LayoutUnit as U, Ratio};
+    use super::lerp_color;
+    use crate::{DocumentId, Ratio, Ui, UiTime, Viewport};
+    use heatel::panorama::{Layout, Panel, StyleInclude, parse_css};
 
     #[test]
     fn lerp_color_uses_premultiplied_alpha_without_dark_fringe() {
@@ -603,38 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn lerp_blur_interpolates_axes_and_passes() {
-        let a = Blur {
-            sigma: [U::px(2), U::px(4)],
-            passes: 1,
-        };
-        let b = Blur {
-            sigma: [U::px(10), U::px(8)],
-            passes: 2,
-        };
-        assert_eq!(lerp_blur(a, b, Ratio::ZERO), a);
-        assert_eq!(lerp_blur(a, b, Ratio::ONE), b);
-        assert_eq!(
-            lerp_blur(a, b, Ratio(32768)),
-            Blur {
-                sigma: [U::px(6), U::px(6)],
-                passes: 2,
-            }
-        );
-        assert_eq!(
-            lerp_blur(Blur::NONE, b, Ratio(32768)),
-            Blur {
-                sigma: [U::px(5), U::px(4)],
-                passes: 2,
-            }
-        );
-    }
-
-    #[test]
     fn background_color_transition_skips_when_either_side_is_gradient() {
-        use crate::{DocumentId, Ui, UiTime, Viewport};
-        use heatel::panorama::{Layout, Panel, StyleInclude, parse_css};
-
         let css = r#"
             #Root { width: 640px; height: 360px; }
             #Box {

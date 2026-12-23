@@ -29,7 +29,7 @@ const MAX_PORTRAIT_VISIBLE: usize = MAX_SCENE_PANELS * MAX_PORTRAIT_VISIBLE_PER_
 const SCENE_BLIT_BASE: usize = 0;
 const PARTICLE_BLIT_BASE: usize = MAX_SCENE_PANELS;
 const BLUR_PARAM_BASE: usize = MAX_SCENE_PANELS + MAX_PARTICLE_SCENES;
-const MAX_BLUR_PARAM_SLOTS: usize = BLUR_PARAM_BASE + MAX_BLUR_REGIONS * 4 * 2;
+const MAX_BLUR_PARAM_SLOTS: usize = BLUR_PARAM_BASE + MAX_BLUR_REGIONS * 2;
 
 pub type OffscreenBlur = BlurPass;
 
@@ -199,7 +199,6 @@ struct BlurTargets {
     out: TextureView,
     source_bind: BindGroup,
     across_bind: BindGroup,
-    out_bind: BindGroup,
 }
 
 impl BlurTargets {
@@ -221,7 +220,6 @@ impl BlurTargets {
             size,
             source_bind: bind(&source),
             across_bind: bind(&across),
-            out_bind: bind(&out),
             source,
             across,
             out,
@@ -669,50 +667,29 @@ impl Offscreen {
         let [atlas_w, atlas_h] = self.blur.size;
         let inv_w = 1.0 / atlas_w as f32;
         let inv_h = 1.0 / atlas_h as f32;
-        let max_passes = blur
-            .regions
-            .iter()
-            .map(|r| r.passes.clamp(1, 4))
-            .max()
-            .unwrap_or(1);
 
         self.params_scratch.clear();
-        let mut schedule: Vec<(u8, bool, u32, [u32; 4])> = Vec::new();
-        for pass_idx in 0..max_passes {
-            for region in blur.regions.iter().take(MAX_BLUR_REGIONS) {
-                let total_passes = region.passes.clamp(1, 4);
-                if pass_idx >= total_passes {
-                    continue;
-                }
-                let [rx, ry, rw, rh] = region.atlas_rect;
-                if rw == 0 || rh == 0 || rx + rw > atlas_w || ry + rh > atlas_h {
-                    continue;
-                }
-                let uv_bounds = [
-                    (rx as f32 + 0.5) * inv_w,
-                    (ry as f32 + 0.5) * inv_h,
-                    ((rx + rw) as f32 - 0.5) * inv_w,
-                    ((ry + rh) as f32 - 0.5) * inv_h,
-                ];
-                let slot_h = BLUR_PARAM_BASE as u32 + self.params_scratch.len() as u32;
-                if slot_h as usize + 1 >= MAX_BLUR_PARAM_SLOTS {
-                    break;
-                }
+        let mut rects = Vec::with_capacity(MAX_BLUR_REGIONS);
+        for region in blur.regions.iter().take(MAX_BLUR_REGIONS) {
+            let [rx, ry, rw, rh] = region.atlas_rect;
+            if rw == 0 || rh == 0 || rx + rw > atlas_w || ry + rh > atlas_h {
+                continue;
+            }
+            let uv_bounds = [
+                (rx as f32 + 0.5) * inv_w,
+                (ry as f32 + 0.5) * inv_h,
+                ((rx + rw) as f32 - 0.5) * inv_w,
+                ((ry + rh) as f32 - 0.5) * inv_h,
+            ];
+            let sigma = region.sigma_texels.clamp(0.0, 16.0);
+            for direction in [[inv_w, 0.0], [0.0, inv_h]] {
                 self.params_scratch.push(GpuBlurParams {
-                    direction_radius: [inv_w, 0.0, region.sigma_texels[0].clamp(0.0, 16.0), 0.0],
+                    direction_radius: [direction[0], direction[1], sigma, 0.0],
                     uv_bounds,
                     exposure_flags: [1.0, 1.0, 0.0, 0.0],
                 });
-                let slot_v = BLUR_PARAM_BASE as u32 + self.params_scratch.len() as u32;
-                let final_pass = pass_idx + 1 == total_passes;
-                self.params_scratch.push(GpuBlurParams {
-                    direction_radius: [0.0, inv_h, region.sigma_texels[1].clamp(0.0, 16.0), 0.0],
-                    uv_bounds,
-                    exposure_flags: [1.0, 1.0, 0.0, if final_pass { 1.0 } else { 0.0 }],
-                });
-                schedule.push((pass_idx, false, slot_h, region.atlas_rect));
-                schedule.push((pass_idx, true, slot_v, region.atlas_rect));
             }
+            rects.push(region.atlas_rect);
         }
         if self.params_scratch.is_empty() {
             Self::clear_target(encoder, "offscreen-blur-clear", &self.blur.out);
@@ -726,68 +703,36 @@ impl Offscreen {
         );
         uploaded += params_bytes.len() as u64;
 
-        for pass_idx in 0..max_passes {
-            let load = if pass_idx == 0 {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("offscreen-blur-h"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.blur.across,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-                let blur_pipeline = self.render_device.blur_pipeline();
-                pass.set_pipeline(&blur_pipeline);
-                let bind = if pass_idx == 0 {
-                    &self.blur.source_bind
-                } else {
-                    &self.blur.out_bind
-                };
-                pass.set_bind_group(0, bind, &[]);
-                for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
-                    if p == pass_idx && !is_v {
-                        pass.set_scissor_rect(rx, ry, rw, rh);
-                        let v0 = slot * 3;
-                        pass.draw(v0..v0 + 3, 0..1);
-                        draws += 1;
-                    }
-                }
-            }
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("offscreen-blur-v"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.blur.out,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-                let blur_pipeline = self.render_device.blur_pipeline();
-                pass.set_pipeline(&blur_pipeline);
-                pass.set_bind_group(0, &self.blur.across_bind, &[]);
-                for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
-                    if p == pass_idx && is_v {
-                        pass.set_scissor_rect(rx, ry, rw, rh);
-                        let v0 = slot * 3;
-                        pass.draw(v0..v0 + 3, 0..1);
-                        draws += 1;
-                    }
-                }
+        let ways = [
+            (
+                "offscreen-blur-h",
+                &self.blur.source_bind,
+                &self.blur.across,
+            ),
+            ("offscreen-blur-v", &self.blur.across_bind, &self.blur.out),
+        ];
+        for (way, (label, source, view)) in ways.into_iter().enumerate() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            let blur_pipeline = self.render_device.blur_pipeline();
+            pass.set_pipeline(&blur_pipeline);
+            pass.set_bind_group(0, source, &[]);
+            for (index, &[x, y, width, height]) in rects.iter().enumerate() {
+                pass.set_scissor_rect(x, y, width, height);
+                let first = 3 * (BLUR_PARAM_BASE + 2 * index + way) as u32;
+                pass.draw(first..first + 3, 0..1);
+                draws += 1;
             }
         }
         (draws, uploaded)

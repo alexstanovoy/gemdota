@@ -1,6 +1,6 @@
 use crate::{
     ClipRegion, Config, Delta, Error, Gradient, Overlay, OverlayBlend, OverlayPageId,
-    OverlayShadow, PageFormat, Quad, ResidencyKey,
+    OverlayShadow, Quad, ResidencyKey,
     device::{Limits, RenderDevice},
     gpu::*,
     material::linear,
@@ -25,23 +25,45 @@ pub(crate) struct Sheet {
     pub(crate) layers: u32,
 }
 
+/// How a quad meets what is under it. Its colour always comes multiplied by its cover: what is hardly
+/// there would lose its finer levels if the cover was rounded before it dimmed the colour.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PaintBlend {
-    Normal,
+    Over,
     Screen,
-    Premul,
 }
 
-fn quad_paint_blend(blend: OverlayBlend, page: OverlayPageId, is_gradient: bool) -> PaintBlend {
-    if !matches!(blend, OverlayBlend::Normal) {
-        PaintBlend::Screen
-    } else if !is_gradient
-        && (page == OverlayPageId::SCENE_PARTICLE || page == OverlayPageId::SCENE_PORTRAIT)
-    {
-        PaintBlend::Premul
-    } else {
-        PaintBlend::Normal
+impl PaintBlend {
+    const fn of(blend: OverlayBlend) -> Self {
+        match blend {
+            OverlayBlend::Normal => Self::Over,
+            OverlayBlend::Screen | OverlayBlend::Overlay => Self::Screen,
+        }
     }
+
+    const fn state(self) -> wgpu::BlendState {
+        match self {
+            Self::Over => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            Self::Screen => wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::OVER,
+            },
+        }
+    }
+}
+
+/// Whether the colours of a page are multiplied by their cover already. Those drawn here are.
+fn is_premultiplied(page: OverlayPageId) -> bool {
+    [
+        OverlayPageId::BLUR,
+        OverlayPageId::SCENE_PARTICLE,
+        OverlayPageId::SCENE_PORTRAIT,
+    ]
+    .contains(&page)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,12 +83,8 @@ struct Run {
 }
 
 pub(crate) struct Paint {
-    pipeline: wgpu::RenderPipeline,
-    screen_pipeline: wgpu::RenderPipeline,
-    premul_pipeline: wgpu::RenderPipeline,
-    blur_pipeline: wgpu::RenderPipeline,
-    blur_screen_pipeline: wgpu::RenderPipeline,
-    blur_premul_pipeline: wgpu::RenderPipeline,
+    pipelines: OverlayPipelines,
+    blur_pipelines: OverlayPipelines,
     group0_layout: wgpu::BindGroupLayout,
     group1_layout: wgpu::BindGroupLayout,
     atlas_sampler: wgpu::Sampler,
@@ -139,143 +157,61 @@ pub(crate) fn validate_overlay(
     Ok(())
 }
 
-pub(crate) fn create_overlay_pipeline(
-    device: &Device,
-    module: &wgpu::ShaderModule,
-    pipe_layout: &wgpu::PipelineLayout,
-    label: &'static str,
-    format: wgpu::TextureFormat,
-    blend: wgpu::BlendState,
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        layout: Some(pipe_layout),
-        label: Some(label),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("overlay_vertex"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("overlay_fragment"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
+/// What paints over a target of a format, and what lights it up as a screen does.
+#[derive(Clone)]
+pub(crate) struct OverlayPipelines {
+    over: wgpu::RenderPipeline,
+    screen: wgpu::RenderPipeline,
 }
 
-pub(crate) fn create_overlay_pipelines(
-    device: &Device,
-    module: &wgpu::ShaderModule,
-    pipe_layout: &wgpu::PipelineLayout,
-    format: PageFormat,
-) -> (
-    wgpu::RenderPipeline,
-    wgpu::RenderPipeline,
-    wgpu::RenderPipeline,
-) {
-    let surface_format = texture::to_wgpu_format(format);
-    let pipeline = create_overlay_pipeline(
-        device,
-        module,
-        pipe_layout,
-        "overlay",
-        surface_format,
-        wgpu::BlendState::ALPHA_BLENDING,
-    );
-    let screen_blend = wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrc,
-            operation: wgpu::BlendOperation::Add,
-        },
-        alpha: wgpu::BlendComponent::OVER,
-    };
-    let screen_pipeline = create_overlay_pipeline(
-        device,
-        module,
-        pipe_layout,
-        "overlay-screen",
-        surface_format,
-        screen_blend,
-    );
-    let premul_pipeline = create_overlay_pipeline(
-        device,
-        module,
-        pipe_layout,
-        "overlay-premul",
-        surface_format,
-        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-    );
-    (pipeline, screen_pipeline, premul_pipeline)
-}
+impl OverlayPipelines {
+    pub const COUNT: u64 = 2;
 
-pub(crate) fn create_overlay_blur_pipelines(
-    device: &Device,
-    module: &wgpu::ShaderModule,
-    pipe_layout: &wgpu::PipelineLayout,
-) -> (
-    wgpu::RenderPipeline,
-    wgpu::RenderPipeline,
-    wgpu::RenderPipeline,
-) {
-    let screen_blend = wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrc,
-            operation: wgpu::BlendOperation::Add,
-        },
-        alpha: wgpu::BlendComponent::OVER,
-    };
-    // Porter-Duff source-over storing linear premultiplied RGBA into the offscreen blur source
-    // target so separable Gaussian blur never creates dark halos against transparent pixels.
-    let blur_premul_blend = wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::SrcAlpha,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-        alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-    };
-    let blur_pipeline = create_overlay_pipeline(
-        device,
-        module,
-        pipe_layout,
-        "overlay-blur-src",
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        blur_premul_blend,
-    );
-    let blur_screen_pipeline = create_overlay_pipeline(
-        device,
-        module,
-        pipe_layout,
-        "overlay-blur-src-screen",
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        screen_blend,
-    );
-    let blur_premul_pipeline = create_overlay_pipeline(
-        device,
-        module,
-        pipe_layout,
-        "overlay-blur-src-premul",
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-    );
-    (blur_pipeline, blur_screen_pipeline, blur_premul_pipeline)
+    pub fn new(
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let pipeline = |label, blend: PaintBlend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                layout: Some(layout),
+                label: Some(label),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("overlay_vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("overlay_fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend.state()),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            over: pipeline("overlay", PaintBlend::Over),
+            screen: pipeline("overlay-screen", PaintBlend::Screen),
+        }
+    }
+
+    fn of(&self, blend: PaintBlend) -> &wgpu::RenderPipeline {
+        match blend {
+            PaintBlend::Over => &self.over,
+            PaintBlend::Screen => &self.screen,
+        }
+    }
 }
 
 impl Paint {
@@ -355,18 +291,10 @@ impl Paint {
                 layers: page.layers,
             })
             .collect();
-        let (pipeline, screen_pipeline, premul_pipeline) = rd.overlay_pipelines(config.format);
-        let blur_pipeline = rd.overlay_blur_pipeline.clone();
-        let blur_screen_pipeline = rd.overlay_blur_screen_pipeline.clone();
-        let blur_premul_pipeline = rd.overlay_blur_premul_pipeline.clone();
         let atlas_tex = views[OverlayPageId::ATLAS.get() as usize].texture().clone();
         Self {
-            pipeline,
-            screen_pipeline,
-            premul_pipeline,
-            blur_pipeline,
-            blur_screen_pipeline,
-            blur_premul_pipeline,
+            pipelines: rd.overlay_pipelines(config.format),
+            blur_pipelines: rd.overlay_blur_pipelines.clone(),
             group0_layout: group0,
             group1_layout: group1,
             atlas_sampler,
@@ -752,7 +680,7 @@ impl Paint {
         let default_slot = SlotOrder {
             page: self.default,
             mask_page: None,
-            blend: PaintBlend::Normal,
+            blend: PaintBlend::Over,
         };
         for delta in changes {
             match delta {
@@ -772,7 +700,7 @@ impl Paint {
                         *slot = SlotOrder {
                             page,
                             mask_page: q.opacity_mask.map(|m| m.page),
-                            blend: quad_paint_blend(q.blend, page, q.gradient.is_some()),
+                            blend: PaintBlend::of(q.blend),
                         };
                     }
                 }
@@ -806,7 +734,7 @@ impl Paint {
                 self.next_runs.push(Run {
                     group: current_group.unwrap_or(0),
                     mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                    blend: current_blend.unwrap_or(PaintBlend::Normal),
+                    blend: current_blend.unwrap_or(PaintBlend::Over),
                     start: first,
                     end: i as u32,
                 });
@@ -831,7 +759,7 @@ impl Paint {
             self.next_runs.push(Run {
                 group: current_group.unwrap_or(0),
                 mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                blend: current_blend.unwrap_or(PaintBlend::Normal),
+                blend: current_blend.unwrap_or(PaintBlend::Over),
                 start: first,
                 end: self.pending.len() as u32,
             });
@@ -859,11 +787,7 @@ impl Paint {
         let mut active_blend: Option<PaintBlend> = None;
         for run in &self.runs {
             if active_blend != Some(run.blend) {
-                pass.set_pipeline(match run.blend {
-                    PaintBlend::Normal => &self.pipeline,
-                    PaintBlend::Screen => &self.screen_pipeline,
-                    PaintBlend::Premul => &self.premul_pipeline,
-                });
+                pass.set_pipeline(self.pipelines.of(run.blend));
                 active_blend = Some(run.blend);
             }
             pass.set_bind_group(
@@ -946,7 +870,7 @@ impl Paint {
                 .opacity_mask
                 .filter(|m| (m.page.get() as usize) < self.pages.len())
                 .map(|m| m.page.get() as usize);
-            let blend = quad_paint_blend(q.blend, page, q.gradient.is_some());
+            let blend = PaintBlend::of(q.blend);
             let group = if page == self.default {
                 None
             } else {
@@ -962,7 +886,7 @@ impl Paint {
                 self.blur_runs.push(Run {
                     group: current_group.unwrap_or(0),
                     mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                    blend: current_blend.unwrap_or(PaintBlend::Normal),
+                    blend: current_blend.unwrap_or(PaintBlend::Over),
                     start: first,
                     end: idx,
                 });
@@ -990,7 +914,7 @@ impl Paint {
             self.blur_runs.push(Run {
                 group: current_group.unwrap_or(0),
                 mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                blend: current_blend.unwrap_or(PaintBlend::Normal),
+                blend: current_blend.unwrap_or(PaintBlend::Over),
                 start: first,
                 end: self.scratch.len() as u32,
             });
@@ -1022,11 +946,7 @@ impl Paint {
         let mut active_blend: Option<PaintBlend> = None;
         for run in &self.blur_runs {
             if active_blend != Some(run.blend) {
-                pass.set_pipeline(match run.blend {
-                    PaintBlend::Normal => &self.blur_pipeline,
-                    PaintBlend::Screen => &self.blur_screen_pipeline,
-                    PaintBlend::Premul => &self.blur_premul_pipeline,
-                });
+                pass.set_pipeline(self.blur_pipelines.of(run.blend));
                 active_blend = Some(run.blend);
             }
             pass.set_bind_group(
@@ -1212,11 +1132,9 @@ fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad, brush_rect: [f
         OverlayShadow::OuterHollow => 2u32,
         OverlayShadow::Inset => 3u32,
     };
-    let screen_bit = u32::from(!matches!(q.blend, OverlayBlend::Normal));
     let flags_y = mode
         | (shadow_bits << 4)
         | (u32::from(q.silhouette) << 6)
-        | (screen_bit << 7)
         | ((q.clip_node & 1023) << 8)
         | (q.opacity_brush << 18);
     let radii = if q.radii != [0; 4] {
@@ -1240,10 +1158,7 @@ fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad, brush_rect: [f
     } else {
         [0.5, 0.5, 0.0, 100.0]
     };
-    let premul_bit = u32::from(matches!(
-        quad_paint_blend(q.blend, id, q.gradient.is_some()),
-        PaintBlend::Premul
-    ));
+    let premul_bit = u32::from(q.gradient.is_none() && is_premultiplied(id));
     let (mask_uv, mask_flags, mask_strength) = if let Some(m) = q
         .opacity_mask
         .filter(|m| (m.page.get() as usize) < pages.len())

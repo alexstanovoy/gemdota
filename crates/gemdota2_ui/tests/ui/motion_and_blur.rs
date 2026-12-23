@@ -293,10 +293,9 @@ fn per_panel_layer_blur_isolates_subtrees_and_skips_empty_panels() {
     assert_eq!(list.blur_layers().len(), 2);
     let l0 = &list.blur_layers()[0];
     let l1 = &list.blur_layers()[1];
-    assert_eq!(l0.sigma_q6, [4 * 64, 2 * 64]);
-    assert_eq!(l0.passes, 2);
-    assert_eq!(l1.sigma_q6, [3 * 64, 3 * 64]);
-    assert_eq!(l1.passes, 1);
+    // Both ways and both passes of the first one add up to 7.2 pixels, of which the game takes six.
+    assert_eq!(l0.sigma_q6, 6 * 64);
+    assert_eq!(l1.sigma_q6, 230);
 
     // Child quad inside l0 must be rendered at full opacity (root opacity 0.5 applies on composite quad).
     assert_eq!(l0.quads.len(), 1);
@@ -317,9 +316,9 @@ fn per_panel_layer_blur_isolates_subtrees_and_skips_empty_panels() {
     // An opaque wash turns white into its own colour: the game paints white under `#616d7e` so.
     assert_eq!(layer_quads[0].tint, [255, 170, 0, 128]);
     assert_eq!(layer_quads[1].tint, [255, 255, 255, 255]);
-    // Padded bounds for l0 must strictly enclose the 100..160 child quad by >= ceil(3*sqrt(2)*4)=17px on X.
-    assert!(l0.bounds_q6[0] <= (100 - 17) * 64);
-    assert!(l0.bounds_q6[2] >= (160 + 17) * 64);
+    // Padded bounds for l0 must strictly enclose the 100..160 child quad by three deviations on X.
+    assert!(l0.bounds_q6[0] <= (100 - 18) * 64);
+    assert!(l0.bounds_q6[2] >= (160 + 18) * 64);
 }
 
 /// The game filters a panel with all that is in it as one: a card of the hero grid that is filtered

@@ -919,11 +919,7 @@ fn build_blur_pass(
         let q_end = quads.len() as u32;
         regions.push(BlurRegion {
             atlas_rect: pack.atlas_rect,
-            sigma_texels: [
-                (layer.sigma_q6[0] as f32 / 64.0) * pack.scale,
-                (layer.sigma_q6[1] as f32 / 64.0) * pack.scale,
-            ],
-            passes: layer.passes,
+            sigma_texels: layer.sigma_q6 as f32 / 64.0 * pack.scale,
             quad_range: [q_start, q_end],
         });
         resolved.push(Some(pack.region));
@@ -1354,10 +1350,7 @@ pub fn hash_draw_list(
     h.update(&(list.blur_layers().len() as u64).to_le_bytes());
     for layer in list.blur_layers() {
         h.update(&layer.panel.slot().to_le_bytes());
-        for s in layer.sigma_q6 {
-            h.update(&s.to_le_bytes());
-        }
-        h.update(&[layer.passes]);
+        h.update(&layer.sigma_q6.to_le_bytes());
         for b in layer.bounds_q6 {
             h.update(&b.to_le_bytes());
         }

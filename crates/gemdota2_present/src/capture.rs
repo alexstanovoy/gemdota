@@ -423,9 +423,7 @@ impl LastPresent {
                     .map(|r| BlurRegionSnapshot {
                         panel_id: String::new(),
                         atlas_rect: r.atlas_rect,
-                        sigma_x_milli: libm::roundf(r.sigma_texels[0] * 1000.0).max(0.0) as u32,
-                        sigma_y_milli: libm::roundf(r.sigma_texels[1] * 1000.0).max(0.0) as u32,
-                        passes: r.passes,
+                        sigma_milli: libm::roundf(r.sigma_texels * 1000.0).max(0.0) as u32,
                         quad_count: r.quad_range[1].saturating_sub(r.quad_range[0]),
                     })
                     .collect()
@@ -785,9 +783,7 @@ pub struct BlurRegionSnapshot {
     #[serde(default)]
     pub panel_id: String,
     pub atlas_rect: [u32; 4],
-    pub sigma_x_milli: u32,
-    pub sigma_y_milli: u32,
-    pub passes: u8,
+    pub sigma_milli: u32,
     pub quad_count: u32,
 }
 

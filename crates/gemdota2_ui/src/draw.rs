@@ -22,7 +22,6 @@ pub const FORMAT_VERSION: u32 = 1;
 pub type Corners = [[i32; 2]; 4];
 const MAX_REPEAT_TILES: usize = 64;
 pub const MAX_BLUR_LAYERS: usize = MAX_BLUR_REGIONS;
-const MAX_BLUR_PAD_PX: i32 = 96;
 
 /// Parsed camera and target attributes from `<DOTAScenePanel>`, `<DOTAPortrait>`,
 /// or `<DOTAParticleScenePanel>` XML/runtime attributes (fixed-point Q26.6).
@@ -69,10 +68,8 @@ pub enum OffscreenSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlurLayer {
     pub panel: PanelId,
-    /// Physical Gaussian sigma `[σx, σy]` in Q26.6 pixels.
-    pub sigma_q6: [i32; 2],
-    /// Number of separable H+V passes (`1..=4`).
-    pub passes: u8,
+    /// Deviation of the Gaussian blur in Q26.6 pixels of the screen.
+    pub sigma_q6: i32,
     /// Padded pixel-aligned screen-space bounds `[min_x, min_y, max_x, max_y]` in Q26.6 physical pixels.
     pub bounds_q6: [i32; 4],
     pub ops: Vec<Op>,
@@ -418,11 +415,7 @@ impl DrawList {
             {
                 let start_idx = idx;
                 let subtree_end = ui.nodes[i].end;
-                let sigma_q6 = [
-                    ui.viewport.scale(panel.style.blur.sigma[0]).raw().max(0),
-                    ui.viewport.scale(panel.style.blur.sigma[1]).raw().max(0),
-                ];
-                let passes = panel.style.blur.passes.clamp(1, 4);
+                let sigma_q6 = panel.style.blur.on(ui.viewport);
                 let capture = BlurCapture {
                     root_index: i,
                     root_end: subtree_end,
@@ -466,7 +459,7 @@ impl DrawList {
                 let complex_clips = count_complex_clips(&layer_stream);
                 let unique_gradients = count_unique_gradients(&layer_stream);
                 if let Some(bounds_q6) =
-                    blur_layer_bounds(&layer_stream.quads, sigma_q6, passes, ui.viewport)
+                    blur_layer_bounds(&layer_stream.quads, sigma_q6, ui.viewport)
                     && blur_budget.try_reserve(
                         layer_stream.quads.len(),
                         complex_clips,
@@ -482,7 +475,6 @@ impl DrawList {
                     self.blur_layers.push(BlurLayer {
                         panel: panel.id,
                         sigma_q6,
-                        passes,
                         bounds_q6,
                         ops: layer_stream.ops,
                         quads: layer_stream.quads,
@@ -555,7 +547,7 @@ impl BlurBudget {
         clip_count: usize,
         gradient_count: usize,
         bounds_q6: [i32; 4],
-        sigma_q6: [i32; 2],
+        sigma_q6: i32,
     ) -> bool {
         if self.quads + quad_count > MAX_BLUR_QUADS
             || self.clips + clip_count > MAX_BLUR_CLIPS
@@ -885,28 +877,7 @@ fn quad_intersects_clip(points: Corners, clip: [i32; 4]) -> bool {
     max_x > clip[0] && min_x < clip[2] && max_y > clip[1] && min_y < clip[3]
 }
 
-fn blur_pad_px(sigma_q6: i32, passes: u8) -> i32 {
-    if sigma_q6 <= 0 {
-        return 1;
-    }
-    // ceil(3 * sqrt(passes) * 256): 1->768, 2->1086, 3->1331, 4->1536
-    let mult_q8: i64 = match passes {
-        1 => 768,
-        2 => 1086,
-        3 => 1331,
-        _ => 1536,
-    };
-    let denom = 64 * 256;
-    let px = (i64::from(sigma_q6) * mult_q8 + denom - 1) / denom + 1;
-    px.clamp(1, i64::from(MAX_BLUR_PAD_PX)) as i32
-}
-
-fn blur_layer_bounds(
-    quads: &[Quad],
-    sigma_q6: [i32; 2],
-    passes: u8,
-    viewport: Viewport,
-) -> Option<[i32; 4]> {
+fn blur_layer_bounds(quads: &[Quad], sigma_q6: i32, viewport: Viewport) -> Option<[i32; 4]> {
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
     let mut max_x = i32::MIN;
@@ -936,20 +907,20 @@ fn blur_layer_bounds(
     if min_x >= max_x || min_y >= max_y {
         return None;
     }
-    let pad_x = blur_pad_px(sigma_q6[0], passes).saturating_mul(64);
-    let pad_y = blur_pad_px(sigma_q6[1], passes).saturating_mul(64);
+    // Past three deviations, and the pixel that is hit in part, nothing is left of a blur.
+    let pad = (3 * sigma_q6 + 2 * 64 - 1) / 64 * 64;
     let ([vp_x, vp_y], [vp_w, vp_h]) = viewport.physical_bounds();
     let vp_x0 = vp_x.saturating_mul(64);
     let vp_y0 = vp_y.saturating_mul(64);
     let vp_x1 = vp_x.saturating_add(vp_w).saturating_mul(64);
     let vp_y1 = vp_y.saturating_add(vp_h).saturating_mul(64);
     // Align to whole physical pixels so 1:1 blur atlas cells avoid subpixel resampling blur.
-    let x0 = (min_x.saturating_sub(pad_x).div_euclid(64) * 64).clamp(vp_x0, vp_x1);
-    let y0 = (min_y.saturating_sub(pad_y).div_euclid(64) * 64).clamp(vp_y0, vp_y1);
+    let x0 = (min_x.saturating_sub(pad).div_euclid(64) * 64).clamp(vp_x0, vp_x1);
+    let y0 = (min_y.saturating_sub(pad).div_euclid(64) * 64).clamp(vp_y0, vp_y1);
     let x1 =
-        ((max_x.saturating_add(pad_x).saturating_add(63)).div_euclid(64) * 64).clamp(vp_x0, vp_x1);
+        ((max_x.saturating_add(pad).saturating_add(63)).div_euclid(64) * 64).clamp(vp_x0, vp_x1);
     let y1 =
-        ((max_y.saturating_add(pad_y).saturating_add(63)).div_euclid(64) * 64).clamp(vp_y0, vp_y1);
+        ((max_y.saturating_add(pad).saturating_add(63)).div_euclid(64) * 64).clamp(vp_y0, vp_y1);
     (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
 }
 

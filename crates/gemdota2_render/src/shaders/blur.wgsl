@@ -75,28 +75,19 @@ fn smoothed(p: GpuBlurParams, uv: vec2f) -> vec4f {
     let sigma = p.direction_radius.z;
     let uv_min = p.uv_bounds.xy;
     let uv_max = p.uv_bounds.zw;
-    var blurred: vec4f;
     if sigma < 0.05 {
-        blurred = textureSampleLevel(source_tex, linear_sampler, clamp(i.uv, uv_min, uv_max), 0.0);
-    } else {
-        let radius = clamp(i32(ceil(sigma * 3.0)), 1, 48);
-        let inv_two_sigma2 = 0.5 / (sigma * sigma);
-        var acc = vec4f(0.0);
-        var weight_sum = 0.0;
-        for (var k = -radius; k <= radius; k += 1) {
-            let fk = f32(k);
-            let w = exp(-fk * fk * inv_two_sigma2);
-            let uv = clamp(i.uv + dir * fk, uv_min, uv_max);
-            acc += textureSampleLevel(source_tex, linear_sampler, uv, 0.0) * w;
-            weight_sum += w;
-        }
-        blurred = acc / max(weight_sum, 1e-6);
+        return textureSampleLevel(source_tex, linear_sampler, clamp(i.uv, uv_min, uv_max), 0.0);
     }
-    if p.exposure_flags.w > 0.5 {
-        if blurred.a > 1e-4 {
-            return vec4f(blurred.rgb / blurred.a, blurred.a);
-        }
-        return vec4f(0.0);
+    let radius = clamp(i32(ceil(sigma * 3.0)), 1, 48);
+    let inv_two_sigma2 = 0.5 / (sigma * sigma);
+    var acc = vec4f(0.0);
+    var weight_sum = 0.0;
+    for (var k = -radius; k <= radius; k += 1) {
+        let fk = f32(k);
+        let w = exp(-fk * fk * inv_two_sigma2);
+        let uv = clamp(i.uv + dir * fk, uv_min, uv_max);
+        acc += textureSampleLevel(source_tex, linear_sampler, uv, 0.0) * w;
+        weight_sum += w;
     }
-    return blurred;
+    return acc / max(weight_sum, 1e-6);
 }

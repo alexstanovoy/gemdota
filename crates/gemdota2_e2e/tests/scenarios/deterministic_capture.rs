@@ -1669,13 +1669,11 @@ fn panorama_motion_colors_shadows_keyframes() {
     });
     let blur0 = f0.overlay.offscreen.blur.as_ref();
     let blur1 = f1.overlay.offscreen.blur.as_ref();
-    let blur_mid = s1.blur.sigma[0] > s0.blur.sigma[0]
-        && s1.blur.sigma[1] > s0.blur.sigma[1]
+    let blur_mid = s1.blur.0 > s0.blur.0
         && blur0.zip(blur1).is_some_and(|(b0, b1)| {
             b0.regions.len() == 1
                 && b1.regions.len() == 1
-                && b1.regions[0].sigma_texels[0] > b0.regions[0].sigma_texels[0]
-                && b1.regions[0].sigma_texels[1] > b0.regions[0].sigma_texels[1]
+                && b1.regions[0].sigma_texels > b0.regions[0].sigma_texels
         });
     let has_shadow_quad =
         blur1.is_some_and(|b| b.quads.iter().any(|q| q.shadow_mode != OverlayShadow::None));

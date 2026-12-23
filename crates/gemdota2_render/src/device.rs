@@ -7,7 +7,8 @@ use crate::{
         GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2,
         Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
     },
-    offscreen, overlay,
+    offscreen,
+    overlay::OverlayPipelines,
     particles::ParticlePipelines,
     pipeline, texture,
 };
@@ -286,14 +287,7 @@ struct DeviceCaches {
     terrain: BTreeMap<(bool, bool, bool), wgpu::RenderPipeline>,
     water: BTreeMap<bool, wgpu::RenderPipeline>,
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
-    overlay: BTreeMap<
-        u8,
-        (
-            wgpu::RenderPipeline,
-            wgpu::RenderPipeline,
-            wgpu::RenderPipeline,
-        ),
-    >,
+    overlay: BTreeMap<u8, OverlayPipelines>,
     cull_pipeline: Option<wgpu::ComputePipeline>,
     animation_pipeline: Option<wgpu::ComputePipeline>,
     wearable_merge_pipeline: Option<wgpu::ComputePipeline>,
@@ -367,9 +361,7 @@ pub struct RenderDevice {
     pub(crate) overlay_group0_layout: wgpu::BindGroupLayout,
     pub(crate) overlay_group1_layout: wgpu::BindGroupLayout,
     pub(crate) overlay_pipeline_layout: wgpu::PipelineLayout,
-    pub(crate) overlay_blur_pipeline: wgpu::RenderPipeline,
-    pub(crate) overlay_blur_screen_pipeline: wgpu::RenderPipeline,
-    pub(crate) overlay_blur_premul_pipeline: wgpu::RenderPipeline,
+    pub(crate) overlay_blur_pipelines: OverlayPipelines,
     pub(crate) blur_layout: wgpu::BindGroupLayout,
     pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
     pub(crate) unfogged_sight: wgpu::TextureView,
@@ -510,12 +502,12 @@ impl RenderDevice {
             &device,
             &[Some(&overlay_group0_layout), Some(&overlay_group1_layout)],
         );
-        let (overlay_blur_pipeline, overlay_blur_screen_pipeline, overlay_blur_premul_pipeline) =
-            overlay::create_overlay_blur_pipelines(
-                &device,
-                &overlay_module,
-                &overlay_pipeline_layout,
-            );
+        let overlay_blur_pipelines = OverlayPipelines::new(
+            &device,
+            &overlay_module,
+            &overlay_pipeline_layout,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
 
         let blur_layout = Blur0::layout(&device);
         let portrait_bg_layout = PortraitBg0::layout(&device);
@@ -604,9 +596,7 @@ impl RenderDevice {
             overlay_group0_layout,
             overlay_group1_layout,
             overlay_pipeline_layout,
-            overlay_blur_pipeline,
-            overlay_blur_screen_pipeline,
-            overlay_blur_premul_pipeline,
+            overlay_blur_pipelines,
             blur_layout,
             portrait_bg_layout,
             unfogged_sight,
@@ -1206,26 +1196,19 @@ impl RenderDevice {
         )
     }
 
-    pub(crate) fn overlay_pipelines(
-        &self,
-        format: PageFormat,
-    ) -> (
-        wgpu::RenderPipeline,
-        wgpu::RenderPipeline,
-        wgpu::RenderPipeline,
-    ) {
+    pub(crate) fn overlay_pipelines(&self, format: PageFormat) -> OverlayPipelines {
         self.cached_map_counted(
             "overlay",
             |c| &c.overlay,
             |c| &mut c.overlay,
             format as u8,
-            3,
+            OverlayPipelines::COUNT,
             || {
-                overlay::create_overlay_pipelines(
+                OverlayPipelines::new(
                     &self.device,
                     &self.overlay_module,
                     &self.overlay_pipeline_layout,
-                    format,
+                    texture::to_wgpu_format(format),
                 )
             },
         )

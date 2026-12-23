@@ -1059,8 +1059,7 @@ fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> 
         if region.quad_count == 0
             || region.atlas_rect[2] == 0
             || region.atlas_rect[3] == 0
-            || (region.sigma_x_milli == 0 && region.sigma_y_milli == 0)
-            || region.passes == 0
+            || region.sigma_milli == 0
         {
             errs.push(format!("invalid per-panel blur region {i}: {region:?}"));
         }
@@ -1084,7 +1083,7 @@ fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> 
         .iter()
         .find(|r| r.panel_id == "CircularXPProgressBlur")
     {
-        if xp_blur.quad_count == 0 || xp_blur.sigma_x_milli < 2000 {
+        if xp_blur.quad_count == 0 || xp_blur.sigma_milli < 2000 {
             errs.push(format!(
                 "expected CircularXPProgressBlur layer to blur its own ring quads with positive sigma, got {xp_blur:?}"
             ));

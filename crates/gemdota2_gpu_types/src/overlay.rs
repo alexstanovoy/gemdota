@@ -103,19 +103,14 @@ pub struct BlurCell {
     pub halvings: u32,
 }
 
-/// The cell of a layer with bounds and deviations of its blur in Q26.6 pixels.
+/// The cell of a layer with bounds and the deviation of its blur in Q26.6 pixels.
 #[must_use]
-pub const fn blur_atlas_cell(bounds_q6: [i32; 4], sigma_q6: [i32; 2]) -> BlurCell {
+pub const fn blur_atlas_cell(bounds_q6: [i32; 4], sigma_q6: i32) -> BlurCell {
     let width = (bounds_q6[2] as i64 - bounds_q6[0] as i64 + 63) / 64;
     let height = (bounds_q6[3] as i64 - bounds_q6[1] as i64 + 63) / 64;
-    let least_sigma = if sigma_q6[0] < sigma_q6[1] {
-        sigma_q6[0]
-    } else {
-        sigma_q6[1]
-    };
     let mut halvings = 0;
     while halvings < 16 {
-        let is_fine = least_sigma >> (halvings + 1) < BLUR_MIN_SIGMA_Q6;
+        let is_fine = sigma_q6 >> (halvings + 1) < BLUR_MIN_SIGMA_Q6;
         let fits = halved(width, halvings) <= BLUR_MAX_ATLAS_SIZE[0]
             && halved(height, halvings) <= BLUR_MAX_ATLAS_SIZE[1];
         if is_fine && fits {
@@ -398,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_layer_that_is_hardly_blurred_keeps_every_pixel_of_the_screen() {
-        for sigma_q6 in [[0, 0], [32, 32], [3 * 64, 3 * 64], [64, 20 * 64]] {
+        for sigma_q6 in [0, 32, 3 * 64] {
             let cell = blur_atlas_cell(SCREEN_4K_Q6, sigma_q6);
             let whole = BlurCell {
                 size: [3840, 2160],
@@ -411,7 +406,7 @@ mod tests {
     #[test]
     fn a_blur_is_never_drawn_with_fewer_texels_than_hide_the_coarseness() {
         for sigma_q6 in (0..32 * 64).step_by(7) {
-            let cell = blur_atlas_cell(SCREEN_4K_Q6, [sigma_q6; 2]);
+            let cell = blur_atlas_cell(SCREEN_4K_Q6, sigma_q6);
             let texels_q6 = sigma_q6 >> cell.halvings;
             assert!(
                 cell.halvings == 0 || texels_q6 >= BLUR_MIN_SIGMA_Q6,
@@ -424,7 +419,7 @@ mod tests {
 
     #[test]
     fn a_layer_larger_than_the_atlas_is_halved_until_it_fits() {
-        let cell = blur_atlas_cell([-640, 0, 7680 * 64 - 640, 4320 * 64], [0, 0]);
+        let cell = blur_atlas_cell([-640, 0, 7680 * 64 - 640, 4320 * 64], 0);
         assert_eq!((cell.size, cell.halvings), ([3840, 2160], 1));
     }
 

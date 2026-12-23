@@ -120,10 +120,8 @@ pub struct ParticleFrame {
 pub struct BlurRegion {
     /// Destination pixel rectangle `[x, y, w, h]` inside `BlurPass::atlas_size`.
     pub atlas_rect: [u32; 4],
-    /// Separable Gaussian sigma `[σx, σy]` in atlas texels.
-    pub sigma_texels: [f32; 2],
-    /// Number of separable horizontal + vertical Gaussian passes (`1..=4`).
-    pub passes: u8,
+    /// Deviation of the Gaussian blur in atlas texels.
+    pub sigma_texels: f32,
     /// Contiguous `[start, end)` quad slice inside `BlurPass::quads` belonging to this layer.
     pub quad_range: [u32; 2],
 }
@@ -895,8 +893,8 @@ impl CanonicalHasher {
                     for v in region.atlas_rect {
                         self.u32(v);
                     }
-                    self.f32_slice("offscreen.blur.region.sigma_texels", &region.sigma_texels)?;
-                    self.u8(region.passes);
+                    let sigma = [region.sigma_texels];
+                    self.f32_slice("offscreen.blur.region.sigma_texels", &sigma)?;
                     self.u32(region.quad_range[0]);
                     self.u32(region.quad_range[1]);
                 }

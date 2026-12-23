@@ -35,8 +35,7 @@ struct MaskData {
 /// Resolved per-panel blur layer ready for offscreen atlas rendering and separable Gaussian blur.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverlayBlurLayer {
-    pub sigma_q6: [i32; 2],
-    pub passes: u8,
+    pub sigma_q6: i32,
     pub bounds_q6: [i32; 4],
     pub quads: Vec<OverlayQuad>,
     pub clips: Vec<OverlayClip>,
@@ -746,7 +745,6 @@ impl Panorama {
         }
         Ok(OverlayBlurLayer {
             sigma_q6: layer.sigma_q6,
-            passes: layer.passes,
             bounds_q6: layer.bounds_q6,
             quads,
             clips,
