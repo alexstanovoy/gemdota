@@ -3,7 +3,10 @@
 //! pits, flying vision, felled trees, and planted trees), shared with the Minimap FoW overlay.
 use dotaoss_core::{PitZone, SightBlock, Terrain};
 use dotaoss_proto::{Fixed, MapId, Vec2};
-use gemdota2_engine::api::{SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight};
+use gemdota2_assets::dota_7029_constants::{FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE};
+use gemdota2_engine::api::{
+    GameTime, SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight,
+};
 use gemdota2_ui::hud::MinimapFog;
 
 /// Resolution of the R8 visibility mask (`256 x 256` = 64 KiB).
@@ -32,11 +35,45 @@ enum CacheKey {
     },
 }
 
-/// Retained CPU copy of the fog-of-war R8 mask with input caching and dirty-region diffing.
+impl CacheKey {
+    /// Whether what is seen went from one to the other in the same match, as when somebody moves or
+    /// night falls. Anything else is a cut, such as a cheat that lights the whole map.
+    fn turns_into(&self, next: &Self) -> bool {
+        match (self, next) {
+            (
+                Self::Team {
+                    map_id,
+                    bounds_bits,
+                    ..
+                },
+                Self::Team {
+                    map_id: next_map,
+                    bounds_bits: next_bounds,
+                    ..
+                },
+            ) => (map_id, bounds_bits) == (next_map, next_bounds),
+            _ => false,
+        }
+    }
+}
+
+/// The levels a cell goes through from one time of the match to another, in microseconds. Both count
+/// from the same start, so that it does not matter how many frames there are in between.
+fn levels(rate: i64, [from, to]: [i64; 2]) -> u8 {
+    let since_start =
+        |micros: i64| (i128::from(micros) * i128::from(rate * 255)).div_euclid(1_000_000);
+    (since_start(to) - since_start(from)).clamp(0, 255) as u8
+}
+
+/// Retained CPU copy of the fog-of-war R8 mask with input caching and dirty-region diffing. Cells
+/// brighten and darken over a quarter of a second of the match, as in the game.
 pub struct FogGrid {
     size: u32,
     current: Vec<u8>,
-    scratch: Vec<u8>,
+    /// What `current` is turning into.
+    target: Vec<u8>,
+    /// The time of the match `current` is of, in microseconds.
+    shown_at: i64,
     initialized: bool,
     sight: SightEvaluator,
     last_key: Option<CacheKey>,
@@ -49,7 +86,8 @@ impl FogGrid {
         Self {
             size,
             current: vec![0; len],
-            scratch: vec![0; len],
+            target: vec![0; len],
+            shown_at: 0,
             initialized: false,
             sight: SightEvaluator::new(),
             last_key: None,
@@ -72,8 +110,9 @@ impl FogGrid {
         &self.current
     }
 
-    /// Recompute visibility from `frame` over cooked `fog_bounds` (`[min_x, min_y, width, height]`)
-    /// only when sight sources, map, or tree state change, returning the minimal dirty `FogPatch`.
+    /// Bring the mask to the time of `frame`, over cooked `fog_bounds` (`[min_x, min_y, width,
+    /// height]`), and return the smallest `FogPatch` with every cell that changed. What is seen is
+    /// worked out anew only when sight sources, map, or tree state change.
     pub fn update(
         &mut self,
         frame: Option<&WorldFrame<'_>>,
@@ -89,11 +128,33 @@ impl FogGrid {
             },
             _ => CacheKey::Clear,
         };
-        if self.initialized && self.last_key.as_ref() == Some(&key) {
-            return None;
+        let [now, snapshot] = frame.map_or([self.shown_at; 2], |frame| {
+            [frame.game_time(), frame.snapshot_time()].map(GameTime::micros)
+        });
+        let last = self.last_key.take().filter(|_| self.initialized);
+        let mut changed = Changed::default();
+        if last.as_ref() != Some(&key) {
+            // Until the snapshot came what was seen before it was still turning up.
+            changed.join(self.fade_to(snapshot));
+            self.look(&key);
         }
-        match &key {
-            CacheKey::Clear => self.scratch.fill(255),
+        let is_cut = last.is_none_or(|last| last != key && !last.turns_into(&key));
+        self.last_key = Some(key);
+        if is_cut {
+            self.current.copy_from_slice(&self.target);
+            self.shown_at = now;
+            self.initialized = true;
+            return Some(self.patch([0, 0], [self.size as usize; 2]));
+        }
+        changed.join(self.fade_to(now));
+        let Changed { from, to } = changed;
+        (from[0] < to[0]).then(|| self.patch(from, to))
+    }
+
+    /// Work out what `key` lets its side see.
+    fn look(&mut self, key: &CacheKey) {
+        match key {
+            CacheKey::Clear => self.target.fill(255),
             CacheKey::Team {
                 map_id,
                 bounds_bits,
@@ -110,12 +171,55 @@ impl FogGrid {
                     terrain,
                     pits,
                     forest,
-                    &mut self.scratch,
+                    &mut self.target,
                 );
             }
         }
-        self.last_key = Some(key);
-        self.diff_and_commit()
+    }
+
+    /// Turn every cell towards its target until `micros`, and tell which ones that changed.
+    fn fade_to(&mut self, micros: i64) -> Changed {
+        let mut changed = Changed::default();
+        let span = [self.shown_at, micros.max(self.shown_at)];
+        self.shown_at = span[1];
+        let [brighter, darker] =
+            [FOW_FADE_IN_RATE, FOW_FADE_OUT_RATE].map(|rate| levels(rate, span));
+        if brighter == 0 && darker == 0 {
+            return changed;
+        }
+        let side = (self.size as usize).max(1);
+        let rows = self.current.chunks_exact_mut(side);
+        for (y, (row, target)) in rows.zip(self.target.chunks_exact(side)).enumerate() {
+            if row == target {
+                continue;
+            }
+            let differs = |x: &usize| row[*x] != target[*x];
+            let first = (0..side).find(differs).unwrap_or(0);
+            let last = (0..side).rfind(differs).unwrap_or(0);
+            changed.join(Changed {
+                from: [first, y],
+                to: [last + 1, y + 1],
+            });
+            for (cell, &target) in row[first..=last].iter_mut().zip(&target[first..=last]) {
+                *cell = if *cell < target {
+                    cell.saturating_add(brighter).min(target)
+                } else {
+                    cell.saturating_sub(darker).max(target)
+                };
+            }
+        }
+        changed
+    }
+
+    /// The cells from the column and row `from` up to `to`.
+    fn patch(&self, from: [usize; 2], to: [usize; 2]) -> FogPatch {
+        let side = self.size as usize;
+        let rows = (from[1]..to[1]).map(|y| &self.current[y * side + from[0]..y * side + to[0]]);
+        FogPatch {
+            origin: from.map(|at| at as u32),
+            size: [0, 1].map(|axis| (to[axis] - from[axis]) as u32),
+            bytes: rows.flatten().copied().collect(),
+        }
     }
 
     /// Downsample the current 3D Fog-of-War mask into the `16x16` Minimap FoW overlay so the
@@ -165,52 +269,30 @@ impl FogGrid {
             alpha,
         })
     }
+}
 
-    fn diff_and_commit(&mut self) -> Option<FogPatch> {
-        let side = self.size as usize;
-        if !self.initialized {
-            self.current.copy_from_slice(&self.scratch);
-            self.initialized = true;
-            return Some(FogPatch {
-                origin: [0, 0],
-                size: [self.size, self.size],
-                bytes: self.current.clone(),
-            });
+/// The columns and rows with cells that changed, up to `to`.
+#[derive(Clone, Copy)]
+struct Changed {
+    from: [usize; 2],
+    to: [usize; 2],
+}
+
+impl Default for Changed {
+    fn default() -> Self {
+        Self {
+            from: [usize::MAX; 2],
+            to: [0; 2],
         }
-        let mut min_x = side;
-        let mut min_y = side;
-        let mut max_x = 0usize;
-        let mut max_y = 0usize;
-        let mut any = false;
-        for y in 0..side {
-            let row = y * side;
-            for x in 0..side {
-                let idx = row + x;
-                if self.current[idx] != self.scratch[idx] {
-                    self.current[idx] = self.scratch[idx];
-                    min_x = min_x.min(x);
-                    min_y = min_y.min(y);
-                    max_x = max_x.max(x);
-                    max_y = max_y.max(y);
-                    any = true;
-                }
-            }
+    }
+}
+
+impl Changed {
+    fn join(&mut self, other: Self) {
+        for axis in [0, 1] {
+            self.from[axis] = self.from[axis].min(other.from[axis]);
+            self.to[axis] = self.to[axis].max(other.to[axis]);
         }
-        if !any {
-            return None;
-        }
-        let width = max_x - min_x + 1;
-        let height = max_y - min_y + 1;
-        let mut bytes = Vec::with_capacity(width * height);
-        for y in min_y..=max_y {
-            let start = y * side + min_x;
-            bytes.extend_from_slice(&self.current[start..start + width]);
-        }
-        Some(FogPatch {
-            origin: [min_x as u32, min_y as u32],
-            size: [width as u32, height as u32],
-            bytes,
-        })
     }
 }
 
@@ -526,6 +608,96 @@ mod tests {
         assert!(initial.bytes.iter().all(|&b| b == 255));
         assert!(grid.update(None, bounds).is_none());
         assert!(grid.update(None, None).is_none());
+    }
+
+    /// A dark grid of `size` that turns bright from the start of the match on.
+    fn dawning(size: u32) -> FogGrid {
+        let mut grid = FogGrid::new(size);
+        grid.target.fill(255);
+        grid
+    }
+
+    #[test]
+    fn a_cell_turns_bright_or_dark_evenly_over_a_quarter_of_a_second() {
+        let mut grid = dawning(1);
+        let mut level_at = |micros| {
+            grid.fade_to(micros);
+            grid.texels()[0]
+        };
+        assert_eq!(
+            [0, 62_500, 125_000, 249_000, 250_000].map(&mut level_at),
+            [0, 63, 127, 253, 255]
+        );
+        grid.target.fill(0);
+        let mut level_at = |micros| {
+            grid.fade_to(micros);
+            grid.texels()[0]
+        };
+        assert_eq!([375_000, 500_000].map(&mut level_at), [128, 0]);
+    }
+
+    #[test]
+    fn a_fade_looks_the_same_at_any_frame_rate() {
+        let at_a_tenth_of_a_second = |frame_micros: usize| {
+            let mut grid = dawning(1);
+            for micros in (0..100_000).step_by(frame_micros).chain([100_000]) {
+                grid.fade_to(micros);
+            }
+            grid.texels()[0]
+        };
+        assert_eq!(
+            [100_000, 33_333, 6_944, 500].map(at_a_tenth_of_a_second),
+            [102; 4]
+        );
+    }
+
+    #[test]
+    fn the_time_going_back_leaves_a_fade_where_it_is() {
+        let mut grid = dawning(1);
+        grid.fade_to(125_000);
+        let shown = grid.texels()[0];
+        assert_eq!(
+            grid.fade_to(50_000).from,
+            [usize::MAX; 2],
+            "nothing changes"
+        );
+        assert_eq!(grid.texels(), [shown]);
+    }
+
+    #[test]
+    fn the_patches_of_a_fade_hold_every_cell_that_changes_and_no_more_around_them() {
+        let mut grid = FogGrid::new(8);
+        for cell in [2 * 8 + 3, 5 * 8 + 6] {
+            grid.target[cell] = 255;
+        }
+        let mut shown = vec![0; 64];
+        for micros in [100_000, 200_000, 300_000] {
+            let Changed { from, to } = grid.fade_to(micros);
+            let patch = grid.patch(from, to);
+            assert_eq!([patch.origin, patch.size], [[3, 2], [4, 4]]);
+            for (row, cells) in patch.bytes.chunks(4).enumerate() {
+                let start = (2 + row) * 8 + 3;
+                shown[start..start + 4].copy_from_slice(cells);
+            }
+            assert_eq!(shown, grid.texels());
+        }
+        assert_eq!(shown, grid.target);
+    }
+
+    #[test]
+    fn what_is_seen_turns_into_what_is_seen_later_on_the_same_map_only() {
+        let team = |map_id, felled: &[u32]| CacheKey::Team {
+            map_id,
+            bounds_bits: DOTA_BOUNDS.map(f32::to_bits),
+            sources: Vec::new(),
+            felled: felled.to_vec(),
+            planted: Vec::new(),
+        };
+        let before = team(dotaoss_core::DOTA_ID, &[]);
+        assert!(before.turns_into(&team(dotaoss_core::DOTA_ID, &[7])));
+        assert!(!before.turns_into(&team(MapId(dotaoss_core::DOTA_ID.0 + 1), &[])));
+        assert!(!before.turns_into(&CacheKey::Clear));
+        assert!(!CacheKey::Clear.turns_into(&before));
     }
 
     #[test]

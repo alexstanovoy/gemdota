@@ -13,6 +13,16 @@
 /// Fixed-point Q16.16 scale (`1 << 16`). [source: derived:Q16.16 fixed-point representation]
 pub const Q16: i64 = 1 << 16;
 
+// --- Fog of war ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
+
+/// How many times a second a cell of the fog could go from dark to lit. The rate of the other half of
+/// the way, `fow_degree_fade_in_rate2`, is the same. [source: convar:fow_degree_fade_in_rate1=4.0]
+pub const FOW_FADE_IN_RATE: i64 = 4;
+
+/// How many times a second it could go from lit to dark, `fow_degree_fade_out_rate2` being the same.
+/// [source: convar:fow_degree_fade_out_rate1=4.0]
+pub const FOW_FADE_OUT_RATE: i64 = 4;
+
 // --- Camera ConVars (`libclient.so`, Dota 2 7.42a build 7029) ---
 
 /// Camera pan speed (`3000.0` world units/sec). [source: convar:dota_camera_speed=3000.0]
