@@ -15,9 +15,11 @@ OF_CRATES = ("scenarios", "tests", "doc-tests", "clippy")
 STATIC = {name: call for name, call in STANDARD.items() if name not in OF_CRATES}
 AUDIO_PROBE = {name: EXTENDED[name] for name in ("probe-media", "probe-page", "audio-probe")}
 BROWSER = "--test scenarios -- --test-threads=2 --include-ignored ::chromium::"
+BROWSER_UNITS = "--lib -- --test-threads=2 --include-ignored ::chromium::"
 SCENARIOS = "--test scenarios -- --test-threads=12 --include-ignored --skip ::chromium::"
 SKIPPED = f"-- --include-ignored --skip ::chromium:: --skip {COST}"
-CONSUMERS = ("gemdota2_client", "gemdota2_e2e", "gemdota2_native", "gemdota2_web")  # of gemdota2_ui
+CONSUMERS = ("gemdota2_client", "gemdota2_e2e", "gemdota2_native", "gemdota2_testkit", "gemdota2_web")  # of gemdota2_ui
+WITH_UI = tuple(sorted((*CONSUMERS, "gemdota2_ui")))
 
 
 def packages(*names: str) -> str:
@@ -39,10 +41,27 @@ def alone(name: str, targets: str) -> dict[str, str]:
 
 OF_UI = alone("gemdota2_ui", "--lib --test ui")
 OF_CONSUMERS = {
-    "scenarios": tests((*CONSUMERS[:3], "gemdota2_ui", "gemdota2_web"), SCENARIOS), "tests": tests(CONSUMERS, f"--lib --bins {SKIPPED}"),
+    "scenarios": tests(WITH_UI, SCENARIOS), "tests": tests(CONSUMERS, f"--lib --bins {SKIPPED}"),
     "doc-tests": tests(CONSUMERS, "--doc"), "clippy": clippy(*CONSUMERS), "provenance": EXTENDED["provenance"], "capture-build": EXTENDED["capture-build"],
-    "browser-tests": tests((*CONSUMERS[:3], "gemdota2_ui", "gemdota2_web"), BROWSER), **AUDIO_PROBE,
+    "browser-tests": tests(WITH_UI, BROWSER), "browser-units": tests(WITH_UI, BROWSER_UNITS), **AUDIO_PROBE,
 }
+
+
+def never_run(root: Path) -> list[str]:
+    """The sources of tests that no step runs. `tests` skips every test in a module `chromium`. `browser-tests` runs those of the
+    scenarios, and `browser-units` those in the library of the test kit; so no other file may have one, or hide one behind `#[path]`."""
+    crates = root / "crates"
+    scenarios, library = crates / gate_steps.END_TO_END / "tests" / gate_steps.SCENARIOS, crates / gate_steps.TESTKIT / "src"
+    found = []
+    for source in sorted(crates.glob("*/**/*.rs")):
+        if source.with_suffix("").is_relative_to(scenarios) or source.is_relative_to(library) and not source.is_relative_to(library / "bin"):
+            continue
+        text = source.read_text()
+        within = any("chromium" in part for part in source.relative_to(crates).with_suffix("").parts) or re.search(r"\bmod\s+chromium\s*\{", text)
+        hidden = re.search(r"#\[path\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+chromium\s*;", text)
+        if hidden or within and re.search(r"#\[(?:\w+::)*test\b", text):
+            found.append(source.relative_to(crates).as_posix())
+    return found
 
 
 class ChangeOfACrate(flow.GateRepository):
@@ -82,11 +101,10 @@ class ChangeOfACrate(flow.GateRepository):
     # --- extended
 
     def test_extended_checks_every_crate_that_builds_on_the_one_that_changed_however_far(self):
-        every = ("gemdota2_client", "gemdota2_e2e", "gemdota2_native", "gemdota2_ui", "gemdota2_web")
         self.assertEqual(self.passes("extended"), self.calls(STATIC, OF_CONSUMERS | {
-            "tests": tests(every, f"--lib --bins --test ui {SKIPPED}"), "doc-tests": tests(every, "--doc"), "clippy": clippy(*every)}))
+            "tests": tests(WITH_UI, f"--lib --bins --test ui {SKIPPED}"), "doc-tests": tests(WITH_UI, "--doc"), "clippy": clippy(*WITH_UI)}))
         self.assertIn("gemdota2_ui changed since main (", self.told)
-        self.assertIn("; built on that: gemdota2_client, gemdota2_e2e, gemdota2_native, gemdota2_web\n", self.told)
+        self.assertIn("; built on that: gemdota2_client, gemdota2_e2e, gemdota2_native, gemdota2_testkit, gemdota2_web\n", self.told)
 
     def test_extended_starts_no_browser_for_a_crate_that_no_page_is_built_of(self):
         self.back()
@@ -97,6 +115,20 @@ class ChangeOfACrate(flow.GateRepository):
         self.back()
         self.write("crates/gemdota2_audio/src/lib.rs", "fn changed() {}\n")
         self.assertEqual(self.passes("extended"), self.calls(STATIC, {"provenance": EXTENDED["provenance"]}, alone("gemdota2_audio", "--lib"), AUDIO_PROBE))
+
+    def test_the_browser_tests_of_the_harness_run_when_it_is_checked_and_no_pass_of_the_scenarios_stands_for_them(self):
+        self.back()
+        self.write("crates/gemdota2_web/src/lib.rs", "fn changed() {}\n")
+        both = ("gemdota2_e2e", "gemdota2_web")
+        calls = self.passes("extended")
+        self.assertIn(tests(both, BROWSER), calls)
+        self.assertNotIn(tests(both, BROWSER_UNITS), calls)
+        due = self.due_of("full")
+        self.assertIn("browser-units", due)
+        self.assertNotIn("browser-tests", due)
+        self.write("crates/gemdota2_testkit/src/capture/chromium_tests.rs", "fn changed() {}\n")
+        self.assertNotIn("browser-units", self.due_of("standard"))
+        self.assertIn("browser-units", self.due_of("extended"))
 
     # --- the check for wasm32
 
@@ -220,6 +252,24 @@ class ChangeOfACrate(flow.GateRepository):
                 self.assertEqual(self.of_crates()["clippy"], touched)
                 (self.repo / name).unlink()
 
+    def test_a_browser_test_that_no_step_would_run_is_found_wherever_it_hides(self):
+        self.write("crates/gemdota2_e2e/tests/scenarios.rs", "mod chromium {\n    #[test]\n    fn page() {}\n}\n")
+        self.write("crates/gemdota2_e2e/tests/scenarios/camera.rs", "mod chromium {\n    #[test]\n    fn page() {}\n}\n")
+        self.write("crates/gemdota2_testkit/src/capture/chromium.rs", '#[cfg(test)]\n#[path = "chromium_tests.rs"]\nmod tests;\n')
+        self.write("crates/gemdota2_testkit/src/capture/chromium_tests.rs", "#[test]\nfn browser() {}\n")
+        self.write("crates/sample/src/chromium.rs", "pub fn no_test() {}\n")
+        self.assertEqual(never_run(self.repo), [])
+        for name, text in (("crates/sample/src/chromium_tests.rs", "#[test]\nfn browser() {}\n"),
+                           ("crates/sample/src/chromium/page.rs", "#[tokio::test(start_paused = true)]\nasync fn browser() {}\n"),
+                           ("crates/sample/src/page.rs", "mod chromium {\n    #[test]\n    fn browser() {}\n}\n"),
+                           ("crates/sample/src/other.rs", '#[path = "page_tests.rs"]\n#[cfg(test)]\npub(crate) mod chromium;\n'),
+                           ("crates/gemdota2_e2e/tests/more.rs", "mod chromium {\n    #[test]\n    fn page() {}\n}\n"),
+                           ("crates/gemdota2_testkit/src/bin/chromium.rs", "#[test]\nfn browser() {}\n")):
+            with self.subTest(name=name):
+                self.write(name, text)
+                self.assertEqual(never_run(self.repo), [name.removeprefix("crates/")])
+                (self.repo / name).unlink()
+
     def test_a_step_for_no_crate_that_changed_is_none(self):
         self.refused(2, "no such step: scenarios (steps for what changed: ", "--only", "scenarios")
 
@@ -249,14 +299,8 @@ class ThisRepository(unittest.TestCase):
                 self.assertTrue((ROOT / file).is_file())
                 self.assertIn(Path(source).parts[1], gate_scope.touched_by({file}, self.crates))
 
-    def test_every_test_that_starts_a_browser_is_among_the_scenarios(self):
-        """`tests` skips such a test in every crate, and `browser-tests` runs the scenarios only."""
-        scenarios = ROOT / "crates" / gate_steps.END_TO_END / "tests"
-        for source in sorted(ROOT.glob("crates/*/**/*.rs")):
-            text = source.read_text()
-            within = "chromium" in source.with_suffix("").parts or re.search(r"\bmod chromium\s*\{", text)
-            if within and not source.is_relative_to(scenarios):
-                self.assertNotRegex(text, r"#\[(?:\w+::)?test\]", f"{source.relative_to(ROOT)}: move it to {gate_steps.END_TO_END}")
+    def test_every_test_that_starts_a_browser_is_where_a_step_looks_for_it(self):
+        self.assertEqual(never_run(ROOT), [])
 
     def test_the_tests_ask_for_the_memory_of_the_cooker_only_with_the_cooker(self):
         for name, memory in (("gemdota2_ui", "4G"), ("gemdota2_cooker", "12G")):

@@ -32,7 +32,8 @@ CRATES = {
     "gemdota2_client": ('[dependencies]\ngemdota2_ui = { path = "../gemdota2_ui" }\n', ("src/lib.rs",)),
     "gemdota2_native": ('[target."cfg(unix)".dependencies]\ngemdota2_client = { path = "../gemdota2_client" }\n', ("src/lib.rs", "src/main.rs")),
     "gemdota2_web": ('[build-dependencies]\ngemdota2_client = { path = "../gemdota2_client" }\n', ("src/lib.rs",)),
-    "gemdota2_e2e": ('[dev-dependencies]\ngemdota2_web = { path = "../gemdota2_web" }\n', ("tests/scenarios.rs",)),
+    "gemdota2_testkit": ('[dependencies]\ngemdota2_ui = { path = "../gemdota2_ui" }\n', ("src/lib.rs", "src/capture/chromium_tests.rs")),
+    "gemdota2_e2e": ('[dev-dependencies]\ngemdota2_web = { path = "../gemdota2_web" }\ngemdota2_testkit = { path = "../gemdota2_testkit" }\n', ("tests/scenarios.rs",)),
 }
 # Each stand-in tells its name and arguments, or its version. FLOW_FAILS names the calls that fail, by any part of them, and
 # FLOW_KEPT_OUT the variables that must reach none.
@@ -107,6 +108,7 @@ EXTENDED = {
     "provenance": "gates.py --provenance --dota-dir {game}",
     "capture-build": f"cargo build --locked --profile test-release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render",
     "browser-tests": f"{TESTS} --test scenarios -- --test-threads=2 --include-ignored ::chromium::",
+    "browser-units": f"{TESTS} --lib -- --test-threads=2 --include-ignored ::chromium::",
     "probe-media": "cargo build --locked --release -p gemdota2_audio --example probe_media",
     "probe-page": f"cargo build --locked --release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render --example browser_probe",
     "audio-probe": "check.py",
@@ -118,7 +120,7 @@ FULL = WASM_CHECK | {
     "sound-cost": f"{TESTS} --test audio -- --include-ignored --nocapture {COST}",
 }
 ALL = len(STANDARD)
-IN_A_BROWSER = {"browser-tests", "audio-probe", "transitions"}
+IN_A_BROWSER = {"browser-tests", "browser-units", "audio-probe", "transitions"}
 # What would let a step pass that does not pass for anybody else.
 OVERRIDES = (
     "GEMDOTA_CAPTURE_PACK", "GEMDOTA_CAPTURE_OUT", "GEMDOTA2_CAPTURE_DIR", "GEMDOTA_WEB_CAPTURE_PKG", "GEMDOTA_PROBE_PACK", "GEMDOTA_GOLDENS",
@@ -365,17 +367,19 @@ class GateFlow(GateRepository):
         other = self.root / "bin/chromium-of-somebody"
         self.write("../bin/chromium-of-somebody", (self.root / "bin/chromium").read_text(), executable=True)
         builds = {"capture-build", "probe-media", "probe-page", "product-web", "product-page"}
-        for what, environment in (("another path", {"GEMDOTA_CHROMIUM": str(other)}), ("another version", {"FLOW_VERSION_OF_CHROMIUM": "2.0.0"}),
-                                  ("another bindgen", {"FLOW_VERSION_OF_WASM_BINDGEN": "2.0.0"})):
+        of_a_page = IN_A_BROWSER - {"browser-units"}  # those open pages that no wasm-bindgen has made
+        for what, environment, due in (("another path", {"GEMDOTA_CHROMIUM": str(other)}, IN_A_BROWSER),
+                                       ("another version", {"FLOW_VERSION_OF_CHROMIUM": "2.0.0"}, IN_A_BROWSER),
+                                       ("another bindgen", {"FLOW_VERSION_OF_WASM_BINDGEN": "2.0.0"}, of_a_page)):
             with self.subTest(what):
-                self.assertEqual(self.due_of("full", **environment), IN_A_BROWSER | builds)
+                self.assertEqual(self.due_of("full", **environment), due | builds)
                 self.assertEqual(self.due(**environment), 0)
         self.assertEqual(self.due_of("full"), set())
         os.utime(self.root / "bin/chromium", (1, 1))
         self.assertEqual(self.due_of("full"), IN_A_BROWSER | builds, "a build of the same version")
         self.passes("full")
         self.write("../home/.cargo/bin/wasm-bindgen", STAND_IN, executable=True)
-        self.assertEqual(self.due_of("full"), IN_A_BROWSER | builds, "the audio probe and the test kit look there, too")
+        self.assertEqual(self.due_of("full"), of_a_page | builds, "the audio probe and the test kit look there, too")
 
     def test_the_pictures_of_the_game_run_again_the_scenarios_that_look_for_them(self):
         self.passes("extended")

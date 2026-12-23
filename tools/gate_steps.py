@@ -23,8 +23,9 @@ MEASURED = "measured"
 LANES = ("scenarios", "tests", "lint", "wasm", "release")
 WASM = "wasm32-unknown-unknown"
 CAPTURE = ("--features", "snapshot,deterministic-render")
-END_TO_END, AUDIO, WEB, COOKER = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web", "gemdota2_cooker"
-IN_A_BROWSER = "::chromium::"  # the module that every test which starts a browser is in, all of them among the scenarios
+END_TO_END, AUDIO, WEB, COOKER, TESTKIT = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web", "gemdota2_cooker", "gemdota2_testkit"
+# The module that every test which starts a browser is in: among the scenarios, or in the library of the test kit, which starts it.
+IN_A_BROWSER = "::chromium::"
 # What some steps take from the machine that others do not. tools/gate_machine.py tells one from another.
 BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
 SOUND_COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
@@ -144,18 +145,24 @@ def crate_steps(scope: "Scope") -> list[Step]:
 
 
 def browser_steps(scope: "Scope") -> list[Step]:
-    """The scenarios in a headless Chromium, with the page that they open."""
+    """The scenarios in a headless Chromium, with the page that they open, and the tests of what starts and ends it."""
     capture = ("cargo", "build", "--locked", "--profile", "test-release", "-p", WEB, "--target", WASM, *CAPTURE)
     everything = tuple(crate.name for crate in scope.crates)
 
     def scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
         return (*cargo_test(scope, everything), "--test", SCENARIOS, "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER)
 
+    def units(_names: tuple[str, ...]) -> tuple[str, ...]:
+        # With all crates, as the `tests` step has built these libraries: another choice has other features and compiles most of them again.
+        return (*cargo_test(scope, everything), "--lib", "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER)
+
     return [
         # After the other scenarios, not beside them: that would take twice the memory.
         Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
         *per_crate("browser-tests", "scenarios", (END_TO_END,), scenarios, environment=FREED_IS_GIVEN_BACK, needs_install=True,
                    takes=(BROWSER, BINDGEN, PICTURES), memory="20G", gpu_memory="14G"),
+        # A step of its own: a pass of the scenarios says nothing about the test kit where that was not checked.
+        *per_crate("browser-units", "scenarios", (TESTKIT,) if TESTKIT in scope else (), units, takes=(BROWSER,), memory="1G", gpu_memory="1G"),
     ]
 
 
