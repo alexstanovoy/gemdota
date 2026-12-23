@@ -28,6 +28,8 @@ dotaoss_proto.workspace = true
 gemdota2_engine.workspace = true
 gemdota2_scratch.workspace = true
 gemdota2_testkit.workspace = true
+gemdota2_video.workspace = true
+libm.workspace = true
 
 [features]
 cook = ["gemdota2_testkit/cook"]

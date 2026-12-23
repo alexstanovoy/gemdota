@@ -15,7 +15,9 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::Match;
 use gemdota2_scratch::Scratch;
-use gemdota2_testkit::{Expected, Manual, RawWire, Server, all_hero_ids, expect, panorama};
+use gemdota2_testkit::{
+    Expected, Manual, RawWire, Server, all_hero_ids, expect, hero_card, panorama,
+};
 use gemdota2_ui::{
     DocumentId, Pointer, PointerEvent, UiTime, Viewport,
     menu::{Dashboard, Settings},
@@ -212,7 +214,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
     );
 
     // Click Axe's card (`Card{HeroId::AXE + 1}`) then LockInButton on stock SelectionScreen!
-    let axe_card = format!("Card{}", u32::from(HeroId::AXE.0) + 1);
+    let axe_card = hero_card(HeroId::AXE);
     click_panel(&mut left_client, &mut clock, &axe_card);
     clock.port_mut().nanos += 1_000_000;
     let _ = left_client
@@ -1147,7 +1149,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     };
     let t2 = t0.after(Duration::from_nanos(10_000_000)).unwrap();
     screen.bind(t2, lobby_ban).unwrap();
-    let axe_card = format!("Card{}", u32::from(HeroId::AXE.0) + 1);
+    let axe_card = hero_card(HeroId::AXE);
     let _ = click(
         &mut screen,
         t2.after(Duration::from_nanos(1_000_000)).unwrap(),
@@ -1196,7 +1198,7 @@ fn captains_mode_draft_transitions_through_selection_screen() {
     };
     let t3 = t2.after(Duration::from_nanos(10_000_000)).unwrap();
     screen.bind(t3, lobby_pick).unwrap();
-    let pudge_card = format!("Card{}", u32::from(HeroId::PUDGE.0) + 1);
+    let pudge_card = hero_card(HeroId::PUDGE);
     let _ = click(
         &mut screen,
         t3.after(Duration::from_nanos(1_000_000)).unwrap(),

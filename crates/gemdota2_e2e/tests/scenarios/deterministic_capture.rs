@@ -2816,7 +2816,7 @@ fn menu_heroes_grid_and_showcase_captures() {
     // 2. Open Shadow Fiend showcase, verify Prev/Next follows stock global alphabetical hero
     //    order (`SHADOW DEMON` <- `SHADOW FIEND` -> `SHADOW SHAMAN`, matching real Dota 7029),
     //    check About tab, return to Loadout, and launch Demo Hero as Shadow Fiend!
-    let sf_card = format!("Card{}", u32::from(HeroId::SHADOW_FIEND.0) + 1);
+    let sf_card = gemdota2_testkit::hero_card(HeroId::SHADOW_FIEND);
     click_panel(&mut client, &mut at, &["HeroGrid", &sf_card]);
     if client.selected_dashboard_hero_id() != Some(HeroId::SHADOW_FIEND) {
         panic!(

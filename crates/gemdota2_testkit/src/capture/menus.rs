@@ -1,0 +1,196 @@
+//! The screens of the menu as a player opens them, each where build 7029 was filmed in 1080p.
+use super::{
+    CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec, PointerGesture,
+    PointerStep,
+};
+use crate::hero_card;
+use dotaoss_proto::HeroId;
+use std::path::Path;
+
+/// The heroes whose pages are shown, by the keys their pack is asked for.
+pub const SHOWN_HEROES: [&str; 4] = [
+    "npc_dota_hero_axe",
+    "npc_dota_hero_bane",
+    "npc_dota_hero_alchemist",
+    "npc_dota_hero_batrider",
+];
+
+const VIEWPORT: [u32; 2] = [1920, 1080];
+const MILLISECOND: u64 = 1_000_000;
+
+/// What the hand does next.
+#[derive(Clone, Copy)]
+pub enum Step {
+    /// Points at the card of a hero and waits so many milliseconds.
+    PointAtCard(HeroId, u64),
+    Click(&'static [&'static str]),
+    /// Clicks and waits so many milliseconds.
+    ClickAndWait(&'static [&'static str], u64),
+    ClickCard(HeroId),
+    /// Points where nothing is.
+    Leave(u64),
+}
+
+/// The screen the hand starts from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    Dashboard,
+    Draft,
+}
+
+pub struct MenuStage {
+    pub id: &'static str,
+    pub start: Start,
+    pub steps: &'static [Step],
+}
+
+use Step::{Click, ClickAndWait, ClickCard, Leave, PointAtCard};
+
+const HEROES: Step = Click(&["TopBarHeroes"]);
+const OPEN_SETTINGS: Step = Click(&["DOTASettingsButton"]);
+/// Two of its panels are named `CloseButton`. The one that closes it comes first.
+const CLOSE_SETTINGS: [&str; 2] = ["@first:PopupSettingsReborn", "@first:Button"];
+const ABOUT: Step = Click(&["HeroesSecondaryNav", "HeroesAbout"]);
+
+pub const MENU_STAGES: [MenuStage; 14] = [
+    MenuStage {
+        id: "lobbies",
+        start: Start::Dashboard,
+        steps: &[Click(&["TopBarCollection"]), Leave(400)],
+    },
+    MenuStage {
+        id: "ladder",
+        start: Start::Dashboard,
+        steps: &[Click(&["TopBarLearn"]), Leave(400)],
+    },
+    MenuStage {
+        id: "heroes",
+        start: Start::Dashboard,
+        steps: &[HEROES, Leave(400)],
+    },
+    MenuStage {
+        id: "heroes_filtered",
+        start: Start::Dashboard,
+        steps: &[
+            HEROES,
+            Click(&["HeroGrid", "CarryButton"]),
+            Click(&["HeroGrid", "Complexity1Button"]),
+            Click(&["HeroGrid", "MeleeButton"]),
+            Leave(400),
+        ],
+    },
+    MenuStage {
+        id: "heroes_pointed",
+        start: Start::Dashboard,
+        steps: &[HEROES, PointAtCard(HeroId::AXE, 700)],
+    },
+    MenuStage {
+        id: "draft_pointed",
+        start: Start::Draft,
+        steps: &[PointAtCard(HeroId::ALCHEMIST, 700)],
+    },
+    MenuStage {
+        id: "loadout_axe",
+        start: Start::Dashboard,
+        steps: &[HEROES, ClickCard(HeroId::AXE), Leave(6_000)],
+    },
+    MenuStage {
+        id: "loadout_bane_enters",
+        start: Start::Dashboard,
+        steps: &[HEROES, ClickCard(HeroId::BANE), Leave(600)],
+    },
+    MenuStage {
+        id: "loadout_bane",
+        start: Start::Dashboard,
+        steps: &[HEROES, ClickCard(HeroId::BANE), Leave(6_000)],
+    },
+    MenuStage {
+        id: "loadout_batrider",
+        start: Start::Dashboard,
+        steps: &[HEROES, ClickCard(HeroId::BATRIDER), Leave(6_000)],
+    },
+    MenuStage {
+        id: "about_batrider",
+        start: Start::Dashboard,
+        steps: &[HEROES, ClickCard(HeroId::BATRIDER), ABOUT, Leave(3_000)],
+    },
+    MenuStage {
+        id: "about_axe",
+        start: Start::Dashboard,
+        steps: &[HEROES, ClickCard(HeroId::AXE), ABOUT, Leave(3_000)],
+    },
+    MenuStage {
+        id: "settings_begin_to_close",
+        start: Start::Dashboard,
+        steps: &[
+            OPEN_SETTINGS,
+            Leave(1_000),
+            ClickAndWait(&CLOSE_SETTINGS, 50),
+        ],
+    },
+    MenuStage {
+        id: "settings_nearly_closed",
+        start: Start::Dashboard,
+        steps: &[
+            OPEN_SETTINGS,
+            Leave(1_000),
+            ClickAndWait(&CLOSE_SETTINGS, 150),
+        ],
+    },
+];
+
+impl MenuStage {
+    #[must_use]
+    pub fn spec(&self, pack: &Path) -> FrameSpec {
+        FrameSpec {
+            id: format!("menu_{}", self.id),
+            scene: match self.start {
+                Start::Dashboard => CaptureScene::Dashboard {
+                    open_play: false,
+                    show_recordings: false,
+                    popup_blur: false,
+                },
+                Start::Draft => CaptureScene::HeroPick {
+                    captains_mode: false,
+                },
+            },
+            replay_path: None,
+            replay_bytes: None,
+            pack_dir: pack.to_path_buf(),
+            tick: 0,
+            play_from_tick: None,
+            fraction_q16: 0,
+            perspective: CapturePerspective::Spectator,
+            viewport: VIEWPORT,
+            camera: CameraTarget::KeepInitial,
+            zoom_steps: 0,
+            key_steps: Vec::new(),
+            pointer_steps: self.steps.iter().flat_map(|step| step.pointer()).collect(),
+            batching: CaptureBatching::Indirect,
+        }
+    }
+}
+
+impl Step {
+    fn pointer(&self) -> Vec<PointerStep> {
+        let click = |path: &[&str], wait| {
+            [
+                (PointerGesture::Move, 100),
+                (PointerGesture::Down, 50),
+                (PointerGesture::Up, wait),
+            ]
+            .map(|(gesture, wait)| PointerStep::panel_gesture(path, gesture, wait * MILLISECOND))
+            .to_vec()
+        };
+        match *self {
+            Self::PointAtCard(hero, wait) => {
+                let path = ["HeroGrid", &hero_card(hero)];
+                vec![PointerStep::hover_panel(&path, wait * MILLISECOND)]
+            }
+            Self::Click(path) => click(path, 300),
+            Self::ClickAndWait(path, wait) => click(path, wait),
+            Self::ClickCard(hero) => click(&["HeroGrid", &hero_card(hero)], 300),
+            Self::Leave(wait) => vec![PointerStep::move_pixel([960, 1070], wait * MILLISECOND)],
+        }
+    }
+}

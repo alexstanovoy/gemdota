@@ -11,7 +11,7 @@ use gemdota2_client::{
     menu::{MenuStage, SettingsPointer, accept_setting_key},
 };
 use gemdota2_engine::api::{CameraRig, Clock, Gesture, LobbyView, Phase, SelectionScreen};
-use gemdota2_testkit::{Expected, Manual, all_hero_ids, expect, panorama};
+use gemdota2_testkit::{Expected, Manual, all_hero_ids, expect, hero_card, panorama};
 use gemdota2_ui::{
     DocumentId, LayoutUnit, Pointer, Ui, UiTime, Viewport,
     menu::{Dashboard, ResetScope, Settings},
@@ -428,7 +428,7 @@ fn menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing() {
         .copied()
         .find(|&h| h != HeroId::AXE && h != HeroId::PUDGE)
         .expect("available hero");
-    let card_id = format!("Card{}", u32::from(target_hero.0) + 1);
+    let card_id = hero_card(target_hero);
     let px = {
         let ui = screen.ui();
         let p = ui.resolve(ui.root(), &card_id).expect("card");

@@ -10,6 +10,7 @@ pub mod cases;
 mod cdp;
 mod chromium;
 pub mod compare;
+pub mod menus;
 pub mod native;
 mod process_group;
 pub mod transitions;
@@ -48,9 +49,9 @@ pub use native::NativeHarness;
 pub use web::{
     EndUserWebAudioReport, EndUserWebBootReport, EndUserWebEdgePanReport,
     EndUserWebLateSpawnReport, EndUserWebLifecycleReport, WebAudioPathReport, WebAudioStretch,
-    WebHarness, run_end_user_web_audio_check, run_end_user_web_boot_checks,
+    WebHarness, WebNewDeviceReport, run_end_user_web_audio_check, run_end_user_web_boot_checks,
     run_end_user_web_edge_pan_check, run_end_user_web_late_spawn_check,
-    run_end_user_web_lifecycle_check, run_web_audio_path_check,
+    run_end_user_web_lifecycle_check, run_web_audio_path_check, run_web_new_device_check,
 };
 
 use serde::{Deserialize, Serialize};

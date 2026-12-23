@@ -1,0 +1,321 @@
+//! A client as a player has it before them, played frame by frame: what is on the screen, the hand on
+//! the mouse, and files that take their time to load.
+use super::{
+    deterministic_capture::{capture_out_dir, native_harness},
+    hud_interactions::resolve_panel_center,
+};
+use dotaoss_proto::{
+    GameSpan, HeroId, LobbySlot, PickPhase, PlayerId, Role, SeatKey, ServerMsg, SlotId, Team,
+    TickMode,
+};
+use gemdota2_assets::{Cache, Pack, Request};
+use gemdota2_engine::api::{Action, Clock, Gesture, Input, Instant, Phase};
+use gemdota2_feed::Match;
+use gemdota2_present::{HostEvent, Modifiers, Presenter};
+use gemdota2_render::Batching;
+use gemdota2_testkit::{Expected, Manual, capture::save_png, expect};
+use gemdota2_ui::{Pointer, Ui, draw::Source};
+use std::{collections::VecDeque, path::Path, sync::Arc};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub(super) const FRAME_NANOS: u64 = 16_666_667;
+/// How many frames a file takes to load.
+const LOADING: usize = 9;
+
+pub(super) fn at(nanos: u64) -> Instant {
+    Clock::new(Manual { nanos }).now().expect("manual clock")
+}
+
+/// A presenter on a GPU target of its own.
+pub(super) struct Screen {
+    pub presenter: Presenter,
+    pub now: u64,
+    pub frame: usize,
+    size: [u32; 2],
+    target: wgpu::Texture,
+    cache: Cache,
+    pack: Arc<Pack>,
+    loading: VecDeque<(usize, Request)>,
+    /// No more files come, as from a disk that has stopped to answer.
+    pub is_cut_off: bool,
+}
+
+impl Screen {
+    pub fn new(pack_dir: &Path, size: [u32; 2]) -> Self {
+        let native = native_harness();
+        let cache = Cache::new(pack_dir);
+        let pack = Arc::new(cache.open_current().expect("open the pack"));
+        let mut presenter = Presenter::new(Match::network(), at(0), size);
+        presenter
+            .attach_render_device(native.render_device(), FORMAT, size, Batching::Indirect)
+            .expect("attach a headless GPU");
+        presenter
+            .mount_pack(at(0), Arc::clone(&pack))
+            .expect("mount the pack");
+        let target = native.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("screen"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Self {
+            presenter,
+            now: 0,
+            frame: 0,
+            size,
+            target,
+            cache,
+            pack,
+            loading: VecDeque::new(),
+            is_cut_off: false,
+        }
+    }
+
+    /// The menu once it is there and nothing on it moves any more.
+    pub fn with_menu(pack_dir: &Path, size: [u32; 2]) -> Self {
+        let mut screen = Self::new(pack_dir, size);
+        for _ in 0..60 {
+            screen.settle();
+        }
+        screen
+    }
+
+    fn present(&mut self) {
+        self.now += FRAME_NANOS;
+        self.frame += 1;
+        let view = self
+            .target
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let shown = self.presenter.present(at(self.now), &view);
+        shown.expect("present a frame");
+    }
+
+    /// A frame before which all that the screen waits for has loaded, and what it wants to have at
+    /// hand as well.
+    pub fn settle(&mut self) {
+        const WAVES: usize = 8;
+        for _ in 0..WAVES {
+            let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
+            if self.is_cut_off || blocking.is_empty() && prefetch.is_empty() {
+                break;
+            }
+            for request in blocking.into_iter().chain(prefetch) {
+                self.load(request);
+            }
+            self.presenter.hydrate_pack(at(self.now));
+        }
+        self.present();
+    }
+
+    fn load(&mut self, request: Request) {
+        let loaded = self.cache.load(&self.pack, request).expect("load a file");
+        let taken = self.presenter.on_pack_ready(at(self.now), loaded);
+        taken.expect("publish a file");
+    }
+
+    /// A frame while files load in the background, as a host has them.
+    pub fn stream(&mut self) {
+        let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
+        self.load_late(blocking.into_iter().chain(prefetch));
+    }
+
+    /// A frame of a host so slow that it never gets to files before a screen waits for them.
+    pub fn starve(&mut self) {
+        let (blocking, _) = self.presenter.desired_shard_requests_prioritized();
+        self.load_late(blocking);
+    }
+
+    fn load_late(&mut self, requests: impl IntoIterator<Item = Request>) {
+        for request in requests {
+            if !self.loading.iter().any(|(_, known)| *known == request) {
+                self.loading.push_back((self.frame + LOADING, request));
+            }
+        }
+        while let Some((_, request)) = self.loading.pop_front_if(|(due, _)| *due <= self.frame) {
+            self.load(request);
+        }
+        self.presenter.hydrate_pack(at(self.now));
+        self.present();
+    }
+
+    /// Starts the demo of a hero and waits for it.
+    pub fn play_demo(&mut self, hero: HeroId) {
+        let launched = self.presenter.launch_demo(at(self.now), hero);
+        launched.expect("launch the demo");
+        for _ in 0..600 {
+            self.settle();
+            if self.presenter.phase() == Phase::Playing {
+                break;
+            }
+        }
+        expect(
+            self.presenter.phase(),
+            Expected::contract("the demo starts", Phase::Playing),
+        );
+        for _ in 0..20 {
+            self.settle();
+        }
+    }
+
+    /// Joins a draft in which nobody has a hero yet.
+    pub fn join_draft(&mut self) {
+        let join = Input::Connect {
+            name: "Player".into(),
+            role: Role::Player,
+        };
+        self.presenter.input(at(self.now), join).expect("join");
+        let welcome = ServerMsg::Welcome {
+            player_id: PlayerId(1),
+            slot: Some(SlotId(0)),
+            tick_rate: 30,
+            mode: TickMode::Realtime,
+            rejoin: SeatKey([0; 32]),
+        };
+        let slots = (0..10).map(|slot| LobbySlot {
+            slot: SlotId(slot),
+            team: if slot < 5 { Team::Radiant } else { Team::Dire },
+            name: format!("Player{slot}"),
+            role: Some(Role::Player),
+            hero: None,
+            ready: false,
+        });
+        let lobby = ServerMsg::LobbyState {
+            slots: slots.collect(),
+            same_heroes: false,
+            pick: Box::new(PickPhase::Selecting {
+                left: GameSpan::from_millis(60_000),
+            }),
+            heroes: dotaoss_core::HEROES.iter().map(|hero| hero.id).collect(),
+        };
+        for message in [welcome, lobby] {
+            self.settle();
+            let heard = self.presenter.on_server_msg(at(self.now), message);
+            heard.expect("a message of the server");
+        }
+        for _ in 0..60 {
+            self.settle();
+        }
+        expect(
+            self.presenter.phase(),
+            Expected::contract("the draft is on", Phase::Selecting),
+        );
+    }
+
+    /// What is on the screen, four sRGB bytes a pixel.
+    pub fn picture(&self) -> Vec<u8> {
+        let snapshot = pollster::block_on(self.presenter.snapshot(&self.target));
+        snapshot.expect("a picture").color
+    }
+
+    /// Writes what is on the screen where the pictures of a run are asked for.
+    pub fn save(&self, name: &str) {
+        let Some(out) = capture_out_dir() else {
+            return;
+        };
+        let file = out.join("single").join(format!("hands_{name}.png"));
+        let [width, height] = self.size;
+        save_png(&file, width, height, &self.picture()).expect("write the picture");
+    }
+
+    /// The colours of a part of the screen, row by row.
+    pub fn colours(&self, [x, y, width, height]: [usize; 4]) -> Vec<[u8; 3]> {
+        let picture = self.picture();
+        let across = self.size[0] as usize;
+        let row = |row: usize| &picture[4 * (row * across + x)..][..4 * width];
+        let pixels = (y..y + height).flat_map(|y| row(y).as_chunks::<4>().0);
+        pixels.map(|&[r, g, b, _]| [r, g, b]).collect()
+    }
+
+    /// The brightness of the pixels of a part of the screen, row by row.
+    pub fn brightness(&self, part: [usize; 4]) -> Vec<f32> {
+        let colours = self.colours(part).into_iter();
+        colours
+            .map(|colour| colour.map(f32::from).iter().sum())
+            .collect()
+    }
+
+    pub fn ui(&self) -> &Ui {
+        self.presenter.active_ui().expect("a screen is up")
+    }
+
+    pub fn hand(&mut self, gesture: Gesture, pixel: [u32; 2]) {
+        let event = HostEvent::Pointer {
+            source: Pointer::Mouse,
+            gesture,
+            pixel,
+            shift: false,
+        };
+        let taken = self.presenter.on_event(at(self.now), event);
+        taken.expect("a movement of the hand");
+    }
+
+    pub fn key(&mut self, code: &str, modifiers: Modifiers, down: bool) {
+        let event = HostEvent::Key {
+            code,
+            modifiers,
+            down,
+            repeat: false,
+        };
+        let taken = self.presenter.on_event(at(self.now), event);
+        taken.expect("a key");
+    }
+
+    /// Orders something in a match and waits until it is done.
+    pub fn act(&mut self, action: Action) {
+        let now = at(self.now);
+        let match_now = self.presenter.match_snapshot(now);
+        let seen = match_now.frame.as_ref().expect("a match is on").presented();
+        let ordered = self.presenter.input(now, Input::Play(seen, action));
+        ordered.expect("an order");
+        for _ in 0..12 {
+            self.settle();
+        }
+    }
+
+    /// Turns the wheel by so many steps, away from the hand when they are positive.
+    pub fn wheel(&mut self, steps: i32) {
+        let taken = self
+            .presenter
+            .on_event(at(self.now), HostEvent::Wheel { steps });
+        taken.expect("a turn of the wheel");
+    }
+
+    pub fn middle_of(&self, path: &[&str]) -> [u32; 2] {
+        resolve_panel_center(self.ui(), path)
+    }
+
+    /// Clicks a panel and waits so many frames.
+    pub fn click(&mut self, path: &[&str], frames: usize) {
+        for gesture in [Gesture::Move, Gesture::Down, Gesture::Up] {
+            let pixel = self.middle_of(path);
+            self.hand(gesture, pixel);
+            self.settle();
+        }
+        for _ in 0..frames {
+            self.settle();
+        }
+    }
+
+    /// How many letters on the screen are boxes for want of a font.
+    pub fn boxes(&self) -> usize {
+        let boxed = |ui: &Ui| {
+            let list = ui.draw_list();
+            let layers = list.blur_layers().iter().flat_map(|layer| &layer.quads);
+            let boxed = list.quads().iter().chain(layers).filter(|quad| {
+                matches!(quad.source, Source::Glyph { key, .. } if key.glyph == 0)
+                    && quad.tint[3] > 0
+            });
+            boxed.count()
+        };
+        let screens = self.presenter.base_ui().into_iter();
+        screens.chain(self.presenter.active_ui()).map(boxed).sum()
+    }
+}

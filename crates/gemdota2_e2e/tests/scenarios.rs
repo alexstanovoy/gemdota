@@ -29,6 +29,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod gpu_scene;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_hands;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hud_interactions;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -40,7 +42,11 @@ mod scenarios {
     mod local_lobby;
     mod match_hud;
     mod menu;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod menu_hands;
     mod menu_lifecycle;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod menu_screens;
     mod network;
     mod pack_cache;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -57,6 +63,10 @@ mod scenarios {
     #[cfg(feature = "cook")]
     mod rts_playability;
     mod scene;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod screen;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod settings_frames;
     mod shop;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod sounds;

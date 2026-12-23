@@ -16,7 +16,9 @@ use gemdota2_engine::api::{
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_render::Batching;
-use gemdota2_testkit::{Expected, Manual, all_hero_kits, capture::cases, expect, resolve_dota_dir};
+use gemdota2_testkit::{
+    Expected, Manual, all_hero_kits, capture::cases, expect, hero_card, resolve_dota_dir,
+};
 use std::collections::BTreeSet;
 
 const WEBGPU_MAX_STORAGE_BINDING_BYTES: u64 = 128 << 20;
@@ -170,7 +172,7 @@ fn measure_showcase_product_framing_1080p(
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     presenter.present(at, &view).expect("initial menu frame");
     click_dashboard_panel(&mut presenter, &view, &mut at, &["TopBarHeroes"]);
-    let card_id = format!("Card{}", u32::from(hero_id.0) + 1);
+    let card_id = hero_card(hero_id);
     click_dashboard_panel(&mut presenter, &view, &mut at, &["HeroGrid", &card_id]);
     // A hero comes onto its page as on spawning. Wait until it stands there.
     for _ in 0..60 {

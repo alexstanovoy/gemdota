@@ -2323,7 +2323,7 @@ fn build_menu_hero_pick_and_draft(replay: &Path, pack: &Path) -> FrameSpec {
         captains_mode: false,
     };
     // Click Axe's hero card (`HeroId(2)` -> `hero_key = 3` -> `Card3` or `Card2`? Resolve `Card` for HeroId::AXE = id 2 -> key 3!)
-    let first_hero_card = format!("Card{}", u32::from(dotaoss_core::HEROES[0].id.0) + 1);
+    let first_hero_card = crate::hero_card(dotaoss_core::HEROES[0].id);
     spec.pointer_steps = vec![
         PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Down, 0),
         PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Up, 350_000_000),
@@ -5362,7 +5362,7 @@ fn build_hero_showcase_spec(
         show_recordings: false,
         popup_blur: false,
     };
-    let card_id = format!("Card{}", u32::from(hero.0) + 1);
+    let card_id = crate::hero_card(hero);
     let mut steps = vec![
         PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Down, 0),
         PointerStep::panel_gesture(&["TopBarHeroes"], PointerGesture::Up, 250_000_000),

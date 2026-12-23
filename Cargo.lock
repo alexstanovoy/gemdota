@@ -1100,8 +1100,10 @@ dependencies = [
  "gemdota2_scratch",
  "gemdota2_testkit",
  "gemdota2_ui",
+ "gemdota2_video",
  "gemdota2_web",
  "heatel",
+ "libm",
  "pollster",
  "wgpu",
 ]

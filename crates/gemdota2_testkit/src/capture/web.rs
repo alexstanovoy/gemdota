@@ -36,6 +36,7 @@ const INDEX_HTML: &str = include_str!("../../../gemdota2_web/index.html");
 const AUDIO_DEVICE_JS: &str = include_str!("../../../gemdota2_web/audio/device.js");
 const AUDIO_WORKLET_JS: &str = include_str!("../../../gemdota2_web/audio/worklet.js");
 const AUDIO_PATH_HTML: &str = include_str!("web_audio.html");
+const NEW_DEVICE_HTML: &str = include_str!("web_new_device.html");
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
@@ -1202,6 +1203,21 @@ pub struct WebAudioStretch {
     pub excused_ms: f64,
 }
 
+/// How a match looks on a second device, as `web_new_device.html` sees it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct WebNewDeviceReport {
+    /// Files the client had let go of and needs again.
+    pub waited_for: u32,
+    /// Frames that were shown while such files were missing.
+    pub shown_early: u32,
+    /// Pixels that are not what they were on the first device, and by how much at most.
+    pub differing: u32,
+    pub largest: u32,
+    /// Pixels that are not dark, of all that were compared.
+    pub lit: u32,
+    pub error: Option<String>,
+}
+
 /// What a page plays while its audio stands still between the steps of `web_audio.html`.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct WebAudioPathReport {
@@ -1753,6 +1769,7 @@ enum EndUserFaultMode {
     AudioDeviceJs404,
     LifecycleCycle,
     LateSpawnReplay,
+    NewDevice,
     IndexHtmlAudio,
     IndexHtmlCanvas,
     AudioPath,
@@ -1851,6 +1868,14 @@ fn handle_end_user_conn(
                     &mut stream,
                     "text/html; charset=utf-8",
                     E2E_LATE_SPAWN_HTML.as_bytes(),
+                    head_only,
+                    keep_alive,
+                )?;
+            } else if matches!(state.mode, EndUserFaultMode::NewDevice) {
+                send_bytes(
+                    &mut stream,
+                    "text/html; charset=utf-8",
+                    NEW_DEVICE_HTML.as_bytes(),
                     head_only,
                     keep_alive,
                 )?;
@@ -2018,6 +2043,7 @@ fn handle_end_user_conn(
                     | EndUserFaultMode::AudioDeviceJs404
                     | EndUserFaultMode::LifecycleCycle
                     | EndUserFaultMode::LateSpawnReplay
+                    | EndUserFaultMode::NewDevice
                     | EndUserFaultMode::IndexHtmlAudio
                     | EndUserFaultMode::IndexHtmlCanvas
                     | EndUserFaultMode::AudioPath => {}
@@ -2473,6 +2499,30 @@ pub fn run_end_user_web_late_spawn_check(
     })?;
     serde_json::from_str::<EndUserWebLateSpawnReport>(raw_json)
         .map_err(|e| CaptureError::Web(format!("parse late-spawn report ({raw_json}): {e}")))
+}
+
+/// Play a recording in headless Chromium until the client lets go of files it has given to the GPU,
+/// then move it to a canvas with a new device, and compare the two pictures.
+pub fn run_web_new_device_check(
+    pack_dir: &Path,
+    replay_bytes: &[u8],
+) -> Result<WebNewDeviceReport, CaptureError> {
+    let pkg_dir = resolve_web_pkg()?;
+    let ctx = EndUserCaseCtx {
+        pack_dir,
+        pkg_dir: &pkg_dir,
+        menu_blob_rel: "",
+        replay_bytes,
+    };
+    let is_done = |events: &[(bool, String)]| !events.is_empty();
+    let result = run_one_end_user_case(&ctx, EndUserFaultMode::NewDevice, "", is_done)?;
+    let Some((_, report)) = result.events.last() else {
+        return Err(CaptureError::Web(
+            "the page with a new device never reported".into(),
+        ));
+    };
+    serde_json::from_str(report)
+        .map_err(|e| CaptureError::Web(format!("parse the report of a new device ({report}): {e}")))
 }
 
 /// Run the real `/audio/device.js` and `/audio/worklet.js` in headless Chromium on a clock that only

@@ -388,6 +388,80 @@ fn a_missile_in_flight_looks_the_same_on_a_new_device_after_the_first_is_lost() 
     );
 }
 
+/// The pictures of the HUD are let go of as well once the GPU has them. On a new device they load
+/// while the match goes on, and must be neither missing nor stand-ins, whenever they arrive.
+#[test]
+fn hud_pictures_are_whole_on_a_new_device_however_late_they_load() {
+    const SCREEN: [u32; 2] = [1920, 1080];
+    /// More than a match needs to be steady.
+    const FRAMES: usize = 12;
+    let native = super::deterministic_capture::native_harness();
+    let fix = residency_fixture(native.tier());
+    let cache = Cache::new(&fix.pack_dir);
+    let pack = Arc::new(cache.open_current().expect("open the pack"));
+
+    let _gpu = super::gpu_permit();
+    let side = Perspective::Team(Team::Radiant);
+    let session = Match::recording(fix.replay_bytes.clone(), at(0), side).expect("open the match");
+    let mut presenter = Presenter::new(session, at(0), SCREEN);
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack))
+        .expect("mount the pack");
+    let feed = |presenter: &mut Presenter, now| {
+        super::pack_cache::feed_needed_shards(presenter, now, &pack, |p, req| cache.load(p, req))
+            .expect("the shards the match needs")
+    };
+    feed(&mut presenter, at(0));
+    let seek = Input::Transport(Control::Seek(Tick::new(fix.target_tick)));
+    presenter.input(at(1_000_000), seek).expect("seek");
+    let now = at(200_000_000);
+    let mut show_on_new_device = |label, frames_before_files: usize| {
+        let gpu = pollster::block_on(gpu::request_headless(Some(label), true)).expect("a device");
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        presenter
+            .attach_gpu(device, queue, FORMAT, SCREEN, Batching::Indirect)
+            .expect("attach the device");
+        let target = create_readback_target(&gpu.device, SCREEN);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let shown_early = (0..frames_before_files)
+            .filter(|_| {
+                let stats = presenter.present(now, &view).expect("present");
+                stats.is_some()
+            })
+            .count();
+        let mut loaded = 0;
+        for _ in 0..FRAMES {
+            loaded += feed(&mut presenter, now);
+            presenter.center_on_hero(now);
+            presenter.present(now, &view).expect("present");
+        }
+        let picture = pollster::block_on(presenter.snapshot(&target)).expect("snapshot");
+        (shown_early, loaded, picture.color)
+    };
+    let first = show_on_new_device("first", 0);
+    let second = show_on_new_device("second", 4);
+    if let Some(out) = super::deterministic_capture::capture_out_dir() {
+        let path = out.join("single/hud_on_new_device.png");
+        let picture = second.2.as_chunks::<4>().0.as_flattened();
+        let [width, height] = SCREEN;
+        let written = gemdota2_testkit::capture::save_png(&path, width, height, picture);
+        written.expect("write the picture");
+    }
+    let pixels = |picture: &[u8]| picture.as_chunks::<4>().0.to_vec();
+    let differing = pixels(&first.2)
+        .iter()
+        .zip(pixels(&second.2))
+        .filter(|(a, b)| **a != *b)
+        .count();
+    expect(
+        (second.1 > 0, second.0, differing),
+        Expected::contract(
+            "a match waits for the pictures it has let go of, and then looks as it did before",
+            (true, 0, 0),
+        ),
+    );
+}
+
 #[test]
 fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     let native = super::deterministic_capture::native_harness();
@@ -929,4 +1003,35 @@ fn text_gradient_spans_full_label_box_across_varying_glyph_heights() {
             (true, true, true, true),
         ),
     );
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+
+    #[test]
+    fn a_match_looks_the_same_on_a_canvas_with_a_new_device_once_its_files_are_let_go_of() {
+        let native = super::super::deterministic_capture::native_harness();
+        let fix = residency_fixture(native.tier());
+        let _gpu = super::super::gpu_permit();
+        let report =
+            gemdota2_testkit::capture::run_web_new_device_check(&fix.pack_dir, &fix.replay_bytes)
+                .expect("run the match in the browser");
+        let fails = (report.error, report.shown_early);
+        expect(
+            fails,
+            Expected::contract("no frame is shown before its files are there", (None, 0)),
+        );
+        expect(
+            (report.waited_for > 0, report.lit > 200_000),
+            Expected::contract(
+                "files had been let go of, and the match is seen",
+                (true, true),
+            ),
+        );
+        expect(
+            (report.differing, report.largest),
+            Expected::contract("the new device shows what the first one did", (0, 0)),
+        );
+    }
 }

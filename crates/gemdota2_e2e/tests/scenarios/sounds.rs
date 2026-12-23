@@ -222,6 +222,31 @@ fn the_menu_plays_its_theme_and_answers_the_pointer() {
 }
 
 #[test]
+fn a_hero_whose_page_is_opened_says_the_line_of_its_pick_once() {
+    let mut ear = Ear::at_menu();
+    ear.click(&["TopBarHeroes"]);
+    ear.frames(10);
+    let mut said = |path: &[&str]| {
+        ear.forget();
+        ear.click(path);
+        ear.seconds(4);
+        let lines = names(&ear.heard).into_iter();
+        let lines = lines.filter(|name| name.contains("_spawn_"));
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let card = gemdota2_testkit::hero_card(HeroId::LINA);
+    let opened = said(&["HeroGrid", &card]);
+    let about = said(&["HeroesSecondaryNav", "HeroesAbout"]);
+    expect(
+        (opened, about),
+        Expected::contract(
+            "`PickSound` of the script of the hero, and not again on its other tab",
+            (vec!["lina_lina_spawn_01".to_owned()], Vec::new()),
+        ),
+    );
+}
+
+#[test]
 fn the_menu_after_a_match_asks_for_no_sound_of_the_match() {
     let mut ear = Ear::at_menu();
     ear.frames(10);

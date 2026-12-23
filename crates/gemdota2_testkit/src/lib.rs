@@ -81,6 +81,12 @@ pub mod capture;
 #[cfg(feature = "capture")]
 pub use capture::cases;
 
+/// The name of the card of a hero in the grids of heroes, whose keys count from one.
+#[must_use]
+pub fn hero_card(hero: dotaoss_proto::HeroId) -> String {
+    format!("Card{}", u32::from(hero.0) + 1)
+}
+
 /// Locate the first descendant panel of `scope` whose stock `onactivate` attribute contains `needle`.
 #[must_use]
 pub fn find_panel_by_onactivate(

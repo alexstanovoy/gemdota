@@ -16,7 +16,7 @@ use gemdota2_testkit::{
 };
 use gemdota2_ui::{Pointer, Ui};
 
-fn resolve_panel_center(ui: &Ui, path: &[&str]) -> [u32; 2] {
+pub(super) fn resolve_panel_center(ui: &Ui, path: &[&str]) -> [u32; 2] {
     let mut cur = ui.root();
     for &seg in path {
         cur = if let Some(kind) = seg.strip_prefix("@first:") {
