@@ -17,8 +17,8 @@ pub use gemdota2_client::{
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
 use gemdota2_assets::{
-    AssetState, Assets, BootDescriptor, Census, Completion, Epoch as AssetEpoch, Link, Model, Pack,
-    Request, Texture, World,
+    AssetState, Assets, BootDescriptor, Census, Completion, CursorImage, CursorKind,
+    Epoch as AssetEpoch, Link, Model, Pack, Request, Texture, World,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
@@ -1085,6 +1085,13 @@ impl Presenter {
 
     pub fn drain_host_commands(&mut self) -> Vec<HostCommand> {
         self.client.drain_host_commands()
+    }
+
+    /// The picture of a cursor that the host was told to show, for a display with many pixels an
+    /// inch or not.
+    #[must_use]
+    pub fn cursor_image(&self, kind: CursorKind, is_high_dpi: bool) -> Option<CursorImage> {
+        self.client.cursor_image(kind, is_high_dpi)
     }
 
     #[must_use]

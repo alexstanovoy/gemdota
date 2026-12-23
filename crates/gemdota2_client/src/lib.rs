@@ -42,8 +42,8 @@ use gemdota2_anim::{
     Timing as AnimTiming,
 };
 use gemdota2_assets::{
-    Appearance, AssetState, Assets, BootDescriptor, Census, Completion, Epoch as AssetEpoch, Link,
-    Model, Pack, ParticleSet, Request, SceneCamera, Texture,
+    Appearance, AssetState, Assets, BootDescriptor, Census, Completion, CursorImage, CursorKind,
+    Epoch as AssetEpoch, Link, Model, Pack, ParticleSet, Request, SceneCamera, Texture,
     appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
@@ -79,6 +79,9 @@ use std::{
 };
 
 pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_draw::PRODUCT_SAFE;
+
+/// How wide and high a cursor is in the pixels of a usual display.
+const CURSOR_SIDE: i32 = 32;
 
 /// Diagnostic summary of subsystems hydrated from the mounted pack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -360,6 +363,8 @@ pub struct Client {
     viewport: [u32; 2],
     cursor: [u32; 2],
     pointer_in_world: bool,
+    /// What the cursor tells while it is over the world.
+    world_cursor: CursorKind,
     hovered_unit: Option<EntityId>,
     marquee: Option<MarqueeDrag>,
     floaters: combat_floaters::CombatFloaters,
@@ -449,6 +454,7 @@ impl Client {
             viewport: clamped,
             cursor: [clamped[0] / 2, clamped[1] / 2],
             pointer_in_world: false,
+            world_cursor: CursorKind::Default,
             hovered_unit: None,
             marquee: None,
             floaters: combat_floaters::CombatFloaters::default(),
@@ -3190,8 +3196,39 @@ impl Client {
     }
 
     pub fn drain_host_commands(&mut self) -> Vec<HostCommand> {
-        self.menu.tell_cursor(self.router.aims());
+        self.menu
+            .tell_cursor(self.cursor_kind(), !self.cursor_images().is_empty());
         self.menu.drain_commands()
+    }
+
+    fn cursor_images(&self) -> &[CursorImage] {
+        let descriptor = self.session.app().boot_descriptor();
+        descriptor.map_or(&[], |descriptor| &descriptor.cursors)
+    }
+
+    /// The cursor for where the pointer is: that of a menu, of the HUD, or of what lies under it.
+    fn cursor_kind(&self) -> CursorKind {
+        let menu = self.menu.active_ui(self.phase());
+        let hud = self.hud.match_hud().map(gemdota2_engine::api::MatchHud::ui);
+        if menu.or(hud).is_some_and(gemdota2_ui::Ui::hovers_text_entry) {
+            CursorKind::Text
+        } else if menu.is_some() || !matches!(self.phase(), Phase::Playing | Phase::Ended(_)) {
+            CursorKind::Dashboard
+        } else if self.pointer_in_world && self.marquee.is_none() {
+            self.world_cursor
+        } else {
+            CursorKind::Default
+        }
+    }
+
+    /// The picture of a cursor as large as the settings want it, or else as this display does: twice
+    /// as large on one with many pixels an inch. There is none until the pack is there.
+    #[must_use]
+    pub fn cursor_image(&self, kind: CursorKind, is_high_dpi: bool) -> Option<CursorImage> {
+        let by_itself = if is_high_dpi { 2000 } else { 1000 };
+        let scale = self.menu.cursor_scale().unwrap_or(by_itself);
+        let side = u16::try_from(CURSOR_SIDE * scale / 1000).unwrap_or(1);
+        CursorImage::sized(self.cursor_images(), kind, side)
     }
 
     #[must_use]
@@ -4412,6 +4449,7 @@ impl Client {
             match raw_outcome {
                 Some((hover, mut route)) => {
                     self.pointer_in_world = matches!(hover, Some(Hover::Unit(_) | Hover::Ground));
+                    self.world_cursor = self.router.cursor(&picker);
                     self.hovered_unit = match hover {
                         Some(Hover::Unit(id)) => Some(id),
                         _ => None,
@@ -5731,6 +5769,7 @@ impl Client {
                 &self.unit_combat_meta,
             );
             self.hovered_unit = picker.hit().map(|h| h.id());
+            self.world_cursor = self.router.cursor(&picker);
         } else if target_surface != ActiveSurface::Hud {
             self.hovered_unit = None;
         }

@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 21 — run gemdota2_cooker cook"
+        "pack schema 12 ≠ client 22 — run gemdota2_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,7 +63,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 21 — run gemdota2_cooker cook"
+        "pack schema 99 ≠ client 22 — run gemdota2_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -81,7 +81,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 21) — run gemdota2_cooker cook"
+        "pack format 14 ≠ client 13 (schema 22) — run gemdota2_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -93,7 +93,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 21 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 22 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota2_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -101,7 +101,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "84d4494ec4cd5c61b6028986f8ef3f926e2d878ad9ad17995ebaf695173ac55c",
+        shape_hex, "99093c51b9d4acabaa1c869ea11b4ac26b165063a2ac958fbff93d009e0c7db4",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -1323,7 +1323,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "4a09b35d43bdb2557d88d05cc7747f2bf8c40e03b6a6edd299b230cffd8c28d6",
+        sample_digest, "61fa81e1df78340c28455aea3b58f4c67d081d57969989ccd2c22d838744c626",
         "16-Kind golden sample encoding changed!"
     );
 

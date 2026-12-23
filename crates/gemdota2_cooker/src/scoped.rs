@@ -1349,6 +1349,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         roots.audio = cooked.themes;
     }
 
+    let cursors = match options.include_hud {
+        true => super::cursors::cook_cursors(&options.dota_dir)?,
+        false => Vec::new(),
+    };
     let boot_descriptor = BootDescriptor {
         primary_map_id,
         maps,
@@ -1364,6 +1368,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         default_portrait,
         scene_worlds,
         ui_particles,
+        cursors,
     };
     let hero_demo = if options.include_hud {
         super::hero_demo::cook_hero_demo_addon(&install, &mut plan, &mut roots.match_core)?

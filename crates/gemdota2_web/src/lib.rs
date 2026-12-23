@@ -16,9 +16,9 @@ use gemdota2_assets::{
     pack::bundle::{FLAT_HEADER_LEN, parse_flat_header},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input, Instant, Match,
-    MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
-    SlotId, resolve_hero_name,
+    AllyClick, Clock, CursorKind, Gesture, HeroId, HostCommand, HostEvent, HostTime, Input,
+    Instant, Match, MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer,
+    Presenter, Role, SlotId, resolve_hero_name,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -209,7 +209,7 @@ impl WebClient {
 
     /// Drain browser-actionable host commands as flat tagged strings:
     /// `["connect", address, name, role_code, ...]`, `["disconnect", ...]` and
-    /// `["cursor", style, ...]`.
+    /// `["cursor", name, ...]`.
     pub fn take_host_commands(&mut self) -> Vec<String> {
         let cmds = self.presenter.drain_host_commands();
         let mut out = Vec::new();
@@ -234,9 +234,8 @@ impl WebClient {
                 HostCommand::Disconnect => {
                     out.push("disconnect".to_owned());
                 }
-                HostCommand::SetTargetCursor(on) => {
-                    let style = if on { "crosshair" } else { "" };
-                    out.extend(["cursor", style].map(str::to_owned));
+                HostCommand::SetCursor(kind) => {
+                    out.extend(["cursor", kind.name()].map(str::to_owned));
                 }
                 HostCommand::SetPresentMode(_)
                 | HostCommand::SetFullscreen(_)
@@ -246,6 +245,18 @@ impl WebClient {
             }
         }
         out
+    }
+
+    /// The picture of the cursor of that name: its side and the pixel that points, then the colours
+    /// of its rows from the top. Nothing until the pack has it. `is_dense` asks for one with two
+    /// pixels for each of the page.
+    pub fn cursor_picture(&self, name: &str, is_dense: bool) -> Option<Vec<u8>> {
+        let image = self
+            .presenter
+            .cursor_image(CursorKind::named(name)?, is_dense)?;
+        let [x, y] = image.spot;
+        let header = [image.side, x, y].map(|n| n as u8);
+        Some([header.as_slice(), &image.rgba].concat())
     }
 
     /// Transition the network state machine into `Connecting` for Direct Join

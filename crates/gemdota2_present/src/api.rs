@@ -17,6 +17,7 @@ pub use crate::capture::{
 };
 
 pub use dotaoss_proto::{HeroId, Role, SlotId, Team};
+pub use gemdota2_assets::{CursorImage, CursorKind};
 
 pub use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Phase, Speed,

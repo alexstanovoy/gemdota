@@ -1,9 +1,9 @@
 //! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    Appearance, Asset, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame, MinimapArt,
-    ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel, SourcePanorama,
-    SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
+    Appearance, Asset, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
+    MinimapArt, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
+    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
@@ -466,6 +466,8 @@ pub struct BootDescriptor {
     pub scene_worlds: Vec<SceneWorldEntry>,
     /// Standalone `<DOTAParticleScenePanel>` cooked `.vpcf` particle systems.
     pub ui_particles: Vec<NamedParticle>,
+    /// The mouse cursors in every size of theirs.
+    pub cursors: Vec<CursorImage>,
 }
 wire!(BootDescriptor {
     primary_map_id,
@@ -482,6 +484,7 @@ wire!(BootDescriptor {
     default_portrait,
     scene_worlds,
     ui_particles,
+    cursors,
 });
 
 impl BootDescriptor {
@@ -609,6 +612,7 @@ impl BootDescriptor {
         if let Some(portrait) = &self.default_portrait {
             let _ = portrait.validate()?;
         }
+        self.cursors.iter().try_for_each(CursorImage::validate)?;
         for sw in &self.scene_worlds {
             validate_path(&sw.name)?;
             if sw.cameras.len() > 256 || sw.particles.len() > 1024 {

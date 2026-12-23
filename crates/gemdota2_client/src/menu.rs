@@ -8,7 +8,7 @@ use crate::{
     hud::{DetectedOffscreen, OffscreenAvailability, UiSurface},
 };
 use dotaoss_proto::{AbilityId, Fixed, HeroId, Role, SlotId};
-use gemdota2_assets::{Link, Texture};
+use gemdota2_assets::{CursorKind, Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
@@ -144,8 +144,8 @@ pub enum HostCommand {
     },
     SetPresentMode(PresentModeSetting),
     SetFullscreen(bool),
-    /// Show the cursor that picks a target, or the usual one again.
-    SetTargetCursor(bool),
+    /// Show another cursor. `Client::cursor_image` has its picture.
+    SetCursor(CursorKind),
     Quit,
 }
 
@@ -413,6 +413,24 @@ impl SettingsStore {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ToldCursor {
+    kind: CursorKind,
+    has_pictures: bool,
+    scale: Option<i32>,
+}
+
+impl Default for ToldCursor {
+    /// What a host shows before it is told anything.
+    fn default() -> Self {
+        Self {
+            kind: CursorKind::Dashboard,
+            has_pictures: false,
+            scale: None,
+        }
+    }
+}
+
 pub struct MenuStage {
     boot_loading: Option<(BootLoading, UiSurface)>,
     dashboard: Option<(Dashboard, UiSurface)>,
@@ -457,7 +475,7 @@ pub struct MenuStage {
     shader_loading: Option<(u32, u32)>,
     commands: VecDeque<HostCommand>,
     /// The cursor the host was last told to show.
-    picks_target: bool,
+    told_cursor: ToldCursor,
     rebind_errors: u64,
 }
 
@@ -505,7 +523,7 @@ impl Default for MenuStage {
             recordings: Vec::new(),
             shader_loading: None,
             commands: VecDeque::new(),
-            picks_target: false,
+            told_cursor: ToldCursor::default(),
             rebind_errors: 0,
         }
     }
@@ -1056,11 +1074,25 @@ impl MenuStage {
         }
     }
 
-    /// Tell the host which cursor to show, if it is another one than before.
-    pub(crate) fn tell_cursor(&mut self, picks_target: bool) {
-        if std::mem::replace(&mut self.picks_target, picks_target) != picks_target {
-            self.push_command(HostCommand::SetTargetCursor(picks_target));
+    /// Tell the host which cursor to show, if it is another one than before or looks different.
+    pub(crate) fn tell_cursor(&mut self, kind: CursorKind, has_pictures: bool) {
+        let told = ToldCursor {
+            kind,
+            has_pictures,
+            scale: self.cursor_scale(),
+        };
+        if std::mem::replace(&mut self.told_cursor, told) != told {
+            self.push_command(HostCommand::SetCursor(kind));
         }
+    }
+
+    /// How large the settings want the cursor, in thousandths. Nothing leaves it to the display.
+    pub(crate) fn cursor_scale(&self) -> Option<i32> {
+        let store = &self.settings_store;
+        if store.bools.get("AutoCursorScaleButton") != Some(&false) {
+            return None;
+        }
+        Some(store.sliders.get("cl_cursor_scale")?.millis())
     }
 
     pub fn drain_commands(&mut self) -> Vec<HostCommand> {

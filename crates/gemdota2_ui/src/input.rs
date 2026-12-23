@@ -83,6 +83,18 @@ impl Ui {
     pub fn hovered(&self) -> Option<PanelId> {
         self.input.hover
     }
+    /// Whether the pointer is over a field to type in.
+    #[must_use]
+    pub fn hovers_text_entry(&self) -> bool {
+        let mut under = self.input.hover;
+        while let Some(panel) = under.and_then(|id| self.panel(id).ok()) {
+            if crate::document::is_text_entry_kind(&panel.kind) {
+                return true;
+            }
+            under = panel.parent;
+        }
+        false
+    }
     pub fn pointer_pos(&self) -> Option<[LayoutUnit; 2]> {
         self.input.pointer.map(|(_, pos)| pos)
     }

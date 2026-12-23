@@ -1,5 +1,6 @@
 //! Key and HUD gestures share one pending aim. Commands retain the displayed
 //! observation. Final admission still runs when the app consumes the input.
+mod cursor;
 mod pointer;
 use crate::api::{
     AbilityKeybind, AbilityPress, Action, CastSlot, Chord, Control, Duration, Hotkey, Input,

@@ -11,13 +11,15 @@ use gemdota2_native::{
     },
 };
 use gemdota2_present::api::{
-    AllyClick, Batching, Clock, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeroId, HostCommand,
-    HostEvent, HostTime, Input, Instant as EngineInstant, LocalRecording, Match, MenuCapabilities,
-    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, TransitionState,
+    AllyClick, Batching, Clock, CursorKind, DEFAULT_SHADER_PRECOMPILE_BATCH, Gesture, HeroId,
+    HostCommand, HostEvent, HostTime, Input, Instant as EngineInstant, LocalRecording, Match,
+    MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
+    TransitionState,
     gpu::{self, SurfaceState},
     present_mode_from_wgpu, present_mode_to_wgpu, resolve_hero_name,
 };
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     io,
     path::PathBuf,
     process::ExitCode,
@@ -30,7 +32,7 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{ModifiersState, PhysicalKey},
-    window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowId},
+    window::{CursorGrabMode, CursorIcon, CustomCursor, Fullscreen, Window, WindowId},
 };
 
 use launch::{Launch, Opening, WindowOptions};
@@ -97,6 +99,9 @@ struct WindowHost {
     surface: Option<SurfaceState<'static>>,
     modifiers: ModifiersState,
     cursor: [u32; 2],
+    /// The cursor that is shown, and every one that has been.
+    cursor_kind: CursorKind,
+    cursors: BTreeMap<(CursorKind, u16), CustomCursor>,
     pack_dir: PathBuf,
     initial_demo_hero: Option<HeroId>,
     pack_loader: Option<NativePackLoader>,
@@ -444,6 +449,39 @@ impl WindowHost {
         self.pending_recording = Some(spawn_recording_load(path.to_owned(), at, perspective));
     }
 
+    /// Show a cursor of the game, or that of the desktop where it has no picture or cannot be drawn.
+    fn show_cursor(&mut self, event_loop: &ActiveEventLoop, kind: CursorKind) {
+        self.cursor_kind = kind;
+        let Some(window) = &self.window else {
+            return;
+        };
+        let is_high_dpi = window.scale_factor() > 1.0;
+        let Some(image) = self.presenter.cursor_image(kind, is_high_dpi) else {
+            window.set_cursor(CursorIcon::Default);
+            return;
+        };
+        let [x, y] = image.spot;
+        let cursor = match self.cursors.entry((kind, image.side)) {
+            Entry::Occupied(known) => Some(known.get().clone()),
+            Entry::Vacant(place) => {
+                match CustomCursor::from_rgba(image.rgba, image.side, image.side, x, y) {
+                    Ok(source) => {
+                        let made = event_loop.create_custom_cursor(source);
+                        Some(place.insert(made).clone())
+                    }
+                    Err(err) => {
+                        tracing::warn!(?kind, error = %err, "cursor picture refused");
+                        None
+                    }
+                }
+            }
+        };
+        match cursor {
+            Some(cursor) => window.set_cursor(cursor),
+            None => window.set_cursor(CursorIcon::Default),
+        }
+    }
+
     fn process_host_commands(&mut self, event_loop: &ActiveEventLoop) {
         let cmds = self.presenter.drain_host_commands();
         for cmd in cmds {
@@ -462,14 +500,7 @@ impl WindowHost {
                         window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
                     }
                 }
-                HostCommand::SetTargetCursor(on) => {
-                    if let Some(window) = &self.window {
-                        window.set_cursor(match on {
-                            true => CursorIcon::Crosshair,
-                            false => CursorIcon::Default,
-                        });
-                    }
-                }
+                HostCommand::SetCursor(kind) => self.show_cursor(event_loop, kind),
                 HostCommand::Quit => {
                     let at = self.now();
                     if let Err(err) = self.presenter.input(at, Input::Leave) {
@@ -593,6 +624,9 @@ impl ApplicationHandler for WindowHost {
                 }
                 self.cursor_grab_retries = 0;
                 self.sync_cursor_grab();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.show_cursor(event_loop, self.cursor_kind)
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::Focused(focused) => {
@@ -851,6 +885,8 @@ fn run() -> io::Result<()> {
         surface: None,
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
+        cursor_kind: CursorKind::Dashboard,
+        cursors: BTreeMap::new(),
         pack_dir,
         initial_demo_hero,
         pack_loader: None,

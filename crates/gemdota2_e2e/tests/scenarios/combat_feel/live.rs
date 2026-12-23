@@ -4,6 +4,7 @@ use super::super::sounds::ear::Ear;
 use dotaoss_proto::{
     Cheat, EntityId, HeroId, ItemId, SlotId, Target, Team, UnitKind, UnitView, Vec2,
 };
+use gemdota2_assets::CursorKind;
 use gemdota2_client::{HostCommand, HostEvent, Modifiers};
 use gemdota2_engine::api::{AllyClick, Gesture};
 use gemdota2_testkit::{Expected, expect};
@@ -22,6 +23,7 @@ fn id(key: &str) -> ItemId {
 /// The player's hero in the demo, with these items in its first slots and nothing else.
 pub struct Player {
     pub ear: Ear,
+    cursor: CursorKind,
 }
 
 impl Player {
@@ -35,7 +37,10 @@ impl Player {
         ear.watch(None);
         ear.frames(10);
         ear.forget();
-        let mut player = Self { ear };
+        let mut player = Self {
+            ear,
+            cursor: CursorKind::Dashboard,
+        };
         let held = player.hero().items;
         let held = held.iter().take(items.len());
         let held = held.map(|slot| slot.as_ref().map(|held| held.id));
@@ -71,7 +76,7 @@ impl Player {
     }
 
     /// Put the pointer over this spot of the ground, or over a body that stands there.
-    fn point(&mut self, spot: Vec2, waist: i64) {
+    pub fn point(&mut self, spot: Vec2, waist: i64) {
         let at = self.ear.now();
         let pixel = self.ear.client.pixel_of(at, spot, waist);
         self.ear.pointer(Gesture::Move, pixel.expect("on screen"));
@@ -91,7 +96,7 @@ impl Player {
         }
     }
 
-    fn enemy(&mut self, x: i32, y: i32) -> UnitView {
+    pub fn enemy(&mut self, x: i32, y: i32) -> UnitView {
         let hero = self.hero();
         let at = Vec2::from_ints(hero.pos.x.to_int() + x, hero.pos.y.to_int() + y);
         self.ear.cheat(Cheat::CreateHero {
@@ -168,6 +173,24 @@ impl Player {
         on.then(|| label.text.as_deref().unwrap_or_default().to_owned())
     }
 
+    /// The cursors that the host was told to show since it was last asked.
+    pub fn cursors(&mut self) -> Vec<CursorKind> {
+        let told = self.ear.client.drain_host_commands().into_iter();
+        let cursors = told.filter_map(|command| match command {
+            HostCommand::SetCursor(kind) => Some(kind),
+            _ => None,
+        });
+        let cursors: Vec<_> = cursors.collect();
+        self.cursor = cursors.last().copied().unwrap_or(self.cursor);
+        cursors
+    }
+
+    /// The cursor that the host shows now.
+    pub fn cursor(&mut self) -> CursorKind {
+        self.cursors();
+        self.cursor
+    }
+
     fn cues(&self) -> Vec<&str> {
         let heard = self.ear.heard.iter();
         let events = heard.map(|(_, sound)| sound.event.as_str());
@@ -240,27 +263,27 @@ fn a_dagger_jumps_where_the_player_clicks_and_not_after_a_right_click() {
     let mut player = Player::with(&["blink"]);
     let before = player.hero();
     let ahead = Vec2::from_ints(before.pos.x.to_int() + 400, before.pos.y.to_int() + 300);
-    player.key("KeyZ", false);
-    let mut told = player.ear.client.drain_host_commands();
     player.point(ahead, 0);
+    player.cursors();
+    player.key("KeyZ", false);
+    let mut told = player.cursors();
     let at = player.ear.now();
     let pixel = player.ear.client.pixel_of(at, ahead, 0).expect("on screen");
     let context = Gesture::Context(AllyClick::Follow);
     player.ear.pointer(context, pixel);
     player.ear.frames(20);
-    told.extend(player.ear.client.drain_host_commands());
+    told.extend(player.cursors());
     let stayed = player.moved(&before) == 0;
     player.key("KeyZ", false);
     player.click(ahead, 0);
     player.ear.frames(30);
     let landed = player.hero().pos;
-    let aiming = HostCommand::SetTargetCursor;
     let near = landed.within(ahead, dotaoss_proto::Fixed::from_int(60));
     expect(
         (told, stayed, near),
         Expected::owner(
             "aimed with another cursor, called off without a step, then there in one jump",
-            (vec![aiming(true), aiming(false)], true, true),
+            (vec![CursorKind::Spell, CursorKind::Default], true, true),
         ),
     );
 }
@@ -480,22 +503,24 @@ fn a_single_blow_that_kills_shows_its_damage_and_its_gold_over_the_kill() {
 fn death_ends_an_aim_and_the_keys_of_items_say_so() {
     let mut player = Player::with(&["blink"]);
     let hero = player.hero();
+    let beside = Vec2::from_ints(hero.pos.x.to_int() + 300, hero.pos.y.to_int());
+    player.point(beside, 0);
+    player.cursors();
     player.key("KeyZ", false);
-    let mut told = player.ear.client.drain_host_commands();
+    let mut told = player.cursors();
     let target = Target::Unit(hero.id);
     player.ear.cheat(Cheat::Destroy { target });
     player.ear.frames(5);
-    told.extend(player.ear.client.drain_host_commands());
+    told.extend(player.cursors());
     player.ear.forget();
     player.key("KeyZ", false);
     player.ear.frames(3);
-    let aiming = HostCommand::SetTargetCursor;
     expect(
         (told, player.told(), player.cues()),
         Expected::contract(
             "the usual cursor is back, then dota_hud_error_unit_dead and its sound",
             (
-                vec![aiming(true), aiming(false)],
+                vec![CursorKind::Spell, CursorKind::Default],
                 Some("Dead".to_owned()),
                 vec!["General.Dead"],
             ),
@@ -515,9 +540,9 @@ fn a_ward_that_rests_can_be_aimed_and_is_refused_on_the_ground() {
     player.ear.frames(10);
     let first = player.told();
     let resting = player.hero().items[0].is_some_and(|ward| !ward.cooldown_left.is_zero());
-    player.ear.client.drain_host_commands();
+    player.cursors();
     player.key("KeyZ", false);
-    let aims = player.ear.client.drain_host_commands();
+    let aims = player.cursors();
     let quiet = player.told();
     player.click(ahead(-150), 0);
     player.ear.frames(3);
@@ -527,7 +552,7 @@ fn a_ward_that_rests_can_be_aimed_and_is_refused_on_the_ground() {
             "it can still be handed to an ally, and says that it rests where it cannot be placed",
             (
                 (true, None, None),
-                vec![HostCommand::SetTargetCursor(true)],
+                vec![CursorKind::SpellAlly],
                 Some("Recharging...".to_owned()),
             ),
         ),

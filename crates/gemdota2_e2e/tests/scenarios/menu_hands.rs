@@ -5,7 +5,9 @@ use super::{
     screen::{Screen, at},
 };
 use dotaoss_proto::HeroId;
+use gemdota2_assets::CursorKind;
 use gemdota2_engine::api::Gesture;
+use gemdota2_present::api::HostCommand;
 use gemdota2_testkit::{Expected, expect, hero_card};
 use gemdota2_ui::{Panel, Ratio};
 use gemdota2_video::{Film, Player};
@@ -482,4 +484,67 @@ fn letters_stand_in_the_middle_of_the_controls_they_are_on() {
         off,
         Expected::contract("no more than a pixel off", Vec::<String>::new()),
     );
+}
+
+/// The game takes a hand to point with in its menu, and a bar where one can type.
+#[test]
+fn a_field_to_type_in_has_a_cursor_of_its_own() {
+    let _gpu = super::gpu_permit();
+    let mut screen = menu();
+    let told = |screen: &mut Screen| {
+        let commands = screen.presenter.drain_host_commands().into_iter();
+        let cursors = commands.filter_map(|command| match command {
+            HostCommand::SetCursor(kind) => Some(kind),
+            _ => None,
+        });
+        cursors.collect::<Vec<_>>()
+    };
+    screen.click(&["TopBarCollection"], 30);
+    let before = told(&mut screen);
+    let field = screen.middle_of(&["ServerAddress"]);
+    let seen = [field, NOWHERE, field, field].map(|pixel| {
+        screen.hand(Gesture::Move, pixel);
+        screen.settle();
+        told(&mut screen)
+    });
+    let [text, usual] = [CursorKind::Text, CursorKind::Dashboard].map(|kind| vec![kind]);
+    expect(
+        (before, seen),
+        Expected::contract(
+            "the host is told once of every change, and of nothing else",
+            (usual.clone(), [text.clone(), usual, text, Vec::new()]),
+        ),
+    );
+}
+
+/// These start a browser. Gates find them by the name of this module.
+mod chromium {
+    use super::*;
+    use gemdota2_testkit::capture::PlayedPage;
+
+    #[test]
+    fn a_page_shows_a_bar_over_a_field_and_the_hand_of_the_menu_elsewhere() {
+        let _gpu = super::super::gpu_permit();
+        let mut twin = menu();
+        let pack = menu_pack_dir(native_harness());
+        let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu in a browser");
+        let lobbies = twin.middle_of(&["TopBarCollection"]);
+        twin.click(&["TopBarCollection"], 30);
+        page.click(lobbies).expect("click");
+        page.frames(30).expect("let the page change");
+        let field = twin.middle_of(&["ServerAddress"]);
+        let shown = [NOWHERE, field, NOWHERE].map(|pixel| {
+            page.point(pixel).expect("move the pointer");
+            let [name, style] = page.cursor().expect("read the style of the canvas");
+            (name, style.starts_with("url(\"data:image/png;base64,"))
+        });
+        let wanted = ["db_default", "db_ibeam", "db_default"];
+        expect(
+            (shown, page.errors().expect("read the console")),
+            Expected::contract(
+                "pictures of the game, of a hand and of a bar",
+                (wanted.map(|name| (name.to_owned(), true)), Vec::new()),
+            ),
+        );
+    }
 }

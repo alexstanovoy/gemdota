@@ -7,6 +7,7 @@ pub mod appearance;
 mod assets;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub mod cache;
+mod cursor;
 pub mod deform;
 pub mod descriptor;
 pub mod dota_7029_constants;
@@ -32,6 +33,7 @@ pub use appearance::{
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
+pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{
     AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon, HeroDemoArgKind,
     HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction, HeroDemoUnitSpawner, HeroScriptMeta,

@@ -14,6 +14,7 @@ pub mod closure;
 pub mod codec;
 mod cosmetics;
 mod coverage;
+mod cursors;
 mod deform;
 mod fields;
 mod heightfield;

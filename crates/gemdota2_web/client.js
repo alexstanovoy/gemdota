@@ -690,6 +690,31 @@ export function bindWebClient({
         }, { signal: sockSignal });
     }
 
+    // The style of every cursor that has been shown, by its name and size.
+    const cursorStyles = new Map();
+    function cursorStyle(name) {
+        const density = (globalThis.devicePixelRatio ?? 1) > 1 ? 2 : 1;
+        const picture = client.cursor_picture(name, density === 2);
+        if (!picture) return "";
+        const [side, x, y] = picture;
+        const key = `${name}/${side}/${density}`;
+        if (!cursorStyles.has(key)) {
+            const sheet = document.createElement("canvas");
+            sheet.width = sheet.height = side;
+            const pixels = new ImageData(new Uint8ClampedArray(picture.subarray(3)), side, side);
+            sheet.getContext("2d").putImageData(pixels, 0, 0);
+            const url = `url(${sheet.toDataURL("image/png")})`;
+            const image = density === 1 ? url : `image-set(${url} ${density}x)`;
+            cursorStyles.set(key, `${image} ${Math.floor(x / density)} ${Math.floor(y / density)}, auto`);
+        }
+        return cursorStyles.get(key);
+    }
+
+    function showCursor(name) {
+        canvas.style.cursor = cursorStyle(name);
+        canvas.dataset.cursor = name;
+    }
+
     function processHostCommands(ms) {
         const cmds = client.take_host_commands();
         if (!cmds || cmds.length === 0) return;
@@ -715,7 +740,7 @@ export function bindWebClient({
                 detachSocket(true);
                 client.disconnect(stamp(ms));
             } else if (kind === "cursor" && i < cmds.length) {
-                canvas.style.cursor = cmds[i++];
+                showCursor(cmds[i++]);
             }
         }
     }
