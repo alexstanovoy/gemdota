@@ -324,3 +324,9 @@ pub const MINIMAP_PING_RGBA: [u8; 4] = [255, 224, 64, 255];
 
 /// Minimap camera frustum outline RGBA. [source: UNVERIFIED:no ConVar or KV color table extracted yet]
 pub const MINIMAP_FRUSTUM_RGBA: [u8; 4] = [255, 255, 255, 220];
+
+// --- Units ---
+
+/// The classes besides those of the heroes themselves that the game counts as heroes: the class,
+/// less the prefix all of them share. [source: binary:npc_dota_lone_druid_bear]
+pub const HERO_CLASSES: &[&str] = &["lone_druid_bear"];

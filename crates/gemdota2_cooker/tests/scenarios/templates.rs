@@ -8,11 +8,11 @@ fn enabled_heroes_and_unit_templates_resolve_declared_scales_models_and_rigs() {
     let templates = super::catalog();
     assert_eq!(templates.iter().filter(|v| v.hero.is_some()).count(), 128);
     for (id, scale) in [
-        (2, 65536),
-        (14, 64225),
-        (41, 58982),
-        (104, 67174),
-        (110, 62259),
+        (2, 73400),
+        (14, 71932),
+        (41, 66060),
+        (104, 75235),
+        (110, 69730),
     ] {
         let hero = templates.hero(HeroId::new(id).unwrap()).unwrap();
         assert_eq!(hero.scale.q16(), scale);
@@ -36,6 +36,27 @@ fn enabled_heroes_and_unit_templates_resolve_declared_scales_models_and_rigs() {
         failures.len(),
         &failures[..failures.len().min(8)]
     );
+}
+
+#[test]
+fn heroes_and_the_spirit_bear_are_drawn_larger_than_their_scripts_say_and_no_one_else() {
+    // What `GetModelScale` of build 7029 answers, times ten thousand.
+    for (name, drawn) in [
+        ("npc_dota_hero_axe", 11200),
+        ("npc_dota_hero_antimage", 10080),
+        ("npc_dota_hero_broodmother", 10416),
+        ("npc_dota_hero_spirit_breaker", 8288),
+        ("npc_dota_hero_lone_druid", 8848),
+        ("npc_dota_lone_druid_bear1", 8960),
+        ("npc_dota_brewmaster_earth_1", 8500),
+        ("npc_dota_visage_familiar1", 6600),
+        ("npc_dota_creep_goodguys_melee", 9300),
+        ("npc_dota_goodguys_siege", 6500),
+    ] {
+        let unit = super::catalog().named(name).unwrap();
+        let ours = (i64::from(unit.scale.q16()) * 10_000 + 32_768) >> 16;
+        assert_eq!(ours, drawn, "{name}");
+    }
 }
 
 #[test]

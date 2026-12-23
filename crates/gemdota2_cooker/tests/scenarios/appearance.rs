@@ -123,6 +123,7 @@ fn default_weapons_styles_and_personas_follow_the_item_registry() {
     let AssetState::Ready(appearance) = assets.get(key) else {
         panic!("missing loadout")
     };
-    assert_eq!(appearance.scale.q16(), 58982);
+    // ModelScale 0.9, drawn 1.12 times as large.
+    assert_eq!(appearance.scale.q16(), 66060);
     assert_eq!(assets.census().pending, 0);
 }

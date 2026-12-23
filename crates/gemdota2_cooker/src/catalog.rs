@@ -7,7 +7,7 @@ use crate::{Error, Result};
 use gemdota2_assets::{
     AnimBindings, AttackAnimData, CastAnimData, HeroId, HeroScriptMeta, ModifierTier,
     ObjectivePose, Placement, Scale, TemplateId,
-    dota_7029_constants::{CLASS_OBJECTIVE_POSES, CLASS_WINDUP_PARTICLES},
+    dota_7029_constants::{CLASS_OBJECTIVE_POSES, CLASS_WINDUP_PARTICLES, HERO_CLASSES},
 };
 use heatel::{
     Budget,
@@ -109,7 +109,13 @@ impl Catalog {
                 Some(raw) => scale(raw)?,
                 None => model_scale,
             };
-            let scale = model_scale;
+            let class = entry.nonempty("BaseClass");
+            let counts_as_hero = class_name(class).is_some_and(|name| HERO_CLASSES.contains(&name));
+            let scale = if hero.is_some() || counts_as_hero {
+                hero_scale(model_scale)?
+            } else {
+                model_scale
+            };
             let anim = extract_anim_bindings(&definitions, name, entry, global_abilities)?;
             let hero_meta = hero.map(|id| extract_hero_meta(name, id.value(), entry));
             let base_key = if is_hero {
@@ -224,9 +230,14 @@ impl Catalog {
 
 /// What `table` has for `class`, less the prefix with which the names of all classes begin.
 fn of_class<T>(table: &'static [(&str, T)], class: Option<&str>) -> Option<&'static T> {
-    let (_, class) = class?.split_once("_dota_")?;
+    let class = class_name(class)?;
     let row = table.iter().find(|(name, _)| *name == class);
     row.map(|(_, value)| value)
+}
+
+/// A class less the prefix all of them share.
+fn class_name(class: Option<&str>) -> Option<&str> {
+    Some(class?.split_once("_dota_")?.1)
 }
 
 /// What a unit of `class` and `team` starts with every windup because of its class.
@@ -541,6 +552,20 @@ fn extract_hero_meta(key: &str, dota_id: u16, entry: &Kv) -> HeroScriptMeta {
         role_levels,
         similar_dota_ids,
     }
+}
+
+/// How large build 7029 draws a unit of a hero's class, in hundredths of its `ModelScale`: what
+/// `GetModelScale` answers for every hero and for no other of the 282 units its scripts spawn but
+/// those of [`HERO_CLASSES`].
+const HERO_CLASS_SCALE_PERCENT: i64 = 112;
+
+/// How large the game draws a unit of a hero's class whose definition says `scale`.
+fn hero_scale(scale: Scale) -> Result<Scale> {
+    let hundredths = i64::from(scale.q16()) * HERO_CLASS_SCALE_PERCENT;
+    let q16 = i32::try_from((hundredths + 50) / 100);
+    q16.ok()
+        .and_then(|q16| Scale::from_q16(q16).ok())
+        .ok_or(Error::Invalid("ModelScale range"))
 }
 
 /// Unit scales are decimal strings. Round exactly once to Q16.16.

@@ -265,16 +265,17 @@ fn a_tower_lets_go_from_where_the_map_has_it_turned_to() {
 
 #[test]
 fn a_missile_leaves_the_hand_where_it_was_as_the_swing_let_go() {
-    // His arm is the fastest of all: it comes 40 units further on every tick.
+    // His arm is the fastest of all: it comes 45 units further on every tick. A sixth of one is
+    // what the moment he lets go at may be off by.
     let [x, ..] = missile("huskar", frame("huskar", AttackMoment::Flight)).points[0];
-    let ahead = x - stage("huskar").recording().from[0];
+    let behind = stage("huskar").recording().from[0] - x;
     expect(
-        (-100.0..=-85.0).contains(&ahead),
+        (!(100.5..=115.5).contains(&behind)).then(|| format!("{behind} behind")),
         Expected::contract(
             "build 7029: three spears of three leave from 108 behind Huskar, whom it draws 1.12 \
              times as large as his file says. The hand of attack_anim is there a tick before his \
              AttackAnimationPoint",
-            true,
+            None::<String>,
         ),
     );
 }
@@ -687,8 +688,12 @@ fn a_missile_ends_where_its_target_reaches_and_its_effect_outlives_it() {
     expect_of_every_stage(source, |id| {
         let [_, landing, _, body, _] = missile(id, frame(id, AttackMoment::Impact)).points;
         let short = distance_level(landing, body);
-        // A target that breathes has moved since by up to a unit.
-        ((short - reach_of(id)).abs() > 1.0).then(|| format!("the missile ended {short} short"))
+        // A target that breathes has moved since by up to a unit of its file.
+        let sway = match stage(id).target {
+            Fighter::Hero(_) => 1.12,
+            Fighter::Tower(..) | Fighter::Creep(_) => 1.0,
+        };
+        ((short - reach_of(id)).abs() > sway).then(|| format!("the missile ended {short} short"))
     });
 }
 
