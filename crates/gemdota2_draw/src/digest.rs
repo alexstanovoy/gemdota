@@ -143,13 +143,30 @@ pub struct BlurPass {
     pub regions: Vec<BlurRegion>,
 }
 
+/// A texture of a backdrop. The first shows `uv * scale + offset` of it where the panel has `uv`,
+/// and the second one where the first has `uv`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackdropLayer {
+    pub texture: Link<Texture>,
+    pub texture_key: ResidencyKey,
+    pub ycocg: bool,
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
 /// Cooked `PortraitBackgroundTexture` and its tints, `PortraitBackgroundColor1..4` as authored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PortraitBackground {
-    pub texture: Link<Texture>,
-    pub texture_key: ResidencyKey,
+    pub layer: BackdropLayer,
+    /// What the first is multiplied by.
+    pub second: Option<BackdropLayer>,
     pub tints: [[f32; 3]; 4],
-    pub ycocg: bool,
+}
+
+impl PortraitBackground {
+    pub fn layers(&self) -> impl Iterator<Item = &BackdropLayer> {
+        std::iter::once(&self.layer).chain(&self.second)
+    }
 }
 
 /// Bounded offscreen 3D sub-viewport pre-pass for one `<DOTAScenePanel>` / `<DOTAPortrait>` packed into an atlas region.
@@ -910,12 +927,16 @@ impl CanonicalHasher {
             self.f32_slice("offscreen.scene_panel.clear_color", &panel.clear_color)?;
             match &panel.background {
                 Some(bg) => {
-                    self.u8(1);
-                    self.residency_key(bg.texture_key);
+                    self.u8(1 + u8::from(bg.second.is_some()));
+                    for layer in bg.layers() {
+                        self.residency_key(layer.texture_key);
+                        self.bool(layer.ycocg);
+                        self.f32_slice("offscreen.scene_panel.bg.scale", &layer.scale)?;
+                        self.f32_slice("offscreen.scene_panel.bg.offset", &layer.offset)?;
+                    }
                     for tint in &bg.tints {
                         self.f32_slice("offscreen.scene_panel.bg.tint", tint)?;
                     }
-                    self.bool(bg.ycocg);
                 }
                 None => self.u8(0),
             }

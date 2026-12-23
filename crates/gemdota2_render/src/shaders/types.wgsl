@@ -320,6 +320,9 @@ struct GpuPortraitBg {
     tint_br: vec4f,
     tint_bl: vec4f,
     flags: vec4f,
+    second: vec4f,
+    first_uv: vec4f,
+    second_uv: vec4f,
 }
 
 fn rotate(q: vec4f, p: vec3f) -> vec3f {

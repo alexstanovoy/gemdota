@@ -4414,8 +4414,8 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
     );
 }
 
-#[test]
-fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on() {
+/// The 32 x 32 pixels of a portrait with nothing but a backdrop.
+fn draw_backdrop(pages: &[Page<'_>], background: OffscreenPortraitBg) -> Vec<u8> {
     use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
 
     let (_gpu, device, queue) = device_and_queue();
@@ -4431,7 +4431,7 @@ fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on
     let scene = Scene {
         first_sequence: 0,
         epoch: Epoch::new(10),
-        pages: &[white()],
+        pages,
         materials: &[unlit(0)],
         models: &[],
         fog_size: [1, 1],
@@ -4471,13 +4471,30 @@ fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on
         }],
         ..OffscreenPlan::default()
     });
-    renderer.set_offscreen_backgrounds(vec![Some(OffscreenPortraitBg {
-        page: PageId::new(0),
-        tints: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.5], [0.5, 0.0, 1.0], [1.0; 3]],
-        ycocg: false,
-    })]);
+    renderer.set_offscreen_backgrounds(vec![Some(background)]);
     renderer.draw(camera(), &target).unwrap();
-    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color
+}
+
+fn backdrop_layer(page: u32) -> OffscreenBackdropLayer {
+    OffscreenBackdropLayer {
+        page: PageId::new(page),
+        ycocg: false,
+        scale: [1.0; 2],
+        offset: [0.0; 2],
+    }
+}
+
+#[test]
+fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on() {
+    let background = OffscreenPortraitBg {
+        layer: backdrop_layer(0),
+        second: None,
+        tints: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.5], [0.5, 0.0, 1.0], [1.0; 3]],
+    };
+    let picture = draw_backdrop(&[white()], background);
 
     // Worked out by hand from the tints in linear light. Blended between all four corners, the
     // middle would be a grey of 196 and more.
@@ -4492,9 +4509,59 @@ fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on
         ("in the lower triangle", [24, 24], [233, 201, 227]),
     ];
     for (place, [x, y], expected) in expected {
-        let drawn = &picture.color[4 * (y * 32 + x)..][..3];
+        let drawn = &picture[4 * (y * 32 + x)..][..3];
         let is_near = drawn.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2);
         assert!(is_near, "{place}: {drawn:?} is not {expected:?}");
+    }
+}
+
+#[test]
+fn the_second_texture_of_a_backdrop_darkens_the_first_where_its_scale_and_offset_put_it() {
+    // Half as bright as white in linear light.
+    let grey = Page {
+        data: &[188, 188, 188, 255],
+        ..white()
+    };
+    // Its left half is orange and its right half black.
+    let halves = Page {
+        size: [4, 1],
+        display: [4, 1],
+        data: &[
+            255, 188, 0, 255, 255, 188, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+        ],
+        ..white()
+    };
+    // The middle of each quarter of the width.
+    let row = |scale, offset| {
+        let picture = draw_backdrop(
+            &[grey, halves],
+            OffscreenPortraitBg {
+                layer: backdrop_layer(0),
+                second: Some(OffscreenBackdropLayer {
+                    scale,
+                    offset,
+                    ..backdrop_layer(1)
+                }),
+                tints: [[1.0; 3]; 4],
+            },
+        );
+        [4, 12, 20, 28].map(|x| {
+            let pixel = &picture[4 * (16 * 32 + x)..][..3];
+            [pixel[0], pixel[1], pixel[2]]
+        })
+    };
+    let is_near = |drawn: [u8; 3], expected: [u8; 3]| {
+        drawn.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3)
+    };
+    // Half and a quarter of the light.
+    let (orange, black) = ([188, 137, 0], [0; 3]);
+    let twice = row([2.0, 1.0], [0.0; 2]);
+    for (drawn, expected) in twice.into_iter().zip([orange, black, orange, black]) {
+        assert!(is_near(drawn, expected), "twice as small: {twice:?}");
+    }
+    let moved = row([2.0, 1.0], [0.5, 0.0]);
+    for (drawn, expected) in moved.into_iter().zip([black, orange, black, orange]) {
+        assert!(is_near(drawn, expected), "moved by half of it: {moved:?}");
     }
 }
 

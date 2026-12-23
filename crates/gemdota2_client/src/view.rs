@@ -970,6 +970,15 @@ const HUD_PORTRAIT_YAW_DEG: f32 = -1.0;
 /// Its picture is a square this many texels wide, of which [`HUD_PORTRAIT_INSETS`] choose a part.
 const HUD_PORTRAIT_SIDE: f32 = 256.0;
 
+/// The part of its picture that the portrait of the HUD shows, as a scale and an offset. An inset cuts
+/// off the left and the top, and shows more on the right and at the bottom.
+#[must_use]
+pub fn hud_portrait_window() -> [[f32; 2]; 2] {
+    let [left, right, top, bottom] = HUD_PORTRAIT_INSETS.map(f32::from);
+    let scale = [right - left, bottom - top].map(|more| 1.0 + more / HUD_PORTRAIT_SIDE);
+    [scale, [left, top].map(|inset| inset / HUD_PORTRAIT_SIDE)]
+}
+
 /// The view of a `<DOTAPortrait>` of the HUD, by the entry of its unit in `portraits.txt`.
 #[must_use]
 pub fn hud_portrait_view(
@@ -988,13 +997,9 @@ pub fn hud_portrait_view(
         PORTRAIT_NEAR,
         portrait.far,
     );
-    // An inset cuts off the left and the top, and shows more on the right and at the bottom.
-    let edge = |texel: f32| 2.0 * texel / HUD_PORTRAIT_SIDE - 1.0;
-    let [left, right, top, bottom] = HUD_PORTRAIT_INSETS.map(f32::from);
-    let [left, top] = [left, top].map(edge);
-    let [right, bottom] = [right, bottom].map(|more| edge(HUD_PORTRAIT_SIDE + more));
-    let scale = Vec3::new(2.0 / (right - left), 2.0 / (bottom - top), 1.0);
-    let center = Vec3::new((left + right) / 2.0, -(top + bottom) / 2.0, 0.0);
+    let [[width, height], [left, top]] = hud_portrait_window();
+    let scale = Vec3::new(1.0 / width, 1.0 / height, 1.0);
+    let center = Vec3::new(2.0 * left + width - 1.0, 1.0 - 2.0 * top - height, 0.0);
     let window = Mat4::from_scale(scale) * Mat4::from_translation(-center);
     let view_projection = (window * Mat4::from_cols_array_2d(&whole)).to_cols_array_2d();
     portrait_scene(portrait, eye, view_projection, sample, opaque_background)

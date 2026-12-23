@@ -10,6 +10,7 @@ pub mod audio;
 pub mod cast;
 pub mod combat_floaters;
 pub mod effects;
+mod expression;
 mod face;
 pub mod fog;
 pub mod hud;
@@ -50,9 +51,9 @@ use gemdota2_audio::{
 #[cfg(feature = "snapshot")]
 use gemdota2_draw::FrameDigest;
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, Instance, OverlayFrame,
-    OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground, ResidencyKey,
-    Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
+    ActorDraw, BackdropLayer, Bone, DrawError, DrawFrame, DrawKey, DrawPass, Instance,
+    OverlayFrame, OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground,
+    ResidencyKey, Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, CastSlot, Chord, Control, FrameHeader,
@@ -5387,11 +5388,19 @@ impl Client {
                             &mut isolated_actors,
                         );
                     }
-                    let background =
-                        portrait.and_then(|p| resolve_portrait_background(pack, assets, p));
+                    let is_on_hud = panel.kind == "DOTAPortrait";
+                    let window = if is_on_hud {
+                        view::hud_portrait_window()
+                    } else {
+                        [[1.0; 2], [0.0; 2]]
+                    };
+                    let seconds = game_micros as f64 / 1_000_000.0;
+                    let background = portrait.and_then(|p| {
+                        resolve_portrait_background(pack, assets, p, window, seconds)
+                    });
                     let opaque_bg = background.is_some();
                     let (pview, clear_color) = if let Some(p) = portrait {
-                        if panel.kind == "DOTAPortrait" {
+                        if is_on_hud {
                             view::hud_portrait_view(p, sample, opaque_bg)
                         } else {
                             view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
@@ -5915,39 +5924,49 @@ fn resolve_appearance<'a>(
     None
 }
 
+/// What is behind a portrait, of which the panel shows `window`: `ui.vfx` draws one texture, and
+/// `ui_twotexture.vfx` multiplies it by a second one, which may lie differently and move.
 fn resolve_portrait_background(
     pack: &Pack,
     assets: &Assets,
     portrait: &CookedPortrait,
+    window: [[f32; 2]; 2],
+    seconds: f64,
 ) -> Option<PortraitBackground> {
     let bg = portrait.background.as_ref()?;
-    let mat_key = pack.key(bg.material)?;
-    let AssetState::Ready(mat) = assets.get(mat_key) else {
+    let AssetState::Ready(material) = assets.get(pack.key(bg.material)?) else {
         return None;
     };
-    let tex_link = mat
-        .parameters
-        .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("g_tColor"))
-        .or_else(|| {
-            mat.parameters
-                .iter()
-                .find(|p| matches!(p.value, gemdota2_assets::material::Value::Texture(_)))
+    let layer = |texture, [scale, offset]: [[f32; 2]; 2]| {
+        let AssetState::Ready(cooked) = assets.get(pack.key(texture)?) else {
+            return None;
+        };
+        Some(BackdropLayer {
+            texture,
+            texture_key: ResidencyKey::from_link(texture),
+            ycocg: matches!(cooked.packing(), Packing::YCoCg),
+            scale,
+            offset,
         })
-        .and_then(|p| match p.value {
-            gemdota2_assets::material::Value::Texture(link) => Some(link),
-            _ => None,
-        })?;
-    let tex_key = pack.key(tex_link)?;
-    let AssetState::Ready(tex) = assets.get(tex_key) else {
-        return None;
     };
-    let ycocg = matches!(tex.packing(), Packing::YCoCg);
+    let second = match material.texture("g_tColor2") {
+        Some(texture) => {
+            let vector = |name, or| {
+                let [u, v, ..] = expression::vector_at(material, name, seconds).unwrap_or([or; 4]);
+                [u, v]
+            };
+            let place = [
+                vector("g_vTexCoord2Scale", 1.0),
+                vector("g_vTexCoord2Offset", 0.0),
+            ];
+            Some(layer(texture, place)?)
+        }
+        None => None,
+    };
     Some(PortraitBackground {
-        texture: tex_link,
-        texture_key: ResidencyKey::from_link(tex_link),
+        layer: layer(material.texture("g_tColor")?, window)?,
+        second,
         tints: bg.tints,
-        ycocg,
     })
 }
 

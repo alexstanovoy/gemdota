@@ -33,17 +33,39 @@ const MAX_BLUR_PARAM_SLOTS: usize = BLUR_PARAM_BASE + MAX_BLUR_REGIONS * 4 * 2;
 
 pub type OffscreenBlur = BlurPass;
 
-/// Cooked `PortraitBackgroundTexture` page and its tints, `PortraitBackgroundColor1..4` as authored:
+/// The page of a texture of a backdrop. The first shows `uv * scale + offset` of it where the panel
+/// has `uv`, and the second one where the first has `uv`.
+#[derive(Clone, Copy, Debug)]
+pub struct OffscreenBackdropLayer {
+    pub page: PageId,
+    pub ycocg: bool,
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+/// Cooked `PortraitBackgroundTexture` and its tints, `PortraitBackgroundColor1..4` as authored:
 /// in sRGB, for the bottom left, top left, top right and bottom right corner.
 #[derive(Clone, Copy, Debug)]
 pub struct OffscreenPortraitBg {
-    pub page: PageId,
+    pub layer: OffscreenBackdropLayer,
+    /// What the first is multiplied by.
+    pub second: Option<OffscreenBackdropLayer>,
     pub tints: [[f32; 3]; 4],
-    pub ycocg: bool,
 }
 
 impl OffscreenPortraitBg {
-    fn uniform(&self, uv_max: [f32; 2], exposure: f32) -> GpuPortraitBg {
+    /// Both pages, the first one twice if there is no second.
+    fn pages(&self) -> [PageId; 2] {
+        let second = self.second.as_ref().unwrap_or(&self.layer);
+        [self.layer.page, second.page]
+    }
+
+    /// `uv_max` tells how much of each of [`Self::pages`] its texture fills.
+    fn uniform(&self, uv_max: [[f32; 2]; 2], exposure: f32) -> GpuPortraitBg {
+        let place = |layer: OffscreenBackdropLayer| {
+            let ([scale_u, scale_v], [u, v]) = (layer.scale, layer.offset);
+            [scale_u, scale_v, u, v]
+        };
         let light = |tint: [f32; 3]| {
             let [r, g, b] = tint.map(linear);
             [r, g, b, 1.0]
@@ -55,11 +77,19 @@ impl OffscreenPortraitBg {
             tint_br: bottom_right,
             tint_bl: bottom_left,
             flags: [
-                f32::from(u8::from(self.ycocg)),
-                uv_max[0],
-                uv_max[1],
+                f32::from(u8::from(self.layer.ycocg)),
+                uv_max[0][0],
+                uv_max[0][1],
                 exposure,
             ],
+            second: [
+                f32::from(u8::from(self.second.is_some_and(|layer| layer.ycocg))),
+                uv_max[1][0],
+                uv_max[1][1],
+                f32::from(u8::from(self.second.is_some())),
+            ],
+            first_uv: place(self.layer),
+            second_uv: self.second.map_or([0.0; 4], place),
         }
     }
 }
@@ -154,7 +184,7 @@ pub(crate) struct Offscreen {
     portrait_bg_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     portrait_bg_uniforms: Vec<Buffer>,
-    portrait_bg_binds: Vec<Option<(PageId, BindGroup)>>,
+    portrait_bg_binds: Vec<Option<([PageId; 2], BindGroup)>>,
     params_table: Buffer,
     blur_src_2d: TextureView,
     blur_tmp_2d: TextureView,
@@ -829,28 +859,32 @@ impl Offscreen {
                 a: f64::from(panel.clear_color[3]),
             };
             let has_bg = if let Some(bg) = backgrounds.get(panel_idx).copied().flatten() {
-                let page_idx = bg.page.get() as usize;
-                if let (Some(view), Some(meta)) = (
-                    ctx.resident.page_views.get(page_idx),
-                    ctx.resident.page_metas.get(page_idx),
-                ) {
-                    let uv_max = [0, 1]
-                        .map(|axis| meta.display[axis] as f32 / meta.size[axis].max(1) as f32);
+                let pages = bg.pages();
+                let resident = pages.map(|page| {
+                    let index = page.get() as usize;
+                    let view = ctx.resident.page_views.get(index);
+                    view.zip(ctx.resident.page_metas.get(index))
+                });
+                if let [Some((view, meta)), Some((second_view, second_meta))] = resident {
+                    let uv_max = [meta, second_meta].map(|meta| {
+                        [0, 1].map(|axis| meta.display[axis] as f32 / meta.size[axis].max(1) as f32)
+                    });
                     let uniform = bg.uniform(uv_max, panel.view.exposure);
                     let bytes = bytemuck::bytes_of(&uniform);
                     queue.write_buffer(&self.portrait_bg_uniforms[panel_idx], 0, bytes);
                     uploaded += bytes.len() as u64;
                     let cached_matches = self.portrait_bg_binds[panel_idx]
                         .as_ref()
-                        .is_some_and(|(page, _)| *page == bg.page);
+                        .is_some_and(|(bound, _)| *bound == pages);
                     if !cached_matches {
                         let bind = PortraitBg0 {
                             bg: &self.portrait_bg_uniforms[panel_idx],
                             bg_tex: view,
                             bg_sampler: &self.linear_sampler,
+                            bg_tex2: second_view,
                         }
                         .bind(ctx.device, &self.portrait_bg_layout);
-                        self.portrait_bg_binds[panel_idx] = Some((bg.page, bind));
+                        self.portrait_bg_binds[panel_idx] = Some((pages, bind));
                     }
                     true
                 } else {
@@ -1137,11 +1171,16 @@ mod tests {
     #[test]
     fn the_tints_of_a_backdrop_go_from_the_bottom_left_corner_on_clockwise_in_linear_light() {
         let background = OffscreenPortraitBg {
-            page: PageId::new(0),
+            layer: OffscreenBackdropLayer {
+                page: PageId::new(0),
+                ycocg: true,
+                scale: [1.0; 2],
+                offset: [0.0; 2],
+            },
+            second: None,
             tints: [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0], [1.0; 3]],
-            ycocg: true,
         };
-        let uniform = background.uniform([0.5, 1.0], 2.0);
+        let uniform = background.uniform([[0.5, 1.0]; 2], 2.0);
         assert_eq!(uniform.tint_bl, [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(uniform.tint_tl, [0.0, linear(0.5), 0.0, 1.0]);
         assert_eq!(uniform.tint_tr, [0.0, 0.0, 1.0, 1.0]);

@@ -30,9 +30,9 @@ use gemdota2_client::{
     overlay_pages::OverlayPageSource,
 };
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawKey, Forest, Instance, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE,
-    OffscreenPasses, OverlayPageId, ResidencyKey, SpriteDraw, TextureLayer,
-    Transform as DrawTransform,
+    ActorDraw, BackdropLayer, Bone, DrawKey, Forest, Instance, MAX_PARTICLE_DRAWS,
+    OVERLAY_STATIC_PAGE_BASE, OffscreenPasses, OverlayPageId, PortraitBackground, ResidencyKey,
+    SpriteDraw, TextureLayer, Transform as DrawTransform,
 };
 use gemdota2_engine::api::{
     AllyClick, CameraRig, Control, Duration, FrameHeader, GameTime, Gesture, Hover, Input,
@@ -43,12 +43,12 @@ use gemdota2_feed::{Match, MatchError};
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, ForestSlots, FrameStats, InstanceId,
     LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
-    MAX_ANIM_BONES, ModelId, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
-    OffscreenPortraitBg, OffscreenScenePanel, Page, PageId, Projection, RefusedPose, RenderDevice,
-    Renderer, Scene, ShaderWarmProgress, SheetFrame, SheetSequence, StaticWorldHandle,
-    TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec, WorldUploadBudget,
-    WorldUploadCursor, WorldUploadStats, from_wgpu_format, pack_texture_residency_key,
-    texture_page, texture_page_meta,
+    MAX_ANIM_BONES, ModelId, OffscreenBackdropLayer, OffscreenParticleBatch,
+    OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
+    Projection, RefusedPose, RenderDevice, Renderer, Scene, ShaderWarmProgress, SheetFrame,
+    SheetSequence, StaticWorldHandle, TexturePageMeta, Upload, WearableMerge, WorldAdmissionSpec,
+    WorldUploadBudget, WorldUploadCursor, WorldUploadStats, from_wgpu_format,
+    pack_texture_residency_key, texture_page, texture_page_meta,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -3985,6 +3985,48 @@ impl GpuScene {
         }
     }
 
+    /// Puts a texture of a backdrop on a page of its own. Returns whether it was not on one before.
+    fn admit_backdrop(
+        &mut self,
+        pack: &Pack,
+        assets: &Assets,
+        texture: Link<Texture>,
+        residency_failures: &mut u64,
+    ) -> Result<bool, PresentError> {
+        if self.portrait_bg_pages.contains_key(&texture)
+            || self.failed_portrait_bgs.contains(&texture)
+        {
+            return Ok(false);
+        }
+        let state = pack.key(texture).map(|key| assets.get(key));
+        if matches!(state, Some(AssetState::Pending)) {
+            return Ok(false);
+        }
+        let key = pack_texture_residency_key(pack.graph(), texture);
+        let resident = self.renderer.resident_page_id(key);
+        let page = match (state, resident) {
+            (Some(AssetState::Ready(_)), None) => match texture_page(pack, assets, texture) {
+                Ok(page) => match self.renderer.admit_page(key, Some(key), &page) {
+                    Ok(page) => Some(page),
+                    Err(err) if is_recoverable_residency_error(&err) => {
+                        *residency_failures = residency_failures.saturating_add(1);
+                        None
+                    }
+                    Err(err) => return Err(err.into()),
+                },
+                Err(_) => None,
+            },
+            (Some(AssetState::Ready(_)), resident) => resident,
+            _ => None,
+        };
+        let Some(page) = page else {
+            self.failed_portrait_bgs.insert(texture);
+            return Ok(false);
+        };
+        self.portrait_bg_pages.insert(texture, page);
+        Ok(true)
+    }
+
     /// Incrementally admit isolated portrait actors, `<DOTAScenePanel map="...">` worlds,
     /// `PortraitBackgroundTexture` pages, and `<DOTAParticleScenePanel>` sprite textures.
     /// Returns `true` if any new 3D draw buckets (models or scene worlds) were added.
@@ -4053,47 +4095,9 @@ impl GpuScene {
                     }
                 }
             }
-            if let Some(bg) = &sp.background
-                && !self.portrait_bg_pages.contains_key(&bg.texture)
-                && !self.failed_portrait_bgs.contains(&bg.texture)
-            {
-                if let Some(key) = pack.key(bg.texture) {
-                    match assets.get(key) {
-                        AssetState::Pending => {}
-                        AssetState::Missing(_) => {
-                            self.failed_portrait_bgs.insert(bg.texture);
-                        }
-                        AssetState::Ready(_) => {
-                            let rkey = pack_texture_residency_key(graph, bg.texture);
-                            if let Some(page) = self.renderer.resident_page_id(rkey) {
-                                self.portrait_bg_pages.insert(bg.texture, page);
-                                admitted_any = true;
-                            } else {
-                                match texture_page(pack, assets, bg.texture) {
-                                    Ok(page) => {
-                                        match self.renderer.admit_page(rkey, Some(rkey), &page) {
-                                            Ok(page) => {
-                                                self.portrait_bg_pages.insert(bg.texture, page);
-                                                admitted_any = true;
-                                            }
-                                            Err(err) if is_recoverable_residency_error(&err) => {
-                                                self.failed_portrait_bgs.insert(bg.texture);
-                                                *residency_failures =
-                                                    residency_failures.saturating_add(1);
-                                            }
-                                            Err(err) => return Err(err.into()),
-                                        }
-                                    }
-                                    Err(_) => {
-                                        self.failed_portrait_bgs.insert(bg.texture);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    self.failed_portrait_bgs.insert(bg.texture);
-                }
+            for layer in sp.background.iter().flat_map(PortraitBackground::layers) {
+                admitted_any |=
+                    self.admit_backdrop(pack, assets, layer.texture, residency_failures)?;
             }
         }
 
@@ -4222,16 +4226,25 @@ fn build_offscreen_plan(
                     .and_then(|wlink| scene.scene_worlds.get(&wlink))
                     .map(|handle| handle.slot_ranges().to_vec())
                     .unwrap_or_default();
+                let layer = |layer: &BackdropLayer| {
+                    let page = *scene.portrait_bg_pages.get(&layer.texture)?;
+                    Some(OffscreenBackdropLayer {
+                        page,
+                        ycocg: layer.ycocg,
+                        scale: layer.scale,
+                        offset: layer.offset,
+                    })
+                };
                 let bg = sp.background.as_ref().and_then(|bg| {
-                    scene
-                        .portrait_bg_pages
-                        .get(&bg.texture)
-                        .copied()
-                        .map(|page| OffscreenPortraitBg {
-                            page,
-                            tints: bg.tints,
-                            ycocg: bg.ycocg,
-                        })
+                    let second = match &bg.second {
+                        Some(second) => Some(layer(second)?),
+                        None => None,
+                    };
+                    Some(OffscreenPortraitBg {
+                        layer: layer(&bg.layer)?,
+                        second,
+                        tints: bg.tints,
+                    })
                 });
                 offscreen_backgrounds.push(bg);
                 OffscreenScenePanel {

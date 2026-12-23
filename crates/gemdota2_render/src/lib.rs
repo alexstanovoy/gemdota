@@ -59,8 +59,8 @@ pub use gemdota2_draw::{
 };
 pub use material::{TexturePageMeta, pack_texture_residency_key, texture_page, texture_page_meta};
 pub use offscreen::{
-    OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
-    OffscreenPortraitBg, OffscreenScenePanel,
+    OffscreenBackdropLayer, OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene,
+    OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel,
 };
 pub use particles::{
     LiveDispatchOutcome, LiveEffectInput, LiveModel, LiveParticleEngine, LiveSystemSprite,
