@@ -1,10 +1,11 @@
 {
-  "cap": 5,
+  "cap": 8,
   "escapes": [
     {
       "file": "crates/gemdota2_audio/tests/audio/engine.rs",
       "symbol": "cost_of_projected_fight_and_full_vmix_at_240_hz",
       "rule": "clock-read",
+      "count": 4,
       "reason": "An ignored measurement that prints what the sound of a frame costs; it asserts nothing about time."
     },
     {

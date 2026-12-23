@@ -12,17 +12,21 @@ Rust test code is a `tests/` directory, a `tests.rs` or `*_tests.rs` file, the t
   bounded-wait    `recv_timeout` and its like with a limit that is not the hang guard
   clock-read      `Instant::now()`, but for a deadline of one hang guard, and Python's clocks alike
   elapsed         `.elapsed()` compared with something
-  short-timeout   a Python `timeout=` between 0 and 600 seconds: what it bounds may be a compiler on a busy machine
+  short-timeout   a Python `timeout`, by name or by place, between 0 and 600 seconds: what it bounds may be a compiler on a busy
+                  machine
 
-A test that must break a rule is listed in `wall_clock_escapes.json` with the reason its result holds on any machine. The
-file's `cap` is the number of its entries and never rises above the cap of the main branch.
+A test that must break a rule is listed in `wall_clock_escapes.json` with the reason its result holds on any machine, and with
+the `count` of the places in it that do, if there is more than one. The file's `cap` is the number of all these places and
+never rises above the cap of the main branch.
 """
 
 import argparse
 import ast
 from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass
 import json
+import operator
 from pathlib import Path
 import re
 import subprocess
@@ -41,7 +45,7 @@ NOT_CODE = re.compile(
     r'|(?:(?<![A-Za-z0-9_])[bc])?"(?:\\[\s\S]|[^"\\])*"'
     r"|(?:(?<![A-Za-z0-9_])b)?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'"
 )
-TEST_ATTRIBUTE = re.compile(r"#\[\s*(?:cfg\s*\((?P<cfg>[^\]]*)\)|test\b[^\]]*)\s*\]")
+TEST_ATTRIBUTE = re.compile(r"#(?P<inner>!?)\s*\[\s*(?:cfg\s*\((?P<cfg>[^\]]*)\)|(?:\w+\s*::\s*)*test\b[^\]]*)\s*\]")
 ATTRIBUTE = re.compile(r"(?:\s*#\[(?:[^\[\]]|\[[^\]]*\])*\])*\s*")
 ITEM = re.compile(r"(?:pub|fn|mod|impl|struct|enum|union|trait|use|const|static|type|unsafe|async|extern|macro_rules)\b")
 MARKS = re.compile(r"[;{(\[)}\]]")
@@ -50,7 +54,8 @@ TIMING = re.compile(r"sleep|timeout|Instant|SystemTime|elapsed")
 FUNCTION = re.compile(r"\bfn\s+(?P<name>\w+)")
 GUARD_CALL = re.compile(r"(?:\w+::)*hang_guard\(\)")
 CONSTANT = re.compile(r"\bconst\s+(?P<name>\w+)\s*:\s*(?:\w+::)*Duration\s*=\s*(?P<value>[^;]+);")
-SLEEP_IMPORT = re.compile(r"\buse\s+std::[^;]*\bsleep\b[^;]*;")
+THREAD_IMPORT = re.compile(r"\buse\s+std\s*::[^;]*;")
+THREAD_NAME = re.compile(r"\b(?P<name>thread|sleep|sleep_until)\b(?!\s*::)(?:\s+as\s+(?P<alias>\w+))?")
 # The clock of the host, and not the simulated one that the engine calls by the same name.
 HOST_CLOCK = re.compile(r"\b(?:time\s*::\s*(?:\w+\s*::\s*)*|time\s*::\s*\{[^}]*)(?:Instant|SystemTime)\b")
 CALL = re.compile(r"(?P<path>(?:\b\w+\s*::\s*)*|\.\s*)\b(?P<name>\w+)\s*\(")
@@ -59,6 +64,9 @@ BOUNDED_WAITS = {
     "set_read_timeout", "set_write_timeout",
 }
 PYTHON_CLOCKS = {"monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns", "time", "time_ns"}
+# Where the timeout is in calls that take it without its name.
+PYTHON_WAITS = {"wait": 0, "join": 0, "result": 0, "settimeout": 0, "wait_for": 1, "communicate": 1, "acquire": 1, "select": 3}
+PYTHON_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
 
 @dataclass(frozen=True, order=True)
@@ -68,6 +76,7 @@ class Finding:
     symbol: str
     rule: str
     text: str
+    column: int = 0  # tells two on one line apart
 
     def __str__(self) -> str:
         return f"{self.file}:{self.line}: [{self.rule}] in `{self.symbol}`: {self.text}"
@@ -115,6 +124,17 @@ def end_of(text: str, position: int, marks: re.Pattern) -> int:
     return len(text)
 
 
+def scope_around(text: str, position: int) -> tuple[int, int]:
+    """The innermost braces around `position`, or all of the file."""
+    opened = []
+    for mark in re.compile(r"[{}]").finditer(text, 0, position):
+        if mark.group() == "{":
+            opened.append(mark.start())
+        elif opened:
+            opened.pop()
+    return (opened[-1], closing(text, opened[-1])) if opened else (0, len(text))
+
+
 def item_end(text: str, start: int) -> int:
     """The end of what an attribute that ends at `start` marks: an item, or a part of one, which a comma ends too."""
     position = ATTRIBUTE.match(text, start).end()
@@ -139,7 +159,9 @@ class RustSource:
             return
         self.newlines = [at for at, char in enumerate(self.code) if char == "\n"]
         self.functions = [(found.start(), end_of(self.code, found.end(), MARKS), found["name"]) for found in FUNCTION.finditer(self.code)]
-        self.imports_sleep = bool(SLEEP_IMPORT.search(self.code))
+        imported = [found for used in THREAD_IMPORT.finditer(self.code) for found in THREAD_NAME.finditer(used.group())]
+        self.sleeps = {found["alias"] or found["name"] for found in imported if found["name"] != "thread"}
+        self.threads = {"thread"} | {found["alias"] for found in imported if found["name"] == "thread" and found["alias"]}
         self.reads_host_clock = bool(HOST_CLOCK.search(self.code))
         self.spans = [(0, len(self.code))] if is_test_file(relative) else list(self.marked_spans())
 
@@ -148,7 +170,7 @@ class RustSource:
             condition = found["cfg"]
             if condition is not None and (not re.search(r"\btest\b", condition) or re.search(r"\bnot\s*\(\s*test\b", condition)):
                 continue
-            yield found.start(), item_end(self.code, found.end())
+            yield scope_around(self.code, found.start()) if found["inner"] else (found.start(), item_end(self.code, found.end()))
 
     def line(self, offset: int) -> int:
         return bisect_right(self.newlines, offset - 1) + 1
@@ -205,14 +227,15 @@ class RustTests:
             if rule:
                 line = source.line(call.start("name"))
                 symbol = source.enclosing(call.start("name"))[2]
-                yield Finding(source.file, line, symbol, rule, source.lines[line - 1].strip())
+                yield Finding(source.file, line, symbol, rule, source.lines[line - 1].strip(), call.start("name"))
 
     def broken_rule(self, path: Path, source: RustSource, call: re.Match, arguments: str, after: int) -> str | None:
         name, qualifier = call["name"], re.sub(r"\s+", "", call["path"])
         at = call.start("name")
         method = qualifier.endswith(".") or source.code[:at].rstrip().endswith(".")
-        if name in ("sleep", "sleep_until") and not method:
-            return "sleep" if qualifier.endswith("thread::") or (not qualifier and source.imports_sleep) else None
+        module = qualifier.removesuffix("::").rsplit("::", 1)[-1]
+        if not method and (name in source.sleeps if not qualifier else name in ("sleep", "sleep_until") and module in source.threads):
+            return "sleep"
         if name in BOUNDED_WAITS:
             return None if any(self.is_guard(path, limit) for limit in split_arguments(arguments)) else "bounded-wait"
         if name == "now" and qualifier.endswith(("Instant::", "SystemTime::")):
@@ -258,18 +281,15 @@ class PythonTests(ast.NodeVisitor):
         self.found: set[Finding] = set()
         self.guards: set[int] = set()
         tree = ast.parse(text)
-        self.constants = {
-            target.id: node.value.value
-            for node in tree.body
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        }
-        self.from_time = {
-            alias.asname or alias.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module == "time"
-            for alias in node.names
+        self.constants: dict[str, float | None] = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                self.constants |= {target.id: self.number(node.value) for target in node.targets if isinstance(target, ast.Name)}
+        imports = [node for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))]
+        self.time_modules = {alias.asname or "time" for node in imports if isinstance(node, ast.Import) for alias in node.names if alias.name == "time"}
+        # What a name that was imported alone is called at home.
+        self.imported = {
+            alias.asname or alias.name: (node.module, alias.name) for node in imports if isinstance(node, ast.ImportFrom) for alias in node.names
         }
         self.visit(tree)
 
@@ -281,6 +301,10 @@ class PythonTests(ast.NodeVisitor):
     visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = visit_scope
 
     def number(self, node: ast.expr) -> float | None:
+        if isinstance(node, ast.BinOp) and type(node.op) in PYTHON_OPERATORS:
+            left, right = self.number(node.left), self.number(node.right)
+            divides_by_zero = isinstance(node.op, ast.Div) and right == 0
+            return None if left is None or right is None or divides_by_zero else PYTHON_OPERATORS[type(node.op)](left, right)
         value = self.constants.get(node.id) if isinstance(node, ast.Name) else getattr(node, "value", None)
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -298,22 +322,28 @@ class PythonTests(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call):
         function = node.func
-        name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", "")
-        timed = isinstance(function, ast.Attribute) and isinstance(function.value, ast.Name) and function.value.id == "time"
-        timed = timed or (isinstance(function, ast.Name) and name in self.from_time)
+        if isinstance(function, ast.Attribute):
+            name, module = function.attr, getattr(function.value, "id", None)
+            timed = module in self.time_modules
+        else:
+            module, name = self.imported.get(getattr(function, "id", ""), (None, ""))
+            timed = module == "time"
         if timed and name == "sleep":
             self.report(node, "sleep")
         elif timed and name in PYTHON_CLOCKS and id(node) not in self.guards:
             self.report(node, "clock-read")
-        for keyword in node.keywords:
-            limit = self.number(keyword.value)
-            if keyword.arg and re.search(r"(?:^|_)timeout$", keyword.arg) and limit is not None and 0 < limit < SHORTEST_PYTHON_GUARD_SECONDS:
-                self.report(keyword.value, "short-timeout")
+        limits = [keyword.value for keyword in node.keywords if keyword.arg and re.search(r"(?:^|_)timeout$", keyword.arg)]
+        if name in PYTHON_WAITS and not any(isinstance(argument, ast.Starred) for argument in node.args):
+            limits += node.args[PYTHON_WAITS[name]:][:1]
+        for given in limits:
+            limit = self.number(given)
+            if limit is not None and 0 < limit < SHORTEST_PYTHON_GUARD_SECONDS:
+                self.report(given, "short-timeout")
         self.generic_visit(node)
 
     def report(self, node: ast.expr, rule: str):
         symbol = self.scope[-1] if self.scope else "(file)"
-        self.found.add(Finding(self.file, node.lineno, symbol, rule, self.lines[node.lineno - 1].strip()))
+        self.found.add(Finding(self.file, node.lineno, symbol, rule, self.lines[node.lineno - 1].strip(), node.col_offset))
 
 
 def tracked(root: Path) -> list[Path]:
@@ -342,24 +372,28 @@ def main_branch_cap(root: Path) -> int | None:
 
 
 def judge(findings: list[Finding], ledger: dict, earlier_cap: int | None) -> list[str]:
-    """What is wrong: findings no escape covers, escapes that are vague, stale or doubled, and a cap that is not theirs."""
+    """What is wrong: findings no escape covers, escapes that are vague, stale, doubled or for fewer places than there are, and a
+    cap that is not theirs."""
     problems, covered = [], {}
+    found = Counter((finding.file, finding.symbol, finding.rule) for finding in findings)
     for escape in ledger["escapes"]:
         key = (escape["file"], escape["symbol"], escape["rule"])
         if key in covered:
             problems.append(f"{ESCAPES}: {key} is listed twice")
         if len(escape["reason"].strip()) < MIN_REASON_LENGTH:
             problems.append(f"{ESCAPES}: {key} does not say why its result holds on any machine")
-        covered[key] = False
-    for finding in findings:
-        key = (finding.file, finding.symbol, finding.rule)
-        if key in covered:
-            covered[key] = True
-        else:
-            problems.append(str(finding))
-    problems += [f"{ESCAPES}: {key} matches nothing: remove it and lower the cap" for key, used in covered.items() if not used]
-    if ledger["cap"] != len(ledger["escapes"]):
-        problems.append(f"{ESCAPES}: the cap is {ledger['cap']} for {len(ledger['escapes'])} escapes: they must be equal")
+        covered[key] = escape.get("count", 1)
+    problems += [str(finding) for finding in findings if found[key := (finding.file, finding.symbol, finding.rule)] > covered.get(key, 0)]
+    for key, count in covered.items():
+        if not found[key]:
+            problems.append(f"{ESCAPES}: {key} matches nothing: remove it and lower the cap")
+        elif found[key] < count:
+            problems.append(f"{ESCAPES}: {key} matches {found[key]} and not {count}: lower its count and the cap")
+        elif found[key] > count:
+            problems.append(f"{ESCAPES}: {key} excuses {count} of the {found[key]} places above")
+    places = sum(covered.values())
+    if ledger["cap"] != places:
+        problems.append(f"{ESCAPES}: the cap is {ledger['cap']} for {places} places: they must be equal")
     if earlier_cap is not None and ledger["cap"] > earlier_cap:
         problems.append(f"{ESCAPES}: the cap rose from {earlier_cap} to {ledger['cap']}: it may only fall")
     return problems
