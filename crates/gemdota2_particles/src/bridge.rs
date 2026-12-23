@@ -9,6 +9,8 @@ use heatel::particle as source;
 
 mod attributes;
 mod decode;
+mod room;
+mod undecoded;
 pub use decode::Decoded;
 pub(crate) mod stages;
 use std::{
@@ -68,6 +70,8 @@ pub struct Coverage {
     pub systems: usize,
     pub unique: usize,
     pub capacity: usize,
+    /// How many particles there can be of all systems at once.
+    pub room: usize,
     pub delayed: usize,
     pub end_caps: usize,
     pub missing_children: BTreeMap<String, String>,
@@ -111,6 +115,17 @@ pub enum Update {
         input: CpIndex,
         output: CpIndex,
     },
+    /// Turns `output` to face the way `input` moved in the step (`C_OP_SetCPOrientationToDirection`).
+    OrientToTravel {
+        input: CpIndex,
+        output: CpIndex,
+    },
+    /// Starts the system and its children over once it has run for a time drawn anew each time,
+    /// or only the children of a group (`C_OP_RestartAfterDuration`).
+    Restart {
+        after: [f32; 2],
+        group: Option<i32>,
+    },
     PerChild {
         group: i32,
         cp: CpIndex,
@@ -125,7 +140,10 @@ pub enum Update {
 pub struct SystemDefinition {
     pub path: Arc<str>,
     pub children: Vec<ChildSystem>,
+    /// As many as it may have, by what it declares.
     pub max_particles: usize,
+    /// As many as it can have at once, by what it does. No more than it may.
+    pub room: usize,
     pub max_step_us: u64,
     pub initial_particles: usize,
     pub group: i32,
@@ -184,12 +202,33 @@ const MAX_SYSTEMS: usize = 1024;
 const MAX_TREE_CAPACITY: usize = 262_144;
 
 pub fn compile(path: &str, resources: &impl Resources) -> Result<CompiledEffect, String> {
+    let effect = compile_tree(path, resources, false)?;
+    if starts_others_over(&effect.definition) {
+        return compile_tree(path, resources, true);
+    }
+    Ok(effect)
+}
+
+/// Whether some system of the tree does. No tree is deeper than `MAX_DEPTH`.
+fn starts_others_over(system: &SystemDefinition) -> bool {
+    let mut operators = system.operators.iter();
+    let mut children = system.children.iter();
+    operators.any(|stage| matches!(stage.function, Update::Restart { .. }))
+        || children.any(|child| starts_others_over(&child.definition))
+}
+
+fn compile_tree(
+    path: &str,
+    resources: &impl Resources,
+    restarts: bool,
+) -> Result<CompiledEffect, String> {
     let mut compiler = Compiler {
         resources,
         coverage: Coverage::default(),
         names: BTreeSet::new(),
         ancestors: Vec::new(),
         remaining: MAX_SYSTEMS,
+        restarts,
     };
     let system = resources
         .system(path)
@@ -208,6 +247,8 @@ struct Compiler<'a, R> {
     names: BTreeSet<Arc<str>>,
     ancestors: Vec<Arc<str>>,
     remaining: usize,
+    /// Whether some system of the tree starts others over.
+    restarts: bool,
 }
 
 impl<R: Resources> Compiler<'_, R> {
@@ -261,7 +302,12 @@ impl<R: Resources> Compiler<'_, R> {
             });
         }
         self.ancestors.pop();
-        let program = self.lower(path, children, decoded)?;
+        let mut program = self.lower(path, children, decoded)?;
+        if let Some(most) = room::most_alive(&program, self.restarts) {
+            // One without any may still have others below it that go by its age.
+            program.room = most.max(1).min(program.max_particles);
+        }
+        self.coverage.room += program.room;
         Ok(Arc::new(program))
     }
 }
@@ -321,6 +367,12 @@ impl<R: Resources> Compiler<'_, R> {
                     start: ScalarInput::literal(start),
                     duration: ScalarInput::literal(0.),
                     mode: crate::emit::Mode::ParentDeath { count },
+                    per_parent: 0.,
+                }
+            } else if let Some(keys) = decoded.shared_rates.get(&index) {
+                Emitter {
+                    per_parent: keys.1,
+                    ..Emitter::compile(&keys.0)?
                 }
             } else {
                 Emitter::compile(class)?
@@ -388,6 +440,13 @@ impl<R: Resources> Compiler<'_, R> {
             if let Some(switch) = decoded.sequence_switches.get(&ordinal) {
                 let op = self.sequence_switch(system, switch)?;
                 return Some((op.reads(), false, Update::Particle(Box::new(op))));
+            }
+            if let Some(&(input, output)) = decoded.headings.get(&ordinal) {
+                return Some((
+                    CpMask::of(input),
+                    false,
+                    Update::OrientToTravel { input, output },
+                ));
             }
             if let Some(&(input, output)) = decoded.ground_orientations.get(&ordinal) {
                 return Some((
@@ -464,6 +523,7 @@ impl<R: Resources> Compiler<'_, R> {
             path,
             children,
             max_particles: system.max_particles as usize,
+            room: system.max_particles as usize,
             initial_particles: system.initial_particles as usize,
             max_step_us,
             group: system.group,
@@ -558,8 +618,8 @@ impl<R: Resources> Compiler<'_, R> {
                 source::Renderer::Trails(trail) => trail.look.texture.as_deref(),
                 _ => None,
             })?;
-        let lengths = self.resources.sequence_frames(texture)?;
-        if lengths.is_empty() || lengths.contains(&0) {
+        let lengths = self.resources.sequence_frames(texture).unwrap_or_default();
+        if lengths.contains(&0) {
             return None;
         }
         Some(Initializer::SequenceLifeTime {
@@ -599,6 +659,19 @@ fn update(class: &source::Operator, status_only: bool) -> Option<(CpMask, bool, 
                 orientation: *orientation,
             },
         ));
+    }
+    if let source::Operator::RestartAfterDuration {
+        duration,
+        control_point: None,
+        group,
+        only_children,
+    } = class
+    {
+        let restart = Update::Restart {
+            after: *duration,
+            group: only_children.then_some(*group),
+        };
+        return Some((CpMask::EMPTY, false, restart));
     }
     let op = attributes::operator(class, status_only)?;
     Some((
@@ -665,7 +738,8 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
     let mut within = None;
     let mut strength_cp = None;
     match &timing.strength {
-        FloatInput::Literal(strength) if *strength == 1.0 => {}
+        FloatInput::Literal(strength) if *strength >= 1.0 => {}
+        FloatInput::Random { min, max, .. } if min.min(*max) >= 1.0 => {}
         FloatInput::CollectionAge(Mapping::Notched {
             range,
             inside: 1.0,
@@ -676,6 +750,7 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
             component,
             mapping,
         } => {
+            let notched = matches!(mapping, Mapping::Notched { .. });
             let (input, output) = match mapping {
                 Mapping::Direct => ([0.0, 1.0], [0.0, 1.0]),
                 Mapping::Mult(factor) if factor.is_finite() => ([0.0, 1.0], [0.0, *factor]),
@@ -685,6 +760,13 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
                     looped: false,
                     bias: None,
                 } if input.iter().chain(output).all(|v| v.is_finite()) => (*input, *output),
+                Mapping::Notched {
+                    range,
+                    inside,
+                    outside,
+                } if range.iter().chain([inside, outside]).all(|v| v.is_finite()) => {
+                    (*range, [*outside, *inside])
+                }
                 _ => return None,
             };
             strength_cp = Some(crate::gate::CpStrength {
@@ -692,6 +774,7 @@ fn gate_of(timing: &source::Timing) -> Option<Gate> {
                 component: *component,
                 input,
                 output,
+                notched,
             });
         }
         _ => return None,

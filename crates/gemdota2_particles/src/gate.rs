@@ -23,6 +23,8 @@ pub struct CpStrength {
     pub component: u8,
     pub input: [f32; 2],
     pub output: [f32; 2],
+    /// The second output within the input's range and the first outside it, with nothing between.
+    pub notched: bool,
 }
 
 impl CpStrength {
@@ -35,13 +37,20 @@ impl CpStrength {
             .copied()
             .unwrap_or(0.0);
         let [from, to] = self.input;
-        let along = if to == from {
+        let along = if self.notched {
+            f32::from((from..=to).contains(&value))
+        } else if to == from {
             1.0
         } else {
             ((value - from) / (to - from)).clamp(0.0, 1.0)
         };
         let [low, high] = self.output;
         (low + (high - low) * along).clamp(0.0, 1.0)
+    }
+
+    /// Whether it only ever is nothing or full.
+    fn is_step(self) -> bool {
+        self.notched && self.output.iter().all(|end| *end <= 0.0 || *end >= 1.0)
     }
 }
 
@@ -77,7 +86,7 @@ impl Gate {
     pub fn is_step(self) -> bool {
         self.fade_in[0] == self.fade_in[1]
             && self.fade_out[0] == self.fade_out[1]
-            && self.strength_cp.is_none()
+            && self.strength_cp.is_none_or(CpStrength::is_step)
     }
 
     /// The strength at `age`, from nothing to full, as its fades and window give it.

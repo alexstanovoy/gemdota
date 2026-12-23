@@ -42,6 +42,8 @@ pub struct RendererExtras {
     pub closed_loop: bool,
     /// It feeds the effects bloom and nothing else.
     pub bloom_only: bool,
+    /// The light of the map falls on it.
+    pub lit: bool,
     /// What a trail's colour is multiplied by at its two ends.
     pub head_color: Vec3,
     pub tail_color: Vec3,
@@ -84,7 +86,7 @@ impl ModelParts<Pick> {
         match self {
             Self::Choice { group, choice } => {
                 let newborn = Particle::new(start, Vec3::ZERO, 0);
-                let first = group.number(newborn.attributes(), newborn.second_sequence);
+                let first = group.number(newborn.attributes());
                 Self::Choice {
                     group: or(group, first),
                     choice: or(choice, 1),
@@ -101,11 +103,11 @@ pub enum Pick {
     Always(u32),
     /// What the particle holds in an attribute.
     Scalar(ScalarField),
-    SecondSequence,
 }
 
 impl Pick {
     pub const SEQUENCE: Self = Self::Scalar(ScalarField::Sequence);
+    pub const SECOND_SEQUENCE: Self = Self::Scalar(ScalarField::SecondSequence);
 
     /// The number all particles pick by, if it is one for all.
     #[must_use]
@@ -116,11 +118,10 @@ impl Pick {
         }
     }
 
-    fn number(self, attributes: Attributes, second_sequence: u32) -> u32 {
+    fn number(self, attributes: Attributes) -> u32 {
         match self {
             Self::Always(number) => number,
             Self::Scalar(field) => attributes.get(field).max(0.) as u32,
-            Self::SecondSequence => second_sequence,
         }
     }
 }
@@ -161,6 +162,7 @@ impl Default for RendererExtras {
         Self {
             closed_loop: false,
             bloom_only: false,
+            lit: false,
             head_color: Vec3::ONE,
             tail_color: Vec3::ONE,
             parts: ModelParts::Choice {

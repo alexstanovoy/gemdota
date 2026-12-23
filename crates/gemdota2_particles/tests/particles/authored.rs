@@ -127,6 +127,23 @@ fn a_function_is_off_while_the_point_of_its_strength_is_unset() {
     }
 }
 
+/// Build 7029 turns by as many whole turns as the declared degrees are radians: the head of Pudge's
+/// hook, with 80 degrees, goes from lying flat to standing upright in less than two tenths of a
+/// second.
+#[test]
+fn a_spin_takes_its_radians_for_turns() {
+    use core::f32::consts::TAU;
+    let spun = |degrees: i64| {
+        let keys = [("m_nSpinRateDegrees", Value::Int(degrees))];
+        let system = Authored::new(1).with("m_Operators", "C_OP_Spin", &keys);
+        let sim = system.run(&ControlPoints::default());
+        let particles = sim.root().particles();
+        particles.rotation()[0] / particles.age()[0]
+    };
+    assert_close(spun(80), 80_f32.to_radians() * TAU);
+    assert_close(spun(-10), -10_f32.to_radians() * TAU);
+}
+
 #[test]
 fn particles_turn_with_the_point_they_are_tied_to() {
     let turned = |class: &str, keys: Keys<'_>, turn: Quat| {
@@ -307,7 +324,7 @@ fn the_mean_of_an_attribute_moves_a_point() {
 /// The fountain's shot is over half a second before its parts would start again.
 #[test]
 fn a_restart_that_comes_after_the_end_is_none() {
-    let unsupported = |restart: f64| {
+    let born = |restart: f64| {
         let due = Value::Float(restart);
         let system = Authored::new(1)
             .with(
@@ -320,11 +337,16 @@ fn a_restart_that_comes_after_the_end_is_none() {
                 "C_OP_RestartAfterDuration",
                 &[("m_flDurationMin", due.clone()), ("m_flDurationMax", due)],
             );
-        let effect = bridge::compile("authored.vpcf", &system).unwrap();
-        effect.coverage.unsupported.len()
+        let points = ControlPoints::default();
+        let mut sim = system.start(&points);
+        for tenth in 1..=40 {
+            sim.advance(GameTime::from_micros(tenth * 100_000), &points)
+                .unwrap();
+        }
+        sim.root().particles().emitted()
     };
-    assert_eq!(unsupported(2.), 0);
-    assert_eq!(unsupported(1.), 1);
+    assert_eq!(born(2.), 1);
+    assert_eq!(born(1.), 2);
 }
 
 #[test]
@@ -811,4 +833,546 @@ fn a_way_between_two_points_is_as_wide_as_a_third_says_and_goes_with_them() {
     };
     assert_eq!(place(110.), (vec![10., 60., 110.], vec![50., 75., 100.]));
     assert_eq!(place(210.), (vec![10., 110., 210.], vec![50., 75., 100.]));
+}
+
+/// A strength that is all or nothing holds a function to a range of what a point has.
+#[test]
+fn a_function_runs_only_while_a_point_is_within_its_notch() {
+    let Value::Object(mut strength) = component(16) else {
+        unreachable!()
+    };
+    strength.insert("m_nMapType", "PF_MAP_TYPE_NOTCHED");
+    strength.insert("m_flNotchedRangeMin", Value::Float(2.));
+    strength.insert("m_flNotchedRangeMax", Value::Float(4.));
+    strength.insert("m_flNotchedOutputInside", Value::Float(1.));
+    strength.insert("m_flNotchedOutputOutside", Value::Float(0.));
+    let system = Authored::new(1).with(
+        "m_Initializers",
+        "C_INIT_InitFloat",
+        &[
+            ("m_nOutputField", Value::Int(RADIUS)),
+            ("m_InputValue", Value::Float(7.)),
+            ("m_flOpStrength", strength.into()),
+        ],
+    );
+    for (value, expected) in [(1., 5.), (2., 7.), (3., 7.), (4.5, 5.)] {
+        let sim = system.run(&points(&[(16, Vec3::X * value)]));
+        assert_close(sim.root().particles().radius()[0], expected);
+    }
+}
+
+/// The engine takes the way a point faces from the offset, but adds it in systems from before it
+/// had a choice of the angle, and half a turn more in the oldest.
+#[test]
+fn a_particle_is_turned_by_the_way_a_point_faces() {
+    let system = Authored::new(1).with(
+        "m_Initializers",
+        "C_INIT_RemapInitialCPDirectionToRotation",
+        &[
+            ("m_nCP", Value::Int(3)),
+            ("m_flOffsetRot", Value::Float(90.)),
+        ],
+    );
+    let mut points = ControlPoints::default();
+    let turn = Quat::from_rotation_z(0.25);
+    points.set_transform(CpIndex::new(3).unwrap(), Vec3::ONE, turn);
+    for (version, expected) in [
+        (12, FRAC_PI_2 - 0.25),
+        (6, FRAC_PI_2 + 0.25),
+        (3, FRAC_PI_2 + 0.25 + PI),
+    ] {
+        let mut system = system.clone();
+        system.0.insert("m_nBehaviorVersion", Value::Int(version));
+        assert_close(system.run(&points).root().particles().yaw()[0], expected);
+    }
+}
+
+fn attribute(field: i64) -> Value {
+    Object::from([
+        ("m_nType", Value::from("PF_TYPE_PARTICLE_FLOAT")),
+        ("m_nScalarAttribute", Value::Int(field)),
+    ])
+    .into()
+}
+
+fn position() -> Value {
+    Object::from([
+        ("m_nType", Value::from("PVEC_TYPE_PARTICLE_VECTOR")),
+        ("m_nVectorAttribute", Value::Int(0)),
+    ])
+    .into()
+}
+
+fn place(point: i64) -> Value {
+    Object::from([
+        ("m_nType", Value::from("PVEC_TYPE_CP_VALUE")),
+        ("m_nControlPoint", Value::Int(point)),
+    ])
+    .into()
+}
+
+#[test]
+fn a_number_is_what_two_others_come_to() {
+    for (expression, expected) in [
+        (None, 8.),
+        (Some("SCALAR_EXPRESSION_SUBTRACT"), 2.),
+        (Some("SCALAR_EXPRESSION_MUL"), 15.),
+        (Some("SCALAR_EXPRESSION_MAX"), 5.),
+    ] {
+        let mut keys = vec![
+            ("m_nOutputField", Value::Int(SCRATCH)),
+            ("m_flInput1", attribute(RADIUS)),
+            ("m_flInput2", component(16)),
+        ];
+        keys.extend(expression.map(|name| ("m_nExpression", name.into())));
+        let points = points(&[(16, Vec3::X * 3.)]);
+        for (list, class) in [
+            ("m_Initializers", "C_INIT_SetAttributeToScalarExpression"),
+            ("m_Operators", "C_OP_SetAttributeToScalarExpression"),
+        ] {
+            let sim = Authored::new(1).with(list, class, &keys).run(&points);
+            assert_close(sim.root().particles().scratch()[0][0], expected);
+        }
+    }
+}
+
+#[test]
+fn a_vector_is_what_two_others_come_to_and_its_length_a_number() {
+    let points = points(&[(0, Vec3::new(3., 0., 0.)), (16, Vec3::new(0., 4., 0.))]);
+    let away: Keys<'_> = &[
+        ("m_nExpression", "VECTOR_EXPRESSION_SUBTRACT".into()),
+        ("m_nOutputField", Value::Int(21)),
+        ("m_vInput1", position()),
+        ("m_vInput2", place(16)),
+        ("m_bNormalizedOutput", Value::Bool(true)),
+    ];
+    let distance: Keys<'_> = &[
+        ("m_nExpression", "VECTOR_FLOAT_EXPRESSION_DISTANCE".into()),
+        ("m_nOutputField", Value::Int(SCRATCH)),
+        ("m_vInput1", position()),
+        ("m_vInput2", place(16)),
+    ];
+    let sim = Authored::new(1)
+        .with(
+            "m_Initializers",
+            "C_INIT_SetVectorAttributeToVectorExpression",
+            away,
+        )
+        .with(
+            "m_Operators",
+            "C_OP_SetFloatAttributeToVectorExpression",
+            distance,
+        )
+        .run(&points);
+    let normal = sim.root().particles().normal()[0];
+    assert!(
+        normal.abs_diff_eq(Vec3::new(0.6, -0.8, 0.), 1e-5),
+        "{normal}"
+    );
+    assert_close(sim.root().particles().scratch()[0][0], 5.);
+}
+
+/// The engine's cycle goes there and back within its time. One that does not repeat only goes.
+#[test]
+fn a_cycle_goes_there_and_back() {
+    let keys = |once: bool| {
+        Authored::new(1).with(
+            "m_Operators",
+            "C_OP_CycleScalar",
+            &[
+                ("m_nDestField", Value::Int(SCRATCH)),
+                ("m_flStartValue", Value::Float(1.)),
+                ("m_flEndValue", Value::Float(3.)),
+                ("m_flCycleTime", Value::Float(4.)),
+                ("m_bDoNotRepeatCycle", Value::Bool(once)),
+            ],
+        )
+    };
+    for (once, expected) in [(false, [2., 3., 2., 2.]), (true, [1.5, 2., 2.5, 3.])] {
+        let mut sim = keys(once).start(&ControlPoints::default());
+        for (second, expected) in [1, 2, 3, 5].into_iter().zip(expected) {
+            sim.advance(
+                GameTime::from_micros(second * 1_000_000),
+                &ControlPoints::default(),
+            )
+            .unwrap();
+            assert_close(sim.root().particles().scratch()[0][0], expected);
+        }
+    }
+}
+
+#[test]
+fn a_colour_goes_with_the_way_between_two_points() {
+    let system = Authored::new(1).with(
+        "m_Operators",
+        "C_OP_PercentageBetweenCPsVector",
+        &[
+            ("m_nStartCP", Value::Int(1)),
+            ("m_nEndCP", Value::Int(2)),
+            ("m_vecOutputMin", vector([1., 0., 0.])),
+            ("m_vecOutputMax", vector([0., 0., 1.])),
+        ],
+    );
+    let points = points(&[(0, Vec3::X * 25.), (1, Vec3::ZERO), (2, Vec3::X * 100.)]);
+    let color = system.run(&points).root().particles().color_rgb()[0];
+    assert!(
+        color.abs_diff_eq(Vec3::new(0.75, 0., 0.25), 1e-5),
+        "{color}"
+    );
+}
+
+#[test]
+fn a_plane_culls_what_is_further_behind_it_than_its_offset() {
+    let system = Authored::new(1).with(
+        "m_Operators",
+        "C_OP_PlaneCull",
+        &[
+            ("m_nPlaneControlPoint", Value::Int(6)),
+            ("m_flPlaneOffset", Value::Float(16.)),
+        ],
+    );
+    for (height, left) in [(1., 1), (-15., 1), (-17., 0)] {
+        let sim = system.run(&points(&[(0, Vec3::Z * height), (6, Vec3::ZERO)]));
+        assert_eq!(sim.root().particles().len(), left, "{height}");
+    }
+}
+
+#[test]
+fn a_particle_flies_at_the_velocity_its_point_holds() {
+    let system = Authored::new(1)
+        .with(
+            "m_Operators",
+            "C_OP_RemapTransformToVelocity",
+            &[(
+                "m_TransformInput",
+                Object::from([("m_nControlPoint", Value::Int(1))]).into(),
+            )],
+        )
+        .with("m_Operators", "C_OP_BasicMovement", &[]);
+    let sim = system.run(&points(&[(0, Vec3::ZERO), (1, Vec3::X * 1200.)]));
+    let particles = sim.root().particles();
+    let expected = Vec3::X * 1200. * particles.age()[0];
+    assert!(expected.x > 0.);
+    assert!(particles.pos()[0].abs_diff_eq(expected, 1e-2));
+}
+
+/// Particles that burst every way from one place.
+fn burst(particles: i64) -> Authored {
+    Authored::new(particles)
+        .with(
+            "m_Initializers",
+            "C_INIT_CreateWithinSphere",
+            &[
+                ("m_fSpeedMin", Value::Float(50.)),
+                ("m_fSpeedMax", Value::Float(150.)),
+            ],
+        )
+        .with("m_Operators", "C_OP_BasicMovement", &[])
+}
+
+#[test]
+fn a_flock_goes_one_way_at_one_speed() {
+    let system = burst(8).with(
+        "m_Operators",
+        "C_OP_VelocityMatchingForce",
+        &[
+            ("m_flDirScale", Value::Float(1.)),
+            ("m_flSpdScale", Value::Float(1.)),
+        ],
+    );
+    let sim = system.run(&points(&[(0, Vec3::ZERO)]));
+    let particles = sim.root().particles();
+    let [first, others @ ..] = particles.vel() else {
+        panic!("no particles");
+    };
+    assert!((50.0..150.).contains(&first.length()), "{first}");
+    assert!(others.iter().all(|own| own.abs_diff_eq(*first, 0.01)));
+    assert!(
+        particles
+            .pos()
+            .iter()
+            .all(|own| own.abs_diff_eq(*first * 0.5, 0.01))
+    );
+}
+
+#[test]
+fn a_particle_is_dragged_the_more_the_nearer_it_is_to_a_plane() {
+    let slowed = |plane: f32| {
+        let system = burst(1).with(
+            "m_Operators",
+            "C_OP_DragRelativeToPlane",
+            &[
+                ("m_nControlPointNumber", Value::Int(2)),
+                ("m_vecPlaneNormal", vector([0., 0., -1.])),
+                ("m_flDragAtPlane", Value::Float(0.5)),
+                ("m_flFalloff", Value::Float(1_000.)),
+                ("m_bDirectional", Value::Bool(true)),
+            ],
+        );
+        let points = points(&[(0, Vec3::ZERO), (2, Vec3::Z * plane)]);
+        let start = system.start(&points).root().particles().vel()[0];
+        let end = system.run(&points).root().particles().vel()[0];
+        end.length() / start.length()
+    };
+    assert!((slowed(500.) - 0.5).abs() < 1e-3, "{}", slowed(500.));
+    let halfway = slowed(-500.);
+    assert!((0.7..0.8).contains(&halfway), "{halfway}");
+    assert_eq!(slowed(-2_000.), 1.);
+}
+
+#[test]
+fn the_attribute_that_stands_for_none_is_read_as_zero_and_never_written() {
+    let none = 19;
+    let system = Authored::new(1)
+        .with(
+            "m_Operators",
+            "C_OP_RemapScalar",
+            &[
+                ("m_nFieldInput", Value::Int(none)),
+                ("m_nFieldOutput", Value::Int(3)),
+                ("m_flOutputMin", Value::Float(7.)),
+                ("m_flOutputMax", Value::Float(9.)),
+            ],
+        )
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[
+                ("m_nOutputField", Value::Int(none)),
+                ("m_InputValue", Value::Float(5.)),
+            ],
+        );
+    let sim = system.run(&points(&[(0, Vec3::ZERO)]));
+    assert_eq!(sim.root().particles().radius(), &[7.]);
+}
+
+#[test]
+fn a_particle_is_as_large_as_the_object_of_its_point_is_drawn() {
+    let system = Authored::new(1).with(
+        "m_Initializers",
+        "C_INIT_RadiusFromCPObject",
+        &[("m_nControlPoint", Value::Int(7))],
+    );
+    let radius = |scale| {
+        let mut points = points(&[(0, Vec3::ZERO), (7, Vec3::ZERO)]);
+        points.set_object_scale(CpIndex::new(7).unwrap(), scale);
+        system.run(&points).root().particles().radius()[0]
+    };
+    assert_eq!(radius(Some(1.25)), 1.25);
+    assert_eq!(radius(None), 1.);
+}
+
+#[test]
+fn a_particle_taken_from_where_it_was_born_was_there_before() {
+    let moved = |previous_too: bool| {
+        let system = Authored::new(1).with(
+            "m_Initializers",
+            "C_INIT_InitVec",
+            &[
+                ("m_nOutputField", Value::Int(0)),
+                ("m_InputValue", vector([0., 0., -3.])),
+                ("m_bWritePreviousPosition", Value::Bool(previous_too)),
+            ],
+        );
+        let sim = system.run(&points(&[(0, Vec3::X)]));
+        let particles = sim.root().particles();
+        (particles.pos()[0], particles.prev_pos()[0])
+    };
+    let below = Vec3::Z * -3.;
+    assert_eq!(moved(false), (below, Vec3::X));
+    assert_eq!(moved(true), (below, below));
+}
+
+#[test]
+fn a_point_holds_the_particle_that_is_pinned_to_it() {
+    let system = Authored::new(3).with(
+        "m_Operators",
+        "C_OP_PinParticleToCP",
+        &[
+            ("m_nControlPointNumber", Value::Int(5)),
+            ("m_nParticleSelection", "PARTICLE_SELECTION_LAST".into()),
+            ("m_vecOffset", vector([0., 0., 2.])),
+        ],
+    );
+    let sim = system.run(&points(&[(0, Vec3::ZERO), (5, Vec3::X * 9.)]));
+    let expected = [Vec3::ZERO, Vec3::ZERO, Vec3::new(9., 0., 2.)];
+    assert_eq!(sim.root().particles().pos(), &expected);
+}
+
+#[test]
+fn a_scattered_point_stays_where_it_was_drawn() {
+    let system = Authored::new(1)
+        .with(
+            "m_PreEmissionOperators",
+            "C_OP_SetRandomControlPointPosition",
+            &[
+                ("m_nCP1", Value::Int(4)),
+                ("m_vecCPMinPos", vector([1., 1., 1.])),
+                ("m_vecCPMaxPos", vector([5., 5., 5.])),
+            ],
+        )
+        .with(
+            "m_Operators",
+            "C_OP_SetVec",
+            &[
+                ("m_nOutputField", Value::Int(0)),
+                ("m_InputValue", place(4)),
+            ],
+        );
+    let points = points(&[(0, Vec3::X * 100.)]);
+    let mut sim = system.start(&points);
+    let mut seen = Vec::new();
+    for second in 1..4 {
+        sim.advance(GameTime::from_micros(second * 1_000_000), &points)
+            .unwrap();
+        seen.push(sim.root().particles().pos()[0]);
+    }
+    let offset = seen[0] - Vec3::X * 100.;
+    assert!(offset.cmpge(Vec3::ONE).all() && offset.cmple(Vec3::splat(5.)).all());
+    assert_eq!(seen, [seen[0]; 3]);
+}
+
+/// The reader has no such input, so a function of its own puts the speed at a point.
+#[test]
+fn what_a_function_reads_of_the_speed_of_a_point_is_its_speed() {
+    let speed = Object::from([
+        ("m_nType", Value::from("PF_TYPE_CONTROL_POINT_SPEED")),
+        ("m_nControlPoint", Value::Int(1)),
+        ("m_nMapType", "PF_MAP_TYPE_MULT".into()),
+        ("m_flMultFactor", Value::Float(0.5)),
+    ]);
+    let system = Authored::new(1).with(
+        "m_Operators",
+        "C_OP_SetFloat",
+        &[
+            ("m_nOutputField", Value::Int(RADIUS)),
+            ("m_InputValue", speed.into()),
+        ],
+    );
+    let mut points = ControlPoints::default();
+    let moving = ControlPoint {
+        entity_velocity: Vec3::new(30., 40., 0.),
+        ..ControlPoint::default()
+    };
+    points.set(CpIndex::new(1).unwrap(), moving);
+    let mut sim = system.run(&points);
+    sim.advance(GameTime::from_micros(600_000), &points)
+        .unwrap();
+    let radius = sim.root().particles().radius()[0];
+    assert!((radius - 25.).abs() < 1e-2, "{radius}");
+}
+
+#[test]
+fn particles_start_at_one_point_after_another() {
+    let system = Authored::new(5).with(
+        "m_Initializers",
+        "C_INIT_CreateFromCPs",
+        &[("m_nMinCP", Value::Int(2)), ("m_nMaxCP", Value::Int(4))],
+    );
+    let three = [2, 3, 4].map(|point| (point, Vec3::X * point as f32));
+    let sim = system.run(&points(&three));
+    let along = sim.root().particles().pos().iter().map(|place| place.x);
+    assert_eq!(along.collect::<Vec<_>>(), [2., 3., 4., 2., 3.]);
+}
+
+/// A particle that was put anywhere takes the box of the model nearest to it, and goes with it.
+#[test]
+fn a_particle_follows_the_nearest_box_of_a_model() {
+    use gemdota2_particles::{BonePose, Hitbox, Hitboxes};
+    let system = Authored::new(1)
+        .with("m_Initializers", "C_INIT_SetHitboxToClosest", &[])
+        .with(
+            "m_Operators",
+            "C_OP_LockToBone",
+            &[("m_bRigid", Value::Bool(true))],
+        );
+    let boxes = [0, 1].map(|bone| Hitbox {
+        bone,
+        min: -Vec3::ONE,
+        max: Vec3::ONE,
+    });
+    let bone = |x: f32| BonePose {
+        translation: Vec3::X * x,
+        ..BonePose::default()
+    };
+    let posed = |second: f32| {
+        let mut points = ControlPoints::default();
+        let model = ControlPoint {
+            hitboxes: Hitboxes::new("default", boxes.to_vec()),
+            ..ControlPoint::default()
+        };
+        points.set(CpIndex::ORIGIN, model);
+        points.set_model_origin(CpIndex::ORIGIN, Vec3::X * -9., Quat::IDENTITY);
+        points.set_bone_transforms(CpIndex::ORIGIN, [bone(0.), bone(second)].into());
+        points
+    };
+    let mut sim = system.run(&posed(10.));
+    assert_eq!(sim.root().particles().pos(), &[Vec3::ZERO]);
+    sim.advance(GameTime::from_micros(1_000_000), &posed(16.))
+        .unwrap();
+    assert_close(sim.root().particles().pos()[0].x, 6.);
+}
+
+#[test]
+fn a_colour_moves_by_its_hue_saturation_and_lightness() {
+    let shifted = |keys: Keys<'_>, from: [f64; 3]| {
+        let colored: Keys<'_> = &[
+            ("m_nOutputField", Value::Int(6)),
+            ("m_InputValue", vector(from)),
+        ];
+        let system = Authored::new(1)
+            .with("m_Operators", "C_OP_SetVec", colored)
+            .with("m_Operators", "C_OP_ColorAdjustHSL", keys);
+        let sim = system.run(&ControlPoints::default());
+        sim.root().particles().color_rgb()[0]
+    };
+    for (key, amount, from, expected) in [
+        ("m_flHueAdjust", 120., [1., 0., 0.], Vec3::Y),
+        ("m_flHueAdjust", -60., [1., 0., 0.], Vec3::new(1., 0., 1.)),
+        ("m_flSaturationAdjust", -1., [1., 0., 0.], Vec3::splat(0.5)),
+        (
+            "m_flLightnessAdjust",
+            0.25,
+            [1., 0., 0.],
+            Vec3::new(1., 0.5, 0.5),
+        ),
+        (
+            "m_flLightnessAdjust",
+            0.25,
+            [0.2, 0.2, 0.2],
+            Vec3::splat(0.45),
+        ),
+    ] {
+        let found = shifted(&[(key, Value::Float(amount))], from);
+        assert!(
+            found.abs_diff_eq(expected, 1e-5),
+            "{key}: {found} is not {expected}"
+        );
+    }
+}
+
+/// The splashes along the river come again every few seconds this way.
+#[test]
+fn a_restart_has_the_emitters_begin_again_and_leaves_what_lives() {
+    let system = Authored::new(2).with(
+        "m_Operators",
+        "C_OP_RestartAfterDuration",
+        &[
+            ("m_flDurationMin", Value::Float(2.)),
+            ("m_flDurationMax", Value::Float(2.)),
+        ],
+    );
+    let points = ControlPoints::default();
+    let mut sim = system.start(&points);
+    let mut counted = Vec::new();
+    for half in 1..=14 {
+        sim.advance(GameTime::from_micros(half * 500_000), &points)
+            .unwrap();
+        counted.push(sim.root().particles().len());
+    }
+    // It starts over once more than two seconds have passed, and the emitters give in the step
+    // after.
+    assert_eq!(counted, [2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6]);
+    let births = sim.root().particles().age().iter().map(|age| 7. - age);
+    assert_eq!(births.collect::<Vec<_>>(), [0., 0., 2.5, 2.5, 5., 5.]);
 }

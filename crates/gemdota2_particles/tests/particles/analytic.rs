@@ -137,6 +137,30 @@ fn a_noise_emitter_emits_what_the_game_does_every_time() {
     }
 }
 
+/// Flames flicker by the clock: it takes the noise on a step for each of its milliseconds.
+#[test]
+fn the_noise_of_an_emitter_may_run_on_milliseconds() {
+    let born = |scale: f64, by_the_clock: f64| -> Vec<usize> {
+        let keys = [
+            ("m_flOutputMin", Value::Float(0.)),
+            ("m_flOutputMax", Value::Float(100.)),
+            ("m_flNoiseScale", Value::Float(scale)),
+            ("m_flWorldTimeScale", Value::Float(by_the_clock)),
+        ];
+        let mut f = fixture();
+        f.0.emitters = from_keys("m_Emitters", "C_OP_NoiseEmitter", &keys).emitters;
+        let mut sim = f.start(&ControlPoints::default());
+        let at = |step: i64| GameTime::from_micros(step * 16_000);
+        let count = |step| {
+            sim.advance(at(step), &ControlPoints::default()).unwrap();
+            sim.root().particles().len()
+        };
+        (1..=20).map(count).collect()
+    };
+    assert_eq!(born(0., 1.), born(1_000., 0.));
+    assert_ne!(born(0., 1.), born(0., 0.));
+}
+
 fn vector(components: [f64; 3]) -> Value {
     Value::Array(components.map(Value::Float).to_vec())
 }
@@ -176,6 +200,29 @@ fn a_flattened_spawn_sphere_keeps_its_radius() {
     for place in sim.root().particles().pos() {
         assert_eq!(place.z, 0.);
         assert!((place.length() - 10.).abs() < 0.001, "spawned at {place}");
+    }
+}
+
+/// An even ring that names no number of particles for a turn, as most rings of smoke and dust do,
+/// is one turn of all that are born: none of them lie on top of each other.
+#[test]
+fn an_even_ring_closes_with_all_of_its_particles() {
+    // The sides of a square and of a hexagon in a circle.
+    for (count, side) in [(4_u8, 10. * std::f32::consts::SQRT_2), (6, 10.)] {
+        let mut f = fixture();
+        let keys = [
+            ("m_bEvenDistribution", Value::Bool(true)),
+            ("m_flInitialRadius", Value::Float(10.)),
+        ];
+        f.0.initializers = from_keys("m_Initializers", "C_INIT_RingWave", &keys).initializers;
+        f.0.emitters.push(burst(f32::from(count), 0.));
+        let sim = f.start(&ControlPoints::default());
+        let places = sim.root().particles().pos();
+        assert_eq!(places.len(), usize::from(count));
+        for (place, next) in places.iter().zip(places.iter().cycle().skip(1)) {
+            let gap = place.distance(*next);
+            assert!((gap - side).abs() < 0.001, "{gap} between two of {count}");
+        }
     }
 }
 

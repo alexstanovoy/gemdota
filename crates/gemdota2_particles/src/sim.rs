@@ -11,7 +11,7 @@ use crate::{
     pool::{Particle, ParticlePool},
     scalar::{Place, ScalarContext},
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub use gemdota2_gpu_types::effects::{EffectId, GameTime, Start};
 
@@ -76,6 +76,10 @@ pub struct SystemInstance {
     /// How long the step before took.
     previous_step: u64,
     pub(crate) end_time: Option<u64>,
+    /// When its emitters last began, which a restart does anew.
+    emitting_since: u64,
+    /// When each function that restarts it last did, and how often it has.
+    restarts: BTreeMap<usize, (u64, u64)>,
     phase: Phase,
     held: bool,
     pub(crate) children: Vec<SystemInstance>,
@@ -147,7 +151,8 @@ impl CpuParticleSim {
         points: &ControlPoints,
         configure: impl FnOnce(&mut SystemInstance),
     ) -> Self {
-        let seed = particle_random(start.variation, start.id.get(), 0).next();
+        // Not of the id, which tells how much a viewer has seen before.
+        let seed = particle_random(start.variation, 0, 0).next();
         let mut step_limit = u64::MAX;
         let mut root = SystemInstance::new(program, seed, &mut step_limit);
         configure(&mut root);
@@ -262,13 +267,13 @@ impl SystemInstance {
                 Self::new(child.definition.clone(), seed, step_limit)
             })
             .collect();
-        let mut pool = ParticlePool::new(definition.max_particles);
+        let mut pool = ParticlePool::new(definition.room);
         if definition.children.iter().any(|c| {
             c.definition.emitters.iter().any(|emitter| {
                 matches!(emitter.function.mode, crate::emit::Mode::ParentDeath { .. })
             })
         }) {
-            pool.departed = Vec::with_capacity(definition.max_particles);
+            pool.departed = Vec::with_capacity(definition.room);
         }
         Self {
             children,
@@ -280,6 +285,8 @@ impl SystemInstance {
             elapsed: 0,
             previous_step: STEP_BEFORE_THE_FIRST,
             end_time: None,
+            emitting_since: 0,
+            restarts: BTreeMap::new(),
             phase: Phase::Pending,
             held: false,
             pre: vec![PreState::default(); definition.pre_emission.len()],
@@ -335,6 +342,49 @@ impl SystemInstance {
         self.phase = Phase::Dead;
         for child in &mut self.children {
             child.destroy();
+        }
+    }
+
+    /// Has the emitters begin again, here and below, or only below in the children of a group. What
+    /// lives stays, and what has died starts over.
+    fn restart(&mut self, group: Option<i32>) {
+        if group.is_none() {
+            self.begin_emission(self.elapsed);
+        }
+        for child in &mut self.children {
+            if group.is_some_and(|group| child.definition.group != group) {
+                continue;
+            }
+            if child.phase == Phase::Dead {
+                child.revive();
+            } else if child.phase == Phase::Running {
+                child.restart(None);
+            }
+        }
+    }
+
+    /// What was drawn for the particles before is not drawn again.
+    fn begin_emission(&mut self, at: u64) {
+        self.emitting_since = at;
+        for (state, stage) in self.emitters.iter_mut().zip(&self.definition.emitters) {
+            let requested = state.requested;
+            *state = EmitterState {
+                requested,
+                ..EmitterState::new(&stage.function)
+            };
+        }
+    }
+
+    fn revive(&mut self) {
+        self.elapsed = 0;
+        self.end_time = None;
+        self.phase = Phase::Pending;
+        self.previous_step = STEP_BEFORE_THE_FIRST;
+        self.restarts.clear();
+        self.pre.fill(PreState::default());
+        self.begin_emission(0);
+        for child in &mut self.children {
+            child.revive();
         }
     }
 
@@ -469,7 +519,12 @@ impl SystemInstance {
             self.definition.moves(),
         );
         if self.phase == Phase::Running {
-            self.emit([seconds(start), seconds(self.elapsed)], first, parent);
+            let since = self.emitting_since;
+            self.emit(
+                [seconds(start - since), seconds(self.elapsed - since)],
+                first,
+                parent,
+            );
         } else if self.phase == Phase::EndCap
             && let Some(origin) = self.end_time
             && origin < self.elapsed
@@ -586,6 +641,7 @@ impl SystemInstance {
 
     fn births(&mut self, requested: u64, [start, end]: [f64; 2], parent: Option<&ParticlePool>) {
         let first = self.pool.len();
+        let since = seconds(self.emitting_since);
         let births = requested.min((self.pool.capacity() - first) as u64);
         self.counts.dropped = self.counts.dropped.saturating_add(requested - births);
         if births == 0 {
@@ -643,16 +699,22 @@ impl SystemInstance {
             }
             particle.step_time = (end - birth).max(0.) as f32;
             particle.draw_key = draw_key;
+            // The end cap counts its own time.
+            let clock = if self.end_time.is_some() {
+                birth
+            } else {
+                since + birth
+            };
             particle.birth_place = Place {
                 slot: first as u32 + slot as u32,
                 count: first as u32 + births as u32,
                 last_is_one: self.definition.defaults.last_slot_is_one,
             };
             for stage in &self.definition.initializers {
-                if !stage.enabled(end == 0., birth as f32, self.phase == Phase::EndCap) {
+                if !stage.enabled(end == 0., clock as f32, self.phase == Phase::EndCap) {
                     continue;
                 }
-                let strength = stage.gate.strength_at(birth as f32, &self.points);
+                let strength = stage.gate.strength_at(clock as f32, &self.points);
                 if strength <= 0. {
                     continue;
                 }
@@ -666,7 +728,7 @@ impl SystemInstance {
                     parent,
                     &mut particle_random(self.seed ^ 0x494e4954, draw_key, stage.ordinal),
                     Birth {
-                        creation_time: birth as f32,
+                        creation_time: clock as f32,
                         batch_index: offset as usize,
                         seed: self.seed,
                         subframe,
@@ -675,7 +737,7 @@ impl SystemInstance {
                 );
                 self.counts.invocations += 1;
             }
-            particle.birth = self.end_time.map_or(0., seconds) + birth;
+            particle.birth = seconds(self.end_time.unwrap_or(self.emitting_since)) + birth;
             particle.record_birth(particle.step_time, flown);
             self.pool.push(particle);
             self.counts.emitted += 1;
@@ -690,6 +752,7 @@ impl SystemInstance {
         }
         let age = seconds(self.elapsed) as f32;
         let end = self.end_age();
+        let mut restart = None;
         for stage in &self.definition.operators {
             if !stage.enabled(first, age, end.is_some()) {
                 continue;
@@ -706,6 +769,14 @@ impl SystemInstance {
             let at = ScalarContext::of_system(&self.points, age, end.unwrap_or_default());
             self.counts.invocations += 1;
             match &stage.function {
+                Update::Restart { after, group } => {
+                    let (last, times) = self.restarts.entry(stage.ordinal).or_default();
+                    let mut random = particle_random(self.seed, *times, stage.ordinal);
+                    if end.is_none() && self.elapsed > *last + micros(random.range(*after)) {
+                        (*last, *times) = (self.elapsed, *times + 1);
+                        restart = Some(*group);
+                    }
+                }
                 Update::Offset(offset) => {
                     let position = offset.place(&self.points);
                     self.points.write_position(offset.output, position);
@@ -716,6 +787,11 @@ impl SystemInstance {
                     // `m_ConstantNormal = [1, 0, 0]` sprites flat onto the ground surface.
                     let normal = self.points[*input].up;
                     self.points.write_facing(*output, normal);
+                }
+                Update::OrientToTravel { input, output } => {
+                    let travel = self.points.displacement(*input);
+                    let ahead = travel.try_normalize().unwrap_or(Vec3::X);
+                    self.points.write_facing(*output, ahead);
                 }
                 Update::Write(writer) => match writer.target {
                     CpWriterTarget::Own => write_points(&self.pool, &mut self.points, writer),
@@ -907,6 +983,9 @@ impl SystemInstance {
                 }
             }
         }
+        if let Some(group) = restart {
+            self.restart(group);
+        }
         for index in 0..self.pool.len() {
             if self.pool.missing_input[index] || !self.pool.is_valid(index) {
                 self.pool.dead[index] = true;
@@ -942,7 +1021,7 @@ impl SystemInstance {
                     };
                     origin
                 } else {
-                    0
+                    self.emitting_since
                 };
                 let birth = origin.saturating_add(micros(spec.delay));
                 if birth > self.elapsed {

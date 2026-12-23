@@ -104,7 +104,7 @@ fn bias_curve(bias: source::Bias) -> Bias {
     }
 }
 
-fn scalar_mapping(mapping: &source::Mapping) -> Option<ScalarMapping> {
+pub(super) fn scalar_mapping(mapping: &source::Mapping) -> Option<ScalarMapping> {
     use source::Mapping as M;
     Some(match mapping {
         M::Direct => ScalarMapping::Direct,
@@ -180,8 +180,11 @@ pub(crate) fn vector_input(input: &source::VectorInput) -> Option<VectorInput> {
             scale,
         } if finite(scale) => {
             let field = super::attributes::vector_field(*field)?;
-            // Only the colour keeps its value at birth.
-            if *initial && field != VectorField::Color {
+            let kept = matches!(
+                field,
+                VectorField::Color | VectorField::Position | VectorField::Scratch(_)
+            );
+            if *initial && !kept {
                 return None;
             }
             VectorInput::Attribute {
@@ -237,6 +240,7 @@ pub(crate) fn vector_input(input: &source::VectorInput) -> Option<VectorInput> {
             scalar_input(&inputs[1])?,
             scalar_input(&inputs[2])?,
         ])),
+        I::Unsupported { kind, literal } => super::decode::beside_point(kind, *literal)?,
         _ => return None,
     })
 }
@@ -287,7 +291,7 @@ fn point_vector(input: &source::VectorInput) -> Option<PointVector> {
             cp: cp(*control_point),
             from: cp(*delta),
         }),
-        _ => None,
+        other => Some(PointVector::Input(Box::new(vector_input(other)?))),
     }
 }
 
@@ -327,6 +331,12 @@ pub(super) fn pre_emission(input: &source::PreEmission, phase: EndCapPhase) -> O
                     .output_remap
                     .as_ref()
                     .map_or(Some(ScalarMapping::Direct), scalar_mapping)?,
+            })
+        }
+        source::PreEmission::SetControlPointFromObjectScale { input, output } => {
+            Some(PreEmission::ObjectScale {
+                input: cp(*input),
+                output: cp(*output),
             })
         }
         source::PreEmission::RemapControlPoint(r) => Some(PreEmission::Remap(*r.clone())),

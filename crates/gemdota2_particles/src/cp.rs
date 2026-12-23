@@ -137,7 +137,8 @@ pub struct ControlPoint {
     /// Opaque caller tag identifying the entity bound to this control point (e.g. for model snapshots).
     pub entity_tag: Option<crate::EntityId>,
     pub model: Option<crate::bridge::AssetId>,
-    pub object_radius: Option<f32>,
+    /// How large the object is against its model.
+    pub object_scale: Option<f32>,
     /// Named equipment from the authorized model view. Missing slots never use the body.
     pub equipment: Option<Equipment>,
     pub hitboxes: Option<Arc<Hitboxes>>,
@@ -157,7 +158,7 @@ impl Default for ControlPoint {
             snapshot: None,
             entity_tag: None,
             model: None,
-            object_radius: None,
+            object_scale: None,
             equipment: None,
             hitboxes: None,
             volume: None,
@@ -479,6 +480,12 @@ impl ControlPoints {
         let slot = &mut self.points[cp.get()];
         slot.pos = pos;
         slot.set_orientation(orientation);
+        self.mark_own(cp);
+    }
+
+    /// Tells how large the object at `cp` is against its model, if that is known.
+    pub fn set_object_scale(&mut self, cp: CpIndex, scale: Option<f32>) {
+        self.points[cp.get()].object_scale = scale;
         self.mark_own(cp);
     }
 

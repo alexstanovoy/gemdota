@@ -17,6 +17,8 @@ pub struct Emitter {
     pub start: ScalarInput,
     pub duration: ScalarInput,
     pub mode: Mode,
+    /// Gives a steady rate for each of so many particles of the system above, 0 for one rate.
+    pub per_parent: f32,
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -49,6 +51,8 @@ pub struct Noise {
     pub world: Option<CpIndex>,
     pub position_scale: f32,
     pub position_offset: Vec3,
+    /// How far each millisecond of its age moves it on besides.
+    pub per_millisecond: f32,
 }
 
 fn input(value: &source::FloatInput) -> Option<ScalarInput> {
@@ -79,6 +83,7 @@ impl Emitter {
                     count: input(count)?,
                     limit: u32::try_from(*max_per_frame).ok(),
                 },
+                per_parent: 0.,
             },
             E::Continuous {
                 start_time,
@@ -88,6 +93,7 @@ impl Emitter {
                 start: input(start_time)?,
                 duration: input(duration)?,
                 mode: Mode::Continuous(input(rate)?),
+                per_parent: 0.,
             },
             E::Maintain {
                 start_time,
@@ -106,8 +112,9 @@ impl Emitter {
                         None => None,
                     },
                 },
+                per_parent: 0.,
             },
-            E::Noise(n) if n.index_scale == 0. && n.world_time_scale == 0. => Self {
+            E::Noise(n) if n.index_scale == 0. => Self {
                 start: input(&n.start_time)?,
                 duration: input(&n.duration)?,
                 mode: Mode::Noise(Box::new(Noise {
@@ -120,7 +127,9 @@ impl Emitter {
                     world: n.world_noise_point.map(cp),
                     position_scale: n.world_noise_scale,
                     position_offset: Vec3::from_array(n.offset_location),
+                    per_millisecond: n.world_time_scale,
                 })),
+                per_parent: 0.,
             },
             _ => return None,
         })
@@ -274,6 +283,10 @@ impl EmitterState {
                 }
                 return Batch::burst(total, start.max(from));
             }
+            Mode::Continuous(rate) if stage.function.per_parent != 0. => {
+                let parents = parent.map_or(0, crate::ParticlePool::len) as f32;
+                eval(rate) * parents * stage.function.per_parent
+            }
             Mode::Continuous(rate) => eval(rate),
             Mode::Maintain { count, scale, rate } => {
                 limit = ((eval(count) * eval(scale)) as u64).saturating_sub(live as u64);
@@ -290,7 +303,10 @@ impl EmitterState {
                 let place = n.world.map_or(Vec3::ZERO, |cp| {
                     (at.points[cp].pos + n.position_offset) * n.position_scale
                 });
-                let time = (at.system_age + n.offset) * eval(&n.scale);
+                // The game counts from when it was started, which no two viewers did at once.
+                let milliseconds = (at.system_age * 1_000.).floor();
+                let time =
+                    (at.system_age + n.offset) * eval(&n.scale) + milliseconds * n.per_millisecond;
                 let mut noise = emission_noise(place + Vec3::splat(time));
                 if n.absolute {
                     noise = noise.abs();

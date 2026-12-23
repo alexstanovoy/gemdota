@@ -4,15 +4,17 @@
 use std::sync::Arc;
 
 use glam::Vec3;
+use heatel::particle::ScalarExpression;
 
 use crate::{
     cp::{ControlPoints, CpIndex, CpMask},
     math::{SplitMix64, fraction, lerp, lerp_vec, power},
     ops::{SCRATCH_FIELDS, ScalarField, VectorField},
+    vector::VectorInput,
 };
 
 /// What an input reads before it maps the value.
-#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub enum ScalarSource {
     Literal(f32),
     /// A draw in the range that the particle keeps, its sign flipped at random when asked. A bias
@@ -51,6 +53,33 @@ pub enum ScalarSource {
         field: ScalarField,
         initial: bool,
     },
+    /// What two other inputs come to together.
+    Combined(Box<(ScalarExpression, [ScalarInput; 2])>),
+    /// A number two vectors come to.
+    Measured(Box<(VectorMeasure, [VectorInput; 2])>),
+}
+
+/// What is measured of two vectors (`VectorFloatExpressionType_t`).
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorMeasure {
+    Dot,
+    Distance,
+    DistanceSquared,
+    /// Of the first alone.
+    Length,
+    LengthSquared,
+}
+
+impl VectorMeasure {
+    fn of(self, first: Vec3, second: Vec3) -> f32 {
+        match self {
+            Self::Dot => first.dot(second),
+            Self::Distance => first.distance(second),
+            Self::DistanceSquared => first.distance_squared(second),
+            Self::Length => first.length(),
+            Self::LengthSquared => first.length_squared(),
+        }
+    }
 }
 
 /// The curve of a bias.
@@ -279,14 +308,24 @@ impl ScalarInput {
 
     /// The control points the value is read from.
     pub(crate) fn reads(&self) -> CpMask {
-        match self.source {
-            ScalarSource::ControlPointComponent { cp, .. } => CpMask::of(cp),
+        match &self.source {
+            ScalarSource::ControlPointComponent { cp, .. } => CpMask::of(*cp),
+            ScalarSource::Combined(both) => both.1[0].reads().union(both.1[1].reads()),
+            ScalarSource::Measured(both) => both.1[0].reads().union(both.1[1].reads()),
             _ => CpMask::EMPTY,
         }
     }
 
     pub(crate) fn eval(&self, at: &ScalarContext<'_>, rng: &mut SplitMix64) -> f32 {
         let raw = match self.source {
+            ScalarSource::Combined(ref both) => {
+                let [first, second] = both.1.each_ref().map(|input| input.eval(at, rng));
+                both.0.evaluate(first, second)
+            }
+            ScalarSource::Measured(ref both) => {
+                let [first, second] = both.1.each_ref().map(|input| input.eval(at, rng));
+                both.0.of(first, second)
+            }
             ScalarSource::Literal(value) => value,
             ScalarSource::Random {
                 range,
@@ -351,6 +390,7 @@ pub(crate) struct Attributes {
     pub(crate) trail_length: f32,
     pub(crate) scratch: [f32; SCRATCH_FIELDS],
     pub(crate) sequence: f32,
+    pub(crate) second_sequence: f32,
 }
 
 impl Attributes {
@@ -368,6 +408,7 @@ impl Attributes {
             ScalarField::TrailLength => self.trail_length,
             ScalarField::Scratch(slot) => self.scratch[slot.index()],
             ScalarField::Sequence => self.sequence,
+            ScalarField::SecondSequence => self.second_sequence,
         }
     }
 }
@@ -386,6 +427,7 @@ impl Attributes {
         trail_length: 0.0,
         scratch: [0.0; SCRATCH_FIELDS],
         sequence: 0.0,
+        second_sequence: 0.0,
     };
 }
 
@@ -397,6 +439,8 @@ pub(crate) struct VectorAttributes {
     pub(crate) color: Vec3,
     pub(crate) normal: Vec3,
     pub(crate) velocity: Vec3,
+    pub(crate) glow: Vec3,
+    pub(crate) scratch: [Vec3; 2],
 }
 
 impl VectorAttributes {
@@ -406,6 +450,8 @@ impl VectorAttributes {
         color: Vec3::ZERO,
         normal: Vec3::ZERO,
         velocity: Vec3::ZERO,
+        glow: Vec3::ZERO,
+        scratch: [Vec3::ZERO; 2],
     };
 
     pub(crate) fn get(self, field: VectorField) -> Vec3 {
@@ -414,6 +460,8 @@ impl VectorAttributes {
             VectorField::PreviousPosition => self.previous_position,
             VectorField::Color => self.color,
             VectorField::Normal => self.normal,
+            VectorField::Glow => self.glow,
+            VectorField::Scratch(slot) => self.scratch[slot.index()],
         }
     }
 }
@@ -451,8 +499,8 @@ pub(crate) struct ScalarContext<'a> {
     pub(crate) current: Attributes,
     pub(crate) initial: Attributes,
     pub(crate) vectors: VectorAttributes,
-    /// The colour at birth: the only vector attribute a particle keeps its first value of.
-    pub(crate) initial_color: Vec3,
+    /// As they were at birth, or as they are for those a particle does not keep its first value of.
+    pub(crate) initial_vectors: VectorAttributes,
 }
 
 impl<'a> ScalarContext<'a> {
@@ -470,7 +518,7 @@ impl<'a> ScalarContext<'a> {
             current: Attributes::ZERO,
             initial: Attributes::ZERO,
             vectors: VectorAttributes::ZERO,
-            initial_color: Vec3::ZERO,
+            initial_vectors: VectorAttributes::ZERO,
         }
     }
 }

@@ -1,9 +1,10 @@
 use super::stages::{cp, scalar, scalar_input, transform, vector, vector_input};
+use super::undecoded::unit;
 use super::*;
 use crate::{
-    FadeDuration, Initializer, Operator, ParticleField, ScalarField, ScalarInput, ScalarMapping,
-    ScalarSource, ScratchField, SequenceOrder, SetMethod, TimeRange, VectorField,
-    VectorOscillation,
+    FadeDuration, Initializer, Lineage, Operator, ParticleField, Relation, ScalarField,
+    ScalarInput, ScalarMapping, ScalarSource, ScratchField, ScratchVector, SequenceOrder,
+    SetMethod, TimeRange, VectorField, VectorOscillation,
 };
 
 /// Angle input providers and their mappings are authored in degrees. A
@@ -73,14 +74,17 @@ pub(super) fn initializer(
             field,
             value,
             set_method,
-            normalized: false,
+            normalized,
             write_previous,
-        } => Some(Initializer::SetVector {
-            field: vector_field(*field)?,
-            method: set_method_of(*set_method),
-            input: vector_input(value)?,
-            write_previous: *write_previous,
-        }),
+        } if vector_field(*field).is_some() && vector_input(value).is_some() => {
+            Some(Initializer::SetVector {
+                field: vector_field(*field)?,
+                method: set_method_of(*set_method),
+                input: vector_input(value)
+                    .map(|input| if *normalized { unit(input) } else { input })?,
+                write_previous: *write_previous,
+            })
+        }
         S::RandomColor { min, max, field }
             if matches!(*field, source::Field::COLOR | source::Field::GLOW_RGB) =>
         {
@@ -154,13 +158,14 @@ pub(super) fn initializer(
             scale,
             field,
             increment,
-            random,
+            random: false,
             ..
-        } if inherits_in_order(*increment as f32, *random) => {
+        } => {
             let field = particle_field(*field)?;
             Some(Initializer::InheritFromParent {
                 scale: inherited_scale(field, *scale)?,
                 field,
+                lineage: lineage(*increment as f32)?,
             })
         }
         S::RingWave(value) => ring_wave(value),
@@ -177,12 +182,12 @@ pub(super) fn initializer(
             speed_min,
             speed_max,
             control_point,
-            ignore_dt: false,
+            ignore_dt,
         } => Some(Initializer::VelocityRandom {
             cp: cp(*control_point),
-            min: vector(local_min)?,
-            max: vector(local_max)?,
+            bounds: Box::new([vector_input(local_min)?, vector_input(local_max)?]),
             speed: [scalar_input(speed_min)?, scalar_input(speed_max)?],
+            per_frame: *ignore_dt,
         }),
         S::CreateInEpitrochoid(value) => epitrochoid(value),
         S::RemapParticleCountToScalar {
@@ -266,15 +271,14 @@ pub(super) fn initializer(
             absolute,
             absolute_inverted,
             transform: frame,
-            ignore_dt: false,
+            ignore_dt,
         } => {
             let local_to = match frame {
                 source::Transform::Identity => None,
                 _ => Some(transform(*frame)?),
             };
             Some(Initializer::VelocityNoise {
-                min: vector(min)?,
-                max: vector(max)?,
+                bounds: Box::new([vector_input(min)?, vector_input(max)?]),
                 local_to,
                 noise: crate::NoiseDomain {
                     offset: scalar(offset)?,
@@ -284,6 +288,7 @@ pub(super) fn initializer(
                 },
                 absolute: *absolute,
                 invert: *absolute_inverted,
+                per_frame: *ignore_dt,
             })
         }
         S::SkinnedSnapshot {
@@ -416,13 +421,14 @@ pub(super) fn initializer(
             velocity,
             transform: frame,
             scale,
-            direction_only: false,
+            direction_only,
         } => Some(Initializer::VelocityFromCp {
             cp: match frame {
                 source::Transform::Identity => None,
                 frame => Some(transform(*frame)?),
             },
-            velocity: vector_input(velocity)?,
+            velocity: vector_input(velocity)
+                .map(|input| if *direction_only { unit(input) } else { input })?,
             scale: *scale,
         }),
         S::PositionWarp(w) if w.radius_component.is_none_or(|i| i < 3) => {
@@ -523,9 +529,9 @@ fn epitrochoid(value: &source::Epitrochoid) -> Option<Initializer> {
     Some(Initializer::CreateInEpitrochoid {
         cp: transform(value.transform)?,
         components: value.components,
-        density: scalar(&value.density)?,
-        offset: scalar(&value.offset)?,
-        radius: [scalar(&value.radius1)?, scalar(&value.radius2)?],
+        density: scalar_input(&value.density)?,
+        offset: scalar_input(&value.offset)?,
+        radius: Box::new([scalar_input(&value.radius1)?, scalar_input(&value.radius2)?]),
         by_count: value.use_count,
         local: value.local,
         add_to_position: value.offset_existing,
@@ -533,19 +539,18 @@ fn epitrochoid(value: &source::Epitrochoid) -> Option<Initializer> {
 }
 
 fn ring_wave(value: &source::Ring) -> Option<Initializer> {
-    let per_orbit = scalar(&value.per_orbit)?;
-    let angles = value.angles.each_ref().map(scalar);
-    let [pitch, yaw, roll] = [angles[0]?, angles[1]?, angles[2]?].map(f32::to_radians);
+    let per_orbit = scalar_input(&value.per_orbit)?;
+    let [pitch, yaw, roll] = value.angles.each_ref().map(scalar_input);
     Some(Initializer::RingWave {
         cp: transform(value.transform)?,
-        even_per_turn: (value.even && per_orbit >= 1.0).then_some(per_orbit as u32),
+        even_per_turn: value.even.then_some(per_orbit),
         radius: scalar_input(&value.radius)?,
         thickness: scalar_input(&value.thickness)?,
         speed: [
             scalar_input(&value.speed_min)?,
             scalar_input(&value.speed_max)?,
         ],
-        angles: [pitch, yaw, roll],
+        angles: Box::new([pitch?, yaw?, roll?]),
         level_velocity: value.xy_velocity_only,
     })
 }
@@ -583,7 +588,7 @@ fn sphere(s: &source::Sphere) -> Option<Initializer> {
 }
 
 /// The attribute of a particle that a field names, for copying between two particles.
-fn particle_field(field: source::Field) -> Option<ParticleField> {
+pub(super) fn particle_field(field: source::Field) -> Option<ParticleField> {
     Some(match field {
         source::Field::CREATION_TIME => ParticleField::CreationTime,
         source::Field::POSITION => ParticleField::Position,
@@ -591,14 +596,18 @@ fn particle_field(field: source::Field) -> Option<ParticleField> {
         source::Field::COLOR => ParticleField::Color,
         source::Field::SEQUENCE_NUMBER => ParticleField::Sequence,
         source::Field::NORMAL => ParticleField::Normal,
+        source::Field::HITBOX_INDEX | source::Field::HITBOX_OFFSET_POSITION => ParticleField::Bone,
         field => ParticleField::Scalar(scalar_field(field)?),
     })
 }
 
-/// Parent inheritance as the runtime does it: the parent particle a child is bound to, one
-/// after another in birth order.
-fn inherits_in_order(increment: f32, random: bool) -> bool {
-    increment == 1.0 && !random
+/// The parent particle a child takes after: the one it is bound to, as all are one after another
+/// in birth order, or one every so many.
+fn lineage(increment: f32) -> Option<Lineage> {
+    if increment == 1.0 {
+        return Some(Lineage::Bound);
+    }
+    increment.is_finite().then_some(Lineage::Stride(increment))
 }
 
 /// The scale of an inherited value, which only a scalar attribute takes.
@@ -630,14 +639,18 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             drag,
             max_constraint_passes,
         } => {
-            let drag = scalar(drag)?;
-            if !(0.0..=1.0).contains(&drag) {
+            let fixed = vector(gravity).zip(scalar(drag));
+            if fixed.is_some_and(|(_, drag)| !(0.0..=1.0).contains(&drag)) {
                 return None;
             }
             Operator::BasicMovement {
-                gravity: vector(gravity)?,
-                drag,
+                gravity: fixed.map_or(Vec3::ZERO, |fixed| fixed.0),
+                drag: fixed.map_or(0.0, |fixed| fixed.1),
                 passes: *max_constraint_passes,
+                driven: match fixed {
+                    Some(_) => None,
+                    None => Some(Box::new((vector_input(gravity)?, scalar_input(drag)?))),
+                },
             }
         }
         S::AlphaDecay { min_alpha } => Operator::AlphaDecay {
@@ -724,9 +737,10 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
         S::ColorInterpolate {
             fade,
             time,
-            field: source::Field::COLOR,
+            field: field @ (source::Field::COLOR | source::Field::GLOW_RGB),
             ease,
         } => Operator::ColorFade {
+            field: vector_field(*field)?,
             time: TimeRange::Lifetime(*time),
             colors: [Vec3::from_array(*fade); 2],
             ease: *ease,
@@ -760,7 +774,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
                 remap.output_range
             };
             Operator::Set {
-                field: set_field(remap.field, status_effect_only)?,
+                field: scaled_field(remap.field, remap.set_method, status_effect_only)?,
                 method: set_method_of(remap.set_method),
                 input: ScalarInput {
                     source: ScalarSource::ControlPointComponent {
@@ -837,12 +851,13 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             output,
             lerp_time,
         } => Operator::LerpToInEndCap {
-            field: set_field(*field, status_effect_only)?,
+            // Its target is in attribute units, as that of LerpScalar.
+            field: ramp_field(*field, status_effect_only)?,
             value: *output,
             time: *lerp_time,
         },
         S::DistanceToTransform(distance) if !distance.additive => Operator::DistanceToCp {
-            field: set_field(distance.field, status_effect_only)?,
+            field: scaled_field(distance.field, distance.set_method, status_effect_only)?,
             cp: transform(distance.transform)?,
             input: [
                 scalar_input(&distance.input[0])?,
@@ -889,7 +904,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             multiplier,
             offset,
         } => Operator::OscillateScalarSimple {
-            field: set_field(*field, status_effect_only)?,
+            field: ramp_field(*field, status_effect_only)?,
             rate: *rate,
             frequency: *frequency,
             multiplier: *multiplier,
@@ -954,6 +969,9 @@ pub(super) fn vector_field(field: source::Field) -> Option<VectorField> {
         source::Field::POSITION_PREVIOUS => Some(VectorField::PreviousPosition),
         source::Field::COLOR => Some(VectorField::Color),
         source::Field::NORMAL => Some(VectorField::Normal),
+        source::Field::GLOW_RGB => Some(VectorField::Glow),
+        source::Field::SCRATCH_VECTOR => Some(VectorField::Scratch(ScratchVector::First)),
+        source::Field::SCRATCH_VECTOR_2 => Some(VectorField::Scratch(ScratchVector::Second)),
         _ => None,
     }
 }
@@ -962,11 +980,9 @@ pub(super) fn vector_field(field: source::Field) -> Option<VectorField> {
 /// (drawn for each particle) and let go by the share it ends at. A fade over a distance and a lock
 /// on anything but the position are not read yet.
 fn position_lock(lock: &source::PositionLock) -> Option<Operator> {
-    // A fading lock that also turns the particles is a gap.
     if lock.output != source::Field::POSITION
         || lock.output_previous != source::Field::POSITION_PREVIOUS
         || !(lock.range >= 0.0 && lock.range.is_finite())
-        || (lock.range > 0.0 && lock.lock_rotation)
         || !lock.jump_threshold.is_finite()
     {
         return None;
@@ -990,6 +1006,12 @@ fn position_lock(lock: &source::PositionLock) -> Option<Operator> {
     })
 }
 
+/// Radians a second of a spin. Build 7029 takes the radians that it declares for whole turns, so a
+/// hook that is to spin by 80 degrees a second goes round one and a half times in one.
+fn spin_rate(degrees: i32) -> f32 {
+    (degrees as f32).to_radians() * core::f32::consts::TAU
+}
+
 fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option<Operator> {
     use source::Operator as S;
     Some(match input {
@@ -998,37 +1020,68 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             scale,
             field,
             increment,
-            random,
-        } if inherits_in_order(*increment as f32, *random) => {
+            random: false,
+        } => {
             let field = particle_field(*field)?;
             Operator::InheritFromParentParticlesV2 {
                 scale: inherited_scale(field, *scale)?,
                 field,
+                lineage: lineage(*increment as f32)?,
+                orphans_die: false,
             }
         }
         S::InheritFromParentParticlesV2(value)
-            if inherits_in_order(scalar(&value.increment)?, value.random)
+            if !value.random
                 && scalar(&value.interpolation)? == 1.0
                 && !value.reverse
                 && !value.subsample
-                && value.missing_parent == source::MissingParentBehavior::DoNothing =>
+                && matches!(
+                    value.missing_parent,
+                    source::MissingParentBehavior::DoNothing | source::MissingParentBehavior::Kill
+                ) =>
         {
             let field = particle_field(value.field)?;
             Operator::InheritFromParentParticlesV2 {
                 scale: inherited_scale(field, scalar(&value.scale)?)?,
                 field,
+                lineage: lineage(scalar(&value.increment)?)?,
+                orphans_die: value.missing_parent == source::MissingParentBehavior::Kill,
             }
         }
+        S::RigidAttachToControlPoint {
+            control_point,
+            scale: None,
+            input,
+            output,
+            local,
+        } => Operator::Relation(Relation::Attached {
+            cp: cp(*control_point),
+            input: vector_field(*input)?,
+            output: vector_field(*output)?,
+            local: *local,
+        }),
+        S::RemapCpVelocityToVector {
+            control_point,
+            field,
+            scale,
+            normalize,
+        } if scale.is_finite() => Operator::Relation(Relation::Travel {
+            cp: cp(*control_point),
+            field: vector_field(*field)?,
+            scale: *scale,
+            unit: *normalize,
+        }),
         S::SetVec {
             field,
             value,
             set_method,
             lerp,
-            normalized: false,
+            normalized,
         } => Operator::SetVector {
             field: vector_field(*field)?,
             method: set_method_of(*set_method),
-            input: vector_input(value)?,
+            input: vector_input(value)
+                .map(|input| if *normalized { unit(input) } else { input })?,
             share: scalar_input(lerp)?,
         },
         S::DampenToCp {
@@ -1050,8 +1103,8 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             min_rate_degrees,
             stop_time,
         } => Operator::Spin {
-            rate: (*rate_degrees as f32).to_radians(),
-            minimum: (*min_rate_degrees as f32).to_radians(),
+            rate: spin_rate(*rate_degrees),
+            minimum: spin_rate(*min_rate_degrees),
             stop: *stop_time,
             yaw: matches!(input, S::SpinYaw { .. }),
         },
@@ -1352,6 +1405,20 @@ fn set_field(field: source::Field, status_effect_only: bool) -> Option<ScalarFie
     scalar_field(field)
 }
 
+/// The attributes a function that measures something may write by `method`. What scales an angle
+/// has no unit.
+fn scaled_field(
+    field: source::Field,
+    method: source::SetMethod,
+    status_effect_only: bool,
+) -> Option<ScalarField> {
+    if method.takes_degrees() {
+        set_field(field, status_effect_only)
+    } else {
+        ramp_field(field, status_effect_only)
+    }
+}
+
 /// What an operator that ramps, swings or remaps may change. An angle is one more attribute to it,
 /// in radians throughout.
 fn ramp_field(field: source::Field, status_effect_only: bool) -> Option<ScalarField> {
@@ -1390,6 +1457,7 @@ pub(super) fn scalar_field(field: source::Field) -> Option<ScalarField> {
         source::Field::SHADER_EXTRA_DATA_1 => ScalarField::Scratch(ScratchField::ShaderData1),
         source::Field::SHADER_EXTRA_DATA_2 => ScalarField::Scratch(ScratchField::ShaderData2),
         source::Field::SEQUENCE_NUMBER => ScalarField::Sequence,
+        source::Field::SECOND_SEQUENCE_NUMBER => ScalarField::SecondSequence,
         _ => return None,
     })
 }

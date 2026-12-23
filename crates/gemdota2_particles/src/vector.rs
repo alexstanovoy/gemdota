@@ -28,7 +28,7 @@ pub enum VectorInput {
         field: VectorField,
         scale: Vec3,
     },
-    /// A vector attribute now, or the colour as it was at birth, times a scale.
+    /// A vector attribute now, or as it was at birth, times a scale.
     Attribute {
         field: VectorField,
         initial: bool,
@@ -60,6 +60,69 @@ pub enum VectorInput {
     },
     /// An input for each axis.
     Components(Box<[ScalarInput; 3]>),
+    /// A direction in the frame of a control point.
+    PointDirection {
+        cp: CpIndex,
+        direction: Vec3,
+    },
+    /// A place in the frame of a control point.
+    PointOffset {
+        cp: CpIndex,
+        offset: Vec3,
+    },
+    Combined(Box<VectorCombination>),
+}
+
+/// What two vectors come to together (`VectorExpressionType_t`).
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorExpression {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    First,
+    Min,
+    Max,
+    Cross,
+    Lerp,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct VectorCombination {
+    pub expression: VectorExpression,
+    pub inputs: [VectorInput; 2],
+    /// How far a lerp is from the first to the second.
+    pub share: ScalarInput,
+    /// Leaves only the direction of what it comes to.
+    pub unit: bool,
+}
+
+impl VectorCombination {
+    fn eval(&self, at: &ScalarContext<'_>, rng: &mut SplitMix64) -> Vec3 {
+        let [first, second] = self.inputs.each_ref().map(|input| input.eval(at, rng));
+        let value = match self.expression {
+            VectorExpression::Add => first + second,
+            VectorExpression::Subtract => first - second,
+            VectorExpression::Multiply => first * second,
+            VectorExpression::Divide => Vec3::from_array(std::array::from_fn(|axis| {
+                if second[axis] == 0.0 {
+                    0.0
+                } else {
+                    first[axis] / second[axis]
+                }
+            })),
+            VectorExpression::First => first,
+            VectorExpression::Min => first.min(second),
+            VectorExpression::Max => first.max(second),
+            VectorExpression::Cross => first.cross(second),
+            VectorExpression::Lerp => lerp_vec(first, second, self.share.eval(at, rng)),
+        };
+        if self.unit {
+            value.normalize_or_zero()
+        } else {
+            value
+        }
+    }
 }
 
 impl VectorInput {
@@ -72,6 +135,11 @@ impl VectorInput {
             Self::Components(inputs) => inputs
                 .iter()
                 .fold(CpMask::EMPTY, |mask, input| mask.union(input.reads())),
+            Self::PointDirection { cp, .. } | Self::PointOffset { cp, .. } => CpMask::of(*cp),
+            Self::Combined(both) => both.inputs[0]
+                .reads()
+                .union(both.inputs[1].reads())
+                .union(both.share.reads()),
             Self::Literal(_)
             | Self::Random { .. }
             | Self::RandomOffset { .. }
@@ -95,12 +163,12 @@ impl VectorInput {
                 initial,
                 scale,
             } => {
-                let value = if *initial && *field == VectorField::Color {
-                    at.initial_color
+                let from = if *initial {
+                    at.initial_vectors
                 } else {
-                    at.vectors.get(*field)
+                    at.vectors
                 };
-                value * *scale
+                from.get(*field) * *scale
             }
             Self::Velocity => at.vectors.velocity,
             Self::ControlPointValue { cp, scale } => at.points[*cp].pos * *scale,
@@ -124,6 +192,11 @@ impl VectorInput {
                 range,
                 stops,
             } => gradient_color(stops, fraction(input.eval(at, rng), *range)),
+            Self::PointDirection { cp, direction } => {
+                at.points[*cp].transform_direction(*direction)
+            }
+            Self::PointOffset { cp, offset } => at.points[*cp].transform_point(*offset),
+            Self::Combined(both) => both.eval(at, rng),
             Self::Components(inputs) => {
                 Vec3::from_array(std::array::from_fn(|axis| inputs[axis].eval(at, rng)))
             }

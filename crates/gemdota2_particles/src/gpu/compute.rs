@@ -228,9 +228,9 @@ const INITIAL_EMPTY_ROWS: usize = 256;
 const INITIAL_EMPTY_COMMANDS: usize = 256;
 
 fn capacity(def: &SystemDefinition) -> usize {
-    def.children.iter().fold(def.max_particles, |n, c| {
-        n.saturating_add(capacity(&c.definition))
-    })
+    def.children
+        .iter()
+        .fold(def.room, |n, c| n.saturating_add(capacity(&c.definition)))
 }
 
 pub fn create_pipeline(device: &Device) -> wgpu::ComputePipeline {

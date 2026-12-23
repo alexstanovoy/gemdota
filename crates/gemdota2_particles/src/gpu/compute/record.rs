@@ -30,7 +30,11 @@ struct Row {
 fn independent(input: &crate::ScalarInput) -> bool {
     !matches!(
         input.source,
-        ScalarSource::ParticleSpeed | ScalarSource::Attribute { .. } | ScalarSource::Degrees { .. }
+        ScalarSource::ParticleSpeed
+            | ScalarSource::Attribute { .. }
+            | ScalarSource::Degrees { .. }
+            | ScalarSource::Combined(_)
+            | ScalarSource::Measured(_)
     )
 }
 
@@ -114,7 +118,10 @@ impl Feedback {
             match &stage.function {
                 Update::Write(w) if w.from_yaw => return None,
                 Update::Write(_) | Update::PerChild { .. } => f.motion = true,
-                Update::Offset(_) | Update::OrientToGround { .. } => {}
+                Update::Offset(_)
+                | Update::OrientToGround { .. }
+                | Update::OrientToTravel { .. }
+                | Update::Restart { .. } => {}
                 Update::Particle(op) => match **op {
                     Op::AlphaDecay { .. } => f.alpha = true,
                     Op::RadiusDecay { .. } => f.radius = true,
@@ -198,13 +205,30 @@ fn vector_independent(v: &VectorInput) -> bool {
     }
 }
 
+/// Whether the device holds the attribute.
+fn is_drawn(field: VectorField) -> bool {
+    !matches!(field, VectorField::Glow | VectorField::Scratch(_))
+}
+
+/// Whether the device can only run the function whole.
+fn is_whole(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::DampenToCp { .. }
+            | Op::LerpToInEndCap { .. }
+            | Op::LerpScalar { .. }
+            | Op::OscillateScalarSimple { .. }
+    )
+}
+
 fn supports(op: &Op) -> bool {
     match op {
-        Op::VectorNoise { .. }
-        | Op::BasicMovement { .. }
+        Op::BasicMovement { driven: None, .. }
         | Op::Decay
         | Op::InheritFromParentParticlesV2 {
             field: crate::ParticleField::Scalar(ScalarField::Radius | ScalarField::AlphaAlternate),
+            lineage: crate::Lineage::Bound,
+            orphans_die: false,
             ..
         }
         | Op::ControlDistance {
@@ -226,7 +250,10 @@ fn supports(op: &Op) -> bool {
         | Op::FadeIn { .. }
         | Op::FadeOut { .. }
         | Op::FadeAndKill { .. }
-        | Op::ColorFade { .. }
+        | Op::ColorFade {
+            field: VectorField::Color,
+            ..
+        }
         | Op::SpinUpdate
         | Op::Spin { .. }
         | Op::FadeAlternate { .. }
@@ -264,8 +291,12 @@ fn supports(op: &Op) -> bool {
         | Op::AlphaDecay { .. }
         | Op::RadiusDecay { .. } => true,
         Op::DampenToCp { scale, .. } => matches!(scale, 0. | 0.125 | 0.25 | 0.5 | 1. | 2.),
+        Op::VectorNoise { field, .. } => is_drawn(*field),
         Op::OscillateVector(v) => {
-            independent(&v.multiplier) && independent(&v.offset) && independent(&v.rate_scale)
+            is_drawn(v.field)
+                && independent(&v.multiplier)
+                && independent(&v.offset)
+                && independent(&v.rate_scale)
         }
         Op::Noise {
             range,
@@ -344,6 +375,10 @@ impl Deferred {
             || def.renderers.iter().any(|r| r.function.draws_objects())
             || particles(def).next().is_none()
             || !particles(def).all(supports)
+            || def.operators.iter().any(|stage| {
+                matches!(&stage.function, Update::Particle(op) if is_whole(op))
+                    && !stage.gate.is_step()
+            })
             || !def.forces.iter().all(|s| supported_force(&s.function))
         {
             return 0;
@@ -436,7 +471,7 @@ impl Deferred {
     /// An authored stop may split this node and its descendants into two intervals.
     pub(super) fn max_commands(def: &SystemDefinition) -> (usize, usize) {
         let count = Self::per_row(def);
-        let mut base = count.saturating_mul(def.max_particles);
+        let mut base = count.saturating_mul(def.room);
         let mut paired = if count > 0 {
             let moves = particles(def)
                 .filter(|op| matches!(op, Op::BasicMovement { .. }))
@@ -444,7 +479,7 @@ impl Deferred {
             neighbor_stages(def)
                 .saturating_mul(moves)
                 .saturating_mul(1 + def.constraints.len())
-                .saturating_mul(def.max_particles)
+                .saturating_mul(def.room)
         } else {
             0
         };
@@ -468,7 +503,7 @@ impl Deferred {
         let def = instance.definition();
         let instructions = Self::per_row(def);
         if instructions > 0 {
-            let rows = (0..def.max_particles)
+            let rows = (0..def.room)
                 .map(|_| Row {
                     birth: None,
                     source: ABSENT,
@@ -774,6 +809,7 @@ impl Deferred {
             Op::InheritFromParentParticlesV2 {
                 field: crate::ParticleField::Scalar(field),
                 scale,
+                ..
             } => {
                 if let Some(parent) = ctx.parent
                     && let Some(id) = p.pool.parent_index[i]
@@ -877,6 +913,7 @@ impl Deferred {
                         VectorField::PreviousPosition => 1.,
                         VectorField::Color => 2.,
                         VectorField::Normal => 3.,
+                        VectorField::Glow | VectorField::Scratch(_) => return,
                     };
                     row.push(29, [d.x, d.y, d.z, channel, f32::from(v.moves_previous)]);
                 }
@@ -1090,6 +1127,7 @@ impl Deferred {
                     crate::VectorField::PreviousPosition => 1.,
                     crate::VectorField::Color => 2.,
                     crate::VectorField::Normal => 3.,
+                    crate::VectorField::Glow | crate::VectorField::Scratch(_) => return,
                 };
                 row.push(12, [min.x, min.y, min.z, max.x, max.y, max.z, scale]);
                 row.push(
@@ -1189,7 +1227,9 @@ impl Deferred {
                 };
                 row.push(8, [a, b, t, f32::from(ease)]);
             }
-            Op::ColorFade { time, colors, ease } => {
+            Op::ColorFade {
+                time, colors, ease, ..
+            } => {
                 let color = p.draw_color(colors, ctx.seed, ordinal);
                 row.push(
                     9,

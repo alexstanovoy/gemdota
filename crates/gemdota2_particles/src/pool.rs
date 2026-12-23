@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use crate::{
     cp::CpIndex,
-    ops::{SCRATCH_FIELDS, ScalarField},
+    ops::{SCRATCH_FIELDS, ScalarField, VectorField},
     scalar::{Attributes, Place, VectorAttributes},
 };
 
@@ -60,6 +60,16 @@ pub(crate) struct Departure {
     pub normal: Vec3,
     pub sequence: u32,
     pub attributes: Attributes,
+    pub tie: BoneTie,
+}
+
+/// The bone a particle is tied to, and where on it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoneTie {
+    pub point: Option<CpIndex>,
+    pub bone: Option<u16>,
+    pub position: Vec3,
+    pub normal: Vec3,
 }
 
 // One column list keeps insertion, stable compaction and truncation in sync.
@@ -178,8 +188,9 @@ columns!(
     start_radius: f32, start_alpha: f32, start_rotation: f32, start_rot_speed: f32,
     start_yaw: f32, start_pitch: f32, start_spec_exp: f32,
     start_lifetime: f32, start_trail_length: f32, start_color: Vec3, unfaded_alpha: f32,
-    start_alpha2: f32, previous_given: bool, start_scratch: [f32; SCRATCH_FIELDS],
-    birth_place: Place,
+    start_alpha2: f32, previous_given: bool, previous_offset: Vec3, start_scratch: [f32; SCRATCH_FIELDS],
+    birth_place: Place, second_number: f32, start_second_number: f32,
+    scratch_vectors: [Vec3; 2], start_scratch_vectors: [Vec3; 2], start_pos: Vec3,
 );
 
 impl Particle {
@@ -198,6 +209,7 @@ impl Particle {
             lifetime: defaults.lifetime,
             sequence: defaults.sequence,
             second_sequence: defaults.second_sequence,
+            second_number: defaults.second_sequence as f32,
             trail_length: defaults.trail_length,
             normal: defaults.normal,
             ..Self::default()
@@ -218,6 +230,7 @@ impl Particle {
             trail_length: self.trail_length,
             scratch: self.scratch,
             sequence: self.sequence as f32,
+            second_sequence: self.second_number,
         }
     }
 
@@ -228,6 +241,8 @@ impl Particle {
             color: self.color_rgb,
             normal: self.normal,
             velocity: self.vel,
+            glow: self.glow,
+            scratch: self.scratch_vectors,
         }
     }
 
@@ -245,6 +260,24 @@ impl Particle {
             ScalarField::TrailLength => self.trail_length = value.max(0.0),
             ScalarField::Scratch(slot) => self.scratch[slot.index()] = value,
             ScalarField::Sequence => self.sequence = value.max(0.0) as u32,
+            ScalarField::SecondSequence => {
+                self.second_number = value;
+                self.second_sequence = value.max(0.0) as u32;
+            }
+        }
+    }
+
+    pub(crate) fn write_vector(&mut self, field: VectorField, value: Vec3) {
+        match field {
+            VectorField::Position => self.pos = value,
+            VectorField::PreviousPosition => {
+                self.prev_pos = value;
+                self.previous_given = true;
+            }
+            VectorField::Color => self.color_rgb = value,
+            VectorField::Normal => self.normal = value,
+            VectorField::Glow => self.glow = value,
+            VectorField::Scratch(slot) => self.scratch_vectors[slot.index()] = value,
         }
     }
 
@@ -253,7 +286,7 @@ impl Particle {
         // A previous position an initializer gave stands: the gap to the position is the
         // particle's first step, which renders as a streak along it.
         if !self.previous_given {
-            self.prev_pos = self.pos - self.vel * flown;
+            self.prev_pos = self.pos - self.vel * flown + self.previous_offset;
         }
         self.unfaded_alpha = self.alpha;
         self.start_alpha = self.alpha;
@@ -267,6 +300,9 @@ impl Particle {
         self.start_lifetime = self.lifetime;
         self.start_trail_length = self.trail_length;
         self.start_scratch = self.scratch;
+        self.start_second_number = self.second_number;
+        self.start_scratch_vectors = self.scratch_vectors;
+        self.start_pos = self.pos;
         self.start_color = self.color_rgb;
         self.step_time = age;
         self.birth -= f64::from(self.age);
@@ -306,6 +342,12 @@ impl ParticlePool {
             attributes: Attributes {
                 alpha: self.alpha[i],
                 ..self.attributes(i)
+            },
+            tie: BoneTie {
+                point: self.bone_cp[i],
+                bone: self.bone_index[i],
+                position: self.bone_local_pos[i],
+                normal: self.bone_local_normal[i],
             },
         }
     }
@@ -378,6 +420,7 @@ impl ParticlePool {
                 self.age[index],
                 self.lifetime[index],
                 self.trail_length[index],
+                self.second_number[index],
             ]
             .into_iter()
             .chain(self.scratch[index])

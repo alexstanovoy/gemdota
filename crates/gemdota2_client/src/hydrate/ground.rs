@@ -90,11 +90,11 @@ fn lay_rim(circle: &mut SystemDefinition) -> bool {
     *spin = Operator::Ground(Box::new(on_ground()));
     *place = Initializer::RingWave {
         cp,
-        even_per_turn: Some(RING_PIECES),
+        even_per_turn: Some(ScalarInput::literal(RING_PIECES as f32)),
         radius: middle,
         thickness: ScalarInput::literal(0.0),
         speed: [0.0; 2].map(ScalarInput::literal),
-        angles: [0.0; 3],
+        angles: Box::new([0.0; 3].map(ScalarInput::literal)),
         level_velocity: true,
     };
     circle.max_particles = RING_PIECES as usize;

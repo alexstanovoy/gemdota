@@ -159,6 +159,32 @@ pub(crate) fn radial_fraction(offset: Vec3, bounds: [f32; 2]) -> (f32, f32) {
     }
 }
 
+/// A colour with its hue turned by degrees, and its saturation and lightness moved within 0..=1.
+pub(crate) fn shift_color(color: Vec3, [hue, saturation, lightness]: [f32; 3]) -> Vec3 {
+    let (high, low) = (color.max_element(), color.min_element());
+    let (span, middle) = (high - low, (high + low) * 0.5);
+    let sixth = if span <= 0.0 {
+        0.0
+    } else if high == color.x {
+        (color.y - color.z) / span
+    } else if high == color.y {
+        (color.z - color.x) / span + 2.0
+    } else {
+        (color.x - color.y) / span + 4.0
+    };
+    let room = 1.0 - (2.0 * middle - 1.0).abs();
+    let held = if room > 0.0 { span / room } else { 0.0 };
+    let hue = (sixth + hue / 60.0).rem_euclid(6.0);
+    let saturation = (held + saturation).clamp(0.0, 1.0);
+    let lightness = (middle + lightness).clamp(0.0, 1.0);
+    let reach = saturation * lightness.min(1.0 - lightness);
+    let channel = |turn: f32| {
+        let along = (turn + hue * 2.0).rem_euclid(12.0);
+        lightness - reach * (along - 3.0).min(9.0 - along).clamp(-1.0, 1.0)
+    };
+    Vec3::new(channel(0.0), channel(8.0), channel(4.0))
+}
+
 pub(crate) fn normalize(vector: Vec3) -> Vec3 {
     let length = length_squared(vector).sqrt();
     if length.is_finite() && length > 0.0 {

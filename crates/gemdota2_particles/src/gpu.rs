@@ -137,7 +137,7 @@ impl Program {
         self.list(StageKind::Force, &definition.forces)?;
         self.list(StageKind::Constraint, &definition.constraints)?;
         self.list(StageKind::Render, &definition.renderers)?;
-        let capacity = definition.max_particles as u32;
+        let capacity = definition.room as u32;
         self.systems.push(System {
             parent,
             declaration,
@@ -223,8 +223,8 @@ pub struct Control {
     pub entity: [u32; 2],
     /// Bit 0 means bound entity. Bit 1 cuts pose interpolation.
     pub flags: u32,
-    /// Negative if the visible object has no supplied radius.
-    pub object_radius: f32,
+    /// How large the object is drawn against its model, 1 where there is none.
+    pub object_scale: f32,
 }
 
 impl Control {
@@ -241,7 +241,7 @@ impl Control {
                     .entity_tag
                     .map_or([0; 2], |id| [id.index, id.generation]),
                 flags: u32::from(point.entity_tag.is_some()) | (u32::from(points.is_cut(cp)) << 1),
-                object_radius: point.object_radius.unwrap_or(-1.),
+                object_scale: point.object_scale.unwrap_or(1.),
             }
         })
     }

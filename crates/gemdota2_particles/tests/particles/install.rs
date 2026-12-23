@@ -183,7 +183,8 @@ fn gpu_layout_preserves_declaration_multiplicity_root_burst_and_child_links() {
     let effect = bridge::compile(&archive.hero("faceless_void_chronosphere"), archive).unwrap();
     let program = Program::compile(&effect.definition).unwrap();
     assert_eq!(program.systems.len(), 60);
-    assert_eq!(program.capacity, 2910);
+    let room = effect.coverage.room as u32;
+    assert_eq!(program.capacity, room);
     let root = &program.systems[0];
     assert_eq!(root.parent, ABSENT);
     assert_eq!(root.capacity, 4);
@@ -230,7 +231,7 @@ fn gpu_layout_preserves_declaration_multiplicity_root_burst_and_child_links() {
         assert_eq!(node.particle_base, slots);
         slots += node.capacity;
     }
-    assert_eq!(slots, 2910);
+    assert_eq!(slots, room);
 }
 
 #[test]
@@ -752,8 +753,7 @@ fn attack_missiles() -> BTreeSet<String> {
 }
 
 /// Every attack that throws something is drawn with all the systems its author gave it, but for
-/// four: two name a texture the build does not ship, two draw with a renderer no other attack
-/// has.
+/// two, which draw with a renderer no other attack has.
 #[test]
 fn every_attack_missile_compiles_whole() {
     fn partial(system: &bridge::SystemDefinition, found: &mut Vec<String>) {
@@ -775,12 +775,7 @@ fn every_attack_missile_compiles_whole() {
     }
     found.sort();
     found.dedup();
-    let known = [
-        "bex_attack_head_glow_b",
-        "bex_attack_trail_energy",
-        "ringmaster_base_attack_smoky",
-        "rubick_base_attack_launch_blob",
-    ];
+    let known = ["bex_attack_trail_energy", "rubick_base_attack_launch_blob"];
     assert_eq!(found, known);
 }
 
@@ -825,6 +820,8 @@ fn attack_points(micros: i64) -> ControlPoints {
         (1, landing),
         (2, velocity),
         (9, Vec3::Y * 10.),
+        // The colour of what a thrower of many colours throws.
+        (15, Vec3::ONE),
     ] {
         points.set_transform(CpIndex::new(index).unwrap(), place, Quat::IDENTITY);
     }

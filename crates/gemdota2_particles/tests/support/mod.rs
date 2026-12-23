@@ -4,16 +4,24 @@ use std::sync::OnceLock;
 pub struct Install {
     pub source: DirSource,
     pub package: Vpk,
+    /// What the engine brings, for what the game's own package lacks.
+    core: Option<(DirSource, Vpk)>,
 }
 
 pub fn install() -> &'static Install {
     static INSTALL: OnceLock<Install> = OnceLock::new();
     INSTALL.get_or_init(|| {
-        let source = DirSource::new(
-            std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota for install scenarios"),
-        );
+        let root = std::env::var_os("DOTA_DIR");
+        let root = root.expect("set DOTA_DIR to game/dota for install scenarios");
+        let core = DirSource::new(std::path::Path::new(&root).join("../core"));
+        let source = DirSource::new(root);
         let package = Vpk::open(&source, "pak01_dir.vpk").expect("build 6997 package");
-        Install { source, package }
+        let core = Vpk::open(&core, "pak01_dir.vpk").map(|package| (core, package));
+        Install {
+            source,
+            package,
+            core: core.ok(),
+        }
     })
 }
 
@@ -21,12 +29,21 @@ impl Install {
     pub fn read(&self, name: &str) -> heatel::Result<System> {
         Ok(self.decode(name)?.system)
     }
+    fn file(&self, name: &str) -> heatel::Result<Vec<u8>> {
+        let path = format!("{name}_c");
+        match &self.core {
+            Some((source, core)) if self.package.get(&path).is_none() => {
+                core.read_file(source, &path)
+            }
+            _ => self.package.read_file(&self.source, &path),
+        }
+    }
     fn decode(&self, name: &str) -> heatel::Result<Decoded> {
-        let bytes = self.package.read_file(&self.source, &format!("{name}_c"))?;
+        let bytes = self.file(name)?;
         let mut decoded = Decoded::read(&Resource::parse(&bytes)?)?;
         let system = &mut decoded.system;
         if let Some(path) = &system.snapshot_file
-            && let Ok(bytes) = self.package.read_file(&self.source, &format!("{path}_c"))
+            && let Ok(bytes) = self.file(path)
         {
             system.snapshot = heatel::particle::Snapshot::read(&Resource::parse(&bytes)?).ok();
         }
@@ -53,10 +70,7 @@ impl Resources for Install {
     }
 
     fn sequence_frames(&self, path: &str) -> Option<Vec<u32>> {
-        let bytes = self
-            .package
-            .read_file(&self.source, &format!("{path}_c"))
-            .ok()?;
+        let bytes = self.file(path).ok()?;
         let texture = heatel::Texture::parse(&bytes).ok()?;
         Some(
             texture
@@ -69,10 +83,7 @@ impl Resources for Install {
     }
 
     fn model_sequences(&self, model: &str, names: &[String]) -> Option<Vec<u32>> {
-        let bytes = self
-            .package
-            .read_file(&self.source, &format!("{model}_c"))
-            .ok()?;
+        let bytes = self.file(model).ok()?;
         let set = heatel::anim::AnimationSet::read(&Resource::parse(&bytes).ok()?).ok()?;
         names
             .iter()
@@ -86,8 +97,9 @@ impl Resources for Install {
     }
 
     fn resolve(&self, _: AssetKind, path: &str) -> Option<AssetId> {
-        self.package
-            .get(&format!("{path}_c"))
-            .and_then(|entry| AssetId::new(entry.crc()))
+        let path = format!("{path}_c");
+        let of_engine = || self.core.as_ref()?.1.get(&path);
+        let entry = self.package.get(&path).or_else(of_engine)?;
+        AssetId::new(entry.crc())
     }
 }

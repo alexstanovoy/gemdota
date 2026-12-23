@@ -44,7 +44,7 @@ pub(crate) fn lay_reach(ring: &mut ParticleTree) {
     }
     for stage in &mut system.initializers {
         if let Initializer::RingWave { even_per_turn, .. } = &mut stage.function {
-            *even_per_turn = Some(RING_PIECES);
+            *even_per_turn = Some(ScalarInput::literal(RING_PIECES as f32));
         }
     }
     for stage in &mut system.operators {

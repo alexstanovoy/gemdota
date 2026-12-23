@@ -396,7 +396,7 @@ impl Batch<'_> {
                     * turn_by([pool.pitch[i], pool.yaw[i], roll])
                     * turn_by(rotation_degrees.to_array().map(f32::to_radians));
                 let extras = &self.renderer.extras;
-                let number = |pick: Pick| pick.number(at.current, pool.second_sequence[i]);
+                let number = |pick: Pick| pick.number(at.current);
                 Primitive::Model {
                     asset,
                     scale,

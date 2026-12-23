@@ -1,5 +1,7 @@
-//! No arguments scans all installed hero definitions as roots. With file stems,
-//! report the exact unsupported occurrences in each chosen effect tree.
+//! No arguments scans all installed hero definitions as roots. With file stems of heroes' systems
+//! or whole paths, report the exact unsupported occurrences in each chosen effect tree. With `--table FILE` scan
+//! the systems of `gemdota2_cooker/data/effects_7029.tsv` and tell which are not complete, and
+//! with `--why` after that what each of them lacks.
 #[path = "census/frame_cost.rs"]
 mod frame_cost;
 #[path = "census/impact.rs"]
@@ -17,9 +19,10 @@ fn inspect(def: &SystemDefinition, seen: &mut BTreeSet<String>) {
     let s = install().read(&def.path).unwrap();
     let name = def.path.rsplit('/').next().unwrap();
     println!(
-        "{name} initial={} capacity={} emit={:?}",
+        "{name} initial={} capacity={} room={} emit={:?}",
         s.initial_particles,
         s.max_particles,
+        def.room,
         s.emitters.iter().map(|f| &f.class).collect::<Vec<_>>()
     );
     macro_rules! gaps { ($($list:ident),*) => { $(for (index,f) in s.$list.iter().enumerate(){
@@ -53,6 +56,7 @@ struct Census {
     program: usize,
     expanded: usize,
     slots: usize,
+    room: usize,
     functions: usize,
     draws: usize,
     missing_children: usize,
@@ -74,6 +78,7 @@ impl Census {
         self.program += usize::from(c.program_complete());
         self.expanded += c.systems;
         self.slots += c.capacity;
+        self.room += c.room;
         self.functions += c.stages;
         self.draws += c.renderers;
         self.missing_children += c.missing_occurrences;
@@ -90,9 +95,10 @@ impl Census {
             self.roots, self.failed, self.deps, self.stages, self.renderers, self.program
         );
         println!(
-            "{name} expanded={} slots={} missing_children={} stages={} stage_gaps={} renderers={} renderer_gaps={}",
+            "{name} expanded={} slots={} room={} missing_children={} stages={} stage_gaps={} renderers={} renderer_gaps={}",
             self.expanded,
             self.slots,
+            self.room,
             self.missing_children,
             self.functions,
             self.unsupported,
@@ -152,11 +158,43 @@ fn census(all: bool, impact: bool, prior: Option<&str>) {
     }
 }
 
+/// How many of the systems that the facts of a match start are complete.
+fn table(path: &str, why: bool) {
+    let mut seen = BTreeSet::new();
+    let text = std::fs::read_to_string(path).expect("the table");
+    let rows = text.lines().filter(|line| !line.starts_with('#'));
+    let systems: BTreeSet<&str> = rows.filter_map(|row| row.split('\t').nth(3)).collect();
+    let mut bound = Census::default();
+    for system in systems {
+        let tree = bridge::compile(system, install());
+        let coverage = tree.as_ref().ok().map(|tree| &tree.coverage);
+        bound.include(coverage);
+        match coverage {
+            None => println!("fails {system}"),
+            Some(c) if !c.program_complete() => {
+                let gaps = c.unsupported.iter().chain(&c.renderer_gaps);
+                let gaps: Vec<_> = gaps.map(|(class, n)| format!("{class}*{n}")).collect();
+                println!("partial {system} {}", gaps.join(" "));
+                if let Some(tree) = tree.as_ref().ok().filter(|_| why) {
+                    inspect(&tree.definition, &mut seen);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    bound.report("table");
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let all = args.first().is_some_and(|value| value == "--all");
     if all {
         args.remove(0);
+    }
+    if let [option, path, why @ ..] = args.as_slice()
+        && option == "--table"
+    {
+        return table(path, why == ["--why"]);
     }
     if args.first().is_some_and(|value| value == "--impact") {
         return census(all, true, args.get(1).map(String::as_str));
@@ -165,7 +203,13 @@ fn main() {
         frame_cost::run(&args[1..]);
     } else {
         for name in &args {
-            let tree = bridge::compile(&install().hero(name), install()).unwrap();
+            let is_path = name.contains('/');
+            let path = if is_path {
+                name.clone()
+            } else {
+                install().hero(name)
+            };
+            let tree = bridge::compile(&path, install()).unwrap();
             println!("{name} {:?}", tree.coverage);
             inspect(&tree.definition, &mut BTreeSet::new());
         }
