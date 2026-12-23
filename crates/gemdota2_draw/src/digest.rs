@@ -143,7 +143,7 @@ pub struct BlurPass {
     pub regions: Vec<BlurRegion>,
 }
 
-/// Cooked `PortraitBackgroundTexture` and 4-corner bilinear tints (`PortraitBackgroundColor1..4`).
+/// Cooked `PortraitBackgroundTexture` and its tints, `PortraitBackgroundColor1..4` as authored.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PortraitBackground {
     pub texture: Link<Texture>,

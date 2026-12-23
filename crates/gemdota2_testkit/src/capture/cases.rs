@@ -4896,18 +4896,19 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
     if !find_panel(&cap.ui.panels, "minimap").is_some_and(|p| p.visible && p.has_image) {
         errs.push("expected #minimap visible with cooked demo minimap texture".into());
     }
-    // Pin Shadow Fiend HUD `<DOTAPortrait>` headroom against 1.32x over-zoom regressions:
-    // the upper band (`14%..19%` of clipped portrait interior) preserves warm backdrop headroom
-    // above SF's skull (`avg_r >= 30`, `dark <= 0.35`, vs ~18 / 0.66 when over-zoomed), while SF's
-    // dark head renders cleanly below it in `25%..38%` (`dark >= 0.35`).
+    // Pin how large Shadow Fiend is in his HUD `<DOTAPortrait>`. The band above his skull (`14%..19%`
+    // of the clipped portrait) shows the lit backdrop between his horns, the one below (`25%..38%`)
+    // his dark head. Filmed 1.2 times as wide as `PortraitFOV` says, as the game does, they measure
+    // `avg_r` 86, `dark` 0.05 and `dark` 0.33. At 1.1 times it is 69, 0.16 and 0.34, at 1.3 times
+    // 93, 0.01 and 0.29, and so wide that he is a speck nothing is dark.
     if let Some(portrait) = find_panel(&cap.ui.panels, "portraitHUD")
         && let Some(rect) = clipped_panel_px(portrait, cap.meta.viewport)
     {
         let (headroom_r, _, _, headroom_dark) = portrait_hud_band_stats(cap, rect, 14, 19);
         let (_, _, _, head_dark) = portrait_hud_band_stats(cap, rect, 25, 38);
-        if headroom_r < 30.0 || headroom_dark > 0.35 || head_dark < 0.35 {
+        if headroom_r < 75.0 || headroom_dark > 0.12 || head_dark < 0.30 {
             errs.push(format!(
-                "Shadow Fiend HUD portraitHUD framing regression (over-zoomed or empty?): headroom(14..19%) avg_r={headroom_r:.1} dark={headroom_dark:.2} (expected >= 30.0, <= 0.35), head(25..38%) dark={head_dark:.2} (expected >= 0.35)"
+                "Shadow Fiend HUD portraitHUD framing regression (zoomed or empty?): headroom(14..19%) avg_r={headroom_r:.1} dark={headroom_dark:.2} (expected >= 75.0, <= 0.12), head(25..38%) dark={head_dark:.2} (expected >= 0.30)"
             ));
         }
     } else {

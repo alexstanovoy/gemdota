@@ -4315,6 +4315,90 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
 }
 
 #[test]
+fn a_backdrop_blends_its_tints_over_two_triangles_from_the_bottom_left_corner_on() {
+    use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
+
+    let (_gpu, device, queue) = device_and_queue();
+    let size = [32, 32];
+    let config = gpu::config(size, Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let glyphs = Page {
+        format: PageFormat::R8Unorm,
+        data: &[255],
+        ..white()
+    };
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[white()],
+        materials: &[unlit(0)],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &[glyphs, white(), white()],
+            capacity: 1,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let side = 32 * 64;
+    let portrait = Quad {
+        corners: [[0, 0], [side, 0], [side, side], [0, side]],
+        clip: [0, 0, side, side],
+        uv: {
+            let [width, height] = SCENE_PANEL_ATLAS_SIZE.map(|side| 32.0 / side as f32);
+            [0.0, 0.0, width, height]
+        },
+        tint: [1.0; 4],
+        page: Some(OverlayPageId::SCENE_PORTRAIT),
+        ..Quad::default()
+    };
+    let quads = Delta::Quads {
+        first: QuadIndex::new(0),
+        items: &[portrait],
+    };
+    apply(&mut renderer, 0, &[fog(&[255]), quads]).unwrap();
+    renderer.set_offscreen(OffscreenPlan {
+        scene_panels: vec![OffscreenScenePanel {
+            atlas_rect: [0, 0, 32, 32],
+            view: View {
+                exposure: 1.5,
+                ..camera()
+            },
+            instances: Vec::new(),
+            static_slot_ranges: Vec::new(),
+            clear_color: [0.0; 4],
+        }],
+        ..OffscreenPlan::default()
+    });
+    renderer.set_offscreen_backgrounds(vec![Some(OffscreenPortraitBg {
+        page: PageId::new(0),
+        tints: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.5], [0.5, 0.0, 1.0], [1.0; 3]],
+        ycocg: false,
+    })]);
+    renderer.draw(camera(), &target).unwrap();
+    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+
+    // Worked out by hand from the tints in linear light. Blended between all four corners, the
+    // middle would be a grey of 196 and more.
+    let expected = [
+        ("bottom left", [0, 31], [254, 127, 34]),
+        ("top left", [0, 0], [38, 252, 130]),
+        ("top right", [31, 0], [131, 11, 253]),
+        ("bottom right", [31, 31], [254, 252, 253]),
+        ("above the middle", [15, 15], [202, 103, 186]),
+        ("below the middle", [16, 16], [206, 103, 190]),
+        ("in the upper triangle", [8, 8], [154, 192, 163]),
+        ("in the lower triangle", [24, 24], [233, 201, 227]),
+    ];
+    for (place, [x, y], expected) in expected {
+        let drawn = &picture.color[4 * (y * 32 + x)..][..3];
+        let is_near = drawn.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(is_near, "{place}: {drawn:?} is not {expected:?}");
+    }
+}
+
+#[test]
 fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
     use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
 

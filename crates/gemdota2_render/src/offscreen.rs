@@ -5,6 +5,7 @@ use crate::{
     BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, Surface, View, cull,
     device::RenderDevice,
     gpu::*,
+    material::linear,
     overlay::Paint,
     particles::{ParticlePipelines, SpritePool, SpriteScene, WHOLE},
     pipeline::{self, SurfacePass},
@@ -32,12 +33,35 @@ const MAX_BLUR_PARAM_SLOTS: usize = BLUR_PARAM_BASE + MAX_BLUR_REGIONS * 4 * 2;
 
 pub type OffscreenBlur = BlurPass;
 
-/// Cooked `PortraitBackgroundTexture` page and 4-corner bilinear tint (`PortraitBackgroundColor1..4`).
+/// Cooked `PortraitBackgroundTexture` page and its tints, `PortraitBackgroundColor1..4` as authored:
+/// in sRGB, for the bottom left, top left, top right and bottom right corner.
 #[derive(Clone, Copy, Debug)]
 pub struct OffscreenPortraitBg {
     pub page: PageId,
     pub tints: [[f32; 3]; 4],
     pub ycocg: bool,
+}
+
+impl OffscreenPortraitBg {
+    fn uniform(&self, uv_max: [f32; 2], exposure: f32) -> GpuPortraitBg {
+        let light = |tint: [f32; 3]| {
+            let [r, g, b] = tint.map(linear);
+            [r, g, b, 1.0]
+        };
+        let [bottom_left, top_left, top_right, bottom_right] = self.tints.map(light);
+        GpuPortraitBg {
+            tint_tl: top_left,
+            tint_tr: top_right,
+            tint_br: bottom_right,
+            tint_bl: bottom_left,
+            flags: [
+                f32::from(u8::from(self.ycocg)),
+                uv_max[0],
+                uv_max[1],
+                exposure,
+            ],
+        }
+    }
 }
 
 /// CPU-staged particle rows and sprite draw spans bound to one `<DOTAParticleScenePanel>`.
@@ -810,18 +834,9 @@ impl Offscreen {
                     ctx.resident.page_views.get(page_idx),
                     ctx.resident.page_metas.get(page_idx),
                 ) {
-                    let uniform = GpuPortraitBg {
-                        tint_tl: [bg.tints[0][0], bg.tints[0][1], bg.tints[0][2], 1.0],
-                        tint_tr: [bg.tints[1][0], bg.tints[1][1], bg.tints[1][2], 1.0],
-                        tint_br: [bg.tints[2][0], bg.tints[2][1], bg.tints[2][2], 1.0],
-                        tint_bl: [bg.tints[3][0], bg.tints[3][1], bg.tints[3][2], 1.0],
-                        flags: [
-                            if bg.ycocg { 1.0 } else { 0.0 },
-                            meta.display[0] as f32 / meta.size[0].max(1) as f32,
-                            meta.display[1] as f32 / meta.size[1].max(1) as f32,
-                            0.0,
-                        ],
-                    };
+                    let uv_max = [0, 1]
+                        .map(|axis| meta.display[axis] as f32 / meta.size[axis].max(1) as f32);
+                    let uniform = bg.uniform(uv_max, panel.view.exposure);
                     let bytes = bytemuck::bytes_of(&uniform);
                     queue.write_buffer(&self.portrait_bg_uniforms[panel_idx], 0, bytes);
                     uploaded += bytes.len() as u64;
@@ -1113,4 +1128,25 @@ struct RegionBlit {
     slot: u32,
     atlas_rect: [u32; 4],
     clear_first: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tints_of_a_backdrop_go_from_the_bottom_left_corner_on_clockwise_in_linear_light() {
+        let background = OffscreenPortraitBg {
+            page: PageId::new(0),
+            tints: [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0], [1.0; 3]],
+            ycocg: true,
+        };
+        let uniform = background.uniform([0.5, 1.0], 2.0);
+        assert_eq!(uniform.tint_bl, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(uniform.tint_tl, [0.0, linear(0.5), 0.0, 1.0]);
+        assert_eq!(uniform.tint_tr, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(uniform.tint_br, [1.0; 4]);
+        assert_eq!(uniform.flags, [1.0, 0.5, 1.0, 2.0]);
+        assert!((0.21..0.22).contains(&linear(0.5)));
+    }
 }

@@ -18,13 +18,24 @@ struct BgOut {
     return BgVert(vec4f(pos[corner], 1.0, 1.0), uv[corner]);
 }
 
+// The light that `dota_filmic` turns into `color`.
+fn before_filmic(color: vec3f) -> vec3f {
+    let a = 15.8 - 1.2 * color;
+    let b = 5.92 * color - 2.12;
+    return (b + sqrt(b * b + 7.6 * a * color)) / (2.0 * a) / 0.6;
+}
+
 @fragment fn bg_fragment(i: BgVert) -> BgOut {
     let uv = clamp(i.uv, vec2f(0.0), vec2f(1.0));
     let sample_uv = vec2f(uv.x * bg.flags.y, uv.y * bg.flags.z);
     let raw = textureSampleLevel(bg_tex, bg_sampler, sample_uv, 0u, 0.0);
     let decoded = decode_color(raw, bg.flags.x > 0.5);
-    let top_tint = mix(bg.tint_tl.rgb, bg.tint_tr.rgb, uv.x);
-    let bot_tint = mix(bg.tint_bl.rgb, bg.tint_br.rgb, uv.x);
-    let tint = mix(top_tint, bot_tint, uv.y);
-    return BgOut(vec4f(max(decoded.rgb * tint, vec3f(0.0)), 1.0), vec4f(0.0));
+    // The game draws two triangles that meet from the bottom left to the top right corner.
+    let beyond = uv.x + uv.y - 1.0;
+    let upper = bg.tint_tl.rgb * -beyond + bg.tint_tr.rgb * uv.x + bg.tint_bl.rgb * uv.y;
+    let lower = bg.tint_br.rgb * beyond + bg.tint_tr.rgb * (1.0 - uv.y) + bg.tint_bl.rgb * (1.0 - uv.x);
+    let tint = select(lower, upper, beyond < 0.0);
+    // The whole panel is tone mapped, yet the game shows its backdrop as authored.
+    let shown = clamp(decoded.rgb * tint, vec3f(0.0), vec3f(1.0));
+    return BgOut(vec4f(before_filmic(shown) / max(bg.flags.w, 1e-4), 1.0), vec4f(0.0));
 }
