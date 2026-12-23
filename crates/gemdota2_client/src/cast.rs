@@ -2468,6 +2468,13 @@ impl<'a> ActorPoses<'a> {
         })
     }
 
+    /// How large `unit` is drawn against its model.
+    #[must_use]
+    pub fn scale(&self, unit: &UnitSample<'_>) -> Option<f32> {
+        let anim = self.cast.anims.get(&unit.observation().id)?;
+        Some(self.cast.rigs.get(&anim.template)?.scale)
+    }
+
     /// The body of `unit` as it is drawn. None when it has no rig or its model no hitboxes.
     #[must_use]
     pub fn body(&self, unit: &UnitSample<'_>, terrain: &TerrainGrid) -> Option<Body> {

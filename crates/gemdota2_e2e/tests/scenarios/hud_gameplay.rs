@@ -1804,7 +1804,8 @@ fn health_rises_green_and_mana_stands_blue_by_the_bar() {
     // How many pixels of a colour there are, and how far right of the middle of the bar on average.
     let inked = |screen: &Screen, colour: [u8; 3]| {
         let head = pixel(screen, own_place(screen), 250).map(|side| side as usize);
-        let around = [head[0] - 100, head[1] - 130, 200, 240];
+        // Not down to the body, which the item lights in much the same colour.
+        let around = [head[0] - 100, head[1] - 130, 200, 165];
         let is_it = |found: &[u8; 3]| (0..3).all(|part| found[part].abs_diff(colour[part]) < 20);
         let found = screen.colours(around);
         let columns = (0..found.len()).filter(|&index| is_it(&found[index]));

@@ -7,7 +7,7 @@ use crate::{audio::Turn, hydrate};
 use dotaoss_proto::{HeroId, MapId};
 use gemdota2_assets::{
     Asset, AssetKey, Assets, BootDescriptor, BucketId, Epoch as AssetEpoch, Link, MissingReason,
-    Pack, Request, Screen, SourcePanorama, TemplateId,
+    Pack, ParticleSet, Request, Screen, SourcePanorama, TemplateId,
 };
 use gemdota2_engine::api::Phase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,6 +171,8 @@ pub(crate) struct PlanInputs<'a> {
     pub active_heroes: &'a BTreeSet<HeroId>,
     pub needed_templates: &'a BTreeSet<String>,
     pub audio_needed_clips: &'a [&'a str],
+    /// The effects of the items in sight.
+    pub item_effects: &'a [Link<ParticleSet>],
     /// Bundles of sounds that may be heard in this match, and when each is fetched.
     pub sounds: &'a BTreeMap<BucketId, Turn>,
     pub menu_dashboard_mounted: bool,
@@ -338,6 +340,9 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
         for &film in inputs.films {
             push_link(pack, epoch, film, &mut awaited);
         }
+        for &link in inputs.item_effects {
+            push_link(pack, epoch, link, &mut awaited);
+        }
         prefetch_map.extend(&awaited);
         // The library names each bundle it wants. Rules alone must not bring all their lines.
         let bundle = |&id: &BucketId| pack.request_for_bucket(id, epoch);
@@ -416,7 +421,7 @@ pub(crate) fn build_shard_plan(inputs: &PlanInputs<'_>) -> CachedShardPlan {
                 | gemdota2_assets::BucketRole::MapDemo
                 | gemdota2_assets::BucketRole::MapDota,
             ) => 3,
-            Some(gemdota2_assets::BucketRole::Hero) => 4,
+            Some(gemdota2_assets::BucketRole::Hero | gemdota2_assets::BucketRole::HeroShared) => 4,
             _ => 6,
         }
     };

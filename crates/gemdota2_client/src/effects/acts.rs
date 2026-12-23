@@ -1,0 +1,967 @@
+//! Effects of abilities, items, modifiers and units: how they start, what they hold on to and when
+//! they stop. One way for all of them, whether the match is live or recorded.
+//!
+//! What happens at an instant comes with the facts of a tick. What lasts is read off the frame
+//! that is shown, so that it is there however the viewer came to that frame, and gone with it.
+
+use super::{
+    ControlPoints, CpIndex, EffectBinding, EffectStage, FxAction, FxEffectId, FxStart, FxVec3,
+    LiveEffect, Quat,
+    ambient::{MapView, RUNS_WITHIN, STARTS_WITHIN},
+    book::{self, Entries, Entry, Subject},
+    facing_quat,
+    missile::Figures,
+    world_pos,
+};
+use crate::{
+    cast::{AttachmentPose, root_of},
+    world_overlay,
+};
+use dotaoss_proto::{
+    AbilityId, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor, Team, Ticks,
+    UnitView, Vec2, WorldView,
+};
+use gemdota2_assets::{
+    Amount, Bearers, CuePoint, Numbers, Place, Source, Spot, Trigger, Until, Who,
+    dota_7029_constants::HIT_ATTACHMENT,
+};
+use gemdota2_engine::api::{GameTime, TerrainGrid, TickContext, UnitSample, WorldPoint};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// How far into an effect one that comes into view starts at most: what is older looks the same.
+const MOST_MISSED_MICROS: i64 = 2_000_000;
+/// How long a missile may take to show after the act that lets it go.
+const LAUNCH_MICROS: i64 = 150_000;
+/// How long something goes on that nothing tells the end of.
+const LONGEST_MICROS: i64 = 20_000_000;
+/// How far the ground an ability covers may lie from where it was aimed.
+const SAME_GROUND: f32 = 96.0;
+/// Most blows of one tick that show.
+const MOST_HITS: usize = 16;
+
+/// What an effect goes on with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Cause {
+    /// A unit has a modifier.
+    Worn {
+        bearer: EntityId,
+        effect: EffectId,
+        caster: Option<EntityId>,
+    },
+    /// A unit is there.
+    Standing(EntityId),
+    /// An ability covers some ground.
+    Ground {
+        ability: AbilityId,
+        team: Team,
+        center: Vec2,
+    },
+    /// A unit is about to cast an ability.
+    Casting {
+        caster: EntityId,
+        ability: AbilityId,
+    },
+    Channelling {
+        caster: EntityId,
+        ability: AbilityId,
+    },
+}
+
+/// Who and what a fact is about.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Parties {
+    pub caster: Option<EntityId>,
+    pub target: Option<EntityId>,
+    pub bearer: Option<EntityId>,
+    /// The bearer is on the other side than the caster.
+    pub foes: bool,
+    /// Where it is aimed at on the ground.
+    pub point: Option<FxVec3>,
+    /// Where the caster was before the fact moved it.
+    pub left: Option<FxVec3>,
+    pub level: Option<u8>,
+    /// How long the modifier lasts, in seconds.
+    pub duration: Option<f32>,
+    /// How far the ground that is covered reaches.
+    pub radius: Option<f32>,
+}
+
+impl Parties {
+    /// Whether the bearer is one of those who have a system.
+    fn suit(&self, bearers: Bearers) -> bool {
+        match bearers {
+            Bearers::All => true,
+            Bearers::Caster => self.bearer == self.caster,
+            Bearers::Others => self.bearer != self.caster,
+            Bearers::Foes => self.foes,
+        }
+    }
+}
+
+/// What ties an effect to the match.
+#[derive(Clone, Debug)]
+pub(super) struct Tie {
+    entry: Arc<Entry>,
+    parties: Parties,
+    cause: Option<Cause>,
+    /// When it is over at the latest.
+    end: Option<i64>,
+    placed: bool,
+    /// Its missile has turned back, by itself or with what it caught.
+    returns: Option<Return>,
+    /// It has done so since the last frame.
+    turns: bool,
+    ended: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Return {
+    Empty,
+    Caught,
+}
+
+/// What lasts on a frame, and since when.
+type Lasting = BTreeMap<Cause, (Parties, i64)>;
+
+const FADE: [FxAction; 2] = [FxAction::EndCap, FxAction::Release];
+/// For what is out of sight all at once.
+const CUT: [FxAction; 2] = [FxAction::Destroy, FxAction::Release];
+
+impl EffectStage {
+    /// Starts what the facts of a tick set off.
+    pub(super) fn observe_facts(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {
+        let (Some(view), Some(at)) = (ctx.view(), ctx.game_time()) else {
+            return;
+        };
+        let mut hits = 0;
+        for fact in ctx.facts() {
+            let Some((on, inflictor, parties)) = act_of(fact.event(), view, terrain) else {
+                continue;
+            };
+            if on == Trigger::Hit {
+                hits += 1;
+                if hits > MOST_HITS {
+                    continue;
+                }
+            } else if let (Some(caster), Some(target)) = (parties.caster, parties.target) {
+                self.aims.insert((caster, inflictor), target);
+            }
+            let Some(subject) = Subject::of(inflictor) else {
+                continue;
+            };
+            let left = parties.caster.and_then(|caster| left_by(ctx, caster));
+            let left = left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
+            let parties = Parties { left, ..parties };
+            self.start_cues(on, subject, parties, None, [at.micros(); 2]);
+        }
+    }
+
+    /// `began` and `now` are when the fact was and when it is seen, in microseconds of the match.
+    fn start_cues(
+        &mut self,
+        on: Trigger,
+        subject: Subject,
+        parties: Parties,
+        cause: Option<Cause>,
+        [began, now]: [i64; 2],
+    ) {
+        for entry in self.book.of(on, subject).to_vec() {
+            self.start_cue_that_suits(entry, parties, cause, [began, now]);
+        }
+    }
+
+    fn start_cue_that_suits(
+        &mut self,
+        entry: Arc<Entry>,
+        parties: Parties,
+        cause: Option<Cause>,
+        times: [i64; 2],
+    ) {
+        if entry.is_at(parties.level) && parties.suit(entry.cue.bearers) {
+            self.start_cue(entry, parties, cause, times);
+        }
+    }
+
+    fn start_cue(
+        &mut self,
+        entry: Arc<Entry>,
+        parties: Parties,
+        cause: Option<Cause>,
+        [began, now]: [i64; 2],
+    ) {
+        let seconds = |amount: &Amount| amount_of(amount, entry.of, &parties);
+        let delay = entry.cue.delay.as_ref().and_then(seconds).unwrap_or(0.0);
+        let start = began + in_micros(delay);
+        let until = &entry.cue.until;
+        let lasts = match until {
+            Until::After(amount) => seconds(amount).or(Some(0.0)),
+            Until::Zone => zone_seconds(entry.of, &parties),
+            Until::Itself | Until::Effect | Until::Flight | Until::Unit => None,
+        };
+        let end = match until {
+            Until::Effect | Until::Flight | Until::Unit => None,
+            _ => Some(start + lasts.map_or(LONGEST_MICROS, in_micros)),
+        };
+        let is_past = end.is_some_and(|end| end < now)
+            || *until == Until::Itself && now - start >= MOST_MISSED_MICROS;
+        if is_past {
+            return;
+        }
+        // Ground outlives the act that aimed at it, and what is over by itself asks for nothing.
+        let cause = cause.filter(|cause| match until {
+            Until::Itself => false,
+            Until::Zone => matches!(cause, Cause::Ground { .. }),
+            _ => true,
+        });
+        self.next_act_id = self.next_act_id.saturating_add(1);
+        let Some(id) = FxEffectId::new((3_u64 << 60) | self.next_act_id) else {
+            return;
+        };
+        let ability = match entry.of {
+            Some(Inflictor::Ability(ability)) => Some(ability),
+            _ => None,
+        };
+        self.push_live_effect(LiveEffect {
+            ability,
+            template: None,
+            start: FxStart {
+                at: GameTime::from_micros(start.max(now - MOST_MISSED_MICROS)),
+                id,
+                variation: variation(entry.number, &parties, began),
+                held: *until != Until::Itself,
+            },
+            tree: entry.tree.clone(),
+            launch: None,
+            points: ControlPoints::default(),
+            binding: EffectBinding::Act(Box::new(Tie {
+                entry,
+                parties,
+                cause,
+                end,
+                placed: false,
+                returns: None,
+                turns: false,
+                ended: false,
+            })),
+            last_sync_micros: None,
+            pending_actions: Vec::new(),
+        });
+    }
+
+    /// Starts what goes on with something the frame shows and has not been going on yet, and lets
+    /// go of what the frame does not show any more.
+    pub(super) fn sync_lasting(&mut self, figures: Figures<'_>, look: MapView<'_>, micros: i64) {
+        if self.book.is_empty() {
+            return;
+        }
+        let arrived = self.book.take_arrived();
+        let present = self.lasting(figures, look, &arrived);
+        let units = figures.around.frame.units();
+        self.known_units = units.map(|unit| unit.observation().id).collect();
+        let known: Causes = present.keys().copied().collect();
+        let before = self.causes.replace(known).unwrap_or_default();
+        for (&cause, &(parties, since)) in &present {
+            let (on, subject) = cause.fact(figures);
+            let Some(subject) = subject else {
+                continue;
+            };
+            let times = [since, micros];
+            let covers = matches!(cause, Cause::Ground { .. });
+            if before.contains(&cause) {
+                let late = arrived.get(&(on, subject)).into_iter().flatten();
+                let late = late.filter(|entry| !covers || entry.cue.until == Until::Zone);
+                for entry in late {
+                    self.start_cue_that_suits(Arc::clone(entry), parties, Some(cause), times);
+                }
+            } else if covers {
+                self.cover_ground(cause, subject, parties, times);
+            } else {
+                self.start_cues(on, subject, parties, Some(cause), times);
+            }
+        }
+        for &cause in before.iter().filter(|cause| !present.contains_key(cause)) {
+            self.end_cause(cause, figures);
+            self.wear_off(cause, figures, micros);
+        }
+    }
+
+    /// Everything on the frame that some system goes on with.
+    fn lasting(&self, figures: Figures<'_>, look: MapView<'_>, arrived: &Entries) -> Lasting {
+        let frame = figures.around.frame;
+        let tick = 1_000_000 / i64::from(frame.rate().per_second());
+        let seen = Seen {
+            figures,
+            aims: &self.aims,
+            tick,
+            // The frame may be well past the snapshot that all of it is read from.
+            now: frame.snapshot_time().micros(),
+            joins: self.causes.is_none(),
+            arrived,
+        };
+        let has = |on, subject| !self.book.of(on, subject).is_empty();
+        let mut lasting = Lasting::new();
+        for unit in frame.units() {
+            let unit = unit.observation();
+            let template = unit.template.map(Subject::Unit);
+            if template.is_some_and(|template| has(Trigger::Unit, template))
+                && self.stands_near(unit, look)
+            {
+                let is_new = !seen.joins && !self.known_units.contains(&unit.id);
+                lasting.extend([seen.standing(unit, is_new)]);
+            }
+            if unit.hp <= 0 {
+                continue;
+            }
+            let worn = unit.effects.iter().filter(|worn| {
+                let subject = Subject::Effect(worn.id);
+                has(Trigger::Effect, subject) || has(Trigger::EffectEnd, subject)
+            });
+            lasting.extend(worn.map(|worn| seen.worn(unit, worn)));
+            lasting.extend(seen.casting(unit));
+            lasting.extend(seen.channelling(unit));
+        }
+        let ground = frame.ground_zones().iter();
+        lasting.extend(ground.map(|zone| seen.ground(zone)));
+        lasting
+    }
+
+    /// There are many buildings on a map, and only what is near the view is worth keeping up.
+    fn stands_near(&self, unit: &UnitView, look: MapView<'_>) -> bool {
+        let runs = self.causes.as_ref();
+        let runs = runs.is_some_and(|causes| causes.contains(&Cause::Standing(unit.id)));
+        let reach = if runs { RUNS_WITHIN } else { STARTS_WITHIN };
+        look.is_near(
+            [unit.pos.x, unit.pos.y].map(|axis| axis.raw as f32 / 65536.0),
+            reach,
+        )
+    }
+
+    /// Ground that an ability covers belongs to the act that was aimed there. Where the viewer saw
+    /// no such act, the ground alone starts it.
+    fn cover_ground(&mut self, cause: Cause, subject: Subject, parties: Parties, times: [i64; 2]) {
+        let center = parties.point.unwrap_or_default();
+        let mut is_taken = false;
+        for tie in self.active.iter_mut().filter_map(LiveEffect::tie) {
+            let is_free = tie.cause.is_none() && !tie.ended && tie.entry.cue.until == Until::Zone;
+            let is_same = tie.entry.of.and_then(Subject::of) == Some(subject)
+                && tie
+                    .parties
+                    .point
+                    .is_some_and(|point| (point - center).truncate().length() <= SAME_GROUND);
+            if is_free && is_same {
+                tie.cause = Some(cause);
+                tie.end = None;
+                tie.parties.radius = parties.radius;
+                is_taken = true;
+            }
+        }
+        if is_taken {
+            return;
+        }
+        for entry in self.book.of(Trigger::Cast, subject).to_vec() {
+            if entry.cue.until == Until::Zone && entry.is_at(parties.level) {
+                self.start_cue(entry, parties, Some(cause), times);
+            }
+        }
+        let started = self.active.iter_mut().filter_map(LiveEffect::tie);
+        for tie in started.filter(|tie| tie.cause == Some(cause)) {
+            tie.end = None;
+        }
+    }
+
+    fn end_cause(&mut self, cause: Cause, figures: Figures<'_>) {
+        let there = |unit| figures.around.frame.unit(unit).is_some();
+        // What a unit always has ends when the unit is gone or out of view.
+        let is_seen = !matches!(cause, Cause::Standing(_)) && cause.unit().is_none_or(there);
+        for effect in &mut self.active {
+            if effect.tie().is_some_and(|tie| tie.cause == Some(cause)) {
+                effect.let_go(if is_seen { FADE } else { CUT });
+            }
+        }
+    }
+
+    /// Starts what a modifier leaves behind on a unit that is still there.
+    fn wear_off(&mut self, cause: Cause, figures: Figures<'_>, micros: i64) {
+        let Cause::Worn {
+            bearer,
+            effect,
+            caster,
+        } = cause
+        else {
+            return;
+        };
+        let Some(unit) = figures.unit(Some(bearer)) else {
+            return;
+        };
+        let parties = Parties {
+            caster,
+            target: caster.filter(|caster| *caster != bearer),
+            bearer: Some(bearer),
+            foes: are_foes(unit, figures.unit(caster)),
+            ..Parties::default()
+        };
+        let subject = Subject::Effect(effect);
+        self.start_cues(Trigger::EffectEnd, subject, parties, None, [micros; 2]);
+    }
+}
+
+/// A frame and what is known of the ones before.
+struct Seen<'a> {
+    figures: Figures<'a>,
+    aims: &'a Aims,
+    /// How long a tick lasts, and when that of the frame was, in microseconds.
+    tick: i64,
+    now: i64,
+    /// There is no frame before.
+    joins: bool,
+    /// What nobody could start before.
+    arrived: &'a Entries,
+}
+
+impl Seen<'_> {
+    fn since(&self, ticks: u32) -> i64 {
+        self.now - i64::from(ticks) * self.tick
+    }
+
+    /// When something began that does not tell.
+    fn some_time_ago(&self, on: Trigger, subject: Subject) -> i64 {
+        if self.joins || self.arrived.contains_key(&(on, subject)) {
+            self.now - MOST_MISSED_MICROS
+        } else {
+            self.now
+        }
+    }
+
+    fn standing(&self, unit: &UnitView, is_new: bool) -> (Cause, (Parties, i64)) {
+        let parties = Parties {
+            caster: Some(unit.id),
+            bearer: Some(unit.id),
+            ..Parties::default()
+        };
+        let gone = if is_new { 0 } else { MOST_MISSED_MICROS };
+        (Cause::Standing(unit.id), (parties, self.now - gone))
+    }
+
+    fn worn(&self, unit: &UnitView, worn: &EffectView) -> (Cause, (Parties, i64)) {
+        let cause = Cause::Worn {
+            bearer: unit.id,
+            effect: worn.id,
+            caster: worn.caster,
+        };
+        let of = worn.inflictor;
+        let partner = || self.aims.get(&(unit.id, of?)).copied();
+        let seconds = |ticks: Ticks| (i64::from(ticks.count()) * self.tick) as f32 / 1_000_000.0;
+        let caster = self.figures.unit(worn.caster);
+        let parties = Parties {
+            caster: worn.caster,
+            target: worn.caster.filter(|id| *id != unit.id).or_else(partner),
+            bearer: Some(unit.id),
+            foes: are_foes(unit, caster),
+            level: level_of(caster, of),
+            duration: worn.ticks_total.map(seconds),
+            ..Parties::default()
+        };
+        let gone = worn.ticks_total.zip(worn.ticks_left);
+        let since = gone.map(|(all, left)| self.since(all.count().saturating_sub(left.count())));
+        let since =
+            since.unwrap_or_else(|| self.some_time_ago(Trigger::Effect, Subject::Effect(worn.id)));
+        (cause, (parties, since))
+    }
+
+    fn casting(&self, unit: &UnitView) -> Option<(Cause, (Parties, i64))> {
+        let cast = unit.cast?;
+        let ability = cast.ability?;
+        let parties = self.acting(unit, ability);
+        let takes = book::value(
+            Inflictor::Ability(ability),
+            "AbilityCastPoint",
+            parties.level,
+        );
+        let left = i64::from(cast.goes_off_in.count()) * self.tick;
+        let gone = takes.map_or(0, |takes| (in_micros(takes) - left).max(0));
+        let caster = unit.id;
+        let cause = Cause::Casting { caster, ability };
+        Some((cause, (parties, self.now - gone)))
+    }
+
+    fn channelling(&self, unit: &UnitView) -> Option<(Cause, (Parties, i64))> {
+        let channel = unit.channel?;
+        let (caster, ability) = (unit.id, channel.ability);
+        let parties = self.acting(unit, ability);
+        let cause = Cause::Channelling { caster, ability };
+        Some((cause, (parties, self.since(channel.elapsed.count()))))
+    }
+
+    fn acting(&self, unit: &UnitView, ability: AbilityId) -> Parties {
+        let of = Inflictor::Ability(ability);
+        Parties {
+            caster: Some(unit.id),
+            target: self.aims.get(&(unit.id, of)).copied(),
+            bearer: Some(unit.id),
+            level: level_of(Some(unit), Some(of)),
+            ..Parties::default()
+        }
+    }
+
+    fn ground(&self, zone: &GroundZoneView) -> (Cause, (Parties, i64)) {
+        let height = self.figures.around.terrain.height_at(zone.center);
+        let cause = Cause::Ground {
+            ability: zone.ability,
+            team: zone.team,
+            center: zone.center,
+        };
+        let parties = Parties {
+            point: Some(world_pos(WorldPoint::at(zone.center, height))),
+            radius: Some(zone.radius as f32),
+            ..Parties::default()
+        };
+        let since = self.some_time_ago(Trigger::Cast, Subject::Ability(zone.ability));
+        (cause, (parties, since))
+    }
+}
+
+impl LiveEffect {
+    fn tie(&mut self) -> Option<&mut Tie> {
+        match &mut self.binding {
+            EffectBinding::Act(tie) => Some(tie),
+            _ => None,
+        }
+    }
+
+    /// Whether it goes on with something that lasts.
+    pub(super) fn is_lasting(&self) -> bool {
+        matches!(&self.binding, EffectBinding::Act(tie) if tie.cause.is_some())
+    }
+
+    /// Whether it goes on with something of the match or the map, which need not tell since when.
+    #[must_use]
+    pub fn lasts(&self) -> bool {
+        self.is_lasting() || self.is_ambient()
+    }
+
+    /// Whether it was over long before a time.
+    pub(super) fn was_over(&self, micros: i64) -> bool {
+        let EffectBinding::Act(tie) = &self.binding else {
+            return false;
+        };
+        tie.end.is_some_and(|end| micros - end >= LONGEST_MICROS)
+    }
+
+    /// Has it stop, once.
+    fn let_go(&mut self, actions: [FxAction; 2]) {
+        let Some(tie) = self.tie() else {
+            return;
+        };
+        if !std::mem::replace(&mut tie.ended, true) {
+            self.pending_actions.extend(actions);
+        }
+    }
+
+    /// Moves an effect of an act on to a frame at which it has started. False for one that has no
+    /// place there.
+    pub(super) fn follow_act(&mut self, figures: Option<Figures<'_>>, micros: i64) -> bool {
+        let is_new = micros - self.start.at.micros() < LAUNCH_MICROS;
+        let Self {
+            binding, points, ..
+        } = self;
+        let EffectBinding::Act(tie) = binding else {
+            return true;
+        };
+        let mut is_over = tie.end.is_some_and(|end| micros >= end);
+        if let Some(figures) = figures {
+            if tie.entry.cue.until == Until::Flight {
+                is_over |= !tie.follow_missile(figures) && !is_new;
+            }
+            if !tie.place(points, figures) {
+                return false;
+            }
+        }
+        if is_over {
+            self.let_go(FADE);
+        }
+        true
+    }
+}
+
+impl Tie {
+    /// Whether the missile its caster let go is still there. One that has caught a unit has it
+    /// for target.
+    fn follow_missile(&mut self, figures: Figures<'_>) -> bool {
+        let (caster, of) = (self.parties.caster, self.entry.of);
+        let mut tethers = figures.around.frame.tethers().iter();
+        let tether = tethers.find(|tether| Some(tether.inflictor) == of && tether.source == caster);
+        let head = tether.and_then(|tether| tether.head);
+        if let Some(head) = head.filter(|head| head.returning && self.returns.is_none()) {
+            self.parties.target = head.caught.or(caster);
+            let has_caught = head.caught.is_some();
+            self.returns = Some(if has_caught {
+                Return::Caught
+            } else {
+                Return::Empty
+            });
+            self.turns = true;
+        }
+        let mut missiles = figures.around.frame.projectiles().iter();
+        let flies = missiles.any(|missile| missile.inflictor == of && missile.source == caster);
+        flies || tether.is_some()
+    }
+
+    /// Puts every point in its place the first time, and those that follow a unit ever after.
+    /// False if there is nowhere to begin.
+    fn place(&mut self, points: &mut ControlPoints, figures: Figures<'_>) -> bool {
+        let is_first = !std::mem::replace(&mut self.placed, true);
+        let is_turning = std::mem::take(&mut self.turns);
+        let cue = &self.entry.cue;
+        let usual = self.default_place();
+        if is_first && !self.put(CpIndex::ORIGIN, &usual, points, figures) {
+            return false;
+        }
+        let returned: &[CuePoint] = if self.returns.is_some() {
+            &cue.caught
+        } else {
+            &[]
+        };
+        let is_replaced = |index| returned.iter().any(|point| point.index == index);
+        let own = cue.points.iter().filter(|point| !is_replaced(point.index));
+        let own = own.map(|point| (point, is_first));
+        let returned = returned.iter().map(|point| (point, is_first || is_turning));
+        for (point, is_new) in own.chain(returned) {
+            let Some(index) = CpIndex::new(point.index.into()) else {
+                continue;
+            };
+            let source = self.source(point);
+            let is_due = is_new || follows(source);
+            if is_due && !self.put(index, source, points, figures) && is_first {
+                // Whom it names is out of sight: together with the rest, not across the map.
+                self.put(index, &usual, points, figures);
+            }
+        }
+        if is_first {
+            // The game sets no more points than these.
+            points.complete();
+        }
+        true
+    }
+
+    /// What a point is given. A missile that comes back with nothing goes to where it was let go.
+    fn source<'a>(&'a self, point: &'a CuePoint) -> &'a Source {
+        let names_target =
+            matches!(&point.source, Source::Place(place) if place.who == Who::Target);
+        let mut own = self.entry.cue.points.iter();
+        let hand = own.find(|own| own.index == 0);
+        match hand {
+            Some(hand) if names_target && self.returns == Some(Return::Empty) => &hand.source,
+            _ => &point.source,
+        }
+    }
+
+    /// Where a system is that the game was not seen to place: with whom the fact is about.
+    fn default_place(&self) -> Source {
+        let who = match self.entry.cue.on {
+            Trigger::Hit => Who::Target,
+            Trigger::Effect | Trigger::EffectEnd | Trigger::Unit => Who::Bearer,
+            _ if self.parties.point.is_some() => Who::Point,
+            _ => Who::Caster,
+        };
+        Source::Place(Place {
+            who,
+            spot: Spot::Origin,
+            follows: true,
+            lift: 0.0,
+        })
+    }
+
+    fn put(
+        &self,
+        index: CpIndex,
+        source: &Source,
+        points: &mut ControlPoints,
+        figures: Figures<'_>,
+    ) -> bool {
+        match source {
+            Source::Place(place) => return self.put_at(index, place, points, figures),
+            Source::Ahead(ahead) => {
+                let Some((from, rotation)) = self.caster_pose(figures) else {
+                    return false;
+                };
+                let distance = self.amount(&ahead.distance).unwrap_or(0.0);
+                let place = from + rotation * FxVec3::X * distance;
+                let height = figures.ground_under(place) + ahead.lift;
+                points.set_transform(index, place.truncate().extend(height), rotation);
+            }
+            Source::Facing => {
+                let Some((_, rotation)) = self.caster_pose(figures) else {
+                    return false;
+                };
+                points.set_transform(index, rotation * FxVec3::X, Quat::IDENTITY);
+            }
+            Source::Numbers(numbers) => {
+                let pos = numbers_of(numbers, self.entry.of, &self.parties);
+                points.set_transform(index, pos, Quat::IDENTITY);
+            }
+        }
+        true
+    }
+
+    /// A unit out of sight leaves its point where it is, which is told by false.
+    fn put_at(
+        &self,
+        index: CpIndex,
+        place: &Place,
+        points: &mut ControlPoints,
+        figures: Figures<'_>,
+    ) -> bool {
+        let lift = FxVec3::Z * place.lift;
+        let id = match place.who {
+            Who::Point => None,
+            Who::Caster => self.parties.caster,
+            Who::Target => self.parties.target,
+            Who::Bearer => self.parties.bearer,
+        };
+        let unit = id.and_then(|id| figures.around.frame.unit(id));
+        let left = self
+            .parties
+            .left
+            .filter(|_| place.who == Who::Caster && !place.follows);
+        if let (Some(left), Some(unit)) = (left, &unit) {
+            let rotation = root_of(unit, figures.around.terrain).rotation;
+            points.set_transform(index, left + lift, rotation);
+        } else if let Some(unit) = &unit {
+            let AttachmentPose { position, rotation } = spot_on(unit, &place.spot, figures);
+            points.set_transform(index, position + lift, rotation);
+            points.set_object_scale(index, figures.around.poses.scale(unit));
+            if self.entry.tree.definition.covers_model(index) {
+                figures.cover(index, unit, points);
+            }
+        } else if let Some(point) = self.parties.point.filter(|_| id.is_none()) {
+            let rotation = self.caster_pose(figures).map(|(_, rotation)| rotation);
+            points.set_transform(index, point + lift, rotation.unwrap_or(Quat::IDENTITY));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn caster_pose(&self, figures: Figures<'_>) -> Option<(FxVec3, Quat)> {
+        let unit = figures.around.frame.unit(self.parties.caster?)?;
+        let observed = unit.observation();
+        let at = WorldPoint::at(observed.pos, unit.ground(figures.around.terrain));
+        Some((world_pos(at), facing_quat(observed.facing)))
+    }
+
+    fn amount(&self, amount: &Amount) -> Option<f32> {
+        amount_of(amount, self.entry.of, &self.parties)
+    }
+}
+
+impl Cause {
+    /// The unit it is on.
+    fn unit(self) -> Option<EntityId> {
+        match self {
+            Self::Worn { bearer: unit, .. }
+            | Self::Standing(unit)
+            | Self::Casting { caster: unit, .. }
+            | Self::Channelling { caster: unit, .. } => Some(unit),
+            Self::Ground { .. } => None,
+        }
+    }
+
+    /// The fact that it is there, and what that is about.
+    fn fact(self, figures: Figures<'_>) -> (Trigger, Option<Subject>) {
+        match self {
+            Self::Worn { effect, .. } => (Trigger::Effect, Some(Subject::Effect(effect))),
+            Self::Standing(unit) => {
+                let template = figures.unit(Some(unit)).and_then(|unit| unit.template);
+                (Trigger::Unit, template.map(Subject::Unit))
+            }
+            Self::Ground { ability, .. } => (Trigger::Cast, Some(Subject::Ability(ability))),
+            Self::Casting { ability, .. } => (Trigger::Windup, Some(Subject::Ability(ability))),
+            Self::Channelling { ability, .. } => {
+                (Trigger::Channel, Some(Subject::Ability(ability)))
+            }
+        }
+    }
+}
+
+/// What an event of the match says of an act that has systems.
+fn act_of(
+    event: &EventKind,
+    view: &WorldView,
+    terrain: &TerrainGrid,
+) -> Option<(Trigger, Inflictor, Parties)> {
+    let ground = |at: Vec2| world_pos(WorldPoint::at(at, terrain.height_at(at)));
+    match event {
+        EventKind::AbilityCast {
+            caster,
+            ability,
+            point,
+            target,
+            level,
+            ..
+        } => {
+            let inflictor = Inflictor::Ability(*ability);
+            let parties = Parties {
+                caster: Some(*caster),
+                target: target.as_deref().copied(),
+                bearer: Some(*caster),
+                point: point.map(ground),
+                level: level.or_else(|| level_of(view.unit(*caster), Some(inflictor))),
+                ..Parties::default()
+            };
+            Some((Trigger::Cast, inflictor, parties))
+        }
+        EventKind::ItemUsed {
+            caster,
+            item,
+            at,
+            target,
+        } => {
+            let parties = Parties {
+                caster: *caster,
+                target: *target,
+                bearer: *caster,
+                point: at.map(ground),
+                ..Parties::default()
+            };
+            Some((Trigger::Cast, Inflictor::Item(*item), parties))
+        }
+        EventKind::Damaged {
+            source,
+            target,
+            inflictor: Some(inflictor),
+            ..
+        } => {
+            let parties = Parties {
+                caster: *source,
+                target: Some(*target),
+                bearer: Some(*target),
+                level: level_of(source.and_then(|unit| view.unit(unit)), Some(*inflictor)),
+                ..Parties::default()
+            };
+            Some((Trigger::Hit, *inflictor, parties))
+        }
+        _ => None,
+    }
+}
+
+/// Where a unit was before this tick put it somewhere else.
+fn left_by(ctx: &TickContext<'_>, unit: EntityId) -> Option<Vec2> {
+    ctx.facts().find_map(|fact| match fact.event() {
+        EventKind::PositionDiscontinuity { entity, from, .. } if *entity == unit => *from,
+        _ => None,
+    })
+}
+
+/// Whether what a unit has comes from the other side. What does not tell whose it is does.
+fn are_foes(bearer: &UnitView, caster: Option<&UnitView>) -> bool {
+    caster.is_none_or(|caster| caster.team != bearer.team)
+}
+
+/// The level of an ability on the bar of its caster.
+pub(super) fn level_of(caster: Option<&UnitView>, inflictor: Option<Inflictor>) -> Option<u8> {
+    let Some(Inflictor::Ability(ability)) = inflictor else {
+        return None;
+    };
+    let mut bar = caster?.abilities.iter();
+    bar.find(|held| held.id == ability)?.level
+}
+
+fn follows(source: &Source) -> bool {
+    matches!(source, Source::Place(place) if place.follows)
+}
+
+fn numbers_of(numbers: &Numbers, of: Option<Inflictor>, parties: &Parties) -> FxVec3 {
+    let Numbers { x, y, z } = numbers;
+    let number = |amount| amount_of(amount, of, parties).unwrap_or(0.0);
+    FxVec3::new(number(x), number(y), number(z))
+}
+
+/// Gives the missile of an ability the numbers its system reads beside its flight.
+pub(super) fn set_numbers(entry: &Entry, level: Option<u8>, points: &mut ControlPoints) {
+    let parties = Parties {
+        level,
+        ..Parties::default()
+    };
+    for point in &entry.cue.points {
+        if let (Some(index), Source::Numbers(numbers)) =
+            (CpIndex::new(point.index.into()), &point.source)
+        {
+            let pos = numbers_of(numbers, entry.of, &parties);
+            points.set_transform(index, pos, Quat::IDENTITY);
+        }
+    }
+}
+
+fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
+    match amount {
+        Amount::Number(number) => Some(*number),
+        Amount::Duration => parties.duration,
+        Amount::Value(name) => {
+            let of = of?;
+            let radius = parties.radius.filter(|_| book::is_area(of, name));
+            radius.or_else(|| book::value(of, name, parties.level))
+        }
+    }
+}
+
+/// How long an ability covers ground when nothing tells of the ground itself.
+fn zone_seconds(of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
+    const NAMES: [&str; 3] = ["duration", "AbilityDuration", "AbilityChannelTime"];
+    let of = of?;
+    let said = NAMES
+        .iter()
+        .find_map(|name| book::value(of, name, parties.level));
+    said.filter(|seconds| *seconds > 0.0)
+}
+
+/// A place on a unit as it is drawn.
+fn spot_on(unit: &UnitSample<'_>, spot: &Spot, figures: Figures<'_>) -> AttachmentPose {
+    let terrain = figures.around.terrain;
+    let root = || root_of(unit, terrain);
+    match spot {
+        Spot::Origin => root(),
+        Spot::Overhead => {
+            let root = root();
+            let height =
+                world_overlay::health_bar_z_offset(unit.observation(), figures.combat_meta);
+            AttachmentPose {
+                position: root.position + FxVec3::Z * height as f32,
+                ..root
+            }
+        }
+        Spot::Attachment(name) if name == HIT_ATTACHMENT => figures.hit(unit),
+        Spot::Attachment(name) => {
+            let posed = figures.around.poses.attachment(unit, terrain, name);
+            // A model without it has its middle there, as the game has it.
+            posed.unwrap_or_else(|| figures.hit(unit))
+        }
+    }
+}
+
+/// The same act has the same random numbers for everybody who watches it, however often.
+fn variation(number: u64, parties: &Parties, micros: i64) -> u64 {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&number.to_le_bytes());
+    hasher.update(&micros.to_le_bytes());
+    for id in [parties.caster, parties.target, parties.bearer] {
+        let id = id.map_or(0, |id| {
+            u64::from(id.generation()) << 32 | u64::from(id.index())
+        });
+        hasher.update(&id.to_le_bytes());
+    }
+    let hash = hasher.finalize();
+    let low = hash.as_bytes()[..8].try_into();
+    u64::from_le_bytes(low.expect("eight bytes"))
+}
+
+fn in_micros(seconds: f32) -> i64 {
+    libm::roundf(seconds * 1_000_000.0) as i64
+}
+
+/// What the last frame showed.
+pub(super) type Causes = BTreeSet<Cause>;
+/// Whom each unit last aimed an ability at.
+pub(super) type Aims = BTreeMap<(EntityId, Inflictor), EntityId>;

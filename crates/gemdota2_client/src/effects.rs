@@ -1,4 +1,4 @@
-//! Bounded `EffectStream` lifecycle + GPU-evaluated live particle effect coordinator.
+//! Bounded lifecycle of every live particle effect, which the GPU evaluates.
 //! Pure CPU: zero `wgpu`, zero direct `heatel` (drives real `dotaoss` spell, buff, and
 //! projectile control points for `gemdota2_particles::gpu::compute::Evaluator`).
 use crate::{
@@ -8,8 +8,8 @@ use crate::{
     world_overlay,
 };
 use dotaoss_proto::{
-    AbilityId, Angle, EntityId, Fixed, Inflictor, ProjectileModel, ProjectileView, SlotId, Team,
-    UnitKind, UnitView, Vec2,
+    AbilityId, Angle, EntityId, Fixed, Inflictor, ItemId, ProjectileModel, ProjectileView, SlotId,
+    Team, UnitKind, UnitView, Vec2,
 };
 use gemdota2_assets::{
     Assets, Link, MatchDescriptor, Pack, Texture, UnitCombatMeta,
@@ -24,15 +24,11 @@ use gemdota2_assets::{
 use gemdota2_draw::{
     MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey, SpriteShape,
 };
-use gemdota2_engine::api::{
-    CastAim, EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint,
-};
+use gemdota2_engine::api::{CastAim, GameTime, TerrainGrid, TickContext, WorldFrame, WorldPoint};
 use gemdota2_particles::{
-    Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpMask, CpuParticleSim,
-    EffectId as FxEffectId, Force as FxForce, Initializer as FxInit, Operator as FxOp, PreEmission,
-    Quat, Start as FxStart, Vec3 as FxVec3,
-    bridge::{SystemDefinition, Update as FxUpdate},
-    emit::Mode as EmitMode,
+    Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpuParticleSim,
+    EffectId as FxEffectId, Quat, Start as FxStart, Vec3 as FxVec3, Visibility,
+    bridge::SystemDefinition,
     geometry::{Terrain as FxTerrain, Trace as FxTrace},
     gpu::{Particle, State as FxGpuState},
     turn_about,
@@ -42,19 +38,28 @@ use std::{
     sync::Arc,
 };
 
+mod acts;
 mod aim;
+mod ambient;
+mod book;
 mod cast_range;
 mod flight;
 mod missile;
 mod windup;
 
+use acts::{Aims, Causes, Tie};
 pub(crate) use aim::face_the_ends;
+pub use ambient::MapView;
+use ambient::{Ambient, MAX_ACTIVE_AMBIENT};
+use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
 use missile::{Figures, Homing};
 use windup::{Surroundings, Windup};
 
-const MAX_ACTIVE_CAST_EFFECTS: usize = 48;
+const MAX_ACTIVE_ACT_EFFECTS: usize = 48;
+/// What ten heroes and their creeps wear in a fight.
+const MAX_ACTIVE_LASTING_EFFECTS: usize = 128;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
 const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
@@ -64,18 +69,21 @@ const MAX_ACTIVE_MARKERS: usize = 64;
 const MARK_SETTLES_MICROS: i64 = 1_600_000;
 const MAX_ACTIVE_BURSTS: usize = 32;
 
+/// How much of a particle a viewer sees. The game counts its pixels that nothing hides, which is all
+/// of them for nearly everything below a camera that looks down on it.
+#[derive(Debug)]
+struct InTheOpen;
+
+impl Visibility for InTheOpen {
+    fn fraction(&self, _: FxVec3, _: f32) -> f32 {
+        1.0
+    }
+}
+
 #[derive(Clone, Debug)]
 enum EffectBinding {
-    Cast {
-        caster: EntityId,
-        target: Option<EntityId>,
-        point: Option<Vec2>,
-        ability: AbilityId,
-        radius: Option<f32>,
-        spatial_cps: CpMask,
-        end_at: Option<i64>,
-        ending_sent: bool,
-    },
+    /// Of an ability, an item, a modifier or a unit.
+    Act(Box<Tie>),
     Projectile {
         projectile_id: EntityId,
         /// How a homing missile gets from hand to target. None for any other.
@@ -95,6 +103,11 @@ enum EffectBinding {
     Aim,
     Marker {
         key: (&'static str, u64),
+        ending_sent: bool,
+    },
+    /// Of the map, by its number there.
+    Ambient {
+        source: u32,
         ending_sent: bool,
     },
     /// Of something that happened to the world itself, over by itself.
@@ -133,6 +146,7 @@ pub struct EffectSyncContext<'a> {
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
     pub markers: Vec<Marker>,
+    pub view: MapView<'a>,
     /// The trees that came down since the last frame.
     pub falls: Vec<Fall>,
 }
@@ -194,14 +208,27 @@ impl LiveEffect {
         matches!(self.binding, EffectBinding::Marker { .. })
     }
 
+    /// What of the map it is of.
+    fn source(&self) -> Option<u32> {
+        match self.binding {
+            EffectBinding::Ambient { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_ambient(&self) -> bool {
+        self.source().is_some()
+    }
+
     #[must_use]
     pub fn is_burst(&self) -> bool {
         matches!(self.binding, EffectBinding::Burst)
     }
 
     #[must_use]
-    pub fn is_cast(&self) -> bool {
-        matches!(self.binding, EffectBinding::Cast { .. })
+    pub fn is_act(&self) -> bool {
+        matches!(self.binding, EffectBinding::Act(_))
     }
 }
 
@@ -315,14 +342,22 @@ impl FxTerrain for TerrainGridTrace {
 /// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
 #[derive(Default)]
 pub struct EffectStage {
-    stream: EffectStream,
-    compiled: BTreeMap<AbilityId, ParticleTree>,
+    book: Book,
+    /// What the frame before showed. None at the beginning and after a cut.
+    causes: Option<Causes>,
+    /// The units of the last frame, by which one that comes into view differs from a new one.
+    known_units: BTreeSet<EntityId>,
+    aims: Aims,
+    /// The timeline all of it belongs to.
+    epoch: Option<u64>,
+    ambient: Ambient,
     unit_projectiles: BTreeMap<String, ParticleTree>,
     windups: BTreeMap<String, WindupEffect>,
     selection_defs: BTreeMap<String, ParticleTree>,
     terrain_handle: Option<Arc<dyn FxTerrain>>,
     pending_selection_flashes: Vec<EntityId>,
     active: VecDeque<LiveEffect>,
+    next_act_id: u64,
     next_projectile_id: u64,
     next_selection_id: u64,
     /// When the frame before was.
@@ -336,6 +371,7 @@ pub struct EffectStage {
 #[derive(Clone, Copy, Default)]
 pub struct EffectHydrationScope<'a> {
     pub abilities: Option<&'a BTreeSet<AbilityId>>,
+    pub items: Option<&'a BTreeSet<ItemId>>,
     pub units: Option<&'a BTreeSet<&'a str>>,
     /// The particle systems windups may start. There are none without a list.
     pub windups: Option<&'a BTreeSet<&'a str>>,
@@ -343,16 +379,26 @@ pub struct EffectHydrationScope<'a> {
     pub trees: Option<&'a Trees>,
 }
 
+impl EffectHydrationScope<'_> {
+    /// Whether it has what is of an ability or an item. What is of neither belongs to every match.
+    fn has(&self, of: Option<Inflictor>) -> bool {
+        match of {
+            Some(Inflictor::Ability(ability)) => {
+                self.abilities.is_none_or(|some| some.contains(&ability))
+            }
+            Some(Inflictor::Item(item)) => self.items.is_none_or(|some| some.contains(&item)),
+            Some(Inflictor::MapRule(_)) | None => true,
+        }
+    }
+}
+
 impl EffectStage {
     pub fn reset_compiled(&mut self) {
-        self.stream.clear();
-        self.compiled.clear();
+        self.clear_active();
+        self.book = Book::default();
         self.unit_projectiles.clear();
         self.windups.clear();
         self.selection_defs.clear();
-        self.pending_selection_flashes.clear();
-        self.active.clear();
-        self.last_sync = None;
         self.draws_dropped = 0;
         self.evicted_effects = 0;
     }
@@ -386,28 +432,42 @@ impl EffectStage {
         }
     }
 
+    /// Forgets everything that was going on, as when the match is left or cut to another time.
     pub fn clear_active(&mut self) {
-        self.stream.clear();
         self.pending_selection_flashes.clear();
         self.active.clear();
+        self.causes = None;
+        self.known_units.clear();
+        self.aims.clear();
         self.last_sync = None;
     }
 
-    pub fn retire_before(&mut self, game_time: GameTime) {
-        let retired = self.stream.retire_before(game_time);
-        if !retired.is_empty() {
-            self.active.retain(|item| !retired.contains(&item.start.id));
+    /// Begins another timeline, unless it is the one that goes on already. The facts of its first
+    /// ticks come before its first frame.
+    pub fn enter_epoch(&mut self, epoch: u64) {
+        if self
+            .epoch
+            .replace(epoch)
+            .is_some_and(|before| before != epoch)
+        {
+            self.clear_active();
         }
+    }
+
+    /// Drops what was over long ago, which the GPU does by itself where there is one.
+    pub fn retire_before(&mut self, game_time: GameTime) {
+        self.active
+            .retain(|item| !item.was_over(game_time.micros()));
     }
 
     #[must_use]
     pub fn active_effect_count(&self) -> usize {
-        self.active.len().max(self.stream.active().len())
+        self.active.len()
     }
 
     #[must_use]
     pub fn def_count(&self) -> usize {
-        self.compiled.len()
+        self.book.abilities()
     }
 
     #[must_use]
@@ -454,7 +514,6 @@ impl EffectStage {
         if finished.is_empty() {
             return;
         }
-        self.stream.retire(finished);
         self.active
             .retain(|item| !finished.contains(&item.start.id));
     }
@@ -467,14 +526,8 @@ impl EffectStage {
         scope: EffectHydrationScope<'_>,
         hydrated: &mut Hydrated,
     ) -> bool {
-        let saw_pending = hydrate::compile_ability_particles_scoped(
-            pack,
-            assets,
-            desc,
-            scope.abilities,
-            &mut self.compiled,
-            hydrated,
-        );
+        let wanted = |of| scope.has(of);
+        let saw_pending = self.book.read(pack, assets, desc, wanted, hydrated);
         let proj_pending = hydrate::compile_unit_projectiles_scoped(
             pack,
             assets,
@@ -496,12 +549,13 @@ impl EffectStage {
         let defs = &mut self.selection_defs;
         let marks = &desc.selection_particles;
         let falls = scope.trees.into_iter().flat_map(Trees::effects);
+        let of_map = falls.chain(self.ambient.effects());
         let named_pending =
             hydrate::compile_named_particles(pack, assets, marks, Class::Hero, defs, hydrated)
                 | hydrate::compile_named_particles(
                     pack,
                     assets,
-                    falls,
+                    of_map,
                     Class::World,
                     defs,
                     hydrated,
@@ -509,7 +563,7 @@ impl EffectStage {
         // An effect stays compiled while what it draws with may be given up and loaded again.
         let trees: Vec<_> = self.trees_in(scope).collect();
         let textures = trees.iter().flat_map(|tree| tree.textures());
-        let textures = textures.filter(|&link| hydrate::is_loaded(pack, assets, link));
+        let textures = textures.filter(|&link| hydrate::is_page(pack, assets, link));
         hydrated.particle_textures.extend(textures);
         let models = trees.iter().flat_map(|tree| tree.models.iter());
         let models = models.map(|&(_, model)| model);
@@ -523,22 +577,16 @@ impl EffectStage {
         &'a self,
         scope: EffectHydrationScope<'a>,
     ) -> impl Iterator<Item = &'a ParticleTree> {
-        let abilities = self.compiled.iter();
-        let abilities =
-            abilities.filter(move |(id, _)| scope.abilities.is_none_or(|some| some.contains(id)));
+        let acts = self.book.trees(move |of| scope.has(of));
         let projectiles = self
             .unit_projectiles
             .iter()
             .filter(move |(name, _)| scope.units.is_none_or(|some| some.contains(name.as_str())));
         let windups = scope.windups.into_iter().flatten();
         let windups = windups.filter_map(|&system| Some(&self.windups.get(system)?.tree));
-        let abilities = abilities.map(|(_, tree)| tree);
         let projectiles = projectiles.map(|(_, tree)| tree);
         let selections = self.selection_defs.values();
-        abilities
-            .chain(projectiles)
-            .chain(windups)
-            .chain(selections)
+        acts.chain(projectiles).chain(windups).chain(selections)
     }
 
     fn runs(&self, id: FxEffectId) -> bool {
@@ -546,6 +594,10 @@ impl EffectStage {
     }
 
     fn push_live_effect(&mut self, mut effect: LiveEffect) {
+        effect.points.set_visibility(Arc::new(InTheOpen));
+        if let Some(launch) = &mut effect.launch {
+            launch.set_visibility(Arc::new(InTheOpen));
+        }
         if let Some(handle) = &self.terrain_handle {
             effect.points.set_terrain(Arc::clone(handle));
             if let Some(launch) = &mut effect.launch {
@@ -553,7 +605,12 @@ impl EffectStage {
             }
         }
         let (cap, same_category): (usize, fn(&LiveEffect) -> bool) = match effect.binding {
-            EffectBinding::Cast { .. } => (MAX_ACTIVE_CAST_EFFECTS, LiveEffect::is_cast),
+            EffectBinding::Act(_) if effect.is_lasting() => {
+                (MAX_ACTIVE_LASTING_EFFECTS, LiveEffect::is_lasting)
+            }
+            EffectBinding::Act(_) => (MAX_ACTIVE_ACT_EFFECTS, |item| {
+                item.is_act() && !item.is_lasting()
+            }),
             EffectBinding::Projectile { .. } => {
                 (MAX_ACTIVE_PROJECTILE_EFFECTS, LiveEffect::is_projectile)
             }
@@ -563,103 +620,28 @@ impl EffectStage {
             | EffectBinding::CastRange(_)
             | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection),
             EffectBinding::Marker { .. } => (MAX_ACTIVE_MARKERS, LiveEffect::is_marker),
+            EffectBinding::Ambient { .. } => (MAX_ACTIVE_AMBIENT, LiveEffect::is_ambient),
             EffectBinding::Burst => (MAX_ACTIVE_BURSTS, LiveEffect::is_burst),
         };
         let count = self.active.iter().filter(|e| same_category(e)).count();
         if count >= cap
             && let Some(idx) = self.active.iter().position(same_category)
-            && let Some(evicted) = self.active.remove(idx)
+            && self.active.remove(idx).is_some()
         {
-            self.stream.retire(&[evicted.start.id]);
             self.evicted_effects = self.evicted_effects.saturating_add(1);
         }
         self.active.push_back(effect);
     }
 
     pub fn observe_tick(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {
+        self.enter_epoch(ctx.epoch());
         if self.terrain_handle.is_none() {
             self.set_terrain(terrain);
         }
         if let Some(game_time) = ctx.game_time() {
             self.retire_before(game_time);
         }
-        if self.compiled.is_empty() {
-            return;
-        }
-        for cast in ctx.casts() {
-            let Some(view) = ctx.view() else {
-                continue;
-            };
-            let Some(caster_unit) = view.unit(cast.caster()) else {
-                continue;
-            };
-            let Some(tree) = self.compiled.get(&cast.ability()).cloned() else {
-                continue;
-            };
-            let continuous = has_continuous_emitter(&tree.definition);
-            let duration_micros = if continuous {
-                ability_fx_duration_secs(cast.ability(), cast.level())
-                    .map(|secs| libm::roundf(secs * 1_000_000.0) as i64)
-                    .filter(|&us| us > 0)
-            } else {
-                None
-            };
-            let held = continuous;
-            let Ok(Some(start)) =
-                self.stream
-                    .begin(cast.fact(), cast.caster(), 1, duration_micros, held)
-            else {
-                continue;
-            };
-
-            let pose = |unit: &UnitView| {
-                let at = WorldPoint::at(unit.pos, ctx.ground(unit, terrain));
-                (world_pos(at), facing_quat(unit.facing))
-            };
-            let (caster_pos, caster_quat) = pose(caster_unit);
-            let target_pose = cast.target().and_then(|tid| view.unit(tid)).map(pose);
-            let point_pos = cast
-                .point()
-                .map(|pt| world_pos(WorldPoint::at(pt, terrain.height_at(pt))));
-            let radius = ability_fx_radius(cast.ability(), cast.level());
-            let spatial_cps = spatial_cp_mask(&tree.definition);
-
-            let mut points = ControlPoints::default();
-            apply_cast_cps(
-                &mut points,
-                CastCpArgs {
-                    caster_pos,
-                    caster_quat,
-                    target_pose,
-                    point_pos,
-                    spatial_cps,
-                    radius,
-                    duration_micros,
-                },
-            );
-
-            let end_at = duration_micros.map(|d| start.at.micros().saturating_add(d));
-            self.push_live_effect(LiveEffect {
-                ability: Some(cast.ability()),
-                template: None,
-                start,
-                tree,
-                launch: None,
-                points,
-                binding: EffectBinding::Cast {
-                    caster: cast.caster(),
-                    target: cast.target(),
-                    point: cast.point(),
-                    ability: cast.ability(),
-                    radius,
-                    spatial_cps,
-                    end_at,
-                    ending_sent: false,
-                },
-                last_sync_micros: None,
-                pending_actions: Vec::new(),
-            });
-        }
+        self.observe_facts(terrain, ctx);
     }
 
     /// Synchronize live spell, buff, projectile, and selection-ring control points against
@@ -675,6 +657,7 @@ impl EffectStage {
             poses,
             cues,
             markers,
+            view,
             falls,
         } = ctx;
         let combat_meta = selection.combat_meta;
@@ -687,7 +670,8 @@ impl EffectStage {
         let head_start = if is_frozen { MARK_SETTLES_MICROS } else { 0 };
         let marked_at = GameTime::from_micros(game_micros - head_start);
 
-        // 1. Windups and missiles, attached to the models their units are drawn with.
+        // 1. Windups, missiles and all that lasts, attached to the models their units are drawn
+        //    with.
         let figures = frame.map(|frame| Figures {
             around: Surroundings {
                 frame,
@@ -700,6 +684,7 @@ impl EffectStage {
         if let Some(figures) = figures {
             self.start_windups(&cues, figures.around);
             live_projectile_ids = self.sync_missiles(figures, game_micros);
+            self.sync_lasting(figures, view, game_micros);
         }
         self.sync_cast_range(
             cast_range,
@@ -899,13 +884,15 @@ impl EffectStage {
 
         let live_markers = self.sync_markers(&markers, marked_at);
         self.start_falls(&falls, terrain);
+        self.sync_ambient(
+            frame.map(|frame| (view, frame.night())),
+            GameTime::from_micros(game_micros),
+        );
 
         // 2. Refresh unit-anchored CPs, preserve future buffered casts until `start.at <= game_micros`,
         //    retire backward/oversized time jumps, and end expired bindings.
-        let mut dropped = Vec::new();
         self.active.retain_mut(|item| {
             if item.last_sync_micros.is_some_and(|prev| game_micros < prev) {
-                dropped.push(item.start.id);
                 return false;
             }
             if game_micros < item.start.at.micros() {
@@ -914,76 +901,15 @@ impl EffectStage {
             let prev = item.last_sync_micros.unwrap_or(item.start.at.micros());
             let max_step = min_step_limit(&item.tree.definition).max(1);
             if game_micros.abs_diff(prev) / max_step > 4000 {
-                dropped.push(item.start.id);
                 return false;
             }
             item.last_sync_micros = Some(game_micros);
+            if item.is_act() {
+                return item.follow_act(figures, game_micros);
+            }
 
             match &mut item.binding {
-                EffectBinding::Cast {
-                    caster,
-                    target,
-                    point,
-                    ability,
-                    radius,
-                    spatial_cps,
-                    end_at,
-                    ending_sent,
-                } => {
-                    if let Some(frame) = frame {
-                        if let Some(c_unit) = frame.unit(*caster) {
-                            let obs = c_unit.observation();
-                            let AttachmentPose { position, rotation } = root_of(&c_unit, terrain);
-                            if point.is_none() {
-                                if target.is_some() {
-                                    let origin = CpIndex::ORIGIN;
-                                    item.points.set_transform(origin, position, rotation);
-                                } else {
-                                    apply_cast_cps(
-                                        &mut item.points,
-                                        CastCpArgs {
-                                            caster_pos: position,
-                                            caster_quat: rotation,
-                                            target_pose: None,
-                                            point_pos: None,
-                                            spatial_cps: *spatial_cps,
-                                            radius: *radius,
-                                            duration_micros: None,
-                                        },
-                                    );
-                                }
-                            }
-                            if !*ending_sent && item.start.held {
-                                let has_buff = obs.effects.iter().any(|e| {
-                                    e.inflictor == Some(Inflictor::Ability(*ability))
-                                        && e.caster.is_none_or(|c| c == *caster)
-                                });
-                                let timed_out = end_at.is_some_and(|end| game_micros >= end);
-                                let dead = obs.hp <= 0;
-                                if dead || (timed_out && !has_buff) {
-                                    item.pending_actions.push(FxAction::EndCap);
-                                    item.pending_actions.push(FxAction::Release);
-                                    *ending_sent = true;
-                                }
-                            }
-                        } else if !*ending_sent && item.start.held {
-                            item.pending_actions.push(FxAction::EndCap);
-                            item.pending_actions.push(FxAction::Release);
-                            *ending_sent = true;
-                        }
-                        if let Some(tid) = *target
-                            && let Some(t_unit) = frame.unit(tid)
-                            && let Some(cp1) = CpIndex::new(1)
-                        {
-                            let AttachmentPose { position, rotation } = root_of(&t_unit, terrain);
-                            item.points.set_transform(cp1, position, rotation);
-                        }
-                    } else if !*ending_sent && end_at.is_some_and(|end| game_micros >= end) {
-                        item.pending_actions.push(FxAction::EndCap);
-                        item.pending_actions.push(FxAction::Release);
-                        *ending_sent = true;
-                    }
-                }
+                EffectBinding::Act(_) => {}
                 EffectBinding::Windup(windup) => {
                     if let Some(figures) = figures {
                         let actions = windup.follow(&mut item.points, figures.around);
@@ -1028,7 +954,7 @@ impl EffectStage {
                         *ending_sent = true;
                     }
                 }
-                EffectBinding::Burst => {}
+                EffectBinding::Ambient { .. } | EffectBinding::Burst => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
                         && let Some(unit) = frame.unit(*unit_id)
@@ -1041,8 +967,6 @@ impl EffectStage {
             }
             true
         });
-        self.stream.retire(&dropped);
-
         let live_effects_digest = hash_live_effects(&self.active, game_micros);
         ParticleFrame {
             rows: Vec::new(),
@@ -1121,7 +1045,10 @@ impl EffectStage {
                 at,
                 id,
                 variation,
-                held: matches!(binding, EffectBinding::Marker { .. }),
+                held: matches!(
+                    binding,
+                    EffectBinding::Marker { .. } | EffectBinding::Ambient { .. }
+                ),
             },
             tree,
             launch: None,
@@ -1230,185 +1157,6 @@ pub(crate) fn facing_quat(angle: Angle) -> Quat {
     )
 }
 
-#[derive(Clone, Copy)]
-struct CastCpArgs {
-    caster_pos: FxVec3,
-    caster_quat: Quat,
-    target_pose: Option<(FxVec3, Quat)>,
-    point_pos: Option<FxVec3>,
-    spatial_cps: CpMask,
-    radius: Option<f32>,
-    duration_micros: Option<i64>,
-}
-
-/// Standard Source 2 Dota spell control-point binding table:
-/// - Unit-targeted: `CP0 = caster`, `CP1 = target`.
-/// - Ground-targeted: `CP0 = point`, `CP1 = caster` (when spatial) or `splat(radius)` (scalar), `CP2 = caster`.
-/// - Self / no-target: `CP0 = caster`, `CP1 = caster` (when spatial) or `splat(radius)`,
-///   `CP2 = caster + forward * radius` (when spatial) or `(duration_secs, 0, 0)` (scalar).
-fn apply_cast_cps(points: &mut ControlPoints, args: CastCpArgs) {
-    let CastCpArgs {
-        caster_pos,
-        caster_quat,
-        target_pose,
-        point_pos,
-        spatial_cps,
-        radius,
-        duration_micros,
-    } = args;
-    if let Some((target_pos, target_quat)) = target_pose {
-        points.set_transform(CpIndex::ORIGIN, caster_pos, caster_quat);
-        if let Some(cp1) = CpIndex::new(1) {
-            points.set_transform(cp1, target_pos, target_quat);
-        }
-        return;
-    }
-    if let Some(point_pos) = point_pos {
-        points.set_transform(CpIndex::ORIGIN, point_pos, caster_quat);
-        if let Some(cp1) = CpIndex::new(1) {
-            if spatial_cps.contains_all(CpMask::of(cp1)) {
-                points.set_transform(cp1, caster_pos, caster_quat);
-            } else {
-                points.set_transform(
-                    cp1,
-                    radius.map_or(caster_pos, FxVec3::splat),
-                    Quat::IDENTITY,
-                );
-            }
-        }
-        if let Some(cp2) = CpIndex::new(2) {
-            points.set_transform(cp2, caster_pos, caster_quat);
-        }
-        return;
-    }
-    points.set_transform(CpIndex::ORIGIN, caster_pos, caster_quat);
-    let cp1 = CpIndex::new(1);
-    let cp1_spatial = cp1.is_some_and(|cp| spatial_cps.contains_all(CpMask::of(cp)));
-    if let Some(cp1) = cp1 {
-        if cp1_spatial {
-            points.set_transform(cp1, caster_pos, caster_quat);
-        } else {
-            points.set_transform(
-                cp1,
-                radius.map_or(caster_pos, FxVec3::splat),
-                Quat::IDENTITY,
-            );
-        }
-    }
-    if let Some(cp2) = CpIndex::new(2) {
-        if spatial_cps.contains_all(CpMask::of(cp2)) {
-            let pos = match (cp1_spatial, radius) {
-                (true, Some(reach)) => caster_pos + (caster_quat * FxVec3::X) * reach,
-                _ => caster_pos,
-            };
-            points.set_transform(cp2, pos, caster_quat);
-        } else if let Some(dur) = duration_micros {
-            points.set_transform(
-                cp2,
-                FxVec3::new(dur as f32 / 1_000_000.0, 0.0, 0.0),
-                Quat::IDENTITY,
-            );
-        }
-    }
-}
-
-/// Inspect a compiled particle tree to identify every control point referenced as a
-/// world-space position/transform (paths, locks, spheres, boxes, rings, attractors)
-/// rather than a scalar parameter vector.
-fn spatial_cp_mask(def: &SystemDefinition) -> CpMask {
-    let mut mask = CpMask::EMPTY;
-    let mark_path = |path: &gemdota2_particles::geometry::Path, mask: &mut CpMask| {
-        *mask = mask.with(path.start).with(path.end);
-        if let Some(mid) = path.mid {
-            *mask = mask.with(mid);
-        }
-    };
-    for stage in &def.initializers {
-        match &stage.function {
-            FxInit::Sphere(s) => {
-                if let Some(cp) = s.point {
-                    mask = mask.with(cp);
-                }
-            }
-            FxInit::CreateWithinBox { cp, .. }
-            | FxInit::RingWave { cp, .. }
-            | FxInit::CreateInEpitrochoid { cp, .. }
-            | FxInit::PositionWarp { cp, .. }
-            | FxInit::DistanceToCp { cp, .. }
-            | FxInit::NormalAlignToCp { cp, .. }
-            | FxInit::NormalOffsetVec { cp, .. }
-            | FxInit::Orient2dRelToCp { cp, .. }
-            | FxInit::VelocityRandom { cp, .. }
-            | FxInit::InheritVelocity { cp, .. }
-            | FxInit::InitialDirection { cp, .. } => {
-                mask = mask.with(*cp);
-            }
-            FxInit::SpiralSphere { origin, .. } => {
-                mask = mask.with(*origin);
-            }
-            FxInit::CreateSequentialPath { path, .. } | FxInit::AlongPath { path, .. } => {
-                mark_path(path, &mut mask);
-            }
-            _ => {}
-        }
-    }
-    for stage in &def.operators {
-        if let FxUpdate::Particle(op) = &stage.function {
-            match op.as_ref() {
-                FxOp::PositionLock { cp, .. }
-                | FxOp::SetToControlPoint { cp, .. }
-                | FxOp::DistanceToCp { cp, .. }
-                | FxOp::RotateAroundAxis { cp, .. }
-                | FxOp::DampenToCp { cp, .. }
-                | FxOp::Direction { cp, .. } => {
-                    mask = mask.with(*cp);
-                }
-                FxOp::Orient2dRelToCp { cp: Some(cp), .. }
-                | FxOp::MaintainOffset { cp: Some(cp), .. } => {
-                    mask = mask.with(*cp);
-                }
-                FxOp::LockPath { path, .. } | FxOp::MaintainPath { path, .. } => {
-                    mark_path(path, &mut mask);
-                }
-                _ => {}
-            }
-        }
-    }
-    for stage in &def.forces {
-        match &stage.function {
-            FxForce::Twist { cp, .. }
-            | FxForce::Attract { cp, .. }
-            | FxForce::DrivenAttract { cp, .. } => {
-                mask = mask.with(*cp);
-            }
-            _ => {}
-        }
-    }
-    for child in &def.children {
-        mask = mask.union(spatial_cp_mask(&child.definition));
-    }
-    mask
-}
-
-fn has_continuous_emitter(def: &SystemDefinition) -> bool {
-    let has_stop = def
-        .pre_emission
-        .iter()
-        .any(|s| matches!(s.function, PreEmission::StopAfter { .. }));
-    let local_continuous = !has_stop
-        && def.emitters.iter().any(|s| {
-            matches!(
-                s.function.mode,
-                EmitMode::Continuous(_) | EmitMode::Maintain { .. } | EmitMode::Noise(_)
-            )
-        });
-    local_continuous
-        || def
-            .children
-            .iter()
-            .any(|c| !c.end_cap && has_continuous_emitter(&c.definition))
-}
-
 fn min_step_limit(def: &SystemDefinition) -> u64 {
     def.children.iter().fold(def.max_step_us, |acc, c| {
         acc.min(min_step_limit(&c.definition))
@@ -1424,11 +1172,12 @@ fn hash_f32(h: &mut blake3::Hasher, v: f32) {
     h.update(&bits.to_le_bytes());
 }
 
-/// History-independent digest over started effects (omits session-counter `EffectId`).
+/// History-independent digest over started effects (omits session-counter `EffectId`). What the
+/// map sets going is left out: when it started depends on where the camera has been.
 fn hash_live_effects(active: &VecDeque<LiveEffect>, game_micros: i64) -> ResidencyKey {
     let mut visible: Vec<&LiveEffect> = active
         .iter()
-        .filter(|item| item.start.at.micros() <= game_micros)
+        .filter(|item| item.start.at.micros() <= game_micros && !item.is_ambient())
         .collect();
     if visible.is_empty() {
         return ResidencyKey::ZERO;
@@ -1598,148 +1347,9 @@ fn to_particle_row(p: Particle) -> ParticleRow {
     }
 }
 
-fn dec_level_positive(levels: &[dotaoss_core::Dec], level: Option<u8>) -> Option<f32> {
-    if levels.is_empty() {
-        return None;
-    }
-    let idx = level
-        .and_then(|l| usize::from(l).checked_sub(1))
-        .unwrap_or(0);
-    let dec = levels.get(idx).or_else(|| levels.last()).copied()?;
-    (dec.0 > 0).then(|| dec.0 as f32 / 1000.0)
-}
-
-fn ability_fx_radius(ability: AbilityId, level: Option<u8>) -> Option<f32> {
-    let key = dotaoss_core::ability_def(ability)?.key;
-    let data = dotaoss_core::ability_data(key)?;
-    let val = data
-        .values
-        .iter()
-        .find(|v| v.name == "radius" && v.aoe && v.levels.iter().any(|d| d.0 > 0))
-        .or_else(|| {
-            data.values
-                .iter()
-                .find(|v| v.aoe && v.levels.iter().any(|d| d.0 > 0))
-        })?;
-    dec_level_positive(val.levels, level)
-}
-
-fn ability_fx_duration_secs(ability: AbilityId, level: Option<u8>) -> Option<f32> {
-    let key = dotaoss_core::ability_def(ability)?.key;
-    let data = dotaoss_core::ability_data(key)?;
-    if let Some(val) = data
-        .values
-        .iter()
-        .find(|v| {
-            v.name.eq_ignore_ascii_case("abilityduration") && v.levels.iter().any(|d| d.0 > 0)
-        })
-        .or_else(|| {
-            data.values.iter().find(|v| {
-                v.name.eq_ignore_ascii_case("abilitychanneltime")
-                    && v.levels.iter().any(|d| d.0 > 0)
-            })
-        })
-    {
-        return dec_level_positive(val.levels, level);
-    }
-    if !data.channel.is_empty() && data.channel.iter().any(|ms| ms.0 > 0) {
-        let idx = level
-            .and_then(|l| usize::from(l).checked_sub(1))
-            .unwrap_or(0);
-        let ms = data
-            .channel
-            .get(idx)
-            .or_else(|| data.channel.last())
-            .copied()?;
-        return (ms.0 > 0).then(|| ms.0 as f32 / 1000.0);
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dec_level_positive_preserves_zero_level_alignment() {
-        use dotaoss_core::Dec;
-        let levels = [Dec::of("0"), Dec::of("250"), Dec::of("325")];
-        assert_eq!(dec_level_positive(&levels, Some(1)), None);
-        assert_eq!(dec_level_positive(&levels, Some(2)), Some(250.0));
-        assert_eq!(dec_level_positive(&levels, Some(3)), Some(325.0));
-        assert_eq!(dec_level_positive(&levels, Some(4)), Some(325.0));
-        // Real dotaoss_core ability lookup: first registered ability with an AoE radius value.
-        let sample = dotaoss_core::ABILITIES
-            .iter()
-            .find(|a| {
-                dotaoss_core::ability_data(a.key).is_some_and(|d| {
-                    d.values
-                        .iter()
-                        .any(|v| v.aoe && v.levels.iter().any(|x| x.0 > 0))
-                })
-            })
-            .expect("at least one AoE ability in dotaoss_core");
-        assert!(ability_fx_radius(sample.id, Some(1)).is_some_and(|r| r > 0.0));
-    }
-
-    #[test]
-    fn apply_cast_cps_covers_unit_ground_and_self_bindings() {
-        let caster = FxVec3::new(10.0, 20.0, 30.0);
-        let target = FxVec3::new(100.0, 200.0, 30.0);
-        let point = FxVec3::new(50.0, 60.0, 30.0);
-        let cp1 = CpIndex::new(1).unwrap();
-        let cp2 = CpIndex::new(2).unwrap();
-
-        let mut unit_pts = ControlPoints::default();
-        apply_cast_cps(
-            &mut unit_pts,
-            CastCpArgs {
-                caster_pos: caster,
-                caster_quat: Quat::IDENTITY,
-                target_pose: Some((target, Quat::IDENTITY)),
-                point_pos: None,
-                spatial_cps: CpMask::EMPTY,
-                radius: Some(300.0),
-                duration_micros: None,
-            },
-        );
-        assert_eq!(unit_pts[CpIndex::ORIGIN].pos, caster);
-        assert_eq!(unit_pts[cp1].pos, target);
-
-        let mut ground_pts = ControlPoints::default();
-        apply_cast_cps(
-            &mut ground_pts,
-            CastCpArgs {
-                caster_pos: caster,
-                caster_quat: Quat::IDENTITY,
-                target_pose: None,
-                point_pos: Some(point),
-                spatial_cps: CpMask::EMPTY,
-                radius: Some(275.0),
-                duration_micros: None,
-            },
-        );
-        assert_eq!(ground_pts[CpIndex::ORIGIN].pos, point);
-        assert_eq!(ground_pts[cp1].pos, FxVec3::splat(275.0));
-        assert_eq!(ground_pts[cp2].pos, caster);
-
-        let mut self_pts = ControlPoints::default();
-        apply_cast_cps(
-            &mut self_pts,
-            CastCpArgs {
-                caster_pos: caster,
-                caster_quat: Quat::IDENTITY,
-                target_pose: None,
-                point_pos: None,
-                spatial_cps: CpMask::of(cp1).union(CpMask::of(cp2)),
-                radius: Some(315.0),
-                duration_micros: Some(2_000_000),
-            },
-        );
-        assert_eq!(self_pts[CpIndex::ORIGIN].pos, caster);
-        assert_eq!(self_pts[cp1].pos, caster);
-        assert_eq!(self_pts[cp2].pos, caster + FxVec3::new(315.0, 0.0, 0.0));
-    }
 
     #[test]
     fn terrain_grid_trace_hits_flat_and_sloped_ground_with_unit_normals() {

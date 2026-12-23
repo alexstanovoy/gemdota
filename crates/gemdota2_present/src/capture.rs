@@ -909,6 +909,8 @@ pub struct EffectSnapshot {
     /// The system its tree grows from.
     pub root: String,
     pub started_micros: i64,
+    /// It goes on with something of the match or the map, which need not tell since when.
+    pub lasts: bool,
     /// Its control points 0 to 3 and 9. Those of a missile are where it was launched, where it is
     /// to land, its speed along X, the missile itself and the hand it left.
     pub points: [[f32; 3]; 5],
@@ -2319,6 +2321,7 @@ fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {
     EffectSnapshot {
         root: name(0),
         started_micros: effect.start.at.micros(),
+        lasts: effect.lasts(),
         points: effect.missile_points(),
         draws: draws.into_iter().map(|(_, draw)| draw).collect(),
     }

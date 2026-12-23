@@ -701,6 +701,14 @@ impl<'a> WorldFrame<'a> {
     pub fn radars(&self) -> &[dotaoss_proto::RadarView] {
         self.radars
     }
+    /// The ground that abilities cover.
+    pub fn ground_zones(&self) -> &'a [dotaoss_proto::GroundZoneView] {
+        &self.earlier.ground_zones
+    }
+    /// What ties one unit to another or to a missile it let go, such as the chain of a hook.
+    pub fn tethers(&self) -> &'a [dotaoss_proto::TetherView] {
+        &self.earlier.tethers
+    }
     pub fn glyph(&self) -> Option<dotaoss_proto::GlyphView> {
         let team = self.scope.viewer?;
         self.glyph_for(team)

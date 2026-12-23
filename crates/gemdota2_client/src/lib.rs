@@ -366,6 +366,7 @@ pub struct Client {
     requested_templates: BTreeSet<String>,
     requested_heroes: BTreeSet<dotaoss_proto::HeroId>,
     requested_abilities: BTreeSet<dotaoss_proto::AbilityId>,
+    requested_items: BTreeSet<dotaoss_proto::ItemId>,
     requested_templates_rev: u64,
     active_match_plan: BTreeSet<String>,
     unplanned_reactive_templates: u64,
@@ -459,6 +460,7 @@ impl Client {
             requested_templates: BTreeSet::new(),
             requested_heroes: BTreeSet::new(),
             requested_abilities: BTreeSet::new(),
+            requested_items: BTreeSet::new(),
             requested_templates_rev: 0,
             active_match_plan: BTreeSet::new(),
             unplanned_reactive_templates: 0,
@@ -1010,6 +1012,8 @@ impl Client {
                                 | gemdota2_assets::BucketRole::UnitsRoshan
                                 | gemdota2_assets::BucketRole::UnitsExtras
                                 | gemdota2_assets::BucketRole::Hero
+                                | gemdota2_assets::BucketRole::HeroShared
+                                | gemdota2_assets::BucketRole::Item
                         );
                     (eligible && assets.is_bucket_blob_released(bid)).then_some(bid)
                 })
@@ -1052,10 +1056,12 @@ impl Client {
         if !self.requested_templates.is_empty()
             || !self.requested_heroes.is_empty()
             || !self.requested_abilities.is_empty()
+            || !self.requested_items.is_empty()
         {
             self.requested_templates.clear();
             self.requested_heroes.clear();
             self.requested_abilities.clear();
+            self.requested_items.clear();
             self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
         }
         self.active_match_plan.clear();
@@ -1237,6 +1243,14 @@ impl Client {
         let mut audio_clips = self.audio.needed_clip_paths();
         audio_clips.sort_unstable();
         audio_clips.dedup();
+        let effects = app.match_descriptor().map(|desc| &desc.ability_particles);
+        let is_held = |name: &str| {
+            let item = dotaoss_core::item_by_key(name);
+            item.is_some_and(|item| self.requested_items.contains(&item))
+        };
+        let item_effects = effects.into_iter().flatten();
+        let item_effects = item_effects.filter(|binding| is_held(&binding.ability));
+        let item_effects: Vec<_> = item_effects.map(|binding| binding.set).collect();
         let built = plan::build_shard_plan(&plan::PlanInputs {
             pack,
             epoch: assets.epoch(),
@@ -1248,6 +1262,7 @@ impl Client {
             active_heroes: &active_heroes,
             needed_templates: &needed_templates,
             audio_needed_clips: &audio_clips,
+            item_effects: &item_effects,
             sounds: self.audio.library.wanted(),
             menu_dashboard_mounted: key.menu_dashboard_mounted,
             settings_open: key.settings_open,
@@ -1574,6 +1589,7 @@ impl Client {
                 && let Some(world) = hydrate::ready_world(pack, assets, desc, hydrate_map)
             {
                 self.trees.join(map, world);
+                self.effects.set_ambient(world);
                 self.alt_overlay.set_camps(&world.camps);
                 // The effects its trees fall with are to be compiled as well.
                 self.hydrated.compiled_fx_rev = 0;
@@ -2236,6 +2252,7 @@ impl Client {
                 match_desc,
                 effects::EffectHydrationScope {
                     abilities: Some(&active_abilities),
+                    items: Some(&self.requested_items),
                     units: Some(&needed_templates),
                     windups: Some(&windups),
                     trees: Some(&self.trees),
@@ -3659,8 +3676,8 @@ impl Client {
         self.audio.seat = snap.authority.seat;
         if let Some(frame) = &snap.frame {
             let epoch = frame.header().epoch;
+            self.effects.enter_epoch(epoch);
             if self.last_epoch.is_some_and(|prev| prev != epoch) {
-                self.effects.clear_active();
                 self.trees.forget_falls();
                 self.fog.invalidate();
             }
@@ -4891,6 +4908,9 @@ impl Client {
                     for ab in &obs.abilities {
                         changed |= self.requested_abilities.insert(ab.id);
                     }
+                    for item in obs.items.iter().flatten() {
+                        changed |= self.requested_items.insert(item.id);
+                    }
                 }
                 if changed {
                     self.requested_templates_rev = self.requested_templates_rev.wrapping_add(1);
@@ -5971,6 +5991,11 @@ impl Client {
             poses: &poses,
             cues,
             markers,
+            view: effects::MapView {
+                focus: looked_at,
+                fog: &self.fog,
+                bounds: fog_bounds_opt,
+            },
             falls: self.trees.take_falls(),
         });
 
@@ -6673,7 +6698,7 @@ fn spawn_ui_particle_sim(
     let start = FxStart {
         at: GameTime::from_micros(start_micros),
         id: fx_id,
-        variation: 0,
+        variation: fx_id.get(),
         held: true,
     };
     UiEmitter {

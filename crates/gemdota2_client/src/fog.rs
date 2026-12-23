@@ -251,6 +251,16 @@ impl FogGrid {
         }
     }
 
+    /// Whether the viewer sees a place of the ground, whose map `bounds` hold.
+    #[must_use]
+    pub fn shows(&self, [min_x, min_y, width, height]: [f32; 4], [x, y]: [f32; 2]) -> bool {
+        let size = self.size as f32;
+        let cell = |at: f32, min: f32, side: f32| ((at - min) / side * size).clamp(0.0, size - 1.0);
+        let [column, row] = [cell(x, min_x, width), cell(y, min_y, height)];
+        let index = row as usize * self.size as usize + column as usize;
+        self.current.get(index).is_none_or(|&seen| seen > 127)
+    }
+
     /// The fog of the world as of the last `update` as the minimap has it, cell by cell, so that
     /// both always agree. For as long as nothing in it changes it is the same one.
     #[must_use]

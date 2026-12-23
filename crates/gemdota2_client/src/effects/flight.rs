@@ -13,6 +13,8 @@ use glam::Vec2;
 // Stock's control points of a homing missile. The first is where it was let go.
 /// The point it homes on.
 pub(super) const LANDING: CpIndex = control_point(1);
+/// How fast one that flies straight on goes, and where to.
+const VELOCITY: CpIndex = control_point(1);
 /// How fast it goes, along X. Stock's missiles read it as the speed limit of a particle that flies
 /// to the point it homes on by itself.
 const SPEED: CpIndex = control_point(2);
@@ -25,13 +27,16 @@ const fn control_point(index: usize) -> CpIndex {
     CpIndex::new(index).expect("a control point")
 }
 
-/// The control points of a missile that homes on nothing: all on the missile itself.
-pub(super) fn place_unguided(body: ControlPoint, points: &mut ControlPoints) {
-    let speed = FxVec3::X * body.entity_velocity.length();
-    points.set_transform(LANDING, body.pos, body.orientation);
-    points.set_transform(SPEED, speed, Quat::IDENTITY);
-    points.set(BODY, body.clone());
-    points.set(CpIndex::ORIGIN, body);
+/// The control points of a missile that flies straight on. Its system moves it by itself: it is told
+/// where it sets out, which way it faces there, and then only how fast it goes, along each axis.
+pub(super) fn place_unguided(from: FxVec3, velocity: Vec2, points: &mut ControlPoints) {
+    let facing = Quat::from_rotation_z(libm::atan2f(velocity.y, velocity.x));
+    points.set_transform(CpIndex::ORIGIN, from, facing);
+    tell_velocity(velocity, points);
+}
+
+pub(super) fn tell_velocity(velocity: Vec2, points: &mut ControlPoints) {
+    points.set_transform(VELOCITY, velocity.extend(0.0), Quat::IDENTITY);
 }
 
 /// A homing missile on one frame.

@@ -265,6 +265,8 @@ pub(crate) struct GpuScene {
     live_particles: LiveParticleEngine,
     drawn_models: Vec<DrawnModel>,
     had_live_particles: bool,
+    /// The last frame had no room for the effects of the match.
+    lacks_room_for_effects: bool,
     /// The instances whose faces are moved by what they say.
     speaking: Vec<InstanceId>,
     last_anim_program_key: Option<ResidencyKey>,
@@ -1835,7 +1837,10 @@ impl Presenter {
                     && shards_ready
                     && overlays_ready
                     && world_ready
-                    && actors_ready,
+                    && actors_ready
+                    // One that is on the screen already goes on while more effects arrive.
+                    && (!self.client.holding_live_match_surface()
+                        || scene.has_pages_of_effects(&self.client)),
             );
         }
         let unplanned = self.client.unplanned_reactive_templates();
@@ -1931,6 +1936,12 @@ impl Presenter {
                 dropped = dispatch_outcome.dropped_spans,
                 most = MAX_PARTICLE_DRAWS,
                 "more particle draws than a frame has room for, the last are left out"
+            );
+        }
+        if dispatch_outcome.spawn_failures > 0 && self.live_particle_spawn_failures == 0 {
+            tracing::warn!(
+                left_out = dispatch_outcome.spawn_failures,
+                "more effects than there is room for, the last are left out"
             );
         }
         self.live_particle_spawn_failures = self
@@ -2546,6 +2557,8 @@ impl Presenter {
                     | BucketRole::UnitsNeutrals
                     | BucketRole::UnitsExtras
                     | BucketRole::Hero
+                    | BucketRole::HeroShared
+                    | BucketRole::Item
             )
         };
 
@@ -2971,6 +2984,7 @@ impl GpuScene {
             failed_particles: BTreeSet::new(),
             live_particles: LiveParticleEngine::default(),
             had_live_particles: false,
+            lacks_room_for_effects: false,
             speaking: Vec::new(),
             last_anim_program_key: None,
             last_failed_anim_key: None,
@@ -3457,9 +3471,21 @@ impl GpuScene {
         }
 
         self.renderer.prepare()?;
-        self.last_synced_revision = revision;
-        self.last_synced_assets = assets_resolved;
+        // What the budget of this frame left out is for the next one.
+        if self.has_pages_of_effects(client) {
+            self.last_synced_revision = revision;
+            self.last_synced_assets = assets_resolved;
+        }
         Ok(outcome)
+    }
+
+    /// Whether every loaded picture the match's effects draw with is on the GPU, as far as there is
+    /// room for it.
+    fn has_pages_of_effects(&self, client: &Client) -> bool {
+        let mut links = client.particle_texture_links().iter();
+        links.all(|link| {
+            self.particle_pages.contains_key(link) || self.failed_particles.contains(link)
+        })
     }
 
     fn sync_overlay_generation(&mut self, client: &Client) {
@@ -3766,9 +3792,15 @@ impl GpuScene {
             &actions,
             eval_headroom,
         ) {
-            Ok(outcome) => outcome,
+            Ok(outcome) => {
+                self.lacks_room_for_effects = false;
+                outcome
+            }
             Err(err) if is_recoverable_residency_error(&err) => {
-                *residency_failures = residency_failures.saturating_add(1);
+                // It may stay so for many frames, and is one failure.
+                if !std::mem::replace(&mut self.lacks_room_for_effects, true) {
+                    *residency_failures = residency_failures.saturating_add(1);
+                }
                 LiveDispatchOutcome::default()
             }
             Err(err) => return Err(err.into()),

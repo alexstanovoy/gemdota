@@ -3021,20 +3021,6 @@ impl Resources for PackParticleResources<'_> {
     }
 }
 
-/// Compile any newly-ready ability `ParticleSet`s from the mounted pack and track
-/// sprite textures needed for rendering. Never seals an ability set while any of
-/// its particle definitions or sprite textures is still `Pending`. Returns `true`
-/// if any binding still awaits pending assets.
-pub fn compile_ability_particles(
-    pack: &Pack,
-    assets: &Assets,
-    desc: &MatchDescriptor,
-    compiled: &mut BTreeMap<AbilityId, ParticleTree>,
-    hydrated: &mut Hydrated,
-) -> bool {
-    compile_ability_particles_scoped(pack, assets, desc, None, compiled, hydrated)
-}
-
 /// Compile a single cooked `ParticleSet` into an immutable `ParticleTree` and register
 /// every ready sprite texture it references. Returns `(tree, saw_pending)`.
 pub fn compile_particle_set(
@@ -3109,50 +3095,6 @@ pub fn compile_particle_set(
     }
     let tree = ParticleTree::new(program.definition, class, pack, assets);
     (Some(tree), false)
-}
-
-/// Compile cooked ability `ParticleSet`s strictly for `allowed_abilities` (or all abilities
-/// when `None`), avoiding compiling all 715 heroes' abilities up front in Demo/Match.
-pub fn compile_ability_particles_scoped(
-    pack: &Pack,
-    assets: &Assets,
-    desc: &MatchDescriptor,
-    allowed_abilities: Option<&BTreeSet<AbilityId>>,
-    compiled: &mut BTreeMap<AbilityId, ParticleTree>,
-    hydrated: &mut Hydrated,
-) -> bool {
-    if allowed_abilities.is_some_and(BTreeSet::is_empty) {
-        return false;
-    }
-    let ability_by_key: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
-        .iter()
-        .filter(|def| {
-            !def.retired
-                && !def.key.is_empty()
-                && allowed_abilities.is_none_or(|allowed| allowed.contains(&def.id))
-        })
-        .map(|def| (def.key, def.id))
-        .collect();
-    let mut any_pending = false;
-    for binding in &desc.ability_particles {
-        let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {
-            continue;
-        };
-        if compiled.contains_key(&ab_id) {
-            continue;
-        }
-        let (tree, pending) = compile_particle_set(
-            pack,
-            assets,
-            &binding.path,
-            Class::Hero,
-            binding.set,
-            hydrated,
-        );
-        any_pending |= pending;
-        compiled.extend(tree.map(|tree| (ab_id, tree)));
-    }
-    any_pending
 }
 
 /// Compile cooked per-template auto-attack `ProjectileModel` `.vpcf` particle sets strictly for

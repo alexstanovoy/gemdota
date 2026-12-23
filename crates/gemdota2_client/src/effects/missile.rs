@@ -1,21 +1,27 @@
 //! Effects of the missiles in flight.
 
 use super::{
-    ControlPoint, ControlPoints, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
-    LiveEffect, ParticleTree, SystemDefinition, facing_quat,
-    flight::{Flight, HAND, LANDING, Sighting, place_unguided},
+    ControlPoint, ControlPoints, CpIndex, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
+    LiveEffect, SystemDefinition,
+    acts::{level_of, set_numbers},
+    book::{Entry, Subject},
+    facing_quat,
+    flight::{Flight, HAND, LANDING, Sighting, place_unguided, tell_velocity},
     projectile_template_key,
     windup::Surroundings,
 };
 use crate::cast::{AttachmentPose, root_of};
-use dotaoss_proto::{AbilityId, Angle, EntityId, Inflictor, ProjectileView, Vec2 as FixedVec2};
+use dotaoss_proto::{Angle, EntityId, Inflictor, ProjectileView, UnitView, Vec2 as FixedVec2};
 use gemdota2_assets::{
-    UnitCombatMeta,
+    Trigger, UnitCombatMeta,
     dota_7029_constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
 };
 use gemdota2_engine::api::{GameTime, UnitSample, WorldFrame};
 use glam::Vec2;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// How many seconds apart the snapshots are that a frame is between.
 pub(super) fn snapshot_interval(frame: &WorldFrame<'_>) -> f32 {
@@ -57,12 +63,21 @@ impl EffectStage {
             Inflictor::Ability(ability) => Some(ability),
             _ => None,
         });
+        let level = level_of(seen.figures.unit(missile.source), missile.inflictor);
         let template = if missile.inflictor.is_none() {
             projectile_template_key(missile, seen.figures.around.frame)
         } else {
             None
         };
-        let Some(tree) = self.missile_tree(ability, template) else {
+        let entry = missile
+            .inflictor
+            .and_then(|by| self.missile_entry(by, missile.homing, level));
+        let attack = || self.unit_projectiles.get(template?).cloned();
+        let Some(tree) = entry
+            .as_ref()
+            .map(|entry| entry.tree.clone())
+            .or_else(attack)
+        else {
             return;
         };
         let (homing, launch, points, at) = if missile.homing {
@@ -72,6 +87,9 @@ impl EffectStage {
             };
             let mut launch = Box::new(homing.flight.launched());
             seen.figures.tie(&homing, &mut launch);
+            if let Some(entry) = &entry {
+                set_numbers(entry, level, &mut launch);
+            }
             if missile.inflictor.is_none() {
                 // Stock gives an attack's missile no other points.
                 launch.complete();
@@ -80,8 +98,12 @@ impl EffectStage {
             homing.flight.place(&mut points);
             (Some(homing), Some(launch), points, homing.flight.started())
         } else {
+            let (Some(entry), Some(velocity)) = (&entry, seen.velocity()) else {
+                return;
+            };
             let mut points = ControlPoints::default();
-            place_unguided(seen.unguided(), &mut points);
+            place_unguided(seen.sets_out(entry.lift()), velocity, &mut points);
+            set_numbers(entry, level, &mut points);
             (None, None, points, seen.micros)
         };
         self.next_projectile_id = self.next_projectile_id.saturating_add(1);
@@ -111,17 +133,16 @@ impl EffectStage {
         });
     }
 
-    /// What draws the missile of an ability, or else that of an attack by a unit of `template`.
-    fn missile_tree(
-        &self,
-        ability: Option<AbilityId>,
-        template: Option<&str>,
-    ) -> Option<ParticleTree> {
-        let tree = match ability {
-            Some(ability) => self.compiled.get(&ability),
-            None => self.unit_projectiles.get(template?),
+    /// What draws a missile of an ability or an item, if there is anything that does.
+    fn missile_entry(&self, by: Inflictor, homing: bool, level: Option<u8>) -> Option<Arc<Entry>> {
+        let subject = Subject::of(by)?;
+        let on = if homing {
+            Trigger::Homing
+        } else {
+            Trigger::Flight
         };
-        tree.cloned()
+        let mut entries = self.book.of(on, subject).iter();
+        entries.find(|entry| entry.is_at(level)).cloned()
     }
 }
 
@@ -143,6 +164,12 @@ pub(super) struct Figures<'a> {
     pub combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
 }
 
+impl<'a> Figures<'a> {
+    pub fn unit(&self, id: Option<EntityId>) -> Option<&'a UnitView> {
+        self.around.frame.unit(id?).map(|unit| unit.observation())
+    }
+}
+
 impl Figures<'_> {
     /// Keep the points a homing missile's effect has on its thrower and its target with them,
     /// also when the missile is gone. A unit out of sight leaves its point where it is.
@@ -159,17 +186,23 @@ impl Figures<'_> {
         };
         let AttachmentPose { position, rotation } = self.hit(&unit);
         points.set_transform(LANDING, position, rotation);
-        if homing.covers_target
-            && let Some(body) = self.around.poses.body(&unit, self.around.terrain)
-        {
-            let covered = ControlPoint {
-                hitboxes: Some(body.hitboxes),
-                ..points[LANDING].clone()
-            };
-            points.set(LANDING, covered);
-            points.set_bone_transforms(LANDING, body.joints);
-            points.set_model_origin(LANDING, body.root.position, body.root.rotation);
+        if homing.covers_target {
+            self.cover(LANDING, &unit, points);
         }
+    }
+
+    /// Lets the particles of a point sit on the body of the unit it is on.
+    pub fn cover(&self, point: CpIndex, unit: &UnitSample<'_>, points: &mut ControlPoints) {
+        let Some(body) = self.around.poses.body(unit, self.around.terrain) else {
+            return;
+        };
+        let covered = ControlPoint {
+            hitboxes: Some(body.hitboxes),
+            ..points[point].clone()
+        };
+        points.set(point, covered);
+        points.set_bone_transforms(point, body.joints);
+        points.set_model_origin(point, body.root.position, body.root.rotation);
     }
 
     /// Where a unit holds what it throws: an attachment, or straight above it when its model
@@ -181,7 +214,7 @@ impl Figures<'_> {
     }
 
     /// Where a unit is hit.
-    fn hit(&self, unit: &UnitSample<'_>) -> AttachmentPose {
+    pub fn hit(&self, unit: &UnitSample<'_>) -> AttachmentPose {
         let posed = self.attachment(unit, HIT_ATTACHMENT);
         posed.unwrap_or_else(|| self.above(unit, |meta| meta.hitloc_z))
     }
@@ -214,6 +247,13 @@ impl Figures<'_> {
     fn ground(&self, pos: FixedVec2) -> f32 {
         self.around.terrain.height_at(pos).raw as f32 / 65536.0
     }
+
+    pub fn ground_under(&self, place: FxVec3) -> f32 {
+        let [x, y] = [place.x, place.y].map(|v| dotaoss_proto::Fixed {
+            raw: libm::roundf(v * 65536.0) as i32,
+        });
+        self.ground(FixedVec2 { x, y })
+    }
 }
 
 /// One missile on one frame.
@@ -245,7 +285,9 @@ impl Missile<'_> {
             return;
         };
         let Some(homing) = homing else {
-            place_unguided(self.unguided(), &mut effect.points);
+            if let Some(velocity) = self.velocity() {
+                tell_velocity(velocity, &mut effect.points);
+            }
             return;
         };
         homing.target = self.missile.target.or(homing.target);
@@ -397,25 +439,18 @@ impl Missile<'_> {
         snapshot_interval(self.figures.around.frame)
     }
 
-    /// A missile that homes on nothing keeps to the ground it flies over.
-    fn unguided(&self) -> ControlPoint {
+    /// Where one that flies straight on is, so far above the ground.
+    fn sets_out(&self, lift: f32) -> FxVec3 {
         let course = self.course();
-        let over_ground = |place: Vec2| {
-            let [x, y] = place.to_array().map(|v| dotaoss_proto::Fixed {
-                raw: libm::roundf(v * 65536.0) as i32,
-            });
-            place.extend(self.figures.ground(FixedVec2 { x, y }))
-        };
-        let velocity = course.next.map_or(FxVec3::ZERO, |(next, seconds)| {
-            (over_ground(next) - over_ground(course.start)) / seconds
-        });
-        let place = course.now().unwrap_or(course.start);
-        ControlPoint {
-            pos: over_ground(place) + FxVec3::Z * self.hand_height(),
-            orientation: facing_quat(self.missile.facing),
-            entity_velocity: velocity,
-            ..ControlPoint::default()
-        }
+        let place = course.now().unwrap_or(course.start).extend(0.0);
+        place.with_z(self.figures.ground_under(place) + lift)
+    }
+
+    /// None until it is known where it goes next.
+    fn velocity(&self) -> Option<Vec2> {
+        let course = self.course();
+        let (next, seconds) = course.next?;
+        Some((next - course.start) / seconds)
     }
 }
 
