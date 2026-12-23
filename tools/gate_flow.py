@@ -99,6 +99,14 @@ class Source:
             git("add", "--all", "--", ".", cwd=self.root, environment=environment)
             return git("write-tree", cwd=self.root, environment=environment)
 
+    def is_worked_on(self) -> bool:
+        """Whether it has what its own origin/main does not, committed or not. Where nothing tells, it counts as if it had."""
+        try:
+            start = git("merge-base", "HEAD", "refs/remotes/origin/main", cwd=self.root)
+            return self.index is None or git("rev-parse", f"{start}^{{tree}}", cwd=self.root) != self.tree()
+        except Refusal:
+            return True
+
     def named_outside(self) -> set[Path]:
         """The directories outside this one that its manifests name by their paths."""
         if not self.root.is_dir():
@@ -572,8 +580,10 @@ def gate(options: argparse.Namespace) -> int:
     tree = key_of(contents)
     beside = Passed(known / "gate-passed-beside", key_of(contents[1:]))
     as_much = gate_steps.TIERS[gate_steps.TIERS.index(options.tier):]
-    new_beside = [] if any(tier in beside for tier in as_much) else [source.name for source in sources()[1:] if source.root.is_dir()]
-    scope = gate_scope.scope(options.tier, options.base, options.all, new_beside)  # after the tree, so that no later change goes unseen
+    unproven = [] if any(tier in beside for tier in as_much) else [source for source in sources()[1:] if source.root.is_dir()]
+    new_beside = [source.name for source in unproven]
+    worked_beside = [source.name for source in unproven if source.is_worked_on()]
+    scope = gate_scope.scope(options.tier, options.base, options.all, worked_beside)  # after the tree, so no later change goes unseen
     steps, of_every_crate = (gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), crates, options.wasm)
                              for crates in (scope, gate_scope.Scope(scope.workspace, scope.workspace, "")))
     names = chosen_names(steps, options.only, of_every_crate)

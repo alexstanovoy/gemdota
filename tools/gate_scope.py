@@ -2,7 +2,8 @@
 `full` or with `--all` every one.
 
 A change is what differs from the merge-base with another branch, committed or not. What a change in a repository beside this one
-touches here is not known. So `extended` takes every crate until all of them have passed with those repositories as they are.
+touches here is not known. So `extended` takes every crate when such a repository differs from its own `origin/main` (or has no
+origin) until all crates have passed with it as it is.
 """
 
 from collections.abc import Iterable
@@ -151,7 +152,7 @@ def with_consumers(names: set[str], crates: tuple[Crate, ...]) -> set[str]:
 
 
 def scope(tier: str, base: str | None, every_crate: bool, new_beside: Iterable[str] = (), root: Path = ROOT) -> Scope:
-    """`new_beside`: the repositories beside this one, if no gate of this tier has passed for every crate with them."""
+    """`new_beside`: the repositories beside this one that differ from their own origin/main (or have none), if no gate of this tier has passed for every crate with them."""
     crates = workspace(root)
     if every_crate or tier == "full":
         return Scope(crates, crates, "every crate")

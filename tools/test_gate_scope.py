@@ -60,7 +60,8 @@ def never_run(root: Path) -> list[str]:
         text = source.read_text()
         within = any("chromium" in part for part in source.relative_to(crates).with_suffix("").parts) or re.search(r"\bmod\s+chromium\s*\{", text)
         hidden = re.search(r"#\[path\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+chromium\s*;", text)
-        if hidden or within and re.search(r"#\[(?:\w+::)*test\b", text):
+        away = within and any("chromium" not in name for name in re.findall(r'\bpath\s*=\s*"([^"]+\.rs)"', text))
+        if hidden or away or within and re.search(r"#\[(?:\w+::)*test\b", text):
             found.append(source.relative_to(crates).as_posix())
     return found
 
@@ -259,6 +260,21 @@ class ChangeOfACrate(flow.GateRepository):
         self.assertIn(self.NOTE, self.told)
         self.assertEqual(self.of_crates("extended"), dict.fromkeys(OF_CRATES, {"every crate"}))
 
+    def test_extended_checks_every_crate_for_a_repository_beside_this_one_only_if_somebody_works_on_it(self):
+        self.beside()
+        for name in ("heatel", "dotaoss"):
+            self.git("-C", str(self.root / name), "update-ref", "refs/remotes/origin/main", "HEAD")
+        every = dict.fromkeys(OF_CRATES, {"every crate"})
+        self.assertEqual(self.of_crates("extended")["clippy"], set(WITH_UI), "a new clone, with nothing changed beside it")
+        self.assertIn(self.NOTE, self.told)
+        self.write("../dotaoss/src/lib.rs", "fn near() { changed() }\n")
+        self.assertEqual(self.of_crates("extended"), every, "edited")
+        self.assertIn("every crate: no gate of them all has passed yet with dotaoss as they are here", self.told)
+        self.git("-C", str(self.root / "dotaoss"), "commit", "-qam", "more")
+        self.assertEqual(self.of_crates("extended"), every, "committed, and not in its origin")
+        self.passes("extended")
+        self.assertEqual(self.of_crates("extended", "--again")["clippy"], set(WITH_UI), "all have passed with it")
+
     # --- what counts as a change
 
     def test_a_file_counts_new_staged_or_committed_deleted_and_at_both_places_when_it_moved(self):
@@ -373,6 +389,7 @@ class ChangeOfACrate(flow.GateRepository):
                            ("crates/sample/src/chromium/page.rs", "#[tokio::test(start_paused = true)]\nasync fn browser() {}\n"),
                            ("crates/sample/src/page.rs", "mod chromium {\n    #[test]\n    fn browser() {}\n}\n"),
                            ("crates/sample/src/other.rs", '#[path = "page_tests.rs"]\n#[cfg(test)]\npub(crate) mod chromium;\n'),
+                           ("crates/sample/src/page/chromium.rs", '#[cfg(test)]\n#[path = "page_tests.rs"]\nmod tests;\n'),
                            ("crates/gemdota2_e2e/tests/more.rs", "mod chromium {\n    #[test]\n    fn page() {}\n}\n"),
                            ("crates/gemdota2_testkit/src/bin/chromium.rs", "#[test]\nfn browser() {}\n")):
             with self.subTest(name=name):
