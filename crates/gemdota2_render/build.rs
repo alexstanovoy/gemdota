@@ -172,6 +172,9 @@ fn records(code: &mut String, module: &Module) {
     }
 }
 
+/// The bindings of which every draw reads its own part, at an offset it picks: shader and variable.
+const PER_DRAW: [(&str, &str); 2] = [("Gauge", "style"), ("Sprite", "style")];
+
 fn resource(space: AddressSpace, ty: &TypeInner) -> (&'static str, String) {
     match ty {
         TypeInner::Image {
@@ -248,15 +251,26 @@ fn bindings(code: &mut String, shader: &str, module: &Module, info: &ModuleInfo)
                 _ => panic!("unsupported stage in {shader}"),
             })
             .collect();
-        let (kind, binding) = resource(var.space, &module.types[var.ty].inner);
+        let (mut kind, mut binding) = resource(var.space, &module.types[var.ty].inner);
+        if PER_DRAW.contains(&(shader, name.as_str())) {
+            kind = "BufferBinding";
+            binding = binding.replace("has_dynamic_offset: false", "has_dynamic_offset: true");
+        }
         let usage = if kind == "Buffer" {
             format!("self.{name}.as_entire_binding()")
+        } else if kind == "BufferBinding" {
+            format!("wgpu::BindingResource::Buffer(self.{name}.clone())")
         } else {
             format!("wgpu::BindingResource::{kind}(self.{name})")
         };
         let (fields, layout, entries): &mut (String, String, String) =
             groups.entry(b.group).or_default();
-        writeln!(fields, "pub {name}: &'a wgpu::{kind},").unwrap();
+        let field = if kind == "BufferBinding" {
+            "wgpu::BufferBinding<'a>".to_owned()
+        } else {
+            format!("&'a wgpu::{kind}")
+        };
+        writeln!(fields, "pub {name}: {field},").unwrap();
         writeln!(layout, "wgpu::BindGroupLayoutEntry {{ binding: {}, visibility: {}, ty: wgpu::BindingType::{binding}, count: None }},", b.binding, stages.into_iter().collect::<Vec<_>>().join(" | ")).unwrap();
         writeln!(
             entries,

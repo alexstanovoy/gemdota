@@ -955,6 +955,7 @@ impl Offscreen {
                 });
                 pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, rw, rh);
+                pipeline::mark_units(&mut pass, 1.0);
                 if has_bg && let Some((_, bg_bind)) = &self.portrait_bg_binds[panel_idx] {
                     let portrait_bg_pipeline = self.render_device.portrait_bg_pipeline();
                     pass.set_pipeline(&portrait_bg_pipeline);
@@ -1079,6 +1080,7 @@ impl Offscreen {
                         frame: &self.particle_frames[scene_idx],
                         fog: ctx.fog_view,
                         depth: None,
+                        scene: None,
                         resident: ctx.resident,
                     },
                     &batch.rows,

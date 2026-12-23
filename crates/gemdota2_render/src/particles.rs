@@ -20,7 +20,7 @@ use gemdota2_particles::{
     EffectId, ModelParts, Playing, Primitive, Sample, Vec3,
     gpu::compute::{Evaluator, Launch},
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use wgpu::BufferUsages as U;
 
 const _: () = {
@@ -43,6 +43,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Particle, rotation) == std::mem::offset_of!(GpuParticle, angles));
     assert!(LAST_TEXTURE_CHANNELS == gemdota2_draw::LAST_TEXTURE_CHANNELS as u32);
     assert!(LAST_LAYER_BLEND == gemdota2_draw::LAST_LAYER_BLEND as u32);
+    assert!(size_of::<GpuSpriteStyle>() <= SpritePool::STYLE_STRIDE);
 };
 
 /// One authorized and gated renderer run. The count must agree with
@@ -366,6 +367,8 @@ impl LiveParticleEngine {
                 draw,
             });
         }
+        // What lies on the ground lies under all that is in the air, whichever began first.
+        self.sprites.sort_by_key(|sprite| !is_decal(&sprite.draw));
         let (models, lights) = (&mut self.models, &mut self.lights);
         eval.render_objects(|effect, system, batch| {
             for sample in batch.samples() {
@@ -482,7 +485,7 @@ pub(crate) const WHOLE: u32 = 65536;
 /// Vertices an instance draws, and the instances a span of `count` rows draws.
 fn sprite_calls(draw: &SpriteDraw) -> (u32, u32) {
     match draw.look.shape {
-        SpriteShape::Card | SpriteShape::Trail(_) => (6, draw.count),
+        SpriteShape::Card | SpriteShape::Decal(_) | SpriteShape::Trail(_) => (6, draw.count),
         SpriteShape::Rope(rope) => (
             6 * u32::from(rope.pieces),
             if rope.closed {
@@ -492,6 +495,10 @@ fn sprite_calls(draw: &SpriteDraw) -> (u32, u32) {
             },
         ),
     }
+}
+
+fn is_decal(draw: &SpriteDraw) -> bool {
+    matches!(draw.look.shape, SpriteShape::Decal(_))
 }
 
 fn feeds_bloom(draw: &SpriteDraw) -> bool {
@@ -529,6 +536,8 @@ fn sprite_style(
     set(look.playback.blend_frames, SPRITE_BLEND_FRAMES);
     set(look.size_limits.is_some(), SPRITE_LIMITS);
     set(look.layer.is_some(), SPRITE_LAYER);
+    set(look.projected, SPRITE_PROJECTED);
+    set(look.lit, SPRITE_LIT);
     let rate = match look.playback.rate {
         SheetRate::Sequences(rate) => rate,
         SheetRate::Frames(rate) => {
@@ -539,6 +548,15 @@ fn sprite_style(
     let (mut line, mut ends, mut tail) = ([0.0; 4], [0.0; 4], [0.0; 4]);
     let shape = match look.shape {
         SpriteShape::Card => 0,
+        // With nothing to be laid on it is as flat as a card.
+        SpriteShape::Decal(_) if !has_depth => 0,
+        SpriteShape::Decal(decal) => {
+            let [below, above] = decal.reach.unwrap_or_default();
+            let [none, whole] = decal.slope.unwrap_or_default();
+            line = [below, above, none, whole];
+            [ends[0], ends[1]] = decal.rim.unwrap_or_default();
+            SHAPE_DECAL << 8
+        }
         SpriteShape::Trail(trail) => {
             set(trail.per_step, SPRITE_PER_STEP);
             line = [trail.least, trail.most, trail.length_scale, trail.fade_in];
@@ -623,12 +641,25 @@ struct ViewBinds {
     depth: Option<wgpu::TextureView>,
 }
 
-struct SpriteSlot {
-    style: wgpu::Buffer,
-    gauge_bind: wgpu::BindGroup,
-    written: Option<GpuSpriteStyle>,
-    /// The two pages, and the sequences of their sheets, the bind group was made for.
-    bound: Option<([PageId; 2], [u32; 2], wgpu::BindGroup)>,
+/// The styles of all draws, one after the other in one buffer.
+struct Styles {
+    /// How many draws it is for.
+    capacity: usize,
+    buffer: wgpu::Buffer,
+    gauge: wgpu::BindGroup,
+    /// What the buffer was last given.
+    written: Vec<u8>,
+}
+
+/// The two pages of a draw, and the sequences of their sheets.
+type Sheets = ([PageId; 2], [u32; 2]);
+
+/// What a draw reads of its pages. Draws of the same pages share it, whatever effect they are of.
+struct SheetBind {
+    pages: [wgpu::TextureView; 2],
+    bind: wgpu::BindGroup,
+    /// The last time the pool was staged with it.
+    used: u64,
 }
 
 /// What a pool's draws read besides its own rows.
@@ -639,37 +670,55 @@ pub(crate) struct SpriteScene<'a> {
     pub fog: &'a wgpu::TextureView,
     /// None for a scene of particles alone.
     pub depth: Option<&'a wgpu::TextureView>,
+    /// What all that stands in front looks like, as deep as `depth`.
+    pub scene: Option<&'a wgpu::TextureView>,
     pub resident: &'a crate::resident::Resident,
 }
 
-/// Particle rows on the GPU with a style a draw. Buffers only grow, so a steady scene writes no
-/// more than what changed and allocates nothing.
+/// Particle rows on the GPU with a style a draw. Buffers only grow while some effect lives, so a scene
+/// whose effects come and go writes twice a frame and allocates nothing.
 #[derive(Default)]
 pub(crate) struct SpritePool {
     buffers: Option<RowBuffers>,
-    slots: Vec<SpriteSlot>,
-    draws: Vec<SpriteDraw>,
+    styles: Option<Styles>,
+    sheets: BTreeMap<Sheets, SheetBind>,
+    draws: Vec<(SpriteDraw, Sheets)>,
     count: u32,
+    stages: u64,
 }
 
 impl SpritePool {
+    /// Offsets of uniforms are multiples of this on every device.
+    const STYLE_STRIDE: usize = 256;
+    /// How long the bind group of pages that are not drawn is kept, in stagings.
+    const SHEETS_KEPT: u64 = 600;
+    const LEAST_ROWS: u32 = 64;
+    const LEAST_STYLES: usize = 64;
     const ROW_BYTES: u64 = (size_of::<Particle>() + size_of::<GpuSprite>()) as u64;
 
-    fn bytes_of(capacity: u32, slots: usize) -> u64 {
+    fn bytes_of(capacity: u32, styles: usize) -> u64 {
         if capacity == 0 {
             return 0;
         }
         u64::from(capacity) * Self::ROW_BYTES
             + size_of::<GpuMotion>() as u64
-            + (slots * size_of::<GpuSpriteStyle>()) as u64
+            + (styles * Self::STYLE_STRIDE) as u64
+    }
+
+    fn style_offset(draw: usize) -> u32 {
+        (draw * Self::STYLE_STRIDE) as u32
     }
 
     fn capacity(&self) -> u32 {
         self.buffers.as_ref().map_or(0, |b| b.capacity)
     }
 
+    fn style_capacity(&self) -> usize {
+        self.styles.as_ref().map_or(0, |styles| styles.capacity)
+    }
+
     pub(crate) fn storage_bytes(&self) -> u64 {
-        Self::bytes_of(self.capacity(), self.slots.len())
+        Self::bytes_of(self.capacity(), self.style_capacity())
     }
 
     pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
@@ -713,30 +762,82 @@ impl SpritePool {
             return Err(Error::Limit("GPU particle storage"));
         }
         let capacity = if count > self.capacity() {
-            count.next_power_of_two().max(64).min(largest)
+            count.next_power_of_two().max(Self::LEAST_ROWS).min(largest)
         } else {
             self.capacity()
         };
+        let styles = if draws.len() > self.style_capacity() {
+            draws.len().next_power_of_two().max(Self::LEAST_STYLES)
+        } else {
+            self.style_capacity()
+        };
         let before = self.storage_bytes();
-        let after = Self::bytes_of(capacity, self.slots.len().max(draws.len()));
+        let after = Self::bytes_of(capacity, styles);
         if after.saturating_sub(before) > max_additional_bytes {
             return Err(Error::Limit("GPU particle storage"));
         }
         if capacity != self.capacity() {
             self.buffers = Some(RowBuffers::new(pipelines, scene, capacity));
         }
-        while self.slots.len() < draws.len() {
-            self.slots.push(SpriteSlot::new(pipelines, scene.device));
+        if styles != self.style_capacity() {
+            self.styles = Some(Styles::new(pipelines, scene.device, styles));
+            // They hold on to the buffer before.
+            self.sheets.clear();
         }
-        let mut uploaded = 0;
+        self.stages += 1;
+        let mut wanted = Vec::with_capacity(draws.len() * Self::STYLE_STRIDE);
         let mut first = 0;
-        for (draw, slot) in draws.iter().zip(&mut self.slots) {
-            uploaded += slot.bind(pipelines, scene, draw, first);
+        for draw in draws {
+            let sheets = self.bind_sheets(pipelines, scene, draw);
+            let style = sprite_style(draw, first, sheets.1, scene.depth.is_some());
+            wanted.extend_from_slice(bytemuck::bytes_of(&style));
+            wanted.resize(wanted.len().next_multiple_of(Self::STYLE_STRIDE), 0);
+            self.draws.push((*draw, sheets));
             first += draw.count;
         }
-        self.draws.extend_from_slice(draws);
+        let oldest = self.stages.saturating_sub(Self::SHEETS_KEPT);
+        self.sheets.retain(|_, sheet| sheet.used >= oldest);
         self.count = count;
+        let styles = self.styles.as_mut();
+        let uploaded = styles.map_or(0, |styles| styles.write(scene.queue, wanted));
         Ok((uploaded, after.saturating_sub(before)))
+    }
+
+    /// Makes the bind group of a draw's pages, unless there is one.
+    fn bind_sheets(
+        &mut self,
+        pipelines: &ParticlePipelines,
+        scene: &SpriteScene<'_>,
+        draw: &SpriteDraw,
+    ) -> Sheets {
+        let pages = [draw.page, draw.look.layer.map_or(draw.page, |l| l.page)];
+        let [(sheet, under), (layer_sheet, over)] =
+            pages.map(|page| scene.resident.page_sheet(page));
+        let sheets = (pages, [under, over]);
+        let views = pages.map(|page| &scene.resident.page_views[page.get() as usize]);
+        let made = self.sheets.get_mut(&sheets);
+        if let Some(made) = made.filter(|made| made.pages.each_ref() == views) {
+            made.used = self.stages;
+            return sheets;
+        }
+        if let Some(styles) = &self.styles {
+            let [image, layer_image] = views;
+            let bind = Sprite1 {
+                image,
+                style: styles.binding(),
+                sheet,
+                layer_image,
+                layer_sheet,
+            }
+            .bind(scene.device, &pipelines.sheet_layout);
+            let made = SheetBind {
+                pages: views.map(Clone::clone),
+                bind,
+                used: self.stages,
+            };
+            self.sheets.insert(sheets, made);
+        }
+        sheets
     }
 
     fn sees(&self, depth: &wgpu::TextureView) -> bool {
@@ -798,10 +899,10 @@ impl SpritePool {
         let shares = |draw: &SpriteDraw| {
             draw.look.visibility.is_some() || matches!(draw.look.shape, SpriteShape::Rope(_))
         };
-        let Some(buffers) = &self.buffers else {
+        let (Some(buffers), Some(styles)) = (&self.buffers, &self.styles) else {
             return false;
         };
-        if !self.draws.iter().any(shares) {
+        if !self.draws.iter().any(|(draw, _)| shares(draw)) {
             return false;
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -810,14 +911,11 @@ impl SpritePool {
         });
         pass.set_pipeline(&pipelines.gauge);
         pass.set_bind_group(0, &buffers.views.gauge, &[]);
-        for (_, slot) in self
-            .draws
-            .iter()
-            .zip(&self.slots)
-            .filter(|(d, _)| shares(d))
-        {
-            pass.set_bind_group(1, &slot.gauge_bind, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
+        for (index, (draw, _)) in self.draws.iter().enumerate() {
+            if shares(draw) {
+                pass.set_bind_group(1, &styles.gauge, &[Self::style_offset(index)]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
         }
         true
     }
@@ -851,14 +949,14 @@ impl SpritePool {
         pass.set_bind_group(0, &buffers.views.draw, &[]);
         let mut first = 0;
         let mut calls = 0;
-        for (draw, slot) in self.draws.iter().zip(&self.slots) {
+        for (index, (draw, sheets)) in self.draws.iter().enumerate() {
             let (vertices, instances) = sprite_calls(draw);
-            if let Some((_, _, bind)) = &slot.bound
+            if let Some(sheet) = self.sheets.get(sheets)
                 && instances > 0
                 && let Some(pipeline) = pipeline(draw)
             {
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, bind, &[]);
+                pass.set_bind_group(1, &sheet.bind, &[Self::style_offset(index)]);
                 pass.draw(0..vertices, first..first + instances);
                 calls += 1;
             }
@@ -933,6 +1031,7 @@ impl ViewBinds {
             sight: scene.fog,
             repeat_sampler: &pipelines.repeat_sampler,
             scene_depth,
+            scene: scene.scene.unwrap_or(&pipelines.no_scene),
         };
         Self {
             gauge: gauge.bind(scene.device, &pipelines.gauge_layouts[0]),
@@ -942,61 +1041,44 @@ impl ViewBinds {
     }
 }
 
-impl SpriteSlot {
-    fn new(pipelines: &ParticlePipelines, device: &wgpu::Device) -> Self {
-        let style = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sprite style"),
-            size: size_of::<GpuSpriteStyle>() as u64,
+impl Styles {
+    fn new(pipelines: &ParticlePipelines, device: &wgpu::Device, capacity: usize) -> Self {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprite styles"),
+            size: (capacity * SpritePool::STYLE_STRIDE) as u64,
             usage: U::UNIFORM | U::STORAGE | U::COPY_DST,
             mapped_at_creation: false,
         });
+        let style = style_binding(&buffer);
         Self {
-            gauge_bind: Gauge1 { style: &style }.bind(device, &pipelines.gauge_layouts[1]),
-            style,
-            written: None,
-            bound: None,
+            capacity,
+            gauge: Gauge1 { style }.bind(device, &pipelines.gauge_layouts[1]),
+            buffer,
+            written: Vec::new(),
         }
     }
 
-    /// Points the slot at `draw`. Returns the bytes uploaded.
-    fn bind(
-        &mut self,
-        pipelines: &ParticlePipelines,
-        scene: &SpriteScene<'_>,
-        draw: &SpriteDraw,
-        first: u32,
-    ) -> u64 {
-        let pages = [draw.page, draw.look.layer.map_or(draw.page, |l| l.page)];
-        let [(sheet, under), (layer_sheet, over)] =
-            pages.map(|page| scene.resident.page_sheet(page));
-        let sequences = [under, over];
-        let style = sprite_style(draw, first, sequences, scene.depth.is_some());
-        let mut uploaded = 0;
-        if self.written != Some(style) {
-            scene
-                .queue
-                .write_buffer(&self.style, 0, bytemuck::bytes_of(&style));
-            self.written = Some(style);
-            uploaded = size_of::<GpuSpriteStyle>() as u64;
+    fn binding(&self) -> wgpu::BufferBinding<'_> {
+        style_binding(&self.buffer)
+    }
+
+    /// Returns the bytes uploaded.
+    fn write(&mut self, queue: &wgpu::Queue, wanted: Vec<u8>) -> u64 {
+        if self.written == wanted {
+            return 0;
         }
-        let current = self
-            .bound
-            .as_ref()
-            .is_some_and(|(p, n, _)| *p == pages && *n == sequences);
-        if !current {
-            let [image, layer_image] =
-                pages.map(|page| &scene.resident.page_views[page.get() as usize]);
-            let bind = Sprite1 {
-                image,
-                style: &self.style,
-                sheet,
-                layer_image,
-                layer_sheet,
-            }
-            .bind(scene.device, &pipelines.sheet_layout);
-            self.bound = Some((pages, sequences, bind));
-        }
-        uploaded
+        queue.write_buffer(&self.buffer, 0, &wanted);
+        self.written = wanted;
+        self.written.len() as u64
+    }
+}
+
+/// The part of the styles that one draw reads.
+fn style_binding(buffer: &wgpu::Buffer) -> wgpu::BufferBinding<'_> {
+    wgpu::BufferBinding {
+        buffer,
+        offset: 0,
+        size: wgpu::BufferSize::new(size_of::<GpuSpriteStyle>() as u64),
     }
 }
 
@@ -1012,6 +1094,7 @@ pub(crate) struct ParticlePipelines {
     repeat_sampler: wgpu::Sampler,
     /// Bound, and never read, where a scene has no depth to give.
     no_depth: wgpu::TextureView,
+    no_scene: wgpu::TextureView,
     /// Every blend whose shader output already carries its alpha.
     premultiplied: wgpu::RenderPipeline,
     mod2x: wgpu::RenderPipeline,
@@ -1109,6 +1192,11 @@ impl ParticlePipelines {
                 operation: wgpu::BlendOperation::Add,
             },
         });
+        let nothing = |label, format| {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING;
+            let texture = texture::texture(device, label, [1, 1], format, usage);
+            texture.create_view(&Default::default())
+        };
         Self {
             motion_layout,
             motion,
@@ -1116,14 +1204,8 @@ impl ParticlePipelines {
             gauge,
             clamp_sampler: pipeline::sampler(device, false, false),
             repeat_sampler: pipeline::sampler(device, true, false),
-            no_depth: texture::texture(
-                device,
-                "no depth",
-                [1, 1],
-                texture::DEPTH,
-                wgpu::TextureUsages::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default()),
+            no_depth: nothing("no depth", texture::DEPTH),
+            no_scene: nothing("no scene", texture::HDR),
             scene_layout,
             sheet_layout,
             premultiplied,
@@ -1275,6 +1357,10 @@ fn valid_look(look: &SpriteLook, page_count: usize) -> bool {
     };
     let shape = match look.shape {
         SpriteShape::Card => true,
+        SpriteShape::Decal(decal) => {
+            let ends = [decal.reach, decal.slope, decal.rim];
+            ends.iter().flatten().all(|ends| finite(ends))
+        }
         SpriteShape::Trail(t) => {
             finite(&[
                 t.least,
@@ -1386,6 +1472,7 @@ impl Renderer {
             frame: &self.buffers.frame,
             fog: &fog,
             depth: Some(depth),
+            scene: Some(&self.view_state.targets.hdr),
             resident: &self.resident,
         };
         let pipelines = self.render_device.particle_pipelines();
@@ -1403,6 +1490,7 @@ impl Renderer {
             frame: &self.buffers.frame,
             fog: &fog,
             depth: Some(&self.view_state.targets.depth),
+            scene: Some(&self.view_state.targets.hdr),
             resident: &self.resident,
         };
         let spare = self.config.max_bytes.saturating_sub(self.resident_bytes);
@@ -1497,7 +1585,7 @@ impl Particles {
     }
 
     pub fn feeds_bloom(&self) -> bool {
-        self.pool.draws.iter().any(feeds_bloom)
+        self.pool.draws.iter().any(|(draw, _)| feeds_bloom(draw))
     }
 
     pub fn feed_bloom(

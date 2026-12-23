@@ -95,6 +95,7 @@ struct GpuMaterial {
     lookups: vec4u,
     layers: vec4u,
     flags: vec4u,
+    // Switches, the layer of the detail texture, the bits of the scale mips are chosen by.
     extra_flags: vec4u,
 }
 
@@ -265,9 +266,11 @@ struct GpuSpriteStyle {
     // Inverse scale and centred offset of the base texture, then of the layer.
     base_uv: vec4f,
     layer_uv: vec4f,
-    // Trail: least length, most, scale, fade-in. Rope: 1 / texture length, texture offset.
+    // Trail: least length, most, scale, fade-in. Rope: 1 / texture length, texture offset. Decal:
+    // how far down and up it reaches, 0 for as far as it is wide.
     line: vec4f,
-    // Trail: radius to length, forward shift, head radius, tail radius.
+    // Trail: radius to length, forward shift, head radius, tail radius. Decal: the opacity up to
+    // which its texture shows, 0 for any, and the share that is left there.
     ends: vec4f,
     // Trail: colour scale and alpha at the tail.
     tail: vec4f,
@@ -283,6 +286,7 @@ struct GpuSpriteStyle {
 // `GpuSpriteStyle::flags`: the shapes, a card being 0, then the switches.
 const SHAPE_TRAIL = 1u;
 const SHAPE_ROPE = 2u;
+const SHAPE_DECAL = 3u;
 const SPRITE_IGNORE_FOW = 1u;
 const SPRITE_MOD2X = 2u;
 const SPRITE_SATURATE = 4u;
@@ -294,10 +298,16 @@ const SPRITE_FRAMES_A_SECOND = 128u;
 const SPRITE_BLEND_FRAMES = 256u;
 const SPRITE_LIMITS = 512u;
 const SPRITE_LAYER = 1024u;
+const SPRITE_PROJECTED = 2048u;
+const SPRITE_LIT = 4096u;
 
 // `GpuSpriteStyle::sheet`: the last of stock's numbers for channel mixes, and for layer blends.
 const LAST_TEXTURE_CHANNELS = 14u;
 const LAST_LAYER_BLEND = 6u;
+
+// Units leave more than this alpha behind and the ground no more, by which decals lie on one and
+// not on the other.
+const GROUND_ALPHA = 1.0;
 
 // The Q0.16 share of the last step at which particle rows are drawn.
 struct GpuMotion {

@@ -1240,24 +1240,30 @@ fn world_chunk_residency_key(
     ResidencyKey::from_tagged(tag, &payload)
 }
 
+/// How often a texture that is laid by place repeats in a unit.
+const TEXTURES_A_UNIT: f32 = 0.01;
+
 fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
-    let uv = &data
-        .attributes
-        .iter()
-        .find(|a| a.semantic == "TEXCOORD" && a.index == 0)
-        .ok_or(Error::Invalid("missing texture coordinates"))?
-        .values;
     let n = data.positions.len();
-    if [uv.len(), data.normals.len(), data.tangents.len()]
-        .into_iter()
-        .any(|m| m != n)
-    {
-        return Err(Error::Invalid("incomplete surface vertex"));
-    }
     let channel = |semantic: &str, index| {
         data.attributes
             .iter()
             .find(|a| a.semantic == semantic && a.index == index)
+    };
+    let uv = channel("TEXCOORD", 0);
+    if [data.normals.len(), data.tangents.len()]
+        .into_iter()
+        .chain(uv.map(|uv| uv.values.len()))
+        .any(|m| m != n)
+    {
+        return Err(Error::Invalid("incomplete surface vertex"));
+    }
+    // A mesh has none if its material lays the texture by place.
+    let uv = |i: usize, [x, y, _]: [i32; 3]| {
+        uv.map_or_else(
+            || [x, y].map(|at| at as f32 / 65536.0 * TEXTURES_A_UNIT),
+            |uv| [uv.values[i][0], uv.values[i][1]],
+        )
     };
     let blend = channel("TEXCOORD", 1);
     let softness = channel("TEXCOORD", 2);
@@ -1287,13 +1293,14 @@ fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
             }
             color[3] = p.values[i][3];
         }
+        let position = data
+            .position_q16(i)
+            .ok_or(Error::Limit("model vertex requires world scaling"))?;
         output.push(Vertex {
-            position: data
-                .position_q16(i)
-                .ok_or(Error::Limit("model vertex requires world scaling"))?,
+            position,
             normal: data.normals[i],
             tangent: data.tangents[i],
-            uv: [uv[i][0], uv[i][1]],
+            uv: uv(i, position),
             joints,
             weights,
             blend: blend.map_or([0.; 4], |a| a.values[i]),

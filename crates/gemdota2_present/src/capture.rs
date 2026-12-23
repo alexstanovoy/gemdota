@@ -2287,7 +2287,7 @@ fn snapshot_effect(effect: &LiveEffect, scene: &GpuScene) -> EffectSnapshot {
             let draw = EffectDraw {
                 system: name(sprite.system),
                 primitive: match sprite.draw.look.shape {
-                    SpriteShape::Card => EffectPrimitive::Sprites,
+                    SpriteShape::Card | SpriteShape::Decal(_) => EffectPrimitive::Sprites,
                     SpriteShape::Trail(_) => EffectPrimitive::Trails,
                     SpriteShape::Rope(_) => EffectPrimitive::Ropes,
                 },

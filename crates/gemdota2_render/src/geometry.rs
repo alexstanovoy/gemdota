@@ -394,9 +394,10 @@ pub(crate) fn pack_material_meta(
         .chain(&material.detail_offset_rot_mode)
         .chain(&material.detail_tint)
         .chain(&material.env_params)
-        .chain([&material.bump_strength])
+        .chain([&material.bump_strength, &material.mip_scale])
         .any(|n| !n.is_finite())
         || material.bump_strength < 0.0
+        || material.mip_scale <= 0.0
     {
         return Err(Error::Invalid("material response"));
     }
@@ -404,7 +405,8 @@ pub(crate) fn pack_material_meta(
         | (u32::from(material.modulate_specular_by_alpha) << 1)
         | (u32::from(material.detail.is_some()) << 2)
         | (u32::from(material.cube_map_exterior.is_some()) << 3)
-        | (u32::from(material.cube_map_interior.is_some()) << 4);
+        | (u32::from(material.cube_map_interior.is_some()) << 4)
+        | (u32::from(material.shines_by_green) << 5);
     Ok(GpuMaterial {
         hero,
         detail_params: material.detail_params,
@@ -456,6 +458,6 @@ pub(crate) fn pack_material_meta(
             u32::from(material.masks[0].is_some()),
             u32::from(material.masks[1].is_some()),
         ],
-        extra_flags: [extra_bits, detail_layer, 0, 0],
+        extra_flags: [extra_bits, detail_layer, material.mip_scale.to_bits(), 0],
     })
 }

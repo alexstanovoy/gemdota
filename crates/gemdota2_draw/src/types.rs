@@ -630,6 +630,11 @@ pub struct Material {
     pub worldspace_uvs: bool,
     /// `global_lit_simple` `F_MODULATE_SPECULAR_BY_ALPHA`: scale specular by base texture alpha.
     pub modulate_specular_by_alpha: bool,
+    /// `grasstile_preview`: the map of what shines has it in green, where others have what glows.
+    pub shines_by_green: bool,
+    /// How much smaller its textures are taken to be drawn than they are, to show a sharper level of
+    /// them. 1 for the level that fits.
+    pub mip_scale: f32,
     /// `global_lit_simple` `F_OVERLAY`: apply negative depth bias to prevent terrain z-fighting.
     pub overlay_bias: bool,
     /// `hero` `F_DETAIL` detail texture (`g_tDetail`).
@@ -675,6 +680,8 @@ impl Material {
             bump_strength: 1.0,
             worldspace_uvs: false,
             modulate_specular_by_alpha: false,
+            shines_by_green: false,
+            mip_scale: 1.0,
             overlay_bias: false,
             detail: None,
             detail_params: [0.0, 0.0, 1.0, 1.0],
@@ -1028,6 +1035,11 @@ pub struct SpriteLook {
     pub saturate: bool,
     /// The particles' colours are authored in gamma space.
     pub gamma_colors: bool,
+    /// A projected material shades it. That scales what is behind by light itself, where the card
+    /// of a sprite does by the numbers of its texture.
+    pub projected: bool,
+    /// The light of the map falls on it as on something that faces the camera.
+    pub lit: bool,
     /// Drawn over whatever is in front.
     pub ignore_depth: bool,
     /// It feeds the bloom and is not drawn itself.
@@ -1054,6 +1066,8 @@ impl Default for SpriteLook {
             add_self: 0.0,
             saturate: false,
             gamma_colors: false,
+            projected: false,
+            lit: false,
             ignore_depth: false,
             bloom_only: false,
             depth_bias: 0.0,
@@ -1099,10 +1113,26 @@ pub enum SpriteShape {
     /// A card on each particle.
     #[default]
     Card,
+    /// A card laid down over all that stands below and above each particle, units aside.
+    Decal(DecalShape),
     /// A card stretched back along each particle's motion.
     Trail(TrailShape),
     /// A ribbon through the particles in birth order.
     Rope(RopeShape),
+}
+
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DecalShape {
+    /// How far below and above its particle it reaches, in world units. None for as far as it is
+    /// wide.
+    pub reach: Option<[f32; 2]>,
+    /// How upright the ground stands where nothing of it is left and where it is whole, by the
+    /// height of a normal one long. None for one that lies on any.
+    pub slope: Option<[f32; 2]>,
+    /// Only the rim of its texture shows: up to this opacity, by which the share of it that is
+    /// left has gone from all to the second. None for all of the texture.
+    pub rim: Option<[f32; 2]>,
 }
 
 /// Trail geometry, in world units and seconds.

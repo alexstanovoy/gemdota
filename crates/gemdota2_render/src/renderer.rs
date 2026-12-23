@@ -8,7 +8,7 @@ use crate::{
     gpu::*,
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
-    pipeline::{Bindings, SurfacePass},
+    pipeline::{self, Bindings, SurfacePass},
     resident::{ResidencyBudget, Resident, ViewState, WorldPartInput},
     state::State,
     texture,
@@ -2558,6 +2558,7 @@ impl Renderer {
             }),
             ..Default::default()
         });
+        pipeline::mark_units(&mut pass, pipeline::UNIT_ALPHA);
         if stage == GeometryPass::Water {
             pass.set_bind_group(0, &self.surface.water_scene, &[]);
             pass.set_bind_group(2, &self.surface.water_lighting, &[]);

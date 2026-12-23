@@ -137,6 +137,11 @@ pub struct TexturePageMeta {
     pub format: crate::PageFormat,
 }
 
+/// The shader of ice, and of the clear slime of some effects.
+const ICE: &str = "ice_surface_dota";
+/// The shader of a kind of grass, whose cards blend with the ground they stand on.
+const GRASS: &str = "grasstile_preview";
+
 /// Read cooked 2D texture page metadata without copying or concatenating mip bytes.
 pub fn texture_page_meta(
     pack: &assets::Pack,
@@ -634,14 +639,18 @@ impl<'a> Surfaces<'a> {
         let p = Params(source);
         let family = match source.shader.trim_end_matches(".vfx") {
             "hero" | "hero_fluid" => Surface::Hero,
-            "global_lit_simple" => Surface::GlobalLit,
+            "global_lit_simple" | GRASS => Surface::GlobalLit,
             "multiblend" | "dota_terrain" => Surface::MultiBlend,
             "water_dota" => Surface::Water,
-            "crystal" => Surface::Crystal,
+            "crystal" | ICE => Surface::Crystal,
             _ => return Err(Error::Invalid("unsupported VMAT family")),
         };
+        // The game also blurs what is behind ice. Here it is only seen through it.
+        let ice = source.shader.trim_end_matches(".vfx") == ICE;
+        let grass = source.shader.trim_end_matches(".vfx") == GRASS;
         let base = match family {
             Surface::MultiBlend => "g_tColor0",
+            _ if ice => "g_tColorTranslucency",
             Surface::Water => "g_tFlow",
             _ => "g_tColor",
         };
@@ -692,7 +701,7 @@ impl<'a> Surfaces<'a> {
         m.surface = family;
         m.ycocg = packing == Packing::YCoCg;
         m.casts_shadow = !p.enabled("F_DO_NOT_CAST_SHADOWS");
-        m.double_sided = p.enabled("F_RENDER_BACKFACES");
+        m.double_sided = grass || p.enabled("F_RENDER_BACKFACES");
         let tint = if solid.is_some() {
             [1.; 3]
         } else {
@@ -705,13 +714,23 @@ impl<'a> Surfaces<'a> {
         }
         if p.enabled("F_ADDITIVE_BLEND") || p.enabled("F_ADDITIVE_BLENDING") {
             m.blend = Blend::Additive;
-        } else if p.enabled("F_TRANSLUCENT") && m.cutoff == 0. {
+        } else if ice || grass || p.enabled("F_TRANSLUCENT") && m.cutoff == 0. {
             m.blend = Blend::Alpha;
+        }
+        if grass {
+            // Its shader asks for half a level less than fits.
+            m.mip_scale = std::f32::consts::FRAC_1_SQRT_2;
+            m.shines_by_green = true;
         }
         if m.blend != Blend::Opaque {
             m.casts_shadow = false;
         }
-        m.normal = texture("g_tNormal")?.map(normal);
+        let relief = if ice {
+            "g_tNormalSpecularMask"
+        } else {
+            "g_tNormal"
+        };
+        m.normal = texture(relief)?.map(normal);
         m.bump_strength = p.scalar("g_flBumpStrength", 1.0).max(0.0);
         let int_param = |name: &str| {
             source
@@ -849,14 +868,17 @@ impl<'a> Surfaces<'a> {
             }
             Surface::Crystal => {
                 m.tint[3] *= p.scalar("g_flOpacityScale", 1.0).max(0.0);
-                m.specular = [p.scalar("g_flSpecularIntensity", 1.0); 3];
+                let shine = p.scalar("g_flSpecularScale", 1.0);
+                m.specular = [p.scalar("g_flSpecularIntensity", shine); 3];
                 m.exponent = p.scalar("g_flSpecularExponent", 0.0);
                 pending_cube_ext = source
                     .texture("g_tCubeMapExterior")
-                    .or_else(|| source.texture("g_tCubeMap"));
+                    .or_else(|| source.texture("g_tCubeMap"))
+                    .or_else(|| source.texture("g_tEnvironmentMap"));
                 pending_cube_int = source.texture("g_tCubeMapInterior");
+                let around = p.scalar("g_flEnvironmentMapBoost", 1.0);
                 m.env_params = [
-                    p.scalar("g_flCubeMapScalarExterior", 1.0).max(0.0),
+                    p.scalar("g_flCubeMapScalarExterior", around).max(0.0),
                     p.scalar("g_flCubeMapScalarInterior", 1.0).max(0.0),
                     p.scalar("g_flFresnelExponent", 2.0).max(0.1),
                     p.scalar("g_flFresnelReflectance", 0.0).clamp(0.0, 1.0),
@@ -916,6 +938,7 @@ impl<'a> Surfaces<'a> {
         // In Dota 2 build 7029 global_lit_simple.vfx, forward additive and non-overlay
         // translucent draws skip global lighting unless F_ALLOW_LIGHTING_ON_TRANSLUCENT is set.
         if family == Surface::GlobalLit
+            && !grass
             && !p.enabled("F_ALLOW_LIGHTING_ON_TRANSLUCENT")
             && (m.blend == Blend::Additive || (m.blend == Blend::Alpha && !p.enabled("F_OVERLAY")))
         {

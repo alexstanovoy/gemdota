@@ -500,6 +500,33 @@ pub(crate) fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTar
     }
 }
 
+/// The colour target of what is solid of a unit, which may fade as a whole. It leaves the alpha that
+/// `mark_units` tells, by which decals know it from the ground they lie on.
+fn unit_color() -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState {
+        format: HDR,
+        blend: Some(wgpu::BlendState {
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Constant,
+                ..wgpu::BlendComponent::OVER
+            },
+            ..wgpu::BlendState::ALPHA_BLENDING
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+    }
+}
+
+/// The alpha units leave where decals look for the ground, which leaves 1.
+pub(crate) const UNIT_ALPHA: f64 = 2.0;
+
+/// Has the units a pass draws from here on leave `alpha` where they are solid.
+pub(crate) fn mark_units(pass: &mut wgpu::RenderPass<'_>, alpha: f64) {
+    pass.set_blend_constant(wgpu::Color {
+        a: alpha,
+        ..wgpu::Color::BLACK
+    });
+}
+
 const VERTEX: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
     0 => Sint32x4, 1 => Float32x4, 2 => Float32x4, 6 => Float32x4,
     4 => Uint32x4, 5 => Uint32x4, 3 => Float32x2, 8=>Float32x4,9=>Float32x4
@@ -680,11 +707,13 @@ pub(crate) fn create_geometry_pipeline(
             write_mask: wgpu::ColorWrites::empty(),
         }
     };
-    let main_targets = [
-        Some(color(HDR, blend)),
-        Some(mask(true)),
-        Some(bloom_target),
-    ];
+    let is_unit = family == VertexFamily::Skinned && material.blend == Blend::Opaque;
+    let scene_target = if is_unit {
+        unit_color()
+    } else {
+        color(HDR, blend)
+    };
+    let main_targets = [Some(scene_target), Some(mask(true)), Some(bloom_target)];
     let reflect_targets = [Some(color(HDR, blend))];
     let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
         &[]

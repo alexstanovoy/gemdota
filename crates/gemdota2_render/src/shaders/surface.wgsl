@@ -115,10 +115,15 @@ fn static_vertex_common(v: StaticVertexIn, projection: mat4x4f) -> Interpolants 
     return static_vertex_common(v, frame.light_camera);
 }
 
+// How much smaller than it is a texture is taken to be drawn, for a sharper level of it.
+fn mip_scale(m: GpuMaterial) -> f32 {
+    return bitcast<f32>(m.extra_flags.z);
+}
+
 fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
     let layer = m.layers.x;
-    let dx = dpdx(i.uv);
-    let dy = dpdy(i.uv);
+    let dx = dpdx(i.uv) * mip_scale(m);
+    let dy = dpdy(i.uv) * mip_scale(m);
     let du = dx * m.uv_main.xy;
     let dv = dy * m.uv_main.xy;
     let packed = m.lookups.z != 0u;
@@ -181,8 +186,8 @@ struct Surface {
 }
 
 fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3f, reach: f32) -> Surface {
-    let du = dpdx(i.uv);
-    let dv = dpdy(i.uv);
+    let du = dpdx(i.uv) * mip_scale(m);
+    let dv = dpdy(i.uv) * mip_scale(m);
     var n = normalize(select(-i.normal, i.normal, front));
     var ts = vec3f(0.0, 0.0, 1.0);
     if m.flags.y != 0u {
@@ -271,12 +276,13 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         tint *= 1.0 - metal;
     } else if m.flags.x == 2u {
         if m.flags.z != 0u { tint = mix(m.secondary_cutoff.rgb, tint, a.g); }
-        specular *= b.r;
+        let shines_by_green = (m.extra_flags.x & 32u) != 0u;
+        specular *= select(b.r, b.g, shines_by_green);
         if (m.extra_flags.x & 2u) != 0u { specular *= base.a; }
         if exponent <= 0.0 && frame.shade.w > 0.0 {
             exponent = frame.specular.w;
         }
-        if m.flags.w != 0u {
+        if m.flags.w != 0u && !shines_by_green {
             // Dota 2 build 7029 g_tSpecular channels: R=reflectance, G=self-illum, B=bloom * g_flSpecularBloom.
             self_illum = saturate(b.g);
             bloom_mask = saturate(b.b * m.emission.w);

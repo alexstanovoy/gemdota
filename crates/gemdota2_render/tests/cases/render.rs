@@ -7548,6 +7548,113 @@ fn specular_independence_zero_vs_one_matches_7029() {
     );
 }
 
+/// A surface seen straight on that no sun nor sky lights, only a highlight from behind the viewer.
+fn highlighted(pages: &[Page<'_>], material: Material, corners: &[Vertex]) -> [u8; 3] {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let part = quad_part(0, corners);
+    let materials = [material];
+    let models = [static_model(&part)];
+    let scene = simple_scene(pages, &materials, &models);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let spawn = Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]);
+    apply(&mut renderer, 0, &[spawn, fog(&[255])]).unwrap();
+    let view = View {
+        sun: [0.0; 3],
+        ambient: [0.0; 3],
+        environment: Some(Environment {
+            ambient_direction: [0.0, 0.0, 1.0],
+            shade: [0.0; 3],
+            ground: [0.0; 3],
+            specular: [1.0; 3],
+            specular_direction: [0.0, 0.0, 1.0],
+            specular_power: 1.0,
+            specular_independence: 1.0,
+            sun_scale: 2.0,
+            fog_start: 10_000.0,
+            fog_end: 20_000.0,
+            ..Environment::default()
+        }),
+        ..camera()
+    };
+    renderer.draw(view, &target).unwrap();
+    let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let center = 4 * (4 * 8 + 4);
+    [0, 1, 2].map(|channel| picture.color[center + channel])
+}
+
+/// Build 7029 has what shines of a blade of grass in the green of its map. In that of any other
+/// surface it is what glows, and what shines is in red.
+#[test]
+fn grass_shines_by_the_green_of_its_map_and_does_not_glow_by_it() {
+    let shaded = |map: &'static [u8], shines_by_green, specular| {
+        let pages = [
+            pixel_page(PageFormat::Rgba8UnormSrgb, &[180, 180, 180, 255]),
+            pixel_page(PageFormat::Rgba8Unorm, map),
+        ];
+        let map = Image {
+            page: PageId::new(1),
+            layer: 0,
+        };
+        let material = Material {
+            surface: Surface::GlobalLit,
+            specular: [specular; 3],
+            masks: [None, Some(map)],
+            shines_by_green,
+            ..unlit(0)
+        };
+        let quad = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.5);
+        highlighted(&pages, material, &quad)
+    };
+    let (red, green): (&[u8], &[u8]) = (&[255, 0, 0, 255], &[0, 255, 0, 255]);
+    assert_eq!(shaded(green, true, 0.0), [0; 3]);
+    assert!(shaded(green, true, 1.0)[0] > 150);
+    assert_eq!(shaded(red, true, 1.0), [0; 3]);
+    assert!(shaded(green, false, 0.0)[0] > 150);
+}
+
+/// The first level of the texture is white and the second black, and the size it is drawn at is
+/// halfway between the two.
+#[test]
+fn a_texture_may_be_drawn_with_a_sharper_level_than_fits() {
+    const LEVELS: [u8; 20] = {
+        let mut texels = [0; 20];
+        let mut byte = 0;
+        while byte < 20 {
+            texels[byte] = if byte < 16 || byte % 4 == 3 { 255 } else { 0 };
+            byte += 1;
+        }
+        texels
+    };
+    let page = Page {
+        size: [2, 2],
+        display: [2, 2],
+        layers: 1,
+        mips: 2,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &LEVELS,
+    };
+    let drawn = |mip_scale| {
+        let mut quad = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.5);
+        // As many texels as pixels, times the square root of two.
+        let side = 4.0 * std::f32::consts::SQRT_2;
+        let corners = [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+        for (vertex, uv) in quad.iter_mut().zip(corners) {
+            vertex.uv = uv;
+        }
+        let material = Material {
+            mip_scale,
+            ..unlit(0)
+        };
+        highlighted(&[page], material, &quad)
+    };
+    let [between, ..] = drawn(1.0);
+    assert!((180..=196).contains(&between), "{between}");
+    assert_eq!(drawn(std::f32::consts::FRAC_1_SQRT_2), [255; 3]);
+}
+
 #[test]
 fn map_without_water_runs_zero_water_or_reflection_passes() {
     use glam::Vec3;

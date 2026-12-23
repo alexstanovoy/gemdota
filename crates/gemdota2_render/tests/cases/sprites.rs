@@ -5,7 +5,8 @@ use crate::{
     render::{flat_quad, quad_part},
 };
 use gemdota2_draw::{
-    RopeShape, SheetPlayback, SheetRate, TextureLayer, TextureMix, TrailShape, VisibilityProxy,
+    DecalShape, RopeShape, SheetPlayback, SheetRate, TextureLayer, TextureMix, TrailShape,
+    VisibilityProxy,
 };
 use gemdota2_particles::gpu::Particle;
 use gemdota2_render::{
@@ -173,12 +174,17 @@ impl Stage {
     const EPOCH: Epoch = Epoch::new(1);
 
     fn new(side: u32, walls: &[Wall], layers: &[Layer<'_>]) -> Self {
+        Self::on_ground(side, 0, walls, layers)
+    }
+
+    /// The first `ground` of the walls are of the map, the others of units.
+    fn on_ground(side: u32, ground: usize, walls: &[Wall], layers: &[Layer<'_>]) -> Self {
         let (gpu, device, queue) = crate::shared_device();
-        let black = Strip::plain([0, 0, 0, 255]);
+        let dark = Strip::plain([0, 0, 0, 255]);
         let pages: Vec<_> = layers
             .iter()
             .map(|(strip, ..)| *strip)
-            .chain([&black])
+            .chain([&dark])
             .map(Strip::page)
             .collect();
         let vertices: Vec<_> = walls
@@ -190,7 +196,31 @@ impl Stage {
                 })
             })
             .collect();
-        let parts: Vec<_> = vertices.iter().map(|wall| quad_part(0, wall)).collect();
+        let parts = vertices.iter().enumerate();
+        let parts: Vec<_> = parts
+            .map(|(wall, vertices)| quad_part(u32::from(wall < ground), vertices))
+            .collect();
+        let black = Image {
+            page: PageId::new(layers.len() as u32),
+            layer: 0,
+        };
+        let soil = gemdota2_render::Layer {
+            color: black,
+            ycocg: false,
+            scale: 1.0,
+            rotation_degrees: 0.0,
+            tint: [1.0; 3],
+            secondary: [0.0; 3],
+            normal: None,
+            specular: None,
+            offset: [0.0; 2],
+            scroll: [0.0; 2],
+        };
+        let of_the_map = Material {
+            surface: Surface::MultiBlend,
+            terrain: Some([soil; 4]),
+            ..Material::unlit(black)
+        };
         let models: Vec<_> = parts
             .iter()
             .map(|parts| Model {
@@ -204,10 +234,7 @@ impl Stage {
             epoch: Self::EPOCH,
             first_sequence: 0,
             pages: &pages,
-            materials: &[Material::unlit(Image {
-                page: PageId::new(layers.len() as u32),
-                layer: 0,
-            })],
+            materials: &[Material::unlit(black), of_the_map],
             models: &models,
             overlay: None,
             fog_size: [1, 1],
@@ -980,4 +1007,113 @@ fn a_rope_faces_the_camera_or_the_way_its_particles_do() {
     };
     assert_color(drawn(SpriteOrientation::Screen), [255; 3]);
     assert_color(drawn(SpriteOrientation::ParticleNormal), [0; 3]);
+}
+
+const LEFT_HALF: [f32; 4] = [-1.0, -1.0, 0.0, 1.0];
+
+/// A decal about the middle of the view.
+fn decal(change: impl FnOnce(&mut DecalShape)) -> SpriteDraw {
+    let mut shape = DecalShape::default();
+    change(&mut shape);
+    let mut draw = SpriteDraw {
+        orientation: SpriteOrientation::WorldZ,
+        ..SpriteDraw::default()
+    };
+    draw.look.shape = SpriteShape::Decal(shape);
+    draw.look.projected = true;
+    draw
+}
+
+/// Build 7029 casts what lies on the ground through all that is drawn there, up and down as far as
+/// its author says, and leaves out the units that stand on it.
+#[test]
+fn a_decal_lies_on_the_ground_as_far_as_it_reaches_and_on_no_unit() {
+    let white = Strip::plain(WHITE);
+    let painted = |change: fn(&mut DecalShape)| {
+        let walls = [(LEFT_HALF, -0.5), (RIGHT_HALF, -0.5)];
+        let mark = [particle([0.0; 2], 0.75)];
+        let mut stage = Stage::on_ground(SIDE, 1, &walls, &[(&white, &mark, decal(change))]);
+        let picture = stage.paint();
+        [[-0.5, 0.0], [-0.9, 0.0], [0.5, 0.0]].map(|place| picture.at(place))
+    };
+    let (lit, dark) = ([255; 3], [0; 3]);
+    assert_eq!(painted(|_| {}), [lit, dark, dark]);
+    assert_eq!(painted(|shape| shape.reach = Some([0.4, 0.4])), [dark; 3]);
+    assert_eq!(
+        painted(|shape| shape.reach = Some([0.6, 0.0])),
+        [lit, dark, dark]
+    );
+}
+
+/// Some fade where the ground is steep. This one is level, which is a height of 1.
+#[test]
+fn a_decal_fades_by_how_steep_the_ground_is() {
+    let white = Strip::plain(WHITE);
+    let shown = |slope| {
+        let mark = [particle([0.0; 2], 0.75)];
+        let draw = decal(|shape| shape.slope = Some(slope));
+        let walls = [(EVERYWHERE, -0.5)];
+        let mut stage = Stage::on_ground(SIDE, 1, &walls, &[(&white, &mark, draw)]);
+        stage.paint().at([0.0; 2])
+    };
+    let faint = |alpha| {
+        let card = [shaded([1.0; 3], alpha)];
+        paint(&[(&white, &card, SpriteDraw::default())]).at([0.0; 2])
+    };
+    assert_color(shown([0.3, 0.4]), faint(1.0));
+    assert_color(shown([0.5, 1.5]), faint(0.5));
+    assert_color(shown([1.5, 2.0]), faint(0.0));
+}
+
+/// Of a pulse that runs over the ground only the faint edge of its texture is there to see. It gets
+/// fainter still the less faint the texture is, and past its range there is nothing.
+#[test]
+fn a_decal_may_show_only_the_rim_of_its_texture() {
+    let shown = |opacity: u8, rim| {
+        let mark = [particle([0.0; 2], 0.75)];
+        let draw = decal(|shape| shape.rim = rim);
+        let walls = [(EVERYWHERE, -0.5)];
+        let texture = Strip::plain([255, 255, 255, opacity]);
+        let mut stage = Stage::on_ground(SIDE, 1, &walls, &[(&texture, &mark, draw)]);
+        stage.paint().at([0.0; 2])
+    };
+    let faint = |alpha| {
+        let card = [shaded([1.0; 3], alpha)];
+        paint(&[(&Strip::plain(WHITE), &card, SpriteDraw::default())]).at([0.0; 2])
+    };
+    let opacity = 0.2;
+    assert_color(shown(51, None), faint(opacity));
+    assert_color(shown(51, Some([0.4, 0.5])), faint(opacity * 0.75));
+    assert_color(shown(51, Some([0.4, 0.0])), faint(opacity * 0.5));
+    assert_color(shown(153, Some([0.4, 0.5])), [0; 3]);
+}
+
+/// A projected material that scales what is behind it does so by light: twice the light of its
+/// texture and its particle, or not at all where it is not.
+#[test]
+fn a_projected_material_scales_what_is_behind_it_by_twice_its_light() {
+    let texture = Strip::plain([188, 255, 0, 255]);
+    let [r, g, b] = [0.503, 1.0, 0.0];
+    let white = Strip::plain(WHITE);
+    let scaled = |alpha: f32| {
+        let mut draw = SpriteDraw {
+            blend: Blend::Mod2x,
+            ..SpriteDraw::default()
+        };
+        draw.look.projected = true;
+        let ground = [shaded(GROUND, 1.0)];
+        let over = [shaded([0.8, 0.5, 1.0], alpha)];
+        let layers: [Layer<'_>; 2] = [
+            (&white, &ground, SpriteDraw::default()),
+            (&texture, &over, draw),
+        ];
+        paint(&layers).at([0.0; 2])
+    };
+    let light = [r * 0.8, g * 0.5, b];
+    for alpha in [0.0, 0.5, 1.0] {
+        let [r, g, b] = std::array::from_fn(|channel| {
+            GROUND[channel] * 2.0 * (0.5 + (light[channel] - 0.5) * alpha)
+        });
+        assert_near(scaled(alpha), paint_plain([r, g, b, 1.0]), alpha);
+    }
 }

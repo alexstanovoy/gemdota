@@ -189,9 +189,6 @@ pub const AIM_WALL_PARTICLE: &str = "particles/ui_mouseactions/range_finder_cone
 pub const AIM_LANDING_PARTICLE: &str =
     "particles/ui_mouseactions/range_finder_generic_aoe_nocenter.vpcf";
 
-/// Where the picture of that circle has its rim, from the soft inner side to past the bright line, in shares of half its width. [source: vpk:materials/particle/particle_ring_wave_crisp_color_tga_9331bf1a.vtex_c]
-pub const AIM_LANDING_RIM: [f32; 2] = [0.7, 0.97];
-
 /// CP4 of the previews, their colour by 255: the one that they are authored with. [source: vpk:particles/ui_mouseactions/range_finder_cone.vpcf_c]
 pub const AIM_CONE_CP4: [f32; 3] = [0.0, 255.0, 0.0];
 

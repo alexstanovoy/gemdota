@@ -786,6 +786,13 @@ impl CanonicalHasher {
             .map_or_else(Default::default, |layer| (layer.blend, layer.mix));
         let (shape, pieces, on, figure) = match look.shape {
             SpriteShape::Card => (0, 0, false, Vec::new()),
+            SpriteShape::Decal(decal) => {
+                let ends = [decal.reach, decal.slope, decal.rim];
+                let figure = ends
+                    .into_iter()
+                    .flat_map(|ends| ends.unwrap_or([f32::MAX; 2]));
+                (3, 0, false, figure.collect())
+            }
             SpriteShape::Trail(trail) => {
                 let [r, g, b] = trail.tail_color;
                 let figure = vec![
@@ -831,6 +838,8 @@ impl CanonicalHasher {
             draw.ignore_fow,
             look.saturate,
             look.gamma_colors,
+            look.projected,
+            look.lit,
             look.ignore_depth,
             look.bloom_only,
             look.playback.blend_frames,

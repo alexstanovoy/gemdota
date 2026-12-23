@@ -5,6 +5,7 @@
 @group(0) @binding(4) var sight: texture_2d<f32>;
 @group(0) @binding(5) var repeat_sampler: sampler;
 @group(0) @binding(6) var scene_depth: texture_depth_2d;
+@group(0) @binding(7) var scene: texture_2d<f32>;
 @group(1) @binding(0) var image: texture_2d_array<f32>;
 @group(1) @binding(1) var<uniform> style: GpuSpriteStyle;
 // One row a sequence (first frame's row, frames, clamped), then two a frame: its texture cell and
@@ -35,6 +36,8 @@ struct SpriteOut {
     @location(7) @interpolate(flat) layer_cell: vec4f,
     @location(8) @interpolate(flat) layer_next_cell: vec4f,
     @location(9) @interpolate(flat) layer_frame_blend: f32,
+    // The centre of a decal and its radius. Its `uv` is the cosine and the sine of its turn.
+    @location(10) @interpolate(flat) decal: vec4f,
 }
 
 // Where a texture shows two frames of its sheet.
@@ -76,6 +79,35 @@ fn tint_of(i: u32, scale: vec3f) -> vec4f {
     }
     let alpha = saturate(row.color_alpha.a * row.normal_alpha2.w * style.scales.z * dimming.x);
     return vec4f(rgb * style.scales.w, alpha);
+}
+
+// The light of the map on what faces the eye from `world`, where nothing shades it.
+fn daylight(world: vec3f) -> vec3f {
+    let toward = normalize(eye() - world);
+    return shade_global_lit(
+        vec3f(1.0),
+        toward,
+        toward,
+        1.0,
+        vec3f(0.0),
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        vec3f(0.0),
+        frame.shade.w > 0.0,
+        frame.light.xyz,
+        frame.sun_exposure.rgb,
+        frame.shade_unscaled.w,
+        frame.ambient_fog.rgb,
+        frame.ambient_direction.xyz,
+        frame.ambient_direction.w,
+        frame.shade.rgb,
+        frame.ground.rgb,
+        frame.specular.rgb,
+        frame.specular_direction.xyz,
+        frame.spec_sky.x,
+    );
 }
 
 fn sheet_row(of_layer: bool, row: u32) -> vec4f {
@@ -269,6 +301,29 @@ fn clip_of(world: vec3f) -> vec4f {
     return vec4f(clip.xy, max(clip.w * biased.z / biased.w, min(0.001, clip.z)), clip.w);
 }
 
+// The part of the screen that what a decal may lie on is in: a box around its particle, however it
+// is turned. It covers what stands before the box too, which its pixels then find out.
+fn span(place: vec4f, corner: vec2f) -> vec4f {
+    let reach = select(style.line.xy, vec2f(place.w), all(style.line.xy == vec2f(0.0)));
+    let wide = place.w * sqrt(2.0);
+    var low = vec2f(1.0);
+    var high = vec2f(-1.0);
+    for (var i = 0u; i < 8u; i += 1u) {
+        let side = vec3f(
+            select(-wide, wide, (i & 1u) != 0u),
+            select(-wide, wide, (i & 2u) != 0u),
+            select(-reach.x, reach.y, (i & 4u) != 0u),
+        );
+        let at = frame.camera * vec4f(place.xyz + side, 1.0);
+        let is_ahead = at.w > 0.0;
+        let seen = at.xy / select(1.0, at.w, is_ahead);
+        low = min(low, select(vec2f(-1.0), seen, is_ahead));
+        high = max(high, select(vec2f(1.0), seen, is_ahead));
+    }
+    let edge = clamp(mix(low, high, corner * 0.5 + 0.5), vec2f(-1.0), vec2f(1.0));
+    return vec4f(edge, 0.0, 1.0);
+}
+
 @vertex fn billboard(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SpriteOut {
     let corner = array(vec2f(-1, 1), vec2f(-1, -1), vec2f(1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, 1))[v % 6u];
     let shape = (style.flags.x >> 8u) & 255u;
@@ -281,15 +336,28 @@ fn clip_of(world: vec3f) -> vec4f {
         dimming = mix(style.sight_scales.xy, style.sight_scales.zw, style.sight_range.w);
     }
     var at: Corner;
-    if shape == SHAPE_TRAIL {
+    var decal = vec4f(0.0);
+    var clip = vec4f(0.0);
+    if shape == SHAPE_DECAL {
+        decal = place_of(i);
+        let turn = rows[i].angles.x;
+        at = Corner(decal.xyz, decal.xyz, vec2f(cos(turn), sin(turn)), tint_of(i, style.tint.rgb));
+        clip = span(decal, corner);
+    } else if shape == SHAPE_TRAIL {
         at = trail(i, corner, cells.crop);
     } else if shape == SHAPE_ROPE {
         at = rope(i, v / 6u, corner);
     } else {
         at = card(i, corner, cells.crop);
     }
+    if shape != SHAPE_DECAL {
+        clip = clip_of(at.world);
+    }
+    if has(SPRITE_LIT) {
+        at.tint = vec4f(at.tint.rgb * daylight(at.world), at.tint.a);
+    }
     return SpriteOut(
-        clip_of(at.world),
+        clip,
         at.uv,
         at.tint,
         (at.anchor.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw,
@@ -300,6 +368,7 @@ fn clip_of(world: vec3f) -> vec4f {
         layer_cells.current,
         layer_cells.next,
         layer_cells.blend,
+        decal,
     );
 }
 
@@ -311,22 +380,26 @@ fn cell_texel(source: texture_2d_array<f32>, uv: vec2f, cell: vec4f, dx: vec2f, 
     return textureSampleGrad(source, clamp_sampler, cell.xy + saturate(uv) * size, 0, dx * size, dy * size);
 }
 
-// The texture's scale is about its centre.
+// The texture's scale is about its centre. `footprint` is how much of a decal a pixel spans, whose
+// place in the texture jumps from one thing it lies on to the next, and 0 of all else.
 fn texel(
     source: texture_2d_array<f32>,
     transform: vec4f,
     card_uv: vec2f,
+    footprint: f32,
     cell: vec4f,
     next_cell: vec4f,
     frame_blend: f32,
 ) -> vec4f {
     let uv = (card_uv - 0.5) * transform.xy + transform.zw;
-    let dx = dpdx(uv);
-    let dy = dpdy(uv);
+    let laid = footprint > 0.0;
+    let dx = select(dpdx(uv), vec2f(footprint, 0.0) * transform.xy, laid);
+    let dy = select(dpdy(uv), vec2f(0.0, footprint) * transform.xy, laid);
     let current = cell_texel(source, uv, cell, dx, dy);
     let next = cell_texel(source, uv, next_cell, dx, dy);
     let color = mix(current, next, frame_blend);
-    return select(color, vec4f(linear_to_srgb_rgb(color.rgb), color.a), has(SPRITE_MOD2X));
+    let is_raw = has(SPRITE_MOD2X) && !has(SPRITE_PROJECTED);
+    return select(color, vec4f(linear_to_srgb_rgb(color.rgb), color.a), is_raw);
 }
 
 // The stock sprite card's channel mixes, by the numbers its assets are compiled with.
@@ -405,10 +478,75 @@ fn fog_share(world: vec3f) -> f32 {
     );
 }
 
-fn painted(i: SpriteOut) -> vec4f {
+// Where a pixel of a decal is on it, how much of it the pixel spans, and how much of it is left
+// where the ground is that steep.
+struct Laid {
+    world: vec3f,
+    uv: vec2f,
+    footprint: f32,
+    share: f32,
+}
+
+// `pixel` of the scene, which a decal lies on.
+fn lay(i: SpriteOut, pixel: vec2u) -> Laid {
+    let size = vec2f(textureDimensions(scene_depth));
+    let st = (vec2f(pixel) + 0.5) / size;
+    let clip = vec4f(st.x * 2.0 - 1.0, 1.0 - st.y * 2.0, textureLoad(scene_depth, pixel, 0), 1.0);
+    let hit = frame.inv_camera * clip;
+    let world = hit.xyz / hit.w;
+    let offset = world - i.decal.xyz;
+    let away = vec2f(i.uv.x * offset.x + i.uv.y * offset.y, i.uv.x * offset.y - i.uv.y * offset.x);
+    // What a pixel spans square to the view, wherever on it the pixel is.
+    let across = 2.0 * (frame.camera * vec4f(world, 1.0)).w / (size.y * length(vec3f(
+        frame.camera[0].y,
+        frame.camera[1].y,
+        frame.camera[2].y,
+    )));
+    let radius = max(i.decal.w, 1e-6);
+    let facing = cross(dpdx(world), dpdy(world));
+    let upright = abs(facing.z) / max(length(facing), 1e-12);
+    let slope = style.line.zw;
+    let share = saturate((upright - slope.x) / (slope.y - slope.x));
+    return Laid(
+        world,
+        away / radius * vec2f(0.5, -0.5) + 0.5,
+        across / (2.0 * radius),
+        select(share, 1.0, slope.x == slope.y),
+    );
+}
+
+// How much is left of a decal that shows only the rim of its texture.
+fn rim_share(opacity: f32) -> f32 {
+    let along = opacity / max(style.ends.x, 1e-6);
+    let share = select(0.0, mix(1.0, style.ends.y, along), along <= 1.0);
+    return select(share, 1.0, style.ends.x == 0.0);
+}
+
+fn painted(card: SpriteOut, pixel: vec2u) -> vec4f {
+    var i = card;
+    var footprint = 0.0;
+    var share = 1.0;
+    let is_decal = ((style.flags.x >> 8u) & 255u) == SHAPE_DECAL;
+    if is_decal {
+        let laid = lay(i, pixel);
+        let reach = select(style.line.xy, vec2f(i.decal.w), all(style.line.xy == vec2f(0.0)));
+        let height = laid.world.z - i.decal.z;
+        let is_off = any(laid.uv != saturate(laid.uv)) || height < -reach.x || height > reach.y;
+        if is_off || textureLoad(scene, pixel, 0).a > GROUND_ALPHA {
+            discard;
+        }
+        i.world = laid.world;
+        i.uv = laid.uv;
+        footprint = laid.footprint;
+        share = laid.share;
+    }
     let mix_code = style.sheet.z;
-    var under = texel(image, style.base_uv, i.uv, i.cell, i.next_cell, i.frame_blend);
-    if has(SPRITE_MOD2X) {
+    var under = texel(image, style.base_uv, i.uv, footprint, i.cell, i.next_cell, i.frame_blend);
+    if is_decal {
+        share *= rim_share(under.a);
+    }
+    let is_projected = has(SPRITE_PROJECTED);
+    if has(SPRITE_MOD2X) && !is_projected {
         // Compression lifts the grey that leaves what is behind alone. Stock takes that back.
         under -= vec4f(1.5, 2.5, 1.5, 0.0) / 256.0;
     }
@@ -416,6 +554,7 @@ fn painted(i: SpriteOut) -> vec4f {
         layer_image,
         style.layer_uv,
         i.uv,
+        footprint,
         i.layer_cell,
         i.layer_next_cell,
         i.layer_frame_blend,
@@ -427,7 +566,7 @@ fn painted(i: SpriteOut) -> vec4f {
         surface = saturate(layered(blend, surface, part));
     }
     var color = surface.rgb * i.tint.rgb * style.scales.x;
-    let alpha = surface.a * i.tint.a;
+    let alpha = surface.a * i.tint.a * share;
     if has(SPRITE_SATURATE) {
         color = saturate(color);
     }
@@ -436,7 +575,8 @@ fn painted(i: SpriteOut) -> vec4f {
     if has(SPRITE_MOD2X) {
         // Fog and unseen ground draw it toward the grey that leaves what is behind alone.
         let grey = vec3f(0.5);
-        let modulated = mix(grey, mix(grey, color, i.tint.rgb), alpha);
+        let whole = select(mix(grey, color, i.tint.rgb), color, is_projected);
+        let modulated = mix(grey, whole, alpha);
         return vec4f(mix(grey, modulated, sighted * (1.0 - fog)), alpha);
     }
     // Premultiplied. Light a particle adds fades toward black in fog, what it covers takes the
@@ -448,14 +588,15 @@ fn painted(i: SpriteOut) -> vec4f {
 }
 
 @fragment fn paint(i: SpriteOut) -> @location(0) vec4f {
-    return painted(i);
+    return painted(i, vec2u(i.clip.xy));
 }
 
 // What a particle gives the bloom, which has no depth of its own: a quarter of the scene across,
 // each of its pixels is hidden by the first of the sixteen it stands for.
 @fragment fn shine(i: SpriteOut) -> @location(0) vec4f {
-    let light = painted(i);
-    if i.clip.z > textureLoad(scene_depth, 4u * vec2u(i.clip.xy), 0) {
+    let pixel = 4u * vec2u(i.clip.xy);
+    let light = painted(i, pixel);
+    if i.clip.z > textureLoad(scene_depth, pixel, 0) {
         discard;
     }
     return saturate(light);

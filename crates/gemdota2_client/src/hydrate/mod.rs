@@ -4,9 +4,11 @@
 //! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 mod face;
-mod ground;
 
-use crate::{effects::face_the_ends, overlay_pages::OverlayPageRegistry};
+use crate::{
+    effects::{face_the_ends, lay_reach},
+    overlay_pages::OverlayPageRegistry,
+};
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 pub(crate) use face::face;
 use gemdota2_anim::SequenceGraph;
@@ -23,8 +25,9 @@ use gemdota2_audio::{
     Phonemes, Routing, Seed, SoundBank as AudioSoundBank, VoiceBank,
 };
 use gemdota2_draw::{
-    Blend, MAX_ROPE_PIECES, PageId, RopeShape, SheetPlayback, SheetRate, SpriteDraw, SpriteLook,
-    SpriteOrientation, SpriteShape, TextureLayer, TextureMix, TrailShape, VisibilityProxy,
+    Blend, DecalShape, MAX_ROPE_PIECES, PageId, RopeShape, SheetPlayback, SheetRate, SpriteDraw,
+    SpriteLook, SpriteOrientation, SpriteShape, TextureLayer, TextureMix, TrailShape,
+    VisibilityProxy,
 };
 use gemdota2_engine::api::{
     HeroMeta, Instant, MatchHud, MinimapIcons, PaintRegion, PickMesh, SelectionScreen, Soundtrack,
@@ -505,14 +508,40 @@ pub fn projected_renderer_sprite(
     };
     let texture = material.texture("g_tColor")?;
     let flag = |name| material.flag(name).unwrap_or(false);
-    let brightness = if flag("F_MOD_2X") { 2.0 } else { 1.0 };
+    let blend = if flag("F_MOD_2X") {
+        Blend::Mod2x
+    } else if flag("F_ADDITIVE_BLENDING") {
+        Blend::Additive
+    } else {
+        Blend::Alpha
+    };
+    let both = |names: [&str; 2]| match names.map(|name| material.scalar(name)) {
+        [Some(first), Some(second)] => Some([first, second]),
+        _ => None,
+    };
+    let slope = both(["g_flAlphaRange", "g_flSolidRange"]).filter(|_| flag("F_SLOPED"));
+    // The stock shader shows a band of opacity about a middle that is 0 for all but the client's
+    // own drawings. Its other kind of falloff has nothing to take away from there.
+    let has_rim = material.int("F_FALLOFF") == Some(1);
+    let rim = both(["g_flFalloffRange", "g_flFalloffFinal"]).filter(|_| has_rim);
+    let overbright = material.scalar("g_flOverbrightFactor").unwrap_or(1.0);
     Some((
         texture,
         SpriteDraw {
-            blend: if flag("F_ADDITIVE_BLENDING") {
-                Blend::Additive
-            } else {
-                Blend::Alpha
+            blend,
+            look: SpriteLook {
+                shape: if projected.orient_to_normal {
+                    SpriteShape::Card
+                } else {
+                    SpriteShape::Decal(DecalShape {
+                        reach: projected.projection_depth,
+                        slope,
+                        rim,
+                    })
+                },
+                gamma_colors: true,
+                projected: true,
+                ..SpriteLook::default()
             },
             orientation: if projected.orient_to_normal {
                 SpriteOrientation::ParticleNormal
@@ -524,7 +553,7 @@ pub fn projected_renderer_sprite(
             } else {
                 [0.0, 0.0, 1.0, 1.0]
             },
-            overbright: settled_scale(&projected.look.overbright) * brightness,
+            overbright: settled_scale(&projected.look.overbright) * overbright,
             radius_scale: settled_scale(&projected.look.radius_scale),
             alpha_scale: settled_scale(&projected.look.alpha_scale),
             ..SpriteDraw::default()
@@ -582,6 +611,8 @@ pub fn renderer_sprite(renderer: &gemdota2_particles::Renderer) -> Option<Render
                 add_self: settled(&look.add_self, 0.0),
                 saturate: look.saturate,
                 gamma_colors: look.gamma_vertex_colors,
+                projected: false,
+                lit: renderer.extras.lit,
                 ignore_depth: look.no_depth_test,
                 bloom_only: renderer.extras.bloom_only,
                 depth_bias: settled(&look.depth_bias, 0.0),
@@ -745,6 +776,13 @@ fn register_ui_texture(
     };
     seen_links.insert(link, (id, display));
     Ok(UiImage::loaded(id, display))
+}
+
+/// Whether a texture is one a particle can be drawn with. A cube map or a volume lights a model,
+/// whose material brings it along.
+pub(crate) fn is_page(pack: &Pack, assets: &Assets, link: Link<Texture>) -> bool {
+    let texture = pack.key(link).map(|key| assets.get(key));
+    matches!(texture, Some(AssetState::Ready(texture)) if !texture.cube() && !texture.volume())
 }
 
 pub(crate) fn is_loaded<T: Asset>(pack: &Pack, assets: &Assets, link: Link<T>) -> bool {
@@ -3051,13 +3089,9 @@ pub fn compile_particle_set(
     let Ok(program) = program else {
         return (None, false);
     };
-    for &tex_link in &set.textures {
-        if let Some(key) = pack.key(tex_link)
-            && matches!(assets.get(key), AssetState::Ready(_))
-        {
-            hydrated.particle_textures.insert(tex_link);
-        }
-    }
+    let pages = set.textures.iter().copied();
+    let pages = pages.filter(|&link| is_page(pack, assets, link));
+    hydrated.particle_textures.extend(pages);
     for &mat_link in &set.materials {
         if let Some(key) = pack.key(mat_link)
             && let AssetState::Ready(material) = assets.surface(pack, key)
@@ -3068,8 +3102,7 @@ pub fn compile_particle_set(
     }
     for tex_path in &resolved_paths {
         if let Ok(link) = Link::<Texture>::texture(tex_path, class, Role::Colour)
-            && let Some(key) = pack.key(link)
-            && matches!(assets.get(key), AssetState::Ready(_))
+            && is_page(pack, assets, link)
         {
             hydrated.particle_textures.insert(link);
         }
@@ -3290,7 +3323,9 @@ pub fn compile_named_particles<'a>(
             compile_particle_set(pack, assets, &entry.path, class, entry.set, hydrated);
         any_pending |= pending;
         compiled.extend(tree.map(|mut tree| {
-            ground::lay_on_ground(&key, &mut tree);
+            if key == gemdota2_assets::dota_7029_constants::CAST_RANGE_PARTICLE {
+                lay_reach(&mut tree);
+            }
             face_the_ends(&key, &mut tree);
             (key, tree)
         }));

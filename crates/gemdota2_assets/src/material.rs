@@ -57,8 +57,21 @@ impl Material {
     }
 
     pub fn flag(&self, name: &str) -> Option<bool> {
+        self.int(name).map(|number| number != 0)
+    }
+
+    #[must_use]
+    pub fn int(&self, name: &str) -> Option<i64> {
         self.parameters.iter().rev().find_map(|p| match p.value {
-            Value::Int(i) if p.name == name => Some(i != 0),
+            Value::Int(number) if p.name == name => Some(number),
+            _ => None,
+        })
+    }
+
+    #[must_use]
+    pub fn scalar(&self, name: &str) -> Option<f32> {
+        self.parameters.iter().rev().find_map(|p| match p.value {
+            Value::Float(number) if p.name == name => Some(number),
             _ => None,
         })
     }

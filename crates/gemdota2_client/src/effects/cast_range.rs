@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// How many straight pieces a ring on the ground is made of. Stock makes it of 23, which on a wide ring are
 /// so long that they run through the edges of the high ground.
-pub(crate) const RING_PIECES: u32 = 96;
+const RING_PIECES: u32 = 96;
 
 /// Whose reach is marked, and how far it goes in world units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
