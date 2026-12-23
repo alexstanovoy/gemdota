@@ -344,7 +344,7 @@ impl WorldBars {
         })
     }
 
-    /// Show these numbers over the plates, the last one on top.
+    /// Show these numbers over the plates.
     pub fn show_floaters(&mut self, floaters: &[Floater]) -> Result<(), Error> {
         self.floaters.bind(&mut self.ui, floaters)
     }

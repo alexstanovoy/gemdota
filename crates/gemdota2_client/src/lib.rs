@@ -2881,6 +2881,7 @@ impl Client {
     pub fn on_transport_closed(&mut self, reason: Option<String>) {
         self.session.mark_disconnected();
         self.router.cancel();
+        self.floaters.clear();
         self.menu.on_transport_closed(reason);
     }
 
@@ -3479,6 +3480,7 @@ impl Client {
                     self.effects.queue_selection_flash(id);
                 }
             }
+            Input::Leave => self.floaters.clear(),
             _ => {}
         }
         let spoken = self.spoken(at, &input);

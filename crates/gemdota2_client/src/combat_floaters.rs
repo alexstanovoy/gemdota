@@ -27,8 +27,12 @@ const MAX_AHEAD: usize = 512;
 /// Distances on a screen 1080 pixels high.
 const SCREEN_HEIGHT: i64 = 1080;
 const ABOVE_BAR: i64 = 58;
+/// Gold is at least so far above the damage, and each kind of damage so far beside the white one.
+/// Large numbers push them farther.
 const LINE: i64 = 46;
 const KIND_APART: i64 = 108;
+/// The dark edge of a number, on each side of it.
+const EDGE: i64 = 3;
 const ENTER_RISE: i64 = 26;
 const LEAVE_RISE: i64 = 64;
 const SPREAD: [i64; 2] = [9, 6];
@@ -56,19 +60,34 @@ struct Strike {
     earner: Option<EntityId>,
 }
 
+/// Where a number starts, and whether that is over a hero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Spot {
+    head: [i64; 3],
+    hero: bool,
+}
+
 /// What a frame showed of a unit, kept for the one that no longer does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Body {
     id: EntityId,
     owner: Option<SlotId>,
     team: Team,
-    /// The point its health bar hangs from.
-    head: [i64; 3],
+    /// Its `head` is the point the health bar hangs from.
+    spot: Spot,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Number {
-    strike: Strike,
+    /// The strike it counted last.
+    last: Strike,
+    total: u32,
+    /// Whether any strike it counted was a critical one, which makes the whole number larger.
+    critical: bool,
+    /// It counts what a hero took or gold, and stays when there is no room for all.
+    dear: bool,
+    /// The label that shows it from its first picture to its last.
+    label: usize,
     born: i64,
     /// Counts numbers, and tells their places apart.
     order: u32,
@@ -88,7 +107,7 @@ pub struct CombatFloaters {
     epoch: Option<(u64, u64)>,
     ahead: VecDeque<Strike>,
     numbers: Vec<Number>,
-    /// The units of the last picture.
+    /// The units of the last picture, and those a strike that is still ahead needs the place of.
     bodies: Vec<Body>,
     shown: Vec<Floater>,
     count: u32,
@@ -154,12 +173,13 @@ fn hit(
     shown.then_some((target, colour(kind), amount as u32, critical))
 }
 
-/// The unit that gold came from: the one that fell or was turned into it, or the hero that took a
-/// rune.
-fn payer(event: &EventKind) -> Option<EntityId> {
+/// The unit that gold rises over: the one that fell or was turned into it. A rune pays each hero
+/// of a side by itself, so that gold is over the player's `own`, whoever took the rune.
+fn payer(event: &EventKind, own: Option<EntityId>) -> Option<EntityId> {
     match event {
         EventKind::ItemUsed { caster, target, .. } => target.or(*caster),
-        EventKind::Died { unit, .. } | EventKind::RuneActivated { unit, .. } => Some(*unit),
+        EventKind::Died { unit, .. } => Some(*unit),
+        EventKind::RuneActivated { .. } => own,
         _ => None,
     }
 }
@@ -172,6 +192,13 @@ impl Stage<'_> {
         let height = i64::from(unit.ground(self.terrain).raw) + (i64::from(bar) << 16);
         [i64::from(at.x.raw), i64::from(at.y.raw), height]
     }
+
+    fn spot(&self, unit: &UnitSample<'_>) -> Spot {
+        Spot {
+            head: self.head(unit),
+            hero: unit.observation().hero.is_some(),
+        }
+    }
 }
 
 impl Strike {
@@ -181,14 +208,25 @@ impl Strike {
 }
 
 impl Number {
+    /// Whether nothing more can add to it.
+    fn closed(&self, now: i64) -> bool {
+        now - self.last.at > STACK_MICROS
+    }
+
     fn gone(&self, now: i64) -> bool {
-        now - self.strike.at >= STACK_MICROS + LEAVE_MICROS
+        now - self.last.at >= STACK_MICROS + LEAVE_MICROS
+    }
+
+    fn count(&mut self, strike: Strike) {
+        self.total = self.total.saturating_add(strike.amount);
+        self.critical |= strike.critical;
+        self.last = strike;
     }
 
     /// Two numbers never start at quite the same place, and always at the same one in a replay.
     fn spread(&self) -> [i64; 2] {
-        let seed = (u64::from(self.strike.target.index()) << 32)
-            | (u64::from(self.strike.kind as u8) << 24)
+        let seed = (u64::from(self.last.target.index()) << 32)
+            | (u64::from(self.last.kind as u8) << 24)
             | (u64::from(self.order) % (1 << 24));
         let mixed = (seed ^ (seed >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let mixed = (mixed ^ (mixed >> 32)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -199,24 +237,49 @@ impl Number {
         [side(8, SPREAD[0]), side(32, SPREAD[1])]
     }
 
-    fn pose(&self, now: i64) -> Pose {
-        let since_hit = now - self.strike.at;
-        let peak = if self.strike.critical { 65536 } else { 26214 };
-        let punch = peak - peak * settle(share(since_hit, PUNCH_MICROS)) / 65536;
+    /// How much larger it is drawn since the last strike.
+    fn scale(&self, now: i64) -> i64 {
+        let peak = if self.last.critical { 65536 } else { 26214 };
+        let since_hit = share(now - self.last.at, PUNCH_MICROS);
+        65536 + peak - peak * settle(since_hit) / 65536
+    }
+
+    /// Half the width and the height of its digits as they are drawn now. Those of Radiance are
+    /// three fifths as wide as the type is large, and three quarters as high.
+    fn half(&self, now: i64) -> [i64; 2] {
+        // The sizes of `floaters.css`.
+        let size = match self.last.kind {
+            FloaterKind::Gold => 30,
+            _ if self.critical => 50,
+            _ => 36,
+        };
+        let digits = i64::from(self.total.checked_ilog10().unwrap_or(0)) + 1;
+        let whole = [digits * size * 3 / 5, size * 3 / 4];
+        whole.map(|whole| (whole / 2 + EDGE) * self.scale(now) / 65536 + 1)
+    }
+
+    /// Where it is drawn, around a `white` number of this size over the same target.
+    fn pose(&self, now: i64, white: Option<[i64; 2]>) -> Pose {
+        let since_hit = now - self.last.at;
         let enter = settle(share(now - self.born, ENTER_MICROS));
         let leave = share(since_hit - STACK_MICROS, LEAVE_MICROS);
         let rise = (ENTER_RISE * enter + LEAVE_RISE * leave) / 65536;
         let [x, y] = self.spread();
+        // Clear of the white number, wherever the two were spread to.
+        let clear = |axis: usize, least: i64| {
+            let ink = white.map(|white| white[axis] + self.half(now)[axis] + 2 * SPREAD[axis]);
+            ink.map_or(least, |ink| ink.max(least))
+        };
         // Each kind has a column of its own over the target, and gold a line above them.
-        let (column, line) = match self.strike.kind {
+        let (column, line) = match self.last.kind {
             FloaterKind::Physical => (0, 0),
-            FloaterKind::Magical => (KIND_APART, 0),
-            FloaterKind::Pure => (-KIND_APART, 0),
-            FloaterKind::Gold => (0, LINE),
+            FloaterKind::Magical => (clear(0, KIND_APART), 0),
+            FloaterKind::Pure => (-clear(0, KIND_APART), 0),
+            FloaterKind::Gold => (0, clear(1, LINE)),
         };
         Pose {
             offset: [column + x, y - rise - line - ABOVE_BAR],
-            scale: ratio(65536 + punch),
+            scale: ratio(self.scale(now)),
             opacity: ratio(65536 - leave),
         }
     }
@@ -263,7 +326,7 @@ impl CombatFloaters {
             }
             if let Some(player) = earner
                 && let gold @ 1.. = gold_earned(event, (player.slot, player.team), known)
-                && let Some(target) = payer(event)
+                && let Some(target) = payer(event, player.unit)
             {
                 told.push(Strike {
                     at: at.micros(),
@@ -285,20 +348,25 @@ impl CombatFloaters {
 
     /// Bring the numbers to the time `stage` shows and find their places on it.
     pub(crate) fn advance(&mut self, stage: &Stage<'_>) {
-        self.enter(stage.frame.presented().scope());
         let now = stage.frame.game_time().micros();
-        // The picture went back, so what is on screen has not happened yet.
-        if now < self.now {
-            self.numbers.clear();
-        }
-        self.now = now;
+        self.turn_to(stage.frame.presented().scope(), now);
         self.follow(stage);
         while let Some(strike) = self.ahead.pop_front_if(|strike| strike.at <= now) {
             self.land(strike, |strike, all| all.place(strike, stage));
         }
-        self.numbers.retain(|number| !number.gone(now));
         self.draw(stage);
         self.remember(stage);
+    }
+
+    /// The picture shows this moment of this match now.
+    fn turn_to(&mut self, epoch: (u64, u64), now: i64) {
+        self.enter(epoch);
+        // It went back, so what is on screen has not happened yet.
+        if now < self.now {
+            self.numbers.clear();
+        }
+        self.now = now;
+        self.numbers.retain(|number| !number.gone(now));
     }
 
     /// Forget everything of another match, or of this one before a jump.
@@ -312,7 +380,7 @@ impl CombatFloaters {
     /// Keep each number over its target for as long as that is seen.
     fn follow(&mut self, stage: &Stage<'_>) {
         for number in &mut self.numbers {
-            if let Some(unit) = stage.frame.unit(number.strike.target)
+            if let Some(unit) = stage.frame.unit(number.last.target)
                 && unit.observation().hp > 0
             {
                 number.head = stage.head(&unit);
@@ -322,47 +390,75 @@ impl CombatFloaters {
 
     /// Where a number starts: over its target, where that was on the last picture of it, or over
     /// the hero that earns the gold of something never seen.
-    fn place(&self, strike: &Strike, stage: &Stage<'_>) -> Option<[i64; 3]> {
+    fn place(&self, strike: &Strike, stage: &Stage<'_>) -> Option<Spot> {
         let seen = |id: EntityId| {
-            let unit = stage.frame.unit(id).map(|unit| stage.head(&unit));
-            unit.or_else(|| self.body(id).map(|body| body.head))
+            let unit = stage.frame.unit(id).map(|unit| stage.spot(&unit));
+            unit.or_else(|| self.body(id).map(|body| body.spot))
         };
         seen(strike.target).or_else(|| strike.earner.and_then(seen))
     }
 
     /// Count `strike`, in a number that is still open or in a new one where `place` puts it.
-    fn land(&mut self, strike: Strike, place: impl FnOnce(&Strike, &Self) -> Option<[i64; 3]>) {
+    fn land(&mut self, strike: Strike, place: impl FnOnce(&Strike, &Self) -> Option<Spot>) {
         if self.now - strike.at >= STACK_MICROS {
             return;
         }
         let open = |number: &&mut Number| {
-            number.strike.same_number(&strike) && strike.at - number.strike.at <= STACK_MICROS
+            number.last.same_number(&strike) && strike.at - number.last.at <= STACK_MICROS
         };
         if let Some(number) = self.numbers.iter_mut().rev().find(open) {
-            number.strike = Strike {
-                amount: number.strike.amount.saturating_add(strike.amount),
-                critical: number.strike.critical || strike.critical,
-                ..strike
-            };
+            number.count(strike);
             return;
         }
-        let Some(head) = place(&strike, self) else {
+        let Some(spot) = place(&strike, self) else {
             return;
         };
-        if self.numbers.len() == MAX_FLOATERS {
-            let mut numbers = self.numbers.iter().enumerate();
-            let first = numbers.by_ref().min_by_key(|(_, number)| number.strike.at);
-            if let Some(oldest) = first.map(|(index, _)| index) {
-                self.numbers.remove(oldest);
-            }
+        if strike.kind == FloaterKind::Gold {
+            // Gold rises to where an older blow on the same target is just leaving.
+            let leaves =
+                |number: &Number| number.last.target == strike.target && number.closed(strike.at);
+            self.numbers.retain(|number| !leaves(number));
         }
+        let dear = spot.hero || strike.kind == FloaterKind::Gold;
+        let Some(label) = self.free_label(dear) else {
+            return;
+        };
         self.numbers.push(Number {
-            strike,
+            last: strike,
+            total: strike.amount,
+            critical: strike.critical,
+            dear,
+            label,
             born: strike.at,
             order: self.count,
-            head,
+            head: spot.head,
         });
         self.count = self.count.wrapping_add(1);
+    }
+
+    /// A label for a new number. When all are taken one gets that of a number that is leaving, and
+    /// a `dear` one that of any other that is not. A number that still adds up is worth more than
+    /// another one like it.
+    fn free_label(&mut self, dear: bool) -> Option<usize> {
+        let mut taken = [false; MAX_FLOATERS];
+        for number in &self.numbers {
+            taken[number.label] = true;
+        }
+        if let Some(free) = taken.iter().position(|taken| !taken) {
+            return Some(free);
+        }
+        let now = self.now;
+        let numbers = self.numbers.iter().enumerate();
+        let spare = numbers.filter(|(_, number)| number.closed(now) || (dear && !number.dear));
+        let (first, _) = spare.min_by_key(|(_, number)| {
+            (
+                !number.closed(now),
+                number.dear,
+                number.last.at,
+                number.order,
+            )
+        })?;
+        Some(self.numbers.remove(first).label)
     }
 
     fn draw(&mut self, stage: &Stage<'_>) {
@@ -371,31 +467,48 @@ impl CombatFloaters {
             let Some(([x, y], _)) = stage.camera.project_screen_q6(number.head) else {
                 continue;
             };
-            let pose = number.pose(self.now);
+            let pose = number.pose(self.now, self.white_over(number.last.target));
             let height = i64::from(stage.viewport[1]);
             let [dx, dy] = pose
                 .offset
                 .map(|offset| (offset * 64 * height / SCREEN_HEIGHT) as i32);
             self.shown.push(Floater {
+                label: number.label,
                 center_q6: [x.saturating_add(dx), y.saturating_add(dy)],
-                kind: number.strike.kind,
-                amount: number.strike.amount,
-                critical: number.strike.critical,
+                kind: number.last.kind,
+                amount: number.total,
+                critical: number.critical,
                 scale: pose.scale,
                 opacity: pose.opacity,
             });
         }
     }
 
+    /// The size of the latest white number over a target.
+    fn white_over(&self, target: EntityId) -> Option<[i64; 2]> {
+        let mut numbers = self.numbers.iter().rev();
+        let white = numbers.find(|number| {
+            number.last.target == target && number.last.kind == FloaterKind::Physical
+        });
+        white.map(|number| number.half(self.now))
+    }
+
     fn remember(&mut self, stage: &Stage<'_>) {
-        self.bodies.clear();
+        // The world lets go of a unit as soon as its fall is received, and the picture gets to
+        // that fall a tick or two later.
+        let ahead = &self.ahead;
+        self.bodies.retain(|body| {
+            let named =
+                |strike: &Strike| strike.target == body.id || strike.earner == Some(body.id);
+            ahead.iter().any(named) && stage.frame.unit(body.id).is_none()
+        });
         self.bodies.extend(stage.frame.units().map(|unit| {
             let seen = unit.observation();
             Body {
                 id: seen.id,
                 owner: seen.owner,
                 team: seen.team,
-                head: stage.head(&unit),
+                spot: stage.spot(&unit),
             }
         }));
     }
@@ -410,6 +523,14 @@ mod tests {
     use super::*;
 
     const TARGET: EntityId = EntityId::new(7, 1);
+    const CREEP: Spot = Spot {
+        head: [1, 2, 3],
+        hero: false,
+    };
+    const HERO: Spot = Spot {
+        hero: true,
+        ..CREEP
+    };
 
     fn strike(at_millis: i64, kind: FloaterKind, amount: u32) -> Strike {
         Strike {
@@ -432,7 +553,7 @@ mod tests {
                     id: TARGET,
                     owner: None,
                     team: Team::Dire,
-                    head: [1, 2, 3],
+                    spot: CREEP,
                 }],
                 ..CombatFloaters::default()
             })
@@ -441,7 +562,7 @@ mod tests {
         fn land(&mut self, strike: Strike) {
             self.0.now = strike.at;
             let place = |strike: &Strike, all: &CombatFloaters| {
-                let seen = |id| all.body(id).map(|body| body.head);
+                let seen = |id| all.body(id).map(|body| body.spot);
                 seen(strike.target).or_else(|| strike.earner.and_then(seen))
             };
             self.0.land(strike, place);
@@ -452,10 +573,17 @@ mod tests {
             self.0.now = millis * 1000;
             let now = self.0.now;
             self.0.numbers.retain(|number| !number.gone(now));
-            let numbers = self.0.numbers.iter().map(|number| number.strike);
+            let numbers = self.0.numbers.iter();
             numbers
-                .map(|strike| (strike.kind, strike.amount, strike.critical))
+                .map(|number| (number.last.kind, number.total, number.critical))
                 .collect()
+        }
+
+        /// A strike on a target of its own that stands at `spot`.
+        fn land_on(&mut self, target: u32, spot: Spot, strike: Strike) {
+            self.0.now = strike.at;
+            let target = EntityId::new(100 + target, 1);
+            self.0.land(Strike { target, ..strike }, |_, _| Some(spot));
         }
     }
 
@@ -494,7 +622,7 @@ mod tests {
             .0
             .numbers
             .iter()
-            .map(|n| n.pose(0).offset[0])
+            .map(|n| n.pose(0, None).offset[0])
             .collect();
         columns.sort_unstable();
         let apart = columns.windows(2).map(|pair| pair[1] - pair[0]);
@@ -510,7 +638,7 @@ mod tests {
                 critical,
                 ..strike(500, FloaterKind::Physical, 50)
             });
-            let pose = bench.0.numbers[0].pose((500 + since) * 1000);
+            let pose = bench.0.numbers[0].pose((500 + since) * 1000, None);
             pose.scale.raw()
         };
         assert_eq!([scale(false, 0), scale(true, 0)], [91_750, 131_072]);
@@ -522,7 +650,7 @@ mod tests {
     fn a_number_holds_its_place_then_rises_and_fades() {
         let mut bench = Bench::new();
         bench.land(strike(0, FloaterKind::Pure, 9));
-        let pose = |millis: i64| bench.0.numbers[0].pose(millis * 1000);
+        let pose = |millis: i64| bench.0.numbers[0].pose(millis * 1000, None);
         let heights = [0, 200, 900, 1150, 1400].map(|millis| pose(millis).offset[1]);
         assert_eq!(
             heights.map(|height| heights[0] - height),
@@ -565,26 +693,172 @@ mod tests {
     }
 
     #[test]
-    fn a_full_screen_gives_up_the_number_that_was_hit_longest_ago() {
+    fn a_plain_hit_after_a_critical_one_jumps_like_a_plain_one_and_the_number_stays_large() {
         let mut bench = Bench::new();
-        for at in 0..=MAX_FLOATERS as i64 {
-            let target = EntityId::new(100 + at as u32, 1);
-            let earner = Some(TARGET);
-            bench.land(Strike {
-                target,
-                earner,
-                ..strike(at, FloaterKind::Physical, 1)
-            });
+        bench.land(Strike {
+            critical: true,
+            ..strike(0, FloaterKind::Physical, 50)
+        });
+        bench.land(strike(500, FloaterKind::Physical, 50));
+        let scale = bench.0.numbers[0].pose(500_000, None).scale.raw();
+        assert_eq!(scale, 91_750);
+        assert_eq!(bench.at(500), [(FloaterKind::Physical, 100, true)]);
+    }
+
+    #[test]
+    fn five_waves_over_sixty_creeps_add_up_on_as_many_as_there_are_labels() {
+        let mut bench = Bench::new();
+        for (wave, target) in (0..5).flat_map(|wave| (0..60).map(move |target| (wave, target))) {
+            let wave = strike(wave * 200, FloaterKind::Magical, 10);
+            bench.land_on(target, CREEP, wave);
         }
-        let first = bench.0.numbers.iter().map(|number| number.strike.at).min();
+        let shown = bench.at(800);
+        assert_eq!(shown, [(FloaterKind::Magical, 50, false); MAX_FLOATERS]);
+        let first = bench.0.numbers.iter().map(|number| number.last.target);
+        assert!(first.eq((0..MAX_FLOATERS as u32).map(|target| EntityId::new(100 + target, 1))));
+    }
+
+    #[test]
+    fn a_hero_and_gold_take_the_label_of_the_creep_hit_longest_ago() {
+        let mut bench = Bench::new();
+        for target in 0..MAX_FLOATERS as u32 {
+            let at = i64::from(target);
+            bench.land_on(target, CREEP, strike(at, FloaterKind::Physical, 1));
+        }
+        let given = [0, 1].map(|index| bench.0.numbers[index].label);
+        bench.land_on(200, HERO, strike(60, FloaterKind::Physical, 70));
+        bench.land_on(201, CREEP, strike(61, FloaterKind::Gold, 41));
+        let last = bench.0.numbers[MAX_FLOATERS - 2..].iter();
+        let last: Vec<_> = last.map(|number| (number.total, number.label)).collect();
+        assert_eq!(last, [(70, given[0]), (41, given[1])]);
+        let creeps = bench.0.numbers.iter().filter(|number| !number.dear);
+        assert_eq!(creeps.map(|number| number.last.at).min(), Some(2000));
+    }
+
+    #[test]
+    fn a_screen_full_of_heroes_gives_up_only_a_number_that_is_leaving() {
+        let mut bench = Bench::new();
+        for target in 0..MAX_FLOATERS as u32 {
+            let at = i64::from(target);
+            bench.land_on(target, HERO, strike(at, FloaterKind::Physical, 1));
+        }
+        let hit = |at| strike(at, FloaterKind::Physical, 70);
+        bench.land_on(200, HERO, hit(900));
+        assert!(bench.0.numbers.iter().all(|number| number.total == 1));
+        bench.land_on(200, CREEP, hit(902));
+        let first = bench.0.numbers.iter().map(|number| number.last.at).min();
         assert_eq!((bench.0.numbers.len(), first), (MAX_FLOATERS, Some(1000)));
+        assert_eq!(bench.0.numbers[MAX_FLOATERS - 1].total, 70);
+    }
+
+    #[test]
+    fn numbers_keep_their_labels_while_others_come_and_go() {
+        let mut bench = Bench::new();
+        bench.0.turn_to((0, 0), 0);
+        for target in 0..12 {
+            let at = i64::from(target) * 100;
+            bench.land_on(target, CREEP, strike(at, FloaterKind::Physical, 1));
+        }
+        let labels = |bench: &Bench| -> BTreeMap<EntityId, usize> {
+            let numbers = bench.0.numbers.iter();
+            numbers
+                .map(|number| (number.last.target, number.label))
+                .collect()
+        };
+        let mut before = labels(&bench);
+        assert_eq!(before.len(), 12);
+        for at in 0..11 {
+            bench.0.turn_to((0, 0), (1500 + at * 100) * 1000);
+            bench.land_on(
+                50 + at as u32,
+                CREEP,
+                strike(1500 + at * 100, FloaterKind::Pure, 1),
+            );
+            let now = labels(&bench);
+            let stayed = now.iter().filter(|(target, _)| before.contains_key(target));
+            assert!(stayed.clone().count() > 0);
+            assert!(
+                stayed
+                    .into_iter()
+                    .all(|(target, label)| before[target] == *label)
+            );
+            let distinct: std::collections::BTreeSet<_> = now.values().collect();
+            assert_eq!(distinct.len(), now.len());
+            before = now;
+        }
+    }
+
+    #[test]
+    fn large_numbers_push_the_ones_around_them_away_at_every_size() {
+        let white = |critical, total, order| Number {
+            last: Strike {
+                critical,
+                ..strike(0, FloaterKind::Physical, total)
+            },
+            total,
+            critical,
+            dear: true,
+            label: 0,
+            born: 0,
+            order,
+            head: [0; 3],
+        };
+        let beside = |kind, total, order| Number {
+            last: strike(0, kind, total),
+            ..white(false, total, order)
+        };
+        let orders = 0..60;
+        for (order, total) in orders.flat_map(|order| [7, 812, 2155, 99_999].map(|n| (order, n))) {
+            for at in (0..1400).step_by(33).map(|millis| millis * 1000) {
+                let white = white(true, total, order);
+                let half = white.half(at);
+                let [x, y] = white.pose(at, None).offset;
+                for kind in [FloaterKind::Magical, FloaterKind::Pure, FloaterKind::Gold] {
+                    let other = beside(kind, 1280, order + 7);
+                    let [other_x, other_y] = other.pose(at, Some(half)).offset;
+                    let other_half = other.half(at);
+                    let apart = [(x - other_x).abs(), (y - other_y).abs()];
+                    let clear = (0..2).any(|axis| apart[axis] >= half[axis] + other_half[axis]);
+                    assert!(clear, "{total} and {kind:?} at {at}: {apart:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_picture_going_back_or_to_another_match_takes_the_numbers_with_it() {
+        let shown = |epoch, millis: i64| {
+            let mut bench = Bench::new();
+            bench.0.turn_to((1, 1), 4_000_000);
+            bench.land_on(0, CREEP, strike(4000, FloaterKind::Physical, 50));
+            bench.0.turn_to(epoch, millis * 1000);
+            bench.0.numbers.len()
+        };
+        assert_eq!(shown((1, 1), 4100), 1);
+        assert_eq!(shown((1, 1), 3999), 0);
+        assert_eq!([shown((1, 2), 4100), shown((2, 1), 4100)], [0, 0]);
+    }
+
+    #[test]
+    fn gold_of_a_rune_is_over_the_players_hero_and_other_gold_over_what_paid_it() {
+        let [taker, own] = [1, 2].map(|id| EntityId::new(id, 1));
+        let rune = EventKind::RuneActivated {
+            unit: taker,
+            kind: dotaoss_proto::RuneKind::Bounty,
+            bottled: false,
+            gold: Some(40),
+        };
+        assert_eq!(payer(&rune, Some(own)), Some(own));
+        assert_eq!(payer(&rune, None), None);
+        let nothing = damaged(Some(1), 7, 30, DamageKind::Pure);
+        assert_eq!(payer(&nothing, Some(own)), None);
     }
 
     #[test]
     fn a_strike_told_long_after_it_happened_is_not_shown() {
         let mut bench = Bench::new();
         bench.0.now = 10_000_000;
-        let place = |_: &Strike, _: &CombatFloaters| Some([0; 3]);
+        let place = |_: &Strike, _: &CombatFloaters| Some(CREEP);
         bench.0.land(strike(0, FloaterKind::Physical, 50), place);
         assert_eq!(bench.0.numbers.len(), 0);
     }

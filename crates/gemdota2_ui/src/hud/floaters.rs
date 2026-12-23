@@ -36,6 +36,9 @@ impl FloaterKind {
 /// One number on screen this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Floater {
+    /// Which of the [`MAX_FLOATERS`] labels shows it. A number that keeps its label is written
+    /// again only when it changes, whatever others come and go.
+    pub label: usize,
     /// Where its middle is, in physical Q26.6 pixels.
     pub center_q6: [i32; 2],
     pub kind: FloaterKind,
@@ -54,7 +57,8 @@ struct Slot {
 
 pub(super) struct Floaters {
     slots: Vec<Slot>,
-    shown: usize,
+    /// The slots on screen, in the order of the numbers they were given.
+    shown: Vec<usize>,
 }
 
 pub(super) fn compose(tree: &mut Xml) {
@@ -93,26 +97,29 @@ impl Floaters {
                 written: None,
             });
         }
-        Ok(Self { slots, shown: 0 })
+        let shown = Vec::with_capacity(MAX_FLOATERS);
+        Ok(Self { slots, shown })
     }
 
     pub fn bind(&mut self, ui: &mut Ui, floaters: &[Floater]) -> Result<(), Error> {
-        let count = floaters.len().min(self.slots.len());
-        for slot in &self.slots[count..self.shown.max(count)] {
-            ui.set_visible(slot.root, false)?;
+        for &index in &self.shown {
+            if floaters.iter().all(|floater| floater.label != index) {
+                ui.set_visible(self.slots[index].root, false)?;
+            }
         }
-        for (slot, floater) in self.slots.iter_mut().zip(floaters) {
-            slot.bind(ui, floater)?;
+        self.shown.clear();
+        for floater in floaters.iter().take(MAX_FLOATERS) {
+            let slot = self.slots.get_mut(floater.label);
+            slot.ok_or(Error::Limit("numbers"))?.bind(ui, floater)?;
+            self.shown.push(floater.label);
         }
-        self.shown = count;
         Ok(())
     }
 
-    /// The text of every number on screen and the panel that carries it, in the order drawn.
+    /// The panel that carries the text of every number on screen, in the order they were given.
     pub fn shown<'a>(&'a self, ui: &'a Ui) -> impl Iterator<Item = &'a crate::Panel> {
-        let numbers = self.slots[..self.shown]
-            .iter()
-            .map(|slot| slot.labels[EDGES]);
+        let numbers = self.shown.iter();
+        let numbers = numbers.map(|&index| self.slots[index].labels[EDGES]);
         numbers.filter_map(|label| ui.panel(label).ok())
     }
 }

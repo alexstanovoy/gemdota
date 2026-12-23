@@ -1,6 +1,11 @@
 //! The numbers over the world, from what a server tells of a hit to the label on screen.
-use super::super::sounds::places::Stage;
-use dotaoss_proto::{DamageKind, EntityId, EventKind, UnitKind};
+use super::super::sounds::{
+    duel::{RADIANT, duel},
+    ear::Ear,
+    places::Stage,
+};
+use dotaoss_proto::{DamageKind, EntityId, EventKind, HeroId, RuneKind, UnitKind, Vec2};
+use gemdota2_engine::api::{Control, Input, Tick};
 use gemdota2_testkit::{Expected, expect};
 use gemdota2_ui::hud::{Floater, FloaterKind};
 
@@ -28,6 +33,35 @@ fn last_hit(unit: EntityId, by: EntityId, gross: u16) -> EventKind {
         credited_hero: None,
         bounty_gross: Some(gross),
     }
+}
+
+fn critical(blow: EventKind) -> EventKind {
+    let EventKind::Damaged { .. } = blow else {
+        panic!("not a blow: {blow:?}");
+    };
+    let mut blow = blow;
+    if let EventKind::Damaged { critical, .. } = &mut blow {
+        *critical = true;
+    }
+    blow
+}
+
+/// The left, top, right and bottom of what each number covers with ink, in pixels.
+fn inked(stage: &Stage) -> Vec<(FloaterKind, [f32; 4])> {
+    let bars = stage.ear.client.world_overlay().bars();
+    let bars = bars.expect("the interface over the world");
+    let viewport = bars.ui().viewport();
+    let rects = bars.shown_floaters().map(|label| {
+        let mut ink = label.label.as_ref().and_then(|text| text.ink).expect("ink");
+        for axis in 0..2 {
+            ink.origin[axis] += label.geometry.content_box.origin[axis];
+        }
+        let ink = viewport.physical(label.geometry.transform.bounds(ink));
+        let [x, y, width, height] = ink.map(|v| v.raw() as f32 / 64.0);
+        [x, y, x + width, y + height]
+    });
+    let kinds = shown(stage).into_iter().map(|floater| floater.kind);
+    kinds.zip(rects).collect()
 }
 
 fn shown(stage: &Stage) -> Vec<Floater> {
@@ -138,5 +172,174 @@ fn only_the_players_own_blows_are_counted_and_none_if_they_are_hidden() {
     expect(
         (others.len(), hidden.len(), read(&stage).len()),
         Expected::owner("the tower's and the enemy's do not show", (0, 0, 1)),
+    );
+}
+
+#[test]
+fn a_critical_kill_covers_neither_its_gold_nor_the_numbers_beside_it() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
+    stage.raised([], 3);
+    let blow = |amount, kind| hit(hero, body, amount, kind);
+    stage.tell([
+        blow(1280, DamageKind::Magical),
+        blow(1960, DamageKind::Pure),
+        critical(blow(2155, DamageKind::Physical)),
+        last_hit(body, hero, 350),
+    ]);
+    let mut covered = Vec::new();
+    let mut most = 0;
+    for picture in 0..45 {
+        let numbers = inked(&stage);
+        most = most.max(numbers.len());
+        for (index, (kind, [left, top, right, bottom])) in numbers.iter().enumerate() {
+            for (other, [l, t, r, b]) in &numbers[index + 1..] {
+                if left < r && l < right && top < b && t < bottom {
+                    covered.push((picture, *kind, *other));
+                }
+            }
+        }
+        // Another hit on the way makes them jump again.
+        let more = (picture == 12).then(|| critical(blow(1033, DamageKind::Physical)));
+        stage.tell(more);
+    }
+    expect(
+        (most, covered),
+        Expected::owner(
+            "four numbers, each to be read on every picture",
+            (4, vec![]),
+        ),
+    );
+}
+
+#[test]
+fn a_number_keeps_its_label_while_older_ones_leave() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.id;
+    let bodies: Vec<EntityId> = (0..12)
+        .map(|index| stage.stand(index, stage.enemy.clone(), UnitKind::CreepMelee))
+        .collect();
+    stage.raised([], 3);
+    for (body, amount) in bodies.into_iter().zip(20..) {
+        stage.tell([hit(hero, body, amount, DamageKind::Physical)]);
+    }
+    stage.ear.frames(4);
+    let written = |stage: &Stage| -> Vec<Option<String>> {
+        let bars = stage.ear.client.world_overlay().bars();
+        let ui = bars.expect("the interface over the world").ui();
+        let labels = ui.descendants(ui.root()).expect("its panels");
+        let labels = labels.iter().filter(|panel| {
+            let name = panel.name.as_deref().unwrap_or_default();
+            name.starts_with("FloaterEdge") || name == "FloaterNumber"
+        });
+        labels.map(|label| label.text.clone()).collect()
+    };
+    let mut before = written(&stage);
+    let mut counts = vec![shown(&stage).len()];
+    let mut rewritten = 0;
+    while !shown(&stage).is_empty() && counts.len() < 90 {
+        stage.tell([]);
+        let now = written(&stage);
+        rewritten += before.iter().zip(&now).filter(|(a, b)| a != b).count();
+        before = now;
+        counts.push(shown(&stage).len());
+    }
+    counts.dedup();
+    expect(
+        (counts, rewritten),
+        Expected::owner(
+            "twelve numbers leave one after another, and no label is written again",
+            ((0..=12).rev().collect::<Vec<_>>(), 0),
+        ),
+    );
+}
+
+#[test]
+fn the_gold_of_an_allys_bounty_rune_rises_over_the_players_own_hero() {
+    let mut stage = Stage::open();
+    let hero = stage.hero.clone();
+    let ally = stage.stand(0, hero.clone(), UnitKind::Hero);
+    let far = Vec2::from_ints(hero.pos.x.to_int() + 7000, hero.pos.y.to_int() + 7000);
+    let unit = stage.view().units.last_mut().expect("the ally");
+    unit.pos = far;
+    stage.raised([], 3);
+    let rune = EventKind::RuneActivated {
+        unit: ally,
+        kind: RuneKind::Bounty,
+        bottled: false,
+        gold: Some(40),
+    };
+    stage.raised([rune], 3);
+    let at = stage.ear.now();
+    let foot = stage.ear.client.pixel_of(at, hero.pos, 0);
+    let [x, y] = foot.expect("the hero on screen").map(|v| v as i32);
+    let close = shown(&stage).into_iter().map(|number| {
+        let [gold_x, gold_y] = number.center_q6.map(|v| v / 64);
+        ((gold_x - x).abs() < 30, (1..250).contains(&(y - gold_y)))
+    });
+    expect(
+        (read(&stage), close.collect::<Vec<_>>()),
+        Expected::owner(
+            "the player's own share, over the head of their hero",
+            (
+                vec![(FloaterKind::Gold, "+40".to_owned())],
+                vec![(true, true)],
+            ),
+        ),
+    );
+}
+
+#[test]
+fn numbers_go_when_a_recording_jumps_back() {
+    let duel = duel();
+    let fiend = duel.fiend;
+    let struck = duel.told.iter().find(|(_, event)| {
+        matches!(event, EventKind::Damaged { source: Some(by), amount: 1.., .. } if *by == fiend)
+    });
+    let struck = struck.expect("a blow of the hero").0;
+    let mut ear = Ear::at_menu();
+    ear.open(duel.recording.clone(), RADIANT);
+    let jump = |ear: &mut Ear, tick: u32| {
+        let at = ear.now();
+        let seek = Input::Transport(Control::Seek(Tick::new(tick)));
+        ear.client.input(at, seek).expect("jump");
+        ear.frame();
+    };
+    let numbers = |ear: &Ear| ear.client.floaters().shown().len();
+    jump(&mut ear, struck - 20);
+    let before = numbers(&ear);
+    ear.frames(26);
+    let after = numbers(&ear);
+    jump(&mut ear, struck - 20);
+    expect(
+        (before, after > 0, numbers(&ear)),
+        Expected::owner("what is on screen has not happened yet", (0, true, 0)),
+    );
+}
+
+#[test]
+fn numbers_do_not_outlive_the_match_they_belong_to() {
+    let struck = || {
+        let mut stage = Stage::open();
+        let hero = stage.hero.id;
+        let body = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
+        stage.raised([], 3);
+        stage.raised([hit(hero, body, 50, DamageKind::Physical)], 3);
+        let seen = shown(&stage).len();
+        (stage, seen)
+    };
+    let (mut left, seen) = struck();
+    let at = left.ear.now();
+    left.ear.client.input(at, Input::Leave).expect("leave");
+    left.ear.frame();
+    let (mut next, seen_next) = struck();
+    let at = next.ear.now();
+    let another = next.ear.client.launch_demo(at, HeroId::SHADOW_FIEND);
+    another.expect("start another match");
+    next.ear.frame();
+    expect(
+        ([seen, seen_next], [shown(&left).len(), shown(&next).len()]),
+        Expected::owner("gone with the first picture after it", ([1, 1], [0, 0])),
     );
 }

@@ -433,6 +433,50 @@ fn a_creep_the_player_finishes_rings_and_pays_at_a_full_purse() {
 }
 
 #[test]
+fn a_single_blow_that_kills_shows_its_damage_and_its_gold_over_the_kill() {
+    let mut player = Player::with(&[]);
+    // A held hero hits nothing, so nothing is on screen that the blow could add to.
+    let own = Target::Unit(player.hero().id);
+    let ticks = dotaoss_proto::Ticks::new(75);
+    player.ear.cheat(Cheat::Stun { target: own, ticks });
+    let creep = player.worn_creep();
+    player.ear.seconds(2);
+    player.attack(&creep);
+    let mut told = Vec::new();
+    for _ in 0..90 {
+        let numbers = player.ear.client.floaters().shown().to_vec();
+        if numbers.iter().any(|number| number.kind == Gold) {
+            told = numbers;
+            break;
+        }
+        expect(
+            numbers.len(),
+            Expected::self_check("no blow before the one that kills", 0),
+        );
+        player.ear.frame();
+    }
+    let hero = player.hero();
+    let at = player.ear.now();
+    let across = |spot| {
+        let pixel = player.ear.client.pixel_of(at, spot, 0).expect("on screen");
+        pixel[0] as i32
+    };
+    let [kill, killer] = [across(creep.pos), across(hero.pos)];
+    let places = told.iter().map(|number| {
+        let x = number.center_q6[0] / 64;
+        let over_the_kill = (x - kill).abs() * 4 < (x - killer).abs();
+        (number.kind, over_the_kill)
+    });
+    expect(
+        ((kill - killer).abs() > 30, places.collect::<Vec<_>>()),
+        Expected::owner(
+            "the blow and the gold it earned, both over the creep and not over the hero",
+            (true, vec![(Physical, true), (Gold, true)]),
+        ),
+    );
+}
+
+#[test]
 fn death_ends_an_aim_and_the_keys_of_items_say_so() {
     let mut player = Player::with(&["blink"]);
     let hero = player.hero();

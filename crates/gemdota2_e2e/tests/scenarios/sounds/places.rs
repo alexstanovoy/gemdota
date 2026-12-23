@@ -76,6 +76,11 @@ impl Stage {
         id
     }
 
+    /// Let one tick pass in which only these facts happen.
+    pub fn tell(&mut self, events: impl IntoIterator<Item = EventKind>) {
+        self.ear.tell(&mut self.record, events);
+    }
+
     /// Let so many ticks pass, the first of them with these facts. Returns the stock sounds they
     /// raised, sorted. The birds and the music go on, and a hero may have a word to say.
     pub fn raised(
