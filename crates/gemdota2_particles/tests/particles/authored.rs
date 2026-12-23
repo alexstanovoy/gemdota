@@ -762,3 +762,53 @@ fn a_side_of_a_box_runs_between_two_points_in_the_colour_of_a_third() {
     );
     assert_eq!(particles.color_rgb(), &[yellow; 3]);
 }
+
+/// The body of the preview of a dragged cast, `range_finder_cone_body.vpcf`, goes from one point to
+/// another, also once they move, and is as wide at each as a component of a third.
+#[test]
+fn a_way_between_two_points_is_as_wide_as_a_third_says_and_goes_with_them() {
+    let ends = [
+        ("m_nStartControlPointNumber", Value::Int(1)),
+        ("m_nEndControlPointNumber", Value::Int(2)),
+    ];
+    let end = |cp| Value::from(Object::from([("m_nControlPoint", Value::Int(cp))]));
+    let scaled = Value::from("PARTICLE_SET_SCALE_INITIAL_VALUE");
+    let system = Authored::new(3)
+        .with(
+            "m_Initializers",
+            "C_INIT_InitFloat",
+            &[("m_InputValue", Value::Float(0.5))],
+        )
+        .with(
+            "m_Operators",
+            "C_OP_MaintainSequentialPath",
+            &[
+                ("m_flTolerance", Value::Float(2.)),
+                ("m_flNumToAssign", Value::Float(3.)),
+                ("m_PathParams", Object::from(ends).into()),
+            ],
+        )
+        .with(
+            "m_Operators",
+            "C_OP_PercentageBetweenTransformLerpCPs",
+            &[
+                ("m_bRadialCheck", Value::Bool(false)),
+                ("m_nOutputStartCP", Value::Int(3)),
+                ("m_nOutputStartField", Value::Int(1)),
+                ("m_nOutputEndCP", Value::Int(3)),
+                ("m_nSetMethod", scaled),
+                ("m_TransformStart", end(1)),
+                ("m_TransformEnd", end(2)),
+            ],
+        );
+    let widths = (3, Vec3::new(200., 100., 0.));
+    let place = |along: f32| {
+        let set = points(&[(1, Vec3::Y * 10.), (2, Vec3::Y * along), widths]);
+        let sim = system.run(&set);
+        let particles = sim.root().particles();
+        let at = particles.pos().iter().map(|at| at.y).collect::<Vec<_>>();
+        (at, particles.radius().to_vec())
+    };
+    assert_eq!(place(110.), (vec![10., 60., 110.], vec![50., 75., 100.]));
+    assert_eq!(place(210.), (vec![10., 110., 210.], vec![50., 75., 100.]));
+}

@@ -2546,10 +2546,12 @@ pub enum Operator {
         additive: bool,
         angle: bool,
     },
+    /// A scalar by how far along the way from one control point to another the particle is
+    /// (`C_OP_PercentageBetweenCPs`, `C_OP_PercentageBetweenCPLerpCPs`).
     Percentage {
         field: ScalarField,
         input: [f32; 2],
-        output: [f32; 2],
+        output: [ScalarInput; 2],
         start: CpIndex,
         end: CpIndex,
         radial: bool,
@@ -3359,7 +3361,9 @@ impl Operator {
         match self {
             Self::LockPath { path, pairs } => path.points_read(*pairs),
             Self::Noise { range, .. } => reads_of(range),
-            Self::Percentage { start, end, .. } => CpMask::of(*start).with(*end),
+            Self::Percentage {
+                start, end, output, ..
+            } => CpMask::of(*start).with(*end).union(reads_of(output)),
             Self::ControlDistance { start, end, .. } => CpMask::of(*start).with(*end),
             Self::ScalePreviousDistance { .. }
             | Self::SwitchSequence { .. }
@@ -3694,7 +3698,7 @@ impl Operator {
             Self::Percentage {
                 field,
                 input,
-                output,
+                ref output,
                 start,
                 end,
                 active,
@@ -3716,6 +3720,9 @@ impl Operator {
                 if active && !(input[0].min(input[1])..=input[0].max(input[1])).contains(&t) {
                     return;
                 }
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let output = output.each_ref().map(|end| end.eval(&at, &mut rng));
                 let mapped = lerp(output, fraction(t, input));
                 let result = method.apply(
                     particle.attributes().get(field),

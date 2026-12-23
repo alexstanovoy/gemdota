@@ -697,6 +697,32 @@ fn operator(name: &str, item: &Value) -> Option<Operator> {
             input: input(1.)?,
             output: output()?,
         },
+        "C_OP_PercentageBetweenCPLerpCPs" | "C_OP_PercentageBetweenTransformLerpCPs" => {
+            let flag = |key: &str, default| item.get(key).map_or(Some(default), Value::as_bool);
+            let end = |key: &str, member: &str| match item.get(key) {
+                Some(transform) => point(transform, "m_nControlPoint", 0),
+                None => point(item, member, 0),
+            };
+            let output = |cp: &str, component: &str| {
+                Some(ScalarInput::control_point(
+                    point(item, cp, 1)?,
+                    u8::try_from(point(item, component, 0)?.get()).ok()?,
+                ))
+            };
+            Operator::Percentage {
+                field: scalar("m_nFieldOutput", source::Field::RADIUS)?,
+                input: input(1.)?,
+                output: [
+                    output("m_nOutputStartCP", "m_nOutputStartField")?,
+                    output("m_nOutputEndCP", "m_nOutputEndField")?,
+                ],
+                start: end("m_TransformStart", "m_nStartCP")?,
+                end: end("m_TransformEnd", "m_nEndCP")?,
+                radial: flag("m_bRadialCheck", true)?,
+                active: flag("m_bActiveRange", false)?,
+                method: method(item)?,
+            }
+        }
         "C_OP_DistanceBetweenCPs" => Operator::ControlDistance {
             start: point(item, "m_nStartCP", 0)?,
             end: point(item, "m_nEndCP", 1)?,

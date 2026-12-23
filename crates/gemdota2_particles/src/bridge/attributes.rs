@@ -1096,14 +1096,15 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         S::PercentageBetweenTransforms(value) => Operator::Percentage {
             field: ramp_field(value.field, status_effect_only)?,
             input: value.input,
-            output: value.output,
+            output: value.output.map(ScalarInput::literal),
             start: transform(value.start)?,
             end: transform(value.end)?,
             radial: value.radial,
             active: value.active_range,
             method: set_method_of(value.set_method),
         },
-        S::MaintainSequentialPath(p) if p.tolerance == 0. => Operator::MaintainPath {
+        // Its tolerance only spares the game the work for a path that has hardly moved.
+        S::MaintainSequentialPath(p) => Operator::MaintainPath {
             path: (&p.path).into(),
             count: scalar_input(&p.count)?,
             max_distance: scalar_input(&p.max_distance)?,

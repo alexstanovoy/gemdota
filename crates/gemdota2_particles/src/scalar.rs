@@ -257,6 +257,14 @@ impl ScalarInput {
         }
     }
 
+    /// A component of a control point's position, as it is.
+    pub(crate) fn control_point(cp: CpIndex, component: u8) -> Self {
+        Self {
+            source: ScalarSource::ControlPointComponent { cp, component },
+            mapping: ScalarMapping::Direct,
+        }
+    }
+
     pub(crate) fn constant(&self) -> Option<f32> {
         match self.source {
             ScalarSource::Literal(v) => Some(self.mapping.map(v)),
