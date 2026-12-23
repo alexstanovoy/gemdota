@@ -1,7 +1,7 @@
 //! Closed-form fixed-point camera rig and terrain elevation queries.
 //! Panning is anchored at input edges so sampling at any instant is rate-independent.
 use crate::api::{Camera, Duration, Instant, PickError, WorldPoint};
-use alloc::vec::Vec;
+use alloc::{collections::VecDeque, vec::Vec};
 use dotaoss_proto::{Angle, Fixed, Vec2};
 use gemdota2_assets::dota_7029_constants::{
     CAMERA_DISTANCE_MIN_Q16 as MIN_DISTANCE_Q16, CAMERA_DISTANCE_Q16 as DEFAULT_DISTANCE_Q16,
@@ -61,6 +61,42 @@ fn exp_neg_10_q30(elapsed_ns: u64) -> u64 {
     u64::try_from(rounded.min(u128::from(Q30))).unwrap_or(Q30)
 }
 
+/// Along an angle, one unit long in Q2.30.
+fn unit_direction(angle: Angle) -> [i64; 2] {
+    let heading = dotaoss_core::heading_of(angle);
+    let [x, y] = [i64::from(heading.x.raw), i64::from(heading.y.raw)];
+    let length = (x * x + y * y).isqrt().max(1);
+    [(x << 30) / length, (y << 30) / length]
+}
+
+const fn is_hole(height: i32) -> bool {
+    height <= CAMERA_VALID_GROUND_MIN_Q16
+}
+
+/// The heights of a grid with every hole as high as the ground nearest to it.
+fn without_holes(heights: &[i32], width: usize) -> Vec<i32> {
+    let mut ground = heights.to_vec();
+    let mut edge: VecDeque<_> = (0..ground.len())
+        .filter(|&at| !is_hole(ground[at]))
+        .collect();
+    while let Some(at) = edge.pop_front() {
+        let column = at % width;
+        let beside = [
+            (column > 0).then(|| at - 1),
+            (column + 1 < width).then(|| at + 1),
+            at.checked_sub(width),
+            Some(at + width).filter(|&above| above < ground.len()),
+        ];
+        for hole in beside.into_iter().flatten() {
+            if is_hole(ground[hole]) {
+                ground[hole] = ground[at];
+                edge.push_back(hole);
+            }
+        }
+    }
+    ground
+}
+
 /// Pure fixed-point heightfield supplying terrain elevation and ray-terrain depth.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerrainGrid {
@@ -69,7 +105,11 @@ pub enum TerrainGrid {
         min_xy: [i64; 2],
         cell_q16: i64,
         size: [u32; 2],
+        /// As the map has them, holes included.
         heights: Vec<i32>,
+        /// The same with every hole as high as the ground nearest to it, for all that has to
+        /// stand somewhere.
+        ground: Vec<i32>,
     },
 }
 
@@ -111,6 +151,7 @@ impl TerrainGrid {
             min_xy: [i64::from(min_xy.x.raw), i64::from(min_xy.y.raw)],
             cell_q16: i64::from(cell.raw),
             size,
+            ground: without_holes(&heights, size[0] as usize),
             heights,
         })
     }
@@ -121,17 +162,18 @@ impl TerrainGrid {
         self.sample_height(pos, false).unwrap_or(Fixed::ZERO)
     }
 
-    /// Sample height, optionally rejecting cells where any bilinear corner is a map hole
-    /// (`<= CAMERA_VALID_GROUND_MIN_Q16`) so chasm values never bleed into valid neighbors.
+    /// Sample height, or none where any bilinear corner is a hole and holes are rejected.
     fn sample_height(&self, pos: Vec2, reject_holes: bool) -> Option<Fixed> {
         match self {
-            Self::Flat(z) => (!reject_holes || z.raw > CAMERA_VALID_GROUND_MIN_Q16).then_some(*z),
+            Self::Flat(z) => (!reject_holes || !is_hole(z.raw)).then_some(*z),
             Self::Grid {
                 min_xy,
                 cell_q16,
                 size,
                 heights,
+                ground,
             } => {
+                let heights = if reject_holes { heights } else { ground };
                 let [w, h] = *size;
                 let max_x = i64::from(w - 1);
                 let max_y = i64::from(h - 1);
@@ -153,20 +195,16 @@ impl TerrainGrid {
                 let (x0, x1, fx) = coord(pos.x.raw, min_xy[0], max_x);
                 let (y0, y1, fy) = coord(pos.y.raw, min_xy[1], max_y);
                 let stride = w as usize;
-                let c00 = i64::from(heights[y0 * stride + x0]);
-                let c10 = i64::from(heights[y0 * stride + x1]);
-                let c01 = i64::from(heights[y1 * stride + x0]);
-                let c11 = i64::from(heights[y1 * stride + x1]);
-                if reject_holes {
-                    let min_valid = i64::from(CAMERA_VALID_GROUND_MIN_Q16);
-                    if c00 <= min_valid || c10 <= min_valid || c01 <= min_valid || c11 <= min_valid
-                    {
-                        return None;
-                    }
+                let c00 = heights[y0 * stride + x0];
+                let c10 = heights[y0 * stride + x1];
+                let c01 = heights[y1 * stride + x0];
+                let c11 = heights[y1 * stride + x1];
+                if reject_holes && [c00, c10, c01, c11].into_iter().any(is_hole) {
+                    return None;
                 }
                 let lerp = |a: i64, b: i64, f: i64| a + (((b - a) * f) >> 16);
-                let bottom = lerp(c00, c10, fx);
-                let top = lerp(c01, c11, fx);
+                let bottom = lerp(c00.into(), c10.into(), fx);
+                let top = lerp(c01.into(), c11.into(), fx);
                 Some(Fixed {
                     raw: lerp(bottom, top, fy).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
                         as i32,
@@ -332,6 +370,8 @@ impl CameraRig {
         }
     }
 
+    /// Keeps the eye between two corners, as the game does: how far the ground looked at may
+    /// be from them changes with the zoom.
     pub fn set_bounds(&mut self, min: Vec2, max: Vec2) {
         self.bounds = Some([
             [i64::from(min.x.raw), i64::from(min.y.raw)],
@@ -340,7 +380,7 @@ impl CameraRig {
         self.anchor_focus = self.clamp(self.anchor_focus);
     }
 
-    /// Apply cooked Pack v8 `MapFrame` world bounds to the camera rig.
+    /// Keeps the eye where a map lets it be.
     pub fn set_map_frame(&mut self, frame: gemdota2_assets::MapFrame) {
         let [x, y, w, h] = frame.world_bounds;
         self.set_bounds(Vec2::from_ints(x, y), Vec2::from_ints(x + w, y + h));
@@ -454,9 +494,21 @@ impl CameraRig {
         self.follow
     }
 
+    /// The way from the eye to the ground it looks at.
+    fn reach(&self) -> [i64; 3] {
+        let [yaw_x, yaw_y] = unit_direction(self.yaw);
+        let [level, down] = unit_direction(self.pitch());
+        let forward = [(yaw_x * level) >> 30, (yaw_y * level) >> 30, down];
+        let distance = i128::from(self.distance_q16());
+        forward.map(|axis| ((i128::from(axis) * distance) >> 30) as i64)
+    }
+
     fn clamp(&self, xy: [i64; 2]) -> [i64; 2] {
         match self.bounds {
-            Some([lo, hi]) => [xy[0].clamp(lo[0], hi[0]), xy[1].clamp(lo[1], hi[1])],
+            Some([lo, hi]) => {
+                let reach = self.reach();
+                [0, 1].map(|axis| xy[axis].clamp(lo[axis] + reach[axis], hi[axis] + reach[axis]))
+            }
             None => [
                 xy[0].clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
                 xy[1].clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
@@ -666,30 +718,15 @@ impl CameraRig {
         hero_pos: Option<Vec2>,
     ) -> Result<Camera, PickError> {
         let target = self.focus_point(at, terrain, hero_pos).raw();
-        let distance_q16 = self.distance_q16();
-        let pitch = self.pitch();
-        // Compute unit forward vector in Q2.30 to step backward by `distance_q16`.
-        let unit_dir = |angle: Angle| -> [i64; 2] {
-            let v = dotaoss_core::heading_of(angle);
-            let [x, y] = [i64::from(v.x.raw), i64::from(v.y.raw)];
-            let len = (x * x + y * y).isqrt().max(1);
-            [(x << 30) / len, (y << 30) / len]
-        };
-        let [yx, yy] = unit_dir(self.yaw);
-        let [cos_p, sin_p] = unit_dir(pitch);
-        let fwd = [(yx * cos_p) >> 30, (yy * cos_p) >> 30, sin_p];
-        let eye = [
-            target[0] - ((i128::from(fwd[0]) * i128::from(distance_q16)) >> 30) as i64,
-            target[1] - ((i128::from(fwd[1]) * i128::from(distance_q16)) >> 30) as i64,
-            target[2] - ((i128::from(fwd[2]) * i128::from(distance_q16)) >> 30) as i64,
-        ];
+        let reach = self.reach();
+        let eye = [0, 1, 2].map(|axis| target[axis] - reach[axis]);
         let focal_pixels = ((u64::from(viewport[1]) * self.focal_ratio() + FOCAL_SCALE / 2)
             / FOCAL_SCALE)
             .max(1) as u32;
         Camera::new(
             WorldPoint::from_raw(eye),
             self.yaw,
-            pitch,
+            self.pitch(),
             viewport,
             focal_pixels,
         )

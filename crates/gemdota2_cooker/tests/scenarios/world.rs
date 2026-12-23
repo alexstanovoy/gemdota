@@ -27,10 +27,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     assert_eq!(map_frame.fog_bounds, [-256, -256, 18944, 18944]);
     assert_eq!(map_frame.minimap_bounds, [-256, -256, 18944, 18944]);
     let hf = world.heightfield.as_ref().expect("cooked heightfield");
-    assert_eq!(hf.size, [129, 129]);
+    assert_eq!(hf.size, [593, 593]);
     assert_eq!(hf.min_xy, [-256, -256]);
     assert!(hf.cell_q16 > 0);
-    assert_eq!(hf.heights.len(), 129 * 129);
+    assert_eq!(hf.heights.len(), 593 * 593);
     let fragments = authored
         .geometry
         .placements
@@ -202,8 +202,19 @@ fn heightfield_excludes_trees_and_props_on_demo_and_dota() {
         let world = plan.place_world(&install, world_path).unwrap();
         let hf = world.heightfield.as_ref().expect("cooked heightfield");
         let sim_off = world.map_frame.expect("cooked map frame").sim_offset;
-        let min_h = hf.heights.iter().copied().min().unwrap() as f64 / 65536.0;
-        let max_h = hf.heights.iter().copied().max().unwrap() as f64 / 65536.0;
+        let [min_x, min_y, width, depth] = world.map_frame.unwrap().world_bounds;
+        let played = hf.heights.iter().enumerate().filter(|&(node, &height)| {
+            let at = [node % hf.size[0] as usize, node / hf.size[0] as usize];
+            let [x, y] = [0, 1].map(|axis| hf.min_xy[axis] + at[axis] as i32 * (hf.cell_q16 >> 16));
+            height != i32::MIN
+                && (min_x..=min_x + width).contains(&x)
+                && (min_y..=min_y + depth).contains(&y)
+        });
+        let played: Vec<_> = played
+            .map(|(_, height)| f64::from(*height) / 65536.0)
+            .collect();
+        let min_h = played.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_h = played.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         assert!(
             min_h >= -4096.0 && max_h <= 1088.0,
             "{label}: heightfield range [{min_h:.1}, {max_h:.1}] out of terrain bounds"
@@ -368,7 +379,7 @@ fn pack_v13_cooked_fields_roundtrip() {
     // 1. MapFrame cooked identically in BootDescriptor & World.
     let expected_frame = MapFrame {
         sim_offset: [9216, 9216],
-        world_bounds: [-256, -256, 18944, 18944],
+        world_bounds: [768, -256, 16896, 17920],
         fog_bounds: [-256, -256, 18944, 18944],
         minimap_bounds: [-256, -256, 18944, 18944],
     };
@@ -384,10 +395,10 @@ fn pack_v13_cooked_fields_roundtrip() {
 
     // 2. HeightField cooked as fixed-point i32 Q16.16 grid.
     let hf = world.heightfield.as_ref().expect("cooked heightfield");
-    assert_eq!(hf.size, [129, 129]);
+    assert_eq!(hf.size, [593, 593]);
     assert_eq!(hf.min_xy, [-256, -256]);
     assert!(hf.cell_q16 > 0);
-    assert_eq!(hf.heights.len(), 129 * 129);
+    assert_eq!(hf.heights.len(), 593 * 593);
     let min_z = *hf.heights.iter().min().unwrap() as f32 / 65536.0;
     let max_z = *hf.heights.iter().max().unwrap() as f32 / 65536.0;
     assert!(

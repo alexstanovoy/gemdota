@@ -136,11 +136,14 @@ impl Plan {
         let env = DotaEnvironment::from_lumps(&lumps)?;
         let (lighting, dropped_unknown_lut_ops) = self.cook_lighting(install, &env, &lumps)?;
         let overview = read_map_overview(install, path, self.overview_for(path));
-        let resolved = resolve_map_frame(&env, Some(&data), overview.as_ref());
+        let resolved = resolve_map_frame(&env, &lumps, Some(&data), overview.as_ref());
         let map_frame = resolved.map(|(frame, _)| frame);
-        let heightfield = resolved.and_then(|(frame, source_bounds)| {
-            cook_heightfield(install, &data, &lumps, source_bounds, frame.sim_offset)
-        });
+        let heightfield = match resolved.zip(map_name_from_world_path(path)) {
+            Some(((frame, bounds), map)) => {
+                cook_heightfield(install, map, bounds, frame.sim_offset)?
+            }
+            None => None,
+        };
         let extras = WorldExtras {
             env: Some(&env),
             lighting,
@@ -465,6 +468,7 @@ pub(super) fn read_map_overview(
 
 pub(super) fn resolve_map_frame(
     env: &DotaEnvironment,
+    lumps: &[EntityLump],
     data: Option<&WorldDescriptors>,
     overview: Option<&MapOverview>,
 ) -> Option<(MapFrame, [i32; 4])> {
@@ -494,7 +498,7 @@ pub(super) fn resolve_map_frame(
     };
     let fog_bounds = shift(source_fog);
     let minimap_bounds = shift(overview.map_or(source_fog, |o| o.source_bounds));
-    let world_bounds = fog_bounds;
+    let world_bounds = eye_bounds(lumps).map_or(fog_bounds, shift);
     let frame = MapFrame {
         sim_offset,
         world_bounds,
@@ -503,6 +507,25 @@ pub(super) fn resolve_map_frame(
     };
     frame.validate().ok()?;
     Some((frame, source_fog))
+}
+
+/// Where the camera of a map may be, which its `world_bounds` says.
+fn eye_bounds(lumps: &[EntityLump]) -> Option<[i32; 4]> {
+    let mut entities = lumps.iter().flat_map(|lump| &lump.entities);
+    let bounds = entities.find(|entity| {
+        entity.get("classname").and_then(Kv3Value::as_str) == Some("world_bounds")
+    })?;
+    let corner = |key| entity_vec3(bounds, key).map(|corner| corner.map(|axis| axis as f32));
+    let [min_x, min_y, _] = corner("min")?;
+    let [max_x, max_y, _] = corner("max")?;
+    let [min_x, min_y, max_x, max_y] = [min_x, min_y, max_x, max_y].map(|axis| fixed(axis, 0));
+    let [min_x, min_y] = [min_x.ok()?, min_y.ok()?];
+    let sides = [
+        max_x.ok()?.checked_sub(min_x)?,
+        max_y.ok()?.checked_sub(min_y)?,
+    ];
+    let is_area = sides.iter().all(|&side| side > 0);
+    is_area.then_some([min_x, min_y, sides[0], sides[1]])
 }
 
 fn placement_bounds_xy(data: &WorldDescriptors) -> Option<[i32; 4]> {
@@ -1064,5 +1087,36 @@ mod tests {
         let fallback = to_ambient_direction(None, [64.0, 180.0]);
         assert_eq!(fallback, to_light_direction(None, [64.0, 180.0]));
         assert!(fallback[2] > 0.8);
+    }
+
+    /// Where the eye of the camera may be over a map with these `world_bounds` and `fog`.
+    fn eye_bounds_of(min: &str, max: &str, fog: [i32; 4]) -> [i32; 4] {
+        let entity = [("classname", "world_bounds"), ("min", min), ("max", max)];
+        let lumps = [EntityLump {
+            entities: vec![heatel::kv3::Object::from(entity).into()],
+            children: Vec::new(),
+        }];
+        let overview = MapOverview {
+            material: None,
+            simple_material: None,
+            source_bounds: fog,
+        };
+        let frame = resolve_map_frame(&DotaEnvironment::default(), &lumps, None, Some(&overview));
+        frame.unwrap().0.world_bounds
+    }
+
+    #[test]
+    fn the_camera_reaches_as_far_as_the_world_bounds_of_a_map() {
+        let bounds = eye_bounds_of("-100 -200 0", "300 400 0", [0, 0, 64, 64]);
+        assert_eq!(bounds, [9116, 9016, 400, 600]);
+    }
+
+    #[test]
+    fn the_camera_reaches_as_far_as_the_fog_when_the_world_bounds_enclose_nothing() {
+        let fog = [0, 0, 64, 64];
+        for max in ["300 -300 0", "-300 400 0", "300 -200 0", "-100 400 0"] {
+            let bounds = eye_bounds_of("-100 -200 0", max, fog);
+            assert_eq!(bounds, [9216, 9216, 64, 64], "{max}");
+        }
     }
 }

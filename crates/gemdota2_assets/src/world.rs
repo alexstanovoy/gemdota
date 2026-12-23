@@ -16,7 +16,8 @@ pub const COLOR_LUT_BYTES: usize =
 /// Maximum raw geometry payload per cooked `WorldChunk` (16 MiB), well below
 /// the 64 MiB shard and GPU chunk ceilings.
 pub const MAX_WORLD_CHUNK_BYTES: usize = 16 << 20;
-const MAX_HEIGHTFIELD_SIDE: u32 = 1025;
+/// The most nodes a side of a [`HeightField`] may have.
+pub const MAX_HEIGHTFIELD_SIDE: u32 = 1025;
 const MAX_SIM_OFFSET: i32 = 32_767;
 const INV_2_4: f64 = 0.416_666_666_666_666_7;
 
@@ -358,7 +359,7 @@ pub struct HeightField {
     pub cell_q16: i32,
     /// Grid sample dimensions `[width, height]`.
     pub size: [u32; 2],
-    /// Row-major Q16.16 Z heights (`size[0] * size[1]`).
+    /// Row-major Q16.16 Z heights (`size[0] * size[1]`), `i32::MIN` where the map has no ground.
     pub heights: Vec<i32>,
 }
 wire!(HeightField {
@@ -395,7 +396,7 @@ pub struct MapFrame {
     /// Exact translation `[dx, dy]` in whole world units mapping Source 2 centered
     /// coordinates into `dotaoss` simulation coordinates (`sim = source + sim_offset`).
     pub sim_offset: [i32; 2],
-    /// Playable world / camera bounds `[min_x, min_y, width, height]` in simulation units.
+    /// Where the eye of the camera may be, `[min_x, min_y, width, height]` in simulation units.
     pub world_bounds: [i32; 4],
     /// Fog-of-war grid bounds `[min_x, min_y, width, height]` in simulation units.
     pub fog_bounds: [i32; 4],

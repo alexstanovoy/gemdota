@@ -31,6 +31,7 @@ use heatel::{
     kv3::Value,
     panorama::{Panel as PanoramaPanel, read_layout_in},
 };
+use heatel_dota::world::DotaEnvironment;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -311,7 +312,9 @@ fn cook_map(
     let world = plan.world(world_path)?;
     let mut water_flow = None;
     let mut map_frame = None;
-    if let Ok(env) = install.world_environment(world_path) {
+    if let Ok(lumps) = entity_lumps(install, world_path)
+        && let Ok(env) = DotaEnvironment::from_lumps(&lumps)
+    {
         if let Some(flow) = env
             .zones
             .iter()
@@ -321,8 +324,8 @@ fn cook_map(
             water_flow = Some(plan.texture(flow, Class::World, Role::Data)?);
         }
         let world_desc = install.world(world_path).ok();
-        map_frame =
-            resolve_map_frame(&env, world_desc.as_ref(), overview.as_ref()).map(|(frame, _)| frame);
+        map_frame = resolve_map_frame(&env, &lumps, world_desc.as_ref(), overview.as_ref())
+            .map(|(frame, _)| frame);
     }
     let minimap = if include_minimap {
         schedule_minimap(install, overview.as_ref(), plan, digest_files)?

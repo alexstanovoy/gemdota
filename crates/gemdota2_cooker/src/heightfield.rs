@@ -1,434 +1,314 @@
-//! Pure fixed-point (`i64`/`i128`) cook-time terrain heightfield rasterizer.
-//! Produces deterministic Q16.16 Z elevation samples in simulation coordinates
-//! with zero floating-point arithmetic.
-use super::{Install, fields::wide, install::compiled, math::entity_body};
-use gemdota2_assets::{Model, model::VertexBuffer, texture::Class, world::HeightField};
-use heatel::{
-    Budget,
-    world::{EntityLump, WorldDescriptors},
+//! How high the ground of a map is, from `maps/<map>.vhcg`, which build 7029 stands its units by.
+//! The file keeps the ground apart from the water over it, so who wades through a river stands on
+//! its bed.
+use super::{Install, fields::fixed};
+use crate::{Error, Result};
+use gemdota2_assets::{
+    HeightField, MAX_HEIGHTFIELD_SIDE, dota_7029_constants::CAMERA_VALID_GROUND_MIN_Q16,
 };
-use std::collections::BTreeMap;
 
-pub(super) const TERRAIN_SAMPLES: u32 = 129;
-const UNVISITED: i32 = i32::MIN;
+const MAGIC: [u8; 4] = *b"vhcg";
+const VERSION: u32 = 1;
+/// The height of its ground, that of its water, and whether [`GroundGrid::slopes`] has it.
+const CELL_BYTES: usize = 9;
+/// The most cells a side may have. Those of build 7029 have fewer than a thousand.
+const MAX_SIDE: usize = 4096;
+/// Where there is no ground.
+const HOLE: i32 = i32::MIN;
 
-struct CachedModel {
-    model: Model,
-    terrain_materials: BTreeMap<gemdota2_assets::Link<gemdota2_assets::Material>, bool>,
+/// Square cells, each flat or with heights of its own at every node of a finer grid.
+struct GroundGrid {
+    columns: usize,
+    rows: usize,
+    /// Whole units from a node to the next, and where the first one lies.
+    step: i32,
+    origin: [i32; 2],
+    /// Nodes along the side of a cell, both corners included.
+    side: usize,
+    cells: Vec<Cell>,
+    slopes: Vec<i32>,
 }
 
-/// Cook a fixed-point `HeightField` in simulation coordinates from map world placements.
+#[derive(Clone, Copy)]
+enum Cell {
+    Flat(i32),
+    /// Where its heights start in [`GroundGrid::slopes`].
+    Sloped(usize),
+}
+
+/// The ground under `source_bounds` of a map, moved by `sim_offset` to where the match has it.
+/// None for a map without such a file, which no match is played on.
 pub(super) fn cook_heightfield(
     install: &Install,
-    data: &WorldDescriptors,
-    lumps: &[EntityLump],
+    map: &str,
     source_bounds: [i32; 4],
     sim_offset: [i32; 2],
-) -> Option<HeightField> {
-    let [min_x, min_y, span_x, span_y] = source_bounds;
-    let span = span_x.max(span_y).max(1024);
-    let side = TERRAIN_SAMPLES as usize;
-    let intervals = (side - 1) as i64;
-    let cell_raw = ((i64::from(span) << 16) + (intervals >> 1)) / intervals;
-    let cell_q16 = i32::try_from(cell_raw.max(1)).ok()?;
+) -> Result<Option<HeightField>> {
+    let path = format!("maps/{map}.vhcg");
+    if !install.contains(&path) {
+        return Ok(None);
+    }
+    let ground = GroundGrid::read(&install.read(&path)?).map_err(|source| Error::Import {
+        path,
+        source: Box::new(source),
+    })?;
+    ground.under(source_bounds, sim_offset)
+}
 
-    let mut mat_cache: BTreeMap<String, bool> = BTreeMap::new();
-    let mut model_has_terrain: BTreeMap<String, bool> = BTreeMap::new();
-    let mut decoded_models: BTreeMap<String, Option<CachedModel>> = BTreeMap::new();
-    let mut grid = vec![UNVISITED; side * side];
-    let mut hits = 0usize;
-
-    // Rasterize strictly authored terrain (`multiblend` / `dota_terrain`) and `water_dota`
-    // surfaces, excluding trees, props, buildings, foliage, and decorations.
-    for prop in &data.geometry.placements {
-        if prop.classname.as_deref() == Some("ent_dota_tree") {
-            continue;
-        }
-        let override_has_terrain = prop
-            .material_overrides
-            .iter()
-            .any(|o| is_terrain_material_path(install, &mut mat_cache, &o.material));
-        if !override_has_terrain
-            && !model_references_terrain(
-                install,
-                &mut mat_cache,
-                &mut model_has_terrain,
-                &prop.model,
-            )
+impl GroundGrid {
+    fn read(bytes: &[u8]) -> Result<Self> {
+        let invalid = Error::Invalid("ground heights");
+        let (header, _) = bytes.split_at_checked(36).ok_or(invalid)?;
+        let word = |at: usize| [0, 1, 2, 3].map(|byte| header[4 * at + byte]);
+        let count = |at: usize| u32::from_le_bytes(word(at)) as usize;
+        let whole = |at: usize| fixed(f32::from_le_bytes(word(at)), 0);
+        let [columns, rows, side] = [count(3), count(4), count(5)];
+        let cell = whole(6)?;
+        let gaps = i32::try_from(side.saturating_sub(1)).unwrap_or(0);
+        let is_known = word(0) == MAGIC && count(1) == VERSION as usize;
+        let is_bounded = [columns, rows].iter().all(|n| (1..=MAX_SIDE).contains(n));
+        if !is_known || !is_bounded || !(1..=64).contains(&gaps) || cell < gaps || cell % gaps != 0
         {
-            continue;
+            return Err(Error::Invalid("header of ground heights"));
         }
-        let key = compiled(&prop.model);
-        let cached = decoded_models
-            .entry(key)
-            .or_insert_with(|| decode_height_model(install, &mut mat_cache, &prop.model));
-        let Some(cached) = cached.as_ref() else {
-            continue;
-        };
-        let Some(transform) = convert_transform(prop.transform) else {
-            continue;
-        };
-        let model = &cached.model;
-        let Some(lod) = model.levels().next() else {
-            continue;
-        };
-        let skin = resolve_skin(model, prop.skin.as_deref());
-        let body = entity_body(lumps, prop.source);
-        let mask = model.body_mask(body).unwrap_or(model.default_mask);
-
-        for (mi, mesh) in model.meshes.iter().enumerate() {
-            if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-            {
-                continue;
-            }
-            for (di, primitive) in mesh.primitives.iter().enumerate() {
-                if prop.draw_call.is_some_and(|d| mi != 0 || di != d) {
-                    continue;
+        let body = bytes.get(count(2)..);
+        let (cells, slopes) = body
+            .and_then(|body| body.split_at_checked(columns * rows * CELL_BYTES))
+            .ok_or(Error::Invalid("cells of ground heights"))?;
+        let mut sloped = 0;
+        let cells: Vec<_> = cells
+            .as_chunks::<CELL_BYTES>()
+            .0
+            .iter()
+            .map(|&[a, b, c, d, .., is_sloped]| {
+                if is_sloped == 0 {
+                    return Ok(Cell::Flat(height([a, b, c, d])?));
                 }
-                let is_terrain = prop
-                    .material_overrides
-                    .iter()
-                    .find(|o| o.mesh == mi && o.draw_call.is_none_or(|d| d == di))
-                    .map(|o| is_terrain_material_path(install, &mut mat_cache, &o.material))
-                    .unwrap_or_else(|| {
-                        model
-                            .material(primitive, skin)
-                            .and_then(|link| cached.terrain_materials.get(&link).copied())
-                            .unwrap_or(false)
-                    });
-                if !is_terrain {
-                    continue;
-                }
-                let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                    continue;
-                };
-                let mut raster = HeightRaster {
-                    grid: &mut grid,
-                    side,
-                    min_x_q16: i128::from(min_x) << 16,
-                    min_y_q16: i128::from(min_y) << 16,
-                    cell_q16: i128::from(cell_q16),
-                };
-                hits += raster.triangles(buffer, &primitive.indices, transform);
-            }
+                sloped += 1;
+                Ok(Cell::Sloped((sloped - 1) * side * side))
+            })
+            .collect::<Result<_>>()?;
+        let slopes = slopes.as_chunks::<4>();
+        if !slopes.1.is_empty() || slopes.0.len() != sloped * side * side {
+            return Err(Error::Invalid("slopes of ground heights"));
+        }
+        let slopes = slopes.0.iter().map(|&bytes| height(bytes));
+        Ok(Self {
+            columns,
+            rows,
+            step: cell / gaps,
+            origin: [whole(7)?, whole(8)?],
+            side,
+            cells,
+            slopes: slopes.collect::<Result<_>>()?,
+        })
+    }
+
+    /// The height at a node, counted from the first one.
+    fn node(&self, [x, y]: [i64; 2]) -> i32 {
+        let gaps = self.side - 1;
+        let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+            return HOLE;
+        };
+        let (column, row) = (x / gaps, y / gaps);
+        if column >= self.columns || row >= self.rows {
+            return HOLE;
+        }
+        match self.cells[row * self.columns + column] {
+            Cell::Flat(height) => height,
+            Cell::Sloped(at) => self.slopes[at + y % gaps * self.side + x % gaps],
         }
     }
 
-    if hits == 0 {
-        return None;
+    fn under(
+        &self,
+        [min_x, min_y, width, height]: [i32; 4],
+        sim_offset: [i32; 2],
+    ) -> Result<Option<HeightField>> {
+        let cell_q16 = self.step.checked_mul(1 << 16);
+        let cell_q16 = cell_q16.ok_or(Error::Limit("distance between ground heights"))?;
+        // Before a node is looked at: the bounds come from a file as well.
+        let size = [self.nodes_along(width)?, self.nodes_along(height)?];
+        let step = i64::from(self.step);
+        let origin = self.origin.map(i64::from);
+        let first = [(min_x, 0), (min_y, 1)]
+            .map(|(min, axis)| (i64::from(min) - origin[axis]).div_euclid(step));
+        let heights = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| [x, y].map(i64::from)));
+        let heights: Vec<_> = heights
+            .map(|[x, y]| self.node([first[0] + x, first[1] + y]))
+            .collect();
+        if heights.iter().all(|&height| height == HOLE) {
+            return Ok(None);
+        }
+        let place = |axis: usize| {
+            let at = first[axis] * step + origin[axis] + i64::from(sim_offset[axis]);
+            i32::try_from(at).map_err(|_| Error::Limit("place of ground heights"))
+        };
+        let field = HeightField {
+            min_xy: [place(0)?, place(1)?],
+            cell_q16,
+            size,
+            heights,
+        };
+        field.validate()?;
+        Ok(Some(field))
     }
 
-    let min_valid_ground_q16 = gemdota2_assets::dota_7029_constants::CAMERA_VALID_GROUND_MIN_Q16;
-    let mut sum = 0_i128;
-    let mut count = 0_i128;
-    for z in &mut grid {
-        if *z != UNVISITED && *z <= min_valid_ground_q16 {
-            *z = UNVISITED;
-        } else if *z != UNVISITED {
-            sum += i128::from(*z);
-            count += 1;
-        }
+    /// How many nodes lie along `length` units.
+    fn nodes_along(&self, length: i32) -> Result<u32> {
+        let nodes = (length.max(0) / self.step).checked_add(1);
+        nodes
+            .and_then(|nodes| u32::try_from(nodes).ok())
+            .filter(|&nodes| nodes <= MAX_HEIGHTFIELD_SIDE)
+            .ok_or(Error::Limit("extent of ground heights"))
     }
-    let fallback = if count > 0 {
-        (sum / count).clamp(i128::from(i32::MIN + 1), i128::from(i32::MAX)) as i32
+}
+
+/// A height of the file, or a hole where the camera of the game finds no ground either.
+fn height(bytes: [u8; 4]) -> Result<i32> {
+    let height = fixed(f32::from_le_bytes(bytes), 16)?;
+    Ok(if height > CAMERA_VALID_GROUND_MIN_Q16 {
+        height
     } else {
-        128 << 16
-    };
-    fill_missing_cells(&mut grid, side, fallback);
-
-    let hf = HeightField {
-        min_xy: [
-            min_x.saturating_add(sim_offset[0]),
-            min_y.saturating_add(sim_offset[1]),
-        ],
-        cell_q16,
-        size: [TERRAIN_SAMPLES, TERRAIN_SAMPLES],
-        heights: grid,
-    };
-    hf.validate().ok()?;
-    Some(hf)
-}
-
-fn is_terrain_material_path(
-    install: &Install,
-    cache: &mut BTreeMap<String, bool>,
-    path: &str,
-) -> bool {
-    let key = compiled(path);
-    if let Some(&hit) = cache.get(&key) {
-        return hit;
-    }
-    let hit = install
-        .resource(&key, |resource| {
-            let mat = heatel::material::Source2Material::read(resource, &mut Budget::new(4 << 20))?;
-            Ok(matches!(
-                mat.shader_name().trim_end_matches(".vfx"),
-                "multiblend" | "dota_terrain" | "water_dota"
-            ))
-        })
-        .unwrap_or(false);
-    cache.insert(key, hit);
-    hit
-}
-
-fn model_references_terrain(
-    install: &Install,
-    mat_cache: &mut BTreeMap<String, bool>,
-    model_cache: &mut BTreeMap<String, bool>,
-    path: &str,
-) -> bool {
-    let key = compiled(path);
-    if let Some(&hit) = model_cache.get(&key) {
-        return hit;
-    }
-    let hit = install
-        .resource(&key, |resource| {
-            let refs = resource.external_refs()?;
-            let mut found = false;
-            for ext in refs {
-                let target = ext.name.as_str();
-                if target.ends_with(".vmat") || target.ends_with(".vmat_c") {
-                    if is_terrain_material_path(install, mat_cache, target) {
-                        found = true;
-                        break;
-                    }
-                } else if (target.ends_with(".vmesh") || target.ends_with(".vmesh_c"))
-                    && install
-                        .resource(target, |mesh_res| {
-                            let mesh_refs = mesh_res.external_refs()?;
-                            Ok(mesh_refs.iter().any(|m| {
-                                (m.name.ends_with(".vmat") || m.name.ends_with(".vmat_c"))
-                                    && is_terrain_material_path(install, mat_cache, &m.name)
-                            }))
-                        })
-                        .unwrap_or(false)
-                {
-                    found = true;
-                    break;
-                }
-            }
-            Ok(found)
-        })
-        .unwrap_or(false);
-    model_cache.insert(key, hit);
-    hit
-}
-
-fn decode_height_model(
-    install: &Install,
-    mat_cache: &mut BTreeMap<String, bool>,
-    path: &str,
-) -> Option<CachedModel> {
-    let mut scratch = super::Plan::new(gemdota2_assets::Tier::Bc, 0);
-    let model = install
-        .resource(path, |resource| {
-            super::models::read(install, resource, None, Class::World, &mut scratch)
-        })
-        .ok()?;
-    let mut terrain_materials = BTreeMap::new();
-    for skin in &model.skins {
-        for &mat in &skin.materials {
-            terrain_materials.entry(mat).or_insert_with(|| {
-                scratch
-                    .pending_path(mat.id())
-                    .is_some_and(|p| is_terrain_material_path(install, mat_cache, p))
-            });
-        }
-    }
-    for mesh in &model.meshes {
-        for prim in &mesh.primitives {
-            terrain_materials.entry(prim.material).or_insert_with(|| {
-                scratch
-                    .pending_path(prim.material.id())
-                    .is_some_and(|p| is_terrain_material_path(install, mat_cache, p))
-            });
-        }
-    }
-    Some(CachedModel {
-        model,
-        terrain_materials,
+        HOLE
     })
 }
 
-fn resolve_skin(model: &Model, skin: Option<&str>) -> usize {
-    let Some(name) = skin else {
-        return 0;
-    };
-    model
-        .skins
-        .iter()
-        .position(|s| s.name == name)
-        .or_else(|| {
-            name.parse::<usize>()
-                .ok()
-                .filter(|&i| i < model.skins.len())
-        })
-        .unwrap_or(0)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn convert_transform(m: [[f32; 4]; 3]) -> Option<[[i64; 4]; 3]> {
-    let mut out = [[0_i64; 4]; 3];
-    for r in 0..3 {
-        for c in 0..4 {
-            out[r][c] = wide(m[r][c], 16).ok()?;
+    const EMPTY: f32 = -16384.0;
+
+    /// Cells of 128 units from -256 on, given as their ground, their water and their slope.
+    fn file(columns: u32, rows: u32, cells: &[(f32, f32, Option<[f32; 25]>)]) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        for word in [VERSION, 36, columns, rows, 5] {
+            bytes.extend(word.to_le_bytes());
+        }
+        for place in [128.0_f32, -256.0, -256.0] {
+            bytes.extend(place.to_le_bytes());
+        }
+        for (ground, water, slope) in cells {
+            bytes.extend(ground.to_le_bytes());
+            bytes.extend(water.to_le_bytes());
+            bytes.push(u8::from(slope.is_some()));
+        }
+        for height in cells.iter().filter_map(|cell| cell.2).flatten() {
+            bytes.extend(height.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn cooked(bytes: &[u8], width: i32) -> HeightField {
+        let ground = GroundGrid::read(bytes).unwrap();
+        let field = ground.under([-256, -256, width, 32], [9216, 9216]);
+        field.unwrap().unwrap()
+    }
+
+    /// The lowest row of nodes, in whole units.
+    fn row(field: &HeightField) -> Vec<i32> {
+        let row = &field.heights[..field.size[0] as usize];
+        row.iter().map(|height| height >> 16).collect()
+    }
+
+    #[test]
+    fn a_river_is_as_high_as_its_bed_and_not_as_its_water() {
+        let field = cooked(&file(1, 1, &[(0.0, 16.0, None)]), 96);
+        assert_eq!(field.heights, [0; 8]);
+        assert_eq!((field.min_xy, field.size), ([8960, 8960], [4, 2]));
+        assert_eq!(field.cell_q16, 32 << 16);
+    }
+
+    #[test]
+    fn a_slope_keeps_every_node_and_meets_the_flat_cell_beside_it() {
+        let slope = std::array::from_fn(|node| (node % 5) as f32 * 32.0);
+        let cells = [(EMPTY, EMPTY, Some(slope)), (128.0, EMPTY, None)];
+        let field = cooked(&file(2, 1, &cells), 224);
+        assert_eq!(row(&field), [0, 32, 64, 96, 128, 128, 128, 128]);
+    }
+
+    #[test]
+    fn a_hole_stays_a_hole_beside_the_ground_around_it() {
+        let cells = [
+            (128.0, EMPTY, None),
+            (EMPTY, EMPTY, None),
+            (256.0, EMPTY, None),
+        ];
+        let field = cooked(&file(3, 1, &cells), 352);
+        let hole = HOLE >> 16;
+        assert_eq!(row(&field), [[128; 4], [hole; 4], [256; 4]].concat());
+    }
+
+    /// One flat cell with a node every `step` units.
+    fn ground(step: i32) -> GroundGrid {
+        GroundGrid {
+            columns: 1,
+            rows: 1,
+            step,
+            origin: [0, 0],
+            side: 2,
+            cells: vec![Cell::Flat(0)],
+            slopes: Vec::new(),
         }
     }
-    Some(out)
-}
 
-fn transform_point(m: [[i64; 4]; 3], raw: [i64; 3]) -> [i128; 3] {
-    let x = i128::from(raw[0]);
-    let y = i128::from(raw[1]);
-    let z = i128::from(raw[2]);
-    let row = |r: usize| -> i128 {
-        ((i128::from(m[r][0]) * x + i128::from(m[r][1]) * y + i128::from(m[r][2]) * z) >> 16)
-            + i128::from(m[r][3])
-    };
-    [row(0), row(1), row(2)]
-}
-
-struct HeightRaster<'a> {
-    grid: &'a mut [i32],
-    side: usize,
-    min_x_q16: i128,
-    min_y_q16: i128,
-    cell_q16: i128,
-}
-
-impl HeightRaster<'_> {
-    fn triangles(
-        &mut self,
-        buffer: &VertexBuffer,
-        indices: &[u32],
-        transform: [[i64; 4]; 3],
-    ) -> usize {
-        let mut hits = 0usize;
-        let side = self.side;
-        let last = (side - 1) as i128;
-        let max_grid_x = self.min_x_q16 + last * self.cell_q16;
-        let max_grid_y = self.min_y_q16 + last * self.cell_q16;
-
-        for &[a, b, c] in indices.as_chunks::<3>().0 {
-            let (Some(pa), Some(pb), Some(pc)) = (
-                buffer.positions.get(a as usize),
-                buffer.positions.get(b as usize),
-                buffer.positions.get(c as usize),
-            ) else {
-                continue;
-            };
-            let p0 = transform_point(transform, pa);
-            let p1 = transform_point(transform, pb);
-            let p2 = transform_point(transform, pc);
-
-            let tri_min_x = p0[0].min(p1[0]).min(p2[0]);
-            let tri_max_x = p0[0].max(p1[0]).max(p2[0]);
-            let tri_min_y = p0[1].min(p1[1]).min(p2[1]);
-            let tri_max_y = p0[1].max(p1[1]).max(p2[1]);
-            if tri_max_x < self.min_x_q16
-                || tri_min_x > max_grid_x
-                || tri_max_y < self.min_y_q16
-                || tri_min_y > max_grid_y
-            {
-                continue;
-            }
-
-            // Shift XY deltas to Q8.8 (1/256 inch) so barycentric cross products never overflow i128.
-            let ux = (p1[0] - p0[0]) >> 8;
-            let uy = (p1[1] - p0[1]) >> 8;
-            let vx = (p2[0] - p0[0]) >> 8;
-            let vy = (p2[1] - p0[1]) >> 8;
-            let denom = ux * vy - uy * vx;
-            if denom.abs() < 64 {
-                continue;
-            }
-            let d = denom.abs();
-            let eps = d / 10_000;
-
-            let gx0 = (tri_min_x - self.min_x_q16)
-                .div_euclid(self.cell_q16)
-                .clamp(0, last) as usize;
-            let gx1 = (tri_max_x - self.min_x_q16 + self.cell_q16 - 1)
-                .div_euclid(self.cell_q16)
-                .clamp(0, last) as usize;
-            let gy0 = (tri_min_y - self.min_y_q16)
-                .div_euclid(self.cell_q16)
-                .clamp(0, last) as usize;
-            let gy1 = (tri_max_y - self.min_y_q16 + self.cell_q16 - 1)
-                .div_euclid(self.cell_q16)
-                .clamp(0, last) as usize;
-
-            let dz1 = p1[2] - p0[2];
-            let dz2 = p2[2] - p0[2];
-            for gy in gy0..=gy1 {
-                let py = self.min_y_q16 + (gy as i128) * self.cell_q16;
-                let wy = (py - p0[1]) >> 8;
-                for gx in gx0..=gx1 {
-                    let px = self.min_x_q16 + (gx as i128) * self.cell_q16;
-                    let wx = (px - p0[0]) >> 8;
-                    let raw_s = wx * vy - wy * vx;
-                    let raw_t = ux * wy - uy * wx;
-                    let (ns, nt) = if denom > 0 {
-                        (raw_s, raw_t)
-                    } else {
-                        (-raw_s, -raw_t)
-                    };
-                    if ns >= -eps && nt >= -eps && ns + nt <= d + eps {
-                        let z_q16 = p0[2] + (ns * dz1 + nt * dz2) / d;
-                        let z = z_q16.clamp(i128::from(i32::MIN + 1), i128::from(i32::MAX)) as i32;
-                        let slot = &mut self.grid[gy * side + gx];
-                        if z > *slot {
-                            if *slot == UNVISITED {
-                                hits += 1;
-                            }
-                            *slot = z;
-                        }
-                    }
-                }
-            }
-        }
-        hits
+    fn refusal(ground: &GroundGrid, bounds: [i32; 4]) -> String {
+        ground.under(bounds, [0, 0]).unwrap_err().to_string()
     }
-}
 
-fn fill_missing_cells(grid: &mut [i32], side: usize, fallback: i32) {
-    let mut next = grid.to_vec();
-    for _ in 0..64 {
-        let mut remaining = 0usize;
-        for y in 0..side {
-            for x in 0..side {
-                let idx = y * side + x;
-                if grid[idx] != UNVISITED {
-                    continue;
-                }
-                let mut sum = 0_i64;
-                let mut n = 0_i64;
-                for (dx, dy) in [(-1_isize, 0_isize), (1, 0), (0, -1), (0, 1)] {
-                    let nx = x as isize + dx;
-                    let ny = y as isize + dy;
-                    if nx >= 0 && ny >= 0 && (nx as usize) < side && (ny as usize) < side {
-                        let v = grid[ny as usize * side + nx as usize];
-                        if v != UNVISITED {
-                            sum += i64::from(v);
-                            n += 1;
-                        }
-                    }
-                }
-                if n > 0 {
-                    next[idx] = (sum / n) as i32;
-                } else {
-                    remaining += 1;
-                }
-            }
-        }
-        grid.copy_from_slice(&next);
-        if remaining == 0 {
-            return;
-        }
+    #[test]
+    fn a_width_whose_nodes_cannot_be_counted_is_refused() {
+        let refused = refusal(&ground(1), [0, 0, i32::MAX, 1]);
+        assert_eq!(refused, "exceeded extent of ground heights limit");
     }
-    for v in grid {
-        if *v == UNVISITED {
-            *v = fallback;
+
+    #[test]
+    fn bounds_with_more_nodes_than_a_field_may_have_are_refused_before_any_is_read() {
+        // To collect the nodes of these would take 32 exbibytes.
+        let refused = refusal(&ground(1), [0, 0, i32::MAX - 1, i32::MAX - 1]);
+        assert_eq!(refused, "exceeded extent of ground heights limit");
+        let widest = MAX_HEIGHTFIELD_SIDE as i32 - 1;
+        let refused = refusal(&ground(1), [0, 0, 1, widest + 1]);
+        assert_eq!(refused, "exceeded extent of ground heights limit");
+        let field = ground(1).under([0, 0, widest, 1], [0, 0]).unwrap().unwrap();
+        assert_eq!(field.size, [MAX_HEIGHTFIELD_SIDE, 2]);
+    }
+
+    #[test]
+    fn nodes_too_far_apart_for_a_field_are_refused() {
+        // Shifted out of its 32 bits, this distance would pass for one unit.
+        let refused = refusal(&ground(65_537), [0, 0, 65_537, 65_537]);
+        assert_eq!(refused, "exceeded distance between ground heights limit");
+        let farthest = 32_767;
+        let field = ground(farthest).under([0, 0, farthest, farthest], [0, 0]);
+        assert_eq!(field.unwrap().unwrap().cell_q16, farthest << 16);
+    }
+
+    #[test]
+    fn a_field_whose_place_is_out_of_range_is_refused() {
+        let field = ground(1).under([0, 0, 1, 1], [i32::MAX, 0]);
+        assert_eq!(field.unwrap().unwrap().min_xy, [i32::MAX, 0]);
+        let mut far = ground(1);
+        far.origin = [1, 0];
+        let refused = far.under([1, 0, 1, 1], [i32::MAX, 0]).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "exceeded place of ground heights limit"
+        );
+    }
+
+    #[test]
+    fn a_file_cut_short_or_of_another_kind_is_refused() {
+        let whole = file(1, 1, &[(EMPTY, EMPTY, Some([0.0; 25]))]);
+        for length in 0..whole.len() {
+            assert!(GroundGrid::read(&whole[..length]).is_err(), "{length}");
         }
+        for (at, value) in [(0, b'x'), (4, 2), (12, 0), (20, 1)] {
+            let mut other = whole.clone();
+            other[at] = value;
+            assert!(GroundGrid::read(&other).is_err(), "byte {at}");
+        }
+        assert!(GroundGrid::read(&whole).is_ok());
     }
 }

@@ -64,9 +64,9 @@ pub use schema::{
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::{Texture, TextureParts};
 pub use world::{
-    COLOR_LUT_BYTES, COLOR_LUT_SIZE, FowBlocker, HeightField, LightZone, MAX_WORLD_CHUNK_BYTES,
-    MapFrame, PointLight, StaticPropGroup, StaticPropInstance, StaticVertex, TerrainVertex,
-    WorldChunk, WorldChunkVertices, WorldCookStats, WorldLighting, ZoneShade,
+    COLOR_LUT_BYTES, COLOR_LUT_SIZE, FowBlocker, HeightField, LightZone, MAX_HEIGHTFIELD_SIDE,
+    MAX_WORLD_CHUNK_BYTES, MapFrame, PointLight, StaticPropGroup, StaticPropInstance, StaticVertex,
+    TerrainVertex, WorldChunk, WorldChunkVertices, WorldCookStats, WorldLighting, ZoneShade,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -106,6 +106,31 @@ fn camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant() {
 }
 
 #[test]
+fn the_eye_stops_where_the_map_says_at_any_zoom() {
+    // What `world_bounds` of the dota map says, which build 7029 stops at from 900 to 1600 units.
+    let (min, max) = (Vec2::from_ints(-8448, -9472), Vec2::from_ints(8448, 8448));
+    let ground = TerrainGrid::flat(Fixed::ZERO);
+    let ns: u64 = 1_000_000_000;
+    for zoom in [0, 100, -100] {
+        for (pan, corner) in [([1, 1], max), ([-1, -1], min)] {
+            let mut rig = CameraRig::new(at(0), Vec2::ZERO);
+            rig.set_bounds(min, max);
+            rig.zoom(zoom);
+            rig.set_key_pan(at(0), pan);
+            let camera = rig.camera(at(10 * ns), [1280, 720], &ground, None).unwrap();
+            let [x, y, _] = camera.eye().raw();
+            expect(
+                [x, y],
+                Expected::contract(
+                    "the eye and not the ground it looks at stops at the bounds",
+                    [i64::from(corner.x.raw), i64::from(corner.y.raw)],
+                ),
+            );
+        }
+    }
+}
+
+#[test]
 fn terrain_grid_height_and_ray_depth_drive_exact_ground_picking() {
     // 3x3 heightfield covering [0..=2000] x [0..=2000] with 1000-unit cells:
     // y=0 row is river (Z=0), y=1 row is slope (Z=128), y=2 row is high ground (Z=256).
