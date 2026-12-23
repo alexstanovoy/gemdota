@@ -56,6 +56,10 @@ const MAX_ACTIVE_CAST_EFFECTS: usize = 48;
 const MAX_ACTIVE_PROJECTILE_EFFECTS: usize = 64;
 const MAX_ACTIVE_WINDUP_EFFECTS: usize = 64;
 const MAX_ACTIVE_SELECTION_EFFECTS: usize = 32;
+/// More than the towers and camps of a map.
+const MAX_ACTIVE_MARKERS: usize = 64;
+/// Longer than any mark takes to come up: a second and a half for the box of a camp.
+const MARK_SETTLES_MICROS: i64 = 1_600_000;
 const MAX_ACTIVE_BURSTS: usize = 32;
 
 #[derive(Clone, Debug)]
@@ -85,8 +89,22 @@ enum EffectBinding {
         unit_id: EntityId,
     },
     CastRange(CastRange),
+    Marker {
+        key: (&'static str, u64),
+        ending_sent: bool,
+    },
     /// Of something that happened to the world itself, over by itself.
     Burst,
+}
+
+/// An effect laid over the world for as long as every frame asks for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marker {
+    /// Tells it from all others of the same system.
+    pub key: u64,
+    pub system: &'static str,
+    /// Its control points by number.
+    pub points: Vec<(u8, [f32; 3])>,
 }
 
 /// Active unit selection/hover inputs used to drive stock Dota 7029 selection ring `.vpcf`s.
@@ -109,6 +127,7 @@ pub struct EffectSyncContext<'a> {
     pub poses: &'a ActorPoses<'a>,
     /// What windups have started since the last frame.
     pub cues: Vec<WindupCue>,
+    pub markers: Vec<Marker>,
     /// The trees that came down since the last frame.
     pub falls: Vec<Fall>,
 }
@@ -162,6 +181,11 @@ impl LiveEffect {
                 | EffectBinding::SelectionFlash { .. }
                 | EffectBinding::CastRange(_)
         )
+    }
+
+    #[must_use]
+    pub fn is_marker(&self) -> bool {
+        matches!(self.binding, EffectBinding::Marker { .. })
     }
 
     #[must_use]
@@ -520,6 +544,7 @@ impl EffectStage {
             | EffectBinding::CastRange(_) => {
                 (MAX_ACTIVE_SELECTION_EFFECTS, LiveEffect::is_selection)
             }
+            EffectBinding::Marker { .. } => (MAX_ACTIVE_MARKERS, LiveEffect::is_marker),
             EffectBinding::Burst => (MAX_ACTIVE_BURSTS, LiveEffect::is_burst),
         };
         let count = self.active.iter().filter(|e| same_category(e)).count();
@@ -630,12 +655,18 @@ impl EffectStage {
             cast_range,
             poses,
             cues,
+            markers,
             falls,
         } = ctx;
         let combat_meta = selection.combat_meta;
         if self.terrain_handle.is_none() {
             self.set_terrain(terrain);
         }
+        // While the match stands still no mark would fade in, so what is marked then is shown as
+        // if it had been all along.
+        let is_frozen = self.last_sync == Some(game_micros);
+        let head_start = if is_frozen { MARK_SETTLES_MICROS } else { 0 };
+        let marked_at = GameTime::from_micros(game_micros - head_start);
 
         // 1. Windups and missiles, attached to the models their units are drawn with.
         let figures = frame.map(|frame| Figures {
@@ -846,6 +877,7 @@ impl EffectStage {
             }
         }
 
+        let live_markers = self.sync_markers(&markers, marked_at);
         self.start_falls(&falls, terrain);
 
         // 2. Refresh unit-anchored CPs, preserve future buffered casts until `start.at <= game_micros`,
@@ -969,6 +1001,13 @@ impl EffectStage {
                     }
                 }
                 EffectBinding::CastRange(_) => {}
+                EffectBinding::Marker { key, ending_sent } => {
+                    if !*ending_sent && !live_markers.contains(key) {
+                        item.pending_actions.push(FxAction::Destroy);
+                        item.pending_actions.push(FxAction::Release);
+                        *ending_sent = true;
+                    }
+                }
                 EffectBinding::Burst => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
@@ -990,6 +1029,35 @@ impl EffectStage {
             draws: Vec::new(),
             live_effects_digest,
         }
+    }
+
+    /// Moves the markers there are, starts those that are new, and tells which are asked for.
+    fn sync_markers(
+        &mut self,
+        markers: &[Marker],
+        marked_at: GameTime,
+    ) -> BTreeSet<(&'static str, u64)> {
+        for marker in markers {
+            let key = (marker.system, marker.key);
+            let shown = self.active.iter_mut().find(|item| {
+                matches!(item.binding, EffectBinding::Marker { key: own, ending_sent: false } if own == key)
+            });
+            if let Some(shown) = shown {
+                set_points(&mut shown.points, &marker.points);
+                continue;
+            }
+            let mut points = ControlPoints::default();
+            set_points(&mut points, &marker.points);
+            let binding = EffectBinding::Marker {
+                key,
+                ending_sent: false,
+            };
+            self.start_named(marker.system, marked_at, marker.key, points, binding);
+        }
+        markers
+            .iter()
+            .map(|marker| (marker.system, marker.key))
+            .collect()
     }
 
     fn start_falls(&mut self, falls: &[Fall], terrain: &TerrainGrid) {
@@ -1033,7 +1101,7 @@ impl EffectStage {
                 at,
                 id,
                 variation,
-                held: false,
+                held: matches!(binding, EffectBinding::Marker { .. }),
             },
             tree,
             launch: None,

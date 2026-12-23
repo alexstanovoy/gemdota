@@ -727,3 +727,38 @@ fn a_function_waits_for_a_point_until_all_of_them_are_set() {
     let sim = system.run(&set);
     assert_eq!(sim.root().particles().vel(), &[Vec3::ZERO]);
 }
+
+/// A side of the box around a camp of neutrals, from `bounding_area_view_a.vpcf`. Its colour goes
+/// through as it is, so the point has parts of one and not of 255.
+#[test]
+fn a_side_of_a_box_runs_between_two_points_in_the_colour_of_a_third() {
+    let path = Object::from([("m_nStartControlPointNumber", Value::Int(1))]);
+    let whole = vector([255., 255., 255.]);
+    let system = Authored::new(3)
+        .with(
+            "m_Initializers",
+            "C_INIT_CreateSequentialPath",
+            &[
+                ("m_flNumToAssign", Value::Float(3.)),
+                ("m_PathParams", path.into()),
+            ],
+        )
+        .with(
+            "m_Operators",
+            "C_OP_RemapCPtoVector",
+            &[
+                ("m_nCPInput", Value::Int(15)),
+                ("m_nFieldOutput", Value::Int(6)),
+                ("m_vInputMax", whole.clone()),
+                ("m_vOutputMax", whole),
+            ],
+        );
+    let yellow = Vec3::new(1., 1., 0.);
+    let sim = system.run(&points(&[(1, Vec3::new(100., 0., 0.)), (15, yellow)]));
+    let particles = sim.root().particles();
+    assert_eq!(
+        particles.pos().iter().map(|at| at.x).collect::<Vec<_>>(),
+        [100., 50., 0.]
+    );
+    assert_eq!(particles.color_rgb(), &[yellow; 3]);
+}

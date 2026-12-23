@@ -5,6 +5,7 @@
 //! browser DOM dependencies, and with feature `snapshot` its deterministic `FrameDigest`.
 include!("../../../tools/product_guard.rs");
 
+pub mod alt_overlay;
 pub mod audio;
 pub mod cast;
 pub mod combat_floaters;
@@ -257,6 +258,7 @@ pub struct Client {
     cast: cast::Cast,
     effects: effects::EffectStage,
     trees: trees::Trees,
+    alt_overlay: alt_overlay::AltOverlay,
     fog: fog::FogGrid,
     audio: audio::AudioStage,
     hydration_cache: Option<Arc<hydrate::HydrationCache>>,
@@ -342,6 +344,7 @@ impl Client {
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
             trees: trees::Trees::default(),
+            alt_overlay: alt_overlay::AltOverlay::default(),
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
             audio: audio::AudioStage::silent(at),
             hydration_cache: None,
@@ -1429,6 +1432,7 @@ impl Client {
                 && let Some(world) = hydrate::ready_world(pack, assets, desc, hydrate_map)
             {
                 self.trees.join(map, world);
+                self.alt_overlay.set_camps(&world.camps);
                 // The effects its trees fall with are to be compiled as well.
                 self.hydrated.compiled_fx_rev = 0;
             }
@@ -3605,6 +3609,7 @@ impl Client {
 
     /// Lets go of what is held: a window out of focus is not told that Alt went up.
     pub fn on_focus_lost(&mut self, at: Instant) -> Result<(), ClientError> {
+        self.alt_overlay.hold(false);
         if let Some((hud, _)) = &mut self.hud.hud {
             hud.set_alt_held(false);
         }
@@ -3663,6 +3668,10 @@ impl Client {
         down: bool,
         repeat: bool,
     ) -> Result<bool, ClientError> {
+        // Told of first, whoever takes the key: Alt must not stay held behind a menu.
+        let is_alt = matches!(code, "AltLeft" | "AltRight");
+        let alt_now = if is_alt { down } else { modifiers.alt };
+        self.alt_overlay.hold(alt_now);
         if self.boot_shader_loading_active() {
             return Ok(true);
         }
@@ -3744,11 +3753,6 @@ impl Client {
         if self.holding_live_match_surface() {
             return Ok(false);
         }
-        let alt_now = if matches!(code, "AltLeft" | "AltRight") {
-            down
-        } else {
-            modifiers.alt
-        };
         if let Some(hud) = self.hud.match_hud_mut() {
             hud.set_alt_held(alt_now);
         }
@@ -5603,6 +5607,13 @@ impl Client {
         let poses = cast::ActorPoses::new(&self.cast, GameTime::from_micros(game_micros));
         let shown_match = snap.frame.as_ref().filter(|_| !suppress_world);
         let forest = shown_match.map(|frame| self.trees.forest(frame, &self.terrain));
+        let markers = shown_match.filter(|_| target_surface == ActiveSurface::Hud);
+        let looked_at = self.camera.focus_at(at);
+        let markers = markers.map(|frame| {
+            let overlay = &self.alt_overlay;
+            overlay.markers(frame, &self.terrain, viewer_team, looked_at)
+        });
+        let markers = markers.unwrap_or_default();
         let particles = self.effects.sync_frame(effects::EffectSyncContext {
             frame: if suppress_world {
                 None
@@ -5627,6 +5638,7 @@ impl Client {
                 .map(|(unit, range)| effects::CastRange { unit, range }),
             poses: &poses,
             cues,
+            markers,
             falls: self.trees.take_falls(),
         });
 

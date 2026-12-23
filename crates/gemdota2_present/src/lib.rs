@@ -3742,7 +3742,7 @@ impl GpuScene {
                 renderer: sprite.renderer,
                 draw: SpriteDraw {
                     // What marks a unit shows also where nothing else is seen.
-                    ignore_fow: effect.is_selection(),
+                    ignore_fow: effect.is_selection() || effect.is_marker(),
                     ..draw
                 },
             })
