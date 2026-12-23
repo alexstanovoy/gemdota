@@ -1830,7 +1830,10 @@ fn play_forward(
 ) -> Result<Instant, PresentError> {
     let position = |presenter: &Presenter, at| {
         let frame = presenter.match_snapshot(at).frame;
-        frame.map(|f| (f.header().tick, f.rate().per_second().max(1)))
+        frame.map(|f| {
+            let tick = f.header().tick + (f.since_snapshot_q16() >> 16);
+            (tick, f.rate().per_second().max(1))
+        })
     };
     let missing = || PresentError::Capture("missing frame after seek".into());
     let start = spec.play_from_tick.filter(|&start| start < spec.tick);

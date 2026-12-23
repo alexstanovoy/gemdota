@@ -2389,7 +2389,7 @@ impl Client {
     pub fn pixel_of(&self, at: Instant, spot: Vec2, above: i64) -> Option<[u32; 2]> {
         let snap = self.session.snapshot(at);
         let hero = snap.frame.as_ref()?.hero(snap.authority.seat?);
-        let hero = hero.map(|hero| hero.observation().pos);
+        let hero = hero.map(|hero| hero.position());
         let camera = self
             .camera
             .camera(at, self.viewport, &self.terrain, hero)
@@ -3562,7 +3562,7 @@ impl Client {
                 .or(snap.authority.seat)
                 .and_then(|s| frame.hero(s))
                 .or_else(|| frame.players().iter().find_map(|p| frame.hero(p.slot)))
-                .map(|h| h.observation().pos)
+                .map(|h| h.position())
         });
         if let Some(pos) = hero_pos {
             self.camera.center_on(at, pos);
@@ -3868,7 +3868,7 @@ impl Client {
                     let hero_pos = auth
                         .seat
                         .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
-                        .map(|h| h.observation().pos);
+                        .map(|h| h.position());
                     self.camera.set_follow(at, false, hero_pos);
                 }
                 return Ok(bound);
@@ -3876,7 +3876,7 @@ impl Client {
             let hero_pos = auth
                 .seat
                 .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
-                .map(|h| h.observation().pos);
+                .map(|h| h.position());
             self.router.set_preferences(self.menu.cast_preferences());
             let route = match self.router.press_snapshot(chord, repeat, &snap) {
                 Ok(route) => route,
@@ -3975,7 +3975,7 @@ impl Client {
                             .frame
                             .as_ref()
                             .and_then(|f| f.unit(id))
-                            .map(|u| u.observation().pos)
+                            .map(|u| u.position())
                             .or(hero_pos);
                         (pos, own_hero_id == Some(id))
                     };
@@ -4020,7 +4020,7 @@ impl Client {
         let (Some(seat), Some(frame)) = (snap.authority.seat, snap.frame) else {
             return Ok(None);
         };
-        let hero_pos = frame.hero(seat).map(|h| h.observation().pos);
+        let hero_pos = frame.hero(seat).map(|h| h.position());
         let camera = self
             .camera
             .camera(at, self.viewport, &self.terrain, hero_pos);
@@ -4177,7 +4177,7 @@ impl Client {
                 .focus
                 .or(snap.authority.seat)
                 .and_then(|s| frame.hero(s))
-                .map(|h| h.observation().pos);
+                .map(|h| h.position());
             self.camera.update_height(at, &self.terrain, hero_pos);
             let Ok(cam) = self
                 .camera
@@ -4485,7 +4485,7 @@ impl Client {
                 .or(snap.authority.seat)
                 .and_then(|s| frame.hero(s))
                 .or_else(|| frame.players().iter().find_map(|p| frame.hero(p.slot)))
-                .map(|h| h.observation().pos)
+                .map(|h| h.position())
         {
             self.camera.center_on(at, pos);
             self.initial_camera_framed = true;
@@ -4494,7 +4494,7 @@ impl Client {
             snap.viewpoint
                 .focus
                 .or(snap.authority.seat)
-                .and_then(|s| frame.hero(s).map(|h| h.observation().pos))
+                .and_then(|s| frame.hero(s).map(|h| h.position()))
         });
         self.camera.update_height(at, &self.terrain, hero_pos);
         let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
@@ -4753,7 +4753,7 @@ impl Client {
                     .viewpoint
                     .focus
                     .or(snap.authority.seat)
-                    .and_then(|s| frame.hero(s).map(|h| h.observation().pos));
+                    .and_then(|s| frame.hero(s).map(|h| h.position()));
                 (frame.header(), frame.game_time().micros(), hero)
             }
             None => (

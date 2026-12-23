@@ -12,6 +12,8 @@ use std::{io::Cursor, sync::Arc};
 
 const MAX_POLLS_PER_ADVANCE: usize = 8192;
 const LOOKAHEAD_TICKS: u32 = 2;
+/// How far past the horizon the next snapshot is looked for. A recording may keep only some ticks.
+const MAX_STRIDE_TICKS: u32 = 64;
 
 struct StreamState {
     player: ReplayPlayer,
@@ -80,52 +82,16 @@ impl StreamState {
         Ok(())
     }
 
+    /// Reads on until there is a snapshot past the horizon for the frames before it to move on to.
     fn drain_through(
         &mut self,
-        read_tick: u32,
         horizon_tick: u32,
         mut emit: impl FnMut(ServerMsg) -> Result<(), MatchError>,
     ) -> Result<bool, MatchError> {
-        if !self.eof_reached {
-            let mut messages = Vec::new();
-            for _ in 0..MAX_POLLS_PER_ADVANCE {
-                let records = self.player.read_through(read_tick);
-                if let Some(err) = self.player.error() {
-                    return Err(MatchError::Io(err.to_string()));
-                }
-                let empty = records.is_empty();
-                for record in records {
-                    messages.clear();
-                    if let Some(projector) = &mut self.projector {
-                        projector.project_record_into(&record, &mut messages);
-                    } else {
-                        match record {
-                            ReplayRecord::Msg(msg) => messages.push(msg),
-                            ReplayRecord::Heard(heard) => messages.push(ServerMsg::Heard(heard)),
-                            ReplayRecord::Orders { tick, orders } => {
-                                messages.push(ServerMsg::Orders { tick, orders });
-                            }
-                            _ => {}
-                        }
-                    }
-                    for msg in messages.drain(..) {
-                        self.handle_message(msg, &mut emit)?;
-                    }
-                }
-                if self.player.finished() {
-                    if let Some(projector) = &mut self.projector {
-                        messages.clear();
-                        projector.drain_buffered_orders(&mut messages);
-                        for msg in messages.drain(..) {
-                            self.handle_message(msg, &mut emit)?;
-                        }
-                    }
-                    self.eof_reached = true;
-                    break;
-                }
-                if empty && self.player.status() != ReplayStatus::CatchingUp {
-                    break;
-                }
+        for ahead in (LOOKAHEAD_TICKS..=MAX_STRIDE_TICKS).step_by(LOOKAHEAD_TICKS as usize) {
+            self.read_through(horizon_tick.saturating_add(ahead), &mut emit)?;
+            if self.eof_reached || self.last_tick > horizon_tick {
+                break;
             }
         }
         if let Some((end_tick, _)) = &self.deferred_end
@@ -135,6 +101,55 @@ impl StreamState {
             emit(end_msg)?;
         }
         Ok(self.eof_reached && self.deferred_end.is_none() && horizon_tick >= self.last_tick)
+    }
+
+    fn read_through(
+        &mut self,
+        read_tick: u32,
+        emit: &mut impl FnMut(ServerMsg) -> Result<(), MatchError>,
+    ) -> Result<(), MatchError> {
+        let mut messages = Vec::new();
+        for _ in 0..MAX_POLLS_PER_ADVANCE {
+            if self.eof_reached {
+                break;
+            }
+            let records = self.player.read_through(read_tick);
+            if let Some(err) = self.player.error() {
+                return Err(MatchError::Io(err.to_string()));
+            }
+            let empty = records.is_empty();
+            for record in records {
+                messages.clear();
+                if let Some(projector) = &mut self.projector {
+                    projector.project_record_into(&record, &mut messages);
+                } else {
+                    match record {
+                        ReplayRecord::Msg(msg) => messages.push(msg),
+                        ReplayRecord::Heard(heard) => messages.push(ServerMsg::Heard(heard)),
+                        ReplayRecord::Orders { tick, orders } => {
+                            messages.push(ServerMsg::Orders { tick, orders });
+                        }
+                        _ => {}
+                    }
+                }
+                for msg in messages.drain(..) {
+                    self.handle_message(msg, emit)?;
+                }
+            }
+            if self.player.finished() {
+                if let Some(projector) = &mut self.projector {
+                    messages.clear();
+                    projector.drain_buffered_orders(&mut messages);
+                    for msg in messages.drain(..) {
+                        self.handle_message(msg, emit)?;
+                    }
+                }
+                self.eof_reached = true;
+            } else if empty && self.player.status() != ReplayStatus::CatchingUp {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -167,8 +182,7 @@ impl Recording {
             bytes,
             keyframes,
         };
-        let goal = first_tick.saturating_add(LOOKAHEAD_TICKS);
-        let finished = recording.stream.drain_through(goal, first_tick, |msg| {
+        let finished = recording.stream.drain_through(first_tick, |msg| {
             feed_message(&mut app, at, msg, &mut |_| {})
         })?;
         if finished {
@@ -187,10 +201,9 @@ impl Recording {
         horizon_tick: u32,
         on_tick: &mut impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        let read_tick = horizon_tick.saturating_add(LOOKAHEAD_TICKS);
-        let finished = self.stream.drain_through(read_tick, horizon_tick, |msg| {
-            feed_message(app, at, msg, on_tick)
-        })?;
+        let finished = self
+            .stream
+            .drain_through(horizon_tick, |msg| feed_message(app, at, msg, on_tick))?;
         if finished {
             app.mark_recorded_finished();
         }
@@ -213,8 +226,7 @@ impl Recording {
             .max_by_key(|&(tick, _)| tick)
             .map(|(_, offset)| offset);
         self.stream = StreamState::open(&self.bytes, keyframe, reposition.perspective)?;
-        let goal = target_tick.saturating_add(LOOKAHEAD_TICKS);
-        let finished = self.stream.drain_through(goal, target_tick, |msg| {
+        let finished = self.stream.drain_through(target_tick, |msg| {
             feed_message(app, at, msg, &mut |ctx| {
                 if ctx.tick().index() >= target_tick {
                     on_tick(ctx);

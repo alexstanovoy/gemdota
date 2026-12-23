@@ -992,9 +992,9 @@ impl EffectStage {
                         figures.tie(homing, &mut item.points);
                     }
                     if !*ending_sent && !live_projectile_ids.contains(projectile_id) {
-                        let tick = frame.map_or(0.0, |f| 1.0 / f32::from(f.rate().per_second()));
+                        let interval = frame.map_or(0.0, missile::snapshot_interval);
                         if let Some(Homing { flight, .. }) = homing
-                            && flight.landed(game_micros, tick)
+                            && flight.landed(game_micros, interval)
                         {
                             flight.land(game_micros, &mut item.points);
                         }

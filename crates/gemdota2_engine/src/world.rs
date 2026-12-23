@@ -10,6 +10,7 @@ use crate::api::{
     Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, TerrainGrid, Tick,
     TickRate, Timeline, TimingError,
 };
+use crate::playout::TickSpan;
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -511,8 +512,9 @@ impl World {
                 .entry(unit.id)
                 .or_insert(view.tick.index());
         }
-        let jumps = events
-            .iter()
+        let skipped = view.skipped_ticks.iter().flat_map(|tick| &tick.events);
+        let jumps = skipped
+            .chain(events)
             .filter_map(|event| match event {
                 EventKind::PositionDiscontinuity { entity, .. } => Some(*entity),
                 _ => None,
@@ -574,18 +576,13 @@ impl World {
             .get(index)
             .ok_or(WorldError::Timing(TimingError::NoBaseline))?;
         let view = &earlier.view;
-        let next = self.records.get(index + 1).filter(|next| {
-            index < last
-                && view.tick == time.tick()
-                && view.tick.next() == Some(next.view.tick)
-                && view.game_tick().next() == Some(next.view.game_tick())
-                && view.pause.is_none()
+        let next = self.records.get(index + 1);
+        let next = next.filter(|next| index < last && goes_on(view, &next.view));
+        let (elapsed, fraction) = next.map_or((TickSpan::default(), 0), |next| {
+            let elapsed = time.since(view.tick);
+            (elapsed, elapsed.share_of(ticks_between(view, &next.view)))
         });
-        let fraction = if next.is_some() { time.fraction() } else { 0 };
-        let game_ticks = i64::from(view.game_tick().index()) - i64::from(self.pregame);
-        let phase = if next.is_some() { time.phase() } else { 0 };
-        let micros = (game_ticks * 1_000_000_000 + phase)
-            .div_euclid(i64::from(self.rate.per_second()) * 1000);
+        let game_tick = i64::from(view.game_tick().index()) - i64::from(self.pregame);
         let header = FrameHeader {
             epoch: self.scope.epoch,
             sequence: earlier.sequence,
@@ -603,13 +600,29 @@ impl World {
             pregame: self.pregame,
             scope: self.scope,
             header,
-            game_time: GameTime(micros),
+            elapsed,
+            game_time: GameTime(elapsed.micros_after(game_tick, self.rate)),
             earlier: view,
             next,
             visible_since: &self.visible_since,
             placed: &[],
         })
     }
+}
+
+fn ticks_between(earlier: &WorldView, later: &WorldView) -> u32 {
+    let since = later.tick.since(earlier.tick);
+    since.map_or(0, dotaoss_proto::Ticks::count)
+}
+
+/// Whether the match ran without a stop from one snapshot to a later one. A recording may keep only
+/// some of the ticks, and a slow link gets only some of them.
+fn goes_on(earlier: &WorldView, later: &WorldView) -> bool {
+    let played = later
+        .game_tick()
+        .index()
+        .checked_sub(earlier.game_tick().index());
+    earlier.pause.is_none() && played == Some(ticks_between(earlier, later))
 }
 
 /// This borrow never exposes a complete historical view to the renderer.
@@ -624,6 +637,8 @@ pub struct WorldFrame<'a> {
     pregame: u32,
     scope: Scope,
     header: FrameHeader,
+    /// How long ago `earlier` was.
+    elapsed: TickSpan,
     game_time: GameTime,
     earlier: &'a WorldView,
     next: Option<&'a Record>,
@@ -735,13 +750,25 @@ impl<'a> WorldFrame<'a> {
     /// Next authoritative tick position and elapsed tick count `(next_pos, dt_ticks)` for
     /// projectile `id`, deriving velocity solely from the tick bracket (frame-cadence independent).
     pub fn projectile_next(&self, id: EntityId) -> Option<(dotaoss_proto::Vec2, u32)> {
-        let next = self.next?;
-        let dt_ticks = next.view.tick.since(self.earlier.tick)?.count();
-        if dt_ticks == 0 {
-            return None;
-        }
-        let proj = next.view.projectiles.iter().find(|p| p.id == id)?;
-        Some((proj.pos, dt_ticks))
+        let next = &self.next?.view;
+        let proj = next.projectiles.iter().find(|p| p.id == id)?;
+        Some((proj.pos, ticks_between(self.earlier, next)))
+    }
+
+    /// How many ticks apart the snapshots are that this frame is between, or one if none follows.
+    pub fn snapshot_ticks(&self) -> u32 {
+        self.next
+            .map_or(1, |next| ticks_between(self.earlier, &next.view))
+    }
+
+    /// How many ticks ago the snapshot was that this frame moves on from, in Q16.16.
+    pub fn since_snapshot_q16(&self) -> u32 {
+        self.elapsed.ticks_q16()
+    }
+
+    /// When the snapshot was that this frame moves on from.
+    pub fn snapshot_time(&self) -> GameTime {
+        GameTime(TickSpan::default().micros_after(self.game_tick(), self.rate))
     }
 
     #[cfg(feature = "snapshot")]
@@ -1303,6 +1330,109 @@ mod tests {
         assert_eq!(half_way(None).position(), Vec2::from_ints(15, 0));
         assert_eq!(half_way(None).ground(&slope), Fixed::from_int(15));
         assert_eq!(half_way(Some(&placed)).ground(&slope), Fixed::from_int(40));
+    }
+
+    /// A match at 30 ticks a second that went from a snapshot of tick 10, where a unit stands at 0, to
+    /// one of tick 14, where it stands at 400.
+    fn four_ticks_apart(change: impl FnOnce(&mut WorldView, &mut WorldView)) -> World {
+        let start = Start {
+            match_id: 1,
+            map: dotaoss_core::DOTA_ID,
+            preset: dotaoss_proto::RulePreset::Default,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::new(30).unwrap(),
+            perspective: Perspective::Spectator,
+            pregame: 0,
+            timeline: Timeline::Recorded {
+                first: Tick::new(10),
+                last: Tick::new(14),
+            },
+        };
+        let view = |tick, x| {
+            let kind = dotaoss_proto::UnitKind::Hero;
+            let id = EntityId::new(1, 1);
+            let mut unit = test_unit(id, kind, Team::Radiant, None, SlotId(0), vec![], vec![]);
+            unit.pos = Vec2::from_ints(x, 0);
+            WorldView {
+                tick: Tick::new(tick),
+                units: vec![unit],
+                ..WorldView::default()
+            }
+        };
+        let [mut earlier, mut later] = [view(10, 0), view(14, 400)];
+        change(&mut earlier, &mut later);
+        let mut world = World::start(&start, at_ms(0));
+        for view in [earlier, later] {
+            let view = Arc::new(view);
+            world
+                .ingest(at_ms(0), view, &[], None, Perspectives::ALL, |_| {})
+                .unwrap();
+        }
+        world
+    }
+
+    /// Where the unit is after each of the four ticks, and the microseconds the match is at.
+    fn after_each_tick(world: &World) -> [(i32, i64); 4] {
+        core::array::from_fn(|ticks| {
+            let ms = (ticks as u64 * 1000).div_ceil(30);
+            let frame = world.sample(at_ms(ms)).unwrap();
+            let unit = frame.units().next().expect("the unit is there");
+            (unit.position().x.raw >> 16, frame.game_time().micros())
+        })
+    }
+
+    #[test]
+    fn a_unit_goes_evenly_from_one_snapshot_to_the_next_however_many_ticks_apart_they_are() {
+        let world = four_ticks_apart(|_, _| {});
+        let on_the_way = after_each_tick(&world);
+        assert_eq!(on_the_way.map(|(x, _)| x), [0, 101, 200, 300]);
+        assert_eq!(
+            on_the_way.map(|(_, micros)| micros - 333_333),
+            [0, 34_000, 67_000, 100_000]
+        );
+        let frame = world.sample(at_ms(67)).unwrap();
+        assert_eq!(frame.snapshot_ticks(), 4);
+        assert_eq!(frame.since_snapshot_q16(), (201 << 16) / 100);
+        assert_eq!(frame.snapshot_time().micros(), 333_333);
+    }
+
+    #[test]
+    fn a_unit_put_somewhere_on_a_tick_without_a_snapshot_does_not_go_there_step_by_step() {
+        let world = four_ticks_apart(|earlier, later| {
+            let entity = earlier.units[0].id;
+            let put = EventKind::PositionDiscontinuity {
+                entity,
+                from: Some(Vec2::ZERO),
+                to: Some(Vec2::from_ints(400, 0)),
+                cause: dotaoss_proto::RelocationCause::Blink,
+                inflictor: None,
+            };
+            later.skipped_ticks.push(SkippedTick {
+                tick: Tick::new(12),
+                events: vec![put],
+            });
+        });
+        assert_eq!(after_each_tick(&world).map(|(x, _)| x), [0; 4]);
+    }
+
+    #[test]
+    fn nothing_moves_between_two_snapshots_with_a_pause_or_a_turn_of_the_game_clock_in_between() {
+        use dotaoss_proto::{ClockShift, PauseView, Ticks};
+        let paused = four_ticks_apart(|earlier, _| {
+            earlier.pause = Some(PauseView {
+                paused_by: None,
+                resume_countdown: Ticks::ZERO,
+                unpause_lock: Ticks::ZERO,
+            });
+        });
+        assert_eq!(after_each_tick(&paused), [(0, 333_333); 4]);
+        let turned = four_ticks_apart(|_, later| {
+            later.clock = Some(ClockShift {
+                game: Ticks::new(900),
+                day: Ticks::ZERO,
+            });
+        });
+        assert_eq!(after_each_tick(&turned), [(0, 333_333); 4]);
     }
 
     #[test]

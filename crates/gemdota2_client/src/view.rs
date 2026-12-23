@@ -587,8 +587,8 @@ pub fn night_blend(frame: Option<&WorldFrame<'_>>, turn_secs: f32) -> f32 {
         return if is_night { 1.0 } else { 0.0 };
     }
     let hz = f32::from(frame.rate().per_second()).max(1.0);
-    let frac = f32::from(frame.header().fraction) / 65536.0;
-    let secs_left = (ticks_left as f32 - frac).max(0.0) / hz;
+    let passed = frame.since_snapshot_q16() as f32 / 65536.0;
+    let secs_left = (ticks_left as f32 - passed).max(0.0) / hz;
     if secs_left >= turn_secs {
         return if is_night { 1.0 } else { 0.0 };
     }

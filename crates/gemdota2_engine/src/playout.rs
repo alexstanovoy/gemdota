@@ -55,14 +55,37 @@ impl StreamTime {
     pub fn tick(self) -> Tick {
         Tick::new((self.units / TICK) as u32)
     }
-    pub(crate) fn phase(self) -> i64 {
-        self.units % TICK
+    /// How long after `tick` began this is, zero if that is still to come.
+    pub(crate) fn since(self, tick: Tick) -> TickSpan {
+        TickSpan((self.units - tick_units(tick)).max(0))
     }
     pub fn fraction(self) -> u16 {
-        ((self.phase() << 16) / TICK) as u16
+        self.since(self.tick()).share_of(1)
     }
     pub fn nanos_since_start(self) -> u64 {
         (self.units / i64::from(self.rate.per_second())) as u64
+    }
+}
+
+/// A stretch of the stream, exact to the billionth of a tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TickSpan(i64);
+
+impl TickSpan {
+    /// Which part of `ticks` has passed, in Q0.16.
+    pub(crate) fn share_of(self, ticks: u32) -> u16 {
+        let whole = i128::from(ticks.max(1)) * i128::from(TICK);
+        ((i128::from(self.0) << 16) / whole).min(i128::from(u16::MAX)) as u16
+    }
+
+    /// In ticks, as Q16.16.
+    pub(crate) fn ticks_q16(self) -> u32 {
+        u32::try_from((i128::from(self.0) << 16) / i128::from(TICK)).unwrap_or(u32::MAX)
+    }
+
+    /// The microseconds of match time this long after a tick of the match.
+    pub(crate) fn micros_after(self, game_tick: i64, rate: TickRate) -> i64 {
+        (game_tick * TICK + self.0).div_euclid(i64::from(rate.per_second()) * 1000)
     }
 }
 

@@ -53,18 +53,18 @@ fn skipped_events_are_delivered_once_without_borrowing_a_future_view() {
         &mut fold,
     )
     .unwrap();
-    let hold = world.sample(at(120)).unwrap();
+    let between = world.sample(at(120)).unwrap();
     expect(
-        hold.header().tick,
+        between.header().tick,
         Expected::contract("last complete cut before gap", 99),
     );
     expect(
-        hold.header().fraction,
-        Expected::contract("no interpolation across gap", 0),
+        between.header().fraction,
+        Expected::contract("69 of the 100 ms to the next cut, in 65536ths", 45_219),
     );
     expect(
-        hold.game_time().micros(),
-        Expected::contract("one tick before horn", -50_000),
+        between.game_time().micros(),
+        Expected::contract("69 ms after one tick before horn", 19_000),
     );
     expect(
         world.sample(at(151)).unwrap().game_time().micros(),

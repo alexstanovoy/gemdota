@@ -13,9 +13,14 @@ use gemdota2_assets::{
     UnitCombatMeta,
     dota_7029_constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
 };
-use gemdota2_engine::api::{GameTime, UnitSample};
+use gemdota2_engine::api::{GameTime, UnitSample, WorldFrame};
 use glam::Vec2;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How many seconds apart the snapshots are that a frame is between.
+pub(super) fn snapshot_interval(frame: &WorldFrame<'_>) -> f32 {
+    frame.snapshot_ticks() as f32 / f32::from(frame.rate().per_second())
+}
 
 impl EffectStage {
     /// Start an effect for each missile that has come into view and move the rest along. Returns
@@ -223,7 +228,7 @@ struct Course {
     start: Vec2,
     /// Where to, and in how many seconds.
     next: Option<(Vec2, f32)>,
-    /// How far into the tick the frame is, in seconds.
+    /// How long after `start` the frame is, in seconds.
     into: f32,
 }
 
@@ -257,7 +262,7 @@ impl Missile<'_> {
         let thrower = self.thrower().filter(|unit| {
             let flown = (sighting.missile - ground_plane(unit.observation().pos)).length();
             let most = since.map_or(f32::MAX, |micros| {
-                sighting.speed * (micros as f32 / 1_000_000.0 + self.tick())
+                sighting.speed * (micros as f32 / 1_000_000.0 + self.interval())
             });
             flown <= most
         });
@@ -294,7 +299,7 @@ impl Missile<'_> {
         Course {
             start: ground_plane(self.missile.pos),
             next: next.map(|(next, ticks)| (ground_plane(next), ticks.max(1) as f32 * self.tick())),
-            into: f32::from(frame.header().fraction) / 65536.0 * self.tick(),
+            into: frame.since_snapshot_q16() as f32 / 65536.0 * self.tick(),
         }
     }
 
@@ -322,9 +327,9 @@ impl Missile<'_> {
             let position = ahead.extend(height);
             (ahead, AttachmentPose { position, rotation }, 0.0)
         };
-        // One there is no next for lands within the tick, if it can.
-        let lands = (target - start).length() <= speed * self.tick() * 1.01;
-        let landing_now = || lands.then(|| start.lerp(target, course.into / self.tick()));
+        // One there is no next for lands before the next snapshot, if it can.
+        let lands = (target - start).length() <= speed * self.interval() * 1.01;
+        let landing_now = || lands.then(|| start.lerp(target, course.into / self.interval()));
         let missile = course.now().or_else(landing_now).unwrap_or(start);
         Some(Sighting {
             micros: self.micros,
@@ -386,6 +391,10 @@ impl Missile<'_> {
 
     fn tick(&self) -> f32 {
         1.0 / f32::from(self.figures.around.frame.rate().per_second())
+    }
+
+    fn interval(&self) -> f32 {
+        snapshot_interval(self.figures.around.frame)
     }
 
     /// A missile that homes on nothing keeps to the ground it flies over.
