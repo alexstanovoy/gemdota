@@ -1,9 +1,9 @@
 """How tools/gate runs its steps (tools/gate_steps.py): once for each content of the tree, side by side, stopping at the
 first failure.
 
-What passed is remembered for each step and each content of the tree, of the repositories beside it that it builds on, of the
-compiler and of the installed game. So a run after a failure goes on where it stopped, `extended` runs only what `standard`
-did not, and `full` what neither did. Only one gate runs in a worktree at a time.
+What passed is remembered for each step and each content of the tree, of the repositories beside it that it builds on, and of
+what the step takes from the machine (tools/gate_machine.py). So a run after a failure goes on where it stopped, `extended` runs
+only what `standard` did not, and `full` what neither did. Only one gate runs in a worktree at a time.
 """
 
 import argparse
@@ -26,10 +26,11 @@ import threading
 import time
 import tomllib
 
+import gate_machine
+from gate_machine import GIT_PLACES, ROOT, Refusal
 import gate_steps
 from gate_steps import LANES, MEASURED, STATIC, Step
 
-ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = gate_steps.target_directory(ROOT) / "gate"
 # Repositories beside this one that count even where no manifest here names them.
 BESIDE = ("dotaoss", "heatel", "dotadem", "luagee", "radovid")
@@ -38,27 +39,6 @@ STATIC_AT_ONCE = 8
 SHOWN_LINES = 40
 STOP_SECONDS = 10
 STEP_SECONDS = 3 * 3600  # a hang guard
-# By which a git hook tells the git commands in it where their repository is.
-GIT_PLACES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"}
-# What says where things are on this machine. Any other variable of this repository chooses what a test or a tool looks at: a
-# page or a pack of another build, frames to write instead of compare.
-PLACES = ("PACK_CACHE", "PACK_CACHE_MAX_BYTES", "PACK_CACHE_FULL_PACKS", "PACK_CACHE_FULL_MAX_BYTES", "WEB_PROFILE_DIR", "CHROMIUM",
-          "BUILDING_PICTURES", "ATTACK_PICTURES", "GOLDENS")
-# Then there is what changes how cargo builds or starts the tests, which of them run, and whether Python keeps its assertions:
-# what passes with any of it does not pass for anybody else, so none of it reaches a step.
-SCRUBBED = re.compile(
-    rf"GEMDOTA2?_(?!(?:{'|'.join(PLACES)})$)|GATE_|RENDER_CAPTURE$|AUDIO_TARGET$|WASM_BINDGEN$|PYTHON|RUST_TEST_"
-    r"|CARGO_PROFILE_|CARGO_BUILD_TARGET$|CARGO_TARGET_\w+_RUNNER$"
-    r"|(?:CARGO_(?:ENCODED|BUILD|TARGET_\w+)_|HEAVY_EXTRA_)?RUST(?:DOC)?FLAGS$"
-)
-
-
-class Refusal(Exception):
-    """A gate that cannot start or go on: the exit status and what is wrong."""
-
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
 
 
 def git(*arguments: str, cwd: Path = ROOT, environment: dict[str, str] | None = None) -> str:
@@ -168,18 +148,6 @@ def tree_key() -> str:
     return hashlib.sha256("".join(f"{source.name}\t{source.tree()}\n" for source in sources()).encode()).hexdigest()
 
 
-def host_key() -> str:
-    """What the steps take from this machine: the compiler, and the installed game that the packs are cooked from."""
-    compiler = subprocess.run(["rustc", "--version", "--verbose"], cwd=ROOT, capture_output=True, text=True)
-    if compiler.returncode != 0:
-        raise Refusal(2, f"GATE-FAIL rustc --version: {compiler.stderr.strip()}")
-    try:
-        game = (Path(os.environ.get("DOTA_DIR", "")) / "steam.inf").read_text()
-    except OSError:
-        game = "none"
-    return hashlib.sha256(f"{compiler.stdout}\n{game}".encode()).hexdigest()
-
-
 # --- one gate at a time ------------------------------------------------------------------------------------------------------
 
 
@@ -247,29 +215,22 @@ class Tally:
     reused: list[str] = field(default_factory=list)
 
 
-def governor(step: Step) -> list[str]:
-    """What starts a step once the machine has room for it, where $HEAVY names the resource governor and this gate does not run
-    under it already. Each step waits for itself. What is measured gets processors of its own."""
-    heavy = os.environ.get("HEAVY")
-    if not heavy or os.environ.get("HEAVY_ACTIVE") == "1" or step.lane == STATIC:
-        return []
-    alone = ["--bench"] if step.lane == MEASURED else []
-    return [heavy, *alone, "--mem", step.memory, "--vram", step.gpu_memory, "--"]
-
-
 # --- running -----------------------------------------------------------------------------------------------------------------
 
 
 class Runner:
     """Runs the steps of one gate; the first failure stops the others."""
 
-    def __init__(self, steps: list[Step], passed: Passed, tree: str, logs: Path, again: bool, dry_run: bool = False):
+    def __init__(self, steps: list[Step], passed: Passed, tree: str, machine: str, logs: Path, again: bool, dry_run: bool = False,
+                 governor: Path | None = None):
         self.steps = {step.name: step for step in steps}
         self.passed = passed
         self.tree = tree
+        self.machine = machine
         self.logs = logs
         self.again = again
         self.dry_run = dry_run
+        self.governor = governor
         self.tally = Tally()
         self.lock = threading.Lock()
         self.failure: str | None = None
@@ -301,22 +262,33 @@ class Runner:
         """Whether `step` has still to run with this tree."""
         if step.builds_for:
             return any(self.is_due(self.steps[name]) for name in step.builds_for)
-        return self.again or not step.remembered or step.name not in self.passed
+        return self.again or not step.remembered or gate_machine.remembered_as(step) not in self.passed
 
     def say(self, text: str) -> None:
         with self.lock:
             if self.failure is None:
                 print(text, flush=True)
 
+    def count(self, steps: list[str], step: Step) -> None:
+        with self.lock:
+            steps.append(step.name)
+
+    def governed(self, step: Step) -> list[str]:
+        """The command of a step that waits by itself for room on the machine. What is measured gets processors of its own."""
+        if self.governor is None or step.lane == STATIC or gate_machine.is_governed():
+            return [*step.command]
+        alone = ["--bench"] if step.lane == MEASURED else []
+        return [str(self.governor), *alone, "--mem", step.memory, "--vram", step.gpu_memory, "--", *step.command]
+
     def take(self, step: Step) -> None:
         if self.failure is not None or self.signalled is not None:
             return
         if not self.is_due(step):
-            self.tally.reused.append(step.name)
+            self.count(self.tally.reused, step)
             self.say(f"  passed  {step.name}: earlier, with this very tree")
             return
         if self.dry_run:
-            self.tally.ran.append(step.name)
+            self.count(self.tally.ran, step)
             self.say(f"  would   {step.name}: {shlex.join(step.command)}")
             return
         began = time.monotonic()
@@ -328,19 +300,18 @@ class Runner:
                 return  # that stopped it, and `outcome` tells
             self.fail(f"GATE-FAIL {step.name} after {seconds:.0f} s ({problem}; full output: {self.log(step)})", self.log(step))
             return
-        self.tally.ran.append(step.name)
+        self.count(self.tally.ran, step)
         if step.remembered and not step.builds_for:
-            self.passed.add(step.name)
+            self.passed.add(gate_machine.remembered_as(step))
         self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted(step)}")
 
     def execute(self, step: Step) -> str | None:
         """Runs one step to its end; what is wrong, if anything."""
-        kept = {name: value for name, value in os.environ.items() if name not in GIT_PLACES and not SCRUBBED.match(name)}
-        command = [*governor(step), *step.command]
+        environment = gate_machine.environment() | ({"HEAVY": str(self.governor)} if self.governor else {}) | step.environment
         with open(self.log(step), "wb") as log:
             try:
-                process = subprocess.Popen(command, cwd=ROOT, env=kept | step.environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                           start_new_session=True)
+                process = subprocess.Popen(self.governed(step), cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=log,
+                                           stderr=subprocess.STDOUT, start_new_session=True)
             except OSError as error:
                 return str(error)
             status = self.wait(process)
@@ -348,10 +319,12 @@ class Runner:
             return "stopped" if self.failure is not None or self.signalled is not None else f"no end after {STEP_SECONDS} s"
         if status != 0 and not (status == 2 and self.was_idle(step)):
             return f"exit status {status}"
-        if tree_key() == self.tree:
-            return None
-        others = ", ".join(source.name for source in sources()[1:])
-        return f"the tree changed while it ran, so what it checked is not known (git status --short{f', here and in {others}' if others else ''})"
+        if tree_key() != self.tree:
+            others = ", ".join(source.name for source in sources()[1:])
+            return f"the tree changed while it ran, so what it checked is not known (git status --short{f', here and in {others}' if others else ''})"
+        if not gate_machine.is_the_same_for(step, self.machine):
+            return f"{', '.join(('the compiler', 'the game', *step.takes))}: one of them changed while it ran, so what it checked is not known"
+        return None
 
     def wait(self, process: subprocess.Popen) -> int | None:
         """The exit status of a step, or none when it was stopped: by a failure elsewhere or after STEP_SECONDS. Nothing of
@@ -448,13 +421,11 @@ def stopped_by_signals(runner: Runner):
 
 
 class BuildAudit:
-    """`heavy`'s check that every build of this gate went through the shared cache with the flags of the configuration, where
-    `heavy` is there."""
+    """The governor's check that every build of this gate went through the shared cache with the flags of the configuration."""
 
-    def __init__(self, scratch: Path):
-        homes = [Path(os.environ[name]) for name in ("HEAVY_HOME", "HEAVY") if os.environ.get(name)]
-        tools = (home / "build_audit.py" if home.is_dir() else home.with_name("build_audit.py") for home in (*homes, ROOT.parent / "heavy"))
-        self.tool = next((tool for tool in tools if tool.is_file()), None)
+    def __init__(self, governor: Path | None, scratch: Path):
+        tool = governor and governor.with_name("build_audit.py")
+        self.tool = tool if tool and tool.is_file() else None
         self.baseline = scratch / "builds"
 
     def command(self, *arguments: str) -> list[str]:
@@ -462,7 +433,7 @@ class BuildAudit:
 
     def begin(self) -> str | None:
         if self.tool is None:
-            return "no build_audit.py beside $HEAVY or in ../heavy"
+            return "no build_audit.py beside the resource governor"
         done = subprocess.run(self.command("snapshot", "--out", str(self.baseline)), cwd=ROOT, capture_output=True, text=True)
         return None if done.returncode == 0 else f"its snapshot failed: {(done.stderr or done.stdout).strip()[-300:]}"
 
@@ -496,12 +467,31 @@ def chosen_names(steps: list[Step], only: list[str]) -> set[str]:
     return set(only) | {step.name for step in steps if set(step.builds_for) & set(only)} if only else names
 
 
+def needs_an_ignored_target() -> None:
+    """What cargo builds within the checkout must not count as a change of it."""
+    target = gate_steps.target_directory(ROOT)
+    if target.is_relative_to(ROOT):
+        try:
+            git("check-ignore", "-q", f"{target}/")
+        except Refusal:
+            raise Refusal(2, f"GATE-FAIL CARGO_TARGET_DIR is {target.relative_to(ROOT)}, which git does not ignore: take a name that begins with target") from None
+
+
 def needs_an_install(steps: list[Step]) -> None:
     """Most tests cook what they show from an installed Dota 2."""
     named = os.environ.get("DOTA_DIR")
     waiting = [step.name for step in steps if step.needs_install]
     if waiting and not (named and Path(named).is_absolute() and (Path(named) / "pak01_dir.vpk").is_file()):
         raise Refusal(2, f"GATE-FAIL DOTA_DIR must be the absolute path of an installed game/dota, not {named or 'unset'}: {', '.join(waiting)} cannot run")
+
+
+def needs_the_machine_alone(steps: list[Step], governor: Path | None) -> None:
+    """The governor gives processors of its own only to what it starts itself."""
+    measured = ", ".join(step.name for step in steps if step.lane == MEASURED)
+    if measured and gate_machine.is_governed():
+        raise Refusal(2, f"GATE-FAIL {measured} cannot be measured inside heavy.py: run tools/gate full directly, it asks heavy.py for each step")
+    if measured and governor is None:
+        print(f"  --      no resource governor (HEAVY, HEAVY_HOME, ../heavy): {measured} will be measured beside whatever else runs here", flush=True)
 
 
 def main(argv: list[str]) -> int:
@@ -518,17 +508,20 @@ def gate(options: argparse.Namespace) -> int:
     began = time.monotonic()
     steps = gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""))
     names = chosen_names(steps, options.only)
-    tree = tree_key()
+    needs_an_ignored_target()
+    tree, machine = tree_key(), gate_machine.key()
     logs = SCRATCH / options.tier
     logs.mkdir(parents=True, exist_ok=True)
-    passed = Passed((ROOT / git("rev-parse", "--git-common-dir")).resolve() / "gate-passed", hashlib.sha256((tree + host_key()).encode()).hexdigest())
-    with contextlib.closing(Runner(steps, passed, tree, logs, options.again, options.dry_run)) as runner:
+    passed = Passed((ROOT / git("rev-parse", "--git-common-dir")).resolve() / "gate-passed", hashlib.sha256((tree + machine).encode()).hexdigest())
+    governor = None if options.dry_run else gate_machine.governor()
+    with contextlib.closing(Runner(steps, passed, tree, machine, logs, options.again, options.dry_run, governor)) as runner:
         due = [step for step in steps if step.name in names and runner.is_due(step)]
         if due and not options.dry_run:
             needs_an_install(due)
+            needs_the_machine_alone(due, governor)
         print(f"gate: {options.tier} of tree {tree[:12]}", flush=True)
         with stopped_by_signals(runner), tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
-            audit = BuildAudit(Path(scratch))
+            audit = BuildAudit(governor, Path(scratch))
             missing = "nothing to build" if options.dry_run or not due else audit.begin()
             if runner.run(names) and missing is None:
                 runner.take(audit.step())

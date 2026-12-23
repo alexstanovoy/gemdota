@@ -34,13 +34,17 @@ MOST_TRIES = 10_000
 _numbers = itertools.count(1)
 
 
-def find_chromium() -> Path:
+def known_chromiums() -> list[Path]:
+    """Every Chromium here, the one to take first."""
     named = os.environ.get("GEMDOTA_CHROMIUM")
     known = ("/usr/lib/chromium/chromium", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome")
     found = (shutil.which(name) for name in ("chromium", "chromium-browser", "google-chrome"))
-    for candidate in (named, *known, *found):
-        if candidate and Path(candidate).is_file():
-            return Path(candidate)
+    return [Path(candidate) for candidate in dict.fromkeys((named, *known, *found)) if candidate and Path(candidate).is_file()]
+
+
+def find_chromium() -> Path:
+    for candidate in known_chromiums():
+        return candidate
     raise SystemExit("headless Chromium not found (set GEMDOTA_CHROMIUM)")
 
 

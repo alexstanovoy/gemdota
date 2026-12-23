@@ -17,30 +17,36 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import gate_flow
+import gate_machine
+import gate_steps
 from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
-OWN = ("gate", "gate_flow.py", "gate_steps.py", "precheck")
+OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_steps.py", "precheck")
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
              "tools/test_gates.py", "tools/test_other.py", "crates/gemdota2_web/audio/probe/check.py")
-# Each stand-in tells its name and arguments. FLOW_FAILS names the calls that fail, by any part of them.
+# Each stand-in tells its name and arguments, or its version. FLOW_FAILS names the calls that fail, by any part of them, and
+# FLOW_KEPT_OUT the variables that must reach none.
 STAND_IN = r'''#!/usr/bin/env python3
 import os, signal, subprocess, sys
 from pathlib import Path
 name, arguments = Path(sys.argv[0]).name, sys.argv[1:]
 called = " ".join([name, *arguments])
-if name == "rustc":
-    print(os.environ.get("FLOW_COMPILER", "rustc 1.0.0"))
+leaked = [name for name in os.environ.get("FLOW_KEPT_OUT", "").split() if name in os.environ]
+if leaked:
+    sys.exit(f"leaked: {leaked}")
+if arguments[:1] == ["--version"]:
+    print(name, os.environ.get(f"FLOW_VERSION_OF_{name.upper().replace('-', '_')}", "1.0.0"))
     sys.exit(0)
 with open(os.environ["FLOW_TRACE"], "a") as file:
     file.write(called + "\n")
-leaked = sorted(key for key in os.environ if key.startswith(("GEMDOTA_CAPTURE", "GEMDOTA2_", "GEMDOTA_WEB_CAPTURE", "GEMDOTA_PROBE", "GATE_", "PYTHON", "CARGO_PROFILE_", "GIT_DIR"))
-                or key.endswith(("RUSTFLAGS", "RUSTDOCFLAGS", "_RUNNER")) or key in ("RENDER_CAPTURE", "AUDIO_TARGET", "WASM_BINDGEN", "RUST_TEST_SHUFFLE"))
-if leaked:
-    sys.exit(f"leaked: {leaked}")
 if os.environ.get("FLOW_KEPT") and "GEMDOTA_PACK_CACHE" not in os.environ:
     sys.exit("the place of the packs is lost")
 if "--skip ::chromium::" in called and os.environ.get("GEMDOTA_NO_BROWSER") != "1":
     sys.exit("a browser may start")
+if name == "product" and "FLOW_GOVERNED" in os.environ and "HEAVY" not in os.environ:
+    sys.exit("source the unit environment first")
+if os.environ.get("FLOW_UPDATES") and os.environ["FLOW_UPDATES"].split(":")[0] in called:
+    Path(os.environ["FLOW_UPDATES"].split(":")[1]).write_text("another one")
 if os.environ.get("FLOW_WAITS") and os.environ["FLOW_WAITS"] in called:
     Path(os.environ["FLOW_TELL"]).write_text(str(os.getpid()))
     signal.pause()
@@ -52,6 +58,13 @@ if any(part in called for part in os.environ.get("FLOW_FAILS", "").split(";") if
     sys.exit(f"{name}: told to fail")
 if called.startswith("cargo test"):
     print("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out")
+'''
+# The gate asks these for their versions after every step, so they start quicker than Python does.
+VERSIONED = r'''#!/bin/sh
+for name in $FLOW_KEPT_OUT; do
+    if printenv "$name" >&2; then echo "leaked: $name" >&2; exit 1; fi
+done
+echo "NAME ${FLOW_VERSION_OF_NAME:-1.0.0}"
 '''
 TESTS = "cargo test --locked --no-fail-fast --workspace --all-features --profile test-release --quiet"
 COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
@@ -68,7 +81,7 @@ STANDARD = {
 EXTENDED = {
     "provenance": "gates.py --provenance --dota-dir {game}",
     "capture-build": f"cargo build --locked --profile test-release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render",
-    "browser-tests": f"{TESTS} --lib --test scenarios -- --test-threads=2 --include-ignored ::chromium::",
+    "browser-tests": f"{TESTS} --lib --bins --test sample --test scenarios -- --test-threads=2 --include-ignored ::chromium::",
     "probe-media": "cargo build --locked --release -p gemdota2_audio --example probe_media",
     "probe-page": f"cargo build --locked --release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render --example browser_probe",
     "audio-probe": "check.py",
@@ -80,6 +93,18 @@ FULL = {
     "sound-cost": f"{TESTS} --test audio -- --include-ignored --nocapture {COST}",
 }
 ALL = len(STANDARD)
+IN_A_BROWSER = {"browser-tests", "audio-probe", "transitions"}
+# What would let a step pass that does not pass for anybody else.
+OVERRIDES = (
+    "GEMDOTA_CAPTURE_PACK", "GEMDOTA_CAPTURE_OUT", "GEMDOTA2_CAPTURE_DIR", "GEMDOTA_WEB_CAPTURE_PKG", "GEMDOTA_PROBE_PACK", "GEMDOTA_GOLDENS",
+    "DOTAOSS_LUA_LOCAL_PACK", "DOTAOSS_COVERAGE_RECORD_PIN", "GATE_ANY", "RENDER_CAPTURE", "AUDIO_TARGET", "WASM_BINDGEN", "PYTHONOPTIMIZE",
+    "RUST_TEST_SHUFFLE", "RUST_MIN_STACK", "RUSTC", "RUSTDOC", "CARGO", "RUSTC_BOOTSTRAP", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "RUSTDOCFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTC", "CARGO_BUILD_JOBS",
+    "CARGO_UNSTABLE_BUILD_STD", "CARGO_PROFILE_TEST_RELEASE_DEBUG_ASSERTIONS", "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+    "HEAVY_EXTRA_RUSTFLAGS", "WGPU_BACKEND", "WGPU_POWER_PREF", "WGPU_ADAPTER_NAME", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_INSTANCE_LAYERS",
+    "MESA_VK_DEVICE_SELECT", "LIBGL_ALWAYS_SOFTWARE", "DRI_PRIME", "CHROMIUM_FLAGS", "CHROME_DEVEL_SANDBOX",
+)
 
 
 class GateFlow(unittest.TestCase):
@@ -97,9 +122,11 @@ class GateFlow(unittest.TestCase):
         self.write("crates/sample/src/lib.rs", "fn sample() {}\n")
         self.write("crates/sample/tests/sample.rs", "")
         self.write("crates/sample/tests/scenarios.rs", "")
-        self.write(".gitignore", "/target/\n__pycache__/\n")
-        for name in ("cargo", "rustc", "wasm-bindgen"):
+        self.write(".gitignore", (TOOLS.parent / ".gitignore").read_text())
+        for name in ("cargo", "wasm-bindgen"):
             self.write(f"../bin/{name}", STAND_IN, executable=True)
+        for name in ("chromium", "rustc"):
+            self.write(f"../bin/{name}", VERSIONED.replace("NAME", name.upper()), executable=True)
         self.game = self.root / "game"
         self.write("../game/pak01_dir.vpk", "")
         self.write("../game/steam.inf", "ClientVersion=1\n")
@@ -109,7 +136,7 @@ class GateFlow(unittest.TestCase):
                  if not name.startswith(("GEMDOTA", "DOTA", "GATE_", "FLOW_", "HEAVY", "CARGO", "RUST", "GIT_", "PYTHON"))}
         self.environment = clean | {
             "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "FLOW_TRACE": str(self.trace), "GIT_CONFIG_GLOBAL": os.devnull,
-            "DOTA_DIR": str(self.game),
+            "DOTA_DIR": str(self.game), "HOME": str(self.root / "home"), "GEMDOTA_CHROMIUM": str(self.root / "bin/chromium"),
         }
         self.git("init", "-q", "-b", "work")
         self.commit()
@@ -158,8 +185,13 @@ class GateFlow(unittest.TestCase):
 
     def due(self, **environment) -> int:
         """How many steps of the standard tier have not passed with the tree as it is."""
-        done = self.gate("--dry-run", **environment)
-        return int(re.search(r"standard: (\d+) steps would run", done.stdout)[1])
+        return len(self.due_of("standard", **environment))
+
+    def due_of(self, tier: str, **environment) -> set[str]:
+        """The steps of a tier that have not passed with the tree and the machine as they are."""
+        done = self.gate(tier, "--dry-run", **environment)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return set(re.findall(r"^  would   (\S+):", done.stdout, re.MULTILINE))
 
     def refused(self, status, message, *arguments, **environment):
         self.trace.write_text("")
@@ -194,20 +226,45 @@ class GateFlow(unittest.TestCase):
 
     def test_every_test_target_of_the_crates_runs(self):
         self.write("crates/other/tests/more.rs", "")
-        self.assertIn("--lib --bins --test more --test sample --", "\n".join(self.passes()))
+        self.write("crates/other/tests/large/main.rs", "")
+        self.write("crates/other/tests/large/part.rs", "")
+        self.assertIn("--lib --bins --test large --test more --test sample --", "\n".join(self.passes()))
+
+    def test_a_browser_test_that_the_standard_gate_skips_runs_in_the_extended_one_whatever_target_it_is_in(self):
+        self.write("crates/other/tests/more.rs", "")
+
+        def targets(name: str) -> set[str]:
+            command = next(step.command for step in gate_steps.steps(self.repo, "extended", "") if step.name == name)
+            chosen = command[len(gate_steps.TESTS):command.index("--")]
+            return {" ".join(pair) for pair in zip(chosen, chosen[1:]) if pair[0] == "--test"} | {word for word in chosen if word in ("--lib", "--bins")}
+
+        self.assertEqual(targets("browser-tests"), targets("tests") | targets("scenarios"))
 
     # --- what reaches a step
 
     def test_no_override_that_could_weaken_a_check_reaches_a_step(self):
-        overrides = ("GEMDOTA_CAPTURE_PACK", "GEMDOTA_CAPTURE_OUT", "GEMDOTA2_CAPTURE_DIR", "GEMDOTA_WEB_CAPTURE_PKG", "GEMDOTA_PROBE_PACK", "GATE_ANY",
-                     "RENDER_CAPTURE", "AUDIO_TARGET", "WASM_BINDGEN", "PYTHONOPTIMIZE", "RUST_TEST_SHUFFLE", "CARGO_PROFILE_TEST_RELEASE_DEBUG_ASSERTIONS",
-                     "CARGO_PROFILE_RELEASE_OPT_LEVEL", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
-                     "CARGO_BUILD_RUSTFLAGS", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "HEAVY_EXTRA_RUSTFLAGS")
-        self.passes("full", FLOW_KEPT="1", GEMDOTA_PACK_CACHE="/packs", **dict.fromkeys(overrides, "1"))
+        """Nor the programs whose versions a pass is remembered by."""
+        self.passes("full", FLOW_KEPT="1", GEMDOTA_PACK_CACHE="/packs", FLOW_KEPT_OUT=" ".join(OVERRIDES), **dict.fromkeys(OVERRIDES, "1"))
+        self.assertEqual(self.passes("full"), [], "so what passed with them has passed without")
 
     def test_a_gate_in_a_git_hook_checks_its_own_repository(self):
         other = self.neighbour()
-        self.passes(GIT_DIR=str(other / ".git"), GIT_INDEX_FILE=str(other / ".git/index"))
+        self.passes(GIT_DIR=str(other / ".git"), GIT_INDEX_FILE=str(other / ".git/index"), FLOW_KEPT_OUT="GIT_DIR GIT_INDEX_FILE")
+
+    def test_every_step_is_told_the_whole_path_that_cargo_builds_in(self):
+        """Not all of them start in the checkout."""
+        self.write("tools/product", "#!/bin/sh\necho $CARGO_TARGET_DIR > target/told\n", executable=True)
+        (self.repo / "target").mkdir()
+        self.refused(3, "GATE-PARTIAL", "full", "--only", "product-native", CARGO_TARGET_DIR="target-of-host")
+        self.assertEqual((self.repo / "target/told").read_text(), f"{self.repo.resolve()}/target-of-host\n")
+
+    def test_what_cargo_builds_is_no_change_of_the_tree(self):
+        self.passes(CARGO_TARGET_DIR="target-of-host")
+        self.assertTrue((self.repo / "target-of-host/gate").is_dir())
+        self.assertEqual(self.due(), 0)
+        self.assertEqual(self.due(CARGO_TARGET_DIR=str(self.root / "builds")), 0)
+        self.refused(2, "GATE-FAIL CARGO_TARGET_DIR is builds, which git does not ignore: ", CARGO_TARGET_DIR="builds")
+        self.assertFalse((self.repo / "builds").exists())
 
     def test_the_tests_need_an_install_and_the_static_checks_do_not(self):
         for named in ("", "game", str(self.root / "absent")):
@@ -243,6 +300,10 @@ class GateFlow(unittest.TestCase):
         for tier in ("standard", "extended", "full"):
             self.assertEqual(self.passes(tier), [], tier)
 
+    def test_a_step_alone_runs_with_all_the_builds_it_needs(self):
+        self.refused(3, "GATE-PARTIAL", "full", "--only", "product-page")
+        self.assertEqual(sorted(self.trace.read_text().splitlines()), self.calls({name: FULL[name] for name in ("product-web", "product-page")}))
+
     def test_a_build_runs_again_for_the_step_that_takes_it_and_only_then(self):
         """Another tree may have written over what it had built, so its own pass says nothing."""
         self.refused(1, "GATE-FAIL browser-tests", "extended", FLOW_FAILS="--include-ignored ::chromium::")
@@ -266,9 +327,51 @@ class GateFlow(unittest.TestCase):
 
     def test_another_compiler_or_game_checks_everything_anew(self):
         self.passes()
-        self.assertEqual(self.due(FLOW_COMPILER="rustc 1.0.1"), ALL)
-        self.write("../game/steam.inf", "ClientVersion=2\n")
-        self.assertEqual(self.due(), ALL)
+        self.assertEqual(self.due(FLOW_VERSION_OF_RUSTC="1.0.1"), ALL)
+        for name in ("game/steam.inf", "game/pak01_dir.vpk", "core/pak01_dir.vpk"):
+            with self.subTest(name=name):
+                self.write(f"../{name}", "of another build\n")
+                self.assertEqual(self.due(), ALL)
+                self.passes()
+
+    def test_another_browser_or_bindgen_runs_again_what_starts_it_and_nothing_else(self):
+        self.passes("full")
+        other = self.root / "bin/chromium-of-somebody"
+        self.write("../bin/chromium-of-somebody", (self.root / "bin/chromium").read_text(), executable=True)
+        builds = {"capture-build", "probe-media", "probe-page", "product-web", "product-page"}
+        for what, environment in (("another path", {"GEMDOTA_CHROMIUM": str(other)}), ("another version", {"FLOW_VERSION_OF_CHROMIUM": "2.0.0"}),
+                                  ("another bindgen", {"FLOW_VERSION_OF_WASM_BINDGEN": "2.0.0"})):
+            with self.subTest(what):
+                self.assertEqual(self.due_of("full", **environment), IN_A_BROWSER | builds)
+                self.assertEqual(self.due(**environment), 0)
+        self.assertEqual(self.due_of("full"), set())
+        os.utime(self.root / "bin/chromium", (1, 1))
+        self.assertEqual(self.due_of("full"), IN_A_BROWSER | builds, "a build of the same version")
+        self.passes("full")
+        self.write("../home/.cargo/bin/wasm-bindgen", STAND_IN, executable=True)
+        self.assertEqual(self.due_of("full"), IN_A_BROWSER | builds, "the audio probe and the test kit look there, too")
+
+    def test_the_pictures_of_the_game_run_again_the_scenarios_that_look_for_them(self):
+        self.passes("extended")
+        self.write("../pictures/tower.png", "a tower")
+        looking = {"scenarios", "browser-tests", "capture-build"}
+        for name in gate_machine.PICTURES:
+            with self.subTest(name=name):
+                named = {name: str(self.root / "pictures")}
+                self.assertEqual(self.due_of("extended", **named), looking)
+                self.passes("extended", **named)
+                self.assertEqual(self.due_of("extended", **named), set())
+                (self.root / "pictures/tower.png").rename(self.root / "pictures/fort.png")
+                self.assertEqual(self.due_of("extended", **named), looking)
+                (self.root / "pictures/fort.png").rename(self.root / "pictures/tower.png")
+        self.assertEqual(self.due_of("extended"), set())
+
+    def test_a_machine_that_changes_while_a_step_runs_gives_no_pass(self):
+        for part, step, call, file in (("the compiler, the game: one", "check-product", "check-product", "game/steam.inf"),
+                                       ("browser, wasm-bindgen: one", "audio-probe", "check.py", "bin/chromium")):
+            with self.subTest(file=file):
+                self.refused(1, f"{part} of them changed while it ran", "extended", "--only", step, FLOW_UPDATES=f"{call}:{self.root / file}")
+                self.assertIn(step, self.due_of("extended"))
 
     def test_a_change_in_a_repository_beside_this_one_checks_everything_anew(self):
         for name in gate_flow.BESIDE:
@@ -361,9 +464,14 @@ class GateFlow(unittest.TestCase):
         """Sends the gate a signal while the call `waits` runs. What it said, once neither it nor that call runs any more."""
         told = self.root / "told"
         os.mkfifo(told)
+        telling = os.open(told, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, telling)
         flow = {"FLOW_WAITS": waits, "FLOW_TELL": str(told)}
         gate = subprocess.Popen([sys.executable, "tools/gate"], cwd=self.repo, env=self.environment | flow | environment, stdout=subprocess.PIPE, text=True)
-        step = os.pidfd_open(int(told.read_text()))
+        ending = os.pidfd_open(gate.pid)
+        self.addCleanup(os.close, ending)
+        self.assertIn(telling, select.select([telling, ending], [], [])[0], "the gate ended before that call")
+        step = os.pidfd_open(int(os.read(telling, 64)))
         self.addCleanup(os.close, step)
         gate.send_signal(number)
         said, _ = gate.communicate(timeout=600)
@@ -396,13 +504,37 @@ class GateFlow(unittest.TestCase):
         self.assertEqual([call for call in calls if not call.startswith(("heavy.py", "build_audit.py"))], self.calls(STANDARD, EXTENDED, FULL))
         self.assertEqual(self.passes("full", HEAVY=heavy), [], "what passed needs no room on the machine")
 
+    def test_the_governor_is_found_where_its_home_is_named_and_beside_the_repository(self):
+        self.governor()
+        for environment in ({"HEAVY": str(self.root / "governor")}, {"HEAVY_HOME": str(self.root / "governor")}, {}):
+            with self.subTest(environment=environment):
+                if not environment:
+                    (self.root / "governor").rename(self.root / "heavy")
+                calls = self.passes("full", "--again", FLOW_GOVERNED="1", **environment)
+                self.assertIn(f"heavy.py --bench --mem 8G --vram 8G -- python3 -B tools/{FULL['transitions']}", calls)
+                self.assertTrue([call for call in calls if call.startswith("build_audit.py check")])
+
+    def test_a_governor_that_is_not_where_it_is_said_to_be_is_refused(self):
+        self.refused(2, "GATE-FAIL HEAVY names no resource governor: /no/such/heavy.py", HEAVY="/no/such/heavy.py")
+        self.assertEqual(self.trace.read_text(), "")
+
     def test_a_gate_under_the_governor_does_not_ask_it_again(self):
-        calls = self.passes(HEAVY=str(self.governor()), HEAVY_ACTIVE="1")
+        calls = self.passes("extended", HEAVY=str(self.governor()), HEAVY_ACTIVE="1")
         self.assertFalse([call for call in calls if call.startswith("heavy.py")])
+
+    def test_nothing_is_measured_without_processors_of_its_own_unsaid(self):
+        heavy = str(self.governor())
+        told = self.refused(2, "transitions, sound-cost cannot be measured inside heavy.py: run tools/gate full directly", "full", HEAVY=heavy,
+                            HEAVY_ACTIVE="1")
+        self.assertEqual((self.trace.read_text(), told.count("\n")), ("", 1))
+        self.assertEqual(len(self.due_of("full", HEAVY=heavy, HEAVY_ACTIVE="1")), len(STANDARD | EXTENDED | FULL))
+        self.passes("full")
+        self.assertIn("no resource governor (HEAVY, HEAVY_HOME, ../heavy): transitions, sound-cost will be measured beside whatever else", self.told)
+        self.passes("full", HEAVY=heavy, HEAVY_ACTIVE="1")  # they have passed
 
     def test_the_builds_are_audited_where_the_governor_is_there(self):
         self.passes()
-        self.assertIn("build-audit: skipped (no build_audit.py beside $HEAVY or in ../heavy)", self.told)
+        self.assertIn("build-audit: skipped (no build_audit.py beside the resource governor)", self.told)
         heavy = str(self.governor())
         calls = [call for call in self.passes("--again", HEAVY=heavy) if call.startswith("build_audit.py")]
         self.assertRegex(calls[0], rf"^build_audit.py check --baseline \S+ --workspace {self.repo.resolve()} --target-dir {self.repo.resolve()}/target ")
@@ -445,10 +577,11 @@ class RunnerAlone(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
         self.enterContext(mock.patch.object(gate_flow, "tree_key", lambda: "tree"))
+        self.enterContext(mock.patch.object(gate_machine, "key", lambda: "machine"))
         self.enterContext(contextlib.redirect_stdout(None))
 
     def runner(self, *steps, passed=gate_flow.Passed):
-        return gate_flow.Runner(list(steps), passed(self.directory / "passed", "tree"), "tree", self.directory, again=False)
+        return gate_flow.Runner(list(steps), passed(self.directory / "passed", "tree"), "tree", "machine", self.directory, again=False)
 
     def test_what_passed_is_read_only_under_its_lock(self):
         step = Step("tests", STATIC_LANE, ("true",))
@@ -456,6 +589,18 @@ class RunnerAlone(unittest.TestCase):
             self.assertTrue(runner.is_due(step))
             runner.passed.add("tests")
             self.assertFalse(runner.is_due(step))
+
+    def test_what_ran_is_counted_only_under_the_lock(self):
+        class Watched(list):
+            def append(self, step):
+                assert runner.lock.locked(), "another thread may add to it"
+                super().append(step)
+
+        with contextlib.closing(self.runner(Step("tests", STATIC_LANE, ("true",)))) as runner:
+            runner.tally = gate_flow.Tally(Watched(), Watched())
+            runner.take(runner.steps["tests"])
+            runner.take(runner.steps["tests"])
+            self.assertEqual((runner.tally.ran, runner.tally.reused), (["tests"], ["tests"]))
 
     def test_what_another_gate_pruned_first_is_no_failure(self):
         passed = gate_flow.Passed(self.directory, "tree")
@@ -476,7 +621,7 @@ class RunnerAlone(unittest.TestCase):
             from gate_steps import STATIC, Step
             directory = Path({str(self.directory)!r})
             step = Step("fmt", STATIC, ("touch", "{self.directory}/ran"))
-            with contextlib.closing(gate_flow.Runner([step], gate_flow.Passed(directory, "tree"), "tree", directory, again=False)) as runner:
+            with contextlib.closing(gate_flow.Runner([step], gate_flow.Passed(directory, "tree"), "tree", "machine", directory, again=False)) as runner:
                 with gate_flow.stopped_by_signals(runner), runner.lock:
                     signal.raise_signal(signal.SIGTERM)
                     signal.raise_signal(signal.SIGINT)

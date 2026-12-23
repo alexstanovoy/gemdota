@@ -1036,15 +1036,12 @@ fn resolve_web_pkg() -> Result<PathBuf, CaptureError> {
     }
     static BINDGEN_LOCK: Mutex<()> = Mutex::new(());
     let _guard = BINDGEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let target_dir = env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .nth(2)
-                .expect("workspace root")
-                .join("target")
-        });
+    let named = env::var_os("CARGO_TARGET_DIR").filter(|named| !named.is_empty());
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+    // A test runs in the directory of its crate, and a relative path is one of the checkout.
+    let target_dir = checkout
+        .expect("workspace root")
+        .join(named.unwrap_or_else(|| "target".into()));
     let pkg_dir = target_dir.join("web-pkg-capture");
     let wasm_candidates = [
         target_dir.join("wasm32-unknown-unknown/test-release/gemdota2_web.wasm"),

@@ -19,6 +19,8 @@ CAPTURE = ("--features", "snapshot,deterministic-render")
 # One build for every step that runs tests: another choice of packages or features would compile most of it again.
 TESTS = ("cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-features", "--profile", "test-release", "--quiet")
 IN_A_BROWSER = "::chromium::"  # the module that every test which starts a browser is in
+# What some steps take from the machine that others do not. tools/gate_machine.py tells one from another.
+BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
 SOUND_COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
 SCENARIOS = "scenarios"  # the test target of gemdota2_e2e
 # Each scenario holds a world, and many a scene on the GPU: memory grows with how many run at once.
@@ -39,6 +41,7 @@ class Step:
     # may have written over the files since. Cargo knows what is still fresh.
     builds_for: tuple[str, ...] = ()
     needs_install: bool = False
+    takes: tuple[str, ...] = ()  # of BROWSER, BINDGEN, PICTURES: with another one it has to pass again
     # What the resource governor sets aside for a first run, in memory and on the GPU. Later runs go by what earlier ones took.
     memory: str = "8G"
     gpu_memory: str = "0"
@@ -53,8 +56,15 @@ def target_directory(root: Path) -> Path:
 
 
 def test_targets(root: Path) -> list[str]:
-    """The integration tests of every crate but the end-to-end scenarios, by the names cargo gives them."""
-    return sorted({path.stem for path in root.glob("crates/*/tests/*.rs")} - {SCENARIOS})
+    """The integration tests of every crate but the end-to-end scenarios, by the names cargo gives them: of the file, or of the
+    directory that has a main.rs."""
+    files = {path.stem for path in root.glob("crates/*/tests/*.rs")}
+    directories = {path.parent.name for path in root.glob("crates/*/tests/*/main.rs")}
+    return sorted((files | directories) - {SCENARIOS})
+
+
+def selected(names: list[str]) -> list[str]:
+    return [word for name in names for word in ("--test", name)]
 
 
 def static_steps(root: Path) -> list[Step]:
@@ -73,12 +83,12 @@ def static_steps(root: Path) -> list[Step]:
 
 
 def standard_steps(root: Path) -> list[Step]:
-    others = [word for name in test_targets(root) for word in ("--test", name)]
+    others = selected(test_targets(root))
     skipped = ("--include-ignored", "--skip", IN_A_BROWSER)
     clippy = ("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--all-features", "--profile", "test-release")
     return [
         Step("scenarios", "scenarios", (*TESTS, "--test", SCENARIOS, "--", SCENARIOS_AT_ONCE, *skipped),
-             NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True, memory="18G", gpu_memory="10G"),
+             NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True, takes=(PICTURES,), memory="18G", gpu_memory="10G"),
         Step("tests", "tests", (*TESTS, "--lib", "--bins", *others, "--", *skipped, "--skip", SOUND_COST), NO_BROWSER, needs_install=True,
              gpu_memory="2G"),
         Step("doc-tests", "tests", (*TESTS, "--doc")),
@@ -87,20 +97,21 @@ def standard_steps(root: Path) -> list[Step]:
     ]
 
 
-def extended_steps(dota_directory: str) -> list[Step]:
+def extended_steps(root: Path, dota_directory: str) -> list[Step]:
     def probe(name: str, *arguments: str) -> Step:
         return Step(name, "release", ("cargo", "build", "--locked", "--release", *arguments), builds_for=("audio-probe",))
 
+    everywhere = ("--lib", "--bins", *selected([*test_targets(root), SCENARIOS]))  # whatever the standard gate skipped
     capture = ("cargo", "build", "--locked", "--profile", "test-release", "-p", "gemdota2_web", "--target", WASM, *CAPTURE)
     return [
         Step("provenance", STATIC, ("python3", "-B", "tools/gates.py", "--provenance", "--dota-dir", dota_directory), needs_install=True),
         # After the other scenarios, not beside them: that would take twice the memory.
         Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
-        Step("browser-tests", "scenarios", (*TESTS, "--lib", "--test", SCENARIOS, "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER),
-             FREED_IS_GIVEN_BACK, needs_install=True, memory="18G", gpu_memory="10G"),
+        Step("browser-tests", "scenarios", (*TESTS, *everywhere, "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER),
+             FREED_IS_GIVEN_BACK, needs_install=True, takes=(BROWSER, BINDGEN, PICTURES), memory="18G", gpu_memory="10G"),
         probe("probe-media", "-p", "gemdota2_audio", "--example", "probe_media"),
         probe("probe-page", "-p", "gemdota2_web", "--target", WASM, *CAPTURE, "--example", "browser_probe"),
-        Step("audio-probe", "release", ("python3", "-B", "crates/gemdota2_web/audio/probe/check.py")),
+        Step("audio-probe", "release", ("python3", "-B", "crates/gemdota2_web/audio/probe/check.py"), takes=(BROWSER, BINDGEN)),
     ]
 
 
@@ -110,10 +121,10 @@ def full_steps(target: Path) -> list[Step]:
     cost = (*TESTS, "--test", "audio", "--", "--include-ignored", "--nocapture", SOUND_COST)
     return [
         Step("product-native", "release", ("tools/product", "native")),
-        Step("product-web", "release", ("tools/product", "web"), builds_for=transitions),
+        Step("product-web", "release", ("tools/product", "web"), builds_for=("product-page", *transitions)),
         Step("product-page", "release", ("wasm-bindgen", "--target", "web", "--out-dir", str(target / "web-pkg"), str(module)), builds_for=transitions),
         Step("transitions", MEASURED, ("python3", "-B", "tools/bench_transitions.py", "--runs", "3", "--assert-budgets"), needs_install=True,
-             gpu_memory="8G"),
+             takes=(BROWSER, BINDGEN), gpu_memory="8G"),
         Step("sound-cost", MEASURED, cost, needs_install=True),
     ]
 
@@ -121,7 +132,7 @@ def full_steps(target: Path) -> list[Step]:
 def steps(root: Path, tier: str, dota_directory: str) -> list[Step]:
     chosen = static_steps(root) + standard_steps(root)
     if tier != "standard":
-        chosen += extended_steps(dota_directory)
+        chosen += extended_steps(root, dota_directory)
     if tier == "full":
         chosen += full_steps(target_directory(root))
     names = [step.name for step in chosen]

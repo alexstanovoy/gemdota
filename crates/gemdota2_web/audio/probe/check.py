@@ -19,7 +19,15 @@ ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT / "tools"))
 import browser
 
-TARGET = Path(os.environ.get("AUDIO_TARGET", ROOT / "target")).resolve()
+
+
+def target_directory():
+    """Where the examples are: AUDIO_TARGET, or where cargo has just built them. A relative CARGO_TARGET_DIR is one of the checkout."""
+    named = os.environ.get("AUDIO_TARGET")
+    return Path(named).resolve() if named else (ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target")).resolve()
+
+
+TARGET = target_directory()
 HANG_GUARD = 600  # seconds: a busy host may take long, and only a page that hangs takes longer
 
 
