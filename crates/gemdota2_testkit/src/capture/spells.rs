@@ -1,0 +1,488 @@
+//! Spells as they are cast, each in a match of its own on the stage build 7029 was filmed on, and
+//! places of the map with effects and grass of their own.
+use super::{
+    CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameSpec,
+    attacks::{order, settle, setup, teleport},
+    world_actors::on_map,
+};
+use crate::{Client, Server};
+use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemSlot, Target, UnitView, Vec2};
+use gemdota2_engine::api::{Action, Input, Phase};
+use gemdota2_scratch::Scratch;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
+
+const VIEWPORT: [u32; 2] = [1920, 1080];
+/// The middle of the stage, in the coordinates of the map.
+pub const STAGE: [i32; 2] = [-3900, -3500];
+/// Out of sight of the stage.
+const AWAY: [i32; 2] = [-6200, -5600];
+/// Who the spells are cast on.
+const VICTIM: &str = "npc_dota_hero_axe";
+/// Long enough for a hero to turn right around, and to stand still after.
+const TURN_TICKS: u32 = 20;
+/// Ticks played before the order.
+const LEAD_TICKS: u32 = 10;
+const TICKS_A_SECOND: u32 = 30;
+/// When a caster that aimed at the ground by a victim is told to stay: once it has cast.
+const STAY_TICKS: u32 = 13;
+/// The game was filmed at a fifth of its speed.
+const FRAMES_PER_TICK: u8 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aim {
+    /// At nothing, or turned on.
+    Nothing,
+    /// At a place of the stage.
+    At([i32; 2]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deed {
+    Ability(&'static str),
+    Item(&'static str),
+}
+
+/// Someone casts something, perhaps with an enemy about. Places are from the middle of the stage.
+#[derive(Clone, Copy, Debug)]
+pub struct SpellStage {
+    /// Also what the folder of the game's pictures is called.
+    pub id: &'static str,
+    caster: &'static str,
+    deed: Deed,
+    stands: [i32; 2],
+    aim: Aim,
+    victim: Option<[i32; 2]>,
+    pub moments: &'static [Moment],
+}
+
+/// When a stage is looked at, in milliseconds after the order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    /// By the name of the game's picture, which was taken a little earlier or later than that.
+    named: u32,
+    number: u32,
+    /// When everything has gone as far as on the picture.
+    at: u32,
+}
+
+/// A moment of a stage: what its picture is called after, its number, and when it was.
+const fn moment(named: u32, number: u32, at: u32) -> Moment {
+    Moment { named, number, at }
+}
+
+const fn spell(
+    id: &'static str,
+    caster: &'static str,
+    stands: i32,
+    aim: Aim,
+    moments: &'static [Moment],
+) -> SpellStage {
+    SpellStage {
+        id,
+        caster,
+        deed: Deed::Ability(id),
+        stands: [stands, 0],
+        aim,
+        victim: None,
+        moments,
+    }
+}
+
+const fn against(stage: SpellStage, victim: [i32; 2]) -> SpellStage {
+    SpellStage {
+        victim: Some(victim),
+        ..stage
+    }
+}
+
+/// Between them: a missile on a chain, a unit that lies on the ground, bursts, waves, zones, what
+/// is worn, what is channelled and what is switched on.
+pub const SPELL_STAGES: [SpellStage; 13] = [
+    against(
+        spell(
+            "pudge_meat_hook",
+            "npc_dota_hero_pudge",
+            -500,
+            Aim::At([500, 0]),
+            &[moment(600, 2, 720), moment(1050, 5, 1016)],
+        ),
+        [430, 0],
+    ),
+    spell(
+        "broodmother_spin_web",
+        "npc_dota_hero_broodmother",
+        -350,
+        Aim::At([50, 0]),
+        &[moment(700, 2, 670), moment(3000, 5, 2970)],
+    ),
+    SpellStage {
+        deed: Deed::Ability("nevermore_shadowraze2"),
+        ..spell(
+            "nevermore_shadowraze",
+            "npc_dota_hero_nevermore",
+            -450,
+            Aim::Nothing,
+            &[moment(700, 2, 725), moment(800, 3, 862)],
+        )
+    },
+    spell(
+        "lina_dragon_slave",
+        "npc_dota_hero_lina",
+        -500,
+        Aim::At([500, 0]),
+        &[moment(750, 3, 912), moment(900, 4, 1065)],
+    ),
+    spell(
+        "lina_light_strike_array",
+        "npc_dota_hero_lina",
+        -350,
+        Aim::At([100, 0]),
+        &[moment(750, 2, 750), moment(1050, 4, 1040)],
+    ),
+    against(
+        spell(
+            "juggernaut_blade_fury",
+            "npc_dota_hero_juggernaut",
+            0,
+            Aim::Nothing,
+            &[moment(500, 2, 500), moment(1500, 4, 1530)],
+        ),
+        [200, 60],
+    ),
+    against(
+        spell(
+            "riki_smoke_screen",
+            "npc_dota_hero_riki",
+            -350,
+            Aim::At([100, 0]),
+            &[moment(1200, 3, 1200), moment(3500, 5, 3500)],
+        ),
+        [150, 40],
+    ),
+    spell(
+        "mirana_arrow",
+        "npc_dota_hero_mirana",
+        -500,
+        Aim::At([500, 0]),
+        &[moment(900, 3, 915)],
+    ),
+    spell(
+        "windrunner_powershot",
+        "npc_dota_hero_windrunner",
+        -500,
+        Aim::At([500, 0]),
+        &[moment(900, 2, 900), moment(1200, 4, 1265)],
+    ),
+    against(
+        spell(
+            "faceless_void_chronosphere",
+            "npc_dota_hero_faceless_void",
+            -350,
+            Aim::At([100, 0]),
+            &[moment(1000, 3, 900), moment(3500, 5, 3500)],
+        ),
+        [180, 60],
+    ),
+    against(
+        spell(
+            "pudge_rot",
+            "npc_dota_hero_pudge",
+            0,
+            Aim::Nothing,
+            &[moment(1500, 3, 1500)],
+        ),
+        [120, 40],
+    ),
+    against(
+        spell(
+            "crystal_maiden_freezing_field",
+            "npc_dota_hero_crystal_maiden",
+            0,
+            Aim::Nothing,
+            &[moment(2000, 3, 2000)],
+        ),
+        [250, 60],
+    ),
+    SpellStage {
+        deed: Deed::Item("item_black_king_bar"),
+        ..spell(
+            "sven_black_king_bar",
+            "npc_dota_hero_sven",
+            0,
+            Aim::Nothing,
+            &[moment(600, 2, 765)],
+        )
+    },
+];
+
+/// Spells that go off a while after they are cast.
+pub const LATE_STAGES: [SpellStage; 4] = [
+    spell(
+        "centaur_hoof_stomp",
+        "npc_dota_hero_centaur",
+        0,
+        Aim::Nothing,
+        &[],
+    ),
+    spell(
+        "disruptor_kinetic_field",
+        "npc_dota_hero_disruptor",
+        -350,
+        Aim::At([100, 0]),
+        &[],
+    ),
+    spell(
+        "kunkka_torrent",
+        "npc_dota_hero_kunkka",
+        -350,
+        Aim::At([100, 0]),
+        &[],
+    ),
+    spell(
+        "sniper_shrapnel",
+        "npc_dota_hero_sniper",
+        -350,
+        Aim::At([100, 0]),
+        &[],
+    ),
+];
+
+/// Places of the map with nobody there, by the folder of their pictures.
+pub const PLACES: [(&str, [i32; 2]); 5] = [
+    ("river_ambient", [-400, -4300]),
+    ("river_ambient_top", [1550, 6550]),
+    ("grass_radiant", [-5200, -3000]),
+    ("grass_lane", STAGE),
+    ("grass_dire", [4600, 3600]),
+];
+
+#[derive(Clone, Debug)]
+pub struct SpellRecording {
+    pub replay: Vec<u8>,
+    /// The first tick that has the order.
+    pub ordered: u32,
+}
+
+/// Every hero a stage draws, by its asset key.
+#[must_use]
+pub fn staged_heroes() -> Vec<String> {
+    let stages = SPELL_STAGES.iter().chain(&LATE_STAGES);
+    let casters = stages.map(|stage| stage.caster);
+    casters.chain([VICTIM]).map(str::to_owned).collect()
+}
+
+/// A place of the map as it is a while into a match.
+#[must_use]
+pub fn place_spec(id: &str, pack: &Path) -> FrameSpec {
+    let mut places = PLACES.iter();
+    let (id, at) = places.find(|(own, _)| *own == id).expect("a known place");
+    let stage = &SPELL_STAGES[0];
+    let recording = stage.recording();
+    FrameSpec {
+        id: format!("place_{id}"),
+        camera: CameraTarget::FocusPoint(on_map(*at)),
+        ..stage.spec_at(&recording, recording.ordered, pack)
+    }
+}
+
+impl SpellStage {
+    /// How much of a match is recorded after the order: a little more than is looked at.
+    pub const RECORDED_TICKS: u32 = 170;
+
+    #[must_use]
+    pub fn named(id: &str) -> &'static Self {
+        let stage = SPELL_STAGES.iter().find(|stage| stage.id == id);
+        stage.expect("a known stage")
+    }
+
+    /// The game's picture of a moment, below the directory of the reference set.
+    #[must_use]
+    pub fn picture(&self, moment: &Moment) -> PathBuf {
+        let Moment { named, number, .. } = moment;
+        Path::new(self.id).join(format!("{number:02}_{named:04}ms.png"))
+    }
+
+    /// The stage's match, recorded once per process.
+    #[must_use]
+    pub fn recording(&self) -> SpellRecording {
+        static RECORDINGS: OnceLock<Mutex<Vec<(&'static str, SpellRecording)>>> = OnceLock::new();
+        let done = RECORDINGS.get_or_init(Mutex::default).lock();
+        let mut done = done.unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, recording)) = done.iter().find(|(id, _)| *id == self.id) {
+            return recording.clone();
+        }
+        let scratch = Scratch::new(&format!("spell_{}", self.id));
+        let path = scratch.join("match.drp");
+        let ordered = self.play(&path);
+        let replay = fs::read(&path).expect("read the recording of a spell");
+        let recording = SpellRecording { replay, ordered };
+        done.push((self.id, recording.clone()));
+        recording
+    }
+
+    #[must_use]
+    pub fn spec(&self, moment: &Moment, pack: &Path) -> FrameSpec {
+        self.spec_after(moment.at, pack)
+    }
+
+    /// With all in their places and nothing cast.
+    #[must_use]
+    pub fn spec_before(&self, pack: &Path) -> FrameSpec {
+        let recording = self.recording();
+        self.spec_at(&recording, recording.ordered - 1, pack)
+    }
+
+    /// So many milliseconds after the order.
+    #[must_use]
+    pub fn spec_after(&self, after: u32, pack: &Path) -> FrameSpec {
+        let recording = self.recording();
+        // The low sixteen bits are the part of a tick.
+        let sixteenths = u64::from(after * TICKS_A_SECOND) * (1 << 16) / 1000;
+        FrameSpec {
+            id: format!("spell_{}_{after:04}", self.id),
+            fraction_q16: sixteenths as u16,
+            ..self.spec_at(
+                &recording,
+                recording.ordered + (sixteenths >> 16) as u32,
+                pack,
+            )
+        }
+    }
+
+    /// Plays from before the order on, so that everything begins when it does.
+    #[must_use]
+    pub fn spec_at(&self, recording: &SpellRecording, tick: u32, pack: &Path) -> FrameSpec {
+        FrameSpec {
+            id: format!("spell_{}_t{tick:05}", self.id),
+            scene: CaptureScene::Playback {
+                frames_per_tick: FRAMES_PER_TICK,
+            },
+            replay_path: None,
+            replay_bytes: Some(recording.replay.clone()),
+            pack_dir: pack.to_path_buf(),
+            tick,
+            play_from_tick: Some(recording.ordered.saturating_sub(LEAD_TICKS)),
+            fraction_q16: 0,
+            perspective: CapturePerspective::Spectator,
+            viewport: VIEWPORT,
+            camera: CameraTarget::FocusPoint(on_map(STAGE)),
+            zoom_steps: 0,
+            key_steps: Vec::new(),
+            pointer_steps: Vec::new(),
+            batching: CaptureBatching::Indirect,
+        }
+    }
+
+    /// Records the match and tells the tick the order came on.
+    fn play(&self, path: &Path) -> u32 {
+        let server = Server::solo_cheats_recording(path.to_path_buf());
+        let mut players = server.playing([hero(self.caster), hero(VICTIM)]);
+        let [caster, victim] = &mut players;
+        setup(caster, Cheat::StartGame);
+        setup(caster, Cheat::AllVision { on: true });
+        setup(caster, Cheat::CreepSpawning { on: false });
+        setup(caster, Cheat::TimeOfDay { night: false });
+        setup(caster, Cheat::Levels { count: 24 });
+        settle(caster, victim);
+        self.prepare(caster, victim);
+        let from = |[x, y]: [i32; 2]| on_map([STAGE[0] + x, STAGE[1] + y]);
+        turn(caster, victim);
+        setup(caster, teleport(from(self.stands)));
+        setup(victim, teleport(self.victim.map_or(on_map(AWAY), from)));
+        order(caster, Action::Stop);
+        order(victim, Action::Stop);
+        for _ in 0..TURN_TICKS {
+            Client::step(caster, victim);
+        }
+        setup(caster, Cheat::Refresh);
+        settle(caster, victim);
+        let aim = match self.aim {
+            Aim::Nothing => Target::None,
+            Aim::At(place) => {
+                let [x, y] = from(place);
+                Target::Pos(Vec2::from_ints(x, y))
+            }
+        };
+        let deed = match self.deed {
+            Deed::Ability(key) => Action::Cast(slot_of(own_hero(caster, self.caster), key), aim),
+            Deed::Item(key) => Action::Use(pocket_of(own_hero(caster, self.caster), key), aim),
+        };
+        order(caster, deed);
+        let ordered = caster.frame().header().tick + 1;
+        let walks_up = self.victim.is_some() && matches!(self.aim, Aim::At(_));
+        for tick in 0..Self::RECORDED_TICKS {
+            if walks_up && tick == STAY_TICKS {
+                order(caster, Action::Hold);
+            }
+            Client::step(caster, victim);
+        }
+        caster.act(Input::Leave);
+        victim.act(Input::EndTurn);
+        caster.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        ordered
+    }
+
+    /// Gives the caster what it casts.
+    fn prepare(&self, caster: &mut Client, victim: &mut Client) {
+        match self.deed {
+            Deed::Ability(key) => {
+                let slot = slot_of(own_hero(caster, self.caster), key);
+                while own_hero(caster, self.caster).abilities[slot.0 as usize].learnable
+                    == Some(true)
+                {
+                    order(caster, Action::Learn(slot));
+                    settle(caster, victim);
+                }
+            }
+            Deed::Item(key) => {
+                let item = dotaoss_core::item_by_key(key).expect("a stock item");
+                setup(caster, Cheat::Item { item });
+                settle(caster, victim);
+            }
+        }
+    }
+}
+
+fn hero(key: &str) -> HeroId {
+    dotaoss_core::hero_by_key(key).expect("a stock hero")
+}
+
+fn own_hero<'a>(player: &'a mut Client, key: &str) -> &'a UnitView {
+    let mut units = player.frame().snapshot().units.iter();
+    let own = units.find(|unit| unit.hero == Some(hero(key)));
+    own.expect("the hero of the player")
+}
+
+fn slot_of(hero: &UnitView, key: &str) -> AbilitySlot {
+    let mut abilities = hero.abilities.iter();
+    let slot = abilities
+        .position(|own| dotaoss_core::ability_def(own.id).is_some_and(|def| def.key == key))
+        .expect("an ability of the hero");
+    AbilitySlot(u8::try_from(slot).expect("a slot"))
+}
+
+fn pocket_of(hero: &UnitView, key: &str) -> ItemSlot {
+    let item = dotaoss_core::item_by_key(key);
+    let mut items = hero.items.iter();
+    let slot = items.position(|own| own.as_ref().map(|own| own.id) == item);
+    ItemSlot(u8::try_from(slot.expect("an item of the hero")).expect("a slot"))
+}
+
+/// Turns the caster to the east and the victim to the west, out of each other's reach.
+fn turn(caster: &mut Client, victim: &mut Client) {
+    for (player, from, ahead) in [
+        (&mut *caster, [AWAY[0], AWAY[1] + 1200], 600),
+        (&mut *victim, AWAY, -600),
+    ] {
+        setup(player, teleport(on_map(from)));
+        let [x, y] = on_map([from[0] + ahead, from[1]]);
+        order(player, Action::Move(Vec2::from_ints(x, y)));
+    }
+    for _ in 0..TURN_TICKS {
+        Client::step(caster, victim);
+    }
+}

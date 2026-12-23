@@ -13,7 +13,7 @@ use gemdota2_testkit::{
             ATTACK_STAGES, AttackMoment, AttackStage, Fighter, Interruption, MEASURED_STAGES,
             staged_heroes,
         },
-        buildings, compare_captures, save_comparison_artifacts, world_actors,
+        buildings, compare_captures, save_comparison_artifacts, spells, world_actors,
     },
     expect,
 };
@@ -26,7 +26,7 @@ fn stages() -> impl Iterator<Item = &'static AttackStage> {
     ATTACK_STAGES.iter().chain(&MEASURED_STAGES)
 }
 
-/// One pack for every stage, those of buildings and of the world as well, since each pack of a map
+/// One pack for every stage, those of buildings, the world and spells as well, since each pack of a map
 /// stays in memory until all tests are done: the staged heroes, and all that is in sight on the
 /// stages.
 pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
@@ -39,8 +39,14 @@ pub(super) fn attack_pack_dir(native: &NativeHarness) -> &'static PathBuf {
         options.extra_templates.extend(buildings.templates);
         let world = summary("world_actors", world_actors::replay());
         options.extra_templates.extend(world.templates);
+        for stage in &spells::SPELL_STAGES {
+            let spell = summary(stage.id, &stage.recording().replay);
+            options.extra_templates.extend(spell.templates);
+            options.extra_items.extend(spell.items);
+        }
         let heroes = staged_heroes().into_iter();
-        let heroes: BTreeSet<_> = heroes.chain(world_actors::staged_heroes()).collect();
+        let heroes = heroes.chain(world_actors::staged_heroes());
+        let heroes: BTreeSet<_> = heroes.chain(spells::staged_heroes()).collect();
         options.heroes = HeroSelection::List(heroes.into_iter().collect());
         options.include_audio = false;
         options.tier = native.asset_tier();
@@ -486,8 +492,8 @@ fn an_attack_shows_the_same_arm_and_effects_from_wherever_a_recording_is_joined(
     );
 }
 
-/// An effect as it shows on a frame. The hand that holds a missile's is that of the arm which
-/// threw it, as it is posed by now.
+/// An effect of an attack as it shows on a frame. The hand that holds a missile's is that of the arm
+/// which threw it, as it is posed by now.
 #[derive(Debug)]
 struct Shown<'a> {
     root: &'a str,
@@ -497,7 +503,10 @@ struct Shown<'a> {
 }
 
 fn shown_on(frame: &FrameCapture) -> Vec<Shown<'_>> {
-    let effects = frame.effects.iter().map(|effect| Shown {
+    // What goes on with a modifier, a building or the map is not of an attack, and nothing tells
+    // whoever joins since when it does.
+    let own = frame.effects.iter().filter(|effect| !effect.lasts);
+    let effects = own.map(|effect| Shown {
         root: &effect.root,
         started: effect.started_micros,
         particles: effect.draws.iter().map(|draw| draw.count).sum(),
@@ -508,8 +517,10 @@ fn shown_on(frame: &FrameCapture) -> Vec<Shown<'_>> {
 
 /// Whether two views of a moment show the same.
 fn look_alike(one: &[Shown<'_>], other: &[Shown<'_>]) -> bool {
-    /// A rate of emission that changes over time adds up a little differently over other frames.
+    /// A rate of emission that changes over time adds up a little differently over other frames: by
+    /// two particles, or by one of fifty.
     const FEW: u32 = 2;
+    const ONE_OF: u32 = 50;
     /// How far a hand gets as its arm swings on for the part of a tick between the release and the
     /// first frame after it. Only who saw the windup sees that.
     const PART_OF_A_TICK: f32 = 4.0;
@@ -519,7 +530,7 @@ fn look_alike(one: &[Shown<'_>], other: &[Shown<'_>]) -> bool {
                 same.root == effect.root && same.started.abs_diff(effect.started) < 100
             });
             let particles = same.map_or(0, |same| same.particles);
-            particles.abs_diff(effect.particles) <= FEW
+            particles.abs_diff(effect.particles) <= FEW.max(effect.particles / ONE_OF)
                 && same.is_none_or(|same| distance(same.hand, effect.hand) < PART_OF_A_TICK)
         })
     };

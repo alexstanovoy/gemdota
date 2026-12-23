@@ -4,17 +4,13 @@
 use super::{
     attack_projectiles::attack_pack_dir,
     deterministic_capture::{capture_out_dir, native_harness, playable_showcase_pack_dir},
+    viewer::Viewer,
 };
-use dotaoss_proto::Vec2;
 use gemdota2_assets::dota_7029_constants::{
     CAMP_BOX_PARTICLE, SELECTION_SELECTED_RING_PARTICLE, TOWER_RANGE_PARTICLE, TREE_FALL_PARTICLE,
 };
-use gemdota2_engine::api::{Clock, Control, Input, Instant, Perspective, Tick};
-use gemdota2_feed::Match;
-use gemdota2_present::{HostEvent, Modifiers, Presenter};
-use gemdota2_render::Batching;
 use gemdota2_testkit::{
-    Expected, Manual,
+    Expected,
     capture::{
         CaptureBackend, EffectPrimitive, FrameCapture, FrameSpec, NativeHarness, ParityPolicy,
         UnitSnapshot, WebHarness, compare_captures, save_comparison_artifacts, save_json, save_png,
@@ -219,10 +215,6 @@ fn alt_shows_how_far_towers_reach_and_the_camps_until_it_is_let_go_or_the_focus_
     );
 }
 
-fn at(nanos: u64) -> Instant {
-    Clock::new(Manual { nanos }).now().expect("manual clock")
-}
-
 /// What there is of trees and of what Alt shows, places in whole units.
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
@@ -233,113 +225,24 @@ struct Seen {
     boxes: Vec<[i32; 2]>,
 }
 
-/// Somebody who watches the recorded match on a screen.
-struct Viewer {
-    presenter: Presenter,
-    nanos: u64,
-    screen: wgpu::TextureView,
-}
-
-impl Viewer {
-    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-    const SCREEN: [u32; 2] = [640, 360];
-
-    fn of(native: &NativeHarness, spec: &FrameSpec) -> Self {
-        let replay = spec.replay_bytes.clone().expect("a recorded match");
-        let session = Match::recording(replay, at(0), Perspective::Spectator);
-        let mut presenter = Presenter::new(session.expect("open it"), at(0), Self::SCREEN);
-        native
-            .mount_pack_cached(presenter.client_mut(), at(0), &spec.pack_dir)
-            .expect("mount the pack");
-        let device = native.render_device();
-        presenter
-            .attach_render_device(device, Self::FORMAT, Self::SCREEN, Batching::Indirect)
-            .expect("attach the device");
-        presenter.hydrate_pack(at(0));
-        let [width, height] = Self::SCREEN;
-        let screen = native.device().create_texture(&wgpu::TextureDescriptor {
-            label: Some("screen"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: Self::FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
+fn seen_by(viewer: &Viewer) -> Seen {
+    let places = |is_wanted: &dyn Fn(&str) -> bool| {
+        let effects = viewer.presenter.client().live_effects();
+        let wanted = effects.filter(|effect| is_wanted(&effect.tree.definition.path));
+        let places = wanted.map(|effect| {
+            let [x, y, _] = effect.missile_points()[0];
+            [x as i32, y as i32]
         });
-        Self {
-            presenter,
-            nanos: 0,
-            screen: screen.create_view(&wgpu::TextureViewDescriptor::default()),
-        }
-    }
-
-    fn hold_alt(&mut self) {
-        let key = HostEvent::Key {
-            code: "AltLeft",
-            modifiers: Modifiers {
-                alt: true,
-                ..Modifiers::default()
-            },
-            down: true,
-            repeat: false,
-        };
-        self.presenter
-            .on_event(at(self.nanos), key)
-            .expect("hold Alt");
-    }
-
-    fn seek(&mut self, tick: u32) {
-        let seek = Input::Transport(Control::Seek(Tick::new(tick)));
-        self.presenter.input(at(self.nanos), seek).expect("seek");
-        let [x, y] = on_map(TREE);
-        self.presenter
-            .focus_point(at(self.nanos), Vec2::from_ints(x, y));
-    }
-
-    /// Plays on up to `tick`. The match goes on with nothing drawn while its window is `covered`.
-    fn play_to(&mut self, tick: u32, covered: bool) -> Seen {
-        // Two frames for every tick, and as many more as it takes to begin.
-        for _ in 0..200 {
-            self.nanos += 16_666_667;
-            let now = at(self.nanos);
-            if covered {
-                let client = self.presenter.client_mut();
-                client.advance_frame(now).expect("play on unseen");
-            } else {
-                self.presenter.present(now, &self.screen).expect("present");
-            }
-            let frame = self.presenter.match_snapshot(now).frame;
-            if frame.is_some_and(|frame| frame.header().tick >= tick) {
-                return self.sees();
-            }
-        }
-        panic!("tick {tick} is never played");
-    }
-
-    fn sees(&self) -> Seen {
-        let places = |is_wanted: &dyn Fn(&str) -> bool| {
-            let effects = self.presenter.client().live_effects();
-            let wanted = effects.filter(|effect| is_wanted(&effect.tree.definition.path));
-            let places = wanted.map(|effect| {
-                let [x, y, _] = effect.missile_points()[0];
-                [x as i32, y as i32]
-            });
-            let mut places: Vec<_> = places.collect();
-            places.sort_unstable();
-            places
-        };
-        let forest = self.presenter.shown_forest().expect("a drawn world");
-        Seen {
-            felled: forest.felled.len(),
-            falls: places(&|path| path.starts_with(FALLS_OF_TREES)),
-            rings: places(&|path| path == TOWER_RANGE_PARTICLE),
-            boxes: places(&|path| path == CAMP_BOX_PARTICLE),
-        }
+        let mut places: Vec<_> = places.collect();
+        places.sort_unstable();
+        places
+    };
+    let forest = viewer.presenter.shown_forest().expect("a drawn world");
+    Seen {
+        felled: forest.felled.len(),
+        falls: places(&|path| path.starts_with(FALLS_OF_TREES)),
+        rings: places(&|path| path == TOWER_RANGE_PARTICLE),
+        boxes: places(&|path| path == CAMP_BOX_PARTICLE),
     }
 }
 
@@ -349,12 +252,15 @@ fn a_match_taken_back_while_alt_is_held_has_its_trees_stand_and_fall_once_again(
     let spec = WorldStage::named("tree_falling").spec(attack_pack_dir(native));
     let standing = spec.play_from_tick.expect("ticks before the fall");
     let _gpu = super::gpu_permit();
-    let mut viewer = Viewer::of(native, &spec);
+    let mut viewer = Viewer::of(native, &spec, TREE);
     viewer.seek(standing);
     viewer.hold_alt();
     let watch = |viewer: &mut Viewer| {
         viewer.seek(standing);
-        [standing + 1, spec.tick].map(|tick| viewer.play_to(tick, false))
+        [standing + 1, spec.tick].map(|tick| {
+            viewer.play_to(tick, false);
+            seen_by(viewer)
+        })
     };
     let first = watch(&mut viewer);
     let again = watch(&mut viewer);

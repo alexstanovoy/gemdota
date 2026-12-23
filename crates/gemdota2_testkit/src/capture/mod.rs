@@ -15,6 +15,7 @@ pub mod menus;
 pub mod native;
 mod page;
 mod process_group;
+pub mod spells;
 pub mod transitions;
 pub mod web;
 pub mod world_actors;
@@ -60,7 +61,7 @@ pub use web::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -128,6 +129,8 @@ pub enum CaptureError {
     Json(#[from] serde_json::Error),
     #[error("PNG encode error: {0}")]
     Png(#[from] png::EncodingError),
+    #[error("PNG decode error: {0}")]
+    Picture(#[from] png::DecodingError),
     #[error("GPU adapter or device unavailable: {0}")]
     Gpu(String),
     #[error("asset pack error: {0}")]
@@ -471,6 +474,28 @@ pub fn luma_rgb(rgb: [f64; 3]) -> f64 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
+/// A PNG file as its size and tight row-major RGB8 pixels. What it lets through is left out.
+pub fn load_png(path: &Path) -> Result<([u32; 2], Vec<[u8; 3]>), CaptureError> {
+    let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let channels = match reader.output_color_type().0 {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        other => {
+            let told = format!("{} is {other:?} and not in colour", path.display());
+            return Err(CaptureError::InvalidSpec(told));
+        }
+    };
+    let bytes = reader.output_buffer_size().filter(|bytes| *bytes < 1 << 28);
+    let bytes = bytes.ok_or_else(|| CaptureError::InvalidSpec("a picture too large".into()))?;
+    let mut pixels = vec![0; bytes];
+    let frame = reader.next_frame(&mut pixels)?;
+    let pixels = pixels[..frame.buffer_size()].chunks_exact(channels);
+    let colors = pixels.map(|pixel| [pixel[0], pixel[1], pixel[2]]);
+    Ok(([frame.width, frame.height], colors.collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,12 +507,8 @@ mod tests {
 
         let png_path = dir.join("ok.png");
         save_png(&png_path, 2, 2, &[255u8; 16]).expect("save valid 2x2 png");
-        let decoded = png::Decoder::new(std::io::BufReader::new(
-            File::open(&png_path).expect("open saved png"),
-        ))
-        .read_info()
-        .expect("decode saved png");
-        assert_eq!((decoded.info().width, decoded.info().height), (2, 2));
+        let decoded = load_png(&png_path).expect("decode saved png");
+        assert_eq!(decoded, ([2, 2], vec![[255; 3]; 4]));
 
         // Force rename failure by targeting an existing directory path; temp sibling must be cleaned up.
         let blocking_dir = dir.join("blocked");

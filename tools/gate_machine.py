@@ -19,7 +19,7 @@ import gate_steps
 ROOT = Path(__file__).resolve().parents[1]
 # By which a git hook tells the git commands in it where their repository is.
 GIT_PLACES = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"}
-PICTURES = ("GEMDOTA_BUILDING_PICTURES", "GEMDOTA_ATTACK_PICTURES")
+PICTURES = ("GEMDOTA_BUILDING_PICTURES", "GEMDOTA_ATTACK_PICTURES", "GEMDOTA_SPELL_PICTURES")
 # What says where things are on this machine. Any other variable of this repository chooses what a test or a tool looks at: a
 # page or a pack of another build, frames to write instead of compare.
 PLACES = ("GEMDOTA_PACK_CACHE", "GEMDOTA_PACK_CACHE_MAX_BYTES", "GEMDOTA_PACK_CACHE_FULL_PACKS", "GEMDOTA_PACK_CACHE_FULL_MAX_BYTES",

@@ -1097,8 +1097,8 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
 
     expect(
         (
-            pre_cast_particles,
-            max_particles > 0,
+            // The map and the units around have effects before the cast as well.
+            pre_cast_particles.is_some_and(|before| max_particles > before),
             non_zero_radius_particles > 0,
             presenter.live_particle_spawn_failures(),
             presenter.live_particle_dropped_spans(),
@@ -1107,7 +1107,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
         ),
         Expected::contract(
             "real per-tick Presenter::present preserves cast spell particles across playout lag with zero spawn failures and bit-exact GPU vs CPU bone palette parity",
-            (Some(0), true, true, 0, 0, true, true),
+            (true, true, 0, 0, true, true),
         ),
     );
 

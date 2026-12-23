@@ -79,10 +79,14 @@ mod scenarios {
     mod shop;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod sounds;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod spells;
     mod team;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod transitions;
     mod ui;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod viewer;
     mod voices;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

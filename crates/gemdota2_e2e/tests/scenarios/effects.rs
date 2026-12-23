@@ -230,7 +230,7 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
             active_after_retire,
         ),
         Expected::contract(
-            "EffectStage and underlying EffectStream stay strictly <= 48 across 100 casts and drop to 0 when retired",
+            "EffectStage stays strictly <= 48 across 100 casts and drops to 0 when retired",
             (true, true, true, true, 0),
         ),
     );
