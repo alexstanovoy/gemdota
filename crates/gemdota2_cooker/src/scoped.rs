@@ -5,12 +5,13 @@ use super::{
         HUD_BUFF_ICON_PATHS, ROOT_BOOT, ROOT_CORE, ROOT_DASHBOARD, ROOT_EXTRAS, ROOT_HERO_PICK,
         ROOT_SETTINGS, ROOT_TOOLTIPS, WORLD_HEALTHBAR_IMAGE_PATHS,
     },
+    cues,
     fields::Fields,
     hud::{MapOverview, cook_keymap, cook_locale_table, cook_shop_catalog},
     install::{compiled, mount_digest},
     parallel::in_order,
     partition::{self, HeroPartitionInput, PartitionAudit, PartitionRoots, ScenePartitionInput},
-    standing::standing_units,
+    standing::{standing_units, worn_effects},
     world::{entity_lumps, read_map_overview, resolve_map_frame},
 };
 use crate::{Error, Result};
@@ -368,6 +369,7 @@ fn cook_map(
     if let Some(frame) = map_frame {
         let lumps = entity_lumps(install, world_path)?;
         let simulated = partition::map_spawnable_unit_templates(map_id);
+        catalog.worn.extend(worn_effects(&lumps, &simulated));
         for unit in standing_units(&lumps, &simulated, frame.sim_offset) {
             if unit.model.is_some() {
                 placed_units.push(unit.placed.clone());
@@ -627,9 +629,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     //     and audio scripts. Gameplay values live exclusively in `dotaoss_core`.
     let mut ability_texture_names: BTreeMap<String, String> = BTreeMap::new();
     let mut innate_ability_keys: BTreeSet<String> = BTreeSet::new();
-    let mut ability_particle_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut hero_particle_dirs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut hero_precached_particles: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut cook_hero_scripts = Vec::new();
     let npc_abilities_bytes = install.read("scripts/npc/npc_abilities.txt").ok();
     if let Some(bytes) = &npc_abilities_bytes
@@ -641,9 +640,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             ab_root,
             &mut ability_texture_names,
             &mut innate_ability_keys,
-            &mut ability_particle_map,
-            None,
-        )?;
+        );
     }
     for hero_name in &selected_heroes {
         let script_path = format!("scripts/npc/heroes/{hero_name}.txt");
@@ -654,57 +651,22 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         if let Ok(raw) = text(&bytes)
             && let Ok(tree) = parse_ordered(raw)
             && let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(hero_name))
+            && let Some(ab_defs) = block.get("AbilityDefinitions")
         {
-            let dirs = hero_particle_dirs.entry(hero_name.clone()).or_default();
-            let prec = hero_precached_particles
-                .entry(hero_name.clone())
-                .or_default();
-            if options.include_particles {
-                if let Some(pfile) = block.nonempty("ParticleFile").filter(|s| *s != "0") {
-                    let norm = normalize_asset_path(pfile);
-                    if let Some(prefix) = norm.strip_suffix(".pcf") {
-                        dirs.insert(format!("{prefix}/"));
-                    } else {
-                        prec.insert(norm);
-                    }
+            for (ab_name, _) in ab_defs.children() {
+                if ability_ids.contains_key(ab_name.as_str()) {
+                    hero_abilities
+                        .entry(hero_name.clone())
+                        .or_default()
+                        .insert(ab_name.clone());
+                    abilities.insert(ab_name.clone());
                 }
-                if let Some(folders) = block.nonempty("particle_folder").filter(|s| *s != "0") {
-                    insert_particle_folders(folders, dirs);
-                }
-                if let Some(proj) = block.nonempty("ProjectileModel").filter(|s| *s != "0") {
-                    let norm = normalize_asset_path(proj);
-                    if let Some(dir) = hero_particle_dir_of(&norm) {
-                        dirs.insert(dir);
-                    }
-                    prec.insert(norm);
-                }
-                collect_precache_particles(
-                    block,
-                    Some(dirs),
-                    |norm| {
-                        prec.insert(norm);
-                    },
-                    "hero KV depth limit",
-                )?;
             }
-            if let Some(ab_defs) = block.get("AbilityDefinitions") {
-                for (ab_name, _) in ab_defs.children() {
-                    if ability_ids.contains_key(ab_name.as_str()) {
-                        hero_abilities
-                            .entry(hero_name.clone())
-                            .or_default()
-                            .insert(ab_name.clone());
-                        abilities.insert(ab_name.clone());
-                    }
-                }
-                scan_ability_kv_block(
-                    ab_defs,
-                    &mut ability_texture_names,
-                    &mut innate_ability_keys,
-                    &mut ability_particle_map,
-                    options.include_particles.then_some(dirs),
-                )?;
-            }
+            scan_ability_kv_block(
+                ab_defs,
+                &mut ability_texture_names,
+                &mut innate_ability_keys,
+            );
         }
         if options.include_audio {
             cook_hero_scripts.push(NamedPath {
@@ -1162,7 +1124,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     // 5. Particles & 6. Audio for participating heroes & abilities.
-    let mut ability_particles = Vec::new();
+    let mut ability_particles: Vec<ParticleBinding> = Vec::new();
     let mut sound_bank = None;
     let mut sound_count = 0usize;
     let mut particle_count = 0usize;
@@ -1180,36 +1142,44 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
     let mut selection_particles: Vec<NamedParticle> = Vec::new();
     if options.include_particles {
-        let ability_owners = cook_ability_particles(
-            &install,
-            ParticleCookInput {
-                selected_heroes: &selected_heroes,
-                hero_base_models: &hero_base_models,
-                hero_particle_dirs: &mut hero_particle_dirs,
-                hero_precached_particles: &hero_precached_particles,
-                hero_abilities: &hero_abilities,
-                abilities: &abilities,
-                ability_particle_map: &ability_particle_map,
-            },
-            &mut plan,
-            &mut ability_particles,
-            &mut particle_count,
-        )?;
+        let mut owners: BTreeMap<&str, u16> = BTreeMap::new();
+        for (hero, kit) in &hero_abilities {
+            let hero = hero_name_to_id.get(hero).copied();
+            let kit = kit.iter().map(String::as_str);
+            owners.extend(kit.filter_map(|ability| Some((ability, hero?))));
+        }
+        let mut creeps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for neutral in &dotaoss_core::NEUTRALS {
+            for ability in neutral.abilities {
+                let creeps = creeps.entry(ability.entry().def.key).or_default();
+                creeps.push(neutral.unit);
+            }
+        }
+        ability_particles = cook_effect_cues(&install, &abilities, &catalog.worn, &mut plan)?;
+        particle_count += ability_particles.len();
         for binding in &ability_particles {
-            if let Some(owner_name) = ability_owners.get(&binding.ability)
-                && let Some(&hero_id) = hero_name_to_id.get(owner_name)
-                && let Some(hero_entry) = roots.heroes.get_mut(&hero_id)
-            {
-                hero_entry.roots.insert(binding.set.id());
+            let (of, set) = (binding.ability.as_str(), binding.set.id());
+            let creeps = creeps.get(of).into_iter().flatten();
+            let creeps = creeps.filter(|unit| roots.unit_groups.contains_key(**unit));
+            let creeps: Vec<&&str> = creeps.collect();
+            let hero = owners.get(of);
+            if let Some(entry) = hero.and_then(|hero| roots.heroes.get_mut(hero)) {
+                entry.roots.insert(set);
+            } else if dotaoss_core::item_by_key(of).is_some() {
+                roots.items.entry(of.to_owned()).or_default().insert(set);
+            } else if creeps.is_empty() {
+                roots.match_core.insert(set);
             } else {
-                roots.match_core.insert(binding.set.id());
+                for unit in creeps {
+                    roots.own(None, unit, set);
+                }
             }
         }
         let shown = SELECTION_PARTICLE_PATHS.into_iter();
         for raw_path in shown.chain(WORLD_PARTICLE_PATHS) {
             let norm = normalize_asset_path(raw_path);
             if install.contains_resource(&norm) {
-                let set = plan.particle(&norm, Class::Hero)?;
+                let set = plan.distant_particle(&norm, Class::Hero)?;
                 roots.match_core.insert(set.id());
                 selection_particles.push(NamedParticle {
                     path: compiled(&norm),
@@ -1255,7 +1225,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             for path in particles {
                 let path = normalize_asset_path(&path);
                 if install.contains_resource(&path) {
-                    let set = plan.particle(&path, Class::Hero)?;
+                    let set = plan.distant_particle(&path, Class::Hero)?;
                     let hero = hero_name_to_id.get(&template.name).copied();
                     roots.own(hero, &template.name, set.id());
                     particle_count += 1;
@@ -1270,7 +1240,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         {
             let norm = normalize_asset_path(raw_proj);
             if install.contains_resource(&norm) {
-                let link = plan.particle(&norm, Class::Hero)?;
+                let link = plan.distant_particle(&norm, Class::Hero)?;
                 let hero = hero_name_to_id.get(&template.name).copied();
                 roots.own(hero, &template.name, link.id());
                 projectile_path = Some(compiled(&norm));
@@ -1591,297 +1561,35 @@ fn schedule_minimap(
     Ok(None)
 }
 
-/// Inspect compiled `.vpcf_c` external references once to distinguish multi-layer
-/// ability root particle trees from child sub-systems (`*_b.vpcf`, `*_c.vpcf`, etc.).
-fn inspect_particle_roots(
+/// Cooks the systems that `abilities`, items and modifiers start and those that units of the map
+/// have `worn` by name, as far as the install has them.
+fn cook_effect_cues(
     install: &Install,
-    precached: &BTreeSet<String>,
-) -> (BTreeMap<String, usize>, BTreeSet<String>) {
-    let mut child_counts = BTreeMap::new();
-    let mut referenced_children = BTreeSet::new();
-    for path in precached {
-        let comp = compiled(path);
-        let Ok(bytes) = install.read(&comp) else {
-            continue;
-        };
-        let Ok(res) = Resource::parse(&bytes) else {
-            continue;
-        };
-        let Ok(refs) = res.external_refs() else {
-            continue;
-        };
-        let mut count = 0usize;
-        for entry in refs {
-            let child = compiled(&entry.name);
-            if child.ends_with(".vpcf_c") && child != comp {
-                count += 1;
-                referenced_children.insert(child);
-            }
-        }
-        child_counts.insert(comp, count);
-    }
-    (child_counts, referenced_children)
-}
-
-fn within_one_edit(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len().abs_diff(b.len()) > 1 {
-        return false;
-    }
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let (mut i, mut j, mut edits) = (0usize, 0usize, 0u8);
-    while i < short.len() && j < long.len() {
-        if short[i] == long[j] {
-            i += 1;
-            j += 1;
-        } else {
-            edits += 1;
-            if edits > 1 {
-                return false;
-            }
-            if short.len() == long.len() {
-                i += 1;
-                j += 1;
-            } else {
-                j += 1;
-            }
-        }
-    }
-    true
-}
-
-struct ParticleCookInput<'a> {
-    selected_heroes: &'a [String],
-    hero_base_models: &'a BTreeMap<String, String>,
-    hero_particle_dirs: &'a mut BTreeMap<String, BTreeSet<String>>,
-    hero_precached_particles: &'a BTreeMap<String, BTreeSet<String>>,
-    hero_abilities: &'a BTreeMap<String, BTreeSet<String>>,
-    abilities: &'a BTreeSet<String>,
-    ability_particle_map: &'a BTreeMap<String, Vec<String>>,
-}
-
-fn cook_ability_particles(
-    install: &Install,
-    input: ParticleCookInput<'_>,
+    abilities: &BTreeSet<String>,
+    worn: &BTreeSet<(String, String)>,
     plan: &mut Plan,
-    ability_particles: &mut Vec<ParticleBinding>,
-    particle_count: &mut usize,
-) -> Result<BTreeMap<String, String>> {
-    let ParticleCookInput {
-        selected_heroes,
-        hero_base_models,
-        hero_particle_dirs,
-        hero_precached_particles,
-        hero_abilities,
-        abilities,
-        ability_particle_map,
-    } = input;
-    let mut vpk_particle_dirs: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut neutral_particles = BTreeSet::new();
-    for entry in install.entries() {
-        let path = entry.path();
-        if !path.ends_with(".vpcf_c") {
-            continue;
-        }
-        let uncompiled = path.trim_end_matches("_c").to_owned();
-        if uncompiled.starts_with("particles/neutral_fx/") {
-            neutral_particles.insert(uncompiled.clone());
-        }
-        if let Some((dir, _)) = path.rsplit_once('/') {
-            vpk_particle_dirs
-                .entry(format!("{dir}/"))
-                .or_default()
-                .push(uncompiled);
-        }
-    }
-
-    // Complete each hero's particle directory set purely from data (KV `ParticleFile`,
-    // `particle_folder`, `precache`, `ProjectileModel`, and base `.vmdl_c` external refs).
-    let mut inspected_particles = neutral_particles.clone();
-    let mut per_hero_pool: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for hero_name in selected_heroes {
-        let dirs = hero_particle_dirs.entry(hero_name.clone()).or_default();
-        if let Some(model_path) = hero_base_models.get(hero_name)
-            && let Ok(bytes) = install.read(&compiled(model_path))
-            && let Ok(res) = Resource::parse(&bytes)
-            && let Ok(refs) = res.external_refs()
-        {
-            for entry in refs {
-                let norm = normalize_asset_path(&entry.name);
-                if norm.ends_with(".vpcf")
-                    && let Some(dir) = hero_particle_dir_of(&norm)
-                {
-                    dirs.insert(dir);
-                }
-            }
-        }
-        let pool = per_hero_pool.entry(hero_name.clone()).or_default();
-        if let Some(prec) = hero_precached_particles.get(hero_name) {
-            for p in prec {
-                if !p.contains("/events/") {
-                    pool.insert(p.clone());
-                }
-            }
-        }
-        for dir in dirs.iter() {
-            for (vpk_dir, files) in &vpk_particle_dirs {
-                if vpk_dir.starts_with(dir) {
-                    for f in files {
-                        pool.insert(f.clone());
-                    }
-                }
-            }
-        }
-        inspected_particles.extend(pool.iter().cloned());
-    }
-
-    let (child_counts, child_refs) = inspect_particle_roots(install, &inspected_particles);
-    let mut ability_owner: BTreeMap<&str, &str> = BTreeMap::new();
-    for (hero_name, ab_set) in hero_abilities {
-        for ab_key in ab_set {
-            ability_owner
-                .entry(ab_key.as_str())
-                .or_insert(hero_name.as_str());
-        }
-    }
-
-    for ab_key in abilities {
-        let direct = ability_particle_map
-            .get(ab_key)
-            .and_then(|list| list.iter().find(|p| install.contains_resource(p)).cloned());
-        let owner = ability_owner.get(ab_key.as_str()).copied();
-        let pool = match owner {
-            Some(hero) => per_hero_pool.get(hero),
-            None => Some(&neutral_particles),
-        };
-        let chosen = direct.or_else(|| {
-            let pool = pool?;
-            find_ability_particle(pool, &child_counts, &child_refs, ab_key, owner)
-        });
-        if let Some(vpcf) = chosen
-            && install.contains_resource(&vpcf)
-        {
-            let link = plan.particle(&vpcf, Class::Hero)?;
-            ability_particles.push(ParticleBinding {
-                ability: ab_key.clone(),
-                path: compiled(&vpcf),
-                set: link,
+) -> Result<Vec<ParticleBinding>> {
+    let mut bindings = Vec::new();
+    let worn = worn
+        .iter()
+        .map(|(unit, system)| cues::worn_by_unit(unit, system));
+    for cues::Row {
+        ability,
+        system,
+        cue,
+    } in cues::rows()?.into_iter().chain(worn)
+    {
+        let everybodys = AbilityId::from_key(&ability).is_none();
+        if (everybodys || abilities.contains(&ability)) && install.contains_resource(&system) {
+            bindings.push(ParticleBinding {
+                ability,
+                path: compiled(&system),
+                set: plan.distant_particle(&system, Class::Hero)?,
+                cue,
             });
-            *particle_count += 1;
         }
     }
-    Ok(ability_owner
-        .into_iter()
-        .map(|(ab, hero)| (ab.to_owned(), hero.to_owned()))
-        .collect())
-}
-
-/// Extract ability-specific search words for `ability_key`, stripping the owning hero's prefix
-/// and hero-identity words so hero-name tokens alone can never bind an unrelated effect.
-#[must_use]
-pub fn ability_specific_words(ability_key: &str, owner_hero: Option<&str>) -> Vec<String> {
-    let needle = ability_key.to_ascii_lowercase();
-    let hero_short = owner_hero
-        .and_then(|h| h.split_once("_hero_").map(|(_, s)| s))
-        .map(str::to_ascii_lowercase);
-    let hero_compact = hero_short.as_deref().map(|s| s.replace('_', ""));
-    let stripped = hero_short
-        .as_deref()
-        .and_then(|short| needle.strip_prefix(short).and_then(|r| r.strip_prefix('_')))
-        .or_else(|| {
-            hero_compact
-                .as_deref()
-                .and_then(|c| needle.strip_prefix(c).and_then(|r| r.strip_prefix('_')))
-        })
-        .unwrap_or(&needle);
-    let hero_words: BTreeSet<&str> = hero_short
-        .as_deref()
-        .into_iter()
-        .flat_map(|s| s.split('_'))
-        .chain(hero_compact.as_deref())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let raw_words: Vec<&str> = stripped.split('_').filter(|w| w.len() >= 3).collect();
-    let filtered: Vec<String> = raw_words
-        .iter()
-        .copied()
-        .filter(|w| !hero_words.contains(w))
-        .map(str::to_owned)
-        .collect();
-    if !filtered.is_empty() {
-        return filtered;
-    }
-    raw_words.into_iter().map(str::to_owned).collect()
-}
-
-fn find_ability_particle(
-    precached: &BTreeSet<String>,
-    child_counts: &BTreeMap<String, usize>,
-    referenced_children: &BTreeSet<String>,
-    ability_key: &str,
-    owner_hero: Option<&str>,
-) -> Option<String> {
-    let needle = ability_key.to_ascii_lowercase();
-    let compact = needle.replace('_', "");
-    let words = ability_specific_words(ability_key, owner_hero);
-    if words.is_empty() {
-        return None;
-    }
-    let suffix_compact = words.join("");
-    let min_word_hits = if owner_hero.is_some() {
-        1
-    } else {
-        words.len().min(2)
-    };
-    let allow_fuzzy = owner_hero.is_some();
-    precached
-        .iter()
-        .filter_map(|p| {
-            let comp = compiled(p);
-            if referenced_children.contains(&comp) {
-                return None;
-            }
-            let lower = p.to_ascii_lowercase();
-            let file = lower.rsplit('/').next().unwrap_or(&lower);
-            let stem = file.strip_suffix(".vpcf").unwrap_or(file);
-            if stem.contains("unused")
-                || stem.contains("loadout")
-                || stem.contains("hero_effect")
-                || stem.contains("status_effect")
-            {
-                return None;
-            }
-            let file_compact = stem.replace('_', "");
-            let exact = stem.contains(&needle)
-                || file_compact.contains(&compact)
-                || (suffix_compact.len() >= 5 && file_compact.contains(&suffix_compact));
-            let tokens: Vec<&str> = stem.split('_').filter(|t| !t.is_empty()).collect();
-            let hits = words
-                .iter()
-                .filter(|w| {
-                    stem.contains(w.as_str())
-                        || (allow_fuzzy
-                            && w.len() >= 5
-                            && tokens
-                                .iter()
-                                .any(|&t| t.len() >= 5 && within_one_edit(w, t)))
-                })
-                .count();
-            if !exact && hits < min_word_hits {
-                return None;
-            }
-            let children = child_counts.get(&comp).copied().unwrap_or(0);
-            Some((
-                exact,
-                hits,
-                children > 0,
-                children,
-                std::cmp::Reverse(p.len()),
-                p,
-            ))
-        })
-        .max()
-        .map(|(_, _, _, _, _, p)| p.clone())
+    Ok(bindings)
 }
 
 /// Authoritative per-hero ability kit derived once from `dotaoss_core` (`HEROES`, `hero_def`,
@@ -1976,64 +1684,11 @@ fn normalize_asset_path(raw: &str) -> String {
     raw.replace('\\', "/").to_ascii_lowercase()
 }
 
-fn insert_particle_folders(raw: &str, dirs: &mut BTreeSet<String>) {
-    for part in raw.split(',') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut dir = normalize_asset_path(trimmed);
-        if !dir.ends_with('/') {
-            dir.push('/');
-        }
-        dirs.insert(dir);
-    }
-}
-
-fn collect_precache_particles(
-    kv: &heatel::keyvalues::Kv,
-    mut hero_dirs: Option<&mut BTreeSet<String>>,
-    mut on_particle: impl FnMut(String),
-    depth_err: &'static str,
-) -> Result<()> {
-    kv.walk_blocks(|key, rows| {
-        if key == "precache" {
-            for (field, value) in rows.children() {
-                let Some(val) = value.as_str() else {
-                    continue;
-                };
-                if field == "particle" {
-                    let norm = normalize_asset_path(val);
-                    if let Some(dirs) = hero_dirs.as_deref_mut()
-                        && let Some(dir) = hero_particle_dir_of(&norm)
-                    {
-                        dirs.insert(dir);
-                    }
-                    on_particle(norm);
-                } else if field == "particle_folder"
-                    && let Some(dirs) = hero_dirs.as_deref_mut()
-                {
-                    insert_particle_folders(val, dirs);
-                }
-            }
-        }
-        Ok(())
-    })
-    .map_err(|_| Error::Invalid(depth_err))
-}
-
-fn hero_particle_dir_of(norm_vpcf: &str) -> Option<String> {
-    let (dir, _) = norm_vpcf.rsplit_once('/')?;
-    dir.contains("/heroes/").then(|| format!("{dir}/"))
-}
-
 fn scan_ability_kv_block(
     block: &heatel::keyvalues::Kv,
     texture_names: &mut BTreeMap<String, String>,
     innate_keys: &mut BTreeSet<String>,
-    ability_particles: &mut BTreeMap<String, Vec<String>>,
-    mut hero_dirs: Option<&mut BTreeSet<String>>,
-) -> Result<()> {
+) {
     for (ab_name, ab_kv) in block.children() {
         if ab_kv.block().is_none() {
             continue;
@@ -2048,19 +1703,7 @@ fn scan_ability_kv_block(
         {
             innate_keys.insert(ab_name.clone());
         }
-        collect_precache_particles(
-            ab_kv,
-            hero_dirs.as_deref_mut(),
-            |norm| {
-                ability_particles
-                    .entry(ab_name.clone())
-                    .or_default()
-                    .push(norm);
-            },
-            "ability KV depth limit",
-        )?;
     }
-    Ok(())
 }
 
 fn resolve_ability_icon_path(

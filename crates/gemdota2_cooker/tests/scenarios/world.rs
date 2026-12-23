@@ -17,8 +17,23 @@ fn world_reaches_map_models_material_overrides_and_grass() {
         world.cook_stats.total_placements as usize,
         authored.geometry.placements.len()
     );
-    assert_eq!(world.grass.len(), 1);
-    assert_eq!(world.particles.len(), authored.particles.len());
+    assert!(
+        authored
+            .geometry
+            .nodes
+            .iter()
+            .any(|node| node.grass.is_some())
+    );
+    let entities = map.entities(path).unwrap();
+    let entities = entities.iter().flat_map(|lump| &lump.entities);
+    let of_map = |own: &&heatel::kv3::Value| {
+        let text = |key| own.get(key).and_then(|value| value.unflagged().as_str());
+        text("classname") == Some("dota_world_particle_system")
+            && text("effect_name").is_some_and(|name| !name.is_empty())
+    };
+    let of_map = entities.filter(of_map).count();
+    assert!(of_map > 0, "Dota has a kind of map effect of its own");
+    assert_eq!(world.particles.len(), authored.particles.len() + of_map);
     let lighting = world.lighting.as_ref().expect("cooked map lighting");
     assert!(!lighting.zones.is_empty());
     assert!(lighting.fog_exponent > 0.0);
@@ -101,7 +116,6 @@ fn world_reaches_map_models_material_overrides_and_grass() {
         prop_groups: Vec::new(),
         cook_stats: world.cook_stats,
         water_z: world.water_z,
-        grass: Vec::new(),
         particles: Vec::new(),
         sky: None,
         sky_yaw_deg: world.sky_yaw_deg,

@@ -64,6 +64,25 @@ pub(super) fn standing_units(
     units
 }
 
+/// The effect each of the `names` a map stands on itself has about it, such as the flames of a
+/// tower.
+pub(super) fn worn_effects(
+    lumps: &[EntityLump],
+    names: &BTreeSet<String>,
+) -> BTreeSet<(String, String)> {
+    let entities = lumps.iter().flat_map(|lump| &lump.entities);
+    let worn = entities.filter_map(|entity| {
+        let name = entity
+            .text(UNIT_NAME_KEY)
+            .filter(|name| names.contains(*name))?;
+        let effect = entity
+            .text("ambientfx")
+            .filter(|effect| !effect.is_empty())?;
+        Some((name.to_owned(), effect.to_owned()))
+    });
+    worn.collect()
+}
+
 /// Whether what the map shows at an entity is its model as it is.
 fn plain(entity: &Value) -> bool {
     let stretched = entity_vec3(entity, "scales").is_some_and(|scales| scales != [1.0; 3]);

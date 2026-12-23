@@ -112,7 +112,7 @@ impl Change {
             .transpose()?;
         let particle = replacement
             .ends_with(".vpcf")
-            .then(|| plan.particle(replacement, Class::Hero))
+            .then(|| plan.distant_particle(replacement, Class::Hero))
             .transpose()?;
         Ok(Visual {
             item,

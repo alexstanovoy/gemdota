@@ -16,8 +16,12 @@ use crate::{Error, Result};
 pub const SUB_BUNDLE_RAW_TARGET: u64 = 36 << 20;
 
 /// Maximum raw size of a sub-closure shared by 2–5 heroes that is duplicated via `extra`
-/// into each hero bucket instead of promoted into `match_core`.
-pub const HERO_DUP_MAX_BYTES: u64 = 1 << 20;
+/// into each hero bucket instead of put into a `hero_shared` one.
+pub const HERO_DUP_MAX_BYTES: u64 = 1 << 16;
+
+/// How many heroes share what every match loads. With ten heroes of all in a match, more likely than
+/// not one of its heroes needs it.
+const MATCH_CORE_HEROES: usize = 12;
 
 /// Raw size of one on-demand audio bundle. A cue waits for the bundle its clip is in, so this
 /// stays small. A longer clip has a bundle to itself.
@@ -63,6 +67,8 @@ pub struct PartitionRoots {
     pub unit_groups: BTreeMap<String, BucketRole>,
     /// Hero ID -> hero ownership roots (appearance, ability particles, projectile, sounds, summons).
     pub heroes: BTreeMap<u16, HeroPartitionInput>,
+    /// Item -> the roots of its effects.
+    pub items: BTreeMap<String, BTreeSet<Id>>,
     /// Scene map name -> scene ownership roots.
     pub scenes: BTreeMap<String, ScenePartitionInput>,
     /// UI particle compiled path -> `(dashboard_reachable, set_id)`.
@@ -472,6 +478,13 @@ impl<'a> GraphView<'a> {
     }
 }
 
+/// Whoever some of the shared entries are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum User<'a> {
+    Hero(u16),
+    Item(&'a str),
+}
+
 struct DraftBucket {
     role: BucketRole,
     name: String,
@@ -666,8 +679,8 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         &pre_hero_claimed,
     );
 
-    let mut hero_raw_closures: BTreeMap<u16, BTreeSet<Id>> = BTreeMap::new();
-    let mut hero_ref_count: BTreeMap<Id, usize> = BTreeMap::new();
+    let mut user_closures: BTreeMap<User<'_>, BTreeSet<Id>> = BTreeMap::new();
+    let mut users_of: BTreeMap<Id, Vec<User<'_>>> = BTreeMap::new();
     for (&hero_id, hero) in &roots.heroes {
         let mut h_seeds = hero.roots.clone();
         for summon in &hero.summon_templates {
@@ -676,10 +689,16 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             }
         }
         let closure = graph.closure_excluding(h_seeds, &pre_hero_claimed);
-        for &id in &closure {
-            *hero_ref_count.entry(id).or_insert(0) += 1;
+        user_closures.insert(User::Hero(hero_id), closure);
+    }
+    for (item, seeds) in &roots.items {
+        let closure = graph.closure_excluding(seeds.iter().copied(), &pre_hero_claimed);
+        user_closures.insert(User::Item(item), closure);
+    }
+    for (&user, closure) in &user_closures {
+        for &id in closure {
+            users_of.entry(id).or_default().push(user);
         }
-        hero_raw_closures.insert(hero_id, closure);
     }
 
     // Pre-scan map closures BEFORE finalizing `match_core` so:
@@ -695,7 +714,8 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         pre_demo_closure.union(&pre_dota_closure).copied().collect();
 
     let mut promote_to_match_core: BTreeSet<Id> = BTreeSet::new();
-    for (&id, &count) in &hero_ref_count {
+    let mut shared_by_few: BTreeSet<Id> = BTreeSet::new();
+    for (&id, users) in &users_of {
         if promote_to_match_core.contains(&id) {
             continue;
         }
@@ -704,14 +724,16 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
             promote_to_match_core.extend(sub);
             continue;
         }
-        if count >= 6 {
-            let sub = graph.closure_excluding([id], &pre_hero_claimed);
+        if users.len() < 2 {
+            continue;
+        }
+        let sub = graph.closure_excluding([id], &pre_hero_claimed);
+        let is_large = graph.sum_raw(&sub) >= HERO_DUP_MAX_BYTES;
+        let heroes = users.iter().filter(|user| matches!(user, User::Hero(_)));
+        if heroes.count() >= MATCH_CORE_HEROES || !is_large && users.len() >= 6 {
             promote_to_match_core.extend(sub);
-        } else if count >= 2 {
-            let sub = graph.closure_excluding([id], &pre_hero_claimed);
-            if graph.sum_raw(&sub) >= HERO_DUP_MAX_BYTES {
-                promote_to_match_core.extend(sub);
-            }
+        } else if is_large {
+            shared_by_few.extend(sub);
         }
     }
     match_core_entries.extend(promote_to_match_core);
@@ -844,13 +866,37 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         Some(SUB_BUNDLE_RAW_TARGET),
     );
 
-    // 9. Per-hero buckets (`hero_<slug>`), duplicating small (`< 1 MiB`) 2–5 hero shared entries
+    // 8b. The large things that some heroes and items share, a bucket for each such set of them. A
+    // match loads those of its own heroes and items.
+    let mut shared_by: BTreeMap<&[User<'_>], BTreeSet<Id>> = BTreeMap::new();
+    for id in shared_by_few {
+        if claimed.insert(id) {
+            shared_by.entry(&users_of[&id]).or_default().insert(id);
+        }
+    }
+    for (number, (users, shared)) in shared_by.into_iter().enumerate() {
+        let is_of_hero = users.iter().any(|user| matches!(user, User::Hero(_)));
+        let (role, name) = if is_of_hero {
+            (BucketRole::HeroShared, "hero_shared")
+        } else {
+            (BucketRole::Item, "item_shared")
+        };
+        emit_group(
+            role,
+            &format!("{name}_{number:03}"),
+            shared,
+            BTreeSet::new(),
+            Some(SUB_BUNDLE_RAW_TARGET),
+        );
+    }
+
+    // 9. Per-hero buckets (`hero_<slug>`), duplicating small (`< 64 KiB`) 2–5 hero shared entries
     // via `extra` so loading one hero NEVER pulls another hero's bundle!
     let mut hero_claimed: BTreeSet<Id> = BTreeSet::new();
     let mut hero_buckets_by_id: BTreeMap<u16, Vec<BucketId>> = BTreeMap::new();
     for (&hero_id, hero) in &roots.heroes {
-        let full_unclaimed: BTreeSet<Id> = hero_raw_closures
-            .remove(&hero_id)
+        let full_unclaimed: BTreeSet<Id> = user_closures
+            .remove(&User::Hero(hero_id))
             .unwrap_or_default()
             .into_iter()
             .filter(|id| !claimed.contains(id))
@@ -876,6 +922,17 @@ pub fn build_partition_layout(writer: &Writer, roots: &PartitionRoots) -> Result
         hero_buckets_by_id.insert(hero_id, bids);
     }
     let pre_extras_claimed = claimed.clone();
+
+    // 9a. The effects of each item, with a copy of the small things that a hero or another item has.
+    for (user, closure) in user_closures {
+        let User::Item(item) = user else {
+            continue;
+        };
+        let own = closure.into_iter().filter(|id| !claimed.contains(id));
+        let (extra, primary) = own.partition(|id| hero_claimed.contains(id));
+        hero_claimed.extend(&primary);
+        emit_group(BucketRole::Item, item, primary, extra, None);
+    }
     claimed.extend(hero_claimed.iter().copied());
 
     // 9b. `units_extras` (non-core cosmetic/event unit templates), duplicating any hero-owned
@@ -1380,6 +1437,8 @@ pub fn audit_partition(
                 | BucketRole::UnitsCommon
                 | BucketRole::UnitsExtras
                 | BucketRole::Hero
+                | BucketRole::HeroShared
+                | BucketRole::Item
                 | BucketRole::UiExtras
                 | BucketRole::Audio
         )
@@ -1420,6 +1479,8 @@ pub fn audit_partition(
                             | BucketRole::MapDemo
                             | BucketRole::MapDota
                             | BucketRole::Hero
+                            | BucketRole::HeroShared
+                            | BucketRole::Item
                     ) {
                         audit.menu_match_bleed_edges += 1;
                     }
@@ -1472,7 +1533,7 @@ pub fn audit_partition(
             let bid = BucketId(ord as u16);
             let on_demand = matches!(
                 pack.buckets()[ord].role,
-                BucketRole::UiExtras | BucketRole::Audio
+                BucketRole::UiExtras | BucketRole::Audio | BucketRole::Item
             );
             !on_demand && !reachable.contains(&bid)
         })

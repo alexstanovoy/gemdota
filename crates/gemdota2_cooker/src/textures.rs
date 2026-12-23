@@ -11,10 +11,31 @@ use heatel::texture::{
     embedded_image,
 };
 
-/// `skip` is the requested number of top mips to drop. UI and lookups
-/// always retain their authored resolution.
+/// Which top mips are dropped. UI and lookups always retain their authored resolution.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trim {
+    /// So many at least.
+    pub levels: u8,
+    /// As many as it takes for no side to be longer.
+    pub longest: Option<u32>,
+}
+
+impl Trim {
+    fn first_level(self, meta: &TextureMeta) -> u8 {
+        let longest = meta.width.max(meta.height);
+        let within = |level: &u8| self.longest.is_none_or(|most| longest >> level <= most);
+        let last = meta.mip_count - 1;
+        (self.levels.min(last)..last).find(within).unwrap_or(last)
+    }
+}
+
+/// `skip` is the requested number of top mips to drop.
 pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) -> Result<Texture> {
-    texture_with_svg_size(source, tier, class, role, skip, None)
+    let trim = Trim {
+        levels: skip,
+        longest: None,
+    };
+    texture_with_svg_size(source, tier, class, role, trim, None)
 }
 
 /// Like [`texture`], but rasterizes `.vsvg` sources at `svg_size` when specified
@@ -24,7 +45,7 @@ pub fn texture_with_svg_size(
     tier: Tier,
     class: Class,
     role: Role,
-    skip: u8,
+    trim: Trim,
     svg_size: Option<[u32; 2]>,
 ) -> Result<Texture> {
     if source.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -63,7 +84,7 @@ pub fn texture_with_svg_size(
     let first = if class == Class::Interface || role == Role::Lookup {
         0
     } else {
-        skip.min(meta.mip_count - 1)
+        trim.first_level(meta)
     };
     let smaller = svg_size.map_or(0, |target| {
         halvings([meta.width, meta.height].map(u32::from), target)

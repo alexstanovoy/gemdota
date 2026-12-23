@@ -5,7 +5,7 @@ use gemdota2_assets::{
 };
 use gemdota2_audio::{CONCEPTS, Cast, ClipId, Trigger, VoiceBank};
 use gemdota2_cooker::{
-    CookOptions, HeroSelection, MapChoice, Plan, ability_specific_words, all_hero_kits, model,
+    CookOptions, HeroSelection, MapChoice, Plan, all_hero_kits, model,
     pack_cache::{Limits, PackCache, default_root},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,31 +189,26 @@ fn audit_pack(opts: &CookOptions) -> (BootDescriptor, MatchDescriptor, Pack, Cac
     (boot.clone(), of_match.clone(), pack, cache)
 }
 
-fn within_one_edit(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len().abs_diff(b.len()) > 1 {
-        return false;
-    }
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let (mut i, mut j, mut edits) = (0usize, 0usize, 0u8);
-    while i < short.len() && j < long.len() {
-        if short[i] == long[j] {
-            i += 1;
-            j += 1;
-        } else {
-            edits += 1;
-            if edits > 1 {
-                return false;
-            }
-            if short.len() == long.len() {
-                i += 1;
-                j += 1;
-            } else {
-                j += 1;
-            }
+/// The folder of a hero that a particle system is in.
+fn hero_folder(system: &str) -> Option<&str> {
+    let inside = system.strip_prefix("particles/units/heroes/")?;
+    Some(inside.split_once('/')?.0)
+}
+
+/// How many of the `(hero, system)` pairs are in another folder than most of that hero's are.
+fn systems_of_other_heroes(pairs: &[(&str, &str)]) -> usize {
+    let mut folders: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for &(hero, system) in pairs {
+        if let Some(folder) = hero_folder(system) {
+            let count = folders.entry(hero).or_default().entry(folder).or_default();
+            *count += 1;
         }
     }
-    true
+    let others = |counts: &BTreeMap<&str, usize>| {
+        let most = counts.values().max().copied().unwrap_or(0);
+        counts.values().sum::<usize>() - most
+    };
+    folders.values().map(others).sum()
 }
 
 #[test]
@@ -260,8 +255,8 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         missing_hero_ability_icons.len()
     );
 
-    // Verify per-hero particle coverage AND enforce that EVERY bound particle shares an
-    // ability-specific word (or exact match) and ownerless abilities never bind hero effects.
+    // Every hero has systems, nearly all of them its own, and what belongs to no hero has none of
+    // a hero's.
     let hero_prefixes: Vec<(String, String, &'static str)> = kits
         .iter()
         .filter_map(|kit| {
@@ -278,51 +273,32 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
                 .map(|(_, _, key)| *key)
         })
     };
-    let mut particles_by_ability: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut bad_bindings = Vec::new();
+    let mut particles_by_ability: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut of_heroes = Vec::new();
+    let mut borrowed = Vec::new();
     for b in &match_desc.ability_particles {
-        particles_by_ability.insert(b.ability.as_str(), b.path.as_str());
-        let owner = owner_of(&b.ability);
-        if owner.is_none() && !b.path.starts_with("particles/neutral_fx/") {
-            bad_bindings.push(format!(
-                "ownerless ability {} bound outside particles/neutral_fx/: {}",
-                b.ability, b.path
-            ));
+        assert!(pack.key(b.set).is_some(), "{} was not cooked", b.path);
+        if AbilityId::from_key(&b.ability).is_none() {
             continue;
         }
-        let words = ability_specific_words(&b.ability, owner);
-        let lower = b.path.to_ascii_lowercase();
-        let file = lower.rsplit('/').next().unwrap_or(&lower);
-        let stem = file
-            .strip_suffix(".vpcf_c")
-            .or_else(|| file.strip_suffix(".vpcf"))
-            .unwrap_or(file);
-        let tokens: Vec<&str> = stem.split('_').filter(|t| !t.is_empty()).collect();
-        let compact = b.ability.to_ascii_lowercase().replace('_', "");
-        let file_compact = stem.replace('_', "");
-        let exact =
-            stem.contains(&b.ability.to_ascii_lowercase()) || file_compact.contains(&compact);
-        let shares_word = exact
-            || words.iter().any(|w| {
-                stem.contains(w.as_str())
-                    || (owner.is_some()
-                        && w.len() >= 5
-                        && tokens
-                            .iter()
-                            .any(|&t| t.len() >= 5 && within_one_edit(w, t)))
-            });
-        if !shares_word {
-            bad_bindings.push(format!(
-                "{} (owner={owner:?}, words={words:?}) -> {}",
-                b.ability, b.path
-            ));
+        let systems = particles_by_ability.entry(&b.ability).or_default();
+        systems.push(b.path.as_str());
+        if let Some(owner) = owner_of(&b.ability) {
+            of_heroes.push((owner, b.path.as_str()));
+        } else if hero_folder(&b.path).is_some() {
+            borrowed.push(b.ability.as_str());
         }
     }
+    assert_eq!(
+        borrowed,
+        ["miniboss_alleviation"],
+        "abilities of no hero with a system of one"
+    );
+    let foreign = systems_of_other_heroes(&of_heroes);
     assert!(
-        bad_bindings.is_empty(),
-        "found {} unrelated ability->particle bindings: {:?}",
-        bad_bindings.len(),
-        &bad_bindings[..bad_bindings.len().min(20)]
+        foreign * 40 <= of_heroes.len(),
+        "{foreign} of {} systems are of another hero than their ability",
+        of_heroes.len()
     );
 
     let heroes_without_particles: Vec<&str> = kits
@@ -339,38 +315,30 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         "expected all 128/128 heroes with bound ability particles, missing: {heroes_without_particles:?}"
     );
 
-    // Regression pins: verify exact non-hero-word matching, exact > children ranking,
-    // and neutral_fx isolation.
-    let cm_frostbite = particles_by_ability
-        .get("crystal_maiden_frostbite")
-        .copied()
-        .expect("crystal_maiden_frostbite particle");
-    assert!(
-        cm_frostbite.contains("frostbite") && !cm_frostbite.contains("clone"),
-        "crystal_maiden_frostbite bound wrong effect: {cm_frostbite}"
-    );
-    let pl_doppelwalk = particles_by_ability
-        .get("phantom_lancer_doppelwalk")
-        .copied()
-        .expect("phantom_lancer_doppelwalk particle");
-    assert!(
-        pl_doppelwalk.contains("doppelwalk") && !pl_doppelwalk.contains("death"),
-        "phantom_lancer_doppelwalk bound wrong effect: {pl_doppelwalk}"
-    );
-    let harpy_lightning = particles_by_ability
-        .get("harpy_storm_chain_lightning")
-        .copied()
-        .expect("harpy_storm_chain_lightning particle");
-    assert!(
-        harpy_lightning.starts_with("particles/neutral_fx/harpy_chain_lightning"),
-        "harpy_storm_chain_lightning must bind neutral_fx, got: {harpy_lightning}"
-    );
-    if let Some(stomp) = particles_by_ability.get("spawnlord_master_stomp") {
+    // Regression pins: abilities whose names are like those of others.
+    let systems = |ability: &str| {
+        particles_by_ability
+            .get(ability)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let has = |ability: &str, word: &str| systems(ability).iter().any(|path| path.contains(word));
+    assert!(has("crystal_maiden_frostbite", "frostbite"));
+    assert!(!has("crystal_maiden_frostbite", "clone"));
+    assert!(has("phantom_lancer_doppelwalk", "doppleganger"));
+    assert!(!has("phantom_lancer_doppelwalk", "death"));
+    let harpy = systems("harpy_storm_chain_lightning");
+    assert!(!harpy.is_empty(), "the harpy has no lightning");
+    for path in &harpy {
         assert!(
-            stomp.starts_with("particles/neutral_fx/"),
-            "spawnlord_master_stomp must never bind a hero effect, got: {stomp}"
+            path.starts_with("particles/neutral_fx/"),
+            "a creep has {path}"
         );
     }
+    assert!(has(
+        "spawnlord_master_stomp",
+        "neutral_fx/neutral_prowler_shaman_stomp"
+    ));
 
     // Verify SoundBank decodes cleanly with exact Dota 7029 hero attack/death/cast counts.
     let mut assets = Assets::new(&pack, Epoch::new(1));

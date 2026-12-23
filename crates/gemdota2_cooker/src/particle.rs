@@ -2,10 +2,7 @@
 //! child invocations to the particle compiler.
 use super::{Install, Plan, fields::Fields, install::compiled};
 use crate::{Error, Result};
-use gemdota2_assets::{
-    ParticleSet,
-    texture::{Class, Role},
-};
+use gemdota2_assets::{ParticleSet, texture::Class};
 use heatel::kv3::Value;
 use std::collections::BTreeSet;
 
@@ -29,9 +26,7 @@ pub(super) fn read(
     let mut pending = BTreeSet::from([root.to_owned()]);
     let mut seen = BTreeSet::new();
     if install.contains(BASE_SPRITE) {
-        files
-            .textures
-            .push(plan.texture(BASE_SPRITE, class, Role::Colour)?);
+        files.textures.push(plan.sprite(BASE_SPRITE, class)?);
         seen.insert(BASE_SPRITE.to_owned());
     }
     let mut remaining = 256_u64 << 20;
@@ -72,9 +67,7 @@ pub(super) fn read(
                     files.materials.push(plan.material(&name, class)?);
                 }
                 if name.ends_with(".vtex_c") {
-                    files
-                        .textures
-                        .push(plan.texture(&name, class, Role::Colour)?);
+                    files.textures.push(plan.sprite(&name, class)?);
                 }
             }
             if pending.len() + seen.len() > 65536 {

@@ -1,7 +1,7 @@
 //! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    Appearance, Asset, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
+    Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, Link, MapFrame,
     MinimapArt, ParticleSet, Result, ShopCatalog, SoundBank, SourceMap, SourceModel,
     SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
@@ -233,14 +233,21 @@ wire!(HeroScriptMeta {
     similar_dota_ids
 });
 
-/// Ability-to-cooked-particle binding derived from installed ability definitions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A particle system of an ability or an item and what starts it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ParticleBinding {
+    /// The ability or item whose doing it is. Empty for what no single one does.
     pub ability: String,
     pub path: String,
     pub set: Link<ParticleSet>,
+    pub cue: Cue,
 }
-wire!(ParticleBinding { ability, path, set });
+wire!(ParticleBinding {
+    ability,
+    path,
+    set,
+    cue
+});
 
 /// Unit/hero template name to cooked `Appearance` link for O(1) on-demand residency.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -930,8 +937,9 @@ impl MatchDescriptor {
             validate_path(&sel.path)?;
         }
         self.shop_catalog.validate()?;
-        for path in self.ability_particles.iter().map(|entry| &entry.path) {
-            validate_path(path)?;
+        for binding in &self.ability_particles {
+            validate_path(&binding.path)?;
+            binding.cue.validate()?;
         }
         if let Some(addon) = &self.hero_demo {
             addon.validate()?;

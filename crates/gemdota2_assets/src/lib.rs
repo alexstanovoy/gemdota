@@ -7,6 +7,7 @@ pub mod appearance;
 mod assets;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub mod cache;
+mod cue;
 mod cursor;
 pub mod deform;
 pub mod descriptor;
@@ -33,6 +34,10 @@ pub use appearance::{
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
+pub use cue::{
+    Ahead, Amount, Bearers, Cue, CuePoint, MAX_CONTROL_POINTS, Numbers, Place, Source, Spot,
+    Trigger, Until, Who,
+};
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{
     AppearanceBinding, BootDescriptor, HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon, HeroDemoArgKind,

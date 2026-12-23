@@ -139,13 +139,6 @@ fn world(install: &Install, report: &mut Coverage) -> Result<()> {
             )?;
         }
     }
-    for (i, grass) in world.grass.iter().enumerate() {
-        let mut issue = audit.issue(grass.tiles)?;
-        for slot in grass.materials.iter().flatten() {
-            issue = issue.or(audit.issue(*slot)?);
-        }
-        report.observe("grass", &i.to_string(), issue)?;
-    }
     for (kind, path, issue) in audit.rows() {
         if kind == Kind::Material && install.contains(path) {
             let terrain = install.resource(path, |r| {

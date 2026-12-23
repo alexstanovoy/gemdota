@@ -29,7 +29,7 @@ use crate::{
 pub const MANIFEST_MAGIC: &[u8; 8] = b"GD2MANI\0";
 const LEGACY_PACK_MAGIC: &[u8; 8] = b"GD2PACK\0";
 pub const FORMAT_VERSION: u16 = 13;
-pub const SCHEMA_VERSION: u32 = 24;
+pub const SCHEMA_VERSION: u32 = 25;
 
 pub const MAX_MANIFEST: usize = 4 << 20;
 pub const MAX_MANIFEST_RAW: usize = 16 << 20;
@@ -127,6 +127,10 @@ tags! {
         UiExtras = 17,
         // Sounds fetched when first needed. No screen ever waits for one.
         Audio = 18,
+        // What some heroes share and nothing else in a match needs.
+        HeroShared = 19,
+        // The effects of an item, fetched once somebody in sight holds it.
+        Item = 20,
     }
 }
 

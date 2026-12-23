@@ -632,6 +632,16 @@ fn g45_real_install_pack_budgets() {
         stored(BucketRole::UiExtras)
     );
     assert!(
+        stored(BucketRole::HeroShared) <= 48 * MIB,
+        "hero_shared budget exceeded: stored={}",
+        stored(BucketRole::HeroShared)
+    );
+    assert!(
+        stored(BucketRole::Item) <= 8 * MIB,
+        "item budget exceeded: stored={}",
+        stored(BucketRole::Item)
+    );
+    assert!(
         audit.hero_p50_stored <= 6 * MIB,
         "G45 hero p50 stored exceeded: {}",
         audit.hero_p50_stored

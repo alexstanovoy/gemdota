@@ -14,9 +14,11 @@ pub mod closure;
 pub mod codec;
 mod cosmetics;
 mod coverage;
+mod cues;
 mod cursors;
 mod deform;
 mod fields;
+mod grass;
 mod heightfield;
 mod hero_demo;
 mod hud;
@@ -31,6 +33,7 @@ mod parallel;
 mod particle;
 pub mod partition;
 mod plan;
+mod random;
 mod scoped;
 mod sound;
 mod standing;
@@ -52,9 +55,8 @@ pub use parallel::store_pack;
 pub use partition::{BucketStats, PartitionAudit, audit_partition};
 pub use plan::{Audit, Cooked, Plan};
 pub use scoped::{
-    CookOptions, CookReport, HeroKit, HeroSelection, MapChoice, ReplaySummary,
-    ability_specific_words, all_hero_kits, cook_pack, count_appearances, inspect_replay,
-    options_from_replay,
+    CookOptions, CookReport, HeroKit, HeroSelection, MapChoice, ReplaySummary, all_hero_kits,
+    cook_pack, count_appearances, inspect_replay, options_from_replay,
 };
 pub use textures::texture;
 
@@ -78,6 +80,8 @@ pub enum Error {
     UnclassifiedTag { tag: String, origin: String },
     #[error("missing required Panorama asset {path:?} referenced by {origin}")]
     MissingPanorama { path: String, origin: String },
+    #[error("unreadable row of the effects table: {row}")]
+    Cue { row: String },
     #[error("replay stream: {0}")]
     Replay(String),
     #[error("pack cache: {0}")]

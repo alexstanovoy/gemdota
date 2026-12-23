@@ -1686,7 +1686,6 @@ fn make_synthetic_multi_screen_pack() -> (
         prop_groups: Vec::new(),
         cook_stats: Default::default(),
         water_z: None,
-        grass: Vec::new(),
         particles: Vec::new(),
         sky: None,
         sky_yaw_deg: 0.0,

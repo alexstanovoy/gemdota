@@ -11,12 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use heatel::{
     Budget,
-    world::{EntityLump, PlacementSource, WorldDescriptors},
+    material::Source2Material,
+    world::{EntityLump, GRASS_MATERIALS, GrassFile, PlacementSource, WorldDescriptors},
 };
 
 use super::{
     Install, Plan,
     fields::wide,
+    grass::{self, Cut, Standing},
     install::compiled,
     math::{entity_body, fadd, fdiv, fmul, fneg, fsub, srgb_to_linear},
     standing::Placed,
@@ -346,9 +348,84 @@ pub(super) fn cook_world_effect(
     if !install.contains_resource(path) {
         return Ok(None);
     }
-    let set = plan.particle(path, Class::World)?;
+    let set = plan.distant_particle(path, Class::World)?;
     let path = compiled(path);
     Ok(Some(NamedParticle { path, set }))
+}
+
+/// Cooks the grass of a map into chunks of their own.
+pub(super) fn cook_grass(
+    install: &Install,
+    plan: &mut Plan,
+    path: &str,
+    lumps: &[EntityLump],
+) -> Result<Vec<Link<WorldChunk>>> {
+    let bytes = install.read(path)?;
+    let file = GrassFile::read(&bytes, &mut Budget::new(128 << 20))?;
+    let mut cuts = [Cut::default(); GRASS_MATERIALS];
+    for (cut, material) in cuts.iter_mut().zip(&file.materials) {
+        if let Some(material) = material {
+            *cut = install.resource(&compiled(material), read_cut)?;
+        }
+    }
+    let mut chunks = Vec::new();
+    for ((kind, _), cards) in grass::stand(&file, lumps, &cuts) {
+        let Some(material) = &file.materials[kind] else {
+            continue;
+        };
+        let link = plan.material(material, Class::World)?;
+        let bucket = card_bucket(material, &cards);
+        let cooked = finalize_bucket(plan, bucket, link)?;
+        chunks.extend(cooked.into_iter().map(|(_, chunk)| chunk));
+    }
+    Ok(chunks)
+}
+
+fn read_cut(resource: &heatel::Resource) -> Result<Cut> {
+    let material = Source2Material::read(resource, &mut Budget::new(4 << 20))?;
+    let size = |name| f64::from(material.scalar(name).unwrap_or(0.0));
+    Ok(Cut {
+        width: size("g_flGrassWidth"),
+        height: [size("g_flGrassHeightMin"), size("g_flGrassHeightMax")],
+        mirrors: !material
+            .flag("F_DISABLE_TEXTURE_MIRRORING")
+            .unwrap_or(false),
+    })
+}
+
+fn card_bucket(material: &str, cards: &[Standing]) -> WorldBucket {
+    let mut bucket = WorldBucket::new(MaterialClass::Static.priority(), material.to_owned());
+    let mut vertices = Vec::with_capacity(cards.len() * 4);
+    for card in cards {
+        let first = vertices.len() as u32;
+        let [x, y, z] = grass::along(card).map(|part| part as f32);
+        let tangent = [x, y, z, 1.0];
+        let [r, g, b] = card.tint.map(linear_to_srgb_u8);
+        let picture: [[f32; 2]; 4] = if card.mirrored {
+            [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]
+        } else {
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]
+        };
+        vertices.extend(card.corners.into_iter().zip(picture).map(|(pos, uv)| {
+            RawStaticVertex {
+                pos,
+                // It is lit as the ground it stands on.
+                normal_oct: encode_oct16([0.0, 0.0, 1.0]),
+                tangent_oct: encode_tangent_oct16(tangent),
+                uv,
+                color: [r, g, b, u8::MAX],
+            }
+        }));
+        // The back of a surface is lit from behind, and grass is lit alike on both of its sides.
+        let corners = if grass::is_turned_away(card) {
+            [0, 2, 1, 0, 3, 2]
+        } else {
+            [0, 1, 2, 0, 2, 3]
+        };
+        bucket.indices.extend(corners.map(|corner| first + corner));
+    }
+    bucket.vertices = RawBucketVerts::Static(vertices);
+    bucket
 }
 
 /// Cook all static world geometry, terrain, water, and repeated rigid props

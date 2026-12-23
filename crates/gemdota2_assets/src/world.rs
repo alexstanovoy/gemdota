@@ -1,7 +1,7 @@
 //! Author order and placement-specific draw selection survive batching.
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
-    Error, Link, Material, NamedParticle, ParticleSet, Result, SourceMap, Texture, Tier,
+    Error, Link, Material, NamedParticle, Result, Texture, Tier,
     aligned::{BulkSlice, bundle_wire},
     schema::Id,
     wire::wire,
@@ -554,7 +554,6 @@ pub struct World {
     pub prop_groups: Vec<StaticPropGroup>,
     pub cook_stats: WorldCookStats,
     pub water_z: Option<f32>,
-    pub grass: Vec<Grass>,
     pub particles: Vec<Emitter>,
     /// Cooked 6-face sRGB cubemap texture for planar water reflections
     /// (`dota_reflection_skybox` when authored, else map/zone sky cubemap).
@@ -578,7 +577,6 @@ wire!(World {
     prop_groups,
     cook_stats,
     water_z,
-    grass,
     particles,
     sky,
     sky_yaw_deg,
@@ -764,27 +762,28 @@ wire!(ZoneShade {
     sky_tint
 });
 
-#[derive(Clone, Debug)]
-pub struct Grass {
-    pub tiles: Link<SourceMap>,
-    pub materials: Vec<Option<Link<Material>>>,
-}
-wire!(Grass { tiles, materials });
-
+/// An effect the map itself sets going, such as the foam along its river.
 #[derive(Clone, Debug)]
 pub struct Emitter {
-    pub effect: Link<ParticleSet>,
+    pub effect: NamedParticle,
     pub start_active: bool,
     pub origin: [i64; 3],
     pub angles: [u16; 3],
     pub control: Option<Point>,
+    pub by_day: bool,
+    pub by_night: bool,
+    /// Whether it shows where its viewer sees nobody.
+    pub in_fog: bool,
 }
 wire!(Emitter {
     effect,
     start_active,
     origin,
     angles,
-    control
+    control,
+    by_day,
+    by_night,
+    in_fog
 });
 #[derive(Clone, Debug)]
 pub struct Point {
@@ -806,7 +805,6 @@ impl World {
         if self.chunks.len() > 65536
             || self.prop_groups.len() > 16384
             || self.particles.len() > 1 << 16
-            || self.grass.len() > 4096
             || self.point_lights.len() > 4096
             || self.fow_blockers.len() > 4096
             || self.trees.len() > 1024
@@ -878,14 +876,7 @@ impl World {
         }
         refs.extend(self.planted_tree.iter().map(|part| part.id()));
         refs.extend(self.tree_fall.as_ref().map(|fall| fall.set.id()));
-        for layer in &self.grass {
-            if layer.materials.len() > 64 {
-                return Err(Error::Limit("grass channels"));
-            }
-            refs.push(layer.tiles.id());
-            refs.extend(layer.materials.iter().flatten().map(|v| v.id()));
-        }
-        refs.extend(self.particles.iter().map(|v| v.effect.id()));
+        refs.extend(self.particles.iter().map(|v| v.effect.set.id()));
         Ok(refs)
     }
 }

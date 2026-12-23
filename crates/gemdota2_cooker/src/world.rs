@@ -5,7 +5,7 @@ use super::{
     camps::camp_boxes,
     catalog::brads,
     cc::bake_vcc_lut_counted,
-    fields::{fixed, wide},
+    fields::{Fields, fixed, wide},
     heightfield::cook_heightfield,
     hud::{MapOverview, parse_overview},
     install::compiled,
@@ -15,10 +15,10 @@ use super::{
 };
 use crate::Result;
 use gemdota2_assets::{
-    HeightField, Link, Texture, Tier,
+    HeightField, Link, NamedParticle, ParticleSet, Texture, Tier,
     texture::{Class, Role},
     world::{
-        Emitter, FowBlocker, Grass, LightZone, MapFrame, Point, PointLight, World, WorldLighting,
+        Emitter, FowBlocker, LightZone, MapFrame, Point, PointLight, World, WorldLighting,
         ZoneShade, linear_to_srgb_u8,
     },
 };
@@ -26,7 +26,7 @@ use heatel::{
     Budget,
     kv3::Value as Kv3Value,
     material::{MaterialParameter, Source2Material},
-    world::{EntityKeyTable, EntityLump, GrassFile, WorldDescriptors},
+    world::{EntityKeyTable, EntityLump, WorldDescriptors},
 };
 use heatel_dota::world::{DOTA_ENTITY_KEYS, DotaEnvironment};
 
@@ -35,6 +35,8 @@ const SIM_ORIGIN_SHIFT: i32 = dotaoss_core::rules::MAP_SIZE >> 1;
 
 const DEG_TO_RAD: f64 = 0.017_453_292_519_943_295;
 const DEFAULT_ZONE_PREFIX: &str = "[PR#]default_";
+/// The kind of effect Dota puts on its maps besides the plain one of the engine.
+const MAP_EFFECT_CLASS: &str = "dota_world_particle_system";
 const BLOOM_MATERIAL_PATH: &str = "materials/dev/bloom.vmat";
 const FOW_CLOUDS_PATH: &str = "materials/dev/fow_clouds_01.vtex";
 const DEFAULT_CLOUD_TEXTURE_PATH: &str = "materials/effects/light_clouds_00.vtex";
@@ -122,6 +124,27 @@ fn world_entity_keys() -> EntityKeyTable {
     EntityKeyTable::with_defaults(&names)
 }
 
+/// An effect that always runs at a place of the map.
+fn emitter(
+    path: &str,
+    set: Link<ParticleSet>,
+    origin: [f64; 3],
+    angles: [f64; 3],
+) -> Result<Emitter> {
+    let [pitch, yaw, roll] = angles.map(|angle| brads(angle as f32));
+    let path = compiled(path);
+    Ok(Emitter {
+        effect: NamedParticle { path, set },
+        start_active: true,
+        origin: triple(origin)?,
+        angles: [pitch?, yaw?, roll?],
+        control: None,
+        by_day: true,
+        by_night: true,
+        in_fog: true,
+    })
+}
+
 impl Plan {
     /// Import a map world with its full pre-linearized lighting zones, tonemap exposure,
     /// bloom scale, color-correction 3D LUT, cloud shadows, height fog, deferred point lights,
@@ -155,6 +178,59 @@ impl Plan {
         self.place_with(install, &data, &lumps, extras)
     }
 
+    /// The effects of a map, of which only one that `is_played` on has day, night, fog and a camera high
+    /// above it all.
+    fn emitters(
+        &mut self,
+        data: &WorldDescriptors,
+        lumps: &[EntityLump],
+        is_played: bool,
+    ) -> Result<Vec<Emitter>> {
+        let mut emitters = Vec::new();
+        for entry in &data.particles {
+            let point = |(index, value)| -> Result<_> {
+                let value = triple(value)?;
+                Ok(Point { index, value })
+            };
+            let effect = if is_played {
+                self.distant_particle(&entry.effect, Class::World)?
+            } else {
+                self.particle(&entry.effect, Class::World)?
+            };
+            emitters.push(Emitter {
+                start_active: entry.start_active,
+                control: entry.control_point.map(point).transpose()?,
+                ..emitter(&entry.effect, effect, entry.origin, entry.angles)?
+            });
+        }
+        let entities = lumps.iter().flat_map(|lump| &lump.entities);
+        let of_map = |own: &&Kv3Value| own.text("classname") == Some(MAP_EFFECT_CLASS);
+        for entity in entities.filter(|_| is_played).filter(of_map) {
+            emitters.extend(self.map_effect(entity)?);
+        }
+        Ok(emitters)
+    }
+
+    /// What Dota's own kind of map effect tells: also when, and to whom, it shows.
+    fn map_effect(&mut self, entity: &Kv3Value) -> Result<Option<Emitter>> {
+        let is = |key: &str| {
+            let value = entity.get(key).map(Kv3Value::unflagged);
+            value.is_some_and(|value| value.as_bool() == Some(true) || value.as_str() == Some("1"))
+        };
+        let Some(name) = entity.text("effect_name").filter(|name| !name.is_empty()) else {
+            return Ok(None);
+        };
+        let place = |key| entity_vec3(entity, key).ok_or(crate::Error::Invalid("map effect"));
+        let effect = self.distant_particle(name, Class::World)?;
+        Ok(Some(Emitter {
+            start_active: is("start_active"),
+            by_day: is("showatday"),
+            by_night: is("showatnight"),
+            in_fog: is("show_in_fog"),
+            ..emitter(name, effect, place("origin")?, place("angles")?)?
+        }))
+    }
+
     /// Import the descriptors once. Use the same model/VMAT tasks for terrain,
     /// overlays, props and active model entities as for animated units.
     pub fn place(&mut self, install: &Install, data: &WorldDescriptors) -> Result<World> {
@@ -177,52 +253,14 @@ impl Plan {
         } = extras;
         let mut cooked_chunks = super::chunks::cook_world_chunks(install, self, data, lumps)?;
         cooked_chunks.stats.dropped_unknown_lut_ops = dropped_unknown_lut_ops;
-        let mut grass = Vec::new();
-        for path in data
-            .geometry
-            .nodes
-            .iter()
-            .filter_map(|node| node.grass.as_ref())
-        {
-            let bytes = install.read(path)?;
-            let file = GrassFile::read(&bytes, &mut Budget::new(128 << 20))?;
-            let materials = file
-                .materials
-                .iter()
-                .map(|slot| {
-                    slot.as_ref()
-                        .map(|path| self.material(path, Class::World))
-                        .transpose()
-                })
-                .collect::<Result<_>>()?;
-            grass.push(Grass {
-                tiles: self.map_data(path)?,
-                materials,
-            });
+        for node in &data.geometry.nodes {
+            let Some(path) = &node.grass else { continue };
+            let grass = super::chunks::cook_grass(install, self, path, lumps)?;
+            let count = u32::try_from(grass.len()).unwrap_or(u32::MAX);
+            cooked_chunks.stats.prop_chunks = cooked_chunks.stats.prop_chunks.saturating_add(count);
+            cooked_chunks.chunks.extend(grass);
         }
-        let mut particles = Vec::new();
-        for entry in &data.particles {
-            let [pitch, yaw, roll] = entry.angles;
-            particles.push(Emitter {
-                effect: self.particle(&entry.effect, Class::World)?,
-                start_active: entry.start_active,
-                origin: triple(entry.origin)?,
-                angles: [
-                    brads(pitch as f32)?,
-                    brads(yaw as f32)?,
-                    brads(roll as f32)?,
-                ],
-                control: entry
-                    .control_point
-                    .map(|(index, value)| -> Result<_> {
-                        Ok(Point {
-                            index,
-                            value: triple(value)?,
-                        })
-                    })
-                    .transpose()?,
-            });
-        }
+        let particles = self.emitters(data, lumps, map_frame.is_some())?;
         let (sky, sky_yaw_deg) = self.cook_world_sky(install, data, lumps, env)?;
         let (point_lights, cut_lights) = extract_point_lights(lumps);
         let (fow_blockers, cut_blockers) = extract_fow_blockers(lumps);
@@ -251,7 +289,6 @@ impl Plan {
             prop_groups: cooked_chunks.prop_groups,
             cook_stats: cooked_chunks.stats,
             water_z: cooked_chunks.water_z,
-            grass,
             particles,
             sky,
             sky_yaw_deg,

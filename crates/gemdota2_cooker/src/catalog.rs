@@ -51,6 +51,8 @@ pub struct UnitTemplate {
 pub struct Catalog {
     templates: Vec<UnitTemplate>,
     heroes: BTreeMap<HeroId, usize>,
+    /// The names of units a map stands on itself, and the effects it has about each.
+    pub(super) worn: BTreeSet<(String, String)>,
 }
 
 impl Catalog {

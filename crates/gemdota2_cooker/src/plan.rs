@@ -9,13 +9,18 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use super::{Install, install::compiled, parallel::in_order, textures::texture_with_svg_size};
+use super::{
+    Install,
+    install::compiled,
+    parallel::in_order,
+    textures::{Trim, texture_with_svg_size},
+};
 use crate::{COOK_FINGERPRINT, Error, Result};
 use gemdota2_assets::{
     Appearance, Asset, BootDescriptor, Codec, EncodedStore, Id, Identity, Kind, Link,
     MatchDescriptor, Material, Model, ParticleSet, PartitionLayout, PreparedEntry, SoundBank,
-    SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
-    Tier, World, WorldChunk, Writer,
+    SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
+    WorldChunk, Writer,
     descriptor::logical_link,
     texture::{Class, Role},
 };
@@ -34,15 +39,30 @@ pub struct Plan {
     svg_sizes: BTreeMap<Id, [u32; 2]>,
     /// The skins that models are ever shown in, where it is known. The others bring no materials.
     worn_skins: BTreeMap<Id, BTreeSet<usize>>,
+    /// Of whatever is asked for now.
+    detail: Detail,
 }
 
 struct Job {
     path: String,
     task: Task,
+    detail: Detail,
 }
 
+/// How much of a texture is ever seen. The most that anybody asks for counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Detail {
+    /// Of a model that nothing draws but particles which never fill a screen with it.
+    Distant,
+    #[default]
+    Full,
+}
+
+/// The longest side of a [`Detail::Distant`] texture. Seen from afar, or as a part of a hero, a model of
+/// a particle is some hundred pixels large, on the largest screens too.
+const MAX_DISTANT_SIDE: u32 = 1024;
+
 enum Task {
-    Map(Link<SourceMap>),
     World(Link<World>),
     WorldChunk(Link<WorldChunk>, Box<WorldChunk>),
     Model {
@@ -84,6 +104,7 @@ impl Plan {
             units: Arc::default(),
             svg_sizes: BTreeMap::new(),
             worn_skins: BTreeMap::new(),
+            detail: Detail::Full,
         }
     }
 
@@ -161,9 +182,6 @@ impl Plan {
             Task::WorldChunk(link, Box::new(chunk))
         })
     }
-    pub(super) fn map_data(&mut self, path: &str) -> Result<Link<SourceMap>> {
-        self.exact(path, &[], Task::Map)
-    }
     pub fn panorama_file(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
         self.exact(path, &[], Task::Panorama)
     }
@@ -218,6 +236,27 @@ impl Plan {
     pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
         self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
     }
+    /// Schedule a particle system whose models are never large on a screen: one of a match, which its
+    /// camera sees from afar, or one that a hero wears, whose parts are smaller than the hero.
+    pub(super) fn distant_particle(
+        &mut self,
+        path: &str,
+        class: Class,
+    ) -> Result<Link<ParticleSet>> {
+        let detail = std::mem::replace(&mut self.detail, Detail::Distant);
+        let link = self.particle(path, class);
+        self.detail = detail;
+        link
+    }
+
+    /// Schedule what a particle system draws by itself, a sheet of pictures more often than not.
+    pub(super) fn sprite(&mut self, path: &str, class: Class) -> Result<Link<Texture>> {
+        let detail = std::mem::take(&mut self.detail);
+        let link = self.texture(path, class, Role::Colour);
+        self.detail = detail;
+        link
+    }
+
     pub fn source_snapshot(&mut self, path: &str) -> Result<Link<SourceSnapshot>> {
         self.schedule(path, &[], Task::Snapshot)
     }
@@ -283,13 +322,14 @@ impl Plan {
             Job {
                 path: normalized,
                 task,
+                detail: self.detail,
             },
         );
         Ok(key)
     }
 
     /// Whoever asks first for an asset decides how it is imported, but the source of a model is kept
-    /// if anybody needs it.
+    /// if anybody needs it, and as much detail as anybody does.
     fn enqueue(&mut self, id: Id, job: Job) {
         let keeps = matches!(
             job.task,
@@ -298,7 +338,9 @@ impl Plan {
                 ..
             }
         );
+        let detail = job.detail;
         let known = self.pending.entry(id).or_insert(job);
+        known.detail = known.detail.max(detail);
         if keeps && let Task::Model { keep_source, .. } = &mut known.task {
             *keep_source = true;
         }
@@ -375,10 +417,13 @@ impl Plan {
         if self.pending.len() >= 1 << 18 {
             return Err(Error::Limit("cook queue"));
         }
-        self.pending.entry(key.id()).or_insert_with(|| Job {
+        let detail = self.detail;
+        let known = self.pending.entry(key.id()).or_insert_with(|| Job {
             path,
             task: task(key),
+            detail,
         });
+        known.detail = known.detail.max(detail);
         Ok(key)
     }
 
@@ -547,6 +592,7 @@ impl Plan {
                 .map(|skins| (id, skins.clone()))
                 .into_iter()
                 .collect(),
+            detail: job.detail,
             ..Self::new(self.tier, self.skip)
         };
         let mut made = Prepare {
@@ -603,6 +649,7 @@ impl Plan {
                 tier: self.tier,
                 refs: Vec::new(),
             };
+            self.detail = job.detail;
             let result = self
                 .import(install, &job, &mut target)
                 .map(|()| target.refs);
@@ -627,12 +674,6 @@ impl Plan {
 
     fn import(&mut self, install: &Install, job: &Job, writer: &mut impl Sink) -> Result<()> {
         match job.task {
-            Task::Map(key) => writer.insert(
-                key,
-                &SourceMap {
-                    bytes: install.read(&job.path)?.into(),
-                },
-            ),
             Task::World(key) => writer.insert(key, &self.place_world(install, &job.path)?),
             Task::WorldChunk(key, ref chunk) => writer.insert(key, chunk.as_ref()),
             Task::Tree(key, class) => writer.insert(
@@ -702,9 +743,13 @@ impl Plan {
             Task::Texture(key, class, role) => {
                 let source = install.read(&job.path)?;
                 let svg_size = self.svg_sizes.get(&key.id()).copied();
+                let trim = Trim {
+                    levels: self.skip,
+                    longest: (job.detail == Detail::Distant).then_some(MAX_DISTANT_SIDE),
+                };
                 writer.insert(
                     key,
-                    &texture_with_svg_size(&source, self.tier, class, role, self.skip, svg_size)?,
+                    &texture_with_svg_size(&source, self.tier, class, role, trim, svg_size)?,
                 )
             }
             Task::TextureBytes(key, ref texture) => writer.insert(key, texture.as_ref()),
@@ -792,4 +837,38 @@ fn canonical_archive_label(raw: &str) -> String {
         return comps.last().copied().unwrap_or_default().to_owned();
     }
     normalized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks for a model.
+    type Ask = fn(&mut Plan) -> Result<Link<Model>>;
+
+    /// How detailed the texture both models have is when they are asked for in this order.
+    fn detail(asks: &[Ask]) -> Detail {
+        let mut plan = Plan::new(Tier::Bc, 0);
+        for ask in asks {
+            ask(&mut plan).unwrap();
+        }
+        let (_, job) = plan.pop_stratum().unwrap().pop().unwrap();
+        plan.detail = job.detail;
+        let texture = plan.texture("a.vtex", Class::Hero, Role::Colour).unwrap();
+        plan.pending[&texture.id()].detail
+    }
+
+    #[test]
+    fn a_texture_has_less_detail_only_if_nothing_but_distant_effects_draw_its_model() {
+        let of_particle = |plan: &mut Plan| {
+            plan.detail = Detail::Distant;
+            let link = plan.static_model("a.vmdl", Class::Hero);
+            plan.detail = Detail::Full;
+            link
+        };
+        let of_unit = |plan: &mut Plan| plan.model("a.vmdl", Class::Hero);
+        assert_eq!(detail(&[of_particle]), Detail::Distant);
+        assert_eq!(detail(&[of_particle, of_unit]), Detail::Full);
+        assert_eq!(detail(&[of_unit, of_particle]), Detail::Full);
+    }
 }

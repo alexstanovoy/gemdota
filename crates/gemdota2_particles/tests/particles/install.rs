@@ -730,6 +730,55 @@ fn a_thrown_weapon_shrinks_away_where_it_lands() {
     assert_eq!(weapons(800_000), 0);
 }
 
+/// Every system that something in a match starts, by the table the cooker binds them with.
+fn bound_effects() -> BTreeSet<&'static str> {
+    let table = include_str!("../../../gemdota2_cooker/data/effects_7029.tsv");
+    let rows = table.lines().filter(|line| !line.starts_with('#'));
+    rows.filter_map(|row| row.split('\t').nth(3)).collect()
+}
+
+/// A system keeps a place for as many particles as it can ever have, by what it does. If that were
+/// too few it would leave some out that it declares.
+#[test]
+fn no_system_has_more_particles_than_it_has_room_for() {
+    fn crowded(system: &gemdota2_particles::SystemInstance, found: &mut BTreeSet<Arc<str>>) {
+        let own = system.definition();
+        if own.room < own.max_particles && system.counts().dropped > 0 {
+            found.insert(Arc::clone(&own.path));
+        }
+        for child in system.children() {
+            crowded(child, found);
+        }
+    }
+    let effects = bound_effects();
+    assert!(effects.len() > 1500, "{}", effects.len());
+    let (mut declared, mut kept) = (0, 0);
+    let mut found = BTreeSet::new();
+    for path in effects {
+        let effect = bridge::compile(path, install()).unwrap();
+        declared += effect.coverage.capacity;
+        kept += effect.coverage.room;
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(5).unwrap(),
+            variation: 7,
+            held: true,
+        };
+        let mut sim = CpuParticleSim::new(effect.definition, start, &attack_points(0));
+        for micros in (1..=360).map(|frame| frame * 33_333) {
+            let points = attack_points(micros);
+            sim.advance(GameTime::from_micros(micros), &points).unwrap();
+            if micros == 300 * 33_333 {
+                sim.apply(Action::EndCap);
+                sim.apply(Action::Release);
+            }
+        }
+        crowded(sim.root(), &mut found);
+    }
+    assert_eq!(found, BTreeSet::new());
+    assert!(kept * 3 < declared * 2, "{kept} of {declared}");
+}
+
 /// The missiles of every attack the unit scripts give one, hero or not.
 fn attack_missiles() -> BTreeSet<String> {
     let archive = install();
