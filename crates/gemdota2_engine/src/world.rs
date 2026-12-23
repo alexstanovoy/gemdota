@@ -516,7 +516,8 @@ impl World {
         let jumps = skipped
             .chain(events)
             .filter_map(|event| match event {
-                EventKind::PositionDiscontinuity { entity, .. } => Some(*entity),
+                EventKind::PositionDiscontinuity { entity: put, .. }
+                | EventKind::UnitRespawned { unit: put, .. } => Some(*put),
                 _ => None,
             })
             .collect();
@@ -1410,6 +1411,25 @@ mod tests {
             later.skipped_ticks.push(SkippedTick {
                 tick: Tick::new(12),
                 events: vec![put],
+            });
+        });
+        assert_eq!(after_each_tick(&world).map(|(x, _)| x), [0; 4]);
+    }
+
+    #[test]
+    fn a_unit_that_died_and_stood_up_elsewhere_between_two_snapshots_does_not_slide_there() {
+        let far = Vec2::from_ints(12_000, 0);
+        let world = four_ticks_apart(|_, later| {
+            later.units[0].pos = far;
+            let stood_up = EventKind::UnitRespawned {
+                unit: later.units[0].id,
+                at: far,
+                facing: dotaoss_proto::Angle::default(),
+                audience: None,
+            };
+            later.skipped_ticks.push(SkippedTick {
+                tick: Tick::new(13),
+                events: vec![stood_up],
             });
         });
         assert_eq!(after_each_tick(&world).map(|(x, _)| x), [0; 4]);
