@@ -401,6 +401,52 @@ fn the_seeds_of_a_sunflower_turn_and_spread_with_their_number() {
     }
 }
 
+/// How the game lays particles down a sphere: each a golden angle on and a step lower, from the top
+/// to the bottom and then from the top again.
+#[test]
+fn a_spiral_down_a_sphere_goes_on_with_every_particle_born() {
+    let spiral = |keys: Keys<'_>, emitted: Authored| {
+        emitted.with("m_Initializers", "C_INIT_CreateSpiralSphere", keys)
+    };
+    let check = |system: Authored, given: Vec3, steps: usize, born: usize| {
+        let at = Vec3::new(10., 20., 30.);
+        let sim = system.run(&points(&[(0, at), (1, given)]));
+        let found = sim.root().particles().pos();
+        assert_eq!(found.len(), born);
+        for (number, found) in found.iter().enumerate() {
+            let step = (number % (steps + 1)) as f32;
+            let height = 1. - (2. * step + 1.) / steps as f32;
+            let across = (1. - height * height).max(0.).sqrt();
+            let turned = Quat::from_rotation_z(step * 2.399_963_1) * Vec3::X * across;
+            let place = at + (turned + Vec3::Z * height) * 200.;
+            assert!(
+                found.abs_diff_eq(place, 0.05),
+                "{number}: {found}, not {place}"
+            );
+        }
+    };
+    // One after another, by a density and a radius that a point scales.
+    let one_by_one = Authored::new(0).with(
+        "m_Emitters",
+        "C_OP_ContinuousEmitter",
+        &[("m_flEmitRate", Value::Float(20.))],
+    );
+    let scaled: Keys<'_> = &[
+        ("m_nOverrideCP", Value::Int(1)),
+        ("m_nDensity", Value::Int(3)),
+        ("m_flInitialRadius", Value::Float(2.)),
+    ];
+    let given = Vec3::new(100., 2., 0.);
+    check(spiral(scaled, one_by_one), given, 6, 10);
+    // At once, by as many as there are.
+    let counted: Keys<'_> = &[
+        ("m_bUseParticleCount", Value::Bool(true)),
+        ("m_nDensity", Value::Int(1)),
+        ("m_flInitialRadius", Value::Float(200.)),
+    ];
+    check(spiral(counted, Authored::new(16)), given, 16, 16);
+}
+
 #[test]
 fn a_particle_picks_a_mesh_group_by_the_number_in_its_name() {
     let names = ["default_@3", "default_@7"].map(Value::from);

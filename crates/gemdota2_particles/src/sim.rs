@@ -763,6 +763,7 @@ impl SystemInstance {
                     Birth {
                         creation_time: clock as f32,
                         batch_index: offset as usize,
+                        births,
                         seed: self.seed,
                         subframe,
                     },

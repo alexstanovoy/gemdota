@@ -1056,13 +1056,7 @@ pub enum Initializer {
         path: crate::geometry::Path,
         spread: f32,
     },
-    SpiralSphere {
-        origin: CpIndex,
-        radius_cp: Option<CpIndex>,
-        radius: f32,
-        density: u32,
-        speed: [f32; 2],
-    },
+    SpiralSphere(Box<SpiralSphere>),
     /// The seeds of a sunflower on the ground plane about a control point
     /// (`C_INIT_CreatePhyllotaxis`): each particle stands `turn` radians on from the last and
     /// further out, the last ones `core + size` away, and its radius grows by its number.
@@ -1080,9 +1074,46 @@ pub enum Initializer {
 /// so there such a velocity depends on the screen.
 pub(crate) const DRAWN_FRAMES: f32 = 60.0;
 
+/// Particles laid down a sphere from its top to its bottom (`C_INIT_CreateSpiralSphere`).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct SpiralSphere {
+    pub origin: CpIndex,
+    /// The point whose X, Y and Z scale the radius, the density and the speed.
+    pub scales: Option<CpIndex>,
+    pub radius: ScalarInput,
+    /// How many there are from the top to the bottom.
+    pub density: ScalarInput,
+    /// The density is for each of the particles born together.
+    pub by_count: bool,
+    pub speed: [ScalarInput; 2],
+}
+
+impl SpiralSphere {
+    fn reads(&self) -> CpMask {
+        let own = CpMask::of(self.origin)
+            .union(self.radius.reads())
+            .union(self.density.reads())
+            .union(reads_of(&self.speed));
+        self.scales.map_or(own, |cp| own.with(cp))
+    }
+}
+
+/// The way from the middle to a particle by its number: each stands a golden angle on from the last
+/// and a step lower. After the last step, which is below the bottom, the next is at the top again.
+fn spiral_down(number: u64, density: f32) -> Vec3 {
+    const GOLDEN_ANGLE: f32 = 2.399_963_1;
+    let number = (number % (density.max(0.) as u64 + 1)) as f32;
+    let height = 1. - (2. * number + 1.) / density.max(1.);
+    let across = (1. - height * height).max(0.).sqrt();
+    let (sin, cos) = libm::sincosf(number * GOLDEN_ANGLE);
+    Vec3::new(across * cos, across * sin, height)
+}
+
 pub(crate) struct Birth {
     pub creation_time: f32,
     pub batch_index: usize,
+    /// How many are born with it.
+    pub births: u64,
     pub seed: u64,
     pub subframe: f32,
 }
@@ -1129,9 +1160,7 @@ impl Initializer {
     pub(crate) fn reads(&self) -> CpMask {
         match self {
             Self::AlongPath { path, .. } => path.reads(),
-            Self::SpiralSphere {
-                origin, radius_cp, ..
-            } => radius_cp.map_or(CpMask::of(*origin), |cp| CpMask::of(*origin).with(cp)),
+            Self::SpiralSphere(spiral) => spiral.reads(),
             Self::Relation(relation) => relation.reads(),
             Self::CreateInEpitrochoid {
                 cp,
@@ -1254,6 +1283,7 @@ impl Initializer {
         let Birth {
             creation_time,
             batch_index,
+            births,
             seed,
             subframe,
         } = birth;
@@ -1263,24 +1293,19 @@ impl Initializer {
                 particle.pos =
                     path.evaluate(points, rng.unit(), seed) + sample_box(rng, -extent, extent);
             }
-            Self::SpiralSphere {
-                origin,
-                radius_cp,
-                radius,
-                density,
-                speed,
-            } => {
-                // Equal-area latitude bands, advancing one golden angle per sample.
-                let count = particle.birth_place.count.max(1) as f32;
-                let i = particle.birth_place.slot as f32;
-                let z = 1. - 2. * ((i + 0.5) / count);
-                let planar = (1. - z * z).max(0.).sqrt();
-                let angle = std::f32::consts::PI * (3. - 5_f32.sqrt()) * i * density as f32;
-                let (sin, cos) = libm::sincosf(angle);
-                let direction = Vec3::new(planar * cos, planar * sin, z);
-                let scale = radius_cp.map_or(1., |cp| points[cp].pos.x);
-                particle.pos = points[origin].pos + direction * (scale * radius);
-                particle.vel += direction * rng.range(speed);
+            Self::SpiralSphere(ref spiral) => {
+                let mut value = |input| birth_value(input, points, particle, rng, creation_time);
+                let (radius, density) = (value(&spiral.radius), value(&spiral.density));
+                let speed = spiral.speed.each_ref().map(value);
+                let [wide, dense, fast] = spiral
+                    .scales
+                    .map_or([1.; 3], |cp| points[cp].pos.to_array());
+                let together = if spiral.by_count { births as f32 } else { 1. };
+                let way = spiral_down(particle.id, density * dense * together);
+                let place = points[spiral.origin].transform_point(way * radius * wide);
+                let away = (place - points[spiral.origin].pos).normalize_or_zero();
+                particle.pos = place;
+                particle.vel += away * rng.range(speed) * fast;
             }
             Self::Phyllotaxis {
                 cp,

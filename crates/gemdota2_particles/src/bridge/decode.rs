@@ -1121,25 +1121,6 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
                 write_previous: false,
             }
         }
-        "C_INIT_CreateSpiralSphere" => {
-            let control = item.get("m_nOverrideCP").map_or(Some(-1), Value::as_i64)?;
-            let radius_cp = if control == -1 {
-                None
-            } else {
-                Some(CpIndex::new(usize::try_from(control).ok()?)?)
-            };
-            let density = item.get("m_nDensity").map_or(Some(1), Value::as_usize)?;
-            Initializer::SpiralSphere {
-                origin: point(item, "m_nControlPointNumber", 0)?,
-                radius_cp,
-                radius: literal(item, "m_flInitialRadius", 1.)?,
-                density: u32::try_from(density).ok()?.max(1),
-                speed: [
-                    literal(item, "m_flInitialSpeedMin", 0.)?,
-                    literal(item, "m_flInitialSpeedMax", 0.)?,
-                ],
-            }
-        }
         _ => return None,
     })
 }

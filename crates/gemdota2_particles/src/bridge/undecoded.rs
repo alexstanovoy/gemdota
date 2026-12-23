@@ -4,8 +4,9 @@
 use super::{Operator, PreEmission, attributes, decode, source, stages};
 use crate::{
     BirthRelation, CpIndex, Curve, Flock, Force, Initializer, Lineage, ModelPlacement,
-    ModelSurface, PointVector, Relation, ScalarInput, ScalarMapping, ScalarSource, SetMethod, Vec3,
-    VectorCombination, VectorExpression, VectorField, VectorInput, VectorMeasure,
+    ModelSurface, PointVector, Relation, ScalarInput, ScalarMapping, ScalarSource, SetMethod,
+    SpiralSphere, Vec3, VectorCombination, VectorExpression, VectorField, VectorInput,
+    VectorMeasure,
 };
 use decode::{ends, field, literal, literal_input, method, point, vector};
 use heatel::kv3::{Document, Object, Value};
@@ -422,6 +423,30 @@ pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Init
                 },
                 write_previous: false,
             }
+        }
+        "C_INIT_CreateSpiralSphere" => {
+            let density = if item.get("m_nDensity").is_some() {
+                "m_nDensity"
+            } else {
+                "m_flDensity"
+            };
+            Initializer::SpiralSphere(Box::new(SpiralSphere {
+                origin: match item.get("m_nControlPointNumber") {
+                    Some(_) => point(item, "m_nControlPointNumber", 0)?,
+                    None => frame(item, "m_TransformInput")?,
+                },
+                scales: match item.get("m_nOverrideCP").map_or(Some(-1), Value::as_i64)? {
+                    -1 => None,
+                    index => Some(CpIndex::new(usize::try_from(index).ok()?)?),
+                },
+                radius: scalar_input(item, "m_flInitialRadius", 1.0)?,
+                density: scalar_input(item, density, 1.0)?,
+                by_count: flag(item, "m_bUseParticleCount", false),
+                speed: [
+                    scalar_input(item, "m_flInitialSpeedMin", 0.0)?,
+                    scalar_input(item, "m_flInitialSpeedMax", 0.0)?,
+                ],
+            }))
         }
         "C_INIT_RemapInitialCPDirectionToRotation" => {
             Initializer::Relation(facing(item, point(item, "m_nCP", 0)?, version)?)
