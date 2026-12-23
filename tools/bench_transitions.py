@@ -26,8 +26,6 @@ Usage:
 """
 
 import argparse
-import contextlib
-import fcntl
 import http.server
 import json
 import math
@@ -43,6 +41,7 @@ import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser
+from pack_cache import in_use
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "crates" / "gemdota2_web"
@@ -95,7 +94,7 @@ BUDGETS = {
 def target_dir() -> Path:
     env_dir = os.environ.get("CARGO_TARGET_DIR")
     if env_dir:
-        return Path(env_dir)
+        return ROOT / env_dir
     if Path("/build/target").is_dir():
         return Path("/build/target")
     return ROOT / "target"
@@ -181,6 +180,21 @@ def expected_schema_shape() -> str:
     return out
 
 
+def whole_pack(pack: Path, want_shape: str) -> tuple[float, int] | None:
+    """When a pack of the cache was made, and its size. None if it has another shape, or if it is only being made or removed:
+    such ones have hidden names, and others may remove any pack while it is looked at."""
+    if pack.name.startswith(".") or not (pack / ".ready").is_file():
+        return None
+    current = pack / "current.json"
+    try:
+        meta = json.loads(current.read_text())
+        if not isinstance(meta.get("format"), int) or not isinstance(meta.get("schema"), int) or meta.get("shape") != want_shape:
+            return None
+        return current.stat().st_mtime, sum(blob.stat().st_size for blob in (pack / "blobs").iterdir() if blob.is_file())
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def discover_pack_dir(explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit)
@@ -199,22 +213,10 @@ def discover_pack_dir(explicit: str | None) -> Path:
         if not parent.is_dir():
             continue
         for child in parent.iterdir():
-            cur = child / "current.json"
-            if not cur.is_file():
+            found = whole_pack(child, want_shape)
+            if found is None:
                 continue
-            try:
-                meta = json.loads(cur.read_text())
-            except Exception:
-                continue
-            if not isinstance(meta.get("format"), int) or not isinstance(meta.get("schema"), int):
-                continue
-            if meta.get("shape") != want_shape:
-                continue
-            blobs = child / "blobs"
-            if not blobs.is_dir():
-                continue
-            total = sum(f.stat().st_size for f in blobs.iterdir() if f.is_file())
-            mtime = cur.stat().st_mtime
+            mtime, total = found
             # Prefer full 128-hero G45 stores (`v14-g45` / >= 900 MB) over smaller scoped E2E packs.
             key = (parent.name == "v14-g45", total >= 900_000_000, mtime, total)
             if best is None or key > best[0]:
@@ -224,19 +226,6 @@ def discover_pack_dir(explicit: str | None) -> Path:
             f"no ABI-compatible Pack store found under {cache} (expected shape={want_shape})"
         )
     return best[1]
-
-
-@contextlib.contextmanager
-def in_use(pack_dir: Path):
-    """Keeps a pack of the cache where it is: others remove those that nobody has used for longest, but no locked one."""
-    ready = pack_dir / ".ready"
-    if not ready.is_file():
-        yield
-        return
-    with open(pack_dir.with_name(pack_dir.name + ".lock"), "a") as lease:
-        fcntl.flock(lease, fcntl.LOCK_SH)
-        ready.touch()
-        yield
 
 
 def discover_web_pkg(explicit: str | None) -> Path:

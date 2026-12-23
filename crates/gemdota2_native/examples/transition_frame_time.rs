@@ -365,6 +365,12 @@ fn discover_pack_dir() -> PathBuf {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
+                // The cache keeps packs that are being made or removed under hidden names, and
+                // marks whole ones.
+                let is_hidden = entry.file_name().as_encoded_bytes().starts_with(b".");
+                if is_hidden || !p.join(".ready").is_file() {
+                    continue;
+                }
                 let current_path = p.join("current.json");
                 let Ok(text) = std::fs::read_to_string(&current_path) else {
                     continue;

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Minimal localhost HTTP/1.1 static server for gemdota2_web and unified Pack v13 CAS stores."""
 import argparse
+import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import mimetypes
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+
+from pack_cache import in_use
 
 MIME_MAP = {
     ".html": "text/html; charset=utf-8",
@@ -116,9 +119,10 @@ def main() -> None:
         query.append("pack=/store")
     if query:
         url += "?" + "&".join(query)
-    print(f"Serving gemdota2_web at {url}", flush=True)
     try:
-        server.serve_forever()
+        with in_use(server.store_dir) if server.store_dir else contextlib.nullcontext():
+            print(f"Serving gemdota2_web at {url}", flush=True)
+            server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:

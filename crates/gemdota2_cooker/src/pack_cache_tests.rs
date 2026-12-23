@@ -1,6 +1,12 @@
 use super::*;
 use gemdota2_scratch::Scratch;
-use std::{cell::Cell, time::UNIX_EPOCH};
+use std::{
+    cell::Cell,
+    io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
+    process::{Command, Stdio},
+    time::UNIX_EPOCH,
+};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const ANY: Limits = Limits {
@@ -79,6 +85,73 @@ fn a_rehearsal_names_the_same_packs_and_removes_none() {
     assert_eq!(cache.evict().expect("evict"), named);
 }
 
+/// Everything that lies directly in the cache, with its date.
+fn listing(root: &Scratch) -> Vec<(PathBuf, SystemTime)> {
+    let entries = fs::read_dir(root.path()).expect("read the cache");
+    let entries = entries.map(|entry| entry.expect("an entry"));
+    let mut listed: Vec<_> = entries
+        .map(|entry| {
+            let modified = entry.metadata().and_then(|found| found.modified());
+            (entry.path(), modified.expect("a date"))
+        })
+        .collect();
+    listed.sort();
+    listed
+}
+
+#[test]
+fn a_rehearsal_writes_nothing_and_needs_no_right_to() {
+    let limits = Limits { packs: 1, ..ANY };
+    let (root, cache) = cache_of("evict_read_only", "abcd", limits);
+    let user = PackCache::new(root.path(), ANY);
+    let lease = user.lock_within("b", LockMode::Shared, Duration::ZERO);
+    let lease = lease.expect("use one, which makes the only lock");
+    let before = listing(&root);
+    let allow = |mode| fs::set_permissions(root.path(), fs::Permissions::from_mode(mode));
+    allow(0o555).expect("make it read-only");
+    let named = cache.rehearse();
+    allow(0o755).expect("make it writable again");
+    let named: Vec<_> = named
+        .expect("rehearse")
+        .into_iter()
+        .map(|e| e.key)
+        .collect();
+    assert_eq!(named, ["a", "c", "d"]);
+    assert_eq!(listing(&root), before);
+    drop(lease);
+}
+
+#[test]
+fn a_pack_that_a_page_is_served_from_stays_until_its_server_ends() {
+    let limits = Limits { packs: 0, ..ANY };
+    let (root, cache) = cache_of("evict_served", "ab", limits);
+    let page = Scratch::new("evict_served_page");
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let mut server = Command::new("python3")
+        .arg("-B")
+        .arg(tools.join("serve_web.py"))
+        .args(["--port", "0", "--pkg"])
+        .arg(page.path())
+        .arg("--store")
+        .arg(root.join("a"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the server");
+    let mut said = String::new();
+    let output = server.stdout.take().expect("its output");
+    let read = BufReader::new(output).read_line(&mut said);
+    let while_served = cache.evict();
+    let left = packs_in(&root);
+    server.kill().expect("end the server");
+    server.wait().expect("it ends");
+    read.expect("it says when it is ready");
+    assert!(said.starts_with("Serving "), "{said:?}");
+    while_served.expect("evict");
+    assert_eq!(left, "a");
+    cache.evict().expect("evict");
+    assert_eq!(packs_in(&root), "");
+}
+
 #[test]
 fn a_pack_that_somebody_uses_stays_and_the_next_one_goes() {
     let limits = Limits { packs: 2, ..ANY };
@@ -101,7 +174,8 @@ fn a_pack_used_within_the_last_hour_stays_whatever_the_limits() {
     let (root, cache) = cache_of("evict_young", "ab", limits);
     let ready = File::create(root.join("b").join(READY)).expect("use one now");
     drop(ready);
-    cache.evict().expect("evict");
+    let named = cache.rehearse().expect("rehearse");
+    assert_eq!(cache.evict().expect("evict"), named);
     assert_eq!(packs_in(&root), "b");
 }
 
@@ -156,6 +230,65 @@ fn leftovers_of_dead_processes_go_and_what_is_being_made_stays() {
     cache.sweep(None).expect("sweep");
     assert_eq!(packs_in(&root), active);
     drop(maker);
+}
+
+#[test]
+fn a_pack_whose_key_has_hyphens_is_made_while_another_process_sweeps() {
+    let root = Scratch::new("cache_hyphens");
+    let cache = PackCache::new(root.path(), ANY);
+    let key = "f14-s14-abcd";
+    for name in [".tmp-f14-s14-dead-99999-1", ".evict-f14-99999-2"] {
+        fs::create_dir_all(root.join(name)).expect("make it");
+    }
+    let made = cache.entry(key, is_filled, |stage| {
+        // A lock of another descriptor counts as another's, in the same process too.
+        PackCache::new(root.path(), ANY).sweep(None)?;
+        assert_eq!(stage.parent(), Some(root.path()));
+        assert_eq!(
+            packs_in(&root),
+            stage.file_name().expect("a name").to_string_lossy()
+        );
+        fill(stage)
+    });
+    assert_eq!(made.expect("make it"), root.join(key));
+    cache.release(key);
+}
+
+#[test]
+fn a_directory_that_the_cache_did_not_name_is_no_leftover() {
+    assert_eq!(key_aside(".tmp-f14-s14-abcd-12-3"), Some("f14-s14-abcd"));
+    assert_eq!(key_aside(".corrupt-key-12-3"), Some("key"));
+    for name in [
+        ".tmp-key",
+        ".tmp-key-12",
+        ".tmp-key-of-3",
+        ".audit",
+        "key-12-3",
+    ] {
+        assert_eq!(key_aside(name), None, "{name}");
+    }
+}
+
+#[test]
+fn a_key_that_leads_out_of_the_cache_or_hides_in_it_is_refused() {
+    let root = Scratch::new("cache_keys");
+    let cache = PackCache::new(root.join("cache"), ANY);
+    for key in [
+        "",
+        "../key",
+        "a/b",
+        "/key",
+        ".",
+        "..",
+        ".tmp-key-1-1",
+        "a\0b",
+        "a.lock",
+    ] {
+        let refused = cache.entry(key, is_filled, fill).expect_err(key);
+        let named = format!("pack cache: {key:?} cannot name a pack");
+        assert_eq!(refused.to_string(), named);
+    }
+    assert_eq!(packs_in(&root), "", "not even the cache is made for it");
 }
 
 #[test]

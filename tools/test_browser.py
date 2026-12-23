@@ -13,7 +13,6 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import bench_transitions
 import browser
 
 NOBODY = 2**32 - 1  # Linux gives out no number above 2^22
@@ -154,24 +153,6 @@ class Profiles(unittest.TestCase):
                 self.assertIn("--disable-gpu-compositing", running.readline())
             with running:
                 self.assertEqual(running.read(), "")
-
-
-class Packs(unittest.TestCase):
-    def test_a_pack_in_use_is_locked_and_counts_as_used(self):
-        with tempfile.TemporaryDirectory() as cache:
-            pack = Path(cache) / "key"
-            pack.mkdir()
-            with bench_transitions.in_use(pack):
-                self.assertFalse((Path(cache) / "key.lock").exists(), "it is of no cache")
-            ready = pack / ".ready"
-            ready.touch()
-            os.utime(ready, (0, 0))
-            with open(Path(cache) / "key.lock", "a") as evictor:
-                with bench_transitions.in_use(pack):
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(evictor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(evictor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertGreater(ready.stat().st_mtime, 0)
 
 
 if __name__ == "__main__":

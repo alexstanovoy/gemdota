@@ -11,7 +11,8 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File, TryLockError},
-    io::ErrorKind,
+    io::{self, ErrorKind},
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     process,
     sync::{
@@ -78,10 +79,10 @@ pub fn default_root() -> PathBuf {
     if let Some(root) = set("GEMDOTA_PACK_CACHE") {
         return PathBuf::from(root);
     }
-    let target = set("CARGO_TARGET_DIR").map(PathBuf::from);
-    let target =
-        target.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-    target.join("gemdota2-pack-cache")
+    let target = set("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
+    // A test runs in the directory of its crate, and a relative path is one of the checkout.
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    checkout.join(target).join("gemdota2-pack-cache")
 }
 
 /// A pack that has gone or, in a rehearsal, would go.
@@ -122,6 +123,9 @@ impl PackCache {
         is_valid: impl Fn(&Path) -> bool,
         populate: impl Fn(&Path) -> Result<()>,
     ) -> Result<PathBuf> {
+        if !names_a_pack(key) {
+            return Err(Error::PackCache(format!("{key:?} cannot name a pack")));
+        }
         let directory = self.root.join(key);
         fs::create_dir_all(&self.root)?;
         let turn = self.turn(key);
@@ -207,12 +211,7 @@ impl PackCache {
     fn sweep(&self, held: Option<&str>) -> Result<()> {
         for path in self.children()? {
             let name = path.file_name().and_then(|name| name.to_str());
-            let key = name.and_then(|name| {
-                let prefixes = [".tmp-", ".corrupt-", ".evict-"];
-                let rest = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
-                rest.split('-').next()
-            });
-            let Some(key) = key else {
+            let Some(key) = name.and_then(key_aside) else {
                 continue;
             };
             if held == Some(key) {
@@ -226,15 +225,6 @@ impl PackCache {
 
     /// Remove the packs beyond the limits that nobody uses.
     pub fn evict(&self) -> Result<Vec<Evicted>> {
-        self.evict_or_rehearse(false)
-    }
-
-    /// The packs that [`Self::evict`] would remove now.
-    pub fn rehearse(&self) -> Result<Vec<Evicted>> {
-        self.evict_or_rehearse(true)
-    }
-
-    fn evict_or_rehearse(&self, rehearsal: bool) -> Result<Vec<Evicted>> {
         if !self.root.is_dir() {
             return Ok(Vec::new());
         }
@@ -243,7 +233,33 @@ impl PackCache {
         let clock = File::create(self.root.join(".evicting"))?;
         clock.lock()?;
         let now = clock.metadata()?.modified()?;
+        self.beyond_limits(now, |key| {
+            let Some(_lock) = self.try_lock(key) else {
+                return Ok(false);
+            };
+            self.discard(key, "evict")?;
+            Ok(true)
+        })
+    }
 
+    /// The packs that [`Self::evict`] would remove now. It writes nothing, so the cache may be
+    /// somebody else's.
+    pub fn rehearse(&self) -> Result<Vec<Evicted>> {
+        if !self.root.is_dir() {
+            return Ok(Vec::new());
+        }
+        // A new pipe has the date that a new file would have, and is in no directory.
+        let (pipe, _) = io::pipe()?;
+        let now = File::from(OwnedFd::from(pipe)).metadata()?.modified()?;
+        self.beyond_limits(now, |key| Ok(self.is_unused(key)))
+    }
+
+    /// The least recently used packs beyond the limits that `goes` says yes to.
+    fn beyond_limits(
+        &self,
+        now: SystemTime,
+        goes: impl Fn(&str) -> Result<bool>,
+    ) -> Result<Vec<Evicted>> {
         let mut packs = Vec::new();
         for path in self.children()? {
             let key = path.file_name().and_then(|name| name.to_str());
@@ -262,14 +278,8 @@ impl PackCache {
             if left <= self.limits.packs && bytes <= self.limits.bytes {
                 break;
             }
-            if is_spared(used, now, self.limits.spared) {
+            if is_spared(used, now, self.limits.spared) || !goes(&key)? {
                 continue;
-            }
-            let Some(_lock) = self.try_lock(&key) else {
-                continue;
-            };
-            if !rehearsal {
-                self.discard(&key, "evict")?;
             }
             left -= 1;
             bytes -= size;
@@ -324,7 +334,15 @@ impl PackCache {
         Some(file)
     }
 
-    fn open_lock(&self, key: &str) -> std::io::Result<File> {
+    /// Whether nobody has any lock of this key. Only those who use or make a pack make its lock.
+    fn is_unused(&self, key: &str) -> bool {
+        match File::open(self.lock_path(key)) {
+            Ok(file) => file.try_lock().is_ok(),
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        }
+    }
+
+    fn open_lock(&self, key: &str) -> io::Result<File> {
         let mut options = File::options();
         options.create(true).truncate(false).read(true).write(true);
         options.open(self.lock_path(key))
@@ -363,6 +381,24 @@ impl PackCache {
 enum LockMode {
     Shared,
     Exclusive,
+}
+
+/// Whether an entry of this key would lie in the cache itself, and look like nothing else there.
+fn names_a_pack(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with('.')
+        && !key.ends_with(".lock")
+        && !key.contains(['/', '\0'])
+}
+
+/// The key in a name that [`PackCache::aside`] gave. It may have hyphens itself.
+fn key_aside(name: &str) -> Option<&str> {
+    let prefixes = [".tmp-", ".corrupt-", ".evict-"];
+    let rest = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
+    let (rest, number) = rest.rsplit_once('-')?;
+    let (key, process) = rest.rsplit_once('-')?;
+    let is_number = |part: &str| part.parse::<u64>().is_ok();
+    (is_number(number) && is_number(process)).then_some(key)
 }
 
 /// The shared locks that this process holds until it ends.

@@ -40,11 +40,11 @@ from bench_transitions import (
     ReusableTCPServer,
     discover_pack_dir,
     discover_web_pkg,
-    in_use,
     make_handler,
     run_chromium_scenario,
     target_dir,
 )
+from pack_cache import in_use
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
