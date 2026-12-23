@@ -158,8 +158,8 @@ fn replay_pause_rate_seek_and_extra_samples_preserve_exact_phase() {
             .record(at(14 * NS), Control::Seek(tick(7)))
             .unwrap();
         expect(
-            playback.sample(at(14 * NS)).unwrap().fraction(),
-            Expected::contract("seek to exact edge", 0),
+            playback.sample(at(14 * NS)).unwrap().nanos_since_start(),
+            Expected::contract("seek to exact edge", 7 * NS / u64::from(hz)),
         );
     }
 }

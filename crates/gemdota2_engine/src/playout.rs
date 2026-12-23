@@ -59,9 +59,6 @@ impl StreamTime {
     pub(crate) fn since(self, tick: Tick) -> TickSpan {
         TickSpan((self.units - tick_units(tick)).max(0))
     }
-    pub fn fraction(self) -> u16 {
-        self.since(self.tick()).share_of(1)
-    }
     pub fn nanos_since_start(self) -> u64 {
         (self.units / i64::from(self.rate.per_second())) as u64
     }
