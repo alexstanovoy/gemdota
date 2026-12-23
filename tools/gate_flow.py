@@ -1,9 +1,10 @@
 """How tools/gate runs its steps (tools/gate_steps.py): once for each content of the tree, side by side, stopping at the
 first failure.
 
-What passed is remembered for each step and each content of the tree, of the repositories beside it that it builds on, and of
-what the step takes from the machine (tools/gate_machine.py). So a run after a failure goes on where it stopped, `extended` runs
-only what `standard` did not, and `full` what neither did. Only one gate runs in a worktree at a time.
+What passed is remembered for each step, for each crate that it checks (tools/gate_scope.py) and for each content of the tree, of
+the repositories beside it that it builds on, and of what the step takes from the machine (tools/gate_machine.py). So a run after
+a failure goes on where it stopped, `extended` runs only what `standard` did not, and `full` what neither did. Only one gate runs
+in a worktree at a time.
 """
 
 import argparse
@@ -27,7 +28,8 @@ import time
 import tomllib
 
 import gate_machine
-from gate_machine import GIT_PLACES, ROOT, Refusal
+from gate_machine import ROOT, Refusal, git
+import gate_scope
 import gate_steps
 from gate_steps import LANES, MEASURED, STATIC, Step
 
@@ -39,15 +41,6 @@ STATIC_AT_ONCE = 8
 SHOWN_LINES = 40
 STOP_SECONDS = 10
 STEP_SECONDS = 3 * 3600  # a hang guard
-
-
-def git(*arguments: str, cwd: Path = ROOT, environment: dict[str, str] | None = None) -> str:
-    """What git says about the repository `cwd` is in, whichever one a hook that runs the gate names."""
-    around = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
-    done = subprocess.run(["git", *arguments], cwd=cwd, env=around | (environment or {}), capture_output=True, text=True)
-    if done.returncode != 0:
-        raise Refusal(2, f"GATE-FAIL git {' '.join(arguments[:2])}: {done.stderr.strip()}")
-    return done.stdout.strip()
 
 
 def git_path(name: str, cwd: Path = ROOT) -> Path:
@@ -258,11 +251,16 @@ class Runner:
             self.fail(f"GATE-FAIL interrupted by {signal.Signals(self.signalled).name}")
         return self.failure
 
-    def is_due(self, step: Step) -> bool:
-        """Whether `step` has still to run with this tree."""
+    def due(self, step: Step) -> Step | None:
+        """What of `step` has still to run with this tree: a step for the crates that have not passed, or none."""
         if step.builds_for:
-            return any(self.is_due(self.steps[name]) for name in step.builds_for)
-        return self.again or not step.remembered or gate_machine.remembered_as(step) not in self.passed
+            return step if any(self.due(self.steps[name]) for name in step.builds_for) else None
+        if self.again or not step.remembered:
+            return step
+        if not step.crates:
+            return None if gate_machine.remembered_as(step) in self.passed else step
+        left = tuple(crate for crate in step.crates if gate_machine.remembered_as(step, crate) not in self.passed)
+        return step.for_only(left) if left else None
 
     def say(self, text: str) -> None:
         with self.lock:
@@ -274,19 +272,23 @@ class Runner:
             steps.append(step.name)
 
     def governed(self, step: Step) -> list[str]:
-        """The command of a step that waits by itself for room on the machine. What is measured gets processors of its own."""
+        """The command of a step that waits by itself for room on the machine, or for the processors that are for benchmarks."""
         if self.governor is None or step.lane == STATIC or gate_machine.is_governed():
             return [*step.command]
-        alone = ["--bench"] if step.lane == MEASURED else []
+        alone = ["--bench"] if step.judges_time else []
         return [str(self.governor), *alone, "--mem", step.memory, "--vram", step.gpu_memory, "--", *step.command]
 
     def take(self, step: Step) -> None:
         if self.failure is not None or self.signalled is not None:
             return
-        if not self.is_due(step):
+        due = self.due(step)
+        if due is None:
             self.count(self.tally.reused, step)
             self.say(f"  passed  {step.name}: earlier, with this very tree")
             return
+        if done := sorted(set(step.crates) - set(due.crates)):
+            self.say(f"  passed  {step.name} of {', '.join(done)}: earlier, with this very tree")
+        step = due
         if self.dry_run:
             self.count(self.tally.ran, step)
             self.say(f"  would   {step.name}: {shlex.join(step.command)}")
@@ -302,7 +304,8 @@ class Runner:
             return
         self.count(self.tally.ran, step)
         if step.remembered and not step.builds_for:
-            self.passed.add(gate_machine.remembered_as(step))
+            for crate in step.crates or ("",):
+                self.passed.add(gate_machine.remembered_as(step, crate))
         self.say(f"  ok      {step.name} {seconds:.1f} s{self.counted(step)}")
 
     def execute(self, step: Step) -> str | None:
@@ -450,8 +453,14 @@ class BuildAudit:
 
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="tools/gate", description="The checks a change must pass before it is merged or released.")
-    parser.add_argument("tier", nargs="?", choices=gate_steps.TIERS, default="standard", help="standard (default) before a merge; extended also "
-                        "runs what needs a browser; full before a release: also builds the products and measures them")
+    parser.add_argument("tier", nargs="?", choices=gate_steps.TIERS, default="standard", help="standard (default): the crates that changed; "
+                        "extended before a merge: also those that build on them, and what needs a browser; full before a release: every crate, and "
+                        "the products, built and measured")
+    parser.add_argument("--wasm", action="store_true", help="also check the types of the web client for wasm32; full always does")
+    crates = parser.add_mutually_exclusive_group()
+    crates.add_argument("--base", metavar="REV", help="standard checks the crates that changed since the merge-base with REV (default: origin/main, "
+                        "or main where there is no origin), extended also those that build on them")
+    crates.add_argument("--all", action="store_true", help="check every crate, as full does")
     parser.add_argument("--again", "--no-cache", action="store_true", help="run what passed already with this very tree as well")
     parser.add_argument("--dry-run", action="store_true", help="say what would run and run nothing")
     parser.add_argument("--only", action="append", default=[], metavar="STEP", help="run this step, and the builds it needs, to iterate on it; may be "
@@ -463,7 +472,7 @@ def chosen_names(steps: list[Step], only: list[str]) -> set[str]:
     names = {step.name for step in steps}
     unknown = sorted(set(only) - names)
     if unknown:
-        raise Refusal(2, f"GATE-FAIL no such step: {', '.join(unknown)} (steps: {', '.join(step.name for step in steps)})")
+        raise Refusal(2, f"GATE-FAIL no such step: {', '.join(unknown)} (steps for what changed: {', '.join(step.name for step in steps)})")
     return set(only) | {step.name for step in steps if set(step.builds_for) & set(only)} if only else names
 
 
@@ -487,7 +496,7 @@ def needs_an_install(steps: list[Step]) -> None:
 
 def needs_the_machine_alone(steps: list[Step], governor: Path | None) -> None:
     """The governor gives processors of its own only to what it starts itself."""
-    measured = ", ".join(step.name for step in steps if step.lane == MEASURED)
+    measured = ", ".join(step.name for step in steps if step.judges_time)
     if measured and gate_machine.is_governed():
         raise Refusal(2, f"GATE-FAIL {measured} cannot be measured inside heavy.py: run tools/gate full directly, it asks heavy.py for each step")
     if measured and governor is None:
@@ -506,20 +515,21 @@ def main(argv: list[str]) -> int:
 
 def gate(options: argparse.Namespace) -> int:
     began = time.monotonic()
-    steps = gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""))
-    names = chosen_names(steps, options.only)
     needs_an_ignored_target()
     tree, machine = tree_key(), gate_machine.key()
+    scope = gate_scope.scope(options.tier, options.base, options.all)  # after the tree, so that no later change goes unseen
+    steps = gate_steps.steps(ROOT, options.tier, os.environ.get("DOTA_DIR", ""), scope, options.wasm)
+    names = chosen_names(steps, options.only)
     logs = SCRATCH / options.tier
     logs.mkdir(parents=True, exist_ok=True)
     passed = Passed((ROOT / git("rev-parse", "--git-common-dir")).resolve() / "gate-passed", hashlib.sha256((tree + machine).encode()).hexdigest())
     governor = None if options.dry_run else gate_machine.governor()
     with contextlib.closing(Runner(steps, passed, tree, machine, logs, options.again, options.dry_run, governor)) as runner:
-        due = [step for step in steps if step.name in names and runner.is_due(step)]
+        due = [step for step in steps if step.name in names and runner.due(step)]
         if due and not options.dry_run:
             needs_an_install(due)
             needs_the_machine_alone(due, governor)
-        print(f"gate: {options.tier} of tree {tree[:12]}", flush=True)
+        print(f"gate: {options.tier} of tree {tree[:12]}\n  crates  {scope.reason}", flush=True)
         with stopped_by_signals(runner), tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             audit = BuildAudit(governor, Path(scratch))
             missing = "nothing to build" if options.dry_run or not due else audit.begin()

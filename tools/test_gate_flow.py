@@ -21,21 +21,46 @@ import gate_machine
 import gate_steps
 from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
-OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_steps.py", "precheck")
+OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "precheck")
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
              "tools/test_gates.py", "tools/test_other.py", "crates/gemdota2_web/audio/probe/check.py")
+# The crates of the scratch workspace: the manifest of each, and its sources.
+CRATES = {
+    "sample": ("", ("src/lib.rs", "src/main.rs", "tests/sample.rs")),
+    "gemdota2_ui": ("", ("src/lib.rs", "tests/ui.rs")),
+    "gemdota2_audio": ("", ("src/lib.rs",)),
+    "gemdota2_client": ('[dependencies]\ngemdota2_ui = { path = "../gemdota2_ui" }\n', ("src/lib.rs",)),
+    "gemdota2_native": ('[target."cfg(unix)".dependencies]\ngemdota2_client = { path = "../gemdota2_client" }\n', ("src/lib.rs", "src/main.rs")),
+    "gemdota2_web": ('[build-dependencies]\ngemdota2_client = { path = "../gemdota2_client" }\n', ("src/lib.rs",)),
+    "gemdota2_e2e": ('[dev-dependencies]\ngemdota2_web = { path = "../gemdota2_web" }\n', ("tests/scenarios.rs",)),
+}
 # Each stand-in tells its name and arguments, or its version. FLOW_FAILS names the calls that fail, by any part of them, and
 # FLOW_KEPT_OUT the variables that must reach none.
 STAND_IN = r'''#!/usr/bin/env python3
-import os, signal, subprocess, sys
+import json, os, signal, subprocess, sys, tomllib
 from pathlib import Path
 name, arguments = Path(sys.argv[0]).name, sys.argv[1:]
+
+def package(manifest):
+    """What `cargo metadata` tells of a crate."""
+    table, crate = tomllib.loads(manifest.read_text()), manifest.parent
+    tables = [table, *table.get("target", {}).values()]
+    needs = {name: need["path"] for one in tables for kind in ("dependencies", "dev-dependencies", "build-dependencies") for name, need in one.get(kind, {}).items()}
+    found = [("lib", "src/lib.rs"), ("bin", "src/main.rs"), *(("test", str(path.relative_to(crate))) for path in sorted(crate.glob("tests/*.rs")) + sorted(crate.glob("tests/*/main.rs")))]
+    targets = [{"kind": [kind], "doctest": kind == "lib", "name": Path(file).parent.name if file.endswith("/main.rs") else Path(file).stem}
+               for kind, file in found if (crate / file).is_file()]
+    return {"name": crate.name, "manifest_path": str(manifest.resolve()), "targets": targets,
+            "dependencies": [{"name": name, "path": str((crate / path).resolve())} for name, path in needs.items()]}
+
 called = " ".join([name, *arguments])
 leaked = [name for name in os.environ.get("FLOW_KEPT_OUT", "").split() if name in os.environ]
 if leaked:
     sys.exit(f"leaked: {leaked}")
 if arguments[:1] == ["--version"]:
     print(name, os.environ.get(f"FLOW_VERSION_OF_{name.upper().replace('-', '_')}", "1.0.0"))
+    sys.exit(0)
+if name == "cargo" and arguments[:1] == ["metadata"]:
+    print(json.dumps({"packages": [package(manifest) for manifest in sorted(Path("crates").glob("*/Cargo.toml"))]}))
     sys.exit(0)
 with open(os.environ["FLOW_TRACE"], "a") as file:
     file.write(called + "\n")
@@ -73,20 +98,20 @@ STANDARD = {
     "test-gates": "test_gates.py", "test-other": "test_other.py", "gates": "gates.py", "no-wall-clock-tests": "no_wall_clock_tests.py",
     "check-product": "check-product", "deny": "cargo deny check", "fmt": "cargo fmt --all -- --check",
     "scenarios": f"{TESTS} --test scenarios -- --test-threads=12 --include-ignored --skip ::chromium::",
-    "tests": f"{TESTS} --lib --bins --test sample -- --include-ignored --skip ::chromium:: --skip {COST}",
+    "tests": f"{TESTS} --lib --bins --test sample --test ui -- --include-ignored --skip ::chromium:: --skip {COST}",
     "doc-tests": f"{TESTS} --doc",
-    "clippy": "cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- -D warnings",
-    "wasm-check": f"cargo check --locked -p gemdota2_web --target {WASM}",
+    "clippy": "cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- --no-deps -D warnings",
 }
+WASM_CHECK = {"wasm-check": f"cargo check --locked -p gemdota2_web --target {WASM}"}
 EXTENDED = {
     "provenance": "gates.py --provenance --dota-dir {game}",
     "capture-build": f"cargo build --locked --profile test-release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render",
-    "browser-tests": f"{TESTS} --lib --bins --test sample --test scenarios -- --test-threads=2 --include-ignored ::chromium::",
+    "browser-tests": f"{TESTS} --test scenarios -- --test-threads=2 --include-ignored ::chromium::",
     "probe-media": "cargo build --locked --release -p gemdota2_audio --example probe_media",
     "probe-page": f"cargo build --locked --release -p gemdota2_web --target {WASM} --features snapshot,deterministic-render --example browser_probe",
     "audio-probe": "check.py",
 }
-FULL = {
+FULL = WASM_CHECK | {
     "product-native": "product native", "product-web": "product web",
     "product-page": f"wasm-bindgen --target web --out-dir {{target}}/web-pkg {{target}}/{WASM}/release/gemdota2_web.wasm",
     "transitions": "bench_transitions.py --runs 3 --assert-budgets",
@@ -107,7 +132,9 @@ OVERRIDES = (
 )
 
 
-class GateFlow(unittest.TestCase):
+class GateRepository(unittest.TestCase):
+    """A scratch repository with the gate in it. What is under check there is a change of the build itself, so of every crate."""
+
     def setUp(self):
         target = TOOLS.parent / "target"
         target.mkdir(exist_ok=True)
@@ -119,9 +146,8 @@ class GateFlow(unittest.TestCase):
             self.write(f"tools/{name}", (TOOLS / name).read_text(), executable=True)
         for name in STAND_INS:
             self.write(name, STAND_IN, executable=True)
-        self.write("crates/sample/src/lib.rs", "fn sample() {}\n")
-        self.write("crates/sample/tests/sample.rs", "")
-        self.write("crates/sample/tests/scenarios.rs", "")
+        for name, (needs, files) in CRATES.items():
+            self.crate(name, *files, needs=needs)
         self.write(".gitignore", (TOOLS.parent / ".gitignore").read_text())
         for name in ("cargo", "wasm-bindgen"):
             self.write(f"../bin/{name}", STAND_IN, executable=True)
@@ -140,7 +166,17 @@ class GateFlow(unittest.TestCase):
         }
         self.git("init", "-q", "-b", "work")
         self.commit()
-        self.write("crates/sample/src/extra.rs", "fn extra() {}\n")  # the change under check
+        self.git("branch", "main")
+        self.change()
+
+    def change(self):
+        self.write("Cargo.lock", "# another version of something\n")
+        self.write("crates/sample/src/extra.rs", "fn extra() {}\n")
+
+    def crate(self, name, *files, needs=""):
+        self.write(f"crates/{name}/Cargo.toml", f'[package]\nname = "{name}"\n{needs}')
+        for file in files:
+            self.write(f"crates/{name}/{file}", "")
 
     def calls(self, *tables: dict[str, str]) -> list[str]:
         places = {"game": self.game, "target": self.repo.resolve() / "target"}
@@ -201,11 +237,13 @@ class GateFlow(unittest.TestCase):
         self.assertNotIn("GATE-OK", done.stdout)
         return done.stdout + done.stderr
 
+
+class GateFlow(GateRepository):
     # --- what a tier runs
 
     def test_a_standard_gate_runs_all_that_needs_no_browser(self):
         self.assertEqual(self.passes(), self.calls(STANDARD))
-        self.assertIn("GATE-OK standard (12 steps ran, 0 had passed", self.told)
+        self.assertIn("GATE-OK standard (11 steps ran, 0 had passed", self.told)
         self.assertRegex(self.told, r"ok      tests \S+ s \(3 passed, 0 failed, 1 ignored\)")
 
     def test_each_tier_holds_the_ones_before_it(self):
@@ -225,20 +263,8 @@ class GateFlow(unittest.TestCase):
         self.assertEqual(sorted(order[:-2]), sorted(set(self.calls(STANDARD, EXTENDED, FULL)) - set(order[-2:])))
 
     def test_every_test_target_of_the_crates_runs(self):
-        self.write("crates/other/tests/more.rs", "")
-        self.write("crates/other/tests/large/main.rs", "")
-        self.write("crates/other/tests/large/part.rs", "")
-        self.assertIn("--lib --bins --test large --test more --test sample --", "\n".join(self.passes()))
-
-    def test_a_browser_test_that_the_standard_gate_skips_runs_in_the_extended_one_whatever_target_it_is_in(self):
-        self.write("crates/other/tests/more.rs", "")
-
-        def targets(name: str) -> set[str]:
-            command = next(step.command for step in gate_steps.steps(self.repo, "extended", "") if step.name == name)
-            chosen = command[len(gate_steps.TESTS):command.index("--")]
-            return {" ".join(pair) for pair in zip(chosen, chosen[1:]) if pair[0] == "--test"} | {word for word in chosen if word in ("--lib", "--bins")}
-
-        self.assertEqual(targets("browser-tests"), targets("tests") | targets("scenarios"))
+        self.crate("other", "tests/more.rs", "tests/large/main.rs", "tests/large/part.rs")
+        self.assertIn("--lib --bins --test large --test more --test sample --test ui --", "\n".join(self.passes()))
 
     # --- what reaches a step
 
@@ -279,7 +305,7 @@ class GateFlow(unittest.TestCase):
     def test_nothing_that_passed_runs_again_with_the_same_tree(self):
         self.passes()
         self.assertEqual(self.passes(), [])
-        self.assertIn("GATE-OK standard (0 steps ran, 12 had passed", self.told)
+        self.assertIn("GATE-OK standard (0 steps ran, 11 had passed", self.told)
         self.assertEqual(self.passes("--again"), self.calls(STANDARD))
 
     def test_a_run_after_a_failure_goes_on_where_it_stopped(self):
@@ -553,7 +579,7 @@ class GateFlow(unittest.TestCase):
     def test_precheck_is_the_standard_gate(self):
         done = subprocess.run(["tools/precheck", "--dry-run"], cwd=self.repo, env=self.environment, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("gate: a dry run of standard: 12 steps would run", done.stdout)
+        self.assertIn("gate: a dry run of standard: 11 steps would run", done.stdout)
 
 
 class WatchedPassed(gate_flow.Passed):
@@ -586,9 +612,9 @@ class RunnerAlone(unittest.TestCase):
     def test_what_passed_is_read_only_under_its_lock(self):
         step = Step("tests", STATIC_LANE, ("true",))
         with contextlib.closing(self.runner(step, passed=WatchedPassed)) as runner:
-            self.assertTrue(runner.is_due(step))
+            self.assertIs(runner.due(step), step)
             runner.passed.add("tests")
-            self.assertFalse(runner.is_due(step))
+            self.assertIsNone(runner.due(step))
 
     def test_what_ran_is_counted_only_under_the_lock(self):
         class Watched(list):

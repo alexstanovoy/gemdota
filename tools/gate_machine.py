@@ -44,6 +44,15 @@ class Refusal(Exception):
         self.status = status
 
 
+def git(*arguments: str, cwd: Path = ROOT, environment: dict[str, str] | None = None) -> str:
+    """What git says about the repository `cwd` is in, whichever one a hook that runs the gate names."""
+    around = {name: value for name, value in os.environ.items() if name not in GIT_PLACES}
+    done = subprocess.run(["git", *arguments], cwd=cwd, env=around | (environment or {}), capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Refusal(2, f"GATE-FAIL git {' '.join(arguments[:2])}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
 def environment() -> dict[str, str]:
     """What of the gate's environment reaches a step. Steps run in directories of their own, so where cargo builds is told by
     its whole path."""
@@ -127,10 +136,10 @@ def is_the_same_for(step: gate_steps.Step, known: str) -> bool:
     return key() == known and all(FACTS[name]() == fact(name) for name in step.takes)
 
 
-def remembered_as(step: gate_steps.Step) -> str:
-    """The name a pass of `step` is remembered by: with what it takes beside what every step does. So another browser runs only
-    the steps again that start one."""
-    return f"{step.name} {digest(*map(fact, step.takes))[:16]}" if step.takes else step.name
+def remembered_as(step: gate_steps.Step, crate: str = "") -> str:
+    """The name a pass of `step` is remembered by, for one of its crates if it has any: with what it takes beside what every
+    step does. So another browser runs only the steps again that start one."""
+    return " ".join(filter(None, (step.name, crate, digest(*map(fact, step.takes))[:16] if step.takes else "")))
 
 
 # --- the resource governor -----------------------------------------------------------------------------------------------------

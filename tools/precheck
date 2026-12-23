@@ -1,3 +1,3 @@
 #!/bin/sh
-# The old name of the checks before a merge. The scenarios in a browser are in `tools/gate extended`.
+# The old name of `tools/gate standard`: the checks of the crates that changed. What builds on them is in `tools/gate extended`.
 exec "$(dirname "$0")/gate" standard "$@"

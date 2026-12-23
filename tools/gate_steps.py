@@ -3,11 +3,18 @@
 A step belongs to a lane. The steps of a lane run in the order given here, because one needs what another has built or both
 together would take too much memory; lanes run side by side. The steps of the `static` lane build next to nothing and run all
 at once. Those of `measured` tell how long something takes, so each runs alone, after everything else.
+
+The steps that build and test take the crates that tools/gate_scope.py has chosen. The static ones look at the whole tree.
 """
 
+from collections.abc import Callable
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+import typing
+
+if typing.TYPE_CHECKING:
+    from gate_scope import Crate, Scope
 
 TIERS = ("standard", "extended", "full")
 STATIC = "static"
@@ -16,9 +23,8 @@ MEASURED = "measured"
 LANES = ("scenarios", "tests", "lint", "wasm", "release")
 WASM = "wasm32-unknown-unknown"
 CAPTURE = ("--features", "snapshot,deterministic-render")
-# One build for every step that runs tests: another choice of packages or features would compile most of it again.
-TESTS = ("cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-features", "--profile", "test-release", "--quiet")
-IN_A_BROWSER = "::chromium::"  # the module that every test which starts a browser is in
+END_TO_END, AUDIO, WEB = "gemdota2_e2e", "gemdota2_audio", "gemdota2_web"
+IN_A_BROWSER = "::chromium::"  # the module that every test which starts a browser is in, all of them among the scenarios
 # What some steps take from the machine that others do not. tools/gate_machine.py tells one from another.
 BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
 SOUND_COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
@@ -37,6 +43,9 @@ class Step:
     lane: str
     command: tuple[str, ...]
     environment: dict[str, str] = field(default_factory=dict)
+    # The crates that it checks, each remembered by itself, and the command for any of them. None: it is remembered as a whole.
+    crates: tuple[str, ...] = ()
+    command_for: Callable[[tuple[str, ...]], tuple[str, ...]] | None = None
     # The steps that take the files this one builds. It runs whenever one of them does, and is never remembered: another tree
     # may have written over the files since. Cargo knows what is still fresh.
     builds_for: tuple[str, ...] = ()
@@ -45,9 +54,19 @@ class Step:
     # What the resource governor sets aside for a first run, in memory and on the GPU. Later runs go by what earlier ones took.
     memory: str = "8G"
     gpu_memory: str = "0"
+    # Whether it fails for taking too long. Then it waits for the processors that the machine keeps for one benchmark at a time,
+    # however long another one holds them.
+    judges_time: bool = False
     remembered: bool = True
     idle: str = ""  # with exit status 2, output that says that there was nothing to do
     summary: str = ""  # finds what to tell about a pass in its output; otherwise the results of cargo's tests are told
+
+    def for_only(self, crates: tuple[str, ...]) -> "Step":
+        """The same step for some of its crates."""
+        if crates == self.crates:
+            return self
+        assert self.command_for is not None, f"{self.name} has one command for all of its crates"
+        return replace(self, crates=crates, command=self.command_for(crates))
 
 
 def target_directory(root: Path) -> Path:
@@ -55,16 +74,26 @@ def target_directory(root: Path) -> Path:
     return root / (os.environ.get("CARGO_TARGET_DIR") or "target")
 
 
-def test_targets(root: Path) -> list[str]:
-    """The integration tests of every crate but the end-to-end scenarios, by the names cargo gives them: of the file, or of the
-    directory that has a main.rs."""
-    files = {path.stem for path in root.glob("crates/*/tests/*.rs")}
-    directories = {path.parent.name for path in root.glob("crates/*/tests/*/main.rs")}
-    return sorted((files | directories) - {SCENARIOS})
+def per_crate(name: str, lane: str, crates: tuple[str, ...], command_for: Callable[[tuple[str, ...]], tuple[str, ...]], **others) -> list[Step]:
+    """A step for these crates: none if there are none."""
+    return [Step(name, lane, command_for(crates), crates=crates, command_for=command_for, **others)] if crates else []
 
 
-def selected(names: list[str]) -> list[str]:
-    return [word for name in names for word in ("--test", name)]
+def cargo_test(scope: "Scope", names: tuple[str, ...]) -> tuple[str, ...]:
+    """How the tests of these crates are built. The end-to-end crate is always taken with them if it is checked at all: it
+    decides the features of most others, and without it cargo would compile those a second time for the scenarios."""
+    beside = (END_TO_END,) if END_TO_END in scope else ()
+    packages = scope.packages((*names, *beside))
+    return ("cargo", "test", "--locked", "--no-fail-fast", *packages, "--all-features", "--profile", "test-release", "--quiet")
+
+
+def test_targets(crates: list["Crate"]) -> tuple[str, ...]:
+    """What cargo is told to take all tests of these crates but the scenarios and those in documentation. It refuses a kind of
+    target that none of them has."""
+    library = ("--lib",) if any(crate.has_library for crate in crates) else ()
+    binaries = ("--bins",) if any(crate.has_binaries for crate in crates) else ()
+    named = sorted({target for crate in crates for target in crate.test_targets} - {SCENARIOS})
+    return (*library, *binaries, *(word for target in named for word in ("--test", target)))
 
 
 def static_steps(root: Path) -> list[Step]:
@@ -82,59 +111,94 @@ def static_steps(root: Path) -> list[Step]:
     ]
 
 
-def standard_steps(root: Path) -> list[Step]:
-    others = selected(test_targets(root))
+def crate_steps(scope: "Scope") -> list[Step]:
+    """What is built and tested of each crate, without a browser."""
+    crates = {crate.name: crate for crate in scope.crates}
     skipped = ("--include-ignored", "--skip", IN_A_BROWSER)
-    clippy = ("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--all-features", "--profile", "test-release")
+
+    def scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
+        return (*cargo_test(scope, tuple(crates)), "--test", SCENARIOS, "--", SCENARIOS_AT_ONCE, *skipped)
+
+    def tests(names: tuple[str, ...]) -> tuple[str, ...]:
+        return (*cargo_test(scope, names), *test_targets([crates[name] for name in names]), "--", *skipped, "--skip", SOUND_COST)
+
+    def doc_tests(names: tuple[str, ...]) -> tuple[str, ...]:
+        return (*cargo_test(scope, names), "--doc")
+
+    def clippy(names: tuple[str, ...]) -> tuple[str, ...]:
+        taken = scope.packages(names)
+        return ("cargo", "clippy", "--locked", *taken, "--all-targets", "--all-features", "--profile", "test-release", "--", "--no-deps", "-D", "warnings")
+
+    tested = tuple(name for name, crate in crates.items() if test_targets([crate]))
+    documented = tuple(name for name, crate in crates.items() if crate.has_doc_tests)
     return [
-        Step("scenarios", "scenarios", (*TESTS, "--test", SCENARIOS, "--", SCENARIOS_AT_ONCE, *skipped),
-             NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True, takes=(PICTURES,), memory="18G", gpu_memory="10G"),
-        Step("tests", "tests", (*TESTS, "--lib", "--bins", *others, "--", *skipped, "--skip", SOUND_COST), NO_BROWSER, needs_install=True,
-             gpu_memory="2G"),
-        Step("doc-tests", "tests", (*TESTS, "--doc")),
-        Step("clippy", "lint", (*clippy, "--", "-D", "warnings")),
-        Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", "gemdota2_web", "--target", WASM)),
+        *per_crate("scenarios", "scenarios", (END_TO_END,) if END_TO_END in scope else (), scenarios, environment=NO_BROWSER | FREED_IS_GIVEN_BACK,
+                   needs_install=True, takes=(PICTURES,), memory="18G", gpu_memory="10G"),
+        *per_crate("tests", "tests", tested, tests, environment=NO_BROWSER, needs_install=True, gpu_memory="2G"),
+        *per_crate("doc-tests", "tests", documented, doc_tests),
+        *per_crate("clippy", "lint", tuple(crates), clippy),
     ]
 
 
-def extended_steps(root: Path, dota_directory: str) -> list[Step]:
+def browser_steps(scope: "Scope") -> list[Step]:
+    """The scenarios in a headless Chromium, with the page that they open."""
+    capture = ("cargo", "build", "--locked", "--profile", "test-release", "-p", WEB, "--target", WASM, *CAPTURE)
+    everything = tuple(crate.name for crate in scope.crates)
+
+    def scenarios(_names: tuple[str, ...]) -> tuple[str, ...]:
+        return (*cargo_test(scope, everything), "--test", SCENARIOS, "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER)
+
+    return [
+        # After the other scenarios, not beside them: that would take twice the memory.
+        Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
+        *per_crate("browser-tests", "scenarios", (END_TO_END,), scenarios, environment=FREED_IS_GIVEN_BACK, needs_install=True,
+                   takes=(BROWSER, BINDGEN, PICTURES), memory="18G", gpu_memory="10G"),
+    ]
+
+
+def audio_probe_steps() -> list[Step]:
     def probe(name: str, *arguments: str) -> Step:
         return Step(name, "release", ("cargo", "build", "--locked", "--release", *arguments), builds_for=("audio-probe",))
 
-    everywhere = ("--lib", "--bins", *selected([*test_targets(root), SCENARIOS]))  # whatever the standard gate skipped
-    capture = ("cargo", "build", "--locked", "--profile", "test-release", "-p", "gemdota2_web", "--target", WASM, *CAPTURE)
     return [
-        Step("provenance", STATIC, ("python3", "-B", "tools/gates.py", "--provenance", "--dota-dir", dota_directory), needs_install=True),
-        # After the other scenarios, not beside them: that would take twice the memory.
-        Step("capture-build", "scenarios", capture, builds_for=("browser-tests",)),
-        Step("browser-tests", "scenarios", (*TESTS, *everywhere, "--", BROWSER_SCENARIOS_AT_ONCE, "--include-ignored", IN_A_BROWSER),
-             FREED_IS_GIVEN_BACK, needs_install=True, takes=(BROWSER, BINDGEN, PICTURES), memory="18G", gpu_memory="10G"),
-        probe("probe-media", "-p", "gemdota2_audio", "--example", "probe_media"),
-        probe("probe-page", "-p", "gemdota2_web", "--target", WASM, *CAPTURE, "--example", "browser_probe"),
+        probe("probe-media", "-p", AUDIO, "--example", "probe_media"),
+        probe("probe-page", "-p", WEB, "--target", WASM, *CAPTURE, "--example", "browser_probe"),
         Step("audio-probe", "release", ("python3", "-B", "crates/gemdota2_web/audio/probe/check.py"), takes=(BROWSER, BINDGEN)),
     ]
 
 
-def full_steps(target: Path) -> list[Step]:
+def extended_steps(scope: "Scope", dota_directory: str) -> list[Step]:
+    provenance = ("python3", "-B", "tools/gates.py", "--provenance", "--dota-dir", dota_directory)
+    return [
+        Step("provenance", STATIC, provenance, needs_install=True),
+        *(browser_steps(scope) if END_TO_END in scope else ()),
+        *(audio_probe_steps() if AUDIO in scope or WEB in scope else ()),
+    ]
+
+
+def full_steps(scope: "Scope", target: Path) -> list[Step]:
     transitions = ("transitions",)
     module = target / WASM / "release/gemdota2_web.wasm"
-    cost = (*TESTS, "--test", "audio", "--", "--include-ignored", "--nocapture", SOUND_COST)
+    # As the other tests are built, so that nothing is left to compile here.
+    cost = (*cargo_test(scope, tuple(crate.name for crate in scope.crates)), "--test", "audio", "--", "--include-ignored", "--nocapture", SOUND_COST)
     return [
         Step("product-native", "release", ("tools/product", "native")),
         Step("product-web", "release", ("tools/product", "web"), builds_for=("product-page", *transitions)),
         Step("product-page", "release", ("wasm-bindgen", "--target", "web", "--out-dir", str(target / "web-pkg"), str(module)), builds_for=transitions),
         Step("transitions", MEASURED, ("python3", "-B", "tools/bench_transitions.py", "--runs", "3", "--assert-budgets"), needs_install=True,
-             takes=(BROWSER, BINDGEN), gpu_memory="8G"),
-        Step("sound-cost", MEASURED, cost, needs_install=True),
+             takes=(BROWSER, BINDGEN), gpu_memory="8G", judges_time=True),
+        Step("sound-cost", MEASURED, cost, needs_install=True, judges_time=True),
     ]
 
 
-def steps(root: Path, tier: str, dota_directory: str) -> list[Step]:
-    chosen = static_steps(root) + standard_steps(root)
+def steps(root: Path, tier: str, dota_directory: str, scope: "Scope", wasm: bool = False) -> list[Step]:
+    chosen = static_steps(root) + crate_steps(scope)
+    if wasm or tier == "full":
+        chosen.append(Step("wasm-check", "wasm", ("cargo", "check", "--locked", "-p", WEB, "--target", WASM)))
     if tier != "standard":
-        chosen += extended_steps(root, dota_directory)
+        chosen += extended_steps(scope, dota_directory)
     if tier == "full":
-        chosen += full_steps(target_directory(root))
+        chosen += full_steps(scope, target_directory(root))
     names = [step.name for step in chosen]
     assert len(names) == len(set(names)), "a step is remembered by its name"
     assert all(step.lane in (STATIC, *LANES, MEASURED) for step in chosen)
