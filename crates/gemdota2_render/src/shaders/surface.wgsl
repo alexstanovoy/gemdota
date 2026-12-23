@@ -336,18 +336,10 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
 
     let uv = (i.world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw;
     let visibility = fow_visibility_5tap(sight, clamp_sampler, uv);
-    let shadow_factor = shadow_and_clouds(
-        i.world,
-        frame.light_camera,
-        frame.cloud_params,
-        frame.cloud_dirs,
-        frame.time.x,
-        shadow,
-        compare,
-        clouds,
-        repeat_sampler,
-        m.flags.x != 1u,
-    );
+    let shade = shadow_reach(i.world, frame.light_camera, shadow, compare);
+    let cloud = cloud_reach(i.world, frame.cloud_params, frame.cloud_dirs, frame.time.x, clouds, repeat_sampler);
+    // `hero.vfx` takes no sun for the clouds.
+    let shadow_factor = shade * select(cloud, 1.0, m.flags.x == 1u);
     let s = evaluate(i, m, base, front, eye, shadow_factor);
     var color = s.color;
     var local_light = vec3f(0.0);
@@ -363,8 +355,10 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
         let direct = frame.sun_exposure.rgb * reach;
         var indirect = frame.ambient_fog.rgb;
         if frame.shade.w > 0.0 {
-            let amb_shadow = mix(1.0, shadow_factor, frame.ambient_direction.w);
-            indirect = frame.ambient_fog.rgb * saturate(dot(s.normal, frame.ambient_direction.xyz)) * amb_shadow;
+            // What the sun does not reach the sky and the ground light instead.
+            let around = mix(frame.ground.rgb, frame.shade.rgb, s.normal.z * 0.5 + 0.5);
+            indirect = frame.ambient_fog.rgb * saturate(dot(s.normal, frame.ambient_direction.xyz))
+                + around * max(1.0 - shade, 1.0 - cloud);
         }
         let nl = saturate(dot(s.normal, frame.light.xyz));
         let r_dot_l = saturate(dot(frame.light.xyz, reflect(-eye, s.normal)));

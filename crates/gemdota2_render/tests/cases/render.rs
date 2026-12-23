@@ -2781,6 +2781,106 @@ fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_ma
 }
 
 #[test]
+fn a_hero_in_the_shadow_is_lit_by_the_sky_from_above_and_by_the_ground_from_below() {
+    let (_gpu, device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let skin = Material {
+        surface: Surface::Hero,
+        double_sided: true,
+        casts_shadow: true,
+        ..unlit(0)
+    };
+    let quad = |[left, right]: [i32; 2], height: i32, normal| {
+        [[left, -1], [right, -1], [right, 1], [left, 1]].map(|[x, y]| Vertex {
+            position: [x * UNIT, y * UNIT, height],
+            normal,
+            ..vertex([0, 0])
+        })
+    };
+    let back = quad([-1, 0], UNIT / 2, [0.0, 0.0, 1.0]);
+    let belly = quad([0, 1], UNIT / 2, [0.0, 0.0, -1.0]);
+    // Out of the picture, yet between all of it and the sun.
+    let cover = quad([2, 4], UNIT / 4, [0.0, 0.0, 1.0]);
+    let parts = [&back, &belly, &cover].map(|vertices| {
+        [Part {
+            vertices,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(0),
+            near: 0,
+            far: None,
+        }]
+    });
+    let models = parts.each_ref().map(|parts| Model {
+        capacity: 1,
+        bones: 1,
+        faces: 0,
+        parts,
+    });
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[skin],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut view = camera();
+    view.sun = [0.0; 3];
+    view.ambient = [0.0; 3];
+    view.environment = Some(Environment {
+        shade: [0.0, 0.0, 0.5],
+        ground: [0.5, 0.0, 0.0],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    // The light comes in at such a slant that three units aside are a quarter of one higher up.
+    view.light_projection = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [12.0, 0.0, 1.0, 0.0],
+        [-6.0, 0.0, 0.0, 1.0],
+    ];
+    let back_and_belly = |shown: &[u32]| {
+        let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+        let mut changes = vec![fog(&[255])];
+        changes.extend(shown.iter().map(|&model| {
+            let id = InstanceId {
+                model: ModelId::new(model),
+                slot: 0,
+                generation: 1,
+            };
+            Delta::Spawn(id, instance(0), &[Bone::IDENTITY])
+        }));
+        apply(&mut renderer, 0, &changes).unwrap();
+        renderer.draw(view, &target).unwrap();
+        let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        [2, 5].map(|x| {
+            let pixel = &picture.color[4 * (4 * 8 + x)..][..3];
+            [pixel[0], pixel[1], pixel[2]]
+        })
+    };
+    assert_eq!(
+        back_and_belly(&[0, 1]),
+        [[0; 3]; 2],
+        "the sun gets everywhere"
+    );
+    let [back, belly] = back_and_belly(&[0, 1, 2]);
+    assert!(
+        back[2] > 100 && back[..2] == [0; 2],
+        "the back is as blue as the sky: {back:?}"
+    );
+    assert!(
+        belly[0] > 100 && belly[1..] == [0; 2],
+        "the belly is as red as the ground: {belly:?}"
+    );
+}
+
+#[test]
 fn shadow_9tap_gaussian_pcf_produces_multi_level_penumbra() {
     let (_gpu, device, queue) = device_and_queue();
     let mut config = gpu::config([32, 8], Batching::Direct);

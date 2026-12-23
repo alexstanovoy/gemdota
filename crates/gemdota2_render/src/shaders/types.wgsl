@@ -405,17 +405,12 @@ fn slot_world_pos(slot: GpuSlot, fraction: u32, rotation: vec4f, local: vec3f) -
     return rotate(rotation, local * scale) + vec3f(origin(slot, fraction)) / 65536.0;
 }
 
-fn shadow_and_clouds(
+// How much of the sun reaches a point past whatever casts a shadow.
+fn shadow_reach(
     world: vec3f,
     light_camera: mat4x4f,
-    cloud_params: vec4f,
-    cloud_dirs: vec4f,
-    time_x: f32,
     shadow: texture_depth_2d,
     compare: sampler_comparison,
-    clouds: texture_2d_array<f32>,
-    repeat_sampler: sampler,
-    apply_clouds: bool,
 ) -> f32 {
     var vis = 1.0;
     let clip = light_camera * vec4f(world, 1.0);
@@ -436,15 +431,27 @@ fn shadow_and_clouds(
         let center = textureSampleCompareLevel(shadow, compare, uv, ref_z);
         vis = corners * 0.07490636 + edges * 0.1235955 + center * 0.2059925;
     }
+    return vis;
+}
+
+// How much of it the clouds let through.
+fn cloud_reach(
+    world: vec3f,
+    cloud_params: vec4f,
+    cloud_dirs: vec4f,
+    time_x: f32,
+    clouds: texture_2d_array<f32>,
+    repeat_sampler: sampler,
+) -> f32 {
     let inv_s = cloud_params.x;
-    if apply_clouds && inv_s > 0.0 {
+    if inv_s > 0.0 {
         let uv1 = world.xy * inv_s + cloud_dirs.xy * (cloud_params.y * inv_s * time_x);
         let uv2 = world.xy * inv_s + cloud_dirs.zw * (cloud_params.z * inv_s * time_x);
         let c1 = textureSampleLevel(clouds, repeat_sampler, uv1, 0u, 0.0).r;
         let c2 = textureSampleLevel(clouds, repeat_sampler, uv2, 0u, 0.0).g;
-        vis *= saturate(min(c1, c2));
+        return saturate(min(c1, c2));
     }
-    return vis;
+    return 1.0;
 }
 
 fn fow_visibility_5tap(sight: texture_2d<f32>, clamp_sampler: sampler, uv: vec2f) -> f32 {

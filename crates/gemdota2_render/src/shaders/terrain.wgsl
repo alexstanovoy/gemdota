@@ -259,18 +259,8 @@ fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
         n = sample.world_normal;
     }
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
-    let shadow_factor = shadow_and_clouds(
-        i.world,
-        frame.light_camera,
-        frame.cloud_params,
-        frame.cloud_dirs,
-        frame.time.x,
-        shadow,
-        compare,
-        clouds,
-        repeat_sampler,
-        true,
-    );
+    let shadow_factor = shadow_reach(i.world, frame.light_camera, shadow, compare)
+        * cloud_reach(i.world, frame.cloud_params, frame.cloud_dirs, frame.time.x, clouds, repeat_sampler);
     var local_light = vec3f(0.0);
     let light_count = min(frame.counts.x, 64u);
     for (var li = 0u; li < light_count; li++) {
